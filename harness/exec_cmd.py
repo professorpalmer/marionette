@@ -37,6 +37,9 @@ def _parse(argv) -> argparse.Namespace:
     ap.add_argument("--api-key-env", default="", help="environment variable that holds the --endpoint key")
     ap.add_argument("--context-window", type=int, default=None, help="the model's context window in tokens")
     ap.add_argument("--events", default=None, help="write every event as JSONL to this file")
+    ap.add_argument("--image-input", action="store_true",
+                    help="the pilot model takes image input: view_image and attachments "
+                         "send pixels to it, not to a separate vision model")
     ap.add_argument("--reasoning-effort", default=None, choices=REASONING_EFFORT_LEVELS,
                     help="reasoning effort for the pilot and its workers; an --endpoint pilot "
                          "sends it as reasoning_effort on every call")
@@ -131,6 +134,10 @@ def run_exec(argv) -> int:
         os.environ["HARNESS_MAX_CONTEXT_TOKENS"] = str(args.context_window)
     if args.reasoning_effort:
         _set_reasoning_effort(args.reasoning_effort)
+    if args.image_input:
+        from .vision import PILOT_IMAGE_INPUT_ENV
+
+        os.environ[PILOT_IMAGE_INPUT_ENV] = "1"
 
     from . import task_container
     from .config import HarnessConfig
