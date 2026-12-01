@@ -138,6 +138,12 @@ def run_exec(argv) -> int:
         # The caller stops the run with SIGTERM before its deadline. Exit
         # through the finally block so the last edits reach the task.
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        # The host reports cost from the usage ledger: one row per model call.
+        # install() leaves out the boot-time rate fetch (no network here).
+        from .usage_ledger.recorder import install as install_ledger
+        from .usage_ledger.store import ledger_for
+
+        install_ledger(ledger_for(cfg.state_dir or os.path.expanduser("~/.pmharness/state")))
         mirror = task_container.mirror()
         mirror.pull_all()
         cfg.repo = mirror.local_workdir
