@@ -444,6 +444,22 @@ def _unwrap_pilot(pilot):
     return pilot
 
 
+# The caller states whether the pilot takes image input. `harness exec
+# --endpoint` sets it: no catalog knows a benchmark endpoint's model id, so a
+# vision model there was treated as text-only and view_image went to a sidecar
+# that the task network blocks.
+PILOT_IMAGE_INPUT_ENV = "HARNESS_PILOT_IMAGE_INPUT"
+
+
+def pilot_image_input_override() -> Optional[bool]:
+    value = (os.environ.get(PILOT_IMAGE_INPUT_ENV) or "").strip().lower()
+    if value in ("1", "true", "yes"):
+        return True
+    if value in ("0", "false", "no"):
+        return False
+    return None
+
+
 def session_supports_native_images(session) -> bool:
     """True when the session's active pilot should receive pixels, not a sidecar.
 
@@ -481,6 +497,10 @@ def pilot_supports_native_images(
         cls = type(real).__name__
         if cls in ("StubDriver",) or cls.startswith("Stub"):
             return False
+
+    stated = pilot_image_input_override()
+    if stated is not None:
+        return stated
 
     model_id = (model or getattr(real, "model", "") or "").strip()
     api_mode = wire_api_mode(provider, model_id)
