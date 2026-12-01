@@ -202,11 +202,13 @@ class Mirror:
         blob = b"".join(_read(p) for p in parts)
         _exec("rm -f %s.part.*" % self._pull_stem, 60)
         with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tar:
-            members = [m for m in tar.getmembers() if m.isfile() or m.isdir()]
+            # tar stores a second hard link to a pulled file as a link member.
+            members = [m for m in tar.getmembers() if m.isfile() or m.isdir() or m.islnk()]
             for m in members:
                 m.name = m.name.lstrip("/")
-                if m.name.startswith("..") or "/../" in m.name:
-                    raise RelayError("unsafe path in pull: %s" % m.name)
+                for name in (m.name, m.linkname.lstrip("/") if m.islnk() else ""):
+                    if name.startswith("..") or "/../" in name:
+                        raise RelayError("unsafe path in pull: %s" % name)
             if hasattr(tarfile, "data_filter"):
                 tar.extractall(self.base, members=members, filter="data")
             else:
@@ -362,9 +364,15 @@ class Mirror:
             "- There is no network in the container.",
         ]
         if self.skipped:
-            big = ", ".join("%s (%d MB)" % (p, s >> 20) for p, s in sorted(self.skipped.items())[:10])
+            big = ", ".join("%s (%s)" % (p, _size_text(s)) for p, s in sorted(self.skipped.items())[:10])
             lines.append("- Only in the container (too large to mirror): %s" % big)
         return "\n".join(lines)
+
+
+def _size_text(size: int) -> str:
+    if size < 1 << 20:
+        return "%.1f KB" % (size / 1024)
+    return "%.1f MB" % (size / 1048576)
 
 
 _MIRROR: Optional[Mirror] = None

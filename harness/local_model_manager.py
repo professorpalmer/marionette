@@ -2149,6 +2149,12 @@ class LocalModelManager:
                     if item.get("id") == endpoint_id and item.get("has_key"):
                         record["has_key"] = True
                         break
+            # A re-save must not erase the per-model sampling overrides the
+            # user stored for this endpoint.
+            for item in state.get("externals") or []:
+                if item.get("id") == endpoint_id and item.get("sampling"):
+                    record["sampling"] = dict(item["sampling"])
+                    break
             others.append(record)
             state["externals"] = others
             self._save(state)

@@ -24,7 +24,7 @@ from .pilot import _parse_mcp_wire_name, build_tools_schema
 from .task_container import HIDDEN_TOOLS, active as _task_container_active, hides
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
-_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\\/\s\"']|\\/)+")
+_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\(?:[^\\/\s\"']|[\\/])+")
 _MAX_DESC_CHARS = 160
 _DEFAULT_LIMIT = 10
 _MAX_LIMIT = 25
@@ -383,7 +383,8 @@ def _normalize_path_text(text: str) -> str:
     def _repl(match: re.Match) -> str:
         return match.group(0).replace("\\", "/")
 
-    return _WIN_PATH_RE.sub(_repl, text.replace("\\", "/"))
+    # Only rewrite matched paths; other backslashes (regex, escapes) are meaningful.
+    return _WIN_PATH_RE.sub(_repl, text)
 
 
 def _truncate(text: str, limit: int = _MAX_DESC_CHARS) -> str:
