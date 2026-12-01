@@ -121,6 +121,12 @@ def run_exec(argv) -> int:
     # only cut the work short. The caller's time limit bounds the run.
     for name in ("HARNESS_PILOT_TOOL_BUDGET", "HARNESS_MAX_PILOT_STEPS"):
         os.environ.setdefault(name, "0")
+    # A 429 in the GUI ends the turn so the person can wait or switch models.
+    # Here it ended the whole run (a per-minute token quota on Vertex AI), so
+    # each request waits out rate limits for up to 30 minutes.
+    from pmharness.drivers.retry import RATE_LIMIT_WAIT_ENV
+
+    os.environ.setdefault(RATE_LIMIT_WAIT_ENV, "1800")
     if args.context_window:
         os.environ["HARNESS_MAX_CONTEXT_TOKENS"] = str(args.context_window)
     if args.reasoning_effort:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+import os
 import random
 import re
 import time
@@ -29,6 +30,20 @@ def extract_status(error_str: Optional[str]) -> Optional[int]:
 MAX_RETRY_AFTER_SECONDS = 60.0
 
 _RETRY_LIMIT: ContextVar[Optional[int]] = ContextVar("provider_retry_limit", default=None)
+
+# Total seconds one request may wait out HTTP 429 rate limits (per-minute
+# token quotas). 0 keeps the short retry. A headless run sets it, because no
+# person is there to send again.
+RATE_LIMIT_WAIT_ENV = "HARNESS_RATE_LIMIT_WAIT_SECONDS"
+RATE_LIMIT_FIRST_WAIT = 15.0
+RATE_LIMIT_MAX_WAIT = 120.0
+
+
+def rate_limit_wait_budget() -> float:
+    try:
+        return max(0.0, float(os.environ.get(RATE_LIMIT_WAIT_ENV) or 0))
+    except ValueError:
+        return 0.0
 
 
 @contextmanager
@@ -57,6 +72,20 @@ def with_retry(
     limit = _RETRY_LIMIT.get()
     if limit is not None:
         max_attempts = min(max_attempts, limit)
+    rate_budget = rate_limit_wait_budget() if limit is None else 0.0
+    rate_waited = 0.0
+    rate_waits = 0
+
+    def pause(seconds: float) -> None:
+        if is_cancelled is None:
+            sleep(seconds)
+            return
+        remaining = seconds
+        while remaining > 0 and not is_cancelled():
+            interval = min(remaining, 0.1)
+            sleep(interval)
+            remaining -= interval
+
     while True:
         if is_cancelled is not None and is_cancelled():
             return DriverResponse(text="", error="cancelled before provider retry")
@@ -106,6 +135,17 @@ def with_retry(
                     resp.meta["retry_after_seconds"] = retry_after
             return resp
 
+        if err_class == error_classifier.ErrorClass.RATE_LIMIT and rate_budget > 0:
+            retry_after = error_classifier.parse_retry_after(resp.error) or 0.0
+            wait = min(max(retry_after, RATE_LIMIT_FIRST_WAIT * (2 ** rate_waits)), RATE_LIMIT_MAX_WAIT)
+            if rate_waited + wait <= rate_budget:
+                rate_waited += wait
+                rate_waits += 1
+                pause(wait)
+                if is_cancelled is not None and is_cancelled():
+                    return resp
+                continue
+
         timeout = is_transport_timeout(resp)
         if attempts >= max_attempts or (timeout and attempts >= 2):
             resp.meta["retry_attempts"] = attempts
@@ -132,14 +172,7 @@ def with_retry(
                     return resp
                 backoff = max(backoff, retry_after)
 
-        if is_cancelled is None:
-            sleep(backoff)
-        else:
-            remaining = backoff
-            while remaining > 0 and not is_cancelled():
-                interval = min(remaining, 0.1)
-                sleep(interval)
-                remaining -= interval
+        pause(backoff)
         if is_cancelled is not None and is_cancelled():
             return resp
 
