@@ -124,6 +124,11 @@ def _missing_path_text(requested_path: str, target_path: str) -> str:
 
 def _file_tool_write_denial(requested_path: str, workspace: str, target_path: str) -> Optional[str]:
     """Denial text for a native write target, or None when the write may go ahead."""
+    from . import task_container
+
+    if task_container.active():
+        # Every mirrored task root is writable, not only the work directory.
+        workspace = task_container.mirror().base
     if not is_safe_path(target_path, workspace):
         return _file_tool_path_denial(requested_path, workspace)
     if targets_git_dir(target_path, workspace):
@@ -2184,7 +2189,12 @@ class ToolDispatchMixin:
                 "hint": message,
             }
 
-        preflight = resolve_command_preflight(act.command or "", self.config.repo)
+        from . import task_container
+
+        in_task_container = task_container.active()
+        # Preflight rewrites point at interpreters on this machine. In task
+        # container mode the command runs elsewhere, so it runs as written.
+        preflight = {} if in_task_container else resolve_command_preflight(act.command or "", self.config.repo)
         effective_command = preflight.get("command") or act.command or ""
         effective_cwd = preflight.get("cwd") or self.config.repo
         original_command = act.command or ""
@@ -2234,12 +2244,17 @@ class ToolDispatchMixin:
         cmd_timeout = effective_command_timeout()
         from .command_jobs import reap_tmp_marionette_worktrees
         try:
-            output, exit_code, run_status = run_cancellable(
-                effective_command,
-                cwd=effective_cwd,
-                timeout=cmd_timeout,
-                cancel_event=getattr(self, "_cancel", None),
-            )
+            if in_task_container:
+                output, exit_code, run_status = task_container.mirror().run(
+                    effective_command, effective_cwd, cmd_timeout,
+                )
+            else:
+                output, exit_code, run_status = run_cancellable(
+                    effective_command,
+                    cwd=effective_cwd,
+                    timeout=cmd_timeout,
+                    cancel_event=getattr(self, "_cancel", None),
+                )
         finally:
             try:
                 reap_tmp_marionette_worktrees(effective_command)
@@ -2258,7 +2273,10 @@ class ToolDispatchMixin:
             "status": run_status,
             # Models routinely assume the cwd is wherever they last cd'd to.
             # Echoing it makes every relative-path failure self-diagnosing.
-            "cwd": effective_cwd,
+            "cwd": (
+                task_container.mirror().to_container(effective_cwd)
+                if in_task_container else effective_cwd
+            ),
         }
         if preflight.get("rewritten"):
             payload["rewritten"] = True

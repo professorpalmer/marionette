@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 from .diag import note as _diag_note
 from .pilot import _parse_mcp_wire_name, build_tools_schema
+from .task_container import HIDDEN_TOOLS, active as _task_container_active, hides
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\\/\s\"']|\\/)+")
@@ -135,12 +136,13 @@ def core_visible_names(
             except Exception as exc:
                 _diag_note("tool_discovery.core_visible_hash_edit", exc)
                 names.discard("hash_edit")
-            return names
+            return names - HIDDEN_TOOLS if _task_container_active() else names
     except Exception as exc:
         _diag_note("tool_discovery.core_visible_profile", exc)
 
     base = _core_always()
-    return base | (_WORKER_EXTRAS if no_delegation else _PILOT_EXTRAS)
+    names = base | (_WORKER_EXTRAS if no_delegation else _PILOT_EXTRAS)
+    return names - HIDDEN_TOOLS if _task_container_active() else names
 
 
 # Backward-compatible aliases (static; prefer core_visible_names() at runtime).
@@ -180,7 +182,7 @@ def is_lazy_activatable_name(name: str) -> bool:
     key = (name or "").strip()
     if not key:
         return False
-    return key in LAZY_ACTIVATE_NAMES
+    return key in LAZY_ACTIVATE_NAMES and not hides(key)
 
 
 def discovery_enabled() -> bool:
@@ -486,7 +488,7 @@ class ToolCatalog:
         for item in schema:
             fn = item.get("function") or {}
             name = fn.get("name") or ""
-            if not name:
+            if not name or hides(name):
                 continue
             raw_desc = _normalize_path_text(fn.get("description") or "")
             desc = _compact_description(raw_desc) if compact else raw_desc

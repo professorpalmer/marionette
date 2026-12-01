@@ -38,6 +38,7 @@ from .local_models import (
     classify_tool_calling_payload,
     curated_model,
     empty_tool_calling,
+    normalize_endpoint_url,
     detect_hardware,
     detect_vendor_from_probe,
     detect_vendor_from_url,
@@ -2078,10 +2079,18 @@ class LocalModelManager:
         model: str = "",
         name: str = "",
         context_length: Optional[int] = None,
+        fixed_by_host: bool = False,
     ) -> dict:
-        probed = self.probe(
-            url, api_key=api_key, accept_lan=accept_lan, accept_remote=accept_remote,
-        )
+        if fixed_by_host:
+            # The run's host (a benchmark evaluator) fixed this endpoint and
+            # routes it through its own egress proxy. Its DNS and scheme are
+            # not ours to vet, and a probe can fail behind that proxy.
+            probed = {"url": normalize_endpoint_url(url), "vendor": "openai-compatible",
+                      "models": [model] if model else [], "kind": "public"}
+        else:
+            probed = self.probe(
+                url, api_key=api_key, accept_lan=accept_lan, accept_remote=accept_remote,
+            )
         base = probed["url"]
         endpoint_id = endpoint_id_for_url(base, probed.get("vendor") or "")
         selected = str(model or "").strip() or ((probed.get("models") or [""])[0])
