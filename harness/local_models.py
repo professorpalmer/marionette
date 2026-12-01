@@ -883,6 +883,9 @@ def normalize_endpoint_url(url: str) -> str:
     if host in LOOPBACK_NAMES or host == "::1":
         host = "127.0.0.1"
     port = parsed.port
+    # urlparse strips the brackets of an IPv6 host; a URL needs them back.
+    if ":" in host:
+        host = "[%s]" % host
     netloc = host
     if port:
         netloc = "%s:%s" % (host, port)

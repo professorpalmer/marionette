@@ -665,6 +665,29 @@ def test_canonicalize_synthesizes_empty_and_missing_tool_call_ids():
     assert src == snapshot
 
 
+def test_canonicalize_keeps_gemini_thought_signature_id_verbatim():
+    # LiteLLM carries a Gemini thought signature (base64) inside the id.
+    # Vertex refuses the next turn if "+", "/" or "=" change (probed on
+    # gemini-4-neon: "Invalid thought signature").
+    sig_id = "call_3377710187197127701__thought__AY89a+cPOnz/s5V/K18sXZ=="
+    src = [
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": sig_id, "type": "function",
+             "function": {"name": "write_file", "arguments": "{}"}},
+            {"id": "run_command:0", "type": "function",
+             "function": {"name": "run_command", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": sig_id, "content": "a"},
+        {"role": "tool", "tool_call_id": "run_command:0", "content": "b"},
+    ]
+    outbound = canonicalize_outbound_tool_call_ids(src)
+    assert outbound[1]["tool_calls"][0]["id"] == sig_id
+    assert outbound[2]["tool_call_id"] == sig_id
+    assert _PORTABLE_ID.match(outbound[1]["tool_calls"][1]["id"])
+    _assert_adjacent_pairs_match(outbound)
+
+
 def test_stub_names_the_reason_the_call_went_unanswered():
     from harness.terminal_cause import describe_unanswered_cause
 

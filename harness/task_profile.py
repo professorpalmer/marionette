@@ -215,11 +215,25 @@ def maybe_escalate(
 
 
 def profile_skips_wiki(profile: Optional[str], message: str = "") -> bool:
-    return (normalize_profile(profile) or "") == MICRO or is_conversational_followup(message)
+    from .task_container import active as task_container_active
+
+    # A task container has no wiki and no network.
+    return (
+        task_container_active()
+        or (normalize_profile(profile) or "") == MICRO
+        or is_conversational_followup(message)
+    )
 
 
 def profile_skips_codegraph(profile: Optional[str], message: str = "") -> bool:
-    return (normalize_profile(profile) or "") == MICRO or is_conversational_followup(message)
+    from .task_container import active as task_container_active
+
+    # CodeGraph would index the mirror on this machine, not the task.
+    return (
+        task_container_active()
+        or (normalize_profile(profile) or "") == MICRO
+        or is_conversational_followup(message)
+    )
 
 
 def profile_disables_swarm_gate(profile: Optional[str]) -> bool:

@@ -564,6 +564,10 @@ VALID_CONV_EVENT_KINDS: frozenset[str] = frozenset(get_args(ConvEventKind))
 
 _PORTABLE_TOOL_CALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _NONPORTABLE_TOOL_CALL_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+# LiteLLM puts a Gemini thought signature (base64, with "+", "/", "=") into the
+# tool call id after this marker. Vertex refuses the next turn with "Invalid
+# thought signature" if one byte of it changes.
+_THOUGHT_SIGNATURE_ID_MARKER = "__thought__"
 
 
 def canonicalize_outbound_tool_call_ids(messages: list) -> list:
@@ -624,7 +628,8 @@ def canonicalize_outbound_tool_call_ids(messages: list) -> list:
 
 
 def _canonical_tool_call_id(original: str, used: set[str], msg_idx: int, call_idx: int) -> str:
-    if _PORTABLE_TOOL_CALL_ID_RE.match(original) and original not in used:
+    portable = _PORTABLE_TOOL_CALL_ID_RE.match(original) or _THOUGHT_SIGNATURE_ID_MARKER in original
+    if portable and original not in used:
         return original
     cleaned = _NONPORTABLE_TOOL_CALL_ID_RE.sub("_", original).strip("_")
     if cleaned and cleaned not in used:

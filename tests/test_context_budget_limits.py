@@ -154,3 +154,16 @@ def test_build_persisted_message_labels_head_tail():
     preview_head = "just the head"
     msg2 = build_persisted_message(preview_head, True, 5000, "/tmp/x.txt")
     assert "first" in msg2
+
+
+def test_spill_to_disk_accepts_gemini_thought_signature_ids(tmp_path):
+    # LiteLLM puts a base64 thought signature in the Gemini tool call id.
+    result_id = "call_10813725018200191628__thought__AY89a1+NaBmOL5/X9h3z=" + "A/b+" * 200
+    content = "x" * 50_000
+    path = spill_to_disk(content, result_id, str(tmp_path), dedupe=False)
+    with open(path, encoding="utf-8") as fh:
+        assert fh.read() == content
+    name = path.rsplit("/", 1)[-1]
+    assert name.startswith("call-") and len(name) < 100
+    assert spill_to_disk(content, result_id, str(tmp_path), dedupe=False) == path
+    assert spill_to_disk(content, "call_abc-1.2", str(tmp_path)).endswith("/call_abc-1.2.txt")

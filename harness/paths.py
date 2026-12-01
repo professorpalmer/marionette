@@ -160,6 +160,10 @@ def tool_target_path(requested: str, repo: str) -> str:
     """
     path = expand_home(str(requested or ""))
     if os.path.isabs(path):
+        from . import task_container
+
+        if task_container.active():
+            return task_container.mirror().to_local(path)
         return path
     return os.path.join(repo, path)
 

@@ -69,6 +69,7 @@ def _pin_workers(model: str) -> None:
 
 
 def _endpoint_spec(url: str, model: str, key_env: str, context_window: Optional[int]) -> str:
+    from . import task_container
     from .local_model_manager import get_manager
 
     if not model:
@@ -81,11 +82,29 @@ def _endpoint_spec(url: str, model: str, key_env: str, context_window: Optional[
         context_length=context_window,
         accept_lan=True,
         accept_remote=True,
+        fixed_by_host=task_container.active(),
     )
     saved = [e for e in snapshot.get("externals") or [] if e.get("selected_model") == model]
     if not saved:
         raise SystemExit("harness exec: the endpoint did not save: %s" % url)
     return "local:%s/%s" % (saved[-1]["id"], model)
+
+
+def _attach_task_mcp(session) -> None:
+    """Connect the task's MCP servers (mcp.json) before the first turn.
+
+    The desktop server attaches its MCP manager to each session. A headless
+    run has no server, so a task's application servers would stay invisible.
+    """
+    from .mcp_manager import McpManager
+
+    mcp = McpManager()
+    if not mcp.effective_config():
+        return
+    for name, result in mcp.start_all().items():
+        if isinstance(result, str):
+            print("mcp %s: %s" % (name, result), file=sys.stderr, flush=True)
+    session._mcp = mcp
 
 
 def run_exec(argv) -> int:
@@ -102,22 +121,47 @@ def run_exec(argv) -> int:
     # only cut the work short. The caller's time limit bounds the run.
     for name in ("HARNESS_PILOT_TOOL_BUDGET", "HARNESS_MAX_PILOT_STEPS"):
         os.environ.setdefault(name, "0")
+    # A 429 in the GUI ends the turn so the person can wait or switch models.
+    # Here it ended the whole run (a per-minute token quota on Vertex AI), so
+    # each request waits out rate limits for up to 30 minutes.
+    from pmharness.drivers.retry import RATE_LIMIT_WAIT_ENV
+
+    os.environ.setdefault(RATE_LIMIT_WAIT_ENV, "1800")
     if args.context_window:
         os.environ["HARNESS_MAX_CONTEXT_TOKENS"] = str(args.context_window)
     if args.reasoning_effort:
         _set_reasoning_effort(args.reasoning_effort)
 
+    from . import task_container
     from .config import HarnessConfig
     from .conversation import ConversationalSession
 
     cfg = HarnessConfig.from_env()
     cfg.repo = os.path.abspath(args.repo)
+    if task_container.active():
+        import signal
+
+        # The caller stops the run with SIGTERM before its deadline. Exit
+        # through the finally block so the last edits reach the task.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        # The host reports cost from the usage ledger: one row per model call.
+        # install() leaves out the boot-time rate fetch (no network here).
+        from .usage_ledger.recorder import install as install_ledger
+        from .usage_ledger.store import ledger_for
+
+        install_ledger(ledger_for(cfg.state_dir or os.path.expanduser("~/.pmharness/state")))
+        mirror = task_container.mirror()
+        mirror.pull_all()
+        cfg.repo = mirror.local_workdir
+        task = "%s\n\n%s" % (mirror.summary(), task)
     if args.endpoint:
         cfg.driver = _endpoint_spec(args.endpoint, args.model, args.api_key_env, args.context_window)
     elif args.pilot:
         cfg.driver = args.pilot
 
     session = ConversationalSession(cfg)
+    if task_container.active():
+        _attach_task_mcp(session)
     sink = open(args.events, "a", encoding="utf-8") if args.events else None
     state = {"failed": False}
 
@@ -156,6 +200,13 @@ def run_exec(argv) -> int:
             time.sleep(POLL_SECONDS)
             resume = consume(session.drain_swarm_results())
     finally:
+        if task_container.active():
+            # File-tool edits after the last command still have to reach the task.
+            try:
+                task_container.mirror().sync_up()
+            except Exception as exc:
+                state["failed"] = True
+                print("error: final sync to the task container failed: %s" % exc, file=sys.stderr, flush=True)
         if sink is not None:
             sink.close()
     return 1 if state["failed"] else 0

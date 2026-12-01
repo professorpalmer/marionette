@@ -171,3 +171,56 @@ def test_with_retry_waits_for_retry_after_at_the_cap():
     resp = with_retry(lambda: next(responses), sleep=sleeps.append)
     assert resp.text == "ok"
     assert len(sleeps) == 1 and sleeps[0] >= 60.0
+
+
+def _rate_limited_then_ok(n_429):
+    calls = {"n": 0}
+
+    def fn():
+        calls["n"] += 1
+        if calls["n"] <= n_429:
+            return DriverResponse(text="", error="HTTP 429: RESOURCE_EXHAUSTED")
+        return DriverResponse(text="ok")
+
+    return fn, calls
+
+
+def test_rate_limit_budget_waits_out_a_quota_window(monkeypatch):
+    # Vertex AI per-minute token quota: 6 rejections in a row, then success.
+    monkeypatch.setenv("HARNESS_RATE_LIMIT_WAIT_SECONDS", "1800")
+    fn, calls = _rate_limited_then_ok(6)
+    slept = []
+    resp = with_retry(fn, sleep=slept.append)
+    assert resp.error is None and resp.text == "ok"
+    assert calls["n"] == 7
+    assert slept == [15.0, 30.0, 60.0, 120.0, 120.0, 120.0]
+
+
+def test_rate_limit_budget_ends_when_used(monkeypatch):
+    monkeypatch.setenv("HARNESS_RATE_LIMIT_WAIT_SECONDS", "50")
+    fn, calls = _rate_limited_then_ok(100)
+    slept = []
+    resp = with_retry(fn, sleep=slept.append)
+    assert resp.error and "429" in resp.error
+    # 15 + 30 fit in 50; then the short default retry runs to max_attempts
+    assert slept[:2] == [15.0, 30.0]
+    assert sum(slept) < 60
+
+
+def test_rate_limit_without_budget_keeps_short_retry(monkeypatch):
+    monkeypatch.delenv("HARNESS_RATE_LIMIT_WAIT_SECONDS", raising=False)
+    fn, calls = _rate_limited_then_ok(100)
+    slept = []
+    resp = with_retry(fn, sleep=slept.append)
+    assert resp.error and calls["n"] == 4
+    assert max(slept) < 20
+
+
+def test_rate_limit_budget_does_not_apply_inside_single_attempt(monkeypatch):
+    from pmharness.drivers.retry import single_attempt
+
+    monkeypatch.setenv("HARNESS_RATE_LIMIT_WAIT_SECONDS", "1800")
+    fn, calls = _rate_limited_then_ok(100)
+    with single_attempt():
+        resp = with_retry(fn, sleep=lambda s: None)
+    assert resp.error and calls["n"] == 1

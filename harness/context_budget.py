@@ -2,6 +2,7 @@ import os
 import copy
 import json
 import math
+import re
 import hashlib
 import logging
 from dataclasses import dataclass, field
@@ -271,6 +272,20 @@ def _index_hash(digest: str, session_id: str) -> str:
     return codec.name_tag(digest) if codec is not None else digest
 
 
+_FILE_SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def _file_stem(result_id: str) -> str:
+    """The result id when it is a safe file name, else a hash of it.
+
+    A Gemini tool call id through LiteLLM holds a base64 thought signature
+    ("/", "+", "=") and can be longer than a file name may be.
+    """
+    if _FILE_SAFE_ID.match(result_id) and result_id not in (".", ".."):
+        return result_id
+    return "call-" + hashlib.sha256(result_id.encode("utf-8", "replace")).hexdigest()[:24]
+
+
 def spill_to_disk(
     content: str,
     result_id: str,
@@ -291,11 +306,12 @@ def spill_to_disk(
     abs_state_dir = os.path.abspath(state_dir)
     target_dir = os.path.join(abs_state_dir, "pmharness-results")
     os.makedirs(target_dir, exist_ok=True)
+    stem = _file_stem(result_id)
     if dedupe:
         digest = content_hash(content)
-        file_name = f"{result_id}-{codec.name_tag(digest) if codec else digest}.txt"
+        file_name = f"{stem}-{codec.name_tag(digest) if codec else digest}.txt"
     else:
-        file_name = f"{result_id}.txt"
+        file_name = f"{stem}.txt"
     file_path = os.path.join(target_dir, file_name)
     if codec is not None:
         seal.write_file(codec, file_path, content.encode("utf-8", errors="replace"))
@@ -460,7 +476,7 @@ def maybe_persist_result(
 
     original_len = len(content)
     estimated_path = os.path.join(
-        os.path.abspath(state_dir), "pmharness-results", f"{result_id}.txt"
+        os.path.abspath(state_dir), "pmharness-results", f"{_file_stem(result_id)}.txt"
     ).replace(os.sep, "/")
     estimated_uri = None
     if spill_session_id:
