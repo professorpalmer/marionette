@@ -14,6 +14,9 @@ from harness import task_container
 from harness.task_container import Mirror
 
 
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="task container mode runs on POSIX hosts")
+
+
 @pytest.fixture(autouse=True)
 def _reset_mirror(monkeypatch):
     task_container.reset_for_tests()
@@ -95,12 +98,14 @@ def test_file_changed_small_is_pulled(tmp_path):
 
 # ---- unmirror_text -----------------------------------------------------
 
+@POSIX_ONLY
 def test_unmirror_keeps_sibling_path():
     m = Mirror("/work/mirror", ["/app"])
     assert m.unmirror_text("cat /work/mirror-old/notes.txt") == "cat /work/mirror-old/notes.txt"
     assert m.unmirror_text("ls /work/mirror.bak") == "ls /work/mirror.bak"
 
 
+@POSIX_ONLY
 def test_unmirror_rewrites_mirror_paths():
     m = Mirror("/work/mirror", ["/app"])
     assert m.unmirror_text("cat /work/mirror/app/x.txt") == "cat /app/x.txt"
@@ -109,6 +114,7 @@ def test_unmirror_rewrites_mirror_paths():
     assert m.unmirror_text("cat '/work/mirror/app/a b'") == "cat '/app/a b'"
 
 
+@POSIX_ONLY
 def test_default_mirror_keeps_sibling_path(monkeypatch):
     monkeypatch.delenv(task_container.MIRROR_ENV, raising=False)
     monkeypatch.delenv(task_container.ROOTS_ENV, raising=False)

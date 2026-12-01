@@ -2,16 +2,23 @@ from __future__ import annotations
 
 """Task container mirror: path rewrite, write scope and large-file sync.
 
-These tests need no relay, so they run on every platform.
+These tests need no relay. The path-text tests use POSIX paths, so they
+skip on Windows. Task container mode runs only on POSIX hosts.
 """
 
 import os
+
+import pytest
 
 from harness import task_container
 from harness.task_container import Mirror
 from harness.tool_dispatch import _file_tool_write_denial
 
 
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="task container mode runs on POSIX hosts")
+
+
+@POSIX_ONLY
 def test_unmirror_keeps_sibling_paths():
     m = Mirror("/tmp/mn-task", ["/app"])
     assert m.unmirror_text("cat /tmp/mn-task/app/a.txt") == "cat /app/a.txt"
