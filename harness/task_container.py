@@ -21,6 +21,7 @@ import base64
 import io
 import json
 import os
+import re
 import shlex
 import tarfile
 import threading
@@ -160,8 +161,13 @@ class Mirror:
         return path
 
     def unmirror_text(self, text: str) -> str:
-        """Container paths in place of mirror paths, for a command line."""
-        return text.replace(self.base + "/", "/").replace(self.base, "/")
+        """Container paths in place of mirror paths, for a command line.
+
+        Only a whole path component matches: /tmp/mn-task2/x and
+        /tmp/mn-task.log are other paths and stay as they are.
+        """
+        pattern = r"(?<![\w.~+@/-])%s(?:/|(?![\w.~+@-]))" % re.escape(self.base)
+        return re.sub(pattern, "/", text)
 
     @property
     def local_workdir(self) -> str:
@@ -284,15 +290,27 @@ class Mirror:
         with self._lock:
             listing = self._list_remote() if listing is None else listing
             fresh: List[str] = []
+            stale: List[str] = []
             for path, (size, mtime) in listing.items():
                 if path in self.skipped:
+                    # A skipped file comes into the mirror when it changes to a size
+                    # that fits. An unchanged one (skipped by the budget) stays out.
+                    if size > MAX_FILE_BYTES or size == self.skipped[path]:
+                        self.skipped[path] = size
+                        continue
+                    del self.skipped[path]
+                    fresh.append(path)
                     continue
                 if self.remote.get(path) != (size, mtime):
                     if size > MAX_FILE_BYTES:
                         self.skipped[path] = size
+                        if path in self.remote or path in self.local:
+                            stale.append(path)  # the old copy must not read as current
                         continue
                     fresh.append(path)
-            gone = [p for p in self.remote if p not in listing]
+            for path in [p for p in self.skipped if p not in listing]:
+                del self.skipped[path]
+            gone = [p for p in self.remote if p not in listing] + stale
             for start in range(0, len(fresh), 2000):
                 self._pull(fresh[start:start + 2000])
             for p in gone:

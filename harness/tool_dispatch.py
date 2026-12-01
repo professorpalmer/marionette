@@ -128,7 +128,10 @@ def _file_tool_write_denial(requested_path: str, workspace: str, target_path: st
 
     if task_container.active():
         # Every mirrored task root is writable, not only the work directory.
-        workspace = task_container.mirror().base
+        # A path outside the roots is never sent to the container.
+        mirror = task_container.mirror()
+        roots = [mirror.to_local(root) for root in mirror.roots] or [mirror.local_workdir]
+        workspace = next((r for r in roots if is_safe_path(target_path, r)), roots[0])
     if not is_safe_path(target_path, workspace):
         return _file_tool_path_denial(requested_path, workspace)
     if targets_git_dir(target_path, workspace):
