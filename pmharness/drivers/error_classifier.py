@@ -86,6 +86,13 @@ _CONTEXT_PATTERNS = [
     "context_length_exceeded", "request too large",
 ]
 
+# A rate limit named in a body with no HTTP status: a mid-stream error frame
+# (LiteLLM proxy, Vertex RESOURCE_EXHAUSTED) or a stream failure event.
+_RATE_LIMIT_PATTERNS = [
+    "rate limit", "rate_limit", "ratelimit", "too many requests",
+    "resource exhausted", "resource_exhausted",
+]
+
 # Transient signals that appear in 5xx bodies or network exception reprs.
 _RETRYABLE_PATTERNS = [
     "overloaded", "timeout", "timed out", "temporarily unavailable",
@@ -180,6 +187,8 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         return ErrorClass.FATAL
     if is_upstream_provider_block(message):
         return ErrorClass.RETRYABLE
+    if any(p in msg for p in _RATE_LIMIT_PATTERNS):
+        return ErrorClass.RATE_LIMIT
     if any(p in msg for p in _RETRYABLE_PATTERNS):
         return ErrorClass.RETRYABLE
 

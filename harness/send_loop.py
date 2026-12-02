@@ -74,7 +74,10 @@ from .send_loop_phases import (
     record_provider_dispatch_error_receipt,
     record_step_reasoning,
     iter_stream_fault_retry,
+    mid_stream_rate_limit,
     resolve_emit_say_texts,
+    StreamFaultWaits,
+    StreamRateLimitError,
     run_auto_verify,
     yield_session_interrupted,
 )
@@ -1555,7 +1558,8 @@ class SendLoopMixin:
             resp = None
             self._streamed_prose = ""  # reset per step; set if this step streams
             step_display_start = len(self._display_transcript)
-            for attempt in range(OVERFLOW_RETRY_MAX_ATTEMPTS):
+            fault_waits = StreamFaultWaits()
+            for attempt in fault_waits.attempts(OVERFLOW_RETRY_MAX_ATTEMPTS):
                 # Sanitize BEFORE rendering/dispatch so both chat() and
                 # complete() see healed tool_use/tool_result pairs. (A prior
                 # interrupted spree — cancel/steer/worker-ceiling/exception —
@@ -1632,6 +1636,8 @@ class SendLoopMixin:
                         synthesis_nudge_active=synthesis_nudge_active,
                         accumulator=timing,
                     )
+                    if fault_waits.budget > 0 and mid_stream_rate_limit(resp):
+                        raise StreamRateLimitError(resp.error)
                     self._streamed_prose = streamed_prose
                     step_emitted_user_prose = bool(streamed_prose.strip())
                 except Exception as e:
@@ -1643,7 +1649,11 @@ class SendLoopMixin:
                     if self._cancel.is_set():
                         yield from yield_session_interrupted(self)
                         return
-                    if (yield from iter_stream_fault_retry(self, e, attempt, OVERFLOW_RETRY_MAX_ATTEMPTS)):
+                    if (yield from iter_stream_fault_retry(
+                            self, e, attempt, OVERFLOW_RETRY_MAX_ATTEMPTS, fault_waits)):
+                        if self._cancel.is_set():
+                            yield from yield_session_interrupted(self)
+                            return
                         continue
                     try:
                         msg = self._humanize_pilot_error(str(e))

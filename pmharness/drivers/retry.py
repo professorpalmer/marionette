@@ -46,6 +46,11 @@ def rate_limit_wait_budget() -> float:
         return 0.0
 
 
+def rate_limit_wait(retry_after: Optional[float], waits: int) -> float:
+    """Seconds before rate-limit retry number ``waits`` (0 for the first)."""
+    return min(max(retry_after or 0.0, RATE_LIMIT_FIRST_WAIT * (2 ** waits)), RATE_LIMIT_MAX_WAIT)
+
+
 @contextmanager
 def single_attempt():
     """Keep a recovery request from expanding nested driver retry loops."""
@@ -136,8 +141,7 @@ def with_retry(
             return resp
 
         if err_class == error_classifier.ErrorClass.RATE_LIMIT and rate_budget > 0:
-            retry_after = error_classifier.parse_retry_after(resp.error) or 0.0
-            wait = min(max(retry_after, RATE_LIMIT_FIRST_WAIT * (2 ** rate_waits)), RATE_LIMIT_MAX_WAIT)
+            wait = rate_limit_wait(error_classifier.parse_retry_after(resp.error), rate_waits)
             if rate_waited + wait <= rate_budget:
                 rate_waited += wait
                 rate_waits += 1

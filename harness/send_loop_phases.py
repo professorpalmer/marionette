@@ -130,6 +130,14 @@ class StreamIdleStuckError(RuntimeError):
     can settle with Continue/Retry instead of hanging on Waiting on <pilot>.
     """
 
+class StreamRateLimitError(RuntimeError):
+    """A rate limit cut a stream after it sent output.
+
+    The driver cannot retry it without a second copy of the output, so a
+    headless run retries the whole step after a wait.
+    """
+
+
 STREAM_LOOP_NUDGE = (
     "Your last reply was cut because it repeated itself. Do not narrate the "
     "next step. Make the next tool call now, or give the final answer."
@@ -153,22 +161,111 @@ def stream_fault_retry(exc: BaseException) -> Optional[Dict[str, Any]]:
             "notice": "The provider stream went silent. Retrying the step.",
             "nudge": None,
             "reason": "stream_idle_stuck",
+            "waits": True,
+        }
+    if isinstance(exc, StreamRateLimitError):
+        return {
+            "notice": "A provider rate limit cut the reply. Retrying the step.",
+            "nudge": None,
+            "reason": "stream_rate_limit",
+            "waits": True,
         }
     return None
 
 
-def iter_stream_fault_retry(session: Any, exc: BaseException, attempt: int, max_attempts: int):
+class StreamFaultWaits:
+    """Wait budget for step retries after a silent or rate-limited stream.
+
+    ``HARNESS_RATE_LIMIT_WAIT_SECONDS`` (``harness exec`` sets 1800) is the
+    total wait for one step, with the backoff of ``with_retry``. A retry that
+    waits keeps its attempt number. With no budget (interactive sessions),
+    a cut stream keeps the fixed attempt limit.
+    """
+
+    def __init__(self, budget: Optional[float] = None) -> None:
+        from pmharness.drivers.retry import rate_limit_wait_budget
+
+        self.budget = rate_limit_wait_budget() if budget is None else max(0.0, budget)
+        self.waited = 0.0
+        self.waits = 0
+        self._repeat = False
+
+    def attempts(self, limit: int):
+        attempt = 0
+        while attempt < limit:
+            yield attempt
+            if self._repeat:
+                self._repeat = False
+                continue
+            attempt += 1
+
+    def take(self, retry_after: Optional[float] = None) -> Optional[float]:
+        """Seconds to wait before the next retry, or None when the budget is spent."""
+        from pmharness.drivers.retry import rate_limit_wait
+
+        wait = rate_limit_wait(retry_after, self.waits)
+        if self.budget <= 0 or self.waited + wait > self.budget:
+            return None
+        self.waited += wait
+        self.waits += 1
+        self._repeat = True
+        return wait
+
+    @staticmethod
+    def pause(session: Any, seconds: float) -> None:
+        cancel = getattr(session, "_cancel", None)
+        if cancel is not None and hasattr(cancel, "wait"):
+            cancel.wait(seconds)
+        else:
+            time.sleep(seconds)
+
+
+def mid_stream_rate_limit(resp: Any) -> bool:
+    """True when a rate limit ended a stream that already sent output."""
+    error = getattr(resp, "error", None)
+    meta = getattr(resp, "meta", None) or {}
+    if not isinstance(error, str) or not error or not meta.get("stream_started"):
+        return False
+    from pmharness.drivers import error_classifier
+    from pmharness.drivers.retry import extract_status
+
+    cls = error_classifier.classify(extract_status(error), error)
+    return cls == error_classifier.ErrorClass.RATE_LIMIT
+
+
+def iter_stream_fault_retry(
+    session: Any,
+    exc: BaseException,
+    attempt: int,
+    max_attempts: int,
+    waits: Optional[StreamFaultWaits] = None,
+):
     """Yield a notice and return True when the step must retry after ``exc``.
 
     Nobody may be there to press Retry (headless exec, schedules), so a cut
-    stream retries the step. ``max_attempts`` bounds it.
+    stream retries the step. With a wait budget, a silent or rate-limited
+    stream waits and retries until the budget is spent. Else
+    ``max_attempts`` bounds it.
     """
     from .conversation import ConvEvent
 
     fault = stream_fault_retry(exc)
-    if fault is None or attempt + 1 >= max_attempts:
+    if fault is None:
         return False
-    yield ConvEvent("notice", {"message": fault["notice"], "reason": fault["reason"]})
+    notice = fault["notice"]
+    if fault.get("waits") and waits is not None and waits.budget > 0:
+        from pmharness.drivers import error_classifier
+
+        wait = waits.take(error_classifier.parse_retry_after(str(exc)))
+        if wait is None:
+            return False
+        notice = notice.replace("Retrying the step.", f"Retrying the step in {int(wait)}s.")
+        yield ConvEvent("notice", {"message": notice, "reason": fault["reason"], "wait_seconds": wait})
+        waits.pause(session, wait)
+    else:
+        if attempt + 1 >= max_attempts:
+            return False
+        yield ConvEvent("notice", {"message": notice, "reason": fault["reason"]})
     if fault["nudge"]:
         session._history.append({"role": "user", "content": fault["nudge"]})
     return True

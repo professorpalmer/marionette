@@ -216,6 +216,34 @@ def _openai_chat_terminal(
     return "incomplete", "OpenAI chat stream ended without a finish_reason"
 
 
+def _stream_error_text(err) -> str | None:
+    """Error text of an SSE error frame, with ``HTTP <code>:`` when it names one.
+
+    LiteLLM sends ``data: {"error": {"message": ..., "code": "429"}}`` when the
+    upstream call fails after the stream opened, then closes with no
+    ``[DONE]``. The status prefix lets the retry classifier read it.
+    """
+    if isinstance(err, str):
+        message, code = err.strip(), None
+    elif isinstance(err, dict):
+        message = str(err.get("message") or "").strip()
+        if not message:
+            message = json.dumps(err, default=str)
+        code = err.get("code")
+    else:
+        return None
+    if not message:
+        return None
+    message = message[:2000]
+    try:
+        status = int(str(code).strip())
+    except (TypeError, ValueError):
+        status = None
+    if status is not None and 100 <= status <= 599:
+        return f"HTTP {status}: {message}"
+    return f"provider stream error: {message}"
+
+
 def _incomplete_stream_tool_calls(assembled: dict, executable: list) -> list:
     executable_ids = {id(tc) for tc in executable}
     return [
@@ -287,6 +315,8 @@ class _OpenAIChatSseAccumulator:
         self.stream_started = False
         self.saw_done = False
         self.malformed_sse_chunks = 0
+        # Error frame inside an open stream (LiteLLM proxy, OpenRouter).
+        self.stream_error: str | None = None
         self.think_scrubber = StreamingThinkScrubber()
         # llama.cpp budget report: None until the server says (absent = unknown).
         self.reasoning_budget_exhausted = None
@@ -317,6 +347,13 @@ class _OpenAIChatSseAccumulator:
         if not isinstance(chunk, dict):
             self.malformed_sse_chunks += 1
             return True
+
+        frame_error = _stream_error_text(chunk.get("error"))
+        if frame_error:
+            # The provider ends the turn here. Some proxies keep the socket
+            # open after this frame, so stop reading now.
+            self.stream_error = frame_error
+            return False
 
         chunk_served = OpenAICompatDriver._served_model_from_payload(chunk)
         if chunk_served:
@@ -483,7 +520,7 @@ class _OpenAIChatSseAccumulator:
             incomplete_tools=incomplete_tools,
             stream_started=self.stream_started,
             malformed_sse_chunks=self.malformed_sse_chunks,
-            transport_error=transport_error,
+            transport_error=transport_error or self.stream_error,
         )
         return {
             "text": pure_text,
