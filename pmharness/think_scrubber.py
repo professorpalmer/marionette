@@ -13,6 +13,19 @@ from typing import Optional, Tuple
 __all__ = ["StreamingThinkScrubber"]
 
 
+def _fold(text: str) -> str:
+    """Lowercase *text* without changing its length.
+
+    Indexes found in the folded copy are used to slice the original, so a
+    character whose lowercase is longer (e.g. U+0130) must stay one char.
+    """
+    if text.isascii():
+        return text.lower()
+    return "".join(
+        low if len(low := ch.lower()) == 1 else ch for ch in text
+    )
+
+
 class StreamingThinkScrubber:
     """Stateful scrubber for streaming reasoning/thinking blocks.
 
@@ -194,7 +207,7 @@ class StreamingThinkScrubber:
 
         Case-insensitive match.
         """
-        buf_lower = buf.lower()
+        buf_lower = _fold(buf)
         best_idx = -1
         best_len = 0
         for tag in tags:
@@ -214,7 +227,7 @@ class StreamingThinkScrubber:
         variants could both match, the one whose open tag appears
         earlier wins.
         """
-        buf_lower = buf.lower()
+        buf_lower = _fold(buf)
         best: "Optional[Tuple[int, int]]" = None
         for open_tag, close_tag in zip(self._OPEN_TAGS, self._CLOSE_TAGS):
             open_lower = open_tag.lower()
@@ -239,7 +252,7 @@ class StreamingThinkScrubber:
 
         Returns (-1, 0) if no boundary-legal opener is present.
         """
-        buf_lower = buf.lower()
+        buf_lower = _fold(buf)
         best_idx = -1
         best_len = 0
         for tag in self._OPEN_TAGS:
@@ -304,7 +317,7 @@ class StreamingThinkScrubber:
         """
         if not buf:
             return 0
-        buf_lower = buf.lower()
+        buf_lower = _fold(buf)
         max_check = min(len(buf_lower), cls._MAX_TAG_LEN - 1)
         for i in range(max_check, 0, -1):
             suffix = buf_lower[-i:]
@@ -324,7 +337,7 @@ class StreamingThinkScrubber:
         """
         if "</" not in text:
             return text
-        text_lower = text.lower()
+        text_lower = _fold(text)
         out: list[str] = []
         i = 0
         while i < len(text):
