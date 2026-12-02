@@ -2267,3 +2267,23 @@ def test_successful_implement_stops_redundant_parent_validation(monkeypatch):
     )
     assert chrome.suppress is True
     assert chrome.reason == "chrome_file_smoke"
+
+
+@pytest.mark.parametrize("kind,args", [
+    ("wait", {"job_id": "job_abc", "seconds": 30}),
+    ("run_ipython", {"code": "open('main.py', 'w').write('x')"}),
+    ("run_implement", {"goal": "edit main.py"}),
+])
+def test_read_after_a_call_that_can_change_files_runs_again(kind, args):
+    """A worker can write main.py during a wait. A replay of the earlier
+    read gave the pilot the text from before the wait."""
+    from harness.pilot_guards import record_successful_result
+
+    state = new_turn_guard_state()
+    read = _Act(kind="read_file", path="main.py")
+    record_action_execution(state, "read_file", read)
+    record_successful_result(state, "read_file", read, "(read_file main.py returned)\nold")
+    assert check_loop_guard(state, "read_file", read).replay is True
+
+    record_action_execution(state, kind, _Act(kind=kind, arguments=args))
+    assert check_loop_guard(state, "read_file", read).suppress is False
