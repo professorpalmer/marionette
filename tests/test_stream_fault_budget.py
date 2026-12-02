@@ -101,6 +101,13 @@ def test_rate_limit_text_with_no_status_is_a_rate_limit():
         assert error_classifier.classify(None, body) is error_classifier.ErrorClass.RATE_LIMIT
 
 
+MID_STREAM_ERRORS = {
+    "503": "HTTP 503: The model is overloaded. Please try again later.",
+    "reset": "provider stream error: Connection reset by peer",
+    "policy": "HTTP 500: sensitive_words_detected",
+}
+
+
 class _Pilot:
     supports_streaming = True
     name = "budget-pilot"
@@ -121,6 +128,11 @@ class _Pilot:
         if fault == "429":
             on_delta("Working on it")
             return DriverResponse(text="Working on it", error="HTTP 429: " + LITELLM_MESSAGE, meta={
+                "tool_calls": [], "finish_reason": "", "stream_terminal": "error",
+                "stream_started": True})
+        if fault in MID_STREAM_ERRORS:
+            on_delta("Working on it")
+            return DriverResponse(text="Working on it", error=MID_STREAM_ERRORS[fault], meta={
                 "tool_calls": [], "finish_reason": "", "stream_terminal": "error",
                 "stream_started": True})
         on_delta("Done.")
@@ -174,4 +186,23 @@ def test_no_budget_keeps_the_three_attempt_limit(monkeypatch):
 
 def test_no_budget_settles_a_mid_stream_rate_limit(monkeypatch):
     s, events, waits = _run(monkeypatch, ["429"], 0)
+    assert s.pilot.calls == 1 and waits == []
+
+
+@pytest.mark.parametrize("fault", ["503", "reset"])
+def test_mid_stream_transient_fault_waits_and_retries_the_step(monkeypatch, fault):
+    s, events, waits = _run(monkeypatch, [fault], 1800)
+    assert not _errors(events)
+    assert s.pilot.calls == 2 and waits == [15.0]
+    notices = [e.data.get("reason") for e in events if e.kind == "notice"]
+    assert "stream_transient" in notices
+
+
+def test_no_budget_settles_a_mid_stream_transient_fault(monkeypatch):
+    s, events, waits = _run(monkeypatch, ["503"], 0)
+    assert s.pilot.calls == 1 and waits == []
+
+
+def test_mid_stream_refusal_is_not_retried_under_the_budget(monkeypatch):
+    s, events, waits = _run(monkeypatch, ["policy"], 1800)
     assert s.pilot.calls == 1 and waits == []
