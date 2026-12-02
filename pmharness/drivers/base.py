@@ -232,6 +232,34 @@ LENGTH_CONTINUE_PROMPT = (
 MAX_LENGTH_CONTINUES = 3
 
 
+def stream_error_text(err) -> str | None:
+    """Error text of an SSE error frame, with ``HTTP <code>:`` when it names one.
+
+    LiteLLM sends ``data: {"error": {"message": ..., "code": "429"}}`` when the
+    upstream call fails after the stream opened, then closes with no
+    ``[DONE]``. The status prefix lets the retry classifier read it.
+    """
+    if isinstance(err, str):
+        message, code = err.strip(), None
+    elif isinstance(err, dict):
+        message = str(err.get("message") or "").strip()
+        if not message:
+            message = json.dumps(err, default=str)
+        code = err.get("code")
+    else:
+        return None
+    if not message:
+        return None
+    message = message[:2000]
+    try:
+        status = int(str(code).strip())
+    except (TypeError, ValueError):
+        status = None
+    if status is not None and 100 <= status <= 599:
+        return f"HTTP {status}: {message}"
+    return f"provider stream error: {message}"
+
+
 def stream_with_length_continue(stream_once, messages, *, cut_reasons, model,
                                 on_delta=None, is_cancelled=None) -> DriverResponse:
     """Stream one reply. A text reply cut by the output limit is continued.

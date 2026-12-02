@@ -6,6 +6,7 @@ OpenAI-compatible, so it gets a dedicated driver. stdlib-only.
 
 import json
 import os
+import re
 import time
 from typing import Any, Callable, Optional
 import urllib.request
@@ -14,10 +15,34 @@ import urllib.error
 from . import http_pool
 from .base import (
     http_error_excerpt, tool_result_content, DriverResponse, SYSTEM_PROMPT,
-    stream_with_length_continue,
+    stream_error_text, stream_with_length_continue,
 )
 from .retry import with_retry
 from .metering import metered
+
+
+# `harness exec --gemini-base-url` sets this: the gemini provider then sends to
+# that host (a gateway in front of the Gemini API), not to Google.
+GEMINI_BASE_URL_ENV = "HARNESS_GEMINI_BASE_URL"
+
+# thinkingLevel for each reasoning effort. Gemini 4 has no level above XHIGH.
+# "none" sends no level. thinkingBudget is never sent: Gemini 4 Argon gives
+# 400 on any budget.
+_THINKING_LEVELS = {
+    "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "XHIGH", "max": "XHIGH",
+}
+
+
+def thinking_level(effort: Optional[str]) -> Optional[str]:
+    return _THINKING_LEVELS.get((effort or "").strip().lower())
+
+
+def native_base_url(url: str) -> str:
+    """The API root with its version. Gateways give the root with no version."""
+    base = url.strip().rstrip("/")
+    if re.search(r"/v1(?:beta\d*|alpha\d*)?$", base):
+        return base
+    return base + "/v1beta"
 
 
 def prompt_block_error(raw) -> str:
@@ -51,6 +76,7 @@ class GeminiDriver:
                  timeout: int = 90,
                  send_temperature: bool = False,
                  extra_headers: Optional[dict] = None,
+                 thinking_level: Optional[str] = None,
                  sleep=None) -> None:
         self.name = name
         self.model = model
@@ -61,6 +87,7 @@ class GeminiDriver:
         self.timeout = timeout
         self.send_temperature = send_temperature
         self.extra_headers = dict(extra_headers or {})
+        self.thinking_level = thinking_level
         self._sleep = sleep or time.sleep
 
     def _key(self) -> str:
@@ -113,10 +140,15 @@ class GeminiDriver:
             gen_config["maxOutputTokens"] = self.max_tokens
         if self.send_temperature and self.temperature is not None:
             gen_config["temperature"] = self.temperature
+        thinking: dict[str, Any] = {}
         if include_thoughts:
             # Surface thought summaries so chat_stream can emit on_reasoning_delta
             # mid-turn (Gemini 2.5+/3 thinking models).
-            gen_config["thinkingConfig"] = {"includeThoughts": True}
+            thinking["includeThoughts"] = True
+        if self.thinking_level:
+            thinking["thinkingLevel"] = self.thinking_level
+        if thinking:
+            gen_config["thinkingConfig"] = thinking
         return gen_config
 
     def _build_contents(self, messages: list) -> list:
@@ -494,12 +526,20 @@ class GeminiDriver:
         session_id: str | None = None,
         is_cancelled=None,
     ) -> DriverResponse:
-        """Stream one reply. A text reply cut at ``MAX_TOKENS`` is continued."""
+        """Stream one reply. A text reply cut at ``MAX_TOKENS`` is continued.
+
+        A failure before the first part retries with backoff (a 429 waits
+        under the headless wait budget). After output, the error goes to the
+        send loop, which retries the step.
+        """
         return stream_with_length_continue(
-            lambda msgs, tee: self._stream_once(
-                msgs, tools=tools, system=system, on_delta=tee,
-                on_reasoning_delta=on_reasoning_delta, on_tool_hint=on_tool_hint,
-                session_id=session_id,
+            lambda msgs, tee: with_retry(
+                lambda: self._stream_once(
+                    msgs, tools=tools, system=system, on_delta=tee,
+                    on_reasoning_delta=on_reasoning_delta, on_tool_hint=on_tool_hint,
+                    session_id=session_id,
+                ),
+                sleep=self._sleep, is_cancelled=is_cancelled,
             ),
             messages, cut_reasons=("MAX_TOKENS",), model=self.name,
             on_delta=on_delta, is_cancelled=is_cancelled,
@@ -543,6 +583,7 @@ class GeminiDriver:
         part_offset = 0
         stream_started = False
         blocked = ""
+        frame_error = None
 
         try:
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -558,6 +599,13 @@ class GeminiDriver:
                         chunk = json.loads(payload)
                     except Exception:
                         continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    # A gateway reports an upstream failure after the stream
+                    # opened as one error frame, then may keep the socket open.
+                    frame_error = stream_error_text(chunk.get("error"))
+                    if frame_error:
+                        break
 
                     usage = chunk.get("usageMetadata") or {}
                     if usage:
@@ -618,6 +666,12 @@ class GeminiDriver:
             )
 
         latency = (time.time() - t0) * 1000.0
+        if frame_error:
+            return DriverResponse(
+                text="".join(text_pieces), model=self.name, error=frame_error,
+                latency_ms=latency, tokens_in=tokens_in, tokens_out=tokens_out,
+                meta={"stream_started": stream_started, "stream_terminal": "error"},
+            )
         if blocked and not stream_started:
             return DriverResponse(
                 text="", model=self.name, error=blocked, latency_ms=latency,

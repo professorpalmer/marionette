@@ -23,7 +23,7 @@ from . import error_classifier, http_pool
 from .request_boundary import http_request
 from .base import (
     http_error_excerpt, DriverResponse, SYSTEM_PROMPT, chat_completions_messages,
-    LENGTH_CONTINUE_PROMPT, length_attempt_meta,
+    LENGTH_CONTINUE_PROMPT, length_attempt_meta, stream_error_text,
 )
 from .prompt_cache import (
     apply_openai_compat_cache_control,
@@ -216,34 +216,6 @@ def _openai_chat_terminal(
     return "incomplete", "OpenAI chat stream ended without a finish_reason"
 
 
-def _stream_error_text(err) -> str | None:
-    """Error text of an SSE error frame, with ``HTTP <code>:`` when it names one.
-
-    LiteLLM sends ``data: {"error": {"message": ..., "code": "429"}}`` when the
-    upstream call fails after the stream opened, then closes with no
-    ``[DONE]``. The status prefix lets the retry classifier read it.
-    """
-    if isinstance(err, str):
-        message, code = err.strip(), None
-    elif isinstance(err, dict):
-        message = str(err.get("message") or "").strip()
-        if not message:
-            message = json.dumps(err, default=str)
-        code = err.get("code")
-    else:
-        return None
-    if not message:
-        return None
-    message = message[:2000]
-    try:
-        status = int(str(code).strip())
-    except (TypeError, ValueError):
-        status = None
-    if status is not None and 100 <= status <= 599:
-        return f"HTTP {status}: {message}"
-    return f"provider stream error: {message}"
-
-
 def _incomplete_stream_tool_calls(assembled: dict, executable: list) -> list:
     executable_ids = {id(tc) for tc in executable}
     return [
@@ -348,7 +320,7 @@ class _OpenAIChatSseAccumulator:
             self.malformed_sse_chunks += 1
             return True
 
-        frame_error = _stream_error_text(chunk.get("error"))
+        frame_error = stream_error_text(chunk.get("error"))
         if frame_error:
             # The provider ends the turn here. Some proxies keep the socket
             # open after this frame, so stop reading now.

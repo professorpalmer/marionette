@@ -69,6 +69,7 @@ def test_cut_tool_call_is_not_continued(monkeypatch):
 def test_stop_prevents_the_continuation_request(monkeypatch):
     d = _driver(monkeypatch)
     calls = _exchange(monkeypatch, [_sse("Half an answ", "MAX_TOKENS")])
-    resp = d.chat_stream([{"role": "user", "content": "explain"}], is_cancelled=lambda: True)
+    # Stop is pressed after the first request went out.
+    resp = d.chat_stream([{"role": "user", "content": "explain"}], is_cancelled=lambda: bool(calls))
     assert len(calls) == 1
     assert resp.text == "Half an answ"
