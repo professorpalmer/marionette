@@ -73,3 +73,23 @@ def test_stop_prevents_the_continuation_request(monkeypatch):
     resp = d.chat_stream([{"role": "user", "content": "explain"}], is_cancelled=lambda: bool(calls))
     assert len(calls) == 1
     assert resp.text == "Half an answ"
+
+
+def test_continuation_finish_is_a_length_cut(monkeypatch):
+    """Gemini ends a reply with CONTINUATION when the per-request token limit
+    stops it. Before, the reply was not continued and the turn ended as an
+    unknown finish."""
+    from harness.terminal_cause import TERMINAL_LENGTH, classify_provider_terminal
+    from pmharness.drivers.base import DriverResponse
+
+    d = _driver(monkeypatch)
+    calls = _exchange(monkeypatch, [
+        _sse("First half, ", "CONTINUATION", out=4096),
+        _sse("second half.", "STOP", out=10),
+    ])
+    resp = d.chat_stream([{"role": "user", "content": "explain"}], on_delta=lambda _t: None)
+    assert resp.text == "First half, second half."
+    assert resp.meta["length_continues"] == 1 and len(calls) == 2
+
+    cut = DriverResponse(text="First half, ", meta={"finish_reason": "CONTINUATION", "tool_calls": []})
+    assert classify_provider_terminal(cut).cause == TERMINAL_LENGTH

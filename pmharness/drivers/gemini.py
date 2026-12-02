@@ -24,6 +24,9 @@ from .metering import metered
 # `harness exec --gemini-base-url` sets this: the gemini provider then sends to
 # that host (a gateway in front of the Gemini API), not to Google.
 GEMINI_BASE_URL_ENV = "HARNESS_GEMINI_BASE_URL"
+# Finishes that cut a reply before its end. CONTINUATION is the per-request
+# token limit: the reply is cut as at MAX_TOKENS.
+GEMINI_CUT_REASONS = ("MAX_TOKENS", "CONTINUATION")
 
 # thinkingLevel for each reasoning effort. Gemini 4 has no level above XHIGH.
 # "none" sends no level. thinkingBudget is never sent: Gemini 4 Argon gives
@@ -541,7 +544,7 @@ class GeminiDriver:
                 ),
                 sleep=self._sleep, is_cancelled=is_cancelled,
             ),
-            messages, cut_reasons=("MAX_TOKENS",), model=self.name,
+            messages, cut_reasons=GEMINI_CUT_REASONS, model=self.name,
             on_delta=on_delta, is_cancelled=is_cancelled,
         )
 
