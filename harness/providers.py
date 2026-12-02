@@ -714,10 +714,17 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
 
     key_env = provider.key_env() or ""
     if provider.api_mode == "gemini_native":
-        from pmharness.drivers.gemini import GeminiDriver
+        from pmharness.drivers.gemini import (
+            GEMINI_BASE_URL_ENV, GeminiDriver, native_base_url, thinking_level,
+        )
+        from .reasoning_effort import endpoint_reasoning_effort
+
         burl = provider.base_url
-        kwargs = {}
-        if burl and burl.rstrip("/").endswith("v1beta"):
+        kwargs = {"thinking_level": thinking_level(endpoint_reasoning_effort())}
+        override = os.environ.get(GEMINI_BASE_URL_ENV, "").strip()
+        if override:
+            kwargs["base_url"] = native_base_url(override)
+        elif burl and burl.rstrip("/").endswith("v1beta"):
             kwargs["base_url"] = burl
         return _finalize_driver(
             GeminiDriver(name=spec, model=model, api_key_env=key_env, max_tokens=max_tokens, **kwargs)

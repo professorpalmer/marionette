@@ -6,6 +6,8 @@ its turn. Commands run without approval, as in an interactive session.
 
 An OpenAI-compatible endpoint can be given on the command line. It is saved
 as an external endpoint and becomes the pilot (``local:<id>/<model>``).
+A native Gemini API root (``--gemini-base-url``) becomes the pilot
+``gemini:<model>`` on generateContent / streamGenerateContent.
 """
 from __future__ import annotations
 
@@ -33,8 +35,11 @@ def _parse(argv) -> argparse.Namespace:
     ap.add_argument("--repo", default=os.getcwd(), help="workspace directory (default: cwd)")
     ap.add_argument("--pilot", default=None, help="pilot spec (default: HARNESS_DRIVER)")
     ap.add_argument("--endpoint", default=None, help="OpenAI-compatible base URL to use as the pilot")
-    ap.add_argument("--model", default=None, help="model id at --endpoint")
-    ap.add_argument("--api-key-env", default="", help="environment variable that holds the --endpoint key")
+    ap.add_argument("--gemini-base-url", default=None,
+                    help="native Gemini API root (with or without /v1beta) to use as the pilot")
+    ap.add_argument("--model", default=None, help="model id at --endpoint or --gemini-base-url")
+    ap.add_argument("--api-key-env", default="",
+                    help="environment variable that holds the key (--gemini-base-url default: GEMINI_API_KEY)")
     ap.add_argument("--context-window", type=int, default=None, help="the model's context window in tokens")
     ap.add_argument("--events", default=None, help="write every event as JSONL to this file")
     ap.add_argument("--image-input", action="store_true",
@@ -42,7 +47,8 @@ def _parse(argv) -> argparse.Namespace:
                          "send pixels to it, not to a separate vision model")
     ap.add_argument("--reasoning-effort", default=None, choices=REASONING_EFFORT_LEVELS,
                     help="reasoning effort for the pilot and its workers; an --endpoint pilot "
-                         "sends it as reasoning_effort on every call")
+                         "sends it as reasoning_effort on every call, a --gemini-base-url pilot "
+                         "as thinkingLevel (xhigh and max: XHIGH)")
     return ap.parse_args(argv)
 
 
@@ -91,6 +97,22 @@ def _endpoint_spec(url: str, model: str, key_env: str, context_window: Optional[
     if not saved:
         raise SystemExit("harness exec: the endpoint did not save: %s" % url)
     return "local:%s/%s" % (saved[-1]["id"], model)
+
+
+def _gemini_spec(url: str, model: str, key_env: str) -> str:
+    from pmharness.drivers.gemini import GEMINI_BASE_URL_ENV
+
+    if not model:
+        raise SystemExit("--gemini-base-url needs --model")
+    key_env = key_env or "GEMINI_API_KEY"
+    key = os.environ.get(key_env, "").strip()
+    if not key:
+        raise SystemExit("harness exec: no key in %s" % key_env)
+    # The gemini provider reads GEMINI_API_KEY.
+    os.environ["GEMINI_API_KEY"] = key
+    os.environ[GEMINI_BASE_URL_ENV] = url
+    _pin_workers(model)
+    return "gemini:%s" % model
 
 
 def _attach_task_mcp(session) -> None:
@@ -161,8 +183,13 @@ def run_exec(argv) -> int:
         mirror.pull_all()
         cfg.repo = mirror.local_workdir
         task = "%s\n\n%s" % (mirror.summary(), task)
+    if args.endpoint and args.gemini_base_url:
+        print("harness exec: give --endpoint or --gemini-base-url, not both", file=sys.stderr)
+        return 2
     if args.endpoint:
         cfg.driver = _endpoint_spec(args.endpoint, args.model, args.api_key_env, args.context_window)
+    elif args.gemini_base_url:
+        cfg.driver = _gemini_spec(args.gemini_base_url, args.model, args.api_key_env)
     elif args.pilot:
         cfg.driver = args.pilot
 

@@ -156,6 +156,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
+    os.makedirs(os.path.dirname(_store_path()), exist_ok=True)
     tmp = _store_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2)
