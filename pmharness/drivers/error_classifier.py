@@ -164,6 +164,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
             # Relay 401 "blocked by upstream" is not a rejected local key.
             if is_upstream_provider_block(message):
                 return ErrorClass.RETRYABLE
+            # A refused request is not a rejected key.
+            if any(p in msg for p in _POLICY_PATTERNS):
+                return ErrorClass.FATAL
             return ErrorClass.AUTH
         if http_status == 413:
             return ErrorClass.CONTEXT_OVERFLOW
