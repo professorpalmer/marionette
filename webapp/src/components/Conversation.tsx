@@ -2,6 +2,7 @@ import { METADATA_JOBS_FIELDS, useSharedJobMetadataFields, metadataJobs } from '
 import { inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity } from "./conversation/inputDraft";
+import { restoredPreEditDraft, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
 import type { SessionViewport, TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, type SetStateAction } from "react";
 import { api, type Config, type InputReceipt, type InputDocument, type InputSubmission, type QueueRecovery, type ReasoningEffort, type ServerQueueItem } from "../lib/api";
@@ -975,6 +976,7 @@ export default function Conversation({
   const [selectedSlashIndex, setSelectedSlashIndex] = useState<number>(0);
 
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const preEditDraftRef = useRef<PreEditDraft>(null);
   const [editNotice, setEditNotice] = useState<string | null>(null);
   const [canRevertEdit, setCanRevertEdit] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
@@ -2482,6 +2484,7 @@ export default function Conversation({
     if (editBusy) return;
     const userOrdinal = userOrdinalBeforeIndex(items, idx);
     const busyEdit = composerBusy;
+    const editOpen = editingIndex !== null || canRevertEdit;
     if (busyEdit) {
       setEditNotice(EDIT_BUSY_PROGRESS_NOTICE);
     }
@@ -2503,6 +2506,12 @@ export default function Conversation({
         }
         setItems((prev) => prev.slice(0, result.truncateToIndex));
         setEditingIndex(result.truncateToIndex);
+        preEditDraftRef.current = stashPreEditDraft(
+          preEditDraftRef.current,
+          activeSessionId || "",
+          composerInputRef.current,
+          editOpen,
+        );
         setInput(result.prefill);
         setCanRevertEdit(true);
         setEditNotice(result.notice);
@@ -2532,7 +2541,8 @@ export default function Conversation({
         setItems(restored);
         writeTranscriptCache(activeSessionId || "", restored);
         setEditingIndex(null);
-        setInput("");
+        setInput(restoredPreEditDraft(preEditDraftRef.current, activeSessionId || ""));
+        preEditDraftRef.current = null;
         setCanRevertEdit(false);
         setEditNotice(null);
         if (res.workspace_restored) {
@@ -2553,7 +2563,8 @@ export default function Conversation({
       return;
     }
     setEditingIndex(null);
-    setInput("");
+    setInput(restoredPreEditDraft(preEditDraftRef.current, activeSessionId || ""));
+    preEditDraftRef.current = null;
     setEditNotice(null);
   };
 
@@ -3901,6 +3912,7 @@ export default function Conversation({
     // After a rewind-edit, clear ALL edit chrome and start a fresh turn.
     // Lingering Revert? after send looked like a stuck dead turn.
     const resubmitEdit = editingIndex !== null || canRevertEdit;
+    preEditDraftRef.current = null;
     setEditingIndex(null);
     setCanRevertEdit(false);
     setEditNotice(null);

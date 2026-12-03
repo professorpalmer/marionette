@@ -138,6 +138,7 @@ export default function StatusBar({ update, needsModel = false, leftOpen, rightO
   const [toast, setToast] = useState<{
     id: number;
     message: string;
+    tone?: "ok";
     actionLabel?: string;
     actionEvent?: string;
   } | null>(null);
@@ -212,13 +213,14 @@ export default function StatusBar({ update, needsModel = false, leftOpen, rightO
     let lastId = 0;
     const onToast = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      let next: { id: number; message: string; actionLabel?: string; actionEvent?: string } | null = null;
+      let next: { id: number; message: string; tone?: "ok"; actionLabel?: string; actionEvent?: string } | null = null;
       if (typeof detail === "string" && detail) {
         next = { id: ++lastId, message: detail };
       } else if (detail && typeof detail === "object" && typeof detail.message === "string" && detail.message) {
         next = {
           id: ++lastId,
           message: detail.message,
+          tone: detail.tone === "ok" ? "ok" : undefined,
           actionLabel: typeof detail.actionLabel === "string" ? detail.actionLabel : undefined,
           actionEvent: typeof detail.actionEvent === "string" ? detail.actionEvent : undefined,
         };
@@ -510,7 +512,11 @@ export default function StatusBar({ update, needsModel = false, leftOpen, rightO
       </div>
       <div className="status-bar-cluster status-bar-cluster-end">
       {toast && (
-        <span className="flex items-center gap-1.5 min-w-0 max-w-[40ch] px-2 py-0.5 rounded bg-warn/10 border border-warn/30 text-warn/90">
+        <span
+          role="status"
+          data-tone={toast.tone || "warn"}
+          className={`flex items-center gap-1.5 min-w-0 max-w-[64ch] px-2 py-0.5 rounded border ${toast.tone === "ok" ? "bg-good/10 border-good/30 text-good/90" : "bg-warn/10 border-warn/30 text-warn/90"}`}
+        >
           <span className="truncate" title={toast.message}>{toast.message}</span>
           {toast.actionLabel && toast.actionEvent ? (
             <button

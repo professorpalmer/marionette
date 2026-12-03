@@ -67,7 +67,7 @@ describe("Settings shell search", () => {
   it("Escape clears the search first and closes Settings second", () => {
     const { pages, search, onClose } = renderShell();
     fireEvent.change(search, { target: { value: "vault" } });
-    expect(pages()).toEqual(["General", "Archived chats"]);
+    expect(pages()).toEqual(["General", "Archived chats", "Advanced"]);
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveValue("");
     expect(pages()).toEqual(NAV.map((item) => item.label));
@@ -87,7 +87,7 @@ describe("Settings shell search", () => {
 
 describe("matchSettingsPages", () => {
   it.each([
-    ["sign in", ["Accounts"]],
+    ["sign in", ["Accounts", "Safety"]],
     ["llama.cpp", ["Local Models"]],
     ["output style", ["General"]],
     ["encrypted", ["Safety"]],
@@ -95,7 +95,7 @@ describe("matchSettingsPages", () => {
     ["hooks", ["Advanced"]],
     ["puppetmaster", ["About"]],
     ["unarchive", ["Archived chats"]],
-    ["pilot picker", ["Models"]],
+    ["pilot picker", ["Models", "Local Models"]],
     ["time", ["Safety", "Advanced"]],
     ["on", ["Accounts", "Plugins"]],
   ])("%s finds %j", (query, labels) => {

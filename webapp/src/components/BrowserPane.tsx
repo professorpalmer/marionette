@@ -309,9 +309,12 @@ export default function BrowserPane({ sessionId = "" }: { sessionId?: string }) 
             >
               <span className="truncate flex-1 pr-3">{displayTitle}</span>
               <button
+                type="button"
+                title="Close tab"
+                aria-label={`Close ${displayTitle}`}
                 onClick={(e) => closeTab(tab.id, e)}
                 className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded-md hover:bg-panel2 hover:text-txt transition
-                  ${isActive ? "text-muted" : "opacity-0 group-hover:opacity-100 text-faint"}`}
+                  ${isActive ? "text-muted" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-faint"}`}
               >
                 <X size={10} />
               </button>

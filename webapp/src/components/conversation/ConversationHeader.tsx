@@ -78,7 +78,7 @@ export default function ConversationHeader({
         ...dragRegion,
       }}
     >
-      <span className="flex items-center gap-2 select-none flex-1 min-w-0" style={noDrag}>
+      <span className="flex items-center gap-2 select-none min-w-0" style={noDrag}>
         <span className="font-semibold text-ui-12 text-txt/90 tracking-tight truncate min-w-0" data-testid="header-session-title" title={heading.title || undefined}>
           {heading.title || "Marionette"}
         </span>
@@ -90,12 +90,14 @@ export default function ConversationHeader({
           </span>
         ) : null}
         {heading.branch ? (
-          <span className="text-faint text-ui-11 shrink-0 max-w-[30%] min-w-0 hidden min-[520px]:inline-flex items-center gap-1" data-testid="header-branch">
+          <span className="text-faint text-ui-11 shrink-0 max-w-[30%] min-w-0 hidden min-[520px]:inline-flex items-center gap-1" data-testid="header-branch" title={heading.branch}>
             <GitBranch size={10} aria-hidden className="shrink-0" />
             <span className="truncate">{heading.branch}</span>
           </span>
         ) : null}
       </span>
+      {/* The empty part of the header moves the window. */}
+      <span className="flex-1 self-stretch" aria-hidden data-testid="header-drag-space" />
       <div className="shrink-0 flex items-center gap-2 max-w-[55%] min-w-0" style={noDrag}>
         {recoveryAction ? (
           <button

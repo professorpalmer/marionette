@@ -19,10 +19,12 @@ export default function SkillsPane({ embedded = false }: { embedded?: boolean })
   const [newSkillBody, setNewSkillBody] = useState("");
   const [formError, setFormError] = useState("");
 
+  // A failed read is not an empty list: say so until the next good read.
+  const [loadFailed, setLoadFailed] = useState(false);
   const refresh = () => Promise.all([
-    api.skills().then(setSkills).catch(() => {}),
-    api.rules().then(setRules).catch(() => {}),
-  ]);
+    api.skills().then(setSkills),
+    api.rules().then(setRules),
+  ]).then(() => setLoadFailed(false), () => setLoadFailed(true));
   usePolling(refresh, 5000);
 
   const distill = async () => {
@@ -33,6 +35,8 @@ export default function SkillsPane({ embedded = false }: { embedded?: boolean })
       const ru = r.rules?.status === "proposed" ? `rules: ${r.rules.proposed?.length || 0}` : `rules: ${r.rules?.status || "none"}`;
       setMsg(`Distilled -- ${sk}, ${ru}`);
       await refresh();
+    } catch {
+      setMsg("Distill did not finish. Try again.");
     } finally { setBusy(""); }
   };
   // The backend answers HTTP 200 {ok:false} when a slug can't be found, so a
@@ -192,7 +196,7 @@ export default function SkillsPane({ embedded = false }: { embedded?: boolean })
 
         <div>
           <div className="uppercase tracking-wider text-ui-10 text-faint mb-1 px-1">Active ({active.length})</div>
-          {active.length === 0 && <div className="text-faint text-ui-10 px-1">No active skills yet. Distill a finished session to propose one.</div>}
+          {active.length === 0 && <div className="text-faint text-ui-10 px-1">{loadFailed ? "Could not read skills. The next try is in a few seconds." : "No active skills yet. Distill a finished session to propose one."}</div>}
           {active.map((s) => (
             <div key={s.slug} className="border border-edge rounded-lg p-2 bg-panel2/40 mb-1.5">
               <div className="flex items-center gap-2">
@@ -224,7 +228,7 @@ export default function SkillsPane({ embedded = false }: { embedded?: boolean })
 
         <div>
           <div className="uppercase tracking-wider text-ui-10 text-faint mb-1 px-1">Active rules ({activeRules.length})</div>
-          {activeRules.length === 0 && <div className="text-faint text-ui-10 px-1">No active rules yet.</div>}
+          {activeRules.length === 0 && <div className="text-faint text-ui-10 px-1">{loadFailed ? "Could not read rules. The next try is in a few seconds." : "No active rules yet."}</div>}
           {activeRules.map((r) => (
             <div key={r.slug} className="border border-edge rounded-lg p-2 bg-panel2/40 mb-1.5 flex items-center gap-2">
               <span className="text-txt text-ui-11 flex-1">{r.text}</span>

@@ -35,7 +35,9 @@ export const NAV: readonly NavItem[] = [
     label: "Local Models",
     icon: HardDrive,
     keywords: "local llama.cpp managed this machine download endpoint url remote service "
-      + "display name model id context tokens api key discovered model",
+      + "display name model id context tokens api key discovered model "
+      + "hardware server pilot picker unload after inactivity idle downloaded files remove delete "
+      + "no saved servers test tool calling",
   },
   {
     id: "general",
@@ -45,7 +47,9 @@ export const NAV: readonly NavItem[] = [
       + "opt-ins auto-distill hash-anchored edits review edits auto-verify edits jev turn judgment "
       + "compact residual compaction catalog hybrid summary vault output style simplified technical english ste "
       + "project folder state folder repository "
-      + "voice dictation dictate microphone mic speech to text whisper language send by voice",
+      + "voice dictation dictate microphone mic speech to text whisper language send by voice "
+      + "review edits before they apply check edits propose skills after a task jev skill choice "
+      + "summary and handle index keep after compact",
   },
   {
     id: "safety",
@@ -53,7 +57,9 @@ export const NAV: readonly NavItem[] = [
     icon: ShieldCheck,
     keywords: "use my chrome login browser profile cookies full-auto guard dangerous commands command timeout "
       + "max investigation steps reply output cap per-turn tool-call cap token ceiling worker reasoning "
-      + "encrypted sessions encryption recovery code device access grants revoke",
+      + "encrypted sessions encryption recovery code device access grants revoke "
+      + "full-auto token limit seconds model steps per message tool calls per turn reply length limit "
+      + "worker token limit block dangerous commands use my chrome sign-ins",
   },
   {
     id: "notifications",
@@ -79,13 +85,15 @@ export const NAV: readonly NavItem[] = [
     icon: Wrench,
     keywords: "live ui vite hmr hot reload self dev schedules cron timezone daemon lifecycle hooks events command "
       + "chat archive ingest archived sessions compact ingested transcripts agent memory facts preferences "
-      + "skills rules learned wiki graph portable-llm-wiki api base token",
+      + "skills rules learned wiki graph portable-llm-wiki api base token "
+      + "add a hook remove wiki connection disconnect archived chats in the vault serve the ui from vite "
+      + "relaunch marionette restart skills and rules",
   },
   {
     id: "about",
     label: "About",
     icon: Info,
-    keywords: "version release commit checkout puppetmaster update check for updates release notes",
+    keywords: "marionette version release commit checkout puppetmaster update check for updates release notes",
   },
 ];
 

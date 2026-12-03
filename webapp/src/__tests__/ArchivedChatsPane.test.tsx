@@ -29,7 +29,7 @@ it("says so when no chat is archived", async () => {
   vi.mocked(api.sessionsBank).mockResolvedValue([live]);
   render(<ArchivedChatsPane onOpenSession={() => {}} />);
   expect(await screen.findByTestId("archived-chats-empty")).toHaveTextContent("No archived chats.");
-  expect(api.sessionsBank).toHaveBeenCalledWith({ limit: 500 });
+  expect(api.sessionsBank).toHaveBeenCalledWith({ limit: 500, archivedOnly: true });
 });
 
 it("opens a chat through the rail switch and closes Settings", async () => {
@@ -63,4 +63,13 @@ it("keeps the row and says why when unarchive fails", async () => {
   await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Unarchive" })[0]); });
   expect(screen.getAllByTestId("archived-chat-row")).toHaveLength(2);
   expect(screen.getByText(/Archive restore failed/)).toBeInTheDocument();
+});
+
+it("reads again after a failed read", async () => {
+  vi.mocked(api.sessionsBank).mockRejectedValueOnce(new Error("backend restart"));
+  vi.mocked(api.sessionsBank).mockResolvedValueOnce([]);
+  render(<ArchivedChatsPane onOpenSession={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("archived-chats-empty")).toBeInTheDocument();
+  expect(api.sessionsBank).toHaveBeenCalledTimes(2);
 });

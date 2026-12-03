@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExter
 import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { measureAfterCommit } from "../lib/virtualRowMeasure";
 import { visibleCommand } from "../lib/visibleCommand";
+import { copyText } from "../lib/copyText";
 import { ChevronRight, Loader2, ChevronDown, ChevronUp, Play, Copy, Check, Pencil, RefreshCw, History, Share2, CheckCircle2, XCircle, Eye, Shield, FileText, AlertTriangle, Minimize2, Repeat } from "lucide-react";
 import { EditDiffCounts, EditDiffPatch, parseEditDiff } from "./conversation/EditDiff";
 import { SwarmWorkerRows } from "./conversation/SwarmWorkerRows";
@@ -3753,11 +3754,10 @@ function FencedCodeBlock({ className, children, ...props }: any) {
     ? lookupLiveCommand(codeText, commandIndexVersion)
     : null;
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(codeText);
+  const handleCopy = () => copyText(codeText, () => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
-  };
+  });
 
   const revealLiveCommand = (e: React.MouseEvent) => {
     if (!liveCommand) return;
@@ -3819,8 +3819,9 @@ function FencedCodeBlock({ className, children, ...props }: any) {
       )}
       <button
         onClick={handleCopy}
-        className="absolute right-2 top-2 p-1 rounded bg-panel2/80 hover:bg-panel2 text-faint hover:text-muted border border-edge opacity-0 group-hover/code:opacity-100 transition-opacity"
+        className="absolute right-2 top-2 p-1 rounded bg-panel2/80 hover:bg-panel2 text-faint hover:text-muted border border-edge opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100 transition-opacity"
         title="Copy code"
+        aria-label="Copy code"
       >
         {copied ? <Check size={12} className="text-good" /> : <Copy size={12} />}
       </button>
@@ -3854,6 +3855,7 @@ function MarkdownLink({ href, children }: any) {
       href={href}
       onClick={open}
       onAuxClick={(e) => { if (e.button === 1) open(e); }}
+      title={href}
       className="text-accent/90 no-underline hover:underline underline-offset-2 decoration-accent/40 cursor-pointer break-words"
     >
       {children}
@@ -4237,11 +4239,10 @@ function Bubble({
     }
   }, [displayedText, msg.workerStream]);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(displayedText);
+  const handleCopy = () => copyText(displayedText, () => {
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
-  };
+  });
 
   // A swarm worker's live token stream: a compact, height-capped, auto-scrolling
   // preview (fades older lines at the top) instead of an unbounded bubble. It is
@@ -4274,15 +4275,28 @@ function Bubble({
           <span className="text-ui-10 uppercase tracking-wider text-faint px-1 select-none font-semibold mt-1">you</span>
         )}
         <div className="flex items-center gap-1.5 min-w-0 max-w-[85%] relative pr-1">
-          {onEdit && (
+          <div className="absolute right-full top-1/2 -translate-y-1/2 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <button
-              onClick={onEdit}
-              className="p-1 rounded hover:bg-panel2 text-faint hover:text-muted opacity-0 group-hover:opacity-100 transition-opacity border border-transparent hover:border-edge absolute left-[-26px] top-1/2 -translate-y-1/2"
-              title="Edit message"
+              type="button"
+              onClick={handleCopy}
+              className="p-1 rounded hover:bg-panel2 text-faint hover:text-muted border border-transparent hover:border-edge"
+              title="Copy message"
+              aria-label="Copy message"
             >
-              <Pencil size={12} />
+              {copied ? <Check size={12} className="text-good" /> : <Copy size={12} />}
             </button>
-          )}
+            {onEdit && (
+              <button
+                type="button"
+                onClick={onEdit}
+                className="p-1 rounded hover:bg-panel2 text-faint hover:text-muted border border-transparent hover:border-edge"
+                title="Edit message"
+                aria-label="Edit message"
+              >
+                <Pencil size={12} />
+              </button>
+            )}
+          </div>
           <div className={`transcript-msg-body select-text font-normal rounded-xl px-3 py-1 min-w-0 max-w-full text-ui-13 leading-relaxed whitespace-pre-wrap break-words border transition-colors ${
             isEditing
               ? "bg-accent/10 text-txt border-accent"
@@ -4327,12 +4341,13 @@ function Bubble({
         )}
         
         {/* Assistant copy & regenerate buttons */}
-        <div className="absolute right-0 top-0.5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 select-none">
+        <div className="absolute right-0 top-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1 select-none">
           {onRegenerate && (
             <button
               onClick={onRegenerate}
               className="p-1 rounded hover:bg-panel2 text-faint hover:text-muted transition border border-transparent hover:border-edge"
               title="Regenerate response"
+              aria-label="Regenerate response"
             >
               <RefreshCw size={13} />
             </button>
@@ -4341,6 +4356,7 @@ function Bubble({
             onClick={handleCopy}
             className="p-1 rounded hover:bg-panel2 text-faint hover:text-muted transition border border-transparent hover:border-edge"
             title="Copy message"
+            aria-label="Copy message"
           >
             {copied ? <Check size={13} className="text-good" /> : <Copy size={13} />}
           </button>
@@ -4442,6 +4458,7 @@ function ActionCard({
   const suppressed = isGateSuppressed(card);
   const isErr = (!!card.result?.error || nonZeroExit) && !suppressed;
   const { linkKind, value: goalValue } = classifyActionGoal(card.kind || "", rawGoal);
+  const goalTip = goalValue.length > 500 ? `${goalValue.slice(0, 500)}...` : goalValue;
   const commandJobId = String(card.result?.job_id || "").trim();
   const commandCardId = String(card.id || "").trim();
   const commandRevealId = commandJobId || commandCardId || goalValue;
@@ -4540,16 +4557,16 @@ function ActionCard({
                 linkKind === "file"
                   ? `Open ${goalValue}`
                   : linkKind === "url"
-                  ? "Open in browser"
+                  ? `Open in browser: ${goalTip}`
                   : linkKind === "image"
                   ? "View image"
                   : linkKind === "workspace"
-                  ? "Open workspace"
+                  ? `Open workspace: ${goalTip}`
                   : linkKind === "job"
                   ? "Open in Jobs"
                   : linkKind === "spill"
                   ? "Open spilled output"
-                  : "Reveal command output"
+                  : `Reveal command output: ${goalTip}`
               }
             >
               {goalPreview}

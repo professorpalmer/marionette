@@ -274,7 +274,7 @@ it.each(['archive', 'delete'])('keeps a removed row out when a pre-%s list arriv
     await act(async () => { fireEvent.click(screen.getByText('Archive', { exact: true })); });
   } else {
     fireEvent.click(screen.getAllByTitle('Delete session')[0]);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Yes', exact: true })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Yes, delete the session' })); });
     expect(api.deleteSession).toHaveBeenCalledWith(removable.id);
   }
   await act(async () => { stale.resolve([old, removable]); });
@@ -441,4 +441,21 @@ it('keeps archived chats out of the rail and shows one again after an unarchive 
   vi.mocked(api.sessions).mockResolvedValue([{ ...old, active: false }, { ...created, active: true }]);
   await act(async () => { window.dispatchEvent(new Event(SESSION_UNARCHIVED_EVENT)); });
   expect(await screen.findByRole('button', { name: 'Current', exact: true })).toBeInTheDocument();
+});
+
+it('asks before a session delete and puts the focus on No', async () => {
+  const removable = { ...created, id: 'remove-me', title: 'Remove me' };
+  writeSWRCache('workspace', { repo: '/workspace', recents: [], is_git: false });
+  writeSWRCache('sessions:/workspace', [old, removable]);
+  vi.mocked(api.getWorkspace).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(api.sessions).mockResolvedValue([old, removable]);
+  render(<LeftRail jobsRefresh={0} />);
+  await screen.findByRole('button', { name: removable.title });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Delete session' })[0]);
+  expect(screen.getByText('Delete?')).toBeInTheDocument();
+  const keep = screen.getByRole('button', { name: 'No, keep the session' });
+  expect(keep).toHaveFocus();
+  fireEvent.click(keep);
+  expect(api.deleteSession).not.toHaveBeenCalled();
+  expect(screen.queryByText('Delete?')).toBeNull();
 });

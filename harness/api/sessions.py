@@ -666,10 +666,12 @@ def get_sessions_list(qs: dict, svc: SessionServices) -> tuple[int, Any]:
             limit = int((qs.get("limit", ["50"])[0] or "50"))
         except ValueError:
             limit = 50
+        archived_flag = (qs.get("archived", [""])[0] or "").strip().lower()
         return 200, svc.sessions.list_bank(
             query=query,
             limit=limit,
             state_dir=svc.sessions_state_dir(),
+            archived_only=archived_flag in ("1", "true", "yes", "on"),
         )
     repo_override = (qs.get("repo", [""])[0] or "").strip()
     root = repo_override or (svc.cfg.repo or "")

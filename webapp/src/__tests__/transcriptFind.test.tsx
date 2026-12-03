@@ -71,6 +71,7 @@ function Harness({ items }: { items: Item[] }) {
       <input aria-label="other pane editor" />
       <div ref={columnRef} className="chat-column">
         {findBar}
+        <textarea aria-label="composer" />
         <div ref={feedRef}>
           <TranscriptList
             items={items} status="done" compactingStatus={null} editingIndex={null} auto={false} plan={false}
@@ -104,6 +105,18 @@ describe("Cmd/Ctrl+F in chat", () => {
     expect(screen.getByTestId("transcript-find-status")).toHaveTextContent("No results");
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByTestId("transcript-find")).toBeNull();
+  });
+
+  it("gives the keyboard back to the composer when Escape closes the bar", () => {
+    render(<Harness items={ITEMS} />);
+    const composer = screen.getByRole("textbox", { name: "composer" });
+    composer.focus();
+    act(() => { fireEvent.keyDown(composer, { key: "f", metaKey: true }); });
+    const input = screen.getByRole("textbox", { name: "Find in chat" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("transcript-find")).toBeNull();
+    expect(document.activeElement).toBe(composer);
   });
 
   it("leaves Cmd/Ctrl+F to other panes' editors", () => {

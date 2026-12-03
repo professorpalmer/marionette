@@ -30,6 +30,14 @@ export function useTranscriptFind(
     setOpen(false);
     clearFindHighlights();
   }, []);
+  // Where the keyboard was before the bar took it. Escape gives it back.
+  const focusBeforeFind = useRef<HTMLElement | null>(null);
+  const closeFromBar = useCallback(() => {
+    close();
+    const back = focusBeforeFind.current;
+    focusBeforeFind.current = null;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+  }, [close]);
   const step = useCallback(
     (delta: 1 | -1) => setActive((a) => stepMatch(a, matches.length, delta)),
     [matches.length],
@@ -59,6 +67,10 @@ export function useTranscriptFind(
       const key = e.key.toLowerCase();
       if (key === "f" && !e.shiftKey && ownsFindShortcut(e.target, columnRef.current)) {
         e.preventDefault();
+        const focused = document.activeElement;
+        if (!open && focused instanceof HTMLElement && focused !== document.body) {
+          focusBeforeFind.current = focused;
+        }
         setOpen(true);
         setFocusNonce((n) => n + 1);
       } else if (key === "g" && open) {
@@ -124,7 +136,7 @@ export function useTranscriptFind(
       active={hit ? active : -1}
       total={matches.length}
       onStep={step}
-      onClose={close}
+      onClose={closeFromBar}
       focusNonce={focusNonce}
       rightInset={rightInset}
     />

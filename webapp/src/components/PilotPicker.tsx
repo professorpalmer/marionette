@@ -382,7 +382,9 @@ export default function PilotPicker({
                 <Popover.Close className="sr-only">Close model picker</Popover.Close>
                 <div ref={listRef} id={`${optionIdBase}-list`} role="listbox" aria-label="Models" className="max-h-[340px] overflow-y-auto">
                   {!hasRows ? (
-                    <div className="px-3 py-2 text-ui-11 text-faint">No matching models</div>
+                    <div className="px-3 py-2 text-ui-11 text-faint">
+                      {query.trim() ? "No matching models" : "No models yet. Add a provider in Settings > Accounts."}
+                    </div>
                   ) : (
                     <>
                       {organized.current && renderRow(organized.current)}

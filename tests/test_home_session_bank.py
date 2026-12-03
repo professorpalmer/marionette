@@ -197,6 +197,23 @@ def test_list_bank_chrono_and_query(tmp_path):
     assert filtered[0]["id"] == b["id"]
 
 
+def test_list_bank_archived_only_filters_before_the_limit(tmp_path):
+    store = SessionStore(str(tmp_path / "harness_sessions.json"))
+    old = store.create("Old archived", repo="/a", workspace_root="/a")
+    newer = [store.create("Newer %d" % i, repo="/a", workspace_root="/a") for i in range(3)]
+    with store._lock:
+        for s in store._sessions:
+            s["created"] = 100.0 if s["id"] == old["id"] else 200.0
+        store._save()
+    store.archive(old["id"], True)
+
+    # The newest rows fill the limit, so a filter after the cut finds nothing.
+    assert [row["id"] for row in store.list_bank(limit=2) if row.get("archived")] == []
+    archived = store.list_bank(limit=2, archived_only=True)
+    assert [row["id"] for row in archived] == [old["id"]]
+    assert len(newer) == 3
+
+
 def test_handle_session_relocate_api(monkeypatch, tmp_path):
     proj = tmp_path / "target"
     proj.mkdir()

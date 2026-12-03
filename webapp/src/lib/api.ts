@@ -1882,10 +1882,11 @@ export const api = {
       : "/api/sessions";
     return getJSON<Session[]>(path);
   },
-  sessionsBank: (opts?: { query?: string; limit?: number }) => {
+  sessionsBank: (opts?: { query?: string; limit?: number; archivedOnly?: boolean }) => {
     const params = new URLSearchParams({ all: "1" });
     if (opts?.query) params.set("q", opts.query);
     if (opts?.limit != null) params.set("limit", String(opts.limit));
+    if (opts?.archivedOnly) params.set("archived", "1");
     return getJSON<Session[]>(`/api/sessions?${params.toString()}`);
   },
   /** FTS5 session recall (Wave D). Empty query returns [] without calling the API. */

@@ -68,6 +68,13 @@ describe("EditorTabStrip", () => {
     expect(screen.getByText("readme.md")).toBeTruthy();
   });
 
+  it("names each close button after its file", () => {
+    const { onCloseTab } = renderStrip();
+    fireEvent.click(screen.getByRole("button", { name: "Close readme.md" }));
+    expect(onCloseTab).toHaveBeenCalledWith("docs/readme.md");
+    expect(screen.getByRole("button", { name: "Close a.ts" })).toHaveAttribute("title", "Close tab");
+  });
+
   it("selects chat or a file tab on click", () => {
     const { onSelectTab } = renderStrip();
 

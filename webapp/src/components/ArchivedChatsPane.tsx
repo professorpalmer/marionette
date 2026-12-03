@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Session } from "../lib/api";
 import { SESSION_UNARCHIVED_EVENT, requestSessionSwitch, sessionAge, workspaceName } from "../lib/sessionNav";
 import { displaySessionListTitle } from "../lib/sessionTitle";
-import { SETTINGS_PRIMARY_BUTTON, SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout";
+import { SETTINGS_PRIMARY_BUTTON, SETTINGS_QUIET_BUTTON, SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout";
 
 // The bank endpoint caps a listing at 500 rows.
 const BANK_LIMIT = 500;
@@ -29,9 +29,12 @@ export default function ArchivedChatsPane({ onOpenSession }: { onOpenSession: ()
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
 
+  // Each read has a number. A reply from an older read is dropped.
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    api.sessionsBank({ limit: BANK_LIMIT })
+    setListing({ kind: "loading" });
+    api.sessionsBank({ limit: BANK_LIMIT, archivedOnly: true })
       .then((rows) => {
         if (cancelled) return;
         const archived = (Array.isArray(rows) ? rows : [])
@@ -43,7 +46,7 @@ export default function ArchivedChatsPane({ onOpenSession }: { onOpenSession: ()
         if (!cancelled) setListing({ kind: "error", message: errorText(err) });
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
 
   const open = (sessionId: string) => {
     requestSessionSwitch(sessionId);
@@ -76,7 +79,14 @@ export default function ArchivedChatsPane({ onOpenSession }: { onOpenSession: ()
       <SettingsGroup>
         {listing.kind === "loading" ? <SettingsRow label="Reading archived chats..." /> : null}
         {listing.kind === "error" ? (
-          <SettingsRow label={<span className="text-risk">Could not read sessions: {listing.message}</span>} />
+          <SettingsRow
+            label={<span className="text-risk">Could not read sessions: {listing.message}</span>}
+            control={(
+              <button type="button" className={SETTINGS_QUIET_BUTTON} onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </button>
+            )}
+          />
         ) : null}
         {listing.kind === "ready" && listing.rows.length === 0 ? (
           <SettingsRow label="No archived chats." testId="archived-chats-empty" />
