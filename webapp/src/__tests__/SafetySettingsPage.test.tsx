@@ -107,6 +107,24 @@ describe("Safety settings page", () => {
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
+  it("shows the value that the server saved, not the typed one", async () => {
+    mockUpdate.mockImplementationOnce(async () => ({ ...sample, workerTokenBudget: "250000" }));
+    await mount();
+    const field = screen.getByRole("textbox", { name: "Worker token limit" });
+    fireEvent.change(field, { target: { value: "1000" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ workerTokenBudget: "1000" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Worker token limit" })).toHaveValue("250000"));
+  });
+
+  it("puts the saved value back in an emptied field", async () => {
+    await mount();
+    const field = screen.getByRole("textbox", { name: "Tool calls per turn" });
+    fireEvent.change(field, { target: { value: "" } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue("25");
+  });
+
   it("writes worker reasoning from the select", async () => {
     await mount();
     fireEvent.change(screen.getByRole("combobox", { name: "Worker reasoning" }), { target: { value: "high" } });
@@ -119,7 +137,7 @@ describe("Safety settings page", () => {
     const field = screen.getByRole("textbox", { name: "Tool calls per turn" });
     fireEvent.change(field, { target: { value: "-3" } });
     fireEvent.blur(field);
-    expect(await row("safety-pilotToolBudget").findByRole("alert")).toHaveTextContent("Invalid pilotToolBudget");
+    expect(await row("safety-pilotToolBudget").findByRole("alert")).toHaveTextContent("Enter a whole number, for example 25.");
   });
 
   it("shows a load line before the first settings arrive", async () => {

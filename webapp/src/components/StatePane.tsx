@@ -1,3 +1,4 @@
+import { showToast } from "../lib/harnessToast";
 import { usePolling } from "../lib/usePolling";
 import { IDLE_POLL_MS } from "../lib/appActivity";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -227,6 +228,7 @@ export default function StatePane({ artifacts, networkEnabled = true }: {
       await revalidateWiki();
     } catch (err) {
       console.error(err);
+      showToast("Could not disconnect the wiki. Try again.");
     }
   };
 

@@ -5,6 +5,7 @@ import { SESSION_UNARCHIVED_EVENT, SWITCH_SESSION_EVENT, eventDetailString } fro
 import { api, type Workspace, type WorkspaceInfo, type Session } from "../lib/api";
 import { seedSessionPilots } from "../lib/sessionConfig";
 import { dispatchConfigChanged } from "../lib/configChangedEvent";
+import { showToast } from "../lib/harnessToast";
 import { useCodegraphIndexPoll } from "../lib/useCodegraphIndexPoll";
 import { Menu } from "@base-ui/react/menu";
 import { MenuPanel, MenuRoot, pointAnchor } from "./ui/overlay";
@@ -501,9 +502,7 @@ export default function LeftRail({
     dispatchProjectSwitching(panelSwitching);
   }, [panelSwitching]);
 
-  const toast = (msg: string) => {
-    window.dispatchEvent(new CustomEvent("harness-toast", { detail: msg }));
-  };
+  const toast = showToast;
 
   const notifySessionActivationBlocked = (err: unknown): boolean => {
     if (!isLeaseExhaustedError(err)) return false;
@@ -584,14 +583,14 @@ export default function LeftRail({
       if (isLeaseExhaustedError(res)) {
         notifySessionActivationBlocked(res);
       } else if (!options?.quiet) {
-        alert("Failed to open directory");
+        toast("Could not open the folder.");
       }
       return { ok: false };
     } catch (err: unknown) {
       if (scope !== sessionScopeGeneration.current) return { ok: false };
       setSessionLoadStates((prev) => ({ ...prev, [path]: "open-error" }));
       if (!notifySessionActivationBlocked(err) && !options?.quiet) {
-        alert("Error opening directory: " + (err instanceof Error ? err.message : String(err)));
+        toast(`Could not open the folder: ${err instanceof Error ? err.message : String(err)}`);
       }
       return { ok: false };
     } finally {
@@ -755,7 +754,7 @@ export default function LeftRail({
           : name.startsWith("pmedit-")
             ? "edit"
             : "linked";
-        toast(`Opened ${kind} worktree · ${name}`);
+        toast(`Opened ${kind} worktree · ${name}`, "ok");
       }
     } finally {
       setSwapping(null);
@@ -1180,7 +1179,7 @@ export default function LeftRail({
           "text/markdown",
         );
       }
-      toast(`Exported ${format.toUpperCase()} · ${id}`);
+      toast(`Exported ${format.toUpperCase()} · ${id}`, "ok");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Export failed";
       toast(msg);
@@ -1189,7 +1188,7 @@ export default function LeftRail({
 
   const handleCopyTranscriptId = async (sid: string) => {
     const ok = await copyTranscriptId(sid);
-    toast(ok ? `Copied transcript ID ${sid}` : "Could not copy transcript ID");
+    toast(ok ? `Copied transcript ID ${sid}` : "Could not copy transcript ID", ok ? "ok" : "warn");
   };
 
   const handleContextMenu = (e: React.MouseEvent, s: Pick<Session, "id" | "title" | "title_user" | "forked_from" | "archived">) => {
@@ -1917,7 +1916,12 @@ export default function LeftRail({
                               ) : null}
                               {confirmDeleteId === s.id ? (
                                 <div className="flex items-center gap-1 shrink-0 pr-0.5">
+                                  <span className="text-ui-10 text-muted">
+                                    {runners[s.id] === "running" ? "Stop and delete?" : "Delete?"}
+                                  </span>
                                   <button
+                                    type="button"
+                                    aria-label="Yes, delete the session"
                                     onClick={async () => {
                                       await handleDeleteSession(s.id);
                                       setConfirmDeleteId(null);
@@ -1927,6 +1931,9 @@ export default function LeftRail({
                                     Yes
                                   </button>
                                   <button
+                                    type="button"
+                                    autoFocus
+                                    aria-label="No, keep the session"
                                     onClick={() => setConfirmDeleteId(null)}
                                     className="text-ui-10 text-muted hover:underline"
                                   >
@@ -1941,6 +1948,7 @@ export default function LeftRail({
                                       setConfirmDeleteId(s.id);
                                     }}
                                     title="Delete session"
+                                    aria-label="Delete session"
                                     className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-0.5 rounded text-faint hover:text-risk hover:bg-panel2 motion-safe:transition-[opacity,color,background-color] shrink-0 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
                                   >
                                     <Trash2 size={11} />

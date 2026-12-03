@@ -89,11 +89,14 @@ export default function EditorTabStrip({
                   <span className="truncate">{filename}</span>
                 </button>
                 <button
+                  type="button"
+                  title="Close tab"
+                  aria-label={`Close ${filename}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     onCloseTab(t.path);
                   }}
-                  className="ml-2 p-0.5 rounded hover:bg-panel2 text-muted hover:text-txt opacity-60 group-hover:opacity-100 transition-opacity"
+                  className="ml-2 p-0.5 rounded hover:bg-panel2 text-muted hover:text-txt opacity-60 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
                 >
                   <X size={10} />
                 </button>

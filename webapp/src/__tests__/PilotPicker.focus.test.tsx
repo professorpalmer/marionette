@@ -33,6 +33,17 @@ async function openPicker() {
   return { trigger, filter };
 }
 
+describe("pilot model picker with no models", () => {
+  it("says where to add a provider, and keeps No matching models for a search", async () => {
+    render(<PilotPicker config={{ ...config, driver: "", models: [], model_labels: {} } as unknown as Config} sessionId="" />);
+    fireEvent.click(screen.getAllByRole("button")[0]!);
+    const filter = await screen.findByRole("combobox", { name: "Search models or providers" });
+    expect(screen.getByText("No models yet. Add a provider in Settings > Accounts.")).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "sol" } });
+    expect(screen.getByText("No matching models")).toBeInTheDocument();
+  });
+});
+
 describe("pilot model picker focus", () => {
   it("returns focus to the trigger after a pick with Enter", async () => {
     render(<><PilotPicker config={config} sessionId="s1" /><button type="button">Outside</button></>);

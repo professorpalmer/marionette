@@ -113,6 +113,7 @@ export default function LocalModelsSettingsPage() {
   const [selectedCatalogId, setSelectedCatalogId] = useState("");
   const [idleTimeout, setIdleTimeout] = useState("0");
   const [openEditors, setOpenEditors] = useState<Record<string, boolean>>({});
+  const [confirmRemove, setConfirmRemove] = useState<{ key: string; question: string; command: LocalModelCommand } | null>(null);
   const idleEdited = useRef(false);
   const idleEditRevision = useRef(0);
   const latestSnapshot = useRef<LocalModelsSnapshot | null>(null);
@@ -295,6 +296,26 @@ export default function LocalModelsSettingsPage() {
   const runtimePresent = runtimeStatus !== "absent";
   const externals = snapshot?.externals || [];
   const off = busy !== null;
+  const removeConfirm = (
+    <div className="flex flex-wrap items-center gap-3" data-testid="local-remove-confirm">
+      <span className="text-muted">{confirmRemove?.question}</span>
+      <button
+        type="button"
+        className="text-risk hover:underline text-ui-10 disabled:opacity-30"
+        disabled={off}
+        onClick={() => {
+          const pending = confirmRemove;
+          setConfirmRemove(null);
+          if (pending) void run(pending.command, "remove");
+        }}
+      >
+        Delete it
+      </button>
+      <button type="button" className={SETTINGS_QUIET_BUTTON} autoFocus onClick={() => setConfirmRemove(null)}>
+        Cancel
+      </button>
+    </div>
+  );
 
   const hardwareLine = [
     hardware?.platform_key || "unknown",
@@ -462,17 +483,19 @@ export default function LocalModelsSettingsPage() {
             label="Downloaded files"
             description="Delete the model file, the runtime, or both."
             control={(
-              <>
-                {modelPresent ? (
-                  <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => void run({ type: "remove", target: "model" }, "remove")}>Remove model</button>
-                ) : null}
-                {runtimePresent ? (
-                  <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => void run({ type: "remove", target: "runtime" }, "remove")}>Remove runtime</button>
-                ) : null}
-                {modelPresent && runtimePresent ? (
-                  <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => void run({ type: "remove", target: "all" }, "remove")}>Remove all</button>
-                ) : null}
-              </>
+              confirmRemove?.key === "downloads" ? removeConfirm : (
+                <>
+                  {modelPresent ? (
+                    <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => setConfirmRemove({ key: "downloads", question: "Delete the model file? A new download is necessary to use it again.", command: { type: "remove", target: "model" } })}>Remove model</button>
+                  ) : null}
+                  {runtimePresent ? (
+                    <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => setConfirmRemove({ key: "downloads", question: "Delete the runtime? A new download is necessary to use it again.", command: { type: "remove", target: "runtime" } })}>Remove runtime</button>
+                  ) : null}
+                  {modelPresent && runtimePresent ? (
+                    <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => setConfirmRemove({ key: "downloads", question: "Delete the model file and the runtime? A new download is necessary to use them again.", command: { type: "remove", target: "all" } })}>Remove all</button>
+                  ) : null}
+                </>
+              )
             )}
           />
         ) : null}
@@ -540,10 +563,11 @@ export default function LocalModelsSettingsPage() {
                   >
                     {editing ? "Hide context and sampling" : "Context and sampling"}
                   </button>
-                  <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => void run({ type: "remove", target: "all", endpoint_id: endpoint.id }, "remove")}>
+                  <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={off} onClick={() => setConfirmRemove({ key: `endpoint:${endpoint.id}`, question: "Delete this saved server from Marionette?", command: { type: "remove", target: "all", endpoint_id: endpoint.id } })}>
                     Delete
                   </button>
                 </div>
+                {confirmRemove?.key === `endpoint:${endpoint.id}` ? removeConfirm : null}
                 {editing ? (
                   <div id={`local-external-body-${endpoint.id}`} className="space-y-2 border-t border-edge/30 pt-2">
                     <div className="flex flex-wrap items-center gap-2">

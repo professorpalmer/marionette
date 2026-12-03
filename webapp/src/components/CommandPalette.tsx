@@ -85,6 +85,7 @@ export default function CommandPalette({
   const [sessions, setSessions] = useState<Session[]>([]);
   const [files, setFiles] = useState<string[]>([]);
   const [sessionHits, setSessionHits] = useState<SessionSearchHit[]>([]);
+  const [searching, setSearching] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
@@ -110,13 +111,16 @@ export default function CommandPalette({
   useEffect(() => {
     if (!open || !query.trim()) {
       setSessionHits([]);
+      setSearching(false);
       return;
     }
     let cancelled = false;
+    setSearching(true);
     const timer = window.setTimeout(() => {
       api.searchSessions(query, 8)
         .then((hits) => { if (!cancelled) setSessionHits(hits); })
-        .catch(() => { if (!cancelled) setSessionHits([]); });
+        .catch(() => { if (!cancelled) setSessionHits([]); })
+        .finally(() => { if (!cancelled) setSearching(false); });
     }, FULL_TEXT_DELAY_MS);
     return () => {
       cancelled = true;
@@ -264,7 +268,9 @@ export default function CommandPalette({
           className="max-h-96 overflow-y-auto py-1"
         >
           {items.length === 0 ? (
-            <div className="px-3 py-2.5 text-ui-12 text-muted">No matches</div>
+            <div className="px-3 py-2.5 text-ui-12 text-muted" role="status">
+              {searching ? "Searching sessions..." : "No matches"}
+            </div>
           ) : (
             sections.map((section) => {
               const offset = items.indexOf(section.items[0]);

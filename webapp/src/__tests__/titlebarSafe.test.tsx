@@ -84,6 +84,22 @@ describe("titlebar-safe clearance", () => {
     expect(screen.getByText(/Open Folder/).closest('[role="menuitem"]')).toBeInTheDocument();
   });
 
+  it("ConversationHeader leaves its empty space as window drag space", () => {
+    render(
+      <ConversationHeader
+        pillStatus="done"
+        heading={{ title: "Short", project: "proj", branch: "feature/a-long-branch-name" }}
+      />,
+    );
+    const titleGroup = screen.getByTestId("header-session-title").parentElement!;
+    expect(titleGroup.style.getPropertyValue("-webkit-app-region") || (titleGroup.style as unknown as Record<string, string>).WebkitAppRegion).toBe("no-drag");
+    expect(titleGroup).not.toHaveClass("flex-1");
+    const space = screen.getByTestId("header-drag-space");
+    expect(space).toHaveClass("flex-1");
+    expect(space.getAttribute("style") || "").not.toContain("no-drag");
+    expect(screen.getByTestId("header-branch")).toHaveAttribute("title", "feature/a-long-branch-name");
+  });
+
   it("ConversationHeader truncates the title first, not the project or branch", () => {
     // flex-shrink spread the overflow over all three, so a short project name
     // ("proj2") lost 3px at 900-1024px while the title had room to give.

@@ -189,6 +189,8 @@ describe("LocalModelsSettingsPage", () => {
       expect(localModelCommand).toHaveBeenCalledWith({ type: "restart" });
     });
     fireEvent.click(screen.getByRole("button", { name: /Remove all/i }));
+    expect(localModelCommand).not.toHaveBeenCalledWith({ type: "remove", target: "all" });
+    fireEvent.click(screen.getByRole("button", { name: "Delete it" }));
     await waitFor(() => {
       expect(localModelCommand).toHaveBeenCalledWith({ type: "remove", target: "all" });
     });
@@ -233,7 +235,8 @@ describe("LocalModelsSettingsPage", () => {
         spec: "local:ollama-127-0-0-1-11434/llama3",
       });
     });
-    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete it" }));
     await waitFor(() => {
       expect(localModelCommand).toHaveBeenCalledWith({
         type: "remove",
@@ -963,6 +966,18 @@ describe("saved server rows", () => {
     render(<LocalModelsSettingsPage />);
     const rowB = await screen.findByTestId("local-external-box-b");
     fireEvent.click(within(rowB).getByRole("button", { name: "Delete" }));
+    expect(localModelCommand).not.toHaveBeenCalled();
+    fireEvent.click(within(rowB).getByRole("button", { name: "Delete it" }));
     await waitFor(() => expect(localModelCommand).toHaveBeenCalledWith({ type: "remove", target: "all", endpoint_id: "box-b" }));
+  });
+
+  it("keeps a server when the delete is cancelled", async () => {
+    localModelCommand.mockResolvedValue(snapshot());
+    render(<LocalModelsSettingsPage />);
+    const rowB = await screen.findByTestId("local-external-box-b");
+    fireEvent.click(within(rowB).getByRole("button", { name: "Delete" }));
+    fireEvent.click(within(rowB).getByRole("button", { name: "Cancel" }));
+    expect(within(rowB).queryByRole("button", { name: "Delete it" })).toBeNull();
+    expect(localModelCommand).not.toHaveBeenCalled();
   });
 });

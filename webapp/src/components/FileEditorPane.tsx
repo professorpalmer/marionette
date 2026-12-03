@@ -494,12 +494,22 @@ export default function FileEditorPane({ path, line, col, onClose, onDirtyChange
     return (
       <div data-close-surface="editor" className="flex-1 flex flex-col items-center justify-center bg-bg px-6 text-center">
         <span className="text-risk font-semibold text-ui-13 mb-2">{notice}</span>
-        <button
-          onClick={onClose}
-          className="text-ui-11 text-muted hover:text-txt underline transition-colors"
-        >
-          Close editor
-        </button>
+        <div className="flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setReloadEpoch((n) => n + 1)}
+            className="text-ui-11 text-muted hover:text-txt underline transition-colors"
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-ui-11 text-muted hover:text-txt underline transition-colors"
+          >
+            Close editor
+          </button>
+        </div>
       </div>
     );
   }

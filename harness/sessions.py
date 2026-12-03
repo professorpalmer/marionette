@@ -873,12 +873,17 @@ class SessionStore:
         query: str = "",
         limit: int = 50,
         state_dir: str = "",
+        archived_only: bool = False,
     ) -> list[dict]:
         """Chronological listing of ALL sessions (cross-workspace transcript bank).
 
         Optional ``query`` matches title, id, or workspace_root (case-insensitive).
+        ``archived_only`` keeps archived sessions only. The filter runs before the
+        row limit, so an old archived session is not cut by newer sessions.
         """
         rows = self.list(workspace_root="", state_dir=state_dir)
+        if archived_only:
+            rows = [row for row in rows if row.get("archived")]
         rows.sort(key=lambda s: float(s.get("created", 0) or 0), reverse=True)
         q = (query or "").strip().lower()
         if q:

@@ -938,6 +938,16 @@ describe("StatusBar toast", () => {
     expect(text.parentElement).toHaveClass("min-w-0");
   });
 
+  it("shows a completed action in the good tone and a problem in the warning tone", () => {
+    render(<StatusBar {...statusBarProps} />);
+    act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: { message: "Exported MD", tone: "ok" } })); });
+    expect(screen.getByText("Exported MD").parentElement).toHaveAttribute("data-tone", "ok");
+    expect(screen.getByText("Exported MD").parentElement).toHaveClass("text-good/90");
+    act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: "Could not export" })); });
+    expect(screen.getByText("Could not export").parentElement).toHaveAttribute("data-tone", "warn");
+    expect(screen.getByText("Could not export").parentElement).toHaveClass("text-warn/90");
+  });
+
   it("does not let the first toast's timer close a repeat of the same message", () => {
     vi.useFakeTimers();
     render(<StatusBar {...statusBarProps} />);

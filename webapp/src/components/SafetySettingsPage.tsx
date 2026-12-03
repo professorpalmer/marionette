@@ -75,6 +75,9 @@ export default function SafetySettingsPage() {
   const [saving, setSaving] = useState(false);
   // The row that last saved, and its result: the state slot shows it.
   const [result, setResult] = useState<{ key: string; ok: boolean; text: string } | null>(null);
+  // Saves for each row. The server can change a value when it saves, so the
+  // box of a saved row is made again and shows the saved value.
+  const [saveCount, setSaveCount] = useState<Record<string, number>>({});
 
   useEffect(() => {
     let live = true;
@@ -97,16 +100,19 @@ export default function SafetySettingsPage() {
     return () => clearTimeout(timer);
   }, [result]);
 
-  const save = async (key: keyof Settings, partial: Partial<Settings>) => {
+  const save = async (key: keyof Settings, partial: Partial<Settings>, invalidText?: string) => {
     setSaving(true);
     try {
       const next = await api.updateSettings(partial);
       setSettings(next);
       writeSettingsSnapshot(next);
       setResult({ key, ok: true, text: "Saved" });
+      setSaveCount((prev) => ({ ...prev, [key]: (prev[key] || 0) + 1 }));
       window.dispatchEvent(new Event("harness-config-changed"));
     } catch (err: unknown) {
-      setResult({ key, ok: false, text: errorText(err) });
+      const text = errorText(err);
+      // The server names its own key ("Invalid autoMaxTokens"). Say what to type.
+      setResult({ key, ok: false, text: invalidText && text.startsWith("Invalid ") ? invalidText : text });
     } finally {
       setSaving(false);
     }
@@ -136,6 +142,7 @@ export default function SafetySettingsPage() {
         testId={`safety-${limit.key}`}
         control={(
           <input
+            key={`${current}:${saveCount[limit.key] || 0}`}
             type="text"
             aria-label={limit.label}
             defaultValue={current}
@@ -144,7 +151,14 @@ export default function SafetySettingsPage() {
             onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
             onBlur={(e) => {
               const value = e.target.value.trim();
-              if (value && value !== current) void save(limit.key, { [limit.key]: value });
+              if (!value) {
+                e.target.value = current;
+                return;
+              }
+              if (value !== current) {
+                const example = limit.fallback === "unlimited" ? "4096 or unlimited" : limit.fallback;
+                void save(limit.key, { [limit.key]: value }, `Enter a whole number, for example ${example}.`);
+              }
             }}
             className="w-24 bg-panel border border-edge rounded px-2 py-0.5 text-ui-11 text-txt text-right font-mono focus:outline-none focus:border-accent disabled:opacity-50"
           />

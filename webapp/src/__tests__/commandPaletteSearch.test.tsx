@@ -143,6 +143,18 @@ describe("CommandPalette search", () => {
     expect(screen.getByTestId("command-palette-item-clear-transcript").querySelector("kbd")).toBeNull();
   });
 
+  it("says that the session search runs, then says No matches", async () => {
+    let answer: (hits: []) => void = () => {};
+    vi.mocked(api.searchSessions).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    openPalette();
+    fireEvent.change(screen.getByTestId("command-palette-input"), { target: { value: "zzqx only in a transcript" } });
+    expect(await screen.findByText("Searching sessions...")).toBeInTheDocument();
+    expect(screen.queryByText("No matches")).toBeNull();
+    await waitFor(() => expect(api.searchSessions).toHaveBeenCalled());
+    answer([]);
+    expect(await screen.findByText("No matches")).toBeInTheDocument();
+  });
+
   it("switches to a recent session through the rail", async () => {
     const switched = vi.fn();
     window.addEventListener(SWITCH_SESSION_EVENT, switched);

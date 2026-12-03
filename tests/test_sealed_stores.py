@@ -288,3 +288,34 @@ def test_checkpoint_hunks_of_a_sealed_session_are_sealed(sealed, tmp_path, monke
 
     seal.erase_session("sealedsid")
     assert not tracker._meta_file.exists()
+
+
+def test_session_rows_tell_the_client_which_sessions_are_sealed(sealed, tmp_path):
+    """The composer keeps a draft out of browser storage when its row says sealed."""
+    from harness.sessions import SessionStore
+
+    store = SessionStore(str(tmp_path / "harness_sessions.json"))
+    secret = store.create("secret", sealed=True)
+    plain = store.create("plain", sealed=False)
+    for rows in (store.list(), store.list_bank(limit=10)):
+        by_id = {row["id"]: row for row in rows}
+        assert by_id[secret["id"]].get("sealed") is True
+        assert not by_id[plain["id"]].get("sealed")
+    reloaded = {row["id"]: row for row in SessionStore(str(tmp_path / "harness_sessions.json")).list()}
+    assert reloaded[secret["id"]].get("sealed") is True
+
+
+def test_transcript_reply_says_if_the_session_is_sealed(sealed):
+    from types import SimpleNamespace
+
+    from harness.api.sessions import get_sessions_transcript
+
+    runner = SimpleNamespace(export_transcript_data=lambda: {"history": [], "display": []})
+    svc = SimpleNamespace(
+        sessions=SimpleNamespace(active=""),
+        runners=SimpleNamespace(get=lambda sid: runner),
+        cfg=SimpleNamespace(state_dir=sealed[0]),
+        diag=lambda *a, **k: None,
+    )
+    assert get_sessions_transcript({"session": ["sealedsid"]}, svc)[1]["sealed"] is True
+    assert get_sessions_transcript({"session": ["plainsid"]}, svc)[1]["sealed"] is False

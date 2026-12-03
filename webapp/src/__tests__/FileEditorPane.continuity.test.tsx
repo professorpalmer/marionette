@@ -85,6 +85,14 @@ describe("FileEditorPane keeps the document on screen", () => {
     expect(screen.queryByTestId("cm-value")).toBeNull();
   });
 
+  it("Try again reads the file again after an initial read failure", async () => {
+    vi.mocked(api.readFile).mockResolvedValueOnce({ ok: false, error: "Backend restart" } as any);
+    render(<FileEditorPane path="src/a.ts" onClose={() => {}} onDirtyChange={() => {}} />);
+    await screen.findByText("Backend restart");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect((await screen.findByTestId("cm-value")).textContent).toBe("a\n");
+  });
+
   it("switching files keeps the previous document until the new read lands", async () => {
     const { rerender } = render(<FileEditorPane path="src/a.ts" onClose={() => {}} onDirtyChange={() => {}} />);
     await screen.findByTestId("cm-value");
