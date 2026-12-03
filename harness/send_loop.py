@@ -74,10 +74,9 @@ from .send_loop_phases import (
     record_provider_dispatch_error_receipt,
     record_step_reasoning,
     iter_stream_fault_retry,
-    mid_stream_rate_limit,
+    mid_stream_fault,
     resolve_emit_say_texts,
     StreamFaultWaits,
-    StreamRateLimitError,
     run_auto_verify,
     yield_session_interrupted,
 )
@@ -1636,8 +1635,9 @@ class SendLoopMixin:
                         synthesis_nudge_active=synthesis_nudge_active,
                         accumulator=timing,
                     )
-                    if fault_waits.budget > 0 and mid_stream_rate_limit(resp):
-                        raise StreamRateLimitError(resp.error)
+                    fault = mid_stream_fault(resp) if fault_waits.budget > 0 else None
+                    if fault is not None:
+                        raise fault
                     self._streamed_prose = streamed_prose
                     step_emitted_user_prose = bool(streamed_prose.strip())
                 except Exception as e:

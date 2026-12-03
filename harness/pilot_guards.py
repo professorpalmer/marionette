@@ -2231,6 +2231,11 @@ def record_successful_result(state: TurnGuardState, kind: str, act: Any, content
 # had already landed or failed on old_str.
 WORKSPACE_READ_KINDS = frozenset({"read_file", "list_dir", "search_files", "search_codegraph"})
 
+# Calls that can change the workspace out of sight of the guard: a background
+# job or a worker writes files while the pilot waits, and a kernel cell or a
+# command batch can write files too.
+WORKSPACE_CHANGE_KINDS = frozenset({"wait", "run_ipython", "run_command_batch"}) | DELEGATION_KINDS
+
 
 def _invalidate_workspace_reads(state: TurnGuardState) -> None:
     for store in (state.successful_results, state.execution_counts):
@@ -2479,6 +2484,8 @@ def record_action_execution(state: TurnGuardState, kind: str, act: Any) -> None:
         state.successful_results.pop(key, None)
     if kind == "run_command":
         state.run_command_epochs[key] = state.run_command_context_epoch
+    if kind in WORKSPACE_CHANGE_KINDS:
+        record_native_workspace_mutation(state)
     state.execution_counts[key] = state.execution_counts.get(key, 0) + 1
 
     if kind in SWARM_DISPATCH_KINDS:

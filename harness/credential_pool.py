@@ -17,7 +17,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
-from pmharness.drivers.error_classifier import is_quota_message
+from pmharness.drivers.error_classifier import is_quota_message, quota_reset_seconds
 
 from .diag import note as _diag
 from .secure_files import restrict_to_owner
@@ -176,9 +176,15 @@ def _auth_type_for(provider: str, token: str) -> str:
     return AUTH_TYPE_OAUTH if _is_subscription_token(provider, token) else AUTH_TYPE_API_KEY
 
 
-def _exhausted_ttl(error_code: Optional[int]) -> int:
+def _exhausted_ttl(error_code: Optional[int], message: Optional[str] = None,
+                   marked_at: Optional[float] = None) -> float:
     if error_code == 401:
         return EXHAUSTED_TTL_401
+    # A quota that names its reset clears then, not after a fixed hour.
+    # A reset clock time counts from the moment the key was marked.
+    stated = quota_reset_seconds(message, now=marked_at)
+    if stated is not None:
+        return stated
     if error_code == 429:
         return EXHAUSTED_TTL_429
     return EXHAUSTED_TTL_DEFAULT
@@ -245,7 +251,7 @@ class CredentialPool:
             return True
         # Cooldown elapsed?
         started = float(entry.last_status_at or 0)
-        ttl = _exhausted_ttl(entry.last_error_code)
+        ttl = _exhausted_ttl(entry.last_error_code, entry.last_error_message, started or None)
         if started and (now - started) >= ttl:
             entry.last_status = STATUS_OK
             entry.last_error_code = None

@@ -15,7 +15,9 @@ Config shape (standard, alongside stdio's command/args):
 import http.client
 import json
 import os
+import re
 import socket
+import threading
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -35,6 +37,18 @@ from .mcp_client import (
 from .web_tools import _PinnedIP
 
 
+class _SessionExpired(McpRemoteError):
+    """HTTP 404 to a request that carried an ``Mcp-Session-Id``.
+
+    The MCP spec says the server ended that session, and the client must
+    start a new one with a fresh ``initialize``.
+    """
+
+    def __init__(self, message: str, session_id: str):
+        super().__init__(message)
+        self.session_id = session_id
+
+
 def _sse_json_objects(raw: str) -> List[dict]:
     """Parse SSE ``data:`` frames. Consecutive data lines are one event."""
     objects: List[dict] = []
@@ -52,7 +66,9 @@ def _sse_json_objects(raw: str) -> List[dict]:
         if isinstance(parsed, dict):
             objects.append(parsed)
 
-    for line in raw.splitlines():
+    # SSE ends a line only at CR, LF or CRLF. str.splitlines also cuts at
+    # U+2028, FF and others that JSON strings can hold raw.
+    for line in re.split(r"\r\n|\r|\n", raw):
         if line == "":
             flush()
         elif line.startswith("data:"):
@@ -237,6 +253,7 @@ class HttpMcpClient:
         self._id = 0
         self._session_id: Optional[str] = None
         self._initialized = False
+        self._recovery_lock = threading.Lock()
         self._server_info: dict = {}
         self.tools_revision = ToolsRevision()
         # Shared mutable pin so SafeRedirectHandler can update the IP on 3xx.
@@ -336,8 +353,10 @@ class HttpMcpClient:
             "Accept": "application/json, text/event-stream",
         }
         headers.update(self.headers)
-        if self._session_id:
-            headers["Mcp-Session-Id"] = self._session_id
+        # initialize starts a session, so it never names one.
+        sent_session = None if payload.get("method") == "initialize" else self._session_id
+        if sent_session:
+            headers["Mcp-Session-Id"] = sent_session
         req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
         try:
             r = self._opener.open(req, timeout=timeout)
@@ -364,6 +383,9 @@ class HttpMcpClient:
                 e.read()
             except Exception:
                 pass
+            if e.code == 404 and sent_session:
+                raise _SessionExpired(
+                    f"MCP server '{self.name}' HTTP 404 (session expired)", sent_session)
             if 400 <= e.code < 500:
                 raise McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
             raise McpError(f"MCP server '{self.name}' HTTP {e.code}")
@@ -387,17 +409,39 @@ class HttpMcpClient:
         except json.JSONDecodeError:
             raise McpError(f"MCP server '{self.name}': non-JSON response")
 
+    def _call(self, method: str, params: dict) -> dict:
+        return {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}
+
+    def _renew_session(self, expired: str) -> None:
+        """Start a new session in place of *expired*, once for all callers.
+
+        Other calls keep the old id until the new one arrives. A call that
+        then gets a 404 waits here and retries on the new session.
+        """
+        with self._recovery_lock:
+            if self._session_id == expired:
+                self.start()
+                if self._session_id == expired:
+                    # The server gave no new id: it keeps no session now.
+                    self._session_id = None
+
     def _notify(self, method: str, params: dict) -> None:
         self._post({"jsonrpc": "2.0", "method": method, "params": params}, self.timeout)
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
-        rid = self._next_id()
-        msg = self._post({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}, timeout)
+        try:
+            msg = self._post(self._call(method, params), timeout)
+        except _SessionExpired as exc:
+            if method == "initialize":
+                raise
+            self._renew_session(exc.session_id)
+            msg = self._post(self._call(method, params), timeout)
         if msg is None:
             raise McpError(f"MCP server '{self.name}': empty response to {method}")
         if "error" in msg:
             raise McpRemoteError(f"{method} -> {msg['error']}")
-        return msg.get("result", {})
+        result = msg.get("result")
+        return result if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

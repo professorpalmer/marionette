@@ -82,6 +82,8 @@ _LENGTH_REASONS = frozenset({
     "max_output_tokens",
     "max-output-tokens",
     "MAX_TOKENS",
+    # Gemini: the per-request token limit stopped the reply before its end.
+    "CONTINUATION",
 })
 
 _TOOL_REASONS = frozenset({

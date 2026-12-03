@@ -14,7 +14,9 @@ Pure and stdlib-only: classification is a function of (http_status, message),
 so it unit-tests fast and hermetically. No network, no logging, no secrets.
 """
 
+import datetime
 import re
+import time
 from enum import Enum
 from typing import Optional
 
@@ -63,11 +65,69 @@ def is_quota_message(message: Optional[str]) -> bool:
     return any(p in msg for p in _QUOTA_PATTERNS) and not _SHORT_WINDOW.search(msg)
 
 
+# A quota failure often names when it clears: "Resets in 3h24m21s",
+# "try again in 2 hours", "resets at 2026-12-03T05:00:00Z".
+_UNIT_SECONDS = {"d": 86400.0, "h": 3600.0, "m": 60.0, "s": 1.0}
+_DURATION_PART = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![a-z])")
+_RESET_IN = re.compile(
+    r"(?:resets?|try again|available again)\s+(?:in|after)\s+"
+    r"((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![a-z])[\s,]*(?:and\s+)?)+)")
+_RESET_AT = re.compile(
+    r"resets?\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?)")
+QUOTA_RESET_MIN_SECONDS = 60.0
+QUOTA_RESET_MAX_SECONDS = 24 * 3600.0
+
+
+def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> Optional[float]:
+    """Seconds until the quota that *message* names clears, or None.
+
+    Kept between one minute and one day, so a bad value cannot bench a key
+    for longer or make the pool try it again at once.
+    """
+    msg = _norm(message)
+    seconds: Optional[float] = None
+    match = _RESET_IN.search(msg)
+    if match:
+        seconds = sum(float(n) * _UNIT_SECONDS[unit[0]] for n, unit in _DURATION_PART.findall(match.group(1)))
+    else:
+        match = _RESET_AT.search(msg)
+        if match:
+            text = match.group(1).upper().replace("Z", "+00:00")
+            try:
+                when = datetime.datetime.fromisoformat(text)
+            except ValueError:
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            seconds = when.timestamp() - (time.time() if now is None else now)
+    if seconds is None:
+        return None
+    return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
+
+
 # The provider refused the content. The same request fails again, but the key
 # is fine. These messages often end with "try again", which is not a retry hint.
 _POLICY_PATTERNS = [
     "content_policy_violation", "violating our usage policy",
     "violates our usage policy", "inference_hook_denied",
+    # NewAPI relays send this one as HTTP 500.
+    "sensitive_words_detected", "cyber_policy", "moderation_blocked",
+    "datainspectionfailed", "prohibited_content",
+]
+
+# A 401 or 403 that is not about the key: a CDN or WAF challenge page, a
+# region refusal, or a relay that could not reach its upstream. Another key
+# gets the same answer, so the pool must not bench or skip the key.
+_NOT_THE_KEY_PATTERNS = [
+    "cloudflare ray id", "attention required! | cloudflare",
+    "just a moment...", "request blocked by the web application firewall",
+    "unsupported_country_region_territory", "not available in your region",
+    "country, region, or territory not supported", "user location is not supported",
+]
+_RELAY_CONNECT_PATTERNS = [
+    "all connection attempts failed", "failed to connect to upstream",
+    "upstream connect error",
 ]
 
 
@@ -84,6 +144,8 @@ _CONTEXT_PATTERNS = [
     "prompt is too long", "input is too long",
     "exceeds the maximum context", "exceeded the context",
     "context_length_exceeded", "request too large",
+    # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
+    "decoded body exceeds",
 ]
 
 # A rate limit named in a body with no HTTP status: a mid-stream error frame
@@ -131,12 +193,12 @@ _ACCOUNT_DENIAL_PATTERNS = [
 
 def key_scoped_failure(http_status: Optional[int], message: Optional[str] = None) -> bool:
     """True when the failure belongs to the key, so a pool can try its next key."""
-    if http_status in (401, 402, 429):
-        return True
-    if http_status != 403:
+    if http_status in (402, 429):
+        # A refused request fails the same way on every key.
+        return not any(p in _norm(message) for p in _POLICY_PATTERNS)
+    if http_status not in (401, 403) or classify(http_status, message) != ErrorClass.AUTH:
         return False
-    msg = _norm(message)
-    return any(p in msg for p in _ACCOUNT_DENIAL_PATTERNS)
+    return http_status == 401 or any(p in _norm(message) for p in _ACCOUNT_DENIAL_PATTERNS)
 
 
 def classify(http_status: Optional[int] = None, message: Optional[str] = None) -> ErrorClass:
@@ -155,6 +217,11 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         if http_status not in (401, 403):
             return ErrorClass.CONTEXT_OVERFLOW
 
+    # A refused request fails the same way again, also when a relay sends it
+    # with a 5xx status. The key is fine.
+    if any(p in msg for p in _POLICY_PATTERNS):
+        return ErrorClass.FATAL
+
     if http_status is not None:
         if http_status in (402, 429) and is_quota_message(message):
             return ErrorClass.QUOTA
@@ -162,10 +229,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
             return ErrorClass.RATE_LIMIT
         if http_status in (401, 403):
             # Relay 401 "blocked by upstream" is not a rejected local key.
-            if is_upstream_provider_block(message):
+            if is_upstream_provider_block(message) or any(p in msg for p in _RELAY_CONNECT_PATTERNS):
                 return ErrorClass.RETRYABLE
-            # A refused request is not a rejected key.
-            if any(p in msg for p in _POLICY_PATTERNS):
+            if any(p in msg for p in _NOT_THE_KEY_PATTERNS):
                 return ErrorClass.FATAL
             return ErrorClass.AUTH
         if http_status == 413:
@@ -186,8 +252,6 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     # text comes before the retry text that these messages often include.
     if is_quota_message(message):
         return ErrorClass.QUOTA
-    if any(p in msg for p in _POLICY_PATTERNS):
-        return ErrorClass.FATAL
     if is_upstream_provider_block(message):
         return ErrorClass.RETRYABLE
     if any(p in msg for p in _RATE_LIMIT_PATTERNS):

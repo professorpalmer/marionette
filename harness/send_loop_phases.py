@@ -138,6 +138,13 @@ class StreamRateLimitError(RuntimeError):
     """
 
 
+class StreamTransientError(RuntimeError):
+    """A server or connection fault (5xx, overload, reset) cut a stream after
+    it sent output. A headless run retries the step after a wait, as for a
+    rate limit.
+    """
+
+
 STREAM_LOOP_NUDGE = (
     "Your last reply was cut because it repeated itself. Do not narrate the "
     "next step. Make the next tool call now, or give the final answer."
@@ -168,6 +175,13 @@ def stream_fault_retry(exc: BaseException) -> Optional[Dict[str, Any]]:
             "notice": "A provider rate limit cut the reply. Retrying the step.",
             "nudge": None,
             "reason": "stream_rate_limit",
+            "waits": True,
+        }
+    if isinstance(exc, StreamTransientError):
+        return {
+            "notice": "A provider server or connection fault cut the reply. Retrying the step.",
+            "nudge": None,
+            "reason": "stream_transient",
             "waits": True,
         }
     return None
@@ -220,17 +234,25 @@ class StreamFaultWaits:
             time.sleep(seconds)
 
 
-def mid_stream_rate_limit(resp: Any) -> bool:
-    """True when a rate limit ended a stream that already sent output."""
+def mid_stream_fault(resp: Any) -> Optional[RuntimeError]:
+    """The step-retry error for a retryable fault that ended a started stream.
+
+    None when the stream did not start (``with_retry`` in the driver owns
+    that case) or when the fault is not retryable.
+    """
     error = getattr(resp, "error", None)
     meta = getattr(resp, "meta", None) or {}
     if not isinstance(error, str) or not error or not meta.get("stream_started"):
-        return False
+        return None
     from pmharness.drivers import error_classifier
     from pmharness.drivers.retry import extract_status
 
     cls = error_classifier.classify(extract_status(error), error)
-    return cls == error_classifier.ErrorClass.RATE_LIMIT
+    if cls == error_classifier.ErrorClass.RATE_LIMIT:
+        return StreamRateLimitError(error)
+    if cls == error_classifier.ErrorClass.RETRYABLE:
+        return StreamTransientError(error)
+    return None
 
 
 def iter_stream_fault_retry(
