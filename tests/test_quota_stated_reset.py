@@ -53,3 +53,15 @@ def test_reset_text_forms():
     assert quota_reset_seconds("resets in 5s") == 60.0
     assert quota_reset_seconds("try again in 9 days") == 86400.0
     assert quota_reset_seconds("insufficient_quota") is None
+
+
+def test_reset_clock_time_counts_from_the_mark_not_from_each_check(pool):
+    a, b, clock = pool
+    start = clock[0]
+    when = datetime.datetime.fromtimestamp(start + 10 * 3600, tz=datetime.timezone.utc)
+    message = "Plan limit reached; resets at %s" % when.strftime("%Y-%m-%dT%H:%M:%SZ")
+    cp.report_failure("openrouter", a.id, status_code=429, message=message, model="kimi-k3")
+    clock[0] = start + 6 * 3600
+    assert _first() == b.access_token
+    clock[0] = start + 10 * 3600 + 60
+    assert _first() == a.access_token

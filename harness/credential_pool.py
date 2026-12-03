@@ -176,11 +176,13 @@ def _auth_type_for(provider: str, token: str) -> str:
     return AUTH_TYPE_OAUTH if _is_subscription_token(provider, token) else AUTH_TYPE_API_KEY
 
 
-def _exhausted_ttl(error_code: Optional[int], message: Optional[str] = None) -> float:
+def _exhausted_ttl(error_code: Optional[int], message: Optional[str] = None,
+                   marked_at: Optional[float] = None) -> float:
     if error_code == 401:
         return EXHAUSTED_TTL_401
     # A quota that names its reset clears then, not after a fixed hour.
-    stated = quota_reset_seconds(message)
+    # A reset clock time counts from the moment the key was marked.
+    stated = quota_reset_seconds(message, now=marked_at)
     if stated is not None:
         return stated
     if error_code == 429:
@@ -249,7 +251,7 @@ class CredentialPool:
             return True
         # Cooldown elapsed?
         started = float(entry.last_status_at or 0)
-        ttl = _exhausted_ttl(entry.last_error_code, entry.last_error_message)
+        ttl = _exhausted_ttl(entry.last_error_code, entry.last_error_message, started or None)
         if started and (now - started) >= ttl:
             entry.last_status = STATUS_OK
             entry.last_error_code = None

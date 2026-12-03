@@ -15,6 +15,7 @@ Config shape (standard, alongside stdio's command/args):
 import http.client
 import json
 import os
+import re
 import socket
 import threading
 import urllib.parse
@@ -65,7 +66,9 @@ def _sse_json_objects(raw: str) -> List[dict]:
         if isinstance(parsed, dict):
             objects.append(parsed)
 
-    for line in raw.splitlines():
+    # SSE ends a line only at CR, LF or CRLF. str.splitlines also cuts at
+    # U+2028, FF and others that JSON strings can hold raw.
+    for line in re.split(r"\r\n|\r|\n", raw):
         if line == "":
             flush()
         elif line.startswith("data:"):
@@ -418,6 +421,9 @@ class HttpMcpClient:
         with self._recovery_lock:
             if self._session_id == expired:
                 self.start()
+                if self._session_id == expired:
+                    # The server gave no new id: it keeps no session now.
+                    self._session_id = None
 
     def _notify(self, method: str, params: dict) -> None:
         self._post({"jsonrpc": "2.0", "method": method, "params": params}, self.timeout)
@@ -434,7 +440,8 @@ class HttpMcpClient:
             raise McpError(f"MCP server '{self.name}': empty response to {method}")
         if "error" in msg:
             raise McpRemoteError(f"{method} -> {msg['error']}")
-        return msg.get("result", {})
+        result = msg.get("result")
+        return result if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

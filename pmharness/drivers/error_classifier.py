@@ -194,7 +194,8 @@ _ACCOUNT_DENIAL_PATTERNS = [
 def key_scoped_failure(http_status: Optional[int], message: Optional[str] = None) -> bool:
     """True when the failure belongs to the key, so a pool can try its next key."""
     if http_status in (402, 429):
-        return True
+        # A refused request fails the same way on every key.
+        return not any(p in _norm(message) for p in _POLICY_PATTERNS)
     if http_status not in (401, 403) or classify(http_status, message) != ErrorClass.AUTH:
         return False
     return http_status == 401 or any(p in _norm(message) for p in _ACCOUNT_DENIAL_PATTERNS)
