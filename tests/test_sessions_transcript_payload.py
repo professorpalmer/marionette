@@ -21,7 +21,7 @@ def test_display_transcripts_do_not_also_ship_history():
     display = [{"type": "message", "role": "assistant", "text": "hi"}]
     code, body = get_sessions_transcript({"session": ["s1"]}, _svc({"history": history, "display": display, "job_ids": ["j"]}))
     assert code == 200
-    assert body == {"history": [], "display": display, "job_ids": ["j"]}
+    assert body == {"history": [], "display": display, "job_ids": ["j"], "sealed": False}
 
 
 def test_legacy_transcripts_without_display_keep_history():

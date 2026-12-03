@@ -765,6 +765,10 @@ def get_sessions_transcript(qs: dict, svc: SessionServices) -> tuple[int, dict]:
     }
     if ring is not None:
         body["ring"] = ring
+    if sid:
+        # The composer keeps a draft out of browser storage for a sealed session.
+        from .. import seal
+        body["sealed"] = seal.is_sealed(sid)
     return 200, body
 
 

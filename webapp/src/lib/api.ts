@@ -4,6 +4,7 @@ import { parseCancellationResult, type JobControlSelection, type CancellationReq
 // Typed harness API -- thin wrappers over the transport seam.
 import { getActiveDiagnostic, clearDiagnostic } from "./operationalDiagnosticBus";
 import { normalizeContextUsage } from "../components/conversation/contextUsageColors";
+import { dropComposerDraft, noteSessionSeals } from "../components/conversation/composerDraftCache";
 import {
   getJSON,
   getJSONSoft,
@@ -655,7 +656,7 @@ export type NestStatus = "working" | "done" | "failed" | "stopped";
 export type SessionNest = { parent_id: string; name: string; todo?: string; status?: NestStatus; report?: string; branch?: string; worktree?: string; updated?: number };
 /** A child of the asked-about session, with live status. */
 export type NestedChild = { id: string; title: string; name: string; status: NestStatus; report: string; todo: string; branch: string; worktree: string; updated: number };
-export type Session = { nest?: SessionNest; forked_from?: { parent_id: string; at_event_id: number; revision?: string }; id: string; title: string; title_user?: boolean; created: number; active?: boolean; archived?: boolean; repo?: string; branch?: string; workspace_root?: string; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; estimated_cost_usd?: number; preview?: string; updated?: number; pilot_preferences?: { driver?: string; reasoning_effort?: ReasoningEffort; swarm_reasoning_effort?: ReasoningEffort } };
+export type Session = { sealed?: boolean; nest?: SessionNest; forked_from?: { parent_id: string; at_event_id: number; revision?: string }; id: string; title: string; title_user?: boolean; created: number; active?: boolean; archived?: boolean; repo?: string; branch?: string; workspace_root?: string; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; estimated_cost_usd?: number; preview?: string; updated?: number; pilot_preferences?: { driver?: string; reasoning_effort?: ReasoningEffort; swarm_reasoning_effort?: ReasoningEffort } };
 
 export type AdviceReceipt = {
   session_id: string;
@@ -1601,6 +1602,11 @@ export type QueueReadResult =
   | { ok: true; state: "loading"; available: false; session_id: string }
   | { ok: false; state?: "error"; available?: false; session_id: string; code: string; error: string; recovery: QueueRecovery[] };
 
+function notedSessions(rows: Session[]): Session[] {
+  if (Array.isArray(rows)) noteSessionSeals(rows);
+  return rows;
+}
+
 export const api = {
   providers: () => getJSON<ProviderInfo[]>("/api/providers"),
   probeProvider: (provider: string) => postJSON<ProbeResult>("/api/providers/probe", { provider }),
@@ -1880,14 +1886,14 @@ export const api = {
     const path = repoRoot
       ? `/api/sessions?repo=${encodeURIComponent(repoRoot)}`
       : "/api/sessions";
-    return getJSON<Session[]>(path);
+    return getJSON<Session[]>(path).then(notedSessions);
   },
   sessionsBank: (opts?: { query?: string; limit?: number; archivedOnly?: boolean }) => {
     const params = new URLSearchParams({ all: "1" });
     if (opts?.query) params.set("q", opts.query);
     if (opts?.limit != null) params.set("limit", String(opts.limit));
     if (opts?.archivedOnly) params.set("archived", "1");
-    return getJSON<Session[]>(`/api/sessions?${params.toString()}`);
+    return getJSON<Session[]>(`/api/sessions?${params.toString()}`).then(notedSessions);
   },
   /** FTS5 session recall (Wave D). Empty query returns [] without calling the API. */
   searchSessions: async (query: string, limit = 20): Promise<SessionSearchHit[]> => {
@@ -1900,7 +1906,12 @@ export const api = {
     postJSON<SessionForkPreview>("/api/session/fork", { session_id: sessionId, preview: true }, { failureKind: "action" }),
   forkSession: (args: { session_id: string; event_id: number; revision: string; request_id: string }) =>
     postJSON<Session>("/api/session/fork", args, { failureKind: "action" }),
-  sessionTranscript: (session: string) => getJSON<{ history: any[]; display?: any[]; job_ids?: string[]; ring?: unknown }>(withToken(`/api/sessions/transcript?session=${encodeURIComponent(session)}`)),
+  sessionTranscript: (session: string) =>
+    getJSON<{ history: any[]; display?: any[]; job_ids?: string[]; ring?: unknown; sealed?: boolean }>(withToken(`/api/sessions/transcript?session=${encodeURIComponent(session)}`))
+      .then((res) => {
+        if (typeof res?.sealed === "boolean") noteSessionSeals([{ id: session, sealed: res.sealed }]);
+        return res;
+      }),
   /** Session runners/state. Pass ``consumeResume`` only from the Conversation
    * resume-kick path — plain polls must peek so they cannot steal the latch.
    * ``rearmResume`` restores the latch after a consume abandoned by switch.
@@ -2040,7 +2051,11 @@ export const api = {
       workspace_restored?: boolean;
     }>("/api/session/rewind/restore", {}),
   getSwarmResults: () => getJSON<SwarmResultsResponse>(withToken("/api/session/swarm-results")),
-  createSession: (title?: string) => postJSON<Session>("/api/sessions/create", { title }),
+  createSession: (title?: string) =>
+    postJSON<Session>("/api/sessions/create", { title }).then((row) => {
+      if (typeof row?.id === "string") noteSessionSeals([row]);
+      return row;
+    }),
   switchSession: (id: string) => postJSON("/api/sessions/switch", { id }),
   attachSession: (id: string) =>
     postJSON<{ ok: boolean; id?: string; active?: string; runners?: Record<string, string> }>(
@@ -2073,7 +2088,11 @@ export const api = {
   // POST rather than DELETE: the packaged Electron preload only bridges
   // getJSON/postJSON, so a DELETE falls through to an unroutable fetch.
   deleteSession: (id: string) =>
-    postJSON<{ ok: boolean; active: string | null }>("/api/sessions/delete", { id }, { failureKind: "action" }),
+    postJSON<{ ok: boolean; active: string | null }>("/api/sessions/delete", { id }, { failureKind: "action" })
+      .then((res) => {
+        if (res.ok) dropComposerDraft(id);
+        return res;
+      }),
   submitSecret: (body: { session_id: string; connector: string; field: string; value: string }) =>
     postJSON<{ ok: boolean; provided: boolean; connector: string; field: string; resume?: boolean }>("/api/secrets/submit", body),
   dismissSecret: (body: { session_id: string; connector: string; field: string }) =>
