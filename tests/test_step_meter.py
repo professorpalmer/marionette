@@ -171,6 +171,17 @@ def test_a_call_with_no_known_cost_removes_the_cost_field():
     assert "| $0.500 |" in session._history[5]["content"]
 
 
+@pytest.mark.parametrize("cost", [float("nan"), float("inf"), "a lot", object()])
+def test_a_cost_that_is_not_a_finite_number_removes_the_cost_field(cost):
+    session = _Session(_native_step())
+    begin_turn(session)
+    note_step_cost(session, 0.5)
+    note_step_cost(session, cost)
+    list(stamp_step(session))
+    line = session._history[3]["content"].split("\n\n")[1]
+    assert _LINE.match(line) and "$" not in line
+
+
 def _cost_after_one_call(tmp_path, *, plan, meta):
     from harness.send_loop_phases import meter_pilot_step
 
@@ -218,6 +229,42 @@ def test_a_fault_in_the_meter_does_not_reach_the_turn():
 
 def test_the_prompt_says_that_the_line_exists():
     assert "an information line that starts with `[harness]`" in PILOT_SYSTEM
+
+
+# ---- a tool call that the harness cannot read --------------------------
+
+
+def test_a_malformed_tool_call_is_stored_as_a_failed_result():
+    import threading
+
+    from harness.send_loop_actions import execute_turn_actions
+
+    stored = []
+
+    class _Loop:
+        config = SimpleNamespace(repo="", no_delegation=False, swarm_adapter="demo")
+        pilot = None
+        _steer_pending = False
+
+        def __init__(self):
+            self._cancel = threading.Event()
+            self._history = []
+            self._display_transcript = []
+            self._turn_economy = SimpleNamespace(enforce_tool_batch=lambda m: None)
+
+        def _append_action_result(self, act, aid, content, is_native, ok=None, **_kw):
+            stored.append((content, ok))
+
+        def _check_and_inject_steer(self):
+            return iter(())
+
+    call = SimpleNamespace(kind="__invalid__", tool="write_file", content="path is missing", tool_call_id="c1")
+    events = list(execute_turn_actions(
+        _Loop(), turn=SimpleNamespace(actions=[call]), user_message="write it", is_native=True,
+        plan=False, counters={"action_seq": 0, "swarms": 0, "demo_swarms": 0}, step=1, turn_findings=[],
+    ))
+    assert stored == [("path is missing", False)]
+    assert [e.data.get("error") for e in events if e.kind == "action_result"] == ["path is missing"]
 
 
 # ---- the real loop ---------------------------------------------------

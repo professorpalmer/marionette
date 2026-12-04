@@ -366,7 +366,7 @@ class Mirror:
                 if timeout and timeout > MAX_EXEC_SEC:
                     return self._run_detached(cwd, body, int(timeout), cancel_event)
                 script = (
-                    "cd %s && { bash -c %s; } > %s 2>&1 < /dev/null; st=$?; %s"
+                    "{ cd %s && bash -c %s; } > %s 2>&1 < /dev/null; st=$?; %s"
                     % (shlex.quote(cwd), shlex.quote(body), self._out, self._report_script())
                 )
                 return self._collect(_exec(script, int(min(timeout or 120, MAX_EXEC_SEC))))

@@ -3,6 +3,7 @@ from __future__ import annotations
 """The model sets the time limit of one foreground command with ``timeout_s``."""
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ from harness.command_policy import (
     MODEL_TIMEOUT_MAX_ENV,
     foreground_command_timeout,
     model_timeout_max,
+    timeout_s_ceiling,
 )
 from harness.pilot import PilotAction, PilotError, build_tools_schema, from_wire
 from harness.task_container import Mirror
@@ -71,6 +73,14 @@ def test_the_maximum_is_never_below_the_operator_limit():
     assert foreground_command_timeout(500, env) == 120
     assert foreground_command_timeout(5000, {"HARNESS_COMMAND_TIMEOUT": "7200"}) == 5000
     assert foreground_command_timeout(9000, {"HARNESS_COMMAND_TIMEOUT": "7200"}) == 7200
+
+
+def test_no_operator_limit_means_no_maximum_for_timeout_s():
+    env = {"HARNESS_COMMAND_TIMEOUT": "0", "HARNESS_COMMAND_HARD_CEILING": "0"}
+    assert foreground_command_timeout(0, env) is None
+    assert timeout_s_ceiling(env) is None
+    assert foreground_command_timeout(7200, env) == 7200
+    assert foreground_command_timeout(7200, dict(env, **{MODEL_TIMEOUT_MAX_ENV: "600"})) == 7200
 
 
 def test_a_malformed_maximum_is_the_default_maximum():
@@ -372,3 +382,29 @@ def test_the_handler_gives_the_relay_the_limit_and_the_stop_event(tmp_path, monk
     )
     assert ok is True
     assert seen == {"timeout": 1800, "cancel": cancel}
+
+
+def test_a_missing_folder_does_not_give_the_output_of_the_last_command(tmp_path, monkeypatch):
+    """The relay keeps one output file. A command that cannot start must write it again."""
+
+    def local_exec(command, timeout=120):
+        done = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+        return {"exit_code": done.returncode, "output": done.stdout}
+
+    root = tmp_path / "ct" / "app"
+    scratch = tmp_path / "ct" / "tmp"
+    root.mkdir(parents=True)
+    scratch.mkdir()
+    mirror = Mirror(str(tmp_path / "mirror"), [str(root)], scratch=str(scratch))
+    monkeypatch.setattr(task_container, "_exec", local_exec)
+    monkeypatch.setattr(task_container, "_read", lambda path: open(path, "rb").read())
+    monkeypatch.setattr(mirror, "sync_up", lambda: [])
+    monkeypatch.setattr(mirror, "sync_down", lambda listing=None: [])
+
+    first, _, _ = mirror.run("echo first-command-output", mirror.to_local(str(root)), 10)
+    assert "first-command-output" in first
+
+    out, code, status = mirror.run("echo second", mirror.to_local(str(root / "missing")), 10)
+    assert "first-command-output" not in out and "second" not in out
+    assert "missing" in out
+    assert code != 0 and status == "ok"

@@ -291,7 +291,7 @@ def _execute_turn_actions(
         if is_invalid_action(act):
             err = act.content or f"invalid tool call '{act.tool}'"
             yield ConvEvent("action_result", {"id": aid, "error": err})
-            session._append_action_result(act, aid, err, is_native)
+            session._append_action_result(act, aid, err, is_native, ok=False)
             turn_had_invalid = True  # noqa: F841 — preserved from former inline block
             continue
         # Kernel-translate launch-shaped Puppetmaster CLI before chrome so

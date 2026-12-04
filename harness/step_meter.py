@@ -92,12 +92,16 @@ def note_step_cost(session: Any, cost_usd: Optional[float]) -> None:
     """Add the cost of one model call. None: the cost of that call is not known."""
     try:
         state = _state(session)
-        if cost_usd is None:
-            state["cost_known"] = False
-        else:
-            state["cost"] += max(0.0, float(cost_usd))
     except Exception:
-        pass
+        return
+    try:
+        cost = float(cost_usd)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        cost = float("nan")
+    if cost != cost or cost in (float("inf"), float("-inf")):
+        state["cost_known"] = False
+    else:
+        state["cost"] += max(0.0, cost)
 
 
 def current_line(session: Any) -> str:

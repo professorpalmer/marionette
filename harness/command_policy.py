@@ -318,13 +318,14 @@ def timeout_s_ceiling(env: dict | None = None) -> int | None:
     """The longest time a ``timeout_s`` request can get, or None for no ceiling.
 
     Never below the operator limit, so ``timeout_s`` can always ask for as much
-    time as a command gets without it.
+    time as a command gets without it. An operator who put no limit on a
+    command put none on ``timeout_s``.
     """
     env = env if env is not None else os.environ
     ceiling = model_timeout_max(env)
     default = effective_command_timeout(env)
     if ceiling is None or default is None:
-        return ceiling
+        return None
     return max(ceiling, default)
 
 
