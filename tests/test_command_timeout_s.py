@@ -313,6 +313,32 @@ def test_relay_runs_a_longer_limit_detached_and_waits(container):
     assert all(t <= task_container.MAX_EXEC_SEC for _, t in fake.execs)
 
 
+def test_relay_runs_a_command_with_no_limit_until_it_ends(container):
+    fake, mirror = container
+    fake.ends_after_waits = 500  # 5000 s: past each default limit
+    assert mirror.run("python sim.py", mirror.local_workdir, None) == ("result line\n", 3, "ok")
+    assert "setsid" in fake.execs[0][0]
+    assert fake.waits == 500 and fake.killed is False
+    assert all(t <= task_container.MAX_EXEC_SEC for _, t in fake.execs)
+
+
+def test_relay_stop_ends_a_command_with_no_limit(container, monkeypatch):
+    fake, mirror = container
+    cancel = threading.Event()
+    real_exec = fake.exec
+
+    def exec_then_stop(command, timeout=120):
+        got = real_exec(command, timeout)
+        if fake.waits == 3:
+            cancel.set()
+        return got
+
+    monkeypatch.setattr(task_container, "_exec", exec_then_stop)
+    out, code, status = mirror.run("python sim.py", mirror.local_workdir, None, cancel_event=cancel)
+    assert (out, code, status) == ("partial output\n", -1, "cancelled")
+    assert fake.killed is True and fake.waits == 3
+
+
 def test_relay_kills_a_detached_command_at_its_deadline(container):
     fake, mirror = container
     assert mirror.run("python sim.py", mirror.local_workdir, 1800) == ("partial output\n", 124, "timeout")

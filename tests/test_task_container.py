@@ -152,6 +152,14 @@ def test_a_command_past_the_exec_cap_runs_in_one_call(container, monkeypatch):
     assert open(mirror.to_local(str(app / "made.txt"))).read() == "made\n"
 
 
+def test_a_command_with_no_limit_runs_until_it_ends(container, monkeypatch):
+    _, mirror = container
+    mirror.pull_all()
+    _short_exec_cap(monkeypatch, 2)
+    out, code, status = mirror.run("sleep 4; echo sim done; exit 7", mirror.local_workdir, None)
+    assert (out.strip(), code, status) == ("sim done", 7, "ok")
+
+
 def test_a_detached_command_is_killed_at_its_deadline(container, monkeypatch):
     app, mirror = container
     mirror.pull_all()

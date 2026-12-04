@@ -356,25 +356,32 @@ class Mirror:
         except RelayError as exc:
             return "[the output could not be read back: %s]" % exc
 
-    def run(self, command: str, local_cwd: str, timeout: float, cancel_event=None) -> Tuple[str, int, str]:
-        """Run one shell command in the task container. Same shape as run_cancellable."""
+    def run(
+        self, command: str, local_cwd: str, timeout: Optional[float], cancel_event=None,
+    ) -> Tuple[str, int, str]:
+        """Run one shell command in the task container. Same shape as run_cancellable.
+
+        ``timeout`` None: the operator put no limit on the command.
+        """
         with self._lock:
             try:
                 self.sync_up()
                 cwd = self.to_container(local_cwd or self.local_workdir)
                 body = self.unmirror_text(command)
-                if timeout and timeout > MAX_EXEC_SEC:
-                    return self._run_detached(cwd, body, int(timeout), cancel_event)
+                if timeout is None or timeout > MAX_EXEC_SEC:
+                    return self._run_detached(cwd, body, timeout, cancel_event)
                 script = (
                     "{ cd %s && bash -c %s; } > %s 2>&1 < /dev/null; st=$?; %s"
                     % (shlex.quote(cwd), shlex.quote(body), self._out, self._report_script())
                 )
-                return self._collect(_exec(script, int(min(timeout or 120, MAX_EXEC_SEC))))
+                return self._collect(_exec(script, int(max(1, timeout))))
             except Exception as exc:  # a relay fault goes back to the model as output
                 return "the task container could not be reached: %s" % exc, 1, "error"
 
-    def _run_detached(self, cwd: str, body: str, timeout: int, cancel_event) -> Tuple[str, int, str]:
-        """Run a command whose limit is longer than one exec can last.
+    def _run_detached(
+        self, cwd: str, body: str, timeout: Optional[float], cancel_event,
+    ) -> Tuple[str, int, str]:
+        """Run a command whose limit is longer than one exec can last, or that has no limit.
 
         The command starts in its own session in the container, with no pipe
         to the exec that started it, and writes its exit status to a file.
@@ -396,14 +403,14 @@ class Mirror:
         )
         if got.get("exit_code") != 0:
             raise RelayError("the command did not start: %s" % (got.get("output") or "")[-2000:])
-        deadline = time.monotonic() + timeout
+        deadline = None if timeout is None else time.monotonic() + timeout
         ended = "timeout"
         misses = 0
         while True:
             if cancel_event is not None and cancel_event.is_set() and not stale_cancel:
                 ended = "cancelled"
                 break
-            left = deadline - time.monotonic()
+            left = DETACHED_WAIT_SEC if deadline is None else deadline - time.monotonic()
             if left <= 0:
                 break
             wait = int(max(1, min(DETACHED_WAIT_SEC, left)))
