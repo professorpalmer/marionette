@@ -410,6 +410,7 @@ def test_the_handler_gives_the_relay_the_limit_and_the_stop_event(tmp_path, monk
     assert seen == {"timeout": 1800, "cancel": cancel}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the script of the relay needs a POSIX shell")
 def test_a_missing_folder_does_not_give_the_output_of_the_last_command(tmp_path, monkeypatch):
     """The relay keeps one output file. A command that cannot start must write it again."""
 
