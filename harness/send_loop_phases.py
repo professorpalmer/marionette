@@ -79,6 +79,7 @@ from .terminal_cause import (
 from .text_clean import clean_say
 from .paths import tool_target_path
 from .tool_dispatch import _file_tool_write_denial
+from .step_meter import begin_turn as begin_meter_turn, note_step_cost
 from .tool_timeout import invoke_do, run_with_tool_deadline
 from .workspace_rules_refresh import maybe_refresh_workspace_rules
 from .providers import apply_session_output_cap
@@ -2664,6 +2665,7 @@ def meter_pilot_step(
                 session._provider_billed_tokens_cache_write_1h += _write_1h
         except (TypeError, ValueError):
             _pilot_cost = None
+    _provider_billed = _pilot_cost is not None
     if _pilot_cost is None:
         try:
             from harness.server import _session_cost
@@ -2683,6 +2685,12 @@ def meter_pilot_step(
                 (_t_in * float(_price_in) + _t_out * float(_price_out))
                 / 1_000_000.0
             )
+    _cost_known = (
+        _billing != "plan"
+        and not getattr(session, "_plan_billing", False)
+        and (_provider_billed or _price_src not in ("unknown", "default"))
+    )
+    note_step_cost(session, _pilot_cost if _cost_known else None)
     from harness.api.cost_accounting import _cache_savings_gross
     session._accumulate_session_meters(
         input_tokens=_t_in,
@@ -2701,6 +2709,7 @@ def reset_fresh_turn_state(session: Any) -> None:
     """Per-user-turn guard state. A new user message (typed or queued) starts
     with its own budget, repeat/runaway chains and stagnation history."""
     session._turn_output_tokens = 0
+    begin_meter_turn(session)
     session._turn_budget = None
     session._turn_guard_state = None
     reset_repeat_chain(session)
@@ -3972,7 +3981,7 @@ def dispatch_local_action(
         if indexing_command is not None:
             from dataclasses import replace
 
-            act = replace(act, command=indexing_command, background=True)
+            act = replace(act, command=indexing_command, background=True, timeout_s=0)
             command = indexing_command
         if is_background_run_command(act):
             try:

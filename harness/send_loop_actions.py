@@ -75,7 +75,17 @@ def _session_action_id(session: Any, base: str) -> str:
     used.add(aid)
     return aid
 
-def execute_turn_actions(
+def execute_turn_actions(session: Any, **kwargs: Any) -> Iterator[Any]:
+    """Run one step's actions, then give the model its meter line."""
+    result = yield from _execute_turn_actions(session, **kwargs)
+    if result[0] is None:
+        from .step_meter import stamp_step
+
+        yield from stamp_step(session)
+    return result
+
+
+def _execute_turn_actions(
     session: Any,
     *,
     turn: Any,
@@ -281,7 +291,7 @@ def execute_turn_actions(
         if is_invalid_action(act):
             err = act.content or f"invalid tool call '{act.tool}'"
             yield ConvEvent("action_result", {"id": aid, "error": err})
-            session._append_action_result(act, aid, err, is_native)
+            session._append_action_result(act, aid, err, is_native, ok=False)
             turn_had_invalid = True  # noqa: F841 — preserved from former inline block
             continue
         # Kernel-translate launch-shaped Puppetmaster CLI before chrome so

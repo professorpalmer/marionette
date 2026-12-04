@@ -23,11 +23,11 @@ def test_background_timeout_is_the_hard_ceiling_by_default():
 
 
 def test_timeout_hint_names_background_only_when_it_runs_longer():
-    longer = command_timeout_hint(120, 900)
+    longer = command_timeout_hint(120, 900, 120)
     assert "background=true (limit 900 s)" in longer
     assert "check them before a rerun" in longer
-    assert "background=true (no time limit)" in command_timeout_hint(120, None)
-    same = command_timeout_hint(900, 900)
+    assert "background=true (no time limit)" in command_timeout_hint(120, None, 120)
+    same = command_timeout_hint(900, 900, 900)
     assert "background" not in same
     assert "Split the work" in same
 

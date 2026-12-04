@@ -25,6 +25,7 @@ import re
 import shlex
 import tarfile
 import threading
+import time
 import urllib.request
 from typing import Dict, List, Optional, Tuple
 
@@ -42,6 +43,10 @@ CHUNK = 8_000_000
 INLINE_BYTES = 60_000
 # The protocol caps one exec at 600 s.
 MAX_EXEC_SEC = 600
+# A command with a longer limit runs detached. Each wait for it is one short exec.
+DETACHED_WAIT_SEC = 10
+# Relay faults in a row that a detached wait takes before it gives up.
+DETACHED_MISSES = 5
 SKIP_DIRS = (".git",)
 
 _BIG = "__mn_output_in_file__"
@@ -137,6 +142,8 @@ class Mirror:
         scratch = scratch.rstrip("/")
         self._list = scratch + "/.mn-list"
         self._out = scratch + "/.mn-out"
+        self._status = scratch + "/.mn-status"
+        self._pid = scratch + "/.mn-pid"
         self._pull_stem = scratch + "/.mn-pull"
         self._push = scratch + "/.mn-push.tgz"
         self.roots = [r.rstrip("/") or "/" for r in roots if r]
@@ -325,34 +332,127 @@ class Mirror:
             return fresh + gone
 
     # ---- commands ----------------------------------------------------
-    def run(self, command: str, local_cwd: str, timeout: float) -> Tuple[str, int, str]:
-        """Run one shell command in the task container. Same shape as run_cancellable."""
+    def _report_script(self) -> str:
+        """After ``st`` holds the exit status: list the roots, print the output, exit."""
+        return (
+            "%s; if [ \"$(stat -c %%s %s 2>/dev/null || echo 0)\" -le %d ]; then cat %s; "
+            "else echo %s; fi; exit $st"
+            % (self._list_script(), self._out, INLINE_BYTES, self._out, _BIG)
+        )
+
+    def _collect(self, got: dict) -> Tuple[str, int, str]:
+        output = got.get("output") or ""
+        if got.get("timed_out") or output.strip() == _BIG:
+            output = self._read_output()
+        if got.get("timed_out"):
+            self.sync_down()
+            return output, 124, "timeout"
+        self.sync_down(_parse_listing(_read(self._list)))
+        return output, int(got.get("exit_code", 1)), "ok"
+
+    def _read_output(self) -> str:
+        try:
+            return _read(self._out).decode("utf-8", "replace")
+        except RelayError as exc:
+            return "[the output could not be read back: %s]" % exc
+
+    def run(
+        self, command: str, local_cwd: str, timeout: Optional[float], cancel_event=None,
+    ) -> Tuple[str, int, str]:
+        """Run one shell command in the task container. Same shape as run_cancellable.
+
+        ``timeout`` None: the operator put no limit on the command.
+        """
         with self._lock:
             try:
                 self.sync_up()
                 cwd = self.to_container(local_cwd or self.local_workdir)
                 body = self.unmirror_text(command)
+                if timeout is None or timeout > MAX_EXEC_SEC:
+                    return self._run_detached(cwd, body, timeout, cancel_event)
                 script = (
-                    "cd %s && { bash -c %s; } > %s 2>&1 < /dev/null; st=$?; %s; "
-                    "if [ \"$(stat -c %%s %s 2>/dev/null || echo 0)\" -le %d ]; then cat %s; "
-                    "else echo %s; fi; exit $st"
-                    % (shlex.quote(cwd), shlex.quote(body), self._out, self._list_script(),
-                       self._out, INLINE_BYTES, self._out, _BIG)
+                    "{ cd %s && bash -c %s; } > %s 2>&1 < /dev/null; st=$?; %s"
+                    % (shlex.quote(cwd), shlex.quote(body), self._out, self._report_script())
                 )
-                got = _exec(script, int(min(timeout or 120, MAX_EXEC_SEC)))
-                output = got.get("output") or ""
-                if got.get("timed_out") or output.strip() == _BIG:
-                    try:
-                        output = _read(self._out).decode("utf-8", "replace")
-                    except RelayError as exc:
-                        output = "[the output could not be read back: %s]" % exc
-                if got.get("timed_out"):
-                    self.sync_down()
-                    return output, 124, "timeout"
-                self.sync_down(_parse_listing(_read(self._list)))
-                return output, int(got.get("exit_code", 1)), "ok"
+                return self._collect(_exec(script, int(max(1, timeout))))
             except Exception as exc:  # a relay fault goes back to the model as output
                 return "the task container could not be reached: %s" % exc, 1, "error"
+
+    def _run_detached(
+        self, cwd: str, body: str, timeout: Optional[float], cancel_event,
+    ) -> Tuple[str, int, str]:
+        """Run a command whose limit is longer than one exec can last, or that has no limit.
+
+        The command starts in its own session in the container, with no pipe
+        to the exec that started it, and writes its exit status to a file.
+        Short execs wait for that file. A stop or the deadline kills the session.
+        """
+        # A flag that is set before the start is not a stop of this command
+        # (the same rule as run_cancellable).
+        stale_cancel = cancel_event is not None and cancel_event.is_set()
+        inner = (
+            "trap '' HUP; { cd %s && bash -c %s; } > %s 2>&1 < /dev/null; "
+            "echo $? > %s.tmp; mv %s.tmp %s"
+            % (shlex.quote(cwd), shlex.quote(body), self._out, self._status, self._status, self._status)
+        )
+        got = _exec(
+            "rm -f %s %s; if command -v setsid >/dev/null 2>&1; then s=setsid; else s=; fi; "
+            "$s bash -c %s > /dev/null 2>&1 < /dev/null & echo $! > %s"
+            % (self._status, self._pid, shlex.quote(inner), self._pid),
+            60,
+        )
+        if got.get("exit_code") != 0:
+            raise RelayError("the command did not start: %s" % (got.get("output") or "")[-2000:])
+        deadline = None if timeout is None else time.monotonic() + timeout
+        ended = "timeout"
+        misses = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set() and not stale_cancel:
+                ended = "cancelled"
+                break
+            left = DETACHED_WAIT_SEC if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                break
+            wait = int(max(1, min(DETACHED_WAIT_SEC, left)))
+            try:
+                got = _exec(
+                    "i=0; while [ ! -e %s ] && [ $i -lt %d ]; do sleep 1; i=$((i+1)); done; [ -e %s ]"
+                    % (self._status, wait, self._status),
+                    wait + 30,
+                )
+            except Exception:
+                misses += 1
+                if misses > DETACHED_MISSES:
+                    self._kill_detached()
+                    raise
+                time.sleep(2)
+                continue
+            misses = 0
+            if got.get("exit_code") == 0:
+                ended = "ok"
+                break
+        if ended != "ok" and self._kill_detached() and ended == "timeout":
+            ended = "ok"  # it ended between the last wait and the kill
+        if ended != "ok":
+            output = self._read_output()
+            self.sync_down()
+            return output, 124 if ended == "timeout" else -1, ended
+        return self._collect(_exec(
+            "st=$(cat %s 2>/dev/null); st=${st:-1}; %s" % (self._status, self._report_script()), 300,
+        ))
+
+    def _kill_detached(self) -> bool:
+        """Kill the detached command. True when it ended by itself before the kill."""
+        try:
+            got = _exec(
+                "if [ -e %s ]; then echo ended; else p=$(cat %s 2>/dev/null); "
+                "[ -n \"$p\" ] && { kill -KILL -- -$p; pkill -KILL -P $p; kill -KILL $p; } "
+                "> /dev/null 2>&1; true; fi" % (self._status, self._pid),
+                60,
+            )
+        except Exception:
+            return False
+        return (got.get("output") or "").strip() == "ended"
 
     def summary(self) -> str:
         lines = [
