@@ -16,6 +16,8 @@ variables. Most people never touch env vars: paste a key in Settings and go.
 | `HARNESS_STATE_DIR` | State home for sessions, transcripts, prompt queue, and keys. Defaults to `~/.pmharness/state`, so history survives restarts. |
 | `HARNESS_COMMAND_TIMEOUT` | Per-command shell timeout in seconds. Default 120. `0` / `off` = unbounded. |
 | `HARNESS_COMMAND_HARD_CEILING` | Safety ceiling in seconds when the command timeout is unbounded. Default 900. `0` / `off` disables it. Background commands also run to this ceiling. |
+| `HARNESS_COMMAND_MAX_TIMEOUT` | The largest `timeout_s` (seconds) that the model can set on one foreground `run_command`. Default 3600. `harness exec` sets 86400 unless you set a value. `0` / `off` = no maximum. A larger request is cut to the maximum. |
+| `HARNESS_STEP_METER` | `0` / `off` removes the `[harness]` meter line that the newest tool result of each step carries for the model (step number, context size, tokens and cost of the turn, elapsed time). Default on. |
 | `HARNESS_WORKER_TOKEN_BUDGET` | Default token ceiling for one unsupervised worker run. Default 250000. `0` / `off` / `unlimited` = no per-worker cap. Values from 1 through 39999 reset to 250000. |
 | `FIRECRAWL_API_KEY` | Optional. Turns on the Firecrawl MCP catalog entry (State > MCP). Native `web_fetch` does not use it. |
 | `HARNESS_JEV` | Opt-in Jev turn judgment. Default off. Only `1` / `true` / `on` / `yes` turn it on. Never required. |

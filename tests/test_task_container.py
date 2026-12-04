@@ -11,6 +11,7 @@ import os
 import platform
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -132,6 +133,51 @@ def test_exit_code_passes_through(container):
     mirror.pull_all()
     _, code, status = mirror.run("exit 3", mirror.local_workdir, 60)
     assert (code, status) == (3, "ok")
+
+
+def _short_exec_cap(monkeypatch, cap):
+    """One exec lasts at most ``cap`` s here, as 600 s does in the protocol."""
+    monkeypatch.setattr(task_container, "MAX_EXEC_SEC", cap)
+    monkeypatch.setattr(task_container, "DETACHED_WAIT_SEC", 1)
+
+
+def test_a_command_past_the_exec_cap_runs_in_one_call(container, monkeypatch):
+    app, mirror = container
+    mirror.pull_all()
+    _short_exec_cap(monkeypatch, 2)
+    out, code, status = mirror.run(
+        "sleep 4; echo made > made.txt; echo sim done; exit 7", mirror.local_workdir, 30,
+    )
+    assert (out.strip(), code, status) == ("sim done", 7, "ok")
+    assert open(mirror.to_local(str(app / "made.txt"))).read() == "made\n"
+
+
+def test_a_detached_command_is_killed_at_its_deadline(container, monkeypatch):
+    app, mirror = container
+    mirror.pull_all()
+    _short_exec_cap(monkeypatch, 2)
+    out, code, status = mirror.run(
+        "echo started; sleep 6; echo late > late.txt", mirror.local_workdir, 3,
+    )
+    assert (out.strip(), code, status) == ("started", 124, "timeout")
+    time.sleep(4.5)
+    assert not (app / "late.txt").exists()
+
+
+def test_stop_kills_a_detached_command(container, monkeypatch):
+    app, mirror = container
+    mirror.pull_all()
+    _short_exec_cap(monkeypatch, 2)
+    cancel = threading.Event()
+    threading.Timer(1.0, cancel.set).start()
+    started = time.monotonic()
+    out, code, status = mirror.run(
+        "echo started; sleep 8; echo late > late.txt", mirror.local_workdir, 30, cancel_event=cancel,
+    )
+    assert (out.strip(), code, status) == ("started", -1, "cancelled")
+    assert time.monotonic() - started < 6
+    time.sleep(8.5 - (time.monotonic() - started))
+    assert not (app / "late.txt").exists()
 
 
 def test_tool_paths_and_tools_in_container_mode(container, monkeypatch):

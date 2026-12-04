@@ -75,7 +75,17 @@ def _session_action_id(session: Any, base: str) -> str:
     used.add(aid)
     return aid
 
-def execute_turn_actions(
+def execute_turn_actions(session: Any, **kwargs: Any) -> Iterator[Any]:
+    """Run one step's actions, then give the model its meter line."""
+    result = yield from _execute_turn_actions(session, **kwargs)
+    if result[0] is None:
+        from .step_meter import stamp_step
+
+        yield from stamp_step(session)
+    return result
+
+
+def _execute_turn_actions(
     session: Any,
     *,
     turn: Any,

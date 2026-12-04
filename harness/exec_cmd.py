@@ -152,6 +152,11 @@ def run_exec(argv) -> int:
     from pmharness.drivers.retry import RATE_LIMIT_WAIT_ENV
 
     os.environ.setdefault(RATE_LIMIT_WAIT_ENV, "1800")
+    # No person waits on a long command here, so the model can ask for a long
+    # limit (a simulation of 20 minutes or more) and get the result in one call.
+    from .command_policy import EXEC_MODEL_TIMEOUT_MAX, MODEL_TIMEOUT_MAX_ENV
+
+    os.environ.setdefault(MODEL_TIMEOUT_MAX_ENV, str(EXEC_MODEL_TIMEOUT_MAX))
     if args.context_window:
         os.environ["HARNESS_MAX_CONTEXT_TOKENS"] = str(args.context_window)
     if args.reasoning_effort:

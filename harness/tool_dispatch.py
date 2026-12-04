@@ -2114,9 +2114,10 @@ class ToolDispatchMixin:
             return False, "repo_not_open", "No workspace directory (config.repo) is open."
         from .command_policy import (
             background_command_timeout,
-            effective_command_timeout,
+            foreground_command_timeout,
             guard_destructive_command,
             run_cancellable,
+            timeout_s_ceiling,
         )
 
         if getattr(self, "_auto_mode", False) and getattr(self, "_auto_command_guard", None):
@@ -2244,12 +2245,13 @@ class ToolDispatchMixin:
                     blocked.update(blocked_command_recovery(effective_command, rewritten_hash))
                     return False, "blocked", blocked
 
-        cmd_timeout = effective_command_timeout()
+        cmd_timeout = foreground_command_timeout(act.timeout_s)
         from .command_jobs import reap_tmp_marionette_worktrees
         try:
             if in_task_container:
                 output, exit_code, run_status = task_container.mirror().run(
                     effective_command, effective_cwd, cmd_timeout,
+                    cancel_event=getattr(self, "_cancel", None),
                 )
             else:
                 output, exit_code, run_status = run_cancellable(
@@ -2281,6 +2283,10 @@ class ToolDispatchMixin:
                 if in_task_container else effective_cwd
             ),
         }
+        if act.timeout_s and cmd_timeout != act.timeout_s:
+            # The operator maximum cut the request. Say so, or the model plans
+            # with a limit it does not have.
+            payload["timeout_s"] = cmd_timeout
         if preflight.get("rewritten"):
             payload["rewritten"] = True
             reason = preflight.get("reason")
@@ -2290,7 +2296,9 @@ class ToolDispatchMixin:
         if run_status == "timeout":
             from .command_hints import command_timeout_hint
 
-            hint = command_timeout_hint(cmd_timeout, background_command_timeout())
+            hint = command_timeout_hint(
+                cmd_timeout, background_command_timeout(), timeout_s_ceiling(),
+            )
         else:
             hint = _command_failure_hint(effective_command, exit_code, output)
         if hint:

@@ -208,27 +208,37 @@ def command_failure_hint(command: str, exit_code: int, output: str) -> Optional[
     return _EXIT_CODE_HINTS.get(exit_code)
 
 
-def command_timeout_hint(foreground: Optional[int], background: Optional[int]) -> str:
+def command_timeout_hint(
+    limit: Optional[int],
+    background: Optional[int],
+    max_timeout: Optional[int],
+) -> str:
     """Recovery hint for a foreground command stopped at its time limit.
 
     Without it the pilot reruns the command with the same limit and gets the
-    same timeout. The background option only helps when its limit is longer.
+    same timeout. An option is named only when it gives more time than ``limit``.
     """
     stopped = (
-        f"Stopped at the {foreground} s foreground limit. Its external "
+        f"Stopped at the {limit} s foreground limit. Its external "
         "effects are unknown, so check them before a rerun."
     )
+    options = []
+    if max_timeout is None:
+        options.append("set timeout_s (seconds) to get the result in this call")
+    elif limit is not None and max_timeout > limit:
+        options.append(
+            f"set timeout_s (seconds, maximum {max_timeout}) to get the result in this call"
+        )
     if background is None:
-        return stopped + (
-            " If it needs longer, run it with background=true (no time limit)."
-            " A message comes when it ends."
-        )
-    if foreground is not None and background > foreground:
-        return stopped + (
-            f" If it needs longer, run it with background=true (limit {background} s)."
-            " A message comes when it ends."
-        )
-    return stopped + " Split the work or make it faster."
+        options.append("run it with background=true (no time limit)")
+    elif limit is not None and background > limit:
+        options.append(f"run it with background=true (limit {background} s)")
+    if not options:
+        return stopped + " Split the work or make it faster."
+    hint = stopped + " If it needs longer, " + ", or ".join(options) + "."
+    if "background" in options[-1]:
+        hint += " A message comes when a background command ends."
+    return hint
 
 
 def blocked_command_recovery(command: str, command_hash: str) -> dict:

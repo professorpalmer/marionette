@@ -138,6 +138,16 @@ def _optional_int(value: Any) -> Any:
         return value
 
 
+def _whole_seconds(value: Any) -> int:
+    """A count of seconds from the wire, or 0 when the value is not one."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _coerce_explicit_bool(value: Any) -> bool:
     """True only for explicit truthy wire values (never duration/heuristic)."""
     if isinstance(value, bool):
@@ -289,6 +299,9 @@ class PilotAction:
     # run_command only: explicit opt-in durable background execution.
     # Never inferred from duration, command text, or timeout — False by default.
     background: bool = False
+    # Foreground run_command only: the time limit the model asks for, in
+    # seconds (0 = not set). command_policy clamps it to the operator maximum.
+    timeout_s: int = 0
     # run_command_batch only: optional concurrency bound (0 = host default).
     max_concurrency: int = 0
     # run_flow: the graph object, the run's {{input}} (wire "input"), and an
@@ -457,6 +470,11 @@ class PilotAction:
                 raise PilotError(err)
         if self.background and self.kind != "run_command":
             raise PilotError("background=true is only valid on run_command")
+        if self.background and self.timeout_s:
+            raise PilotError(
+                "timeout_s applies to a foreground run_command. Remove "
+                "background=true to get the result in this call, or remove timeout_s."
+            )
         if self.kind == "run_command_batch":
             from harness.command_batches import (
                 MAX_COMMAND_BATCH_SIZE,
@@ -708,6 +726,9 @@ def from_wire(
             background = _coerce_explicit_bool(arguments.get("background"))
         elif str(raw.get("mode") or arguments.get("mode") or "").strip().lower() == "background":
             background = True
+    timeout_s = 0
+    if kind == "run_command":
+        timeout_s = _whole_seconds(raw.get("timeout_s", arguments.get("timeout_s")))
     commands: list = []
     max_concurrency = 0
     if kind == "run_command_batch":
@@ -938,6 +959,7 @@ def from_wire(
         start_line=_optional_int(raw.get("start_line")),
         limit=_optional_int(raw.get("limit")),
         background=bool(background),
+        timeout_s=timeout_s,
         max_concurrency=int(max_concurrency or 0),
         graph=graph,
         flow_input=flow_input,
@@ -987,6 +1009,32 @@ def _run_swarm_model_pin_description() -> str:
             "Omit model for routing among enabled, available agentic models. "
             "Unavailable explicit pins fail without substitution."
         )
+
+
+def _foreground_limit_text() -> str:
+    from .command_policy import effective_command_timeout
+
+    limit = effective_command_timeout()
+    if limit is None:
+        return "A foreground command has no time limit unless you set timeout_s."
+    return "A foreground command stops at %d s unless you set timeout_s." % limit
+
+
+def _timeout_s_text() -> str:
+    from .command_policy import effective_command_timeout, timeout_s_ceiling
+
+    default = effective_command_timeout()
+    ceiling = timeout_s_ceiling()
+    return (
+        "Time limit of this foreground command, in seconds. Default: %s. "
+        "Maximum: %s. Set it for a command that needs longer than the default "
+        "(a build, a test suite, a simulation): the command runs in this call "
+        "and its result comes back directly. Not valid with background=true."
+        % (
+            "no limit" if default is None else default,
+            "none" if ceiling is None else "%d (a larger value is cut to it)" % ceiling,
+        )
+    )
 
 
 def build_tools_schema(
@@ -1281,7 +1329,8 @@ def build_tools_schema(
                 "run checks separately or chain with &&. A successful shell "
                 "wrapper does not establish that every check inside it passed. "
                 "Each call starts a fresh shell in the workspace root: a cd does "
-                "not carry over, so chain `cd dir && ...` in one command."
+                "not carry over, so chain `cd dir && ...` in one command. "
+                + _foreground_limit_text()
             ),
             "parameters": {
                 "type": "object",
@@ -1289,6 +1338,10 @@ def build_tools_schema(
                     "command": {
                         "type": "string",
                         "description": "The terminal shell command to execute",
+                    },
+                    "timeout_s": {
+                        "type": "integer",
+                        "description": _timeout_s_text(),
                     },
                     "background": {
                         "type": "boolean",
@@ -3211,6 +3264,8 @@ DELEGATION:
 7. Finish with the user's requested result and a clear verdict.
 
 MORE TOOLS: `search_tools` finds and activates more tools when you need them: durable memory, scratch and kernel bindings, session and archive search, earlier job evidence, MCP servers, the browser, PDF, LSP and routing previews. `query_wiki` reads the durable cross-session knowledge base.
+
+METER: the newest tool result of each step ends with an information line that starts with `[harness]`: the step number, the context size, the tokens and the cost of this turn, and the elapsed time.
 
 MESSAGES: Call tools natively. Keep your prose short and concrete. Do not paste tool output, command output or file contents into your messages. Never invent file contents; read the files first.
 If native tool calling is not available, reply only with a JSON object: {"thinking": "...", "say": "...", "actions": [{"kind": "read_file", "path": "src/main.py"}]}.

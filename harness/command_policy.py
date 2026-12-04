@@ -34,6 +34,13 @@ DEFAULT_TIMEOUT = 120
 # Set HARNESS_COMMAND_HARD_CEILING=0/off to opt out of the ceiling entirely.
 DEFAULT_HARD_CEILING = 900
 MAX_CAPTURED_OUTPUT = 2 * 1024 * 1024  # 2 MiB
+# The largest ``timeout_s`` a model can set on one foreground run_command.
+# HARNESS_COMMAND_MAX_TIMEOUT sets it (seconds; 0/off -> no maximum).
+# A time limit that the model sets is an idea from arXiv 2612.02442 (Freehand).
+MODEL_TIMEOUT_MAX_ENV = "HARNESS_COMMAND_MAX_TIMEOUT"
+DEFAULT_MODEL_TIMEOUT_MAX = 3600
+# ``harness exec`` has no person who waits, and its caller bounds the run.
+EXEC_MODEL_TIMEOUT_MAX = 86400
 
 # Explicit ownership registry for Marionette-spawned run_cancellable trees.
 # Keyed by id(cancel_event) (or another owner token) — NEVER by cwd scan.
@@ -285,6 +292,54 @@ def effective_command_timeout(env: dict | None = None) -> int | None:
     if timeout is not None:
         return timeout
     return resolve_hard_ceiling(env)
+
+
+def model_timeout_max(env: dict | None = None) -> int | None:
+    """The largest ``timeout_s`` a model can set, or None for no maximum.
+
+    A malformed value falls back to the default (fail safe).
+    """
+    env = env if env is not None else os.environ
+    raw = (env.get(MODEL_TIMEOUT_MAX_ENV, "") or "").strip().lower()
+    if raw == "":
+        return DEFAULT_MODEL_TIMEOUT_MAX
+    if raw in ("0", "none", "off", "unbounded", "infinite"):
+        return None
+    try:
+        val = int(raw)
+    except ValueError:
+        return DEFAULT_MODEL_TIMEOUT_MAX
+    if val <= 0:
+        return None
+    return val
+
+
+def timeout_s_ceiling(env: dict | None = None) -> int | None:
+    """The longest time a ``timeout_s`` request can get, or None for no ceiling.
+
+    Never below the operator limit, so ``timeout_s`` can always ask for as much
+    time as a command gets without it.
+    """
+    env = env if env is not None else os.environ
+    ceiling = model_timeout_max(env)
+    default = effective_command_timeout(env)
+    if ceiling is None or default is None:
+        return ceiling
+    return max(ceiling, default)
+
+
+def foreground_command_timeout(requested: int = 0, env: dict | None = None) -> int | None:
+    """Timeout for one foreground run_command.
+
+    ``requested`` is the ``timeout_s`` of the model (0: not set). Without it
+    the operator limit applies. With it the command gets that time, cut to
+    ``timeout_s_ceiling``.
+    """
+    env = env if env is not None else os.environ
+    if requested <= 0:
+        return effective_command_timeout(env)
+    ceiling = timeout_s_ceiling(env)
+    return requested if ceiling is None else min(requested, ceiling)
 
 
 def background_command_timeout(env: dict | None = None) -> int | None:
