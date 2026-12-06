@@ -10,6 +10,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
+from .error_classifier import retry_after_note
 from .reasoning_envelope import ReasoningEnvelope
 
 KNOWN_ASSISTANT_PHASES = frozenset(("commentary", "final_answer"))
@@ -159,7 +160,8 @@ def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 50
 
     Each credential the request sent is replaced before the cut. A provider
     that echoes the key then cannot leave its prefix in the excerpt when the
-    key crosses the cut.
+    key crosses the cut. A wait from the ``Retry-After`` or ``retry-after-ms``
+    response header goes after the cut, so that the retry code can read it.
     """
     text = err.read().decode("utf-8", "replace")
     for name, value in (headers or {}).items():
@@ -170,7 +172,7 @@ def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 50
             secret = secret[7:].strip()
         if len(secret) >= 8:
             text = text.replace(secret, "REDACTED")
-    return scrub_account_ids(text)[:limit]
+    return scrub_account_ids(text)[:limit] + retry_after_note(getattr(err, "headers", None))
 
 
 @dataclass

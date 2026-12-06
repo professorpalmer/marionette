@@ -164,17 +164,21 @@ def with_retry(
         attempt_idx = attempts - 1
         backoff = min(base_delay * (2 ** attempt_idx), max_delay) + random.uniform(0.0, 0.5)
 
+        # A server fault (503, 529) gives its wait only in the response header.
+        # Body text of a server fault is not read for a wait.
         if err_class == error_classifier.ErrorClass.RATE_LIMIT:
             retry_after = error_classifier.parse_retry_after(resp.error)
-            if retry_after is not None:
-                if retry_after > max_retry_after:
-                    # A long provider wait is a quota window, not a blip: settle
-                    # now instead of holding the turn silent for minutes.
-                    resp.meta["retry_attempts"] = attempts
-                    resp.meta["error_class"] = err_class.value
-                    resp.meta["retry_after_seconds"] = retry_after
-                    return resp
-                backoff = max(backoff, retry_after)
+        else:
+            retry_after = error_classifier.header_retry_after(resp.error)
+        if retry_after is not None:
+            if retry_after > max_retry_after:
+                # A long provider wait is a quota window, not a blip: settle
+                # now instead of holding the turn silent for minutes.
+                resp.meta["retry_attempts"] = attempts
+                resp.meta["error_class"] = err_class.value
+                resp.meta["retry_after_seconds"] = retry_after
+                return resp
+            backoff = max(backoff, retry_after)
 
         pause(backoff)
         if is_cancelled is not None and is_cancelled():

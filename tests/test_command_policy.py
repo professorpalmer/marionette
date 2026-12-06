@@ -176,3 +176,64 @@ def test_force_push_suggests_force_with_lease(cmd, want):
 ])
 def test_unknown_commands_have_no_amendment(cmd):
     assert suggested_amendment(cmd) is None
+
+
+# ---- quoted plain words -------------------------------------------------------
+
+@pytest.mark.parametrize("cmd, category", [
+    ("rm '-rf' /", "destructive-recursive-delete"),
+    ('rm "-rf" ~', "destructive-recursive-delete"),
+    ("r'm' -r'f' build", "destructive-recursive-delete"),
+    ('git "push" --force origin main', "force-push"),
+    ("g'it' push -f", "force-push"),
+    ("'chmod' '-R' 777 .", "ownership-perms"),
+])
+def test_quotes_around_a_plain_word_do_not_hide_a_dangerous_command(cmd, category):
+    verdict = classify_command(cmd)
+    assert verdict.danger and verdict.category == category
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls 'my dir'",
+    "sed 's/a/b/' notes.txt",
+    "python -c 'print(1)'",
+    "grep -rn 'TODO' src",
+    "git commit -m 'remove the force flag'",
+    "echo \"it's done\" 'ok'",
+])
+def test_quoted_words_in_benign_commands_stay_safe(cmd):
+    assert classify_command(cmd).danger is False
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -r -f /",
+        "rm -f -r /home",
+        "rm -R build -f",
+        "rm --recursive --force /",
+        "rm --rec --f /srv",
+        "rm -r --force data",
+        "sudo /bin/rm -v -r -f /var/lib",
+        "rm '-r' \"-f\" /",
+    ],
+)
+def test_a_recursive_force_delete_is_flagged_in_each_flag_spelling(cmd):
+    verdict = classify_command(cmd)
+    assert verdict.danger
+    assert verdict.category == "destructive-recursive-delete"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -f file.txt",
+        "rm -r dir",
+        "rm --force report.txt",
+        "rm -r a; ls -f",
+        "docker run --rm -f Dockerfile -r x",
+        "npm run rm-dist -- -r -f",
+    ],
+)
+def test_a_delete_that_is_not_recursive_and_forced_stays_safe(cmd):
+    assert not classify_command(cmd).danger

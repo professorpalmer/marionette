@@ -385,7 +385,11 @@ _WIN_CATASTROPHIC_TARGET = (
 _RULES = [
     ("destructive-recursive-delete",
      "recursive force delete",
-     r"\brm\s+(-[a-z]*\s+)*-[a-z]*r[a-z]*f|\brm\s+(-[a-z]*\s+)*-[a-z]*f[a-z]*r|\brm\s+-[rf]{2}\b"),
+     # A recursive flag and a force flag in one rm command, in any order and
+     # any spelling: -rf, -r -f, -f dir -R, --recursive --force, and the
+     # short forms of the long flags that GNU rm accepts (--rec, --f).
+     r"(?<![-\w])rm(?=\s)(?=[^\n;|&]*?\s(?:-[a-z]*r[a-z]*\b|--r[ecursiv]*\b))"
+     r"(?=[^\n;|&]*?\s(?:-[a-z]*f[a-z]*\b|--f[orce]*\b))[^\n;|&]*"),
     ("destructive-recursive-delete",
      "recursive force delete (Windows cmd)",
      r"\brd(?:\s+/[a-z]+)+\s+" + _WIN_CATASTROPHIC_TARGET),
@@ -442,6 +446,9 @@ _RULES = [
 
 _COMPILED = [(cat, reason, re.compile(pat, re.IGNORECASE)) for cat, reason, pat in _RULES]
 
+# A quoted run of plain characters: no space and no shell syntax inside.
+_PLAIN_QUOTED = re.compile(r"""(['"])([A-Za-z0-9_./+=:@%,-]+)\1""")
+
 
 def classify_command(command: str) -> CommandVerdict:
     """Classify a shell command. Returns a CommandVerdict; danger=True means the
@@ -457,10 +464,14 @@ def classify_command(command: str) -> CommandVerdict:
     cmd = (command or "").strip()
     if not cmd:
         return CommandVerdict(False, "", "", "")
-    for cat, reason, rx in _COMPILED:
-        m = rx.search(cmd)
-        if m:
-            return CommandVerdict(True, cat, reason, m.group(0)[:80])
+    # The shell removes the quotes from a quoted plain word before the program
+    # reads its arguments: `rm '-rf' /` runs as `rm -rf /`.
+    dequoted = _PLAIN_QUOTED.sub(r"\2", cmd)
+    for text in (cmd,) if dequoted == cmd else (cmd, dequoted):
+        for cat, reason, rx in _COMPILED:
+            m = rx.search(text)
+            if m:
+                return CommandVerdict(True, cat, reason, m.group(0)[:80])
     return CommandVerdict(False, "", "", "")
 
 
