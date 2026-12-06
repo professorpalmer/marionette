@@ -176,3 +176,30 @@ def test_force_push_suggests_force_with_lease(cmd, want):
 ])
 def test_unknown_commands_have_no_amendment(cmd):
     assert suggested_amendment(cmd) is None
+
+
+# ---- quoted plain words -------------------------------------------------------
+
+@pytest.mark.parametrize("cmd, category", [
+    ("rm '-rf' /", "destructive-recursive-delete"),
+    ('rm "-rf" ~', "destructive-recursive-delete"),
+    ("r'm' -r'f' build", "destructive-recursive-delete"),
+    ('git "push" --force origin main', "force-push"),
+    ("g'it' push -f", "force-push"),
+    ("'chmod' '-R' 777 .", "ownership-perms"),
+])
+def test_quotes_around_a_plain_word_do_not_hide_a_dangerous_command(cmd, category):
+    verdict = classify_command(cmd)
+    assert verdict.danger and verdict.category == category
+
+
+@pytest.mark.parametrize("cmd", [
+    "ls 'my dir'",
+    "sed 's/a/b/' notes.txt",
+    "python -c 'print(1)'",
+    "grep -rn 'TODO' src",
+    "git commit -m 'remove the force flag'",
+    "echo \"it's done\" 'ok'",
+])
+def test_quoted_words_in_benign_commands_stay_safe(cmd):
+    assert classify_command(cmd).danger is False

@@ -442,6 +442,9 @@ _RULES = [
 
 _COMPILED = [(cat, reason, re.compile(pat, re.IGNORECASE)) for cat, reason, pat in _RULES]
 
+# A quoted run of plain characters: no space and no shell syntax inside.
+_PLAIN_QUOTED = re.compile(r"""(['"])([A-Za-z0-9_./+=:@%,-]+)\1""")
+
 
 def classify_command(command: str) -> CommandVerdict:
     """Classify a shell command. Returns a CommandVerdict; danger=True means the
@@ -457,10 +460,14 @@ def classify_command(command: str) -> CommandVerdict:
     cmd = (command or "").strip()
     if not cmd:
         return CommandVerdict(False, "", "", "")
-    for cat, reason, rx in _COMPILED:
-        m = rx.search(cmd)
-        if m:
-            return CommandVerdict(True, cat, reason, m.group(0)[:80])
+    # The shell removes the quotes from a quoted plain word before the program
+    # reads its arguments: `rm '-rf' /` runs as `rm -rf /`.
+    dequoted = _PLAIN_QUOTED.sub(r"\2", cmd)
+    for text in (cmd,) if dequoted == cmd else (cmd, dequoted):
+        for cat, reason, rx in _COMPILED:
+            m = rx.search(text)
+            if m:
+                return CommandVerdict(True, cat, reason, m.group(0)[:80])
     return CommandVerdict(False, "", "", "")
 
 
