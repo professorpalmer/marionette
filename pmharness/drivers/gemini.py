@@ -48,6 +48,18 @@ def native_base_url(url: str) -> str:
     return base + "/v1beta"
 
 
+def malformed_stop_error(finish_reason: str, produced: bool) -> str:
+    """Return the error text for a MALFORMED_RESPONSE stop that gave nothing.
+
+    Gemini ends a generation this way for a fault on its side, and the same
+    request can pass the next time. ``error_classifier`` has the text in its
+    retry list. MALFORMED_FUNCTION_CALL is invalid model output, not this.
+    """
+    if finish_reason != "MALFORMED_RESPONSE" or produced:
+        return ""
+    return "Gemini stopped with MALFORMED_RESPONSE and gave no reply"
+
+
 def prompt_block_error(raw) -> str:
     """Return the error text when Gemini refused the prompt itself.
 
@@ -406,7 +418,9 @@ class GeminiDriver:
             try:
                 candidates = raw.get("candidates") or []
                 text_pieces = []
+                finish_reason = ""
                 if candidates:
+                    finish_reason = candidates[0].get("finishReason") or ""
                     parts = candidates[0].get("content", {}).get("parts") or []
                     for p in parts:
                         if isinstance(p, dict) and "text" in p and not p.get("thought"):
@@ -416,6 +430,11 @@ class GeminiDriver:
                 return DriverResponse(
                     text="", model=self.name,
                     error=f"unexpected response: {str(raw)[:300]}", latency_ms=latency
+                )
+            malformed = malformed_stop_error(finish_reason, bool(text))
+            if malformed:
+                return DriverResponse(
+                    text="", model=self.name, error=malformed, latency_ms=latency,
                 )
 
             usage = raw.get("usageMetadata", {}) or {}
@@ -493,6 +512,13 @@ class GeminiDriver:
                 return DriverResponse(
                     text="", model=self.name,
                     error=f"unexpected response: {str(raw)[:300]}", latency_ms=latency
+                )
+            malformed = malformed_stop_error(
+                finish_reason, bool(full_text or reasoning_pieces or tool_calls),
+            )
+            if malformed:
+                return DriverResponse(
+                    text="", model=self.name, error=malformed, latency_ms=latency,
                 )
 
             usage = raw.get("usageMetadata", {}) or {}
@@ -680,6 +706,12 @@ class GeminiDriver:
                 text="", model=self.name, error=blocked, latency_ms=latency,
                 tokens_in=tokens_in,
                 meta={"finish_reason": "prompt_blocked", "stream_started": False},
+            )
+        malformed = malformed_stop_error(finish_reason, stream_started)
+        if malformed:
+            return DriverResponse(
+                text="", model=self.name, error=malformed, latency_ms=latency,
+                tokens_in=tokens_in, meta={"stream_started": False},
             )
         return DriverResponse(
             text="".join(text_pieces),

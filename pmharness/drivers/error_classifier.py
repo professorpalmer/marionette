@@ -15,6 +15,8 @@ so it unit-tests fast and hermetically. No network, no logging, no secrets.
 """
 
 import datetime
+import email.utils
+import math
 import re
 import time
 from enum import Enum
@@ -148,11 +150,25 @@ _CONTEXT_PATTERNS = [
     "decoded body exceeds",
 ]
 
+# A throttle that names tokens, such as the Bedrock "ThrottlingException: Too
+# many tokens, please wait before trying again." The prompt fits the window.
+# A smaller history does not help, and a wait does.
+_THROTTLE_PATTERNS = [
+    "throttling", "please wait before trying again",
+]
+
+# The model server has no memory for the model (Ollama, llama-server, vLLM).
+# The same request fails the same way, also when the status is 500.
+_MODEL_MEMORY_PATTERNS = [
+    "requires more system memory", "out of memory", "failed to allocate",
+    "unable to allocate",
+]
+
 # A rate limit named in a body with no HTTP status: a mid-stream error frame
 # (LiteLLM proxy, Vertex RESOURCE_EXHAUSTED) or a stream failure event.
 _RATE_LIMIT_PATTERNS = [
     "rate limit", "rate_limit", "ratelimit", "too many requests",
-    "resource exhausted", "resource_exhausted",
+    "resource exhausted", "resource_exhausted", "throttling",
 ]
 
 # Transient signals that appear in 5xx bodies or network exception reprs.
@@ -162,6 +178,13 @@ _RETRYABLE_PATTERNS = [
     "connection reset", "connection aborted", "connection refused",
     "econnreset", "read timed out", "remotedisconnected",
     "try again", "please retry", "internal server error",
+    # A connection or a relay that ended before the reply was complete.
+    "incompleteread", "connection closed", "other side closed",
+    "socket hang up", "broken pipe", "upstream connect error",
+    "failed to connect to upstream", "upstream sse stream failed",
+    "upstream_stream_read_error", "stream was interrupted",
+    # A provider stop for a fault on its side, with no reply (Gemini).
+    "malformed_response",
 ]
 
 # OpenCode Go (and similar relays) can return HTTP 401 AuthError when the
@@ -212,7 +235,8 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
 
     # Context-overflow can surface as a 400 OR (rarely) a 413; the body text is
     # the reliable signal, so check it before the generic 400=fatal rule.
-    if any(p in msg for p in _CONTEXT_PATTERNS):
+    throttled = any(p in msg for p in _THROTTLE_PATTERNS)
+    if not throttled and any(p in msg for p in _CONTEXT_PATTERNS):
         # Guard: a 401 mentioning a context hint is still auth.
         if http_status not in (401, 403):
             return ErrorClass.CONTEXT_OVERFLOW
@@ -220,6 +244,11 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     # A refused request fails the same way again, also when a relay sends it
     # with a 5xx status. The key is fine.
     if any(p in msg for p in _POLICY_PATTERNS):
+        return ErrorClass.FATAL
+
+    if (http_status is None or http_status >= 500) and any(
+        p in msg for p in _MODEL_MEMORY_PATTERNS
+    ):
         return ErrorClass.FATAL
 
     if http_status is not None:
@@ -272,16 +301,72 @@ def is_retryable(cls: ErrorClass) -> bool:
     return cls in (ErrorClass.RETRYABLE, ErrorClass.RATE_LIMIT)
 
 
+_RETRY_AFTER_NOTE = re.compile(r"\[retry-after header: (\d+(?:\.\d+)?) s\]")
+
+
+def retry_after_header_seconds(headers, now: Optional[float] = None) -> Optional[float]:
+    """Seconds the provider told the client to wait, from the response headers.
+
+    ``retry-after-ms`` (milliseconds) comes before ``Retry-After`` (seconds or
+    an HTTP date). A value that is not a positive finite number gives None.
+    """
+    if headers is None:
+        return None
+    named = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    seconds = None
+    try:
+        seconds = float(named.get("retry-after-ms") or "") / 1000.0
+    except ValueError:
+        pass
+    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+        value = named.get("retry-after") or ""
+        try:
+            seconds = float(value)
+        except ValueError:
+            try:
+                when = email.utils.parsedate_to_datetime(value)
+            except (TypeError, ValueError):
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=datetime.timezone.utc)
+            seconds = when.timestamp() - (time.time() if now is None else now)
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return seconds
+
+
+def retry_after_note(headers) -> str:
+    """The text that carries the header wait in an error string, or ''."""
+    seconds = retry_after_header_seconds(headers)
+    return "" if seconds is None else f" [retry-after header: {seconds:.3f} s]"
+
+
+def header_retry_after(message: Optional[str]) -> Optional[float]:
+    """Seconds from the ``retry_after_note`` in an error string, or None.
+
+    The note comes after the provider body, so the last one is the header.
+    """
+    notes = _RETRY_AFTER_NOTE.findall(message or "")
+    return float(notes[-1]) if notes else None
+
+
 def parse_retry_after(message: Optional[str]) -> Optional[float]:
     """Best-effort Retry-After seconds parsed from a 429 body/header text.
 
-    Handles 'retry-after: 12', 'try again in 8s', 'retry after 3 seconds'.
+    The response header (``retry_after_note``) comes first. Then the body:
+    'retry-after: 12', 'try again in 8s', 'retry after 3 seconds'.
     Returns None when no explicit delay is present.
     """
+    stated = header_retry_after(message)
+    if stated is not None:
+        return stated
     msg = _norm(message)
     for pat in (
         r"retry[- ]after[:\s]+(\d+(?:\.\d+)?)",
         r"try again in\s+(\d+(?:\.\d+)?)\s*s",
+        # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
+        r"retry in\s+(\d+(?:\.\d+)?)\s*s",
+        r"retrydelay\W{1,4}(\d+(?:\.\d+)?)s",
         r"retry after\s+(\d+(?:\.\d+)?)\s*sec",
         r"in\s+(\d+(?:\.\d+)?)\s*seconds",
     ):
