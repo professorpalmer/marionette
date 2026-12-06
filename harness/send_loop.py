@@ -74,7 +74,6 @@ from .send_loop_phases import (
     record_provider_dispatch_error_receipt,
     record_step_reasoning,
     iter_stream_fault_retry,
-    mid_stream_fault,
     resolve_emit_say_texts,
     StreamFaultWaits,
     run_auto_verify,
@@ -1635,7 +1634,7 @@ class SendLoopMixin:
                         synthesis_nudge_active=synthesis_nudge_active,
                         accumulator=timing,
                     )
-                    fault = mid_stream_fault(resp) if fault_waits.budget > 0 else None
+                    fault = fault_waits.fault(resp, step)
                     if fault is not None:
                         raise fault
                     self._streamed_prose = streamed_prose

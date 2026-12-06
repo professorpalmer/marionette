@@ -206,3 +206,73 @@ def test_no_budget_settles_a_mid_stream_transient_fault(monkeypatch):
 def test_mid_stream_refusal_is_not_retried_under_the_budget(monkeypatch):
     s, events, waits = _run(monkeypatch, ["policy"], 1800)
     assert s.pilot.calls == 1 and waits == []
+
+
+_LIST_DIR_CALL = {
+    "id": "call_1", "type": "function",
+    "function": {"name": "list_dir", "arguments": "{\"path\": \".\"}"},
+}
+OUTAGE_ERRORS = {
+    "refused": "URLError(ConnectionRefusedError(61, 'Connection refused'))",
+    "529": "HTTP 529: Overloaded",
+    "429": "HTTP 429: " + LITELLM_MESSAGE,
+    "400": "HTTP 400: bad request",
+}
+
+
+class _OutagePilot(_Pilot):
+    """Step 1 calls a tool. A later step can fail before the first part."""
+
+    def chat_stream(self, messages, *, tools=None, system=None, on_delta,
+                    on_reasoning_delta=None, on_tool_hint=None, is_cancelled=None, **_k):
+        self.calls += 1
+        fault = self.faults.pop(0) if self.faults else None
+        if fault == "tool":
+            return DriverResponse(text="", tokens_out=2, meta={
+                "tool_calls": [dict(_LIST_DIR_CALL, id=f"call_{self.calls}")],
+                "finish_reason": "tool_calls", "stream_terminal": "tool_calls",
+                "stream_started": True})
+        if fault in OUTAGE_ERRORS:
+            return DriverResponse(text="", error=OUTAGE_ERRORS[fault], meta={
+                "stream_started": False, "retry_attempts": 4})
+        on_delta("Done.")
+        return DriverResponse(text="Done.", tokens_out=2, meta={
+            "tool_calls": [], "finish_reason": "stop", "stream_terminal": "stop", "stream_started": True})
+
+
+def _run_outage(monkeypatch, faults, budget):
+    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, str(budget))
+    waits = []
+    monkeypatch.setattr(StreamFaultWaits, "pause", staticmethod(lambda _s, seconds: waits.append(seconds)))
+    s = ConversationalSession(HarnessConfig(
+        driver="stub-oracle-v2", state_dir=tempfile.mkdtemp(), repo=tempfile.mkdtemp()))
+    s.pilot = _OutagePilot(faults)
+    return s, list(s.send("List the folder.")), waits
+
+
+@pytest.mark.parametrize("fault", ["refused", "529"])
+def test_an_outage_after_a_good_step_waits_and_retries_the_step(monkeypatch, fault):
+    s, events, waits = _run_outage(monkeypatch, ["tool", fault, fault], 1800)
+    assert not _errors(events)
+    assert s.pilot.calls == 4 and waits == [15.0, 30.0]
+    assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
+
+
+def test_an_outage_on_the_first_step_ends_the_turn(monkeypatch):
+    s, events, waits = _run_outage(monkeypatch, ["refused"], 1800)
+    assert s.pilot.calls == 1 and waits == []
+    assert _errors(events)
+
+
+def test_an_outage_with_no_budget_ends_the_turn(monkeypatch):
+    s, events, waits = _run_outage(monkeypatch, ["tool", "refused"], 0)
+    assert s.pilot.calls == 2 and waits == []
+    assert _errors(events)
+
+
+@pytest.mark.parametrize("fault", ["429", "400"])
+def test_a_fault_that_is_not_an_outage_gets_no_second_wait(monkeypatch, fault):
+    # The driver spent the budget on a 429 before the first part. A 400 is final.
+    s, events, waits = _run_outage(monkeypatch, ["tool", fault], 1800)
+    assert s.pilot.calls == 2 and waits == []
+    assert _errors(events)

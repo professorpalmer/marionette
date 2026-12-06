@@ -226,6 +226,14 @@ class StreamFaultWaits:
         self._repeat = True
         return wait
 
+    def fault(self, resp: Any, step: int) -> Optional[RuntimeError]:
+        """The step-retry error for ``resp``, or None. No budget gives None.
+
+        After the first step of a turn the provider is known to work, so an
+        outage before the first part of a reply waits under the budget too.
+        """
+        return mid_stream_fault(resp, outage=step > 0) if self.budget > 0 else None
+
     @staticmethod
     def pause(session: Any, seconds: float) -> None:
         cancel = getattr(session, "_cancel", None)
@@ -235,21 +243,27 @@ class StreamFaultWaits:
             time.sleep(seconds)
 
 
-def mid_stream_fault(resp: Any) -> Optional[RuntimeError]:
+def mid_stream_fault(resp: Any, outage: bool = False) -> Optional[RuntimeError]:
     """The step-retry error for a retryable fault that ended a started stream.
 
-    None when the stream did not start (``with_retry`` in the driver owns
-    that case) or when the fault is not retryable.
+    None when the fault is not retryable. None also when the stream did not
+    start: ``with_retry`` in the driver owns that case. With ``outage``, a
+    server or connection fault before the first part counts too. The driver
+    spent its short retries, and the caller knows the provider worked before
+    (a network drop or a provider outage in the middle of a long run).
     """
     error = getattr(resp, "error", None)
     meta = getattr(resp, "meta", None) or {}
-    if not isinstance(error, str) or not error or not meta.get("stream_started"):
+    if not isinstance(error, str) or not error:
+        return None
+    started = bool(meta.get("stream_started"))
+    if not started and not outage:
         return None
     from pmharness.drivers import error_classifier
     from pmharness.drivers.retry import extract_status
 
     cls = error_classifier.classify(extract_status(error), error)
-    if cls == error_classifier.ErrorClass.RATE_LIMIT:
+    if cls == error_classifier.ErrorClass.RATE_LIMIT and started:
         return StreamRateLimitError(error)
     if cls == error_classifier.ErrorClass.RETRYABLE:
         return StreamTransientError(error)
