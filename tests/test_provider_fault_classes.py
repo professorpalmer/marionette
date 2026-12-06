@@ -91,13 +91,17 @@ def test_the_gemini_retry_delay_is_read_from_the_body():
         ("try again in 8s", 8.0),
         ("retry after 3 seconds", 3.0),
         ("the limit resets in 20 seconds", 20.0),
+        ("try again in 1 day", 86400.0),
+        ("retry after 1d 2h", 93600.0),
     ],
 )
 def test_a_wait_in_the_body_is_read_with_its_unit(text, seconds):
     assert parse_retry_after(text) == pytest.approx(seconds)
 
 
-@pytest.mark.parametrize("text", ["retry after 30 requests", "try again in 5", "rate limit hit"])
+@pytest.mark.parametrize("text", [
+    "retry after 30 requests", "try again in 5", "rate limit hit", "retry-after: 1,000",
+])
 def test_a_number_that_is_not_a_wait_gives_no_wait(text):
     assert parse_retry_after(text) is None
 
@@ -220,3 +224,32 @@ def test_a_stop_with_null_content_is_an_empty_reply(monkeypatch, call, encode):
         resp = call(d)
     assert resp.error is None
     assert resp.text == ""
+
+
+@pytest.mark.parametrize("call,encode", _CALLS)
+def test_a_reply_that_holds_only_an_error_object_is_an_error(monkeypatch, call, encode):
+    d = _driver(monkeypatch)
+    payload = {"error": {"code": 400, "message": "upstream refused the request"}}
+    sent = []
+
+    def fake(req, timeout=None):
+        sent.append(req)
+        return encode(payload)
+
+    with patch("urllib.request.urlopen", side_effect=fake):
+        resp = call(d)
+    assert len(sent) == 1
+    assert resp.error == "HTTP 400: upstream refused the request"
+    assert resp.text == ""
+
+
+@pytest.mark.parametrize("call,encode", _CALLS)
+def test_the_thinking_tokens_count_as_output_tokens(monkeypatch, call, encode):
+    d = _driver(monkeypatch)
+    payload = dict(_GOOD, usageMetadata={
+        "promptTokenCount": 5, "candidatesTokenCount": 3, "thoughtsTokenCount": 40,
+    })
+    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: encode(payload)):
+        resp = call(d)
+    assert resp.tokens_out == 43
+    assert resp.tokens_in == 5

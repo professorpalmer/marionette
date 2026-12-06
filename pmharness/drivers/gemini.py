@@ -60,6 +60,23 @@ def malformed_stop_error(finish_reason: str, produced: bool) -> str:
     return "Gemini stopped with MALFORMED_RESPONSE and gave no reply"
 
 
+def output_tokens(usage: dict) -> int:
+    """Output tokens that Gemini bills: the reply plus the thinking tokens."""
+    return int(usage.get("candidatesTokenCount", 0) or 0) + int(
+        usage.get("thoughtsTokenCount", 0) or 0
+    )
+
+
+def body_error(raw) -> str:
+    """Return the error text of a 200 reply that holds an ``error`` object.
+
+    A gateway in front of Gemini can send an upstream failure this way.
+    """
+    if not isinstance(raw, dict):
+        return ""
+    return stream_error_text(raw.get("error")) or ""
+
+
 def prompt_block_error(raw) -> str:
     """Return the error text when Gemini refused the prompt itself.
 
@@ -408,6 +425,9 @@ class GeminiDriver:
                 )
 
             latency = (time.time() - t0) * 1000.0
+            failed = body_error(raw)
+            if failed:
+                return DriverResponse(text="", model=self.name, error=failed, latency_ms=latency)
             blocked = prompt_block_error(raw)
             if blocked:
                 return DriverResponse(
@@ -439,7 +459,7 @@ class GeminiDriver:
 
             usage = raw.get("usageMetadata", {}) or {}
             tokens_in = int(usage.get("promptTokenCount", 0) or 0)
-            tokens_out = int(usage.get("candidatesTokenCount", 0) or 0)
+            tokens_out = output_tokens(usage)
             # Gemini 2.5 caches stable prompt prefixes IMPLICITLY (no request
             # flag needed). Surface the cached-token count so the cost meter can
             # credit the savings, matching the OpenAI driver's cache_read_tokens.
@@ -482,6 +502,9 @@ class GeminiDriver:
                 )
 
             latency = (time.time() - t0) * 1000.0
+            failed = body_error(raw)
+            if failed:
+                return DriverResponse(text="", model=self.name, error=failed, latency_ms=latency)
             blocked = prompt_block_error(raw)
             if blocked:
                 return DriverResponse(
@@ -523,7 +546,7 @@ class GeminiDriver:
 
             usage = raw.get("usageMetadata", {}) or {}
             tokens_in = int(usage.get("promptTokenCount", 0) or 0)
-            tokens_out = int(usage.get("candidatesTokenCount", 0) or 0)
+            tokens_out = output_tokens(usage)
             # Implicit-cache credit (see chat()): surface cached prefix tokens.
             cache_read = int(usage.get("cachedContentTokenCount", 0) or 0)
 
@@ -639,7 +662,7 @@ class GeminiDriver:
                     usage = chunk.get("usageMetadata") or {}
                     if usage:
                         tokens_in = int(usage.get("promptTokenCount", tokens_in) or tokens_in)
-                        tokens_out = int(usage.get("candidatesTokenCount", tokens_out) or tokens_out)
+                        tokens_out = output_tokens(usage) or tokens_out
                         cache_read = int(
                             usage.get("cachedContentTokenCount", cache_read) or cache_read
                         )

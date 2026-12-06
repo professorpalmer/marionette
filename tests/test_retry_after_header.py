@@ -49,7 +49,7 @@ def test_http_date_header_gives_the_time_that_is_left():
     assert error_classifier.retry_after_header_seconds(headers, now=now + 60) is None
 
 
-@pytest.mark.parametrize("value", ["", "soon", "-3", "0", "nan", "inf"])
+@pytest.mark.parametrize("value", ["", "soon", "-3", "0", "nan", "inf", "1_0", "١٢", "1e3", " "])
 def test_a_value_that_is_not_a_positive_wait_adds_no_text(value):
     out = http_error_excerpt(_err("busy", 429, _headers(Retry_After=value)))
     assert out == "busy"
@@ -63,8 +63,9 @@ def test_a_wait_below_one_millisecond_adds_no_text():
     assert error_classifier.parse_retry_after(out) == 3.0
 
 
-def test_a_bad_milliseconds_value_falls_back_to_the_seconds_header():
-    headers = _headers(retry_after_ms="0", Retry_After="4")
+@pytest.mark.parametrize("millis", ["0", "1_500", "soon"])
+def test_a_bad_milliseconds_value_falls_back_to_the_seconds_header(millis):
+    headers = _headers(retry_after_ms=millis, Retry_After="4")
     assert _wait_from("busy", headers) == 4.0
 
 

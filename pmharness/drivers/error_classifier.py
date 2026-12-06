@@ -304,6 +304,7 @@ def is_retryable(cls: ErrorClass) -> bool:
     return cls in (ErrorClass.RETRYABLE, ErrorClass.RATE_LIMIT)
 
 
+_PLAIN_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _RETRY_AFTER_NOTE = re.compile(r"\[retry-after header: (\d+(?:\.\d+)?) s\]")
 
 
@@ -311,28 +312,26 @@ def retry_after_header_seconds(headers, now: Optional[float] = None) -> Optional
     """Seconds the provider told the client to wait, from the response headers.
 
     ``retry-after-ms`` (milliseconds) comes before ``Retry-After`` (seconds or
-    an HTTP date). A value that is not a finite wait of 1 ms or more gives None.
+    an HTTP date). A number is ASCII digits with an optional fraction. A value
+    that is not a finite wait of 1 ms or more gives None.
     """
     if headers is None:
         return None
     named = {str(k).lower(): str(v).strip() for k, v in headers.items()}
-    seconds = None
-    try:
-        seconds = float(named.get("retry-after-ms") or "") / 1000.0
-    except ValueError:
-        pass
-    if seconds is None or not math.isfinite(seconds) or seconds < 0.001:
-        value = named.get("retry-after") or ""
+    millis = named.get("retry-after-ms") or ""
+    value = named.get("retry-after") or ""
+    if _PLAIN_NUMBER.fullmatch(millis) and float(millis) >= 1.0:
+        seconds = float(millis) / 1000.0
+    elif _PLAIN_NUMBER.fullmatch(value):
+        seconds = float(value)
+    else:
         try:
-            seconds = float(value)
-        except ValueError:
-            try:
-                when = email.utils.parsedate_to_datetime(value)
-            except (TypeError, ValueError):
-                return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=datetime.timezone.utc)
-            seconds = when.timestamp() - (time.time() if now is None else now)
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.timezone.utc)
+        seconds = when.timestamp() - (time.time() if now is None else now)
     if not math.isfinite(seconds) or seconds < 0.001:
         return None
     return seconds
@@ -353,14 +352,15 @@ def header_retry_after(message: Optional[str]) -> Optional[float]:
     return float(notes[-1]) if notes else None
 
 
-_WAIT_UNITS = r"milliseconds?|msecs?|ms|hours?|hrs?|minutes?|mins?|seconds?|secs?|h|m|s"
+_WAIT_UNITS = r"milliseconds?|msecs?|ms|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s"
 _WAIT_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(%s)(?![a-z])" % _WAIT_UNITS)
 _WAIT_RUN = r"((?:\d+(?:\.\d+)?\s*(?:%s)(?![a-z])[\s,]*(?:and\s+)?)+)" % _WAIT_UNITS
 # In order of trust. Group 1 is a run of numbers with units ("1m30s",
 # "500ms", "5 minutes"). Group 2, where present, is a number with no unit
-# and no word after it ("retry after 3 requests" is not a wait).
+# and no word or digit group after it ("retry after 3 requests" and
+# "retry-after: 1,000" are not waits).
 _BODY_WAITS = [re.compile(p) for p in (
-    r"retry[- ]after[:\s]+(?:" + _WAIT_RUN + r"|(\d+(?:\.\d+)?)(?!\.?\d|\s*[a-z]))",
+    r"retry[- ]after[:\s]+(?:" + _WAIT_RUN + r"|(\d+(?:\.\d+)?)(?!\.?\d|,\d|\s*[a-z]))",
     r"try again in\s+" + _WAIT_RUN,
     # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
     r"retry in\s+" + _WAIT_RUN,
