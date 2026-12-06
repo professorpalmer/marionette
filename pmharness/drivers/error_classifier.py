@@ -168,7 +168,7 @@ _MODEL_MEMORY_PATTERNS = [
 # (LiteLLM proxy, Vertex RESOURCE_EXHAUSTED) or a stream failure event.
 _RATE_LIMIT_PATTERNS = [
     "rate limit", "rate_limit", "ratelimit", "too many requests",
-    "resource exhausted", "resource_exhausted", "throttling",
+    "resource exhausted", "resource_exhausted",
 ]
 
 # Transient signals that appear in 5xx bodies or network exception reprs.
@@ -251,6 +251,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     ):
         return ErrorClass.FATAL
 
+    if throttled and http_status not in (401, 402, 403) and not is_quota_message(message):
+        return ErrorClass.RATE_LIMIT
+
     if http_status is not None:
         if http_status in (402, 429) and is_quota_message(message):
             return ErrorClass.QUOTA
@@ -308,7 +311,7 @@ def retry_after_header_seconds(headers, now: Optional[float] = None) -> Optional
     """Seconds the provider told the client to wait, from the response headers.
 
     ``retry-after-ms`` (milliseconds) comes before ``Retry-After`` (seconds or
-    an HTTP date). A value that is not a positive finite number gives None.
+    an HTTP date). A value that is not a finite wait of 1 ms or more gives None.
     """
     if headers is None:
         return None
@@ -318,7 +321,7 @@ def retry_after_header_seconds(headers, now: Optional[float] = None) -> Optional
         seconds = float(named.get("retry-after-ms") or "") / 1000.0
     except ValueError:
         pass
-    if seconds is None or not math.isfinite(seconds) or seconds <= 0:
+    if seconds is None or not math.isfinite(seconds) or seconds < 0.001:
         value = named.get("retry-after") or ""
         try:
             seconds = float(value)
@@ -330,7 +333,7 @@ def retry_after_header_seconds(headers, now: Optional[float] = None) -> Optional
             if when.tzinfo is None:
                 when = when.replace(tzinfo=datetime.timezone.utc)
             seconds = when.timestamp() - (time.time() if now is None else now)
-    if not math.isfinite(seconds) or seconds <= 0:
+    if not math.isfinite(seconds) or seconds < 0.001:
         return None
     return seconds
 
@@ -350,30 +353,47 @@ def header_retry_after(message: Optional[str]) -> Optional[float]:
     return float(notes[-1]) if notes else None
 
 
+_WAIT_UNITS = r"milliseconds?|msecs?|ms|hours?|hrs?|minutes?|mins?|seconds?|secs?|h|m|s"
+_WAIT_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(%s)(?![a-z])" % _WAIT_UNITS)
+_WAIT_RUN = r"((?:\d+(?:\.\d+)?\s*(?:%s)(?![a-z])[\s,]*(?:and\s+)?)+)" % _WAIT_UNITS
+# In order of trust. Group 1 is a run of numbers with units ("1m30s",
+# "500ms", "5 minutes"). Group 2, where present, is a number with no unit
+# and no word after it ("retry after 3 requests" is not a wait).
+_BODY_WAITS = [re.compile(p) for p in (
+    r"retry[- ]after[:\s]+(?:" + _WAIT_RUN + r"|(\d+(?:\.\d+)?)(?!\.?\d|\s*[a-z]))",
+    r"try again in\s+" + _WAIT_RUN,
+    # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
+    r"retry in\s+" + _WAIT_RUN,
+    r"retrydelay\W{1,4}" + _WAIT_RUN,
+    r"in\s+(\d+(?:\.\d+)?\s*seconds)",
+)]
+
+
+def _wait_run_seconds(run: str) -> float:
+    return sum(
+        float(n) * (0.001 if unit.startswith(("ms", "mil")) else _UNIT_SECONDS[unit[0]])
+        for n, unit in _WAIT_PART.findall(run)
+    )
+
+
 def parse_retry_after(message: Optional[str]) -> Optional[float]:
     """Best-effort Retry-After seconds parsed from a 429 body/header text.
 
     The response header (``retry_after_note``) comes first. Then the body:
-    'retry-after: 12', 'try again in 8s', 'retry after 3 seconds'.
-    Returns None when no explicit delay is present.
+    'retry-after: 12', 'retry-after: 500ms', 'try again in 8s', 'retry after
+    5 minutes'. A number with a unit is converted to seconds. A number with
+    no unit after 'retry-after' is seconds. Returns None when no explicit
+    delay is present.
     """
     stated = header_retry_after(message)
     if stated is not None:
         return stated
     msg = _norm(message)
-    for pat in (
-        r"retry[- ]after[:\s]+(\d+(?:\.\d+)?)",
-        r"try again in\s+(\d+(?:\.\d+)?)\s*s",
-        # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
-        r"retry in\s+(\d+(?:\.\d+)?)\s*s",
-        r"retrydelay\W{1,4}(\d+(?:\.\d+)?)s",
-        r"retry after\s+(\d+(?:\.\d+)?)\s*sec",
-        r"in\s+(\d+(?:\.\d+)?)\s*seconds",
-    ):
-        m = re.search(pat, msg)
-        if m:
-            try:
-                return float(m.group(1))
-            except (ValueError, IndexError):
-                pass
+    for pattern in _BODY_WAITS:
+        m = pattern.search(msg)
+        if not m:
+            continue
+        if m.group(1):
+            return _wait_run_seconds(m.group(1))
+        return float(m.group(2))
     return None

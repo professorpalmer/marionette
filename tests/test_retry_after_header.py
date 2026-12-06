@@ -56,6 +56,13 @@ def test_a_value_that_is_not_a_positive_wait_adds_no_text(value):
     assert error_classifier.parse_retry_after(out) is None
 
 
+def test_a_wait_below_one_millisecond_adds_no_text():
+    out = http_error_excerpt(_err("busy", 429, _headers(retry_after_ms="0.4")))
+    assert out == "busy"
+    out = http_error_excerpt(_err("busy", 429, _headers(retry_after_ms="0.4", Retry_After="3")))
+    assert error_classifier.parse_retry_after(out) == 3.0
+
+
 def test_a_bad_milliseconds_value_falls_back_to_the_seconds_header():
     headers = _headers(retry_after_ms="0", Retry_After="4")
     assert _wait_from("busy", headers) == 4.0

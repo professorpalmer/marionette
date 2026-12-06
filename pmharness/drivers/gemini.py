@@ -421,7 +421,7 @@ class GeminiDriver:
                 finish_reason = ""
                 if candidates:
                     finish_reason = candidates[0].get("finishReason") or ""
-                    parts = candidates[0].get("content", {}).get("parts") or []
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
                     for p in parts:
                         if isinstance(p, dict) and "text" in p and not p.get("thought"):
                             text_pieces.append(p["text"])
@@ -499,7 +499,7 @@ class GeminiDriver:
                 if candidates:
                     cand = candidates[0] or {}
                     finish_reason = cand.get("finishReason") or ""
-                    parts = cand.get("content", {}).get("parts") or []
+                    parts = (cand.get("content") or {}).get("parts") or []
                     self._ingest_parts(
                         parts,
                         text_pieces=text_pieces,

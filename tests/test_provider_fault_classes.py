@@ -78,6 +78,42 @@ def test_the_gemini_retry_delay_is_read_from_the_body():
     assert parse_retry_after('{"details": [{"retryDelay": "12s"}]}') == 12.0
 
 
+@pytest.mark.parametrize(
+    "text,seconds",
+    [
+        ("Rate limited. Retry after 5 minutes.", 300.0),
+        ("retry after 2 hours", 7200.0),
+        ("retry-after: 500ms", 0.5),
+        ("Please try again in 1m30s.", 90.0),
+        ("try again in 2 hours and 5 minutes", 7500.0),
+        ("retry-after: 12", 12.0),
+        ("retry after 12.", 12.0),
+        ("try again in 8s", 8.0),
+        ("retry after 3 seconds", 3.0),
+        ("the limit resets in 20 seconds", 20.0),
+    ],
+)
+def test_a_wait_in_the_body_is_read_with_its_unit(text, seconds):
+    assert parse_retry_after(text) == pytest.approx(seconds)
+
+
+@pytest.mark.parametrize("text", ["retry after 30 requests", "try again in 5", "rate limit hit"])
+def test_a_number_that_is_not_a_wait_gives_no_wait(text):
+    assert parse_retry_after(text) is None
+
+
+def test_a_token_throttle_with_a_client_status_is_a_rate_limit():
+    assert classify(400, _BEDROCK_THROTTLE) == ErrorClass.RATE_LIMIT
+    bare = "Too many tokens, please wait before trying again."
+    assert classify(None, bare) == ErrorClass.RATE_LIMIT
+
+
+def test_a_throttle_text_does_not_change_an_auth_or_quota_fault():
+    assert classify(401, "throttling") == ErrorClass.AUTH
+    text = "ThrottlingException: you exceeded your current quota"
+    assert classify(429, text) == ErrorClass.QUOTA
+
+
 def _driver(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
     return GeminiDriver("gemini-3.5-flash", "gemini-3.5-flash", sleep=lambda _s: None)
@@ -174,3 +210,13 @@ def test_a_malformed_response_stop_after_text_keeps_the_text(monkeypatch):
     assert len(sent) == 1
     assert resp.error is None
     assert resp.text == "part"
+
+
+@pytest.mark.parametrize("call,encode", _CALLS)
+def test_a_stop_with_null_content_is_an_empty_reply(monkeypatch, call, encode):
+    d = _driver(monkeypatch)
+    payload = {"candidates": [{"finishReason": "SAFETY", "content": None}]}
+    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=None: encode(payload)):
+        resp = call(d)
+    assert resp.error is None
+    assert resp.text == ""

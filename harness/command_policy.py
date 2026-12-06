@@ -385,7 +385,11 @@ _WIN_CATASTROPHIC_TARGET = (
 _RULES = [
     ("destructive-recursive-delete",
      "recursive force delete",
-     r"\brm\s+(-[a-z]*\s+)*-[a-z]*r[a-z]*f|\brm\s+(-[a-z]*\s+)*-[a-z]*f[a-z]*r|\brm\s+-[rf]{2}\b"),
+     # A recursive flag and a force flag in one rm command, in any order and
+     # any spelling: -rf, -r -f, -f dir -R, --recursive --force, and the
+     # short forms of the long flags that GNU rm accepts (--rec, --f).
+     r"(?<![-\w])rm(?=\s)(?=[^\n;|&]*?\s(?:-[a-z]*r[a-z]*\b|--r[ecursiv]*\b))"
+     r"(?=[^\n;|&]*?\s(?:-[a-z]*f[a-z]*\b|--f[orce]*\b))[^\n;|&]*"),
     ("destructive-recursive-delete",
      "recursive force delete (Windows cmd)",
      r"\brd(?:\s+/[a-z]+)+\s+" + _WIN_CATASTROPHIC_TARGET),
