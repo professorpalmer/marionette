@@ -3990,7 +3990,7 @@ def dispatch_local_action(
 
         indexing_command = codegraph_index_runtime_command(
             command,
-            _puppetmaster_cmd("codegraph"),
+            _puppetmaster_cmd("codegraph", for_shell=True),
         )
         if indexing_command is not None:
             from dataclasses import replace

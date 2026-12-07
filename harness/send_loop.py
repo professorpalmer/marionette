@@ -40,6 +40,7 @@ import time
 from typing import Any, Generator, Iterator, Optional
 
 from ._exec import _puppetmaster_available, _puppetmaster_cmd  # noqa: F401 — test patch surface
+from ._exec import module_argv
 from .pilot import (
     PilotError,
     parse_pilot_turn,
@@ -1120,7 +1121,7 @@ class SendLoopMixin:
             return ""
         from harness.context_budget import truncate_bytes
         try:
-            cmd = [sys.executable, "-m", "puppetmaster", "codegraph", "search", query]
+            cmd = module_argv(sys.executable, "puppetmaster", "codegraph", "search", query)
             p = subprocess.run(
                 cmd,
                 cwd=repo,

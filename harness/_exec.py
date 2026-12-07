@@ -348,7 +348,28 @@ def _puppetmaster_available() -> bool:
     _PM_AVAILABLE_CACHE = False
     return False
 
-def _puppetmaster_cmd(*args) -> list[str]:
+# ``python -m <module>`` puts the cwd first on ``sys.path``. These children start
+# in the workspace, so a workspace file with the name of a module that they
+# import (``json.py``, a ``puppetmaster`` folder) would load in place of the real
+# one. ``-P`` needs Python 3.11, so this start code removes the entry itself.
+_MODULE_START = (
+    "import sys; sys.path[:1] = [p for p in sys.path[:1] if p]; import runpy; "
+    "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)"
+)
+
+
+def module_argv(python: str, module: str, *args: str) -> list[str]:
+    """argv that runs ``module`` as ``python -m`` does, with no cwd on ``sys.path``."""
+    return [python, "-c", _MODULE_START, module, *args]
+
+
+def _puppetmaster_cmd(*args, for_shell: bool = False) -> list[str]:
+    """argv for one Puppetmaster command.
+
+    ``for_shell``: the argv becomes a shell command that the user reads, so it
+    keeps the plain ``-m`` form.
+    """
+    as_module = (lambda py, mod, *a: [py, "-m", mod, *a]) if for_shell else module_argv
     # CodeGraph (and any Node-backed worker) needs `node` on PATH; the Electron
     # host spawns us with a stripped PATH, so resolve Node before we build any
     # puppetmaster command. Idempotent + best-effort.
@@ -363,7 +384,7 @@ def _puppetmaster_cmd(*args) -> list[str]:
         # external Python that can import puppetmaster.
         ext = _external_puppetmaster_python()
         if ext:
-            return [ext, "-m", "puppetmaster", *args]
+            return as_module(ext, "puppetmaster", *args)
         return [sys.executable, "pm-exec", *args]
 
     # Prefer the interpreter running THIS backend when it can import puppetmaster
@@ -375,11 +396,11 @@ def _puppetmaster_cmd(*args) -> list[str]:
     try:
         import importlib.util
         if importlib.util.find_spec("puppetmaster") is not None:
-            return [sys.executable, "-m", "puppetmaster", *args]
+            return as_module(sys.executable, "puppetmaster", *args)
     except Exception:
         pass
 
     pm_script = shutil.which("puppetmaster")
     if pm_script:
         return [pm_script, *args]
-    return [_puppetmaster_python(), "-m", "puppetmaster", *args]
+    return as_module(_puppetmaster_python(), "puppetmaster", *args)

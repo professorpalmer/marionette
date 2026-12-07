@@ -6,6 +6,7 @@ import threading
 
 import pytest
 
+from harness._exec import module_argv
 from harness.api.resources import ResourceServices, _child_kind, _thread_kind, get_resources
 
 
@@ -20,6 +21,8 @@ def test_thread_kinds_collapse_per_object_suffixes():
 def test_child_kind_never_carries_free_text():
     assert _child_kind(["/v/bin/python", "-m", "puppetmaster", "--state-dir", "/Users/x/secret", "dashboard", "--port", "8787"]) \
         == "python -m puppetmaster dashboard"
+    started = " ".join(module_argv("/v/bin/python", "puppetmaster", "--state-dir", "/Users/x/secret", "dashboard"))
+    assert _child_kind(started.split()) == "python -m puppetmaster dashboard"
     assert _child_kind(["/v/bin/python", "-I", "-S", "/site/puppetmaster/readonly_worker.py", "--ready"]) \
         == "python readonly_worker.py"
     assert _child_kind(["agent", "Fix the login bug in /Users/x/app"]) == "agent"
