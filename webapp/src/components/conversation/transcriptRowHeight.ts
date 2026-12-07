@@ -10,6 +10,7 @@
 import { layout, prepare, type PreparedText } from "@chenglou/pretext";
 import type { GroupedItem, Msg } from "../TranscriptList";
 import { isWorkingEllipsisFallback } from "../../lib/turnProgress";
+import { startsWithQuote } from "../../lib/quoteText";
 import { isAssistantStatusOnly } from "./thinkingToolPrep";
 import { MONO_STACK, SANS_STACK } from "../../lib/fontStacks";
 
@@ -24,6 +25,8 @@ export const TRANSCRIPT_CHIP_LINE_HEIGHT_PX = 16;
 
 /** Cursor-style clamp for long pasted user messages (matches Bubble). */
 export const TRANSCRIPT_USER_CLAMP_PX = 160;
+/** Fold height of one quote block in a user message. */
+export const TRANSCRIPT_QUOTE_CLAMP_PX = 120;
 
 /** Fallback when Pretext or extraction cannot run (jsdom without canvas). */
 export const TRANSCRIPT_ROW_FALLBACK_PX = 72;
@@ -164,6 +167,8 @@ export function rowNeedsDomMeasure(item: GroupedItem): boolean {
       const msg = item.msg;
       if (msg.images?.length) return true;
       if (msg.workerStream) return true;
+      // Each quote block is Markdown with its own fold: the text ruler cannot size it.
+      if (msg.role === "user" && startsWithQuote(msg.text)) return true;
       const text =
         msg.role === "user" ? msg.text : assistantTextForMeasure(msg.text);
       if (hasMarkdownCodeFence(text)) return true;

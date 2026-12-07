@@ -52,6 +52,7 @@ import {
 } from "../lib/clickableOutput";
 import { splitMarkdownBlocks, splitStreamingMarkdown } from "../lib/streamMarkdown";
 import { rehypeStreamCaret, STREAM_CARET_CLASS } from "../lib/streamCaret";
+import { splitQuoteBlocks, type QuoteSegment } from "../lib/quoteText";
 import {
   activityWorkDurationMs,
   activityHeadline,
@@ -131,6 +132,7 @@ import {
   shouldRemeasureImmediately,
   transcriptFeedInnerWidth,
   TRANSCRIPT_ROW_FALLBACK_PX,
+  TRANSCRIPT_QUOTE_CLAMP_PX,
   TRANSCRIPT_USER_CLAMP_PX,
 } from "./conversation/transcriptRowHeight";
 import {
@@ -3819,6 +3821,7 @@ function FencedCodeBlock({ className, children, ...props }: any) {
       )}
       <button
         onClick={handleCopy}
+        data-quote="skip"
         className="absolute right-2 top-2 p-1 rounded bg-panel2/80 hover:bg-panel2 text-faint hover:text-muted border border-edge opacity-0 group-hover/code:opacity-100 focus-visible:opacity-100 transition-opacity"
         title="Copy code"
         aria-label="Copy code"
@@ -3880,6 +3883,7 @@ function MarkdownCode({ className, children, ...props }: any) {
             openAgentFile(raw);
           }}
           title={`Open ${raw}`}
+          data-quote="code"
           className="bg-accent/[0.08] px-1 py-[1px] rounded text-[0.9em] font-mono text-accent/90 hover:underline underline-offset-2 cursor-pointer"
         >
           {children}
@@ -3896,6 +3900,7 @@ function MarkdownCode({ className, children, ...props }: any) {
             openAgentUrl(raw);
           }}
           title="Open in browser"
+          data-quote="code"
           className="bg-accent/[0.08] px-1 py-[1px] rounded text-[0.9em] font-mono text-accent/90 hover:underline underline-offset-2 cursor-pointer"
         >
           {children}
@@ -3917,6 +3922,7 @@ function MarkdownCode({ className, children, ...props }: any) {
             });
           }}
           title="Reveal running command"
+          data-quote="code"
           className="bg-accent/[0.08] px-1 py-[1px] rounded text-[0.9em] font-mono text-accent/90 hover:underline underline-offset-2 cursor-pointer"
         >
           {children}
@@ -3988,7 +3994,7 @@ const MARKDOWN_COMPONENTS = {
   ),
   hr: () => <hr className="border-edge/60 my-2" />,
   code: MarkdownCode,
-  pre: ({ children }: any) => <div className="my-1">{children}</div>
+  pre: ({ children }: any) => <div className="my-1" data-quote="code-block">{children}</div>
 };
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -4092,7 +4098,10 @@ function useProseClamp(text: string, clampPx: number) {
   };
 }
 
-/** Pasted prose past TRANSCRIPT_USER_CLAMP_PX fades and offers Show more. */
+/**
+ * Pasted prose past TRANSCRIPT_USER_CLAMP_PX fades and offers Show more.
+ * Each quote block folds by itself, so a long quote does not hide the reply.
+ */
 function ClampedProse({
   text,
   fadeClassName,
@@ -4100,17 +4109,43 @@ function ClampedProse({
   text: string;
   fadeClassName: string;
 }) {
-  const clamp = useProseClamp(text, TRANSCRIPT_USER_CLAMP_PX);
+  return splitQuoteBlocks(text).map((segment, index) => (
+    <ClampedSegment key={index} segment={segment} fadeClassName={fadeClassName} />
+  ));
+}
+
+function ClampedSegment({
+  segment,
+  fadeClassName,
+}: {
+  segment: QuoteSegment;
+  fadeClassName: string;
+}) {
+  const quote = segment.kind === "quote";
+  const clampPx = quote ? TRANSCRIPT_QUOTE_CLAMP_PX : TRANSCRIPT_USER_CLAMP_PX;
+  const clamp = useProseClamp(segment.text, clampPx);
   return (
-    <div data-testid="transcript-clamp" data-collapsed={clamp.collapsed ? "1" : "0"}>
+    <div
+      data-testid="transcript-clamp"
+      data-collapsed={clamp.collapsed ? "1" : "0"}
+      className={quote ? "my-1.5" : undefined}
+    >
       <div className="relative">
         <div
           ref={clamp.ref}
           data-testid="transcript-clamp-body"
           className="overflow-hidden whitespace-pre-wrap break-words"
-          style={clamp.collapsed ? { maxHeight: TRANSCRIPT_USER_CLAMP_PX } : undefined}
+          style={clamp.collapsed ? { maxHeight: clampPx } : undefined}
         >
-          {text}
+          {quote ? (
+            // The text of a quote is Markdown of the message it came from.
+            <blockquote
+              data-testid="message-quote"
+              className="whitespace-normal border-l-2 border-edge2 pl-2.5 text-muted"
+            >
+              <Markdown text={segment.text} streaming={false} />
+            </blockquote>
+          ) : segment.text}
         </div>
         {clamp.collapsed ? (
           <div className={`pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent ${fadeClassName}`} />
