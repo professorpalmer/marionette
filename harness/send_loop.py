@@ -1178,6 +1178,9 @@ class SendLoopMixin:
                     lines = fh.readlines()
             except Exception:
                 continue
+            if not 1 <= lineno <= len(lines):
+                # A stale index: the file no longer has this line.
+                continue
             start = max(0, lineno - 1 - WINDOW)
             end = min(len(lines), lineno + WINDOW)
             snippet = "".join(lines[start:end]).rstrip("\n")

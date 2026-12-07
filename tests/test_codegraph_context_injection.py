@@ -69,7 +69,7 @@ def test_a_hit_past_the_end_of_the_file_gives_no_block(tmp_path, monkeypatch):
 
     class _Stale:
         returncode = 0
-        stdout = "mod.py:500  gone\nempty.py:1  gone\n"
+        stdout = "mod.py:500  gone\nmod.py:2  gone\nmod.py:0  gone\nempty.py:1  gone\n"
 
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _Stale())
 
