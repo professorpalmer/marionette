@@ -156,3 +156,57 @@ def test_reaped_group_leader_is_not_signalled(monkeypatch):
     monkeypatch.setattr(os, 'killpg', lambda *args: calls.append(args))
     assert cp.kill_process_group(proc) is False
     assert calls == []
+
+
+def _gone(pid, wait=3.0):
+    """True when ``pid`` ended (a zombie counts) before ``wait`` seconds."""
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],
+                               capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith('Z'):
+            return True
+        time.sleep(.05)
+    return False
+
+
+_NEW_GROUP_CHILD = (
+    "import os, time; os.setpgid(0, 0); print(os.getpid(), flush=True); time.sleep(120)"
+)
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX process groups')
+def test_a_descendant_that_left_the_process_group_is_killed():
+    command = '%s -c %s & wait' % (shlex.quote(sys.executable), shlex.quote(_NEW_GROUP_CHILD))
+    proc = subprocess.Popen(['/bin/sh', '-c', command], stdout=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    bystander = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],
+                                 start_new_session=True)
+    child = None
+    try:
+        child = int(proc.stdout.readline())
+        assert os.getpgid(child) != os.getpgid(proc.pid)
+        assert cp._descendants_outside_group(proc.pid) == [child]
+        assert cp.kill_process_group(proc) is True
+        assert _gone(child)
+        assert bystander.poll() is None
+    finally:
+        proc.stdout.close()
+        bystander.kill()
+        bystander.wait(timeout=2)
+        if child is not None:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_no_ps_command_gives_no_descendants(monkeypatch):
+    def no_ps(*_a, **_k):
+        raise FileNotFoundError('ps')
+    monkeypatch.setattr(cp.subprocess, 'run', no_ps)
+    assert cp._descendants_outside_group(os.getpid()) == []

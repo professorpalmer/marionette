@@ -115,12 +115,47 @@ def owned_command_pids_for_tests(owner: Any = None) -> list[int]:
         return list(_owned_command_procs.get(token, {}).keys())
 
 
+def _descendants_outside_group(root: int) -> list[int]:
+    """Live descendants of ``root`` that are not in its process group (POSIX).
+
+    ``timeout N cmd``, ``setsid`` and shell job control put a child in a new
+    group, and a kill of the group of ``root`` does not reach it. No ``ps``
+    gives an empty list.
+    """
+    try:
+        table = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,pgid="], capture_output=True, text=True, timeout=2,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[tuple[int, int]]] = {}
+    for line in table.splitlines():
+        try:
+            pid, ppid, pgid = (int(part) for part in line.split())
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append((pid, pgid))
+    outside: list[int] = []
+    seen = {root}
+    pending = [root]
+    while pending:
+        for pid, pgid in children.get(pending.pop(), ()):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            pending.append(pid)
+            if pgid != root:
+                outside.append(pid)
+    return outside
+
+
 def kill_process_group(proc: Any) -> bool:
     """Kill a process group spawned by run_cancellable. Best-effort; never raises.
 
     Windows uses CREATE_NEW_PROCESS_GROUP + taskkill /T. POSIX hard deadlines
     use SIGKILL immediately, with no additional cooperative SIGTERM grace.
-    Requires the dedicated group created by run_cancellable.
+    Requires the dedicated group created by run_cancellable. On POSIX, a
+    descendant that left the group gets SIGKILL too.
     Returns True when a kill was attempted.
     """
     if proc is None:
@@ -157,6 +192,8 @@ def kill_process_group(proc: Any) -> bool:
             pass
         return True
 
+    # Read the tree before the kill: a child of a dead parent has no link to it.
+    outside = _descendants_outside_group(pid_i) if proc.returncode is None else []
     # Popen.poll/wait use this same lock. Keep the child unreaped until
     # signaling: once reaped, its PID/group ID can be reused by a foreign job.
     with proc._waitpid_lock:
@@ -168,6 +205,13 @@ def kill_process_group(proc: Any) -> bool:
             pass
         except OSError:
             return False
+    for pid in outside:
+        if pid in (me, parent):
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
     try:
         proc.wait(timeout=1)
     except subprocess.TimeoutExpired:
