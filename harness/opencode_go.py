@@ -115,8 +115,12 @@ def wire_model_id(model: Optional[str]) -> str:
 # correctly before the curated list catches up. Grok and Muse Spark use
 # /responses, Claude uses /messages, Gemini uses Google generateContent.
 # Unknown ids stay on chat/completions.
+# SubQ Savant is a Responses model behind the relay. On chat/completions the
+# relay gives each tool result an `output` that the model server refuses
+# (HTTP 400 "input/N/output: must be string"), so a turn stops after its
+# first tool call. Probed live 2026-12-07.
 _ANTHROPIC_MESSAGES_PREFIXES = ("claude-", "minimax-", "qwen")
-_OPENAI_RESPONSES_PREFIXES = ("gpt-", "grok-", "muse-spark-")
+_OPENAI_RESPONSES_PREFIXES = ("gpt-", "grok-", "muse-spark-", "subq-")
 _GEMINI_NATIVE_PREFIXES = ("gemini-",)
 GEMINI_PATH = "/inference/go/google/v1beta"
 

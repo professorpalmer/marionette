@@ -996,6 +996,93 @@ def test_consume_sse_go_reasoning_keepalives_settle_incomplete():
     assert "codex" not in err
 
 
+def _sse_event(payload):
+    """One event as a host with `event:` lines sends it: three lines."""
+    kind = json.loads(payload)["type"]
+    return [("event: %s\n" % kind).encode(), b"data: " + payload.encode() + b"\n", b"\n"]
+
+
+def test_consume_sse_event_lines_are_not_keepalives():
+    """SubQ Savant on OpenCode Go, recorded 2026-12-07: each event has an
+    `event:` line and a blank line. Eight such lines inside one tool call are
+    not eight keepalives, so the reader gets to `response.completed`."""
+    events = [
+        '{"type":"response.created","response":{"id":"resp_1"}}',
+        '{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning"}}',
+        '{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}',
+        '{"type":"response.output_item.added","output_index":1,"item":{"id":"fc_1","type":"function_call","name":"run_command","call_id":"call_1","arguments":""}}',
+        '{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1","delta":"{\\"command\\": "}',
+        '{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_1","delta":"\\"pwd\\"}"}',
+        '{"type":"response.function_call_arguments.done","output_index":1,"item_id":"fc_1","arguments":"{\\"command\\": \\"pwd\\"}"}',
+        '{"type":"response.output_item.done","output_index":1,"item":{"id":"fc_1","type":"function_call","name":"run_command","call_id":"call_1","arguments":"{\\"command\\": \\"pwd\\"}"}}',
+        '{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":7}}}',
+    ]
+    lines = [line for event in events for line in _sse_event(event)]
+
+    raw = _consume_codex_sse(
+        iter(lines), chatgpt_backend=False, stream_label="OpenCode Responses",
+    )
+
+    assert raw["status"] == "completed"
+    assert not raw.get("error")
+    assert [item["type"] for item in raw["output"]] == ["reasoning", "function_call"]
+
+
+def test_consume_sse_comment_keepalives_with_no_event_still_stop_the_read():
+    lines = _sse_event(
+        '{"type":"response.output_item.added","output_index":0,"item":{"id":"m_1","type":"message"}}'
+    ) + [b": keepalive\n"] * 12 + _sse_event(
+        '{"type":"response.completed","response":{"status":"completed"}}'
+    )
+
+    raw = _consume_codex_sse(
+        iter(lines), chatgpt_backend=False, stream_label="OpenCode Responses",
+    )
+
+    assert raw["status"] != "completed"
+    assert "did not emit a terminal response" in raw["error"]
+
+
+class _HiddenReasoningFp:
+    """A host with hidden reasoning: silent between the reasoning item start
+    and its end. A read with a short timeout armed fails as the socket does."""
+
+    def __init__(self):
+        self.timeout = None
+        self._lines = iter(
+            _sse_event('{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning"}}')
+            + ["silent"]
+            + _sse_event('{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[]}}')
+            + _sse_event('{"type":"response.output_item.added","output_index":1,"item":{"id":"m_1","type":"message","phase":"final_answer"}}')
+            + _sse_event('{"type":"response.output_text.delta","output_index":1,"item_id":"m_1","delta":"Four nights."}')
+            + _sse_event('{"type":"response.completed","response":{"status":"completed"}}')
+        )
+
+    def settimeout(self, seconds):
+        self.timeout = seconds
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = next(self._lines)
+        if line == "silent":
+            if self.timeout is not None and float(self.timeout) <= 5.0:
+                raise TimeoutError("the model thinks, the host sends nothing")
+            return b"\n"
+        return line
+
+
+def test_consume_sse_hidden_reasoning_does_not_start_the_short_idle_limit():
+    raw = _consume_codex_sse(
+        _HiddenReasoningFp(), chatgpt_backend=False, stream_label="OpenCode Responses",
+    )
+
+    assert raw["status"] == "completed"
+    assert raw["output_text"] == "Four nights."
+    assert not raw.get("error")
+
+
 def test_consume_sse_chatgpt_still_seals_after_answer_timeout():
     """ChatGPT anti-hang drain must not regress when chatgpt_backend defaults."""
 
