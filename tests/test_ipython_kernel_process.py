@@ -138,8 +138,18 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
         assert get_or_create_kernel(earlier) is kernel
     finally:
         kernel.close()
+    from harness.context_budget import build_persisted_message
+    from harness.tool_result_aging import aged_stub
+
+    large = "(run_ipython [stdlib] ok)\n" + "41\n" * 9000
     for row in (
         {"role": "user", "content": "(run_ipython [stdlib] ok)\n41", "_action_result": True},
+        {"role": "tool", "content": build_persisted_message(large[:2000], True, len(large), "/s/out.txt")},
+        {"role": "tool", "content": build_persisted_message(
+            large[:900] + "\n... [omitted 9 chars] ...\n" + large[-900:], False, len(large), "/s/out.txt",
+            spill_uri="spill://s1/out.txt")},
+        {"role": "tool", "content": aged_stub("run_ipython", len(large), None)},
+        {"role": "tool", "content": aged_stub("run_ipython", len(large), "spill://s1/out.txt")},
     ):
         kernel = get_or_create_kernel(_Session([row]))
         try:
@@ -152,6 +162,9 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
         {"role": "user", "content": "(run_ipython [stdlib] ok)\n41"},
         {"role": "assistant", "content": "(run_ipython [stdlib] ok)\n41"},
         {"role": "tool", "content": "(run_command c1 completed)\n(run_ipython [stdlib] ok)"},
+        {"role": "tool", "content": build_persisted_message(
+            "(run_command c1 completed)\n(run_ipython [stdlib] ok)", True, 90000, "/s/out.txt")},
+        {"role": "tool", "content": aged_stub("run_command", 90000, None)},
     ):
         kernel = get_or_create_kernel(_Session([row]))
         try:

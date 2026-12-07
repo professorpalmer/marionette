@@ -276,7 +276,20 @@ class PersistentPythonKernel:
             self._child = None
 
 
+def _is_cell_result(content: str) -> bool:
+    """True for the history text of a cell that ran. A large result can be a
+    stored block that starts its preview with the result, or an aged stub."""
+    from .context_budget import PERSISTED_OUTPUT_TAG
+    from .tool_result_aging import AGED_PREFIX
+
+    if content.startswith((CELL_RESULT_PREFIX, AGED_PREFIX + "run_ipython ")):
+        return True
+    return content.startswith(PERSISTED_OUTPUT_TAG) and ("):\n" + CELL_RESULT_PREFIX) in content
+
+
 def _history_has_cells(session: Any) -> bool:
+    """True when the history shows a cell that ran. Rows that a compaction
+    removed are not seen: the kernel then starts with no notice."""
     for row in getattr(session, "_history", None) or ():
         # A cell result is a tool row, or the user row that carries a tool
         # result for a pilot with no native tool calls. Other rows can quote
@@ -286,7 +299,7 @@ def _history_has_cells(session: Any) -> bool:
         ):
             continue
         content = row.get("content")
-        if isinstance(content, str) and content.startswith(CELL_RESULT_PREFIX):
+        if isinstance(content, str) and _is_cell_result(content):
             return True
     return False
 

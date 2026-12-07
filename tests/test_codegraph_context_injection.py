@@ -76,6 +76,28 @@ def test_a_hit_past_the_end_of_the_file_gives_no_block(tmp_path, monkeypatch):
     assert _make_session(str(tmp_path))._get_codegraph_context("gone") == ""
 
 
+def test_a_hit_in_a_path_with_a_space_is_kept(tmp_path, monkeypatch):
+    src = tmp_path / "my dir" / "a mod.py"
+    src.parent.mkdir()
+    src.write_text("SPACED_SYMBOL = 1\n")
+    (tmp_path / "plain.py").write_text("PLAIN_SYMBOL = 2\n")
+
+    class _Hits:
+        returncode = 0
+        stdout = (
+            'Search Results for "SYMBOL":\n\n'
+            "variable    SPACED_SYMBOL\n  my dir/a mod.py:1\n"
+            "variable    PLAIN_SYMBOL\n  plain.py:1\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _Hits())
+
+    block = _make_session(str(tmp_path))._get_codegraph_context("SYMBOL")
+
+    assert "# my dir/a mod.py:1\nSPACED_SYMBOL = 1" in block
+    assert "# plain.py:1\nPLAIN_SYMBOL = 2" in block
+
+
 def test_get_codegraph_context_noop_on_failure(tmp_path, monkeypatch):
     def _boom(cmd, **kwargs):
         raise FileNotFoundError("no puppetmaster")
