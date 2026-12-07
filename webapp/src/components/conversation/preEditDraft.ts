@@ -1,4 +1,4 @@
-import { composeQuotedMessage, parseQuotedLiteral, type QuotedInput } from "../../lib/quotedInput";
+import { parseQuotedLiteral, sentTypedText, type QuotedInput } from "../../lib/quotedInput";
 import type { ComposerQuote } from "./composerDraftCache";
 
 /**
@@ -64,8 +64,6 @@ export function sentComposerContent(literal: string | undefined, modelText: stri
   if (!literal) return null;
   const { items } = parseQuotedLiteral(literal);
   if (items.length === 0) return null;
-  const quoted = composeQuotedMessage({ items, text: "" });
-  const sent = modelText.trim();
-  if (sent === quoted) return { items, text: "" };
-  return sent.startsWith(`${quoted}\n\n`) ? { items, text: sent.slice(quoted.length + 2) } : null;
+  const text = sentTypedText(items, modelText);
+  return text === null ? null : { items, text };
 }

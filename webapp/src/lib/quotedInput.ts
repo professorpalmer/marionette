@@ -186,12 +186,27 @@ function unmarkedSegments(message: string): QuoteSegment[] {
 }
 
 /**
- * A user message as the transcript shows it: its quotes, their replies and the
- * typed text. Give it the literal text when the message has one.
+ * The typed text of a sent message as the model got it. The model text can
+ * have a terminal selection that the literal text does not have. Null for a
+ * model text that does not start with the items.
  */
-export function quoteSegments(message: string): QuoteSegment[] {
+export function sentTypedText(items: readonly QuoteItem[], modelText: string): string | null {
+  const quoted = composeQuotedMessage({ items, text: "" });
+  const sent = modelText.trim();
+  if (!quoted || sent === quoted) return quoted ? "" : sent;
+  return sent.startsWith(`${quoted}\n\n`) ? sent.slice(quoted.length + 2) : null;
+}
+
+/**
+ * A user message as the transcript shows it: its quotes, their replies and the
+ * typed text. Give it the literal text when the message has one, and then the
+ * model text also: the typed text shows as the model got it.
+ */
+export function quoteSegments(message: string, modelText?: string): QuoteSegment[] {
   if (!hasLayoutMarks(message)) return unmarkedSegments(message);
-  const { items, text } = parseQuotedLiteral(message);
+  const literal = parseQuotedLiteral(message);
+  const { items } = literal;
+  const text = (modelText === undefined ? null : sentTypedText(items, modelText)) ?? literal.text;
   const segments: QuoteSegment[] = [];
   for (const item of items) {
     segments.push({ kind: "quote", text: item.quote });

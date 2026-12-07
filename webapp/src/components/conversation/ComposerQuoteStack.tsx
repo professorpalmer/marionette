@@ -46,9 +46,10 @@ function ReplyField({
     field.setSelectionRange(field.value.length, field.value.length);
     field.scrollIntoView?.({ block: "nearest" });
   }, []);
-  /** Shift and Enter makes a new line. */
+  /** Shift and Enter makes a new line. An input method composition owns its Enter and its Escape. */
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const enter = event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const enter = event.key === "Enter" && !event.shiftKey;
     if (!enter && event.key !== "Escape") return;
     event.preventDefault();
     onDone(enter ? "input" : "row");
@@ -138,11 +139,12 @@ export default function ComposerQuoteStack({
   const [openId, setOpenId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   // A new item goes in last. The list shows a limited number of rows, so it scrolls to the new one.
+  // A reply that has the cursor stays in view: then the list does not move.
   const count = quotes.length;
   const shown = useRef(count);
   useEffect(() => {
     const list = listRef.current;
-    if (list && count > shown.current) list.scrollTop = list.scrollHeight;
+    if (list && count > shown.current && !list.contains(document.activeElement)) list.scrollTop = list.scrollHeight;
     shown.current = count;
   }, [count]);
   if (count === 0) return null;

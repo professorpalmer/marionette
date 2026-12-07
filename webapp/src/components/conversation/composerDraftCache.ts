@@ -38,12 +38,12 @@ let nextQuoteId = 1;
  * with no reply.
  */
 function storedQuote(value: unknown): QuoteItem | null {
-  if (typeof value === "string") return value ? { quote: value, reply: "" } : null;
+  if (typeof value === "string") return normalQuoteItem(value, "");
   if (!value || typeof value !== "object") return null;
   const quote: unknown = "quote" in value ? value.quote : undefined;
   const reply: unknown = "reply" in value ? value.reply : undefined;
-  if (typeof quote !== "string" || !quote) return null;
-  return { quote, reply: typeof reply === "string" ? reply : "" };
+  if (typeof quote !== "string") return null;
+  return normalQuoteItem(quote, typeof reply === "string" ? reply : "");
 }
 
 function withId(item: QuoteItem): ComposerQuote {
@@ -236,11 +236,13 @@ export function setComposerQuoteReply(sessionId: string, id: string, reply: stri
   writeComposerQuotes(sessionId, quotes.map((item) => (item.id === id ? { ...item, reply } : item)), true);
 }
 
-/** Remove items: one that was closed, or the items that a send carried. */
+/**
+ * Remove items: one that was closed, or the items that a send carried. An item
+ * whose reply changed after the send took it stays, as changed typed text does.
+ */
 export function dropComposerQuotes(sessionId: string, gone: readonly ComposerQuote[]) {
-  const ids = new Set(gone.map((item) => item.id));
   const quotes = peekComposerQuotes(sessionId);
-  const left = quotes.filter((item) => !ids.has(item.id));
+  const left = quotes.filter((item) => !gone.some((sent) => sent.id === item.id && sent.reply === item.reply));
   if (left.length !== quotes.length) writeComposerQuotes(sessionId, left);
 }
 

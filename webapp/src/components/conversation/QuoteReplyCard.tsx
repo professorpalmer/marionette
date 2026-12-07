@@ -101,6 +101,9 @@ export default function QuoteReplyCard({
       release();
       const range = selectedRange(feedRef.current);
       if (!range || sameRange(range, closedFor.current)) return;
+      // Some browsers keep the page selection while the input of the card has the cursor.
+      const open = live.current.card;
+      if (open && sameRange(range, open.range)) return;
       const quote = rangeToQuoteText(range);
       if (!quote) return;
       dismiss();

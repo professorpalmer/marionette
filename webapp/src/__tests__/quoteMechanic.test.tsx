@@ -129,6 +129,31 @@ describe("composer quote items", () => {
     expect(items("s")).toEqual([{ quote: "first", reply: "reply one" }]);
   });
 
+  it("leaves Enter and Escape to an input method composition in a reply", () => {
+    addComposerQuote("s", "first", "reply one");
+    render(<Composer />);
+    fireEvent.click(rowButton(0));
+    for (const key of ["Enter", "Escape"]) {
+      expect(fireEvent.keyDown(replyFields()[0], { key, isComposing: true })).toBe(true);
+      expect(fireEvent.keyDown(replyFields()[0], { key, keyCode: 229 })).toBe(true);
+    }
+    expect(replyFields()).toHaveLength(1);
+    expect(document.activeElement).toBe(replyFields()[0]);
+  });
+
+  it("does not move the row list for a new item while a reply has the cursor", () => {
+    addComposerQuote("s", "first", "");
+    render(<Composer />);
+    const list = screen.getByLabelText("Quotes");
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 400 });
+    fireEvent.click(rowButton(0));
+    act(() => addComposerQuote("s", "second", "from a card"));
+    expect(list.scrollTop).toBe(0);
+    act(() => messageInput().focus());
+    act(() => addComposerQuote("s", "third", ""));
+    expect(list.scrollTop).toBe(400);
+  });
+
   it("closes the reply on Escape with the focus on its row", () => {
     addComposerQuote("s", "first", "reply one");
     render(<Composer />);
@@ -282,6 +307,22 @@ describe("quote reply card", () => {
     expect(items("s")).toEqual([{ quote: "first message text", reply: "my reply to this" }]);
     expect(screen.queryByTestId("quote-card")).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+  });
+
+  it("stays open with its reply for a press in the card while the page keeps the selection", async () => {
+    render(<Feed />);
+    await drag("first", "first");
+    fireEvent.change(cardInput(), { target: { value: "half a reply" } });
+    // A browser that keeps the page selection while the input has the cursor: the selection is still the quoted text.
+    const text = screen.getByTestId("first").querySelector("p")!.firstChild!;
+    const kept = document.createRange();
+    kept.setStart(text, 0);
+    kept.setEnd(text, text.nodeValue!.length);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(kept);
+    await press(cardInput());
+    expect(cardInput().value).toBe("half a reply");
+    expect(peekComposerQuotes("s")).toEqual([]);
   });
 
   it("makes an item with no reply on Enter in an empty input, and with the button", async () => {

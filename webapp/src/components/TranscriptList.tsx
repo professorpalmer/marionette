@@ -4119,7 +4119,7 @@ function ClampedProse({
   literal?: string;
   fadeClassName: string;
 }) {
-  return quoteSegments(literal ?? text).map((segment, index) => (
+  return quoteSegments(literal ?? text, text).map((segment, index) => (
     <ClampedSegment key={index} segment={segment} first={index === 0} fadeClassName={fadeClassName} />
   ));
 }

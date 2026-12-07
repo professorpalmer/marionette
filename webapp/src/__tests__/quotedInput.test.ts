@@ -324,6 +324,25 @@ describe("the parts of a user message on screen", () => {
     ]);
   });
 
+  it("shows the typed text as the model got it, with a terminal selection that the literal text does not have", () => {
+    const items = [{ quote: "a quote", reply: "its reply" }];
+    const sent = composeQuotedSubmission(items, "see @terminal:zsh", "see\n```\n$ ls -la\n```");
+    expect(quoteSegments(sent.original_text, sent.text)).toEqual([
+      { kind: "quote", text: "a quote" },
+      { kind: "reply", text: "its reply" },
+      { kind: "text", text: "see\n```\n$ ls -la\n```" },
+    ]);
+    // A typed quote line with no item: the mark says it is text, and the model text is what shows.
+    const typed = composeQuotedSubmission([], "> typed @terminal:zsh", "> typed\n```\n$ ls\n```");
+    expect(quoteSegments(typed.original_text, typed.text)).toEqual([{ kind: "text", text: "> typed\n```\n$ ls\n```" }]);
+    // A model text that does not start with the items: the literal text shows.
+    expect(quoteSegments(sent.original_text, "some other text")).toEqual([
+      { kind: "quote", text: "a quote" },
+      { kind: "reply", text: "its reply" },
+      { kind: "text", text: "see @terminal:zsh" },
+    ]);
+  });
+
   it("keeps a message with no quote as one unchanged run", () => {
     expect(quoteSegments("plain\n\n  text 3 > 2")).toEqual([{ kind: "text", text: "plain\n\n  text 3 > 2" }]);
   });

@@ -156,6 +156,17 @@ describe("composer quote items", () => {
   });
 });
 
+describe("items that a send carried", () => {
+  it("keeps an item whose reply changed after the send took it", () => {
+    addComposerQuote("s", "first", "A");
+    addComposerQuote("s", "second", "B");
+    const sent = peekComposerQuotes("s");
+    setComposerQuoteReply("s", sent[0].id, "A, and also B");
+    dropComposerQuotes("s", sent);
+    expect(items("s")).toEqual([{ quote: "first", reply: "A, and also B" }]);
+  });
+});
+
 describe("stored quote items", () => {
   it("gives the items with their replies back after a reload for a session that is not encrypted", () => {
     noteSessionSeals([{ id: "plain" }]);
@@ -193,6 +204,19 @@ describe("stored quote items", () => {
       { quote: "first chip", reply: "" },
       { quote: "new quote", reply: "new reply" },
     ]);
+  });
+
+  it("reads a stored item in the form that a send writes, and drops a blank quote", () => {
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      raw: { text: "", at: 1, quotes: ["   ", { quote: "\n", reply: "lost" }, "chip \n", { quote: "a\r\nb ", reply: "\n\nr " }] },
+    }));
+    expect(items("raw")).toEqual([
+      { quote: "chip", reply: "" },
+      { quote: "a\nb", reply: "r" },
+    ]);
+    // The same quote again is the same item, not a second one.
+    addComposerQuote("raw", "chip", "");
+    expect(items("raw")).toHaveLength(2);
   });
 
   it("drops a stored entry that is not a quote", () => {
