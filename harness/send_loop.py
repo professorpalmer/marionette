@@ -1169,6 +1169,8 @@ class SendLoopMixin:
             start = max(0, lineno - 1 - WINDOW)
             end = min(len(lines), lineno + WINDOW)
             snippet = "".join(lines[start:end]).rstrip("\n")
+            if not snippet.strip():
+                continue
             blocks.append(f"# {path}:{lineno}\n{snippet}")
 
         if not blocks:

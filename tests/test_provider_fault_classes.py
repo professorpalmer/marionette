@@ -160,6 +160,8 @@ _CALLS = [
         (401, "upstream error: 502 Bad Gateway", ErrorClass.RETRYABLE),
         (403, "auth service unavailable (status=500)", ErrorClass.RETRYABLE),
         (401, "upstream responded with status code 504", ErrorClass.RETRYABLE),
+        (401, '{"error":"upstream failure","status": "503"}', ErrorClass.RETRYABLE),
+        (403, '{"message":"{\\"status_code\\": \\"429\\"}"}', ErrorClass.RATE_LIMIT),
     ],
 )
 def test_a_401_or_403_that_wraps_an_upstream_fault_is_transient(status, text, expected):

@@ -50,9 +50,9 @@ def _child_kind(argv: list) -> str:
     rest = argv[1:]
     if _MODULE_START_END in rest:
         rest = ["-m", *rest[rest.index(_MODULE_START_END) + 1:]]
-    if "-m" in rest:
+    if "-m" in rest and kind.lower().startswith("python"):
         i = rest.index("-m")
-        if i + 1 < len(rest):
+        if i + 1 < len(rest) and re.fullmatch(r"[A-Za-z_][\w.]*", rest[i + 1]):
             kind += " -m " + rest[i + 1]
             for token in rest[i + 2:]:
                 if re.fullmatch(r"[a-z][a-z0-9_-]{1,24}", token):

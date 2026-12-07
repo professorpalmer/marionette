@@ -137,7 +137,7 @@ _RELAY_CONNECT_PATTERNS = [
 # is good, and a wait clears the fault.
 _WRAPPED_STATUS = re.compile(
     r"(?:status(?:[ _-]?code)?|upstream(?: error| returned| responded(?: with)?)?|returned)"
-    r"\W{0,3}(429|5\d\d)(?!\d)")
+    r"\W{0,8}(429|5\d\d)(?!\d)")
 _WRAPPED_LIMIT_PATTERNS = ["too many concurrent requests", "too many requests"]
 _WRAPPED_OUTAGE_PATTERNS = ["bad gateway", "service unavailable", "gateway timeout"]
 # The body names the key as the fault, so the status around it changes nothing.

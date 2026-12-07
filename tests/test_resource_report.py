@@ -26,6 +26,9 @@ def test_child_kind_never_carries_free_text():
     assert _child_kind(["/v/bin/python", "-I", "-S", "/site/puppetmaster/readonly_worker.py", "--ready"]) \
         == "python readonly_worker.py"
     assert _child_kind(["agent", "Fix the login bug in /Users/x/app"]) == "agent"
+    # `-m` names a module only for a Python executable.
+    assert _child_kind(["/usr/bin/git", "-C", "/Users/x/app", "commit", "-m", "Fix", "password"]) == "git"
+    assert _child_kind(["/v/bin/python", "-m", "/Users/x/secret", "run"]) == "python"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="ps-based child listing")

@@ -138,6 +138,26 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
         assert get_or_create_kernel(earlier) is kernel
     finally:
         kernel.close()
+    for row in (
+        {"role": "user", "content": "(run_ipython [stdlib] ok)\n41", "_action_result": True},
+    ):
+        kernel = get_or_create_kernel(_Session([row]))
+        try:
+            assert kernel.execute("1 + 1", timeout=10).output == RESTART_NOTICE + "\n2"
+        finally:
+            kernel.close()
+    # A row that only quotes a cell result is not a cell result.
+    for row in (
+        {"role": "user", "content": "my log says (run_ipython [stdlib] ok) and then 41"},
+        {"role": "user", "content": "(run_ipython [stdlib] ok)\n41"},
+        {"role": "assistant", "content": "(run_ipython [stdlib] ok)\n41"},
+        {"role": "tool", "content": "(run_command c1 completed)\n(run_ipython [stdlib] ok)"},
+    ):
+        kernel = get_or_create_kernel(_Session([row]))
+        try:
+            assert kernel.execute("1 + 1", timeout=10).output == "2"
+        finally:
+            kernel.close()
     new = _Session([{"role": "user", "content": "compute it"}])
     kernel = get_or_create_kernel(new)
     try:

@@ -278,8 +278,15 @@ class PersistentPythonKernel:
 
 def _history_has_cells(session: Any) -> bool:
     for row in getattr(session, "_history", None) or ():
-        content = row.get("content") if isinstance(row, dict) else None
-        if isinstance(content, str) and CELL_RESULT_PREFIX in content:
+        # A cell result is a tool row, or the user row that carries a tool
+        # result for a pilot with no native tool calls. Other rows can quote
+        # the prefix (a pasted log).
+        if not isinstance(row, dict) or not (
+            row.get("role") == "tool" or row.get("_action_result") is True
+        ):
+            continue
+        content = row.get("content")
+        if isinstance(content, str) and content.startswith(CELL_RESULT_PREFIX):
             return True
     return False
 
