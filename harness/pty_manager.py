@@ -336,6 +336,7 @@ class PtySession:
         self._lock = threading.Lock()
         self._output_ready = threading.Condition(self._lock)
         self._alive = True
+        self._exited = False
         now = time.time()
         self.created_at = now
         self.last_activity = now
@@ -374,7 +375,13 @@ class PtySession:
             pass
 
     def _read_loop_unix(self) -> None:
+        # The reader owns the end of the session: _alive goes False here or in
+        # kill(). Linux reaps a shell while its last output is unread in the
+        # PTY, so an exit seen by alive() must not stop the read.
         while self._alive:
+            # Read the flag before the wait. Output of an exited shell is in
+            # the PTY before the exit, so an empty wait after it means no more.
+            exited = self._exited
             try:
                 r, _, _ = select.select([self.fd], [], [], 0.2)
                 if self.fd in r:
@@ -382,6 +389,9 @@ class PtySession:
                     if not data:
                         break
                     self._append_output(data)
+                elif exited:
+                    # No end of file comes while a background job holds the PTY.
+                    break
             except (OSError, ValueError):
                 break
         self._alive = False
@@ -409,12 +419,11 @@ class PtySession:
             time.sleep(0.01)
 
     def _alive_unix(self) -> bool:
-        try:
-            pid, _ = os.waitpid(self.pid, os.WNOHANG)
-            if pid == self.pid:
-                self._alive = False
-        except OSError:
-            self._alive = False
+        if not self._exited:
+            try:
+                self._exited = os.waitpid(self.pid, os.WNOHANG)[0] == self.pid
+            except OSError:
+                self._exited = True
         return self._alive
 
     # ----- Windows ConPTY ---------------------------------------------------
