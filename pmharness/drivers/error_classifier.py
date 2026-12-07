@@ -132,6 +132,34 @@ _RELAY_CONNECT_PATTERNS = [
     "upstream connect error",
 ]
 
+# A relay can put the fault of its upstream in a 401 or 403: the status that
+# the upstream gave (429 or 5xx), or a limit on concurrent requests. The key
+# is good, and a wait clears the fault.
+_WRAPPED_STATUS = re.compile(
+    r"(?:status(?:[ _-]?code)?|upstream(?: error| returned| responded(?: with)?)?|returned)"
+    r"\W{0,3}(429|5\d\d)(?!\d)")
+_WRAPPED_LIMIT_PATTERNS = ["too many concurrent requests", "too many requests"]
+_WRAPPED_OUTAGE_PATTERNS = ["bad gateway", "service unavailable", "gateway timeout"]
+# The body names the key as the fault, so the status around it changes nothing.
+_KEY_REJECTED_PATTERNS = [
+    "invalid api key", "invalid_api_key", "incorrect api key", "invalid x-api-key",
+    "api key not valid",
+]
+
+
+def _wrapped_upstream_fault(msg: str) -> Optional[ErrorClass]:
+    """The transient class that a 401 or 403 body wraps, or None."""
+    if any(p in msg for p in _KEY_REJECTED_PATTERNS):
+        return None
+    wrapped = _WRAPPED_STATUS.search(msg)
+    code = wrapped.group(1) if wrapped else ""
+    if code == "429" or any(p in msg for p in _WRAPPED_LIMIT_PATTERNS):
+        return ErrorClass.RATE_LIMIT
+    if code or any(p in msg for p in _WRAPPED_OUTAGE_PATTERNS):
+        return ErrorClass.RETRYABLE
+    return None
+
+
 
 # Phrases that mean "the prompt exceeded the model's context window" across
 # OpenAI, Anthropic, OpenRouter, z.ai, Moonshot, and most compat providers.
@@ -265,6 +293,10 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
                 return ErrorClass.RETRYABLE
             if any(p in msg for p in _NOT_THE_KEY_PATTERNS):
                 return ErrorClass.FATAL
+            if not is_quota_message(message):
+                wrapped = _wrapped_upstream_fault(msg)
+                if wrapped is not None:
+                    return wrapped
             return ErrorClass.AUTH
         if http_status == 413:
             return ErrorClass.CONTEXT_OVERFLOW
