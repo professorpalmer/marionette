@@ -20,6 +20,7 @@ import {
 } from "./nestedActionBounds";
 import { hoistCardsBeforeTrailingFinals } from "./thinkingToolPrep";
 import { suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
+import { hasLayoutMarks } from "../../lib/quoteText";
 
 /** Same SHA-256 hex gate as SSE ``appendCommandApproval`` (streamApply). */
 const COMMAND_HASH_HEX = /^[0-9a-f]{64}$/;
@@ -629,10 +630,12 @@ export function transcriptResponseToItems(res: {
         const rawText = m.text || "";
         const role = m.role as "user" | "assistant";
         const { images, documents } = displayAttachments(m.attachments);
+        const literal = role === "user" && typeof m.literal === "string" && hasLayoutMarks(m.literal) ? m.literal : "";
         if (role === "user" && m.steer === true) {
           return [{
             kind: "steer" as const,
             text: stripUserVisibleText(rawText),
+            ...(literal ? { literal } : {}),
             ...(images ? { images } : {}),
             ...(documents ? { documents } : {}),
           }];
@@ -646,6 +649,7 @@ export function transcriptResponseToItems(res: {
           msg: {
             role,
             text: role === "user" ? stripUserVisibleText(rawText) : rawText,
+            ...(literal ? { literal } : {}),
             ...(persistedId ? { id: persistedId } : {}),
             ...(channel ? { channel } : {}),
             ...(m.is_plan === true || m.isPlan === true ? { isPlan: true } : {}),

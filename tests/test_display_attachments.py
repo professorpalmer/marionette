@@ -7,7 +7,8 @@ looked like an ordinary user bubble (or showed the sidecar transcription).
 from pathlib import Path
 
 from harness.api.session_control import post_session_queue, post_session_steer
-from harness.input_receipts import session_input_store, user_display_row
+from harness.input_receipts import (
+    input_layout_literal, session_input_store, user_display_row, without_layout_marks)
 from tests.test_input_receipts_integration import services, session  # noqa: F401
 
 PNG = bytes.fromhex(
@@ -74,3 +75,59 @@ def test_strip_images_removes_image_attachments_from_rows(session):  # noqa: F81
     session._history = []
     assert session.strip_history_images() >= 1
     assert session._display_transcript[0]["attachments"] == [{"kind": "document", "name": "n.txt", "ref": "input:2"}]
+
+
+QUOTE_MARK, TEXT_MARK = "﷐", "﷑"
+MODEL_TEXT = "> first quote\n\n>>> x\n\n> second quote\n\nreply two\n\ngeneral text"
+LITERAL_TEXT = (f"{QUOTE_MARK}> first quote\n\n>>> x\n\n{QUOTE_MARK}> second quote\n\nreply two\n\n"
+                f"{TEXT_MARK}general text")
+
+
+def test_sent_message_row_keeps_the_quote_layout_of_the_input(session):  # noqa: F811
+    svc = services(session)
+    code, result = post_session_queue({"text": MODEL_TEXT, "original_text": LITERAL_TEXT}, svc)
+    assert code == 200, result
+    input_id = session.input_receipts()[0]["id"]
+    row = user_display_row(session, MODEL_TEXT, input_id)
+    assert row["text"] == MODEL_TEXT
+    assert row["literal"] == LITERAL_TEXT
+    assert input_layout_literal(session, input_id) == LITERAL_TEXT
+
+
+def test_steer_row_shows_the_typed_text_with_no_layout_mark_and_keeps_the_layout(session):  # noqa: F811
+    svc = services(session)
+    code, reply = post_session_steer({"text": MODEL_TEXT, "original_text": LITERAL_TEXT}, svc)
+    assert code == 200, reply
+    list(session._check_and_inject_steer())
+    row = session._display_transcript[-1]
+    assert row["steer"] is True
+    assert row["text"] == MODEL_TEXT
+    assert row["literal"] == LITERAL_TEXT
+    sent = "\n".join(str(message.get("content")) for message in session._history)
+    assert MODEL_TEXT in sent
+    assert QUOTE_MARK not in sent and TEXT_MARK not in sent
+
+
+def test_row_of_an_input_with_no_layout_mark_has_one_text(session):  # noqa: F811
+    svc = services(session)
+    typed = "> a quote line that the user typed\n\nmy reply"
+    code, result = post_session_queue({"text": typed, "original_text": typed}, svc)
+    assert code == 200, result
+    input_id = session.input_receipts()[0]["id"]
+    assert "literal" not in user_display_row(session, typed, input_id)
+    assert input_layout_literal(session, input_id) == ""
+    assert input_layout_literal(session, "missing-id") == ""
+    assert input_layout_literal(session, None) == ""
+    assert without_layout_marks(LITERAL_TEXT) == MODEL_TEXT
+
+
+def test_queued_prompt_event_carries_the_quote_layout_only_for_an_input_that_has_one(session):  # noqa: F811
+    from harness.send_loop_phases import _layout_literal
+
+    svc = services(session)
+    assert post_session_queue({"text": MODEL_TEXT, "original_text": LITERAL_TEXT}, svc)[0] == 200
+    assert post_session_queue({"text": "plain", "original_text": "plain"}, svc)[0] == 200
+    quoted, plain = (receipt["id"] for receipt in session.input_receipts())
+    assert _layout_literal(session, quoted) == {"literal": LITERAL_TEXT}
+    assert _layout_literal(session, plain) == {}
+    assert _layout_literal(session, "") == {}

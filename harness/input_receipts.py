@@ -849,14 +849,38 @@ def publish_session_injected(session, input_ids):
     )
 
 
+# The layout marks of the composer (webapp/src/lib/quoteText.ts): one before
+# each quote line that the quote feature wrote, one before the composer text.
+# Only the original text of an input has them. The model text never has them.
+LAYOUT_MARKS = ('\ufdd0', '\ufdd1')
+
+
+def without_layout_marks(text):
+    for mark in LAYOUT_MARKS:
+        text = text.replace(mark, '')
+    return text
+
+
+def input_layout_literal(session, input_id):
+    """The original text of an input when it has layout marks, else ''."""
+    if not input_id:
+        return ''
+    try:
+        original = str(session_input_store(session).get(input_id).get('original_text') or '')
+    except Exception:
+        return ''
+    return original if any(mark in original for mark in LAYOUT_MARKS) else ''
+
+
 def user_display_row(session, text, input_id=None, *, steer=False):
     """Display-transcript row for user input, with its attachments.
 
     Attachment names and retained image refs come from the input receipt
     (``/api/image?path=input:...`` serves the refs), so a reloaded session
     keeps thumbnails and file chips. A steer shows what was typed, never the
-    sidecar transcription folded into the delivered text. Best effort: a
-    missing receipt leaves a plain row.
+    sidecar transcription folded into the delivered text. An input with a
+    quote item also gives ``literal``: the typed text with the layout marks.
+    Best effort: a missing receipt leaves a plain row.
     """
     row = {'type': 'message', 'role': 'user', 'text': text}
     if input_id:
@@ -868,7 +892,10 @@ def user_display_row(session, text, input_id=None, *, steer=False):
         if receipt is not None:
             original = str(receipt.get('original_text') or '').strip()
             if steer and original:
-                row['text'] = original
+                row['text'] = without_layout_marks(original)
+            # The transcript reads from the marks which lines are quotes.
+            if any(mark in original for mark in LAYOUT_MARKS):
+                row['literal'] = original
             attachments = [
                 {'kind': a['kind'], 'name': a.get('name') or '', 'ref': a['ref']}
                 for a in receipt.get('attachments') or ()

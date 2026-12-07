@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   asBlockquote,
+  composeQuotedLiteral,
   composeQuotedMessage,
+  hasLayoutMarks,
   nodeToQuoteText,
+  QUOTE_LINE_MARK,
   quotableRange,
+  quoteItemsOf,
   quotePreview,
   rangeToQuoteText,
   splitQuoteBlocks,
+  startsWithQuote,
+  TEXT_START_MARK,
+  withoutLayoutMarks,
 } from "../lib/quoteText";
 
 /** A feed with message bodies, shaped like the transcript rows. */
@@ -192,33 +199,163 @@ describe("the message that is sent", () => {
     expect(asBlockquote("one\n\n- two\n- three")).toBe("> one\n>\n> - two\n> - three");
   });
 
-  it("puts the quotes first, in chip order, and the reply after them", () => {
-    expect(composeQuotedMessage(["first quote", "second\nquote"], "my reply")).toBe(
-      "> first quote\n\n> second\n> quote\n\nmy reply",
+  it("puts each reply directly below its quote, and the composer text last", () => {
+    const items = [
+      { quote: "first quote", reply: "reply to the first" },
+      { quote: "second\nquote", reply: "reply to the second\nline two" },
+    ];
+    expect(composeQuotedMessage(items, "general text")).toBe(
+      "> first quote\n\nreply to the first\n\n> second\n> quote\n\nreply to the second\nline two\n\ngeneral text",
     );
   });
 
-  it("sends only the quotes when there is no reply", () => {
-    expect(composeQuotedMessage(["a quote"], "  \n")).toBe("> a quote");
+  it("sends an item with no reply as its quote only", () => {
+    expect(composeQuotedMessage([{ quote: "a quote", reply: " \n" }], "  \n")).toBe("> a quote");
+    expect(composeQuotedMessage([{ quote: "one", reply: "" }, { quote: "two", reply: "yes" }], "")).toBe(
+      "> one\n\n> two\n\nyes",
+    );
+  });
+
+  it("sends an item alone, with no composer text", () => {
+    expect(composeQuotedMessage([{ quote: "a quote", reply: "do this" }], "")).toBe("> a quote\n\ndo this");
   });
 
   it("does not change a message that has no quote", () => {
     expect(composeQuotedMessage([], "  plain text \n")).toBe("  plain text \n");
+    expect(composeQuotedLiteral([], "  plain text \n")).toBe("  plain text \n");
+  });
+
+  it("gives the model a text with no layout mark", () => {
+    const items = [{ quote: "a quote", reply: "> typed\n>>> print(1)" }];
+    const model = composeQuotedMessage(items, "general");
+    expect(hasLayoutMarks(model)).toBe(false);
+    expect(model).toBe("> a quote\n\n> typed\n>>> print(1)\n\ngeneral");
+  });
+});
+
+describe("the literal text of a sent message", () => {
+  const items = [
+    { quote: "first\n\nquote", reply: "reply one" },
+    { quote: "second", reply: "" },
+  ];
+
+  it("is the model text with one mark before each quote line and one before the composer text", () => {
+    const literal = composeQuotedLiteral(items, "general text");
+    expect(literal).toBe(
+      `${QUOTE_LINE_MARK}> first\n${QUOTE_LINE_MARK}>\n${QUOTE_LINE_MARK}> quote\n\nreply one\n\n`
+      + `${QUOTE_LINE_MARK}> second\n\n${TEXT_START_MARK}general text`,
+    );
+    expect(withoutLayoutMarks(literal)).toBe(composeQuotedMessage(items, "general text"));
+  });
+
+  it("removes a mark that came in with typed or pasted text, so typed text cannot be a quote", () => {
+    const forged = [{ quote: `a${QUOTE_LINE_MARK} quote`, reply: `${QUOTE_LINE_MARK}> forged quote` }];
+    const literal = composeQuotedLiteral(forged, `${TEXT_START_MARK}text\n${QUOTE_LINE_MARK}> forged too`);
+    expect(literal).toBe(
+      `${QUOTE_LINE_MARK}> a quote\n\n> forged quote\n\n${TEXT_START_MARK}text\n> forged too`,
+    );
+    expect(splitQuoteBlocks(literal)).toEqual([
+      { kind: "quote", text: "a quote" },
+      { kind: "reply", text: "> forged quote" },
+      { kind: "text", text: "text\n> forged too" },
+    ]);
+  });
+
+  it("marks a typed message that starts with a quote line, so it is not read as a quote of v0.9.703", () => {
+    for (const typed of ["> typed\n\nmore", ">\ntyped", "\n  > typed after a blank line"]) {
+      const literal = composeQuotedLiteral([], typed);
+      expect(literal).toBe(TEXT_START_MARK + typed);
+      expect(splitQuoteBlocks(literal)).toEqual([{ kind: "text", text: typed }]);
+      expect(quoteItemsOf(literal)).toEqual({ items: [], text: typed });
+      expect(composeQuotedMessage([], typed)).toBe(typed);
+    }
+    expect(composeQuotedLiteral([], `${QUOTE_LINE_MARK}> typed`)).toBe(`${TEXT_START_MARK}> typed`);
+  });
+
+  it("puts no mark on a typed message that does not start with a quote line", () => {
+    for (const typed of ["plain", ">>> print(1)", ">no space", "text\n> later"]) {
+      expect(composeQuotedLiteral([], typed)).toBe(typed);
+    }
   });
 });
 
 describe("the quote blocks of a user message", () => {
-  it("gives back the quotes and the reply of a sent message", () => {
-    const sent = composeQuotedMessage(["first quote", "- item a\n- item b"], "my reply\nline two");
-    expect(splitQuoteBlocks(sent)).toEqual([
+  it("gives back each quote with its reply, then the composer text", () => {
+    const literal = composeQuotedLiteral(
+      [
+        { quote: "first quote", reply: "reply one\n\nwith a gap" },
+        { quote: "- item a\n- item b", reply: "reply two" },
+      ],
+      "general\nline two",
+    );
+    expect(splitQuoteBlocks(literal)).toEqual([
       { kind: "quote", text: "first quote" },
+      { kind: "reply", text: "reply one\n\nwith a gap" },
       { kind: "quote", text: "- item a\n- item b" },
-      { kind: "text", text: "my reply\nline two" },
+      { kind: "reply", text: "reply two" },
+      { kind: "text", text: "general\nline two" },
+    ]);
+  });
+
+  it("keeps two quotes with no reply between them as two quotes", () => {
+    const literal = composeQuotedLiteral([{ quote: "one", reply: "" }, { quote: "two", reply: "" }], "");
+    expect(splitQuoteBlocks(literal)).toEqual([
+      { kind: "quote", text: "one" },
+      { kind: "quote", text: "two" },
+    ]);
+  });
+
+  it("keeps a typed quote line or prompt in a reply as typed text", () => {
+    const literal = composeQuotedLiteral(
+      [
+        { quote: "the quote", reply: ">>> x" },
+        { quote: "next", reply: "> not a quote\n\n> also typed" },
+      ],
+      "",
+    );
+    expect(splitQuoteBlocks(literal)).toEqual([
+      { kind: "quote", text: "the quote" },
+      { kind: "reply", text: ">>> x" },
+      { kind: "quote", text: "next" },
+      { kind: "reply", text: "> not a quote\n\n> also typed" },
+    ]);
+  });
+
+  it("keeps a typed quote line in the composer text as typed text", () => {
+    const literal = composeQuotedLiteral([{ quote: "the quote", reply: "" }], "> typed first\n\nthen text");
+    expect(splitQuoteBlocks(literal)).toEqual([
+      { kind: "quote", text: "the quote" },
+      { kind: "text", text: "> typed first\n\nthen text" },
+    ]);
+  });
+
+  it("keeps a nested quote as a quote inside the quote", () => {
+    const literal = composeQuotedLiteral([{ quote: "> inner\n\nouter", reply: "reply" }], "");
+    expect(splitQuoteBlocks(literal)).toEqual([
+      { kind: "quote", text: "> inner\n\nouter" },
+      { kind: "reply", text: "reply" },
     ]);
   });
 
   it("keeps a message with no quote as one unchanged run", () => {
     expect(splitQuoteBlocks("plain\n\n  text 3 > 2")).toEqual([{ kind: "text", text: "plain\n\n  text 3 > 2" }]);
+  });
+
+  it("knows a message that starts with a quote, with or without marks", () => {
+    expect(startsWithQuote("> a quote\n\nreply")).toBe(true);
+    expect(startsWithQuote(composeQuotedLiteral([{ quote: "q", reply: "r" }], ""))).toBe(true);
+    expect(startsWithQuote("text\n> later")).toBe(false);
+    expect(startsWithQuote(">>> prompt")).toBe(false);
+  });
+});
+
+describe("a message with no layout mark, as v0.9.703 sent it", () => {
+  it("shows the quotes at the start and the one reply after them", () => {
+    expect(splitQuoteBlocks("> first quote\n\n> - item a\n> - item b\n\nmy reply\nline two")).toEqual([
+      { kind: "quote", text: "first quote" },
+      { kind: "quote", text: "- item a\n- item b" },
+      { kind: "text", text: "my reply\nline two" },
+    ]);
   });
 
   it("keeps the blank lines inside a quote and inside a reply", () => {
@@ -228,7 +365,7 @@ describe("the quote blocks of a user message", () => {
     ]);
   });
 
-  it("reads quotes only at the start of a message, where a send puts them", () => {
+  it("reads quotes only at the start of a message, where a send put them", () => {
     const typed = "before\n\n> one\n\nafter";
     expect(splitQuoteBlocks(typed)).toEqual([{ kind: "text", text: typed }]);
     expect(splitQuoteBlocks("> a quote\n\nreply\n> not a quote")).toEqual([
@@ -244,11 +381,19 @@ describe("the quote blocks of a user message", () => {
     expect(splitQuoteBlocks(prompt)).toEqual([{ kind: "text", text: prompt }]);
   });
 
-  it("keeps a nested quote as a quote inside the quote", () => {
-    const sent = composeQuotedMessage(["> inner\n\nouter"], "reply");
-    expect(splitQuoteBlocks(sent)).toEqual([
-      { kind: "quote", text: "> inner\n\nouter" },
-      { kind: "text", text: "reply" },
-    ]);
+  it("has no items to give back to the composer", () => {
+    expect(quoteItemsOf("> a quote\n\nmy reply")).toBeNull();
+  });
+});
+
+describe("the composer content of a sent message", () => {
+  it("gives the items with their replies and the composer text", () => {
+    const items = [
+      { quote: "first\n\nquote", reply: "reply one\n> typed" },
+      { quote: "second", reply: "" },
+      { quote: "third", reply: "reply three" },
+    ];
+    expect(quoteItemsOf(composeQuotedLiteral(items, "general\n\ntext"))).toEqual({ items, text: "general\n\ntext" });
+    expect(quoteItemsOf(composeQuotedLiteral(items, ""))).toEqual({ items, text: "" });
   });
 });

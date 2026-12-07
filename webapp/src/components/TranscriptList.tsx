@@ -149,6 +149,8 @@ export type ModelSwitchItem = { kind: "model_switch"; from: string; to: string }
 export type SteerItem = {
   kind: "steer";
   text: string;
+  /** The text with the quote layout marks (lib/quoteText). Only an input with a quote item has it. */
+  literal?: string;
   mode?: "steer" | "interrupt";
   images?: Msg["images"];
   documents?: Msg["documents"];
@@ -157,6 +159,11 @@ export type SteerItem = {
 export type Msg = {
   role: "user" | "assistant";
   text: string;
+  /**
+   * A user message with a quote item: the text with the layout marks of
+   * lib/quoteText. The transcript reads from it which lines are quotes.
+   */
+  literal?: string;
   /** Durable identity — optimistic echo and persist hydrate share this. */
   /** Pilot model spec a user turn ran on (server stamps it on the row). */
   model?: string;
@@ -4100,25 +4107,46 @@ function useProseClamp(text: string, clampPx: number) {
 
 /**
  * Pasted prose past TRANSCRIPT_USER_CLAMP_PX fades and offers Show more.
- * Each quote block folds by itself, so a long quote does not hide the reply.
+ * Each quote block folds by itself, so a long quote does not hide its reply.
+ * A reply sits directly below its quote. `literal` says which lines are quotes.
  */
 function ClampedProse({
   text,
+  literal,
   fadeClassName,
 }: {
   text: string;
+  literal?: string;
   fadeClassName: string;
 }) {
-  return splitQuoteBlocks(text).map((segment, index) => (
-    <ClampedSegment key={index} segment={segment} fadeClassName={fadeClassName} />
+  return splitQuoteBlocks(literal ?? text).map((segment, index) => (
+    <ClampedSegment key={index} segment={segment} first={index === 0} fadeClassName={fadeClassName} />
   ));
+}
+
+/** The space above a part: a new quote or the composer text starts a new unit. */
+function segmentSpace(kind: QuoteSegment["kind"], first: boolean): string | undefined {
+  switch (kind) {
+    case "quote":
+      return first ? "mt-1.5 mb-1" : "mt-3 mb-1";
+    case "reply":
+      return undefined;
+    case "text":
+      return first ? undefined : "mt-3";
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
 }
 
 function ClampedSegment({
   segment,
+  first,
   fadeClassName,
 }: {
   segment: QuoteSegment;
+  first: boolean;
   fadeClassName: string;
 }) {
   const quote = segment.kind === "quote";
@@ -4128,7 +4156,8 @@ function ClampedSegment({
     <div
       data-testid="transcript-clamp"
       data-collapsed={clamp.collapsed ? "1" : "0"}
-      className={quote ? "my-1.5" : undefined}
+      data-part={segment.kind}
+      className={segmentSpace(segment.kind, first)}
     >
       <div className="relative">
         <div
@@ -4188,7 +4217,7 @@ function SteerNote({
         data-mode={item.mode === "interrupt" ? "interrupt" : "steer"}
         className="transcript-msg-body select-text font-normal rounded-xl px-3 py-1 min-w-0 max-w-[85%] text-ui-13 leading-relaxed whitespace-pre-wrap break-words border bg-accent2 text-txt border-edge/30"
       >
-        <ClampedProse text={item.text} fadeClassName="from-accent2" />
+        <ClampedProse text={item.text} literal={item.literal} fadeClassName="from-accent2" />
         <MessageAttachments images={item.images} documents={item.documents} onImageClick={onImageClick} />
       </div>
       <span
@@ -4339,6 +4368,7 @@ function Bubble({
           }`}>
             <ClampedProse
               text={displayedText}
+              literal={msg.literal}
               fadeClassName={isEditing ? "from-accent/10" : "from-accent2"}
             />
             <MessageAttachments images={msg.images} documents={msg.documents} onImageClick={onImageClick} />

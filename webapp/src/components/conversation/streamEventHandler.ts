@@ -674,7 +674,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
       // refetch so the chip list drops it and promotes the next item.
       if (d.text) {
         const qImgs: string[] = Array.isArray(d.images) ? d.images : [];
-        setItems((p) => appendQueuedPromptUserBubble(p, d.text, qImgs));
+        setItems((p) => appendQueuedPromptUserBubble(p, d.text, qImgs, typeof d.literal === "string" ? d.literal : ""));
       }
       refreshQueue();
     } else if (ev.kind === "assistant_done") {

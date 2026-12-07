@@ -2,9 +2,9 @@ import { METADATA_JOBS_FIELDS, useSharedJobMetadataFields, metadataJobs } from '
 import { inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity } from "./conversation/inputDraft";
-import { restoredPreEditDraft, restoredPreEditQuotes, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
+import { restoredPreEditDraft, restoredPreEditQuotes, sentComposerContent, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
 import { clearComposerQuotes, dropComposerQuotes, peekComposerQuotes, setComposerQuotes, writeComposerDraft } from "./conversation/composerDraftCache";
-import { composeQuotedMessage } from "../lib/quoteText";
+import { composeQuotedLiteral, composeQuotedMessage } from "../lib/quoteText";
 import type { SessionViewport, TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, type SetStateAction } from "react";
 import { api, type Config, type InputReceipt, type InputDocument, type InputSubmission, type QueueRecovery, type ReasoningEffort, type ServerQueueItem } from "../lib/api";
@@ -1241,9 +1241,9 @@ export default function Conversation({
     const draft = input;
     const raw = draft;
     const sessionKey = activeSessionIdRef.current || "_draft";
-    // A quote chip goes into the message as a blockquote before the typed text.
+    // A quote item goes into the message as a blockquote with its reply, before the typed text.
     const quotes = peekComposerQuotes(sessionKey);
-    const literal = composeQuotedMessage(quotes, raw);
+    const literal = composeQuotedLiteral(quotes, raw);
     const text = composeQuotedMessage(quotes, applyTerminalSelectionsToMessage(raw, peekTerminalSelections(sessionKey)));
     if (!text.trim() && !attachedImages.length && !attachedDocuments.length) return;
     const sid = activeSessionIdRef.current;
@@ -2501,6 +2501,8 @@ export default function Conversation({
 
   const handleEditMessage = (idx: number, originalText: string, messageId?: string) => {
     if (editBusy) return;
+    const edited = items[idx];
+    const literalText = edited?.kind === "msg" ? edited.msg.literal : undefined;
     const userOrdinal = userOrdinalBeforeIndex(items, idx);
     const busyEdit = composerBusy;
     const editOpen = editingIndex !== null || canRevertEdit;
@@ -2525,20 +2527,21 @@ export default function Conversation({
         }
         setItems((prev) => prev.slice(0, result.truncateToIndex));
         setEditingIndex(result.truncateToIndex);
-        // The quote chips are part of the unsent draft. They leave the composer
-        // with its text, so the edited message does not carry them.
+        // The quote items are part of the unsent draft. They leave the composer
+        // with its text, so the edited message does not carry them. The items
+        // of the old message come back into the composer with their replies.
         const editSid = activeSessionId || "";
-        const heldDraft = preEditDraftRef.current;
         const stashedDraft = stashPreEditDraft(
-          heldDraft,
+          preEditDraftRef.current,
           editSid,
           composerInputRef.current,
           peekComposerQuotes(editSid),
           editOpen,
         );
-        if (stashedDraft !== heldDraft) clearComposerQuotes(editSid);
-        preEditDraftRef.current = stashedDraft;
-        setInput(result.prefill);
+        const sent = sentComposerContent(literalText, originalText);
+        setComposerQuotes(editSid, sent ? sent.items : []);
+        preEditDraftRef.current = { ...stashedDraft, loaded: peekComposerQuotes(editSid).map((item) => item.id) };
+        setInput(sent ? sent.text : result.prefill);
         setCanRevertEdit(true);
         setEditNotice(result.notice);
         // Checkpoint restore mutates the worktree; refresh Files / SCM / editors.
@@ -2550,7 +2553,7 @@ export default function Conversation({
       .finally(() => setEditBusy(false));
   };
 
-  /** An edit ended with no send: the unsent text and its quote chips come back. */
+  /** An edit ended with no send: the unsent text and its quote items come back. */
   const restorePreEditDraft = () => {
     const sid = activeSessionId || "";
     setInput(restoredPreEditDraft(preEditDraftRef.current, sid));
@@ -3277,6 +3280,7 @@ export default function Conversation({
         kind: "msg",
         msg: optimisticUserEchoMsg({
           text: msg,
+          literal: submission.original_text,
           images: imgsToSend,
           documents: documentChips(submission.documents ?? attachedDocuments),
           id: echoId,
@@ -3649,8 +3653,8 @@ export default function Conversation({
     const raw = input;
     const sid = activeSessionIdRef.current || "_draft";
     const msg = applyTerminalSelectionsToMessage(raw, peekTerminalSelections(sid));
-    // Quote chips are message text too. A slash command reads only the typed
-    // text, and the chips stay for the next message.
+    // Quote items are message text too. A slash command reads only the typed
+    // text, and the items stay for the next message.
     const quotes = peekComposerQuotes(sid);
     // Allow a send/steer that is only attached image(s) with no text -- the
     // backend accepts text OR images.
@@ -3953,9 +3957,10 @@ export default function Conversation({
     setCanRevertEdit(false);
     setEditNotice(null);
 
-    // The message: each quote as a blockquote, then the typed text as the reply.
-    // `literal` is what the transcript keeps, `quoted` is what the model gets.
-    const literal = composeQuotedMessage(quotes, raw);
+    // The message: each quote as a blockquote with its reply, then the typed text.
+    // `quoted` is what the model gets. `literal` is the same text with the layout
+    // marks: the transcript reads from it which lines are quotes.
+    const literal = composeQuotedLiteral(quotes, raw);
     const quoted = composeQuotedMessage(quotes, msg);
 
     if (composerBusy && !resubmitEdit) {
@@ -3995,6 +4000,7 @@ export default function Conversation({
           }
           const row = steerTranscriptItem({
             text: quoted,
+            literal,
             chrome,
             images: steerAttachments,
             documents: documentChips(steerDocuments),

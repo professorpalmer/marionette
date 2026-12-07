@@ -32,7 +32,7 @@ import { retainSessionPanes } from "./sessionPanes";
 import { useDockClearance } from "../../lib/dockClearance";
 import { useTranscriptFind } from "./useTranscriptFind";
 import PlanCard, { useSessionPlanSync } from "./PlanCard";
-import QuoteSelectionToolbar from "./QuoteSelectionToolbar";
+import QuoteReplyCard from "./QuoteReplyCard";
 import type { Job } from "../../lib/api";
 
 const DORMANT_SCROLL_REF: RefObject<HTMLDivElement | null> = { current: null };
@@ -159,7 +159,7 @@ export default function ConversationChatColumn({
     >
       <div ref={feedBoxRef} className="relative flex-1 min-h-0 flex flex-col">
         {findBar}
-        <QuoteSelectionToolbar key={sessionId || ""} feedRef={feedRef} hostRef={feedBoxRef} sessionId={sessionId || ""} />
+        <QuoteReplyCard key={sessionId || ""} feedRef={feedRef} hostRef={feedBoxRef} sessionId={sessionId || ""} />
         {paneList.map((id) => {
           const visible = !id || id === sessionId;
           const live = id === itemSessionId;
