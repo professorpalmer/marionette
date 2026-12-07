@@ -4385,6 +4385,8 @@ def dispatch_local_action(
     if act.kind == "run_ipython":
         ok, status, val = session._do_run_ipython(act)
         if ok:
+            from .ipython_kernel import CELL_RESULT_PREFIX
+
             output = ""
             backend = "stdlib"
             cwd = ""
@@ -4405,7 +4407,7 @@ def dispatch_local_action(
             })
             session._append_action_result(
                 act, aid,
-                f"(run_ipython [{backend}] ok)\n{output}",
+                f"{CELL_RESULT_PREFIX}{backend}] ok)\n{output}",
                 is_native,
             )
             _note_turn_command(session)

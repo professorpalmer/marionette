@@ -39,6 +39,12 @@ _CHILD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipytho
 _START_TIMEOUT_SEC = 30.0
 # Time a cell gets to stop after the interrupt before the child is ended.
 _INTERRUPT_GRACE_SEC = 3.0
+# Start of the history text of a cell that ran (``send_loop_phases``).
+CELL_RESULT_PREFIX = "(run_ipython ["
+RESTART_NOTICE = (
+    "[The Python kernel restarted before this cell. Variables and imports "
+    "from earlier cells are gone.]"
+)
 
 
 @dataclass
@@ -137,13 +143,17 @@ class _Child:
 class PersistentPythonKernel:
     """One persistent user namespace per ConversationalSession."""
 
-    def __init__(self, cwd: str) -> None:
+    def __init__(self, cwd: str, had_state: bool = False) -> None:
         self.cwd = os.path.realpath(cwd) if cwd else os.getcwd()
         self._lock = threading.Lock()
         self._child: Optional[_Child] = None
         self._backend = "stdlib"
         self._ids = itertools.count(1)
         self._closed = False
+        # The model can think that variables exist: a cell ran, and no reply
+        # since then said that the kernel lost them. ``had_state`` is for a
+        # kernel that replaces the one of an earlier backend process.
+        self._has_state = bool(had_state)
 
     @property
     def backend(self) -> str:
@@ -176,6 +186,16 @@ class PersistentPythonKernel:
             return self._execute_locked(source, float(timeout), output_cap)
 
     def _execute_locked(self, source: str, timeout: float, cap: int) -> KernelResult:
+        lost = self._has_state and (self._child is None or not self._child.alive())
+        self._has_state = self._has_state and not lost
+        result = self._run_cell(source, timeout, cap)
+        if lost and result.ok:
+            result.output = RESTART_NOTICE + ("\n" + result.output if result.output else "")
+        elif lost:
+            result.error = RESTART_NOTICE + ("\n" + result.error if result.error else "")
+        return result
+
+    def _run_cell(self, source: str, timeout: float, cap: int) -> KernelResult:
         try:
             child = self._live_child()
         except Exception as exc:
@@ -189,7 +209,8 @@ class PersistentPythonKernel:
         except (OSError, ValueError):
             self._drop_child()
             return KernelResult(
-                ok=False, output="", error="python kernel exited; run the cell again",
+                ok=False, output="",
+                error="python kernel exited and its variables are gone; run the cell again",
                 backend=self._backend,
             )
         reply = self._reply_for(child, request_id, timeout)
@@ -206,6 +227,7 @@ class PersistentPythonKernel:
                     ),
                     backend=self._backend, timed_out=True,
                 )
+            self._has_state = True
             return KernelResult(
                 ok=False, output=_clamp(reply.get("output") or "", cap),
                 error=f"Interrupted at the {timeout:g} s limit. Variables are kept.",
@@ -218,6 +240,7 @@ class PersistentPythonKernel:
                 error="python kernel exited during the cell; variables are gone",
                 backend=self._backend,
             )
+        self._has_state = True
         if reply.get("interrupted"):
             return KernelResult(
                 ok=False, output=_clamp(reply.get("output") or "", cap),
@@ -246,9 +269,19 @@ class PersistentPythonKernel:
         return self._child
 
     def _drop_child(self) -> None:
+        """End the child. Each caller tells the model that the variables are gone."""
+        self._has_state = False
         if self._child is not None:
             self._child.end()
             self._child = None
+
+
+def _history_has_cells(session: Any) -> bool:
+    for row in getattr(session, "_history", None) or ():
+        content = row.get("content") if isinstance(row, dict) else None
+        if isinstance(content, str) and CELL_RESULT_PREFIX in content:
+            return True
+    return False
 
 
 def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
@@ -271,7 +304,7 @@ def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
         or getattr(config, "state_dir", None)
         or os.getcwd()
     )
-    kernel = PersistentPythonKernel(str(cwd))
+    kernel = PersistentPythonKernel(str(cwd), had_state=_history_has_cells(session))
     try:
         setattr(session, "_ipython_kernel", kernel)
     except Exception:

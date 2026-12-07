@@ -11,7 +11,7 @@ import sys
 
 import pytest
 
-from harness.ipython_kernel import PersistentPythonKernel
+from harness.ipython_kernel import RESTART_NOTICE, PersistentPythonKernel, get_or_create_kernel
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGINT to a child")
 
@@ -82,3 +82,65 @@ def test_a_dropped_kernel_ends_its_child_without_close(tmp_path):
     gc.collect()
     proc.wait(timeout=10)
     assert proc.poll() is not None
+
+
+def test_a_kernel_that_ended_between_cells_tells_the_model(kernel):
+    assert kernel.execute("keep = 1").ok
+    kernel._child.proc.kill()
+    kernel._child.proc.wait(timeout=5)
+    after = kernel.execute("'keep' in globals()", timeout=10)
+    assert after.ok and after.output == RESTART_NOTICE + "\nFalse"
+    again = kernel.execute("'keep' in globals()", timeout=10)
+    assert again.ok and again.output == "False"
+
+
+def test_a_failed_cell_after_a_silent_restart_has_the_notice(kernel):
+    assert kernel.execute("keep = 1").ok
+    kernel._child.proc.kill()
+    kernel._child.proc.wait(timeout=5)
+    after = kernel.execute("keep", timeout=10)
+    assert not after.ok
+    assert after.error.startswith(RESTART_NOTICE) and "NameError" in after.error
+
+
+def test_a_new_kernel_and_a_told_restart_have_no_notice(kernel):
+    first = kernel.execute("1 + 1", timeout=10)
+    assert first.ok and first.output == "2"
+    code = "import os\nos._exit(3)"
+    ended = kernel.execute(code, timeout=10)
+    assert not ended.ok and "variables are gone" in ended.error
+    fresh = kernel.execute("1 + 1", timeout=10)
+    assert fresh.ok and fresh.output == "2"
+
+
+class _Config:
+    repo = None
+    state_dir = None
+
+
+class _Session:
+    def __init__(self, history):
+        self._history = history
+        self.config = _Config()
+
+
+def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
+    _Config.repo = str(tmp_path)
+    earlier = _Session([
+        {"role": "user", "content": "compute it"},
+        {"role": "tool", "content": "(run_ipython [stdlib] ok)\n41"},
+    ])
+    kernel = get_or_create_kernel(earlier)
+    try:
+        first = kernel.execute("1 + 1", timeout=10)
+        assert first.ok and first.output == RESTART_NOTICE + "\n2"
+        assert kernel.execute("1 + 1", timeout=10).output == "2"
+        assert get_or_create_kernel(earlier) is kernel
+    finally:
+        kernel.close()
+    new = _Session([{"role": "user", "content": "compute it"}])
+    kernel = get_or_create_kernel(new)
+    try:
+        assert kernel.execute("1 + 1", timeout=10).output == "2"
+    finally:
+        kernel.close()
