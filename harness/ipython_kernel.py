@@ -39,8 +39,15 @@ _CHILD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipytho
 _START_TIMEOUT_SEC = 30.0
 # Time a cell gets to stop after the interrupt before the child is ended.
 _INTERRUPT_GRACE_SEC = 3.0
-# Start of the history text of a cell that ran (``send_loop_phases``).
+# Start of the history text of a cell that ended with no error
+# (``send_loop_phases``). A failed cell is "(run_ipython <status>: <error>)".
 CELL_RESULT_PREFIX = "(run_ipython ["
+# Refusals: these calls end before a kernel gets the code.
+EMPTY_CODE_ERROR = "run_ipython requires non-empty code"
+DEPTH_LIMIT_ERROR = "run_ipython depth limit reached"
+_NO_CELL_TEXTS = tuple(
+    "(run_ipython error: " + error + ")" for error in (EMPTY_CODE_ERROR, DEPTH_LIMIT_ERROR)
+)
 RESTART_NOTICE = (
     "[The Python kernel restarted before this cell. Variables and imports "
     "from earlier cells are gone.]"
@@ -282,10 +289,13 @@ def _is_cell_result(content: str) -> bool:
     from .context_budget import persisted_preview
     from .tool_result_aging import AGED_PREFIX
 
-    if content.startswith((CELL_RESULT_PREFIX, AGED_PREFIX + "run_ipython ")):
+    if content.startswith(AGED_PREFIX + "run_ipython "):
         return True
     preview = persisted_preview(content)
-    return preview is not None and preview.startswith(CELL_RESULT_PREFIX)
+    text = content if preview is None else preview
+    # A failed cell and a cell that hit its time limit also ran, and the
+    # kernel keeps the variables that they set.
+    return text.startswith("(run_ipython ") and not text.startswith(_NO_CELL_TEXTS)
 
 
 def _history_has_cells(session: Any) -> bool:

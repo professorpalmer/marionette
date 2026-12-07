@@ -149,6 +149,9 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
             large[:900] + "\n... [omitted 9 chars] ...\n" + large[-900:], False, len(large), "/s/out.txt",
             spill_uri="spill://s1/out.txt")},
         {"role": "tool", "content": aged_stub("run_ipython", len(large), None)},
+        # A failed cell and a cell at its time limit also ran.
+        {"role": "tool", "content": "(run_ipython error: NameError: name 'x' is not defined)\n\nHost guidance: x"},
+        {"role": "tool", "content": "(run_ipython timeout: Interrupted at the 120 s limit. Variables are kept.)"},
         {"role": "tool", "content": aged_stub("run_ipython", len(large), "spill://s1/out.txt")},
     ):
         kernel = get_or_create_kernel(_Session([row]))
@@ -167,6 +170,9 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
         {"role": "tool", "content": build_persisted_message(
             "a log (first 9 chars):\n(run_ipython [stdlib] ok)\n41", True, 90000, "/s/out.txt")},
         {"role": "tool", "content": aged_stub("run_command", 90000, None)},
+        # A refusal ends before a kernel gets the code.
+        {"role": "tool", "content": "(run_ipython error: run_ipython requires non-empty code)\n\nHost guidance: x"},
+        {"role": "tool", "content": "(run_ipython error: run_ipython depth limit reached)"},
     ):
         kernel = get_or_create_kernel(_Session([row]))
         try:
