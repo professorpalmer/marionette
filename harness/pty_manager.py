@@ -220,11 +220,11 @@ def clamp_pty_dims(
     """
     try:
         c = int(cols)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         c = default_cols
     try:
         r = int(rows)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         r = default_rows
     if c < 1:
         c = default_cols
@@ -336,6 +336,7 @@ class PtySession:
         self._lock = threading.Lock()
         self._output_ready = threading.Condition(self._lock)
         self._alive = True
+        self._exited = False
         now = time.time()
         self.created_at = now
         self.last_activity = now
@@ -374,7 +375,13 @@ class PtySession:
             pass
 
     def _read_loop_unix(self) -> None:
+        # The reader owns the end of the session: _alive goes False here or in
+        # kill(). Linux reaps a shell while its last output is unread in the
+        # PTY, so an exit seen by alive() must not stop the read.
         while self._alive:
+            # Read the flag before the wait. Output of an exited shell is in
+            # the PTY before the exit, so an empty wait after it means no more.
+            exited = self._exited
             try:
                 r, _, _ = select.select([self.fd], [], [], 0.2)
                 if self.fd in r:
@@ -382,6 +389,9 @@ class PtySession:
                     if not data:
                         break
                     self._append_output(data)
+                elif exited:
+                    # No end of file comes while a background job holds the PTY.
+                    break
             except (OSError, ValueError):
                 break
         self._alive = False
@@ -409,12 +419,11 @@ class PtySession:
             time.sleep(0.01)
 
     def _alive_unix(self) -> bool:
-        try:
-            pid, _ = os.waitpid(self.pid, os.WNOHANG)
-            if pid == self.pid:
-                self._alive = False
-        except OSError:
-            self._alive = False
+        if not self._exited:
+            try:
+                self._exited = os.waitpid(self.pid, os.WNOHANG)[0] == self.pid
+            except OSError:
+                self._exited = True
         return self._alive
 
     # ----- Windows ConPTY ---------------------------------------------------
@@ -537,6 +546,8 @@ class PtySession:
         self._reader.start()
 
     def _read_loop_conpty(self) -> None:
+        # The reader owns the end of the session, as on Unix. The pipe ends
+        # only after _close_pseudoconsole: see _alive_conpty and kill().
         while self._alive:
             buf = ctypes.create_string_buffer(65536)
             nread = wintypes.DWORD(0)
@@ -560,25 +571,20 @@ class PtySession:
         _close_win_handle(getattr(self, "_output_write", None))
         _close_win_handle(getattr(self, "_process_handle", None))
         _close_win_handle(getattr(self, "_thread_handle", None))
-        if getattr(self, "_hpc_closed", False):
-            return
-        hpc = getattr(self, "_hpc", None)
-        if hpc:
-            try:
-                kernel32.ClosePseudoConsole(hpc)
-            except Exception:
-                pass
-            self._hpc = HPCON()
-            self._hpc_closed = True
+        self._close_pseudoconsole()
+
+    def _close_pseudoconsole(self) -> None:
+        with self._lock:
+            if self._hpc_closed or not self._hpc:
+                return
+            hpc, self._hpc, self._hpc_closed = self._hpc, HPCON(), True
+        try:
+            kernel32.ClosePseudoConsole(hpc)
+        except Exception:
+            pass
 
     def _kill_conpty(self) -> None:
-        if getattr(self, "_hpc", None) and not getattr(self, "_hpc_closed", False):
-            try:
-                kernel32.ClosePseudoConsole(self._hpc)
-            except Exception:
-                pass
-            self._hpc = HPCON()
-            self._hpc_closed = True
+        self._close_pseudoconsole()
         if getattr(self, "_process_handle", None):
             try:
                 kernel32.TerminateProcess(self._process_handle, 1)
@@ -594,15 +600,19 @@ class PtySession:
         self._thread_handle = wintypes.HANDLE()
 
     def _alive_conpty(self) -> bool:
-        if not getattr(self, "_process_handle", None):
-            self._alive = False
-            return False
-        code = wintypes.DWORD()
-        if not kernel32.GetExitCodeProcess(self._process_handle, ctypes.byref(code)):
-            self._alive = False
-            return False
-        if code.value != STILL_ACTIVE:
-            self._alive = False
+        if not self._exited:
+            code = wintypes.DWORD()
+            self._exited = not (
+                self._process_handle
+                and kernel32.GetExitCodeProcess(self._process_handle, ctypes.byref(code))
+                and code.value == STILL_ACTIVE
+            )
+            if self._exited:
+                # ConPTY gives no end of file when the shell exits. The close
+                # makes conhost write the last output and then end the pipe.
+                # On Windows build 20348 the close waits until a reader drains
+                # the pipe, so it must not run on the thread of the caller.
+                threading.Thread(target=self._close_pseudoconsole, daemon=True).start()
         return self._alive
 
     # ----- Public API -------------------------------------------------------
@@ -690,11 +700,13 @@ class PtySession:
         self.rows, self.cols = rows, cols
         self.last_activity = time.time()
         if os.name == "nt":
-            if getattr(self, "_hpc", None) and not getattr(self, "_hpc_closed", False):
-                try:
-                    kernel32.ResizePseudoConsole(self._hpc, COORD(cols, rows))
-                except Exception:
-                    pass
+            # The lock keeps the handle open: the exit of the shell closes it.
+            with self._lock:
+                if self._hpc and not self._hpc_closed:
+                    try:
+                        kernel32.ResizePseudoConsole(self._hpc, COORD(cols, rows))
+                    except Exception:
+                        pass
         else:
             self._set_winsize_unix(rows, cols)
 

@@ -55,6 +55,147 @@ def test_controlled_delayed_prompt_quiet_and_exit(monkeypatch, tmp_path):
         sess.kill()
 
 
+def _reaped(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix controlled PTY fixture')
+def test_last_output_survives_a_reap_before_the_read(monkeypatch, tmp_path):
+    """Linux reaps a shell while its last output is unread in the PTY."""
+    import threading
+    script = tmp_path / 'last.sh'
+    script.write_text('#!/bin/sh\nstty -echo\nprintf ready\nread answer\nprintf "last:%s" "$answer"\n')
+    script.chmod(0o700)
+    monkeypatch.setenv('SHELL', str(script))
+    held, release = threading.Event(), threading.Event()
+    append = PtySession._append_output
+
+    def append_then_hold(self, data):
+        append(self, data)
+        held.set()
+        release.wait(10)
+
+    monkeypatch.setattr(PtySession, '_append_output', append_then_hold)
+    sess = PtySession(cwd=str(tmp_path))
+    try:
+        assert held.wait(5)
+        assert sess.read_since(0)[0] == b'ready'
+        assert sess.write('x\n') == 2
+        # The reader stays between two reads while alive() sees the exit.
+        # macOS does not reap the shell before the read, so the wait has a limit.
+        limit = time.monotonic() + 1
+        while not _reaped(sess.pid) and time.monotonic() < limit:
+            sess.alive()
+            time.sleep(0.01)
+        release.set()
+        deadline = time.monotonic() + 5
+        while sess.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not sess.alive()
+        assert sess.read_since(0)[0] == b'readylast:x'
+    finally:
+        release.set()
+        sess.kill()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Unix controlled PTY fixture')
+def test_exit_is_seen_while_a_background_job_holds_the_terminal(monkeypatch, tmp_path):
+    """Linux gives no end of file while a job that ignores SIGHUP has the PTY."""
+    import signal
+    script = tmp_path / 'job.sh'
+    script.write_text('#!/bin/sh\ntrap "" HUP\nsleep 30 &\necho $! > job.pid\nprintf bye\n')
+    script.chmod(0o700)
+    monkeypatch.setenv('SHELL', str(script))
+    sess = PtySession(cwd=str(tmp_path))
+    try:
+        deadline = time.monotonic() + 5
+        while sess.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not sess.alive()
+        assert sess.read_since(0)[0] == b'bye'
+    finally:
+        sess.kill()
+        os.kill(int((tmp_path / 'job.pid').read_text()), signal.SIGKILL)
+
+
+def _conpty_child(monkeypatch, tmp_path, body):
+    import sys
+    from harness import pty_manager
+    script = tmp_path / 'child.py'
+    script.write_text(body)
+    monkeypatch.setattr(pty_manager, '_windows_shell_command',
+                        lambda shell: f'"{sys.executable}" -u "{script}"')
+
+
+def _conpty_exited(sess):
+    import ctypes
+    from harness import pty_manager
+    code = ctypes.c_ulong()
+    pty_manager.kernel32.GetExitCodeProcess(sess._process_handle, ctypes.byref(code))
+    return code.value != pty_manager.STILL_ACTIVE
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='ConPTY fixture')
+def test_conpty_last_output_survives_an_exit_seen_before_the_read(monkeypatch, tmp_path):
+    """alive() sees the exit of the shell while its last output is unread."""
+    import threading
+    _conpty_child(monkeypatch, tmp_path, (
+        "import sys\nsys.stdout.write('ready\\n')\nsys.stdout.flush()\n"
+        "line = sys.stdin.readline().strip()\n"
+        "sys.stdout.write('last:' + line + '\\n')\nsys.stdout.flush()\n"))
+    held, release = threading.Event(), threading.Event()
+    append = PtySession._append_output
+    seen = bytearray()
+
+    def append_then_hold(self, data):
+        append(self, data)
+        seen.extend(data)
+        if b'ready' in seen and not held.is_set():
+            held.set()
+            release.wait(20)
+
+    monkeypatch.setattr(PtySession, '_append_output', append_then_hold)
+    sess = PtySession(cwd=str(tmp_path))
+    try:
+        assert held.wait(10)
+        assert sess.write('x\r') == 2
+        limit = time.monotonic() + 10
+        while not _conpty_exited(sess) and time.monotonic() < limit:
+            time.sleep(0.01)
+        assert _conpty_exited(sess)
+        sess.alive()
+        release.set()
+        deadline = time.monotonic() + 10
+        while sess.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not sess.alive()
+        assert b'last:x' in sess.read_since(0)[0]
+    finally:
+        release.set()
+        sess.kill()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='ConPTY fixture')
+def test_conpty_reader_ends_after_the_shell_exits(monkeypatch, tmp_path):
+    """ConPTY gives no end of file when the shell exits."""
+    _conpty_child(monkeypatch, tmp_path, "import sys\nsys.stdout.write('bye\\n')\nsys.stdout.flush()\n")
+    sess = PtySession(cwd=str(tmp_path))
+    try:
+        deadline = time.monotonic() + 10
+        while sess.alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert not sess.alive()
+        sess._reader.join(5)
+        assert not sess._reader.is_alive()
+        assert b'bye' in sess.read_since(0)[0]
+    finally:
+        sess.kill()
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='Unix controlled PTY fixture')
 def test_quiet_pty_stream_reports_unknown_then_exit(monkeypatch, tmp_path):
     import io
