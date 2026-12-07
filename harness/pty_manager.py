@@ -220,11 +220,11 @@ def clamp_pty_dims(
     """
     try:
         c = int(cols)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         c = default_cols
     try:
         r = int(rows)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         r = default_rows
     if c < 1:
         c = default_cols

@@ -73,6 +73,9 @@ def test_clamp_pty_dims_rejects_zero_and_junk():
     assert clamp_pty_dims(100, 0) == (100, 24)
     assert clamp_pty_dims(40, 12) == (40, 12)
     assert clamp_pty_dims("nope", None) == (80, 24)  # type: ignore[arg-type]
+    # JSON ``1e999`` parses to an infinite float: ``int`` raises OverflowError.
+    assert clamp_pty_dims(float("inf"), float("-inf")) == (80, 24)  # type: ignore[arg-type]
+    assert clamp_pty_dims(float("nan"), 30) == (80, 30)  # type: ignore[arg-type]
 
 
 class _FakePtySession:
