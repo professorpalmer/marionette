@@ -32,6 +32,7 @@ import { retainSessionPanes } from "./sessionPanes";
 import { useDockClearance } from "../../lib/dockClearance";
 import { useTranscriptFind } from "./useTranscriptFind";
 import PlanCard, { useSessionPlanSync } from "./PlanCard";
+import QuoteSelectionToolbar from "./QuoteSelectionToolbar";
 import type { Job } from "../../lib/api";
 
 const DORMANT_SCROLL_REF: RefObject<HTMLDivElement | null> = { current: null };
@@ -145,6 +146,7 @@ export default function ConversationChatColumn({
   const emptyLayout = !transcriptStale && paintCount === 0;
   const [dockPad, setDockEl] = useDockClearance();
   const columnRef = useRef<HTMLDivElement>(null);
+  const feedBoxRef = useRef<HTMLDivElement>(null);
   const { findApiRef, findBar } = useTranscriptFind(feedRef, columnRef, items, sessionId, dockPad ?? 0);
   const contentRef = useCallback((el: HTMLDivElement | null) => {
     if (feedContentRef) feedContentRef.current = el;
@@ -155,8 +157,9 @@ export default function ConversationChatColumn({
       ref={columnRef}
       className="chat-column flex flex-col flex-1 min-h-0 min-w-0"
     >
-      <div className="relative flex-1 min-h-0 flex flex-col">
+      <div ref={feedBoxRef} className="relative flex-1 min-h-0 flex flex-col">
         {findBar}
+        <QuoteSelectionToolbar key={sessionId || ""} feedRef={feedRef} hostRef={feedBoxRef} sessionId={sessionId || ""} />
         {paneList.map((id) => {
           const visible = !id || id === sessionId;
           const live = id === itemSessionId;

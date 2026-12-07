@@ -4,6 +4,8 @@
  */
 
 import ComposerAttachmentTray from "./ComposerAttachmentTray";
+import ComposerQuoteStack, { useComposerQuotes } from "./ComposerQuoteStack";
+import { clearComposerQuotes } from "./composerDraftCache";
 import { imagePath } from "../../lib/transport";
 import QueueRecoveryNotice from "./QueueRecoveryNotice";
 import type { InputDocument, QueueRecovery, ReasoningEffort } from "../../lib/api";
@@ -269,7 +271,8 @@ export default function ComposerDock({
 }) {
   const queueNotice = usePanelNotice(queueLoadError);
   const busyChrome = composerBusy && !sessionSwitching;
-  const hasDraft = !!input.trim() || attachedImages.length > 0 || attachedDocuments.length > 0;
+  const quotes = useComposerQuotes(sessionId);
+  const hasDraft = !!input.trim() || attachedImages.length > 0 || attachedDocuments.length > 0 || quotes.length > 0;
   const slashPrefs = useSlashMenuPrefs();
   const contextRingRef = useRef<HTMLButtonElement>(null);
   // "send" by voice: send once the composer shows the dictated text.
@@ -1023,6 +1026,7 @@ export default function ComposerDock({
               for (const img of attachedImages) URL.revokeObjectURL(img.previewUrl);
               onSetAttachedImages([]);
               onClearDocuments?.();
+              clearComposerQuotes(sessionId);
               onSetUploadError(null);
             }}
           />
@@ -1032,6 +1036,8 @@ export default function ComposerDock({
               {uploadError}
             </div>
           )}
+
+          <ComposerQuoteStack sessionId={sessionId} />
 
           <textarea ref={taRef} value={input} disabled={editBusy} readOnly={dictation.active}
             aria-label="Message"
@@ -1173,7 +1179,7 @@ export default function ComposerDock({
             <DictationButton state={dictation.state} level={dictation.level} onToggle={dictation.toggle} />
             {busyChrome
               ? <>
-                  {input.trim() ? (
+                  {input.trim() || quotes.length > 0 ? (
                     <button
                       type="button"
                       onClick={() => send()}
@@ -1195,7 +1201,7 @@ export default function ComposerDock({
                     <Square size={9} /><span className="composer-toolbar-send-label">Stop</span>
                   </button>
                 </>
-              : <button type="button" onClick={() => send()} disabled={sessionSwitching || editBusy || transcriptStale || (!input.trim() && attachedImages.length === 0 && attachedDocuments.length === 0)}
+              : <button type="button" onClick={() => send()} disabled={sessionSwitching || editBusy || transcriptStale || !hasDraft}
                   aria-label={auto ? "Run" : plan ? "Plan" : "Send"}
                   title={sessionSwitching || transcriptStale ? "Loading this session…" : editBusy ? "Saving your edit…" : undefined}
                   className="px-2.5 h-[20px] rounded-md bg-accent text-black/90 text-ui-10.5 font-semibold flex items-center gap-1 hover:brightness-110 disabled:opacity-40 disabled:cursor-default transition">

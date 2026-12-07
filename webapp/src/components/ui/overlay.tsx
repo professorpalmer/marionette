@@ -6,6 +6,7 @@
 import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
+import { Popover } from "@base-ui/react/popover";
 
 type FocusTarget = RefObject<HTMLElement | null> | boolean;
 /** A ref, a boolean, or a function of the close type (Base UI `finalFocus`). */
@@ -138,4 +139,50 @@ export function pointAnchor(x: number, y: number) {
   return {
     getBoundingClientRect: () => DOMRect.fromRect({ x, y, width: 0, height: 0 }),
   };
+}
+
+type BarAnchor = { getBoundingClientRect: () => DOMRect };
+
+export type FloatingBarProps = {
+  /** The box the bar sits at, for example a text selection. Null: closed. */
+  anchor: BarAnchor | null;
+  /** Escape or a press outside the bar. */
+  onClose: () => void;
+  label: string;
+  children: ReactNode;
+  className?: string;
+  /** The bar stays inside this element. */
+  boundary?: Element | null;
+  testId?: string;
+};
+
+/**
+ * A small bar above the end of a virtual anchor. It does not take focus, so
+ * the page keeps its selection and its focused field.
+ */
+export function FloatingBar({ anchor, onClose, label, children, className, boundary, testId }: FloatingBarProps) {
+  return (
+    <Popover.Root open={anchor !== null} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <Popover.Portal>
+        <Popover.Positioner
+          className="z-50 outline-none"
+          side="top"
+          align="end"
+          sideOffset={6}
+          anchor={anchor}
+          collisionBoundary={boundary ?? undefined}
+        >
+          <Popover.Popup
+            aria-label={label}
+            className={className}
+            data-testid={testId}
+            initialFocus={false}
+            finalFocus={false}
+          >
+            {children}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
 }

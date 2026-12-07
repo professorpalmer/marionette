@@ -3,7 +3,8 @@ import { inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity } from "./conversation/inputDraft";
 import { restoredPreEditDraft, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
-import { writeComposerDraft } from "./conversation/composerDraftCache";
+import { clearComposerQuotes, dropComposerQuotes, peekComposerQuotes, writeComposerDraft } from "./conversation/composerDraftCache";
+import { composeQuotedMessage } from "../lib/quoteText";
 import type { SessionViewport, TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, type SetStateAction } from "react";
 import { api, type Config, type InputReceipt, type InputDocument, type InputSubmission, type QueueRecovery, type ReasoningEffort, type ServerQueueItem } from "../lib/api";
@@ -1240,7 +1241,10 @@ export default function Conversation({
     const draft = input;
     const raw = draft;
     const sessionKey = activeSessionIdRef.current || "_draft";
-    const text = applyTerminalSelectionsToMessage(raw, peekTerminalSelections(sessionKey));
+    // A quote chip goes into the message as a blockquote before the typed text.
+    const quotes = peekComposerQuotes(sessionKey);
+    const literal = composeQuotedMessage(quotes, raw);
+    const text = composeQuotedMessage(quotes, applyTerminalSelectionsToMessage(raw, peekTerminalSelections(sessionKey)));
     if (!text.trim() && !attachedImages.length && !attachedDocuments.length) return;
     const sid = activeSessionIdRef.current;
     const images = attachedImages;
@@ -1248,12 +1252,13 @@ export default function Conversation({
     const generation = streamGenRef.current;
     const queueImages = images.map((img) => img.path).filter(Boolean);
     queueMutationPendingRef.current = true;
-    const retry_key = inputRetryKeys.current.forPayload(sessionKey, { text, original_text: raw, images: queueImages, documents, model: config?.driver });
-    api.queueAdd(text, queueImages, sid, { original_text: raw, documents, retry_key }).then((res) => {
+    const retry_key = inputRetryKeys.current.forPayload(sessionKey, { text, original_text: literal, images: queueImages, documents, model: config?.driver });
+    api.queueAdd(text, queueImages, sid, { original_text: literal, documents, retry_key }).then((res) => {
       if (activeSessionIdRef.current !== sid || streamGenRef.current !== generation) return;
       if (!res.ok) throw new Error("Prompt was not saved. Your draft is retained.");
       setInput((current) => current === draft ? "" : current);
       dropTerminalLabels(sessionKey, terminalLabelsFromDraft(raw));
+      dropComposerQuotes(sessionKey, quotes);
       setAttachedImages((current) => current === images ? [] : current);
       setAttachedDocuments(current => current === documents ? [] : current);
       inputRetryKeys.current.accepted(sessionKey, retry_key);
@@ -2676,7 +2681,7 @@ export default function Conversation({
         busy,
         metaOrCtrl: e.metaKey || e.ctrlKey,
         altKey: e.altKey,
-        hasText: Boolean(input.trim()),
+        hasText: Boolean(input.trim()) || peekComposerQuotes(activeSessionIdRef.current || "").length > 0,
       });
       if (enterAction === "noop") {
         return;
@@ -3631,11 +3636,14 @@ export default function Conversation({
     const raw = input;
     const sid = activeSessionIdRef.current || "_draft";
     const msg = applyTerminalSelectionsToMessage(raw, peekTerminalSelections(sid));
+    // Quote chips are message text too. A slash command reads only the typed
+    // text, and the chips stay for the next message.
+    const quotes = peekComposerQuotes(sid);
     // Allow a send/steer that is only attached image(s) with no text -- the
     // backend accepts text OR images.
     if (shouldBlockEmptySend({
       transcriptStale,
-      text: msg,
+      text: composeQuotedMessage(quotes, msg),
       imageCount: attachedImages.length + attachedDocuments.length,
     })) return;
 
@@ -3690,6 +3698,7 @@ export default function Conversation({
       // /clear: reset the visible transcript for the current session — do not
       // abandon to createSession() (that is /new).
       setInput("");
+      clearComposerQuotes(sid);
       setEditingIndex(null);
       setItems([]);
       itemsRef.current = [];
@@ -3931,9 +3940,14 @@ export default function Conversation({
     setCanRevertEdit(false);
     setEditNotice(null);
 
+    // The message: each quote as a blockquote, then the typed text as the reply.
+    // `literal` is what the transcript keeps, `quoted` is what the model gets.
+    const literal = composeQuotedMessage(quotes, raw);
+    const quoted = composeQuotedMessage(quotes, msg);
+
     if (composerBusy && !resubmitEdit) {
       // Attachments alone are also human input; retain them through admission.
-      if (!shouldSteerWhileBusy({ text: msg }) && !attachedImages.length && !attachedDocuments.length) return;
+      if (!shouldSteerWhileBusy({ text: quoted }) && !attachedImages.length && !attachedDocuments.length) return;
       // Snapshot the attached image paths BEFORE the async call so we never
       // read a stale/cleared closure value and images are never silently
       // dropped from the steer/interrupt request. Clear the draft only on
@@ -3945,14 +3959,15 @@ export default function Conversation({
       const steerAttachments = attachedImages;
       const steerDocuments = attachedDocuments;
       const steerGeneration = streamGenRef.current;
-      const retry_key = inputRetryKeys.current.forPayload(sid, { text: msg, original_text: raw, images: steerImages, documents: steerDocuments, model: config?.driver });
-      api.steerSession(msg, steerImages, deliveryMode, { sessionId: steerSid, original_text: raw, documents: steerDocuments, retry_key })
+      const retry_key = inputRetryKeys.current.forPayload(sid, { text: quoted, original_text: literal, images: steerImages, documents: steerDocuments, model: config?.driver });
+      api.steerSession(quoted, steerImages, deliveryMode, { sessionId: steerSid, original_text: literal, documents: steerDocuments, retry_key })
         .then((res) => {
           if (activeSessionIdRef.current !== steerSid || streamGenRef.current !== steerGeneration) return;
           if (!res.ok) throw new Error("Input was not accepted. Your draft is retained.");
           if (shouldClearSteerDraftOnResult(res.ok)) {
             setInput((current) => current === steerDraft ? "" : current);
             dropTerminalLabels(sid, terminalLabelsFromDraft(raw));
+            dropComposerQuotes(sid, quotes);
             setAttachedImages((current) => current === steerAttachments ? [] : current);
             setAttachedDocuments(current => current === steerDocuments ? [] : current);
             inputRetryKeys.current.accepted(sid, retry_key);
@@ -3966,7 +3981,7 @@ export default function Conversation({
             return;
           }
           const row = steerTranscriptItem({
-            text: msg,
+            text: quoted,
             chrome,
             images: steerAttachments,
             documents: documentChips(steerDocuments),
@@ -4003,8 +4018,9 @@ export default function Conversation({
       const draft = input;
       const images = attachedImages;
       const documents = attachedDocuments;
-      const retry_key = inputRetryKeys.current.forPayload(sid, { text: msg, original_text: raw, images: images.map(image => image.path), documents, model: config?.driver });
-      executeSend(msg, auto, plan, false, images, { original_text: raw, documents, retry_key }, () => {
+      const retry_key = inputRetryKeys.current.forPayload(sid, { text: quoted, original_text: literal, images: images.map(image => image.path), documents, model: config?.driver });
+      executeSend(quoted, auto, plan, false, images, { original_text: literal, documents, retry_key }, () => {
+        dropComposerQuotes(sid, quotes);
         setInput(current => current === draft ? "" : current);
         setAttachedImages(current => current === images ? [] : current);
         setAttachedDocuments(current => current === documents ? [] : current);

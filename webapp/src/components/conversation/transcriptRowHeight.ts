@@ -24,6 +24,8 @@ export const TRANSCRIPT_CHIP_LINE_HEIGHT_PX = 16;
 
 /** Cursor-style clamp for long pasted user messages (matches Bubble). */
 export const TRANSCRIPT_USER_CLAMP_PX = 160;
+/** Fold height of one quote block in a user message. */
+export const TRANSCRIPT_QUOTE_CLAMP_PX = 120;
 
 /** Fallback when Pretext or extraction cannot run (jsdom without canvas). */
 export const TRANSCRIPT_ROW_FALLBACK_PX = 72;
