@@ -380,6 +380,18 @@ _WIN_CATASTROPHIC_TARGET = (
     r")"
 )
 
+# ``git`` and its global options, up to the subcommand. A global option goes
+# before the subcommand, so ``git -C repo push --force`` is a force push too.
+_GIT_VALUE = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])+"""
+_GIT_COMMAND = (
+    r"\bgit(?:\s+(?:"
+    r"-c\s*" + _GIT_VALUE
+    + r"|--(?:git-dir|work-tree|namespace|super-prefix)\s+" + _GIT_VALUE
+    + r"|--[a-z][a-z-]*(?:=" + _GIT_VALUE + r")?"
+    + r"|-p"
+    + r"))*"
+)
+
 # Each rule: (category, human reason, compiled regex). Ordered most-severe first.
 # Patterns are matched case-insensitively against the raw command string.
 _RULES = [
@@ -426,7 +438,7 @@ _RULES = [
      r"\b(ba|z|k|c|fi|da)?sh\s+-c\s+.*(curl|wget|fetch)\b"),
     ("force-push",
      "history-rewriting git push",
-     r"\bgit\s+push\b[^\n]*(--force(?!-with-lease)|\s-f\b)"),
+     _GIT_COMMAND + r"\s+push\b[^\n]*(--force(?!-with-lease)|\s-f\b)"),
     ("privilege-escalation",
      "privilege escalation",
      r"\bsudo\b|\bsu\s+-|\bdoas\b"),
@@ -508,7 +520,7 @@ def guard_destructive_command(command: str) -> CommandVerdict:
 # (`--force` / `-f`, but not `--force-with-lease`) → `--force-with-lease`.
 _FORCE_PUSH_LONG = re.compile(r"--force(?!-with-lease)\b", re.IGNORECASE)
 _FORCE_PUSH_SHORT = re.compile(r"(?<![\w-])-f(?![\w-])")
-_GIT_PUSH = re.compile(r"\bgit\s+push\b", re.IGNORECASE)
+_GIT_PUSH = re.compile(_GIT_COMMAND + r"\s+push\b", re.IGNORECASE)
 
 
 def suggested_amendment(command: str) -> str | None:
