@@ -234,6 +234,23 @@ LENGTH_CONTINUE_PROMPT = (
 MAX_LENGTH_CONTINUES = 3
 
 
+# A model can fill the arguments of a tool call with spaces until it reaches
+# its output limit. JSON writes a newline or a tab inside a string as an
+# escape, so good arguments have only short runs of literal whitespace.
+TOOL_ARGUMENT_BLANK_LIMIT = 2048
+TOOL_ARGUMENT_RUNAWAY_ERROR = "tool call arguments turned into a run of blank space"
+
+
+def trailing_blank_run(piece: str, before: int = 0) -> int:
+    """Length of the whitespace run at the end of the stream after ``piece``.
+
+    ``before`` is the run at the end of the earlier pieces. A piece that is
+    only whitespace adds to it.
+    """
+    run = len(piece) - len(piece.rstrip())
+    return before + run if run == len(piece) else run
+
+
 def stream_error_text(err) -> str | None:
     """Error text of an SSE error frame, with ``HTTP <code>:`` when it names one.
 

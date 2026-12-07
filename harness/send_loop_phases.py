@@ -28,7 +28,7 @@ from functools import partial
 from typing import Any, Dict, Iterator, Optional
 
 from pmharness.bridge import execute_intent
-from pmharness.drivers.base import known_assistant_phase
+from pmharness.drivers.base import TOOL_ARGUMENT_RUNAWAY_ERROR, known_assistant_phase
 
 from .edit_diff import edit_diff, read_text_for_diff
 from .goal_mode import reset_turn_goal_state
@@ -124,6 +124,13 @@ class StreamRepetitionError(RuntimeError):
     """
 
 
+class StreamArgumentRunawayError(StreamRepetitionError):
+    """The arguments of a streamed tool call turned into a run of whitespace.
+
+    The driver stops the read. The step retries as for a repetition loop.
+    """
+
+
 class StreamIdleStuckError(RuntimeError):
     """Raised when the provider stream produces no frames for STREAM_IDLE_STUCK_SEC.
 
@@ -151,6 +158,11 @@ STREAM_LOOP_NUDGE = (
     "next step. Make the next tool call now, or give the final answer."
 )
 
+STREAM_ARGUMENT_NUDGE = (
+    "Your last tool call was cut because its arguments turned into a run of "
+    "blank space. Make the tool call again with complete arguments."
+)
+
 
 def stream_fault_retry(exc: BaseException) -> Optional[Dict[str, Any]]:
     """How to retry a step whose stream a guard cut, or None for other errors.
@@ -158,6 +170,12 @@ def stream_fault_retry(exc: BaseException) -> Optional[Dict[str, Any]]:
     Both guards drop the cut text, so a retry starts from the same history.
     A loop also gets a short nudge, so the retry does not loop the same way.
     """
+    if isinstance(exc, StreamArgumentRunawayError):
+        return {
+            "notice": "The model filled a tool call with blank space. The reply was cut. Retrying the step.",
+            "nudge": STREAM_ARGUMENT_NUDGE,
+            "reason": "tool_argument_runaway",
+        }
     if isinstance(exc, StreamRepetitionError):
         return {
             "notice": "The model started to repeat itself. The reply was cut. Retrying the step.",
@@ -227,11 +245,15 @@ class StreamFaultWaits:
         return wait
 
     def fault(self, resp: Any, step: int) -> Optional[RuntimeError]:
-        """The step-retry error for ``resp``, or None. No budget gives None.
+        """The step-retry error for ``resp``, or None.
 
-        After the first step of a turn the provider is known to work, so an
-        outage before the first part of a reply waits under the budget too.
+        A tool call that the driver cut for a run of whitespace always
+        retries. For other faults, no budget gives None. After the first step
+        of a turn the provider is known to work, so an outage before the first
+        part of a reply waits under the budget too.
         """
+        if getattr(resp, "error", None) == TOOL_ARGUMENT_RUNAWAY_ERROR:
+            return StreamArgumentRunawayError(TOOL_ARGUMENT_RUNAWAY_ERROR)
         return mid_stream_fault(resp, outage=step > 0) if self.budget > 0 else None
 
     @staticmethod

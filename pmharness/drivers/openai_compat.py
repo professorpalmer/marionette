@@ -24,6 +24,7 @@ from .request_boundary import http_request
 from .base import (
     http_error_excerpt, DriverResponse, SYSTEM_PROMPT, chat_completions_messages,
     LENGTH_CONTINUE_PROMPT, length_attempt_meta, stream_error_text,
+    TOOL_ARGUMENT_BLANK_LIMIT, TOOL_ARGUMENT_RUNAWAY_ERROR, trailing_blank_run,
 )
 from .prompt_cache import (
     apply_openai_compat_cache_control,
@@ -289,6 +290,7 @@ class _OpenAIChatSseAccumulator:
         self.malformed_sse_chunks = 0
         # Error frame inside an open stream (LiteLLM proxy, OpenRouter).
         self.stream_error: str | None = None
+        self._argument_blank_runs: dict = {}
         self.think_scrubber = StreamingThinkScrubber()
         # llama.cpp budget report: None until the server says (absent = unknown).
         self.reasoning_budget_exhausted = None
@@ -448,6 +450,13 @@ class _OpenAIChatSseAccumulator:
             hint = self.assembled_tool_calls[idx]["function"]["name"]
             if name_piece and hint and self.on_tool_hint is not None:
                 self.on_tool_hint(hint)
+            arguments_piece = tc_func.get("arguments")
+            if isinstance(arguments_piece, str) and arguments_piece:
+                run = trailing_blank_run(arguments_piece, self._argument_blank_runs.get(idx, 0))
+                self._argument_blank_runs[idx] = run
+                if run >= TOOL_ARGUMENT_BLANK_LIMIT:
+                    self.stream_error = TOOL_ARGUMENT_RUNAWAY_ERROR
+                    return False
 
         chunk_finish_reason = choice.get("finish_reason")
         if chunk_finish_reason:

@@ -21,13 +21,18 @@ import pytest
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.send_loop_phases import (
+    STREAM_ARGUMENT_NUDGE,
     STREAM_IDLE_STUCK_MESSAGE,
     StreamFaultWaits,
     StreamIdleStuckError,
 )
 from pmharness.drivers import error_classifier
-from pmharness.drivers.base import DriverResponse
-from pmharness.drivers.openai_compat import OpenAICompatDriver
+from pmharness.drivers.base import (
+    TOOL_ARGUMENT_BLANK_LIMIT,
+    TOOL_ARGUMENT_RUNAWAY_ERROR,
+    DriverResponse,
+)
+from pmharness.drivers.openai_compat import OpenAICompatDriver, _OpenAIChatSseAccumulator
 from pmharness.drivers.retry import RATE_LIMIT_WAIT_ENV, extract_status
 
 # The frame shape of litellm 1.90.0 proxy_server.async_data_generator.
@@ -276,3 +281,120 @@ def test_a_fault_that_is_not_an_outage_gets_no_second_wait(monkeypatch, fault):
     s, events, waits = _run_outage(monkeypatch, ["tool", fault], 1800)
     assert s.pilot.calls == 2 and waits == []
     assert _errors(events)
+
+
+def _tool_frame(arguments, name=None):
+    function = {"arguments": arguments}
+    if name:
+        function["name"] = name
+    return {
+        "id": "c1", "object": "chat.completion.chunk", "model": "m",
+        "choices": [{"index": 0, "delta": {"tool_calls": [
+            {"index": 0, "id": "call_1", "type": "function", "function": function}]}}],
+    }
+
+
+def _feed(frames):
+    acc = _OpenAIChatSseAccumulator()
+    for count, frame in enumerate(frames, 1):
+        if not acc.feed("data: " + json.dumps(frame)):
+            return acc, count
+    return acc, None
+
+
+def test_a_run_of_blank_space_in_tool_arguments_ends_the_stream():
+    frames = [_tool_frame('{"path": "a.txt", "content": "', "write_file")]
+    frames += [_tool_frame(" " * 64)] * 100
+    acc, stopped_at = _feed(frames)
+    assert stopped_at == 1 + TOOL_ARGUMENT_BLANK_LIMIT // 64
+    result = acc.finalize()
+    assert result["error"] == TOOL_ARGUMENT_RUNAWAY_ERROR
+    assert result["stream_terminal"] == "error"
+
+
+def test_blank_space_between_words_in_tool_arguments_is_not_a_runaway():
+    line = "x" + " " * 1000
+    frames = [_tool_frame('{"content": "', "write_file")] + [_tool_frame(line)] * 100
+    frames += [_tool_frame(" " * 1000), _tool_frame('"}')]
+    acc, stopped_at = _feed(frames)
+    assert stopped_at is None and acc.stream_error is None
+
+
+def test_escaped_newlines_in_tool_arguments_are_not_a_runaway():
+    frames = [_tool_frame('{"content": "', "write_file")] + [_tool_frame("\\n" * 512)] * 20
+    acc, stopped_at = _feed(frames)
+    assert stopped_at is None and acc.stream_error is None
+
+
+class _RunawayPilot(_Pilot):
+    def chat_stream(self, messages, *, on_delta, **_k):
+        if self.faults and self.faults[0] == "blank":
+            self.faults.pop(0)
+            self.calls += 1
+            self.seen = [m.get("content") for m in messages]
+            return DriverResponse(text="", error=TOOL_ARGUMENT_RUNAWAY_ERROR, meta={
+                "tool_calls": [], "finish_reason": "", "stream_terminal": "error",
+                "stream_started": True})
+        self.seen = [m.get("content") for m in messages]
+        return super().chat_stream(messages, on_delta=on_delta, **_k)
+
+
+def test_a_tool_argument_runaway_retries_the_step_with_no_budget(monkeypatch):
+    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, "0")
+    s = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp()))
+    s.pilot = _RunawayPilot(["blank"])
+    events = list(s.send("Write the file."))
+    assert not _errors(events)
+    assert s.pilot.calls == 2
+    assert STREAM_ARGUMENT_NUDGE in s.pilot.seen
+    assert [e.data["reason"] for e in events if e.kind == "notice"] == ["tool_argument_runaway"]
+    assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
+
+
+def test_a_tool_argument_runaway_each_time_ends_the_turn(monkeypatch):
+    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, "0")
+    s = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp()))
+    s.pilot = _RunawayPilot(["blank"] * 10)
+    events = list(s.send("Write the file."))
+    assert len(_errors(events)) == 1 and s.pilot.calls == 3
+
+
+class _RunawayHandler(_SseHandler):
+    requests = 0
+
+    def do_POST(self):
+        type(self).requests += 1
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        frames = [_tool_frame('{"content": "', "write_file")] + [_tool_frame(" " * 256)] * 8
+        for frame in frames:
+            self.wfile.write(b"data: " + json.dumps(frame).encode() + b"\n\n")
+            self.wfile.flush()
+        # The model does not stop: the driver must end the read.
+        self.hold.wait(20)
+
+
+def test_the_driver_stops_the_read_at_a_tool_argument_runaway():
+    _RunawayHandler.hold = threading.Event()
+    _RunawayHandler.requests = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RunawayHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        driver = OpenAICompatDriver(
+            "fake", "m", f"http://127.0.0.1:{server.server_address[1]}/v1",
+            "NO_SUCH_KEY_ENV", allow_keyless=True, timeout=30,
+        )
+        t0 = time.monotonic()
+        resp = driver.chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
+        elapsed = time.monotonic() - t0
+    finally:
+        _RunawayHandler.hold.set()
+        server.shutdown()
+        server.server_close()
+    assert elapsed < 10, elapsed
+    assert resp.error == TOOL_ARGUMENT_RUNAWAY_ERROR
+    assert _RunawayHandler.requests == 1
+    assert not resp.meta.get("tool_calls")
+    assert StreamFaultWaits(budget=0).fault(resp, 0) is not None
