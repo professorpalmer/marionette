@@ -164,6 +164,8 @@ def test_a_kernel_for_a_session_with_earlier_cells_tells_the_model(tmp_path):
         {"role": "tool", "content": "(run_command c1 completed)\n(run_ipython [stdlib] ok)"},
         {"role": "tool", "content": build_persisted_message(
             "(run_command c1 completed)\n(run_ipython [stdlib] ok)", True, 90000, "/s/out.txt")},
+        {"role": "tool", "content": build_persisted_message(
+            "a log (first 9 chars):\n(run_ipython [stdlib] ok)\n41", True, 90000, "/s/out.txt")},
         {"role": "tool", "content": aged_stub("run_command", 90000, None)},
     ):
         kernel = get_or_create_kernel(_Session([row]))

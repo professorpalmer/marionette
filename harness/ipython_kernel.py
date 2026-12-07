@@ -279,12 +279,13 @@ class PersistentPythonKernel:
 def _is_cell_result(content: str) -> bool:
     """True for the history text of a cell that ran. A large result can be a
     stored block that starts its preview with the result, or an aged stub."""
-    from .context_budget import PERSISTED_OUTPUT_TAG
+    from .context_budget import persisted_preview
     from .tool_result_aging import AGED_PREFIX
 
     if content.startswith((CELL_RESULT_PREFIX, AGED_PREFIX + "run_ipython ")):
         return True
-    return content.startswith(PERSISTED_OUTPUT_TAG) and ("):\n" + CELL_RESULT_PREFIX) in content
+    preview = persisted_preview(content)
+    return preview is not None and preview.startswith(CELL_RESULT_PREFIX)
 
 
 def _history_has_cells(session: Any) -> bool:
