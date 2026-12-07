@@ -81,6 +81,7 @@ def test_a_hit_in_a_path_with_a_space_is_kept(tmp_path, monkeypatch):
     src.parent.mkdir()
     src.write_text("SPACED_SYMBOL = 1\n")
     (tmp_path / "plain.py").write_text("PLAIN_SYMBOL = 2\n")
+    (tmp_path / "my dir" / "b mod.py").write_text("first\nSECOND_LINE = 3\n")
 
     class _Hits:
         returncode = 0
@@ -88,6 +89,7 @@ def test_a_hit_in_a_path_with_a_space_is_kept(tmp_path, monkeypatch):
             'Search Results for "SYMBOL":\n\n'
             "variable    SPACED_SYMBOL\n  my dir/a mod.py:1\n"
             "variable    PLAIN_SYMBOL\n  plain.py:1\n"
+            "my dir/b mod.py:2  text after the line number\n"
         )
 
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _Hits())
@@ -96,6 +98,7 @@ def test_a_hit_in_a_path_with_a_space_is_kept(tmp_path, monkeypatch):
 
     assert "# my dir/a mod.py:1\nSPACED_SYMBOL = 1" in block
     assert "# plain.py:1\nPLAIN_SYMBOL = 2" in block
+    assert "# my dir/b mod.py:2\nfirst\nSECOND_LINE = 3" in block
 
 
 def test_get_codegraph_context_noop_on_failure(tmp_path, monkeypatch):

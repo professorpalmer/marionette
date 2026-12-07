@@ -1139,18 +1139,25 @@ class SendLoopMixin:
         # Parse "path:line" hit locations (first two colon-separated fields where
         # the second is an integer line number). Dedupe, preserve rank order.
         hit_re = re.compile(r"([^\s:]+):(\d+)")
-        # CodeGraph prints a hit as a line that is only "path:line". Read that
-        # line whole when the file exists, so a path with a space is kept.
-        whole_line_re = re.compile(r"\s*(\S.*):(\d+)\s*$")
+        line_no_re = re.compile(r":(\d+)(?!\d)")
+
+        def _hit(line: str):
+            # The text before a line number is the path when that file
+            # exists, so a path with a space is kept.
+            for number in line_no_re.finditer(line):
+                path = line[:number.start()].strip()
+                if path and os.path.isfile(os.path.join(repo, path)):
+                    return path, int(number.group(1))
+            m = hit_re.search(line)
+            return (m.group(1), int(m.group(2))) if m else None
+
         seen: set = set()
         hits: list[tuple[str, int]] = []
         for line in output.splitlines():
-            m = whole_line_re.match(line)
-            if not (m and os.path.isfile(os.path.join(repo, m.group(1)))):
-                m = hit_re.search(line)
-            if not m:
+            hit = _hit(line)
+            if hit is None:
                 continue
-            path, lineno = m.group(1), int(m.group(2))
+            path, lineno = hit
             key = (path, lineno)
             if key in seen:
                 continue
