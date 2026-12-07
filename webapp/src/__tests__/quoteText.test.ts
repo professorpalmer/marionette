@@ -110,6 +110,13 @@ describe("selection to quote text", () => {
     expect(rangeToQuoteText(rangeOver(feed, "run", "run"))).toBe("`run`");
   });
 
+  it("gives inline code a mark that is longer than each backtick run in it", () => {
+    const one = feedOf("<p>See <code>a`b</code> here.</p>");
+    expect(rangeToQuoteText(rangeOver(one, "See", "here."))).toBe("See `` a`b `` here.");
+    const two = feedOf("<p>See <code>a``b</code> here.</p>");
+    expect(rangeToQuoteText(rangeOver(two, "See", "here."))).toBe("See ``` a``b ``` here.");
+  });
+
   it("keeps the line breaks of a user message, which is plain text", () => {
     const feed = feedOf("<div class=\"whitespace-pre-wrap\">line one\n  line two\n\nline four</div>");
     expect(rangeToQuoteText(rangeOver(feed, "line one", "line four"))).toBe("line one\n  line two\n\nline four");
@@ -215,10 +222,33 @@ describe("the quote blocks of a user message", () => {
   });
 
   it("keeps the blank lines inside a quote and inside a reply", () => {
-    expect(splitQuoteBlocks("before\n\n> one\n>\n> two\n\nafter\n\nlast")).toEqual([
-      { kind: "text", text: "before" },
+    expect(splitQuoteBlocks("> one\n>\n> two\n\nafter\n\nlast")).toEqual([
       { kind: "quote", text: "one\n\ntwo" },
       { kind: "text", text: "after\n\nlast" },
+    ]);
+  });
+
+  it("reads quotes only at the start of a message, where a send puts them", () => {
+    const typed = "before\n\n> one\n\nafter";
+    expect(splitQuoteBlocks(typed)).toEqual([{ kind: "text", text: typed }]);
+    expect(splitQuoteBlocks("> a quote\n\nreply\n> not a quote")).toEqual([
+      { kind: "quote", text: "a quote" },
+      { kind: "text", text: "reply\n> not a quote" },
+    ]);
+  });
+
+  it("does not change a pasted code block or prompt that has lines with a > mark", () => {
+    const pasted = "Run this:\n```\n>>> print(1)\n> echo hi\n```";
+    expect(splitQuoteBlocks(pasted)).toEqual([{ kind: "text", text: pasted }]);
+    const prompt = ">>> print(1)\n>> next";
+    expect(splitQuoteBlocks(prompt)).toEqual([{ kind: "text", text: prompt }]);
+  });
+
+  it("keeps a nested quote as a quote inside the quote", () => {
+    const sent = composeQuotedMessage(["> inner\n\nouter"], "reply");
+    expect(splitQuoteBlocks(sent)).toEqual([
+      { kind: "quote", text: "> inner\n\nouter" },
+      { kind: "text", text: "reply" },
     ]);
   });
 });

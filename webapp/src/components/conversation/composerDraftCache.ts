@@ -180,6 +180,13 @@ export function clearComposerQuotes(sessionId: string) {
   if (peekComposerQuotes(sessionId).length > 0) writeComposerQuotes(sessionId, NO_QUOTES);
 }
 
+/** Put a whole chip list in place: the chips that an edit set aside come back this way. */
+export function setComposerQuotes(sessionId: string, quotes: readonly string[]) {
+  const held = peekComposerQuotes(sessionId);
+  if (held.length === quotes.length && held.every((quote, n) => quote === quotes[n])) return;
+  writeComposerQuotes(sessionId, quotes);
+}
+
 export function subscribeComposerQuotes(listener: () => void): () => void {
   quoteListeners.add(listener);
   return () => {

@@ -2,8 +2,8 @@ import { METADATA_JOBS_FIELDS, useSharedJobMetadataFields, metadataJobs } from '
 import { inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity } from "./conversation/inputDraft";
-import { restoredPreEditDraft, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
-import { clearComposerQuotes, dropComposerQuotes, peekComposerQuotes, writeComposerDraft } from "./conversation/composerDraftCache";
+import { restoredPreEditDraft, restoredPreEditQuotes, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
+import { clearComposerQuotes, dropComposerQuotes, peekComposerQuotes, setComposerQuotes, writeComposerDraft } from "./conversation/composerDraftCache";
 import { composeQuotedMessage } from "../lib/quoteText";
 import type { SessionViewport, TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, type SetStateAction } from "react";
@@ -2525,12 +2525,19 @@ export default function Conversation({
         }
         setItems((prev) => prev.slice(0, result.truncateToIndex));
         setEditingIndex(result.truncateToIndex);
-        preEditDraftRef.current = stashPreEditDraft(
-          preEditDraftRef.current,
-          activeSessionId || "",
+        // The quote chips are part of the unsent draft. They leave the composer
+        // with its text, so the edited message does not carry them.
+        const editSid = activeSessionId || "";
+        const heldDraft = preEditDraftRef.current;
+        const stashedDraft = stashPreEditDraft(
+          heldDraft,
+          editSid,
           composerInputRef.current,
+          peekComposerQuotes(editSid),
           editOpen,
         );
+        if (stashedDraft !== heldDraft) clearComposerQuotes(editSid);
+        preEditDraftRef.current = stashedDraft;
         setInput(result.prefill);
         setCanRevertEdit(true);
         setEditNotice(result.notice);
@@ -2541,6 +2548,14 @@ export default function Conversation({
         setTimeout(() => taRef.current?.focus(), 10);
       })
       .finally(() => setEditBusy(false));
+  };
+
+  /** An edit ended with no send: the unsent text and its quote chips come back. */
+  const restorePreEditDraft = () => {
+    const sid = activeSessionId || "";
+    setInput(restoredPreEditDraft(preEditDraftRef.current, sid));
+    setComposerQuotes(sid, restoredPreEditQuotes(preEditDraftRef.current, sid, peekComposerQuotes(sid)));
+    preEditDraftRef.current = null;
   };
 
   const handleRevertEdit = () => {
@@ -2560,8 +2575,7 @@ export default function Conversation({
         setItems(restored);
         writeTranscriptCache(activeSessionId || "", restored);
         setEditingIndex(null);
-        setInput(restoredPreEditDraft(preEditDraftRef.current, activeSessionId || ""));
-        preEditDraftRef.current = null;
+        restorePreEditDraft();
         setCanRevertEdit(false);
         setEditNotice(null);
         if (res.workspace_restored) {
@@ -2582,8 +2596,7 @@ export default function Conversation({
       return;
     }
     setEditingIndex(null);
-    setInput(restoredPreEditDraft(preEditDraftRef.current, activeSessionId || ""));
-    preEditDraftRef.current = null;
+    restorePreEditDraft();
     setEditNotice(null);
   };
 

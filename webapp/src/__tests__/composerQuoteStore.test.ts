@@ -9,6 +9,7 @@ import {
   noteSessionSeals,
   peekComposerDraft,
   peekComposerQuotes,
+  setComposerQuotes,
   subscribeComposerQuotes,
   writeComposerDraft,
 } from "../components/conversation/composerDraftCache";
@@ -42,6 +43,19 @@ describe("composer quote chips", () => {
     expect(peekComposerQuotes("s")).toEqual(["d"]);
     clearComposerQuotes("s");
     expect(peekComposerQuotes("s")).toEqual([]);
+  });
+
+  it("puts a whole chip list in place, and tells a listener only of a change", () => {
+    addComposerQuote("s1", "made in the edit");
+    let calls = 0;
+    const stop = subscribeComposerQuotes(() => { calls += 1; });
+    setComposerQuotes("s1", ["first", "made in the edit"]);
+    expect(peekComposerQuotes("s1")).toEqual(["first", "made in the edit"]);
+    setComposerQuotes("s1", ["first", "made in the edit"]);
+    expect(calls).toBe(1);
+    setComposerQuotes("s1", []);
+    expect(peekComposerQuotes("s1")).toEqual([]);
+    stop();
   });
 
   it("keeps the chips of each session apart", () => {

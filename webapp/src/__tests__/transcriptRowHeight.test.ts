@@ -164,6 +164,8 @@ describe("transcriptRowHeight", () => {
 
   it("classifies rows for Pretext vs DOM settle", () => {
     expect(rowNeedsDomMeasure(msg("user", "short note"))).toBe(false);
+    expect(rowNeedsDomMeasure(msg("user", "> a quote from a chip\n\nmy reply"))).toBe(true);
+    expect(rowNeedsDomMeasure(msg("user", "text first\n> not a quote block"))).toBe(false);
     expect(rowNeedsDomMeasure(msg("assistant", "```py\nprint(1)\n```"))).toBe(true);
     expect(
       rowNeedsDomMeasure(msg("assistant", "| A | B |\n|---|---|\n| 1 | 2 |")),

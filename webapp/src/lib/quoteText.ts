@@ -106,7 +106,10 @@ function fenced(code: string, language: string): string {
 function inlineCode(text: string): string {
   const body = text.trim();
   if (!body) return "";
-  return body.includes("`") ? `\`\` ${body} \`\`` : `\`${body}\``;
+  const longest = Math.max(0, ...Array.from(body.matchAll(/`+/g), (run) => run[0].length));
+  if (!longest) return `\`${body}\``;
+  const mark = "`".repeat(longest + 1);
+  return `${mark} ${body} ${mark}`;
 }
 
 function indent(block: string, pad: string): string {
@@ -304,31 +307,32 @@ export function composeQuotedMessage(quotes: readonly string[], reply: string): 
 
 export type QuoteSegment = { kind: "quote" | "text"; text: string };
 
+/** A quote line as `asBlockquote` writes it: the mark alone, or the mark, a space and the text. */
+const QUOTE_LINE = /^>(?: |$)/;
+
+/** True for a user message that a send gave a quote block. */
+export function startsWithQuote(message: string): boolean {
+  return QUOTE_LINE.test(message.split("\n", 1)[0]);
+}
+
 /**
- * A user message as runs of quote and plain text. Lines that start with ">"
- * are a quote. A message with no such line is one text run, unchanged.
+ * A user message as its quotes and its reply. A send puts the quotes at the
+ * start of the message, so only quote lines there are quotes. Each other
+ * message, and the text after the quotes, is one text run, unchanged: a pasted
+ * prompt or code block with a ">" mark stays as the user typed it.
  */
 export function splitQuoteBlocks(message: string): QuoteSegment[] {
-  if (!/^>/m.test(message)) return [{ kind: "text", text: message }];
-  const runs: { kind: QuoteSegment["kind"]; lines: string[] }[] = [];
-  for (const line of message.split("\n")) {
-    const quoted = /^>/.test(line);
-    const kind = quoted ? "quote" : "text";
-    const last = runs[runs.length - 1];
-    const text = quoted ? line.replace(/^> ?/, "") : line;
-    if (last && last.kind === kind) last.lines.push(text);
-    else runs.push({ kind, lines: [text] });
-  }
+  const lines = message.split("\n");
   const segments: QuoteSegment[] = [];
-  runs.forEach((run, n) => {
-    const lines = [...run.lines];
-    if (run.kind === "text") {
-      // The blank lines next to a quote are its margin, not content.
-      if (n > 0) while (lines.length && !lines[0].trim()) lines.shift();
-      if (n < runs.length - 1) while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-      if (!lines.length) return;
-    }
-    segments.push({ kind: run.kind, text: lines.join("\n") });
-  });
+  let at = 0;
+  while (at < lines.length && QUOTE_LINE.test(lines[at])) {
+    const quote: string[] = [];
+    for (; at < lines.length && QUOTE_LINE.test(lines[at]); at += 1) quote.push(lines[at].replace(/^> ?/, ""));
+    segments.push({ kind: "quote", text: quote.join("\n") });
+    // The blank lines after a quote are its margin, not content.
+    while (at < lines.length && !lines[at].trim()) at += 1;
+  }
+  if (segments.length === 0) return [{ kind: "text", text: message }];
+  if (at < lines.length) segments.push({ kind: "text", text: lines.slice(at).join("\n") });
   return segments;
 }
