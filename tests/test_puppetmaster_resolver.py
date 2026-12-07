@@ -10,7 +10,8 @@ from harness._exec import (
     _puppetmaster_python,
     _puppetmaster_available,
     _puppetmaster_cmd,
-    _clear_puppetmaster_cache
+    _clear_puppetmaster_cache,
+    module_argv,
 )
 import harness.api.codegraph_index as cgi
 import harness.server as server
@@ -64,7 +65,7 @@ def test_puppetmaster_cmd_prefers_running_interpreter():
     import importlib.util as _ilu
     with patch.object(_ilu, "find_spec", return_value=object()):
         cmd = _puppetmaster_cmd("codegraph", "status")
-        assert cmd == [sys.executable, "-m", "puppetmaster", "codegraph", "status"]
+        assert cmd == module_argv(sys.executable, "puppetmaster", "codegraph", "status")
 
 
 def test_puppetmaster_cmd_console_script(monkeypatch):
@@ -93,7 +94,7 @@ def test_puppetmaster_cmd_python_m(monkeypatch):
 
     with patch("harness._exec._puppetmaster_python", return_value="/mocked/python"):
         cmd = _puppetmaster_cmd("codegraph", "status")
-        assert cmd == ["/mocked/python", "-m", "puppetmaster", "codegraph", "status"]
+        assert cmd == module_argv("/mocked/python", "puppetmaster", "codegraph", "status")
 
 
 def test_puppetmaster_python_env_override(monkeypatch):
@@ -244,7 +245,7 @@ def test_puppetmaster_cmd_frozen_prefers_external_python(monkeypatch):
     monkeypatch.setattr(sys, "executable", "/mocked/frozen/pmharness")
     with patch("harness._exec._external_puppetmaster_python", return_value="/real/venv/bin/python"):
         cmd = _puppetmaster_cmd("codegraph", "init", "--index")
-    assert cmd == ["/real/venv/bin/python", "-m", "puppetmaster", "codegraph", "init", "--index"]
+    assert cmd == module_argv("/real/venv/bin/python", "puppetmaster", "codegraph", "init", "--index")
 
 
 def test_external_puppetmaster_python_prefers_env_override(monkeypatch):

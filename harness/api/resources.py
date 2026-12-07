@@ -17,8 +17,13 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
+from .._exec import _MODULE_START
+
 JsonPayload = dict
 
+# ``module_argv`` runs a module through start code. ``ps`` gives that code as
+# words, and the module name is the word after its last one.
+_MODULE_START_END = _MODULE_START.split()[-1]
 _THREAD_SUFFIX = re.compile(r"[-_ (]*(?:[0-9a-f]{6,}|\d+)\)?$", re.IGNORECASE)
 _DEFAULT_THREAD = re.compile(r"Thread-\d+ \((\w+)\)$")
 
@@ -43,9 +48,11 @@ def _child_kind(argv: list) -> str:
         return "?"
     kind = os.path.basename(argv[0])
     rest = argv[1:]
-    if "-m" in rest:
+    if _MODULE_START_END in rest:
+        rest = ["-m", *rest[rest.index(_MODULE_START_END) + 1:]]
+    if "-m" in rest and kind.lower().startswith("python"):
         i = rest.index("-m")
-        if i + 1 < len(rest):
+        if i + 1 < len(rest) and re.fullmatch(r"[A-Za-z_][\w.]*", rest[i + 1]):
             kind += " -m " + rest[i + 1]
             for token in rest[i + 2:]:
                 if re.fullmatch(r"[a-z][a-z0-9_-]{1,24}", token):

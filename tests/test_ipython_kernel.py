@@ -95,3 +95,16 @@ def test_do_run_ipython_dispatch(session):
     assert ok and status == "success"
     assert isinstance(val, dict)
     assert "4" in val.get("output", "")
+
+
+def test_a_new_kernel_after_an_earlier_cell_in_history_tells_the_model(session):
+    from harness.ipython_kernel import RESTART_NOTICE
+    from harness.send_loop_phases import dispatch_local_action
+
+    first = PilotAction(kind="run_ipython", content="keep = 41")
+    list(dispatch_local_action(session, first, "a-cell-1", False, []))
+    # A backend restart: the session has its history, and the kernel is new.
+    session._ipython_kernel.close()
+    second = PilotAction(kind="run_ipython", content="'keep' in globals()")
+    list(dispatch_local_action(session, second, "a-cell-2", False, []))
+    assert RESTART_NOTICE + "\nFalse" in str(session._history[-1].get("content"))

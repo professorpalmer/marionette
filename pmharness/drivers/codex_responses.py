@@ -922,6 +922,14 @@ def _consume_codex_sse(
         event_type = str(event.get("type") or "")
         if event_type:
             last_provider_event = event_type
+        if go_idle_armed:
+            # An event shows that the host is alive. Only lines with no event
+            # between them count toward the idle stop: a host that sends an
+            # `event:` line and a blank line for each event gave eight such
+            # lines inside one tool call, and the reader stopped before
+            # `response.completed`.
+            keepalive_streak = 0
+            last_meaningful = time.monotonic()
 
         if event_type == "error":
             stream_error = str(
@@ -948,7 +956,12 @@ def _consume_codex_sse(
                 # Codex keeps the SSE open for a trailing summary.
                 if channel == "answer":
                     _seal_open_channels(("progress", "reasoning"), sid)
-            _begin_non_chatgpt_idle_watch()
+            # A host with hidden reasoning sends nothing between the start of
+            # the reasoning item and its end. The short idle limit starts at
+            # the first item that streams (message, tool call) or at the first
+            # reasoning text.
+            if not (isinstance(item, dict) and item.get("type") == "reasoning"):
+                _begin_non_chatgpt_idle_watch()
             if _drain_tick():
                 break
             continue

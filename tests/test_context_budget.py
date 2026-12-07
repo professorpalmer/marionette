@@ -501,3 +501,14 @@ def test_maybe_persist_result_requires_read_tool(tmp_path, clear_budget_env):
         large, "noread", str(tmp_path), config, has_read_tool=False,
     )
     assert msg == large
+
+
+def test_persisted_preview_is_the_text_after_the_preview_line():
+    from harness.context_budget import build_persisted_message, persisted_preview
+
+    inner = "x sections\n\nPreview (first 9 chars):\nnot the start"
+    for preview, uri in ((inner, None), ("(run_ipython [stdlib] ok)\n41", "spill://s1/out.txt")):
+        block = build_persisted_message(preview, False, 90000, "/s/out.txt", spill_uri=uri)
+        assert persisted_preview(block) == preview + "\n</persisted-output>"
+    assert persisted_preview("a note about <persisted-output>\nPreview (x):\ntext") is None
+    assert persisted_preview("<persisted-output>\nno preview line") is None

@@ -363,6 +363,17 @@ def build_persisted_message(
     return msg
 
 
+_PREVIEW_START = re.compile(r"sections\n\nPreview \([^\n]*\):\n")
+
+
+def persisted_preview(block: str) -> Optional[str]:
+    """The preview text of a block from build_persisted_message, else None."""
+    if not block.startswith(PERSISTED_OUTPUT_TAG + "\n"):
+        return None
+    start = _PREVIEW_START.search(block)
+    return block[start.end():] if start else None
+
+
 def truncate_spill_read(content: str, max_chars: Union[int, float], path: str) -> str:
     """Inline cut of a read of an already spilled file. Writes no new file."""
     if len(content) <= max_chars:

@@ -93,6 +93,8 @@ def test_normalize_model_id(raw, expected):
     ("grok-4.6", go.OPENAI_RESPONSES),
     ("grok-4.5", go.OPENAI_RESPONSES),
     ("muse-spark-1.2-contributor", go.OPENAI_RESPONSES),
+    ("subq-savant-1.4-free", go.OPENAI_RESPONSES),
+    ("opencode-go/subq-savant-1.4-free", go.OPENAI_RESPONSES),
     ("hy3", go.CHAT_COMPLETIONS),
     ("ox-alpha-free", go.CHAT_COMPLETIONS),
     ("minimax-m3", go.ANTHROPIC_MESSAGES),

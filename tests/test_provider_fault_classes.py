@@ -150,6 +150,42 @@ _CALLS = [
 ]
 
 
+@pytest.mark.parametrize(
+    "status,text,expected",
+    [
+        (401, 'authentication failed (status=503): {"error":"Too many concurrent requests"}',
+         ErrorClass.RATE_LIMIT),
+        (403, "upstream returned 429 Too Many Requests", ErrorClass.RATE_LIMIT),
+        (401, '{"error":{"message":"Too many concurrent requests"}}', ErrorClass.RATE_LIMIT),
+        (401, "upstream error: 502 Bad Gateway", ErrorClass.RETRYABLE),
+        (403, "auth service unavailable (status=500)", ErrorClass.RETRYABLE),
+        (401, "upstream responded with status code 504", ErrorClass.RETRYABLE),
+        (401, '{"error":"upstream failure","status": "503"}', ErrorClass.RETRYABLE),
+        (403, '{"message":"{\\"status_code\\": \\"429\\"}"}', ErrorClass.RATE_LIMIT),
+    ],
+)
+def test_a_401_or_403_that_wraps_an_upstream_fault_is_transient(status, text, expected):
+    message = "HTTP %d: %s" % (status, text)
+    assert classify(status, message) == expected
+    assert error_classifier.key_scoped_failure(status, message) is False
+
+
+@pytest.mark.parametrize(
+    "status,text",
+    [
+        (401, "invalid api key"),
+        (401, "invalid api key (status=503)"),
+        (401, '{"error":{"message":"Incorrect API key provided: sk-...5001","code":"invalid_api_key"}}'),
+        (401, "Unauthorized"),
+        (401, '{"error":"token expired","request_id":"req_500abc"}'),
+        (403, "request id 5031234 forbidden"),
+        (403, "You exceeded your current quota. Too many requests."),
+    ],
+)
+def test_a_wrapped_status_does_not_hide_a_rejected_key(status, text):
+    assert classify(status, "HTTP %d: %s" % (status, text)) == ErrorClass.AUTH
+
+
 @pytest.mark.parametrize("call,encode", _CALLS)
 def test_a_malformed_response_stop_with_no_reply_is_sent_again(monkeypatch, call, encode):
     d = _driver(monkeypatch)

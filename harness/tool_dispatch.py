@@ -2319,12 +2319,16 @@ class ToolDispatchMixin:
         """Execute code in the session-scoped persistent Python kernel."""
         code = (act.content or "").strip()
         if not code:
-            return False, "error", "run_ipython requires non-empty code"
-        from .ipython_kernel import MAX_IPYTHON_DEPTH, _ipython_depth, get_or_create_kernel
+            from .ipython_kernel import EMPTY_CODE_ERROR
+
+            return False, "error", EMPTY_CODE_ERROR
+        from .ipython_kernel import (
+            DEPTH_LIMIT_ERROR, MAX_IPYTHON_DEPTH, _ipython_depth, get_or_create_kernel,
+        )
 
         depth = int(getattr(_ipython_depth, "n", 0) or 0)
         if depth >= MAX_IPYTHON_DEPTH:
-            return False, "error", "run_ipython depth limit reached"
+            return False, "error", DEPTH_LIMIT_ERROR
         _ipython_depth.n = depth + 1
         try:
             kernel = get_or_create_kernel(self)

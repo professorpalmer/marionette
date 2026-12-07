@@ -63,6 +63,44 @@ def test_get_codegraph_context_wellformed_and_bounded(tmp_path, monkeypatch):
     assert len(block.encode("utf-8")) <= 4096 + 64
 
 
+def test_a_hit_past_the_end_of_the_file_gives_no_block(tmp_path, monkeypatch):
+    (tmp_path / "mod.py").write_text("x = 1\n")
+    (tmp_path / "empty.py").write_text("")
+
+    class _Stale:
+        returncode = 0
+        stdout = "mod.py:500  gone\nmod.py:2  gone\nmod.py:0  gone\nempty.py:1  gone\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _Stale())
+
+    assert _make_session(str(tmp_path))._get_codegraph_context("gone") == ""
+
+
+def test_a_hit_in_a_path_with_a_space_is_kept(tmp_path, monkeypatch):
+    src = tmp_path / "my dir" / "a mod.py"
+    src.parent.mkdir()
+    src.write_text("SPACED_SYMBOL = 1\n")
+    (tmp_path / "plain.py").write_text("PLAIN_SYMBOL = 2\n")
+    (tmp_path / "my dir" / "b mod.py").write_text("first\nSECOND_LINE = 3\n")
+
+    class _Hits:
+        returncode = 0
+        stdout = (
+            'Search Results for "SYMBOL":\n\n'
+            "variable    SPACED_SYMBOL\n  my dir/a mod.py:1\n"
+            "variable    PLAIN_SYMBOL\n  plain.py:1\n"
+            "my dir/b mod.py:2  text after the line number\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _Hits())
+
+    block = _make_session(str(tmp_path))._get_codegraph_context("SYMBOL")
+
+    assert "# my dir/a mod.py:1\nSPACED_SYMBOL = 1" in block
+    assert "# plain.py:1\nPLAIN_SYMBOL = 2" in block
+    assert "# my dir/b mod.py:2\nfirst\nSECOND_LINE = 3" in block
+
+
 def test_get_codegraph_context_noop_on_failure(tmp_path, monkeypatch):
     def _boom(cmd, **kwargs):
         raise FileNotFoundError("no puppetmaster")

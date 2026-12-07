@@ -237,3 +237,45 @@ def test_a_recursive_force_delete_is_flagged_in_each_flag_spelling(cmd):
 )
 def test_a_delete_that_is_not_recursive_and_forced_stays_safe(cmd):
     assert not classify_command(cmd).danger
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git -C /srv/repo push --force",
+        "git -C sub push -f origin main",
+        "git -c user.name=bot push --force origin main",
+        "git -c user.name=\"A B\" -C 'my repo' push -f",
+        "git --git-dir /x/.git --work-tree /x push --force",
+        "git --work-tree=/x --no-pager push origin main --force",
+        "git -p push -f",
+        "cd repo && git -C . push --force",
+    ],
+)
+def test_a_force_push_after_git_global_options_is_flagged(cmd):
+    verdict = classify_command(cmd)
+    assert verdict.danger
+    assert verdict.category == "force-push"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git -C /srv/repo push origin main",
+        "git -C sub push --force-with-lease",
+        "git -C sub status -f",
+        "git -c color.ui=never log --oneline -f",
+        "git -C sub commit -m wip --force",
+        "git stash push -f",
+    ],
+)
+def test_git_global_options_do_not_flag_a_command_that_is_not_a_force_push(cmd):
+    assert not classify_command(cmd).danger
+
+
+def test_force_push_after_git_global_options_suggests_force_with_lease():
+    assert (
+        suggested_amendment("git -C sub push -f origin main")
+        == "git -C sub push --force-with-lease origin main"
+    )
+    assert suggested_amendment("git -C sub status -f") is None
