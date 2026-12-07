@@ -141,15 +141,31 @@ describe("composer quote items", () => {
     expect(document.activeElement).toBe(replyFields()[0]);
   });
 
-  it("does not move the row list for a new item while a reply has the cursor", () => {
+  it("does not move the row list for a new item while a reply is open, also with the cursor in the message input", () => {
     addComposerQuote("s", "first", "");
     render(<Composer />);
     const list = screen.getByLabelText("Quotes");
     Object.defineProperty(list, "scrollHeight", { configurable: true, value: 400 });
     fireEvent.click(rowButton(0));
-    act(() => addComposerQuote("s", "second", "from a card"));
-    expect(list.scrollTop).toBe(0);
     act(() => messageInput().focus());
+    act(() => addComposerQuote("s", "second", "from a card"));
+    expect(replyFields()).toHaveLength(1);
+    expect(list.scrollTop).toBe(0);
+    fireEvent.keyDown(replyFields()[0], { key: "Enter" });
+    expect(list.scrollTop).toBe(0);
+    act(() => addComposerQuote("s", "third", ""));
+    expect(list.scrollTop).toBe(400);
+  });
+
+  it("scrolls the row list to a new item after the item with the open reply is gone", () => {
+    addComposerQuote("s", "first", "");
+    addComposerQuote("s", "second", "");
+    render(<Composer />);
+    const list = screen.getByLabelText("Quotes");
+    Object.defineProperty(list, "scrollHeight", { configurable: true, value: 400 });
+    fireEvent.click(rowButton(0));
+    fireEvent.click(screen.getByRole("button", { name: "Remove the quote: first" }));
+    expect(replyFields()).toEqual([]);
     act(() => addComposerQuote("s", "third", ""));
     expect(list.scrollTop).toBe(400);
   });

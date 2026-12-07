@@ -139,14 +139,16 @@ export default function ComposerQuoteStack({
   const [openId, setOpenId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   // A new item goes in last. The list shows a limited number of rows, so it scrolls to the new one.
-  // A reply that has the cursor stays in view: then the list does not move.
+  // While a reply is open in a row, the list does not move: the open reply stays where it is.
+  // `openId` can name an item that is gone, so the open item must be in the list.
   const count = quotes.length;
+  const replyOpen = quotes.some((item) => item.id === openId);
   const shown = useRef(count);
   useEffect(() => {
     const list = listRef.current;
-    if (list && count > shown.current && !list.contains(document.activeElement)) list.scrollTop = list.scrollHeight;
+    if (list && count > shown.current && !replyOpen) list.scrollTop = list.scrollHeight;
     shown.current = count;
-  }, [count]);
+  }, [count, replyOpen]);
   if (count === 0) return null;
 
   const rowButton = (id: string) => listRef.current?.querySelector<HTMLButtonElement>(`[data-quote-row="${id}"]`);
