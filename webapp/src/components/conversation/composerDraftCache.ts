@@ -12,7 +12,7 @@
  * React state and comes here on a switch or a pause. The quote items live
  * here, so a session switch needs no code for them.
  */
-import type { QuoteItem } from "../../lib/quoteText";
+import { normalQuoteItem, type QuoteItem } from "../../lib/quotedInput";
 
 const STORE_KEY = "marionette.composerDrafts.v1";
 const MAX_STORED_DRAFTS = 100;
@@ -23,7 +23,7 @@ const REPLY_STORE_DELAY_MS = 300;
 /** A quote item of the composer. The id is for this page only: it is not stored. */
 export type ComposerQuote = QuoteItem & { id: string };
 
-type StoredDraft = { text: string; at: number; quotes?: QuoteItem[] };
+type StoredDraft = { text: string; at: number; quotes: readonly QuoteItem[] };
 type StoredDrafts = Record<string, StoredDraft>;
 
 const NO_QUOTES: readonly ComposerQuote[] = [];
@@ -64,9 +64,7 @@ function readStore(): StoredDrafts {
         const quotes = Array.isArray(held)
           ? held.map(storedQuote).filter((quote): quote is QuoteItem => quote !== null)
           : [];
-        drafts[id] = quotes.length > 0
-          ? { text: entry.text, at: entry.at, quotes }
-          : { text: entry.text, at: entry.at };
+        drafts[id] = { text: entry.text, at: entry.at, quotes };
       }
     }
     return drafts;
@@ -96,11 +94,7 @@ function store(sessionId: string) {
   const size = quotes.reduce((sum, item) => sum + item.quote.length + item.reply.length, text.length);
   const keep = (text.trim().length > 0 || quotes.length > 0) && size <= MAX_STORED_CHARS;
   if (!keep && !held) return;
-  if (keep) {
-    drafts[sessionId] = quotes.length > 0
-      ? { text, at: Date.now(), quotes: quotes.map(({ quote, reply }) => ({ quote, reply })) }
-      : { text, at: Date.now() };
-  }
+  if (keep) drafts[sessionId] = { text, at: Date.now(), quotes: quotes.map(({ quote, reply }) => ({ quote, reply })) };
   else delete drafts[sessionId];
   writeStore(drafts);
 }
@@ -228,12 +222,11 @@ function writeComposerQuotes(sessionId: string, quotes: readonly ComposerQuote[]
  * Add a quote with its reply after the other items. A blank quote, and an item
  * with the same quote and the same reply, do nothing.
  */
-export function addComposerQuote(sessionId: string, quote: string, reply = "") {
-  const text = quote.trim();
-  const answer = reply.trim();
+export function addComposerQuote(sessionId: string, quote: string, reply: string) {
+  const item = normalQuoteItem(quote, reply);
   const quotes = peekComposerQuotes(sessionId);
-  if (!text || quotes.some((item) => item.quote === text && item.reply.trim() === answer)) return;
-  writeComposerQuotes(sessionId, [...quotes, withId({ quote: text, reply: answer })]);
+  if (!item || quotes.some((held) => held.quote === item.quote && held.reply.trim() === item.reply.trim())) return;
+  writeComposerQuotes(sessionId, [...quotes, withId(item)]);
 }
 
 /** The reply of one item changed in the composer. The store gets it after a pause. */
@@ -255,17 +248,22 @@ export function clearComposerQuotes(sessionId: string) {
   if (peekComposerQuotes(sessionId).length > 0) writeComposerQuotes(sessionId, NO_QUOTES);
 }
 
-/**
- * Put a whole item list in place: the items that an edit set aside come back
- * this way, and the items of a sent message that an edit opens. An item with
- * no id gets one.
- */
-export function setComposerQuotes(sessionId: string, quotes: readonly (QuoteItem & { id?: string })[]) {
+/** Put a whole item list in place: the items that an edit set aside come back this way. */
+export function setComposerQuotes(sessionId: string, quotes: readonly ComposerQuote[]) {
   const held = peekComposerQuotes(sessionId);
   const same = held.length === quotes.length
     && held.every((item, n) => item.id === quotes[n].id && item.reply === quotes[n].reply && item.quote === quotes[n].quote);
-  if (same) return;
-  writeComposerQuotes(sessionId, quotes.map((item) => (item.id ? { id: item.id, quote: item.quote, reply: item.reply } : withId(item))));
+  if (!same) writeComposerQuotes(sessionId, quotes);
+}
+
+/**
+ * Replace the items with the items of a sent message that an edit opens. The
+ * new items come back, each with its id.
+ */
+export function loadComposerQuotes(sessionId: string, items: readonly QuoteItem[]): readonly ComposerQuote[] {
+  const quotes = items.map(withId);
+  writeComposerQuotes(sessionId, quotes);
+  return quotes;
 }
 
 export function subscribeComposerQuotes(listener: () => void): () => void {

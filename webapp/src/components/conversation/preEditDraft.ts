@@ -1,4 +1,4 @@
-import { composeQuotedMessage, quoteItemsOf, type QuoteItem } from "../../lib/quoteText";
+import { composeQuotedMessage, parseQuotedLiteral, type QuotedInput } from "../../lib/quotedInput";
 import type { ComposerQuote } from "./composerDraftCache";
 
 /**
@@ -54,15 +54,18 @@ export function restoredPreEditQuotes(
 
 /**
  * The composer content of a sent message that an edit opens: its quote items
- * and its text. Null for a message with no layout mark. Null also when the
- * model text is not the literal text (a terminal selection went in): then the
- * edit opens the model text as typed text, and no content is lost.
+ * and its typed text. The items come from the literal text. The typed text
+ * comes from the model text, which can have a terminal selection that the
+ * literal text does not have. Null for a message with no quote item, and for
+ * a model text that does not start with the items: then the edit opens the
+ * model text as typed text.
  */
-export function sentComposerContent(
-  literal: string | undefined,
-  modelText: string,
-): { items: QuoteItem[]; text: string } | null {
-  const sent = literal ? quoteItemsOf(literal) : null;
-  if (!sent || composeQuotedMessage(sent.items, sent.text).trim() !== modelText.trim()) return null;
-  return sent;
+export function sentComposerContent(literal: string | undefined, modelText: string): QuotedInput | null {
+  if (!literal) return null;
+  const { items } = parseQuotedLiteral(literal);
+  if (items.length === 0) return null;
+  const quoted = composeQuotedMessage({ items, text: "" });
+  const sent = modelText.trim();
+  if (sent === quoted) return { items, text: "" };
+  return sent.startsWith(`${quoted}\n\n`) ? { items, text: sent.slice(quoted.length + 2) } : null;
 }

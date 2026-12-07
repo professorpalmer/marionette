@@ -3,14 +3,14 @@ import { steerTranscriptItem } from "../components/conversation/composerSend";
 import { appendQueuedPromptUserBubble } from "../components/conversation/streamApply";
 import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
 import { optimisticUserEchoMsg } from "../components/conversation/transcriptRowIdentity";
-import { composeQuotedLiteral, composeQuotedMessage, splitQuoteBlocks } from "../lib/quoteText";
+import { composeQuotedLiteral, composeQuotedMessage, quoteSegments } from "../lib/quotedInput";
 
 const sent = [
   { quote: "first quote", reply: ">>> x" },
   { quote: "second quote", reply: "reply two" },
 ];
-const model = composeQuotedMessage(sent, "general text");
-const literal = composeQuotedLiteral(sent, "general text");
+const model = composeQuotedMessage({ items: sent, text: "general text" });
+const literal = composeQuotedLiteral({ items: sent, text: "general text" });
 const layout = [
   { kind: "quote", text: "first quote" },
   { kind: "reply", text: ">>> x" },
@@ -23,19 +23,19 @@ describe("the literal text on a transcript row", () => {
   it("stays on the row that a send shows at once", () => {
     const row = optimisticUserEchoMsg({ text: model, literal, id: "in-1" });
     expect(row.text).toBe(model);
-    expect(splitQuoteBlocks(row.literal ?? row.text)).toEqual(layout);
+    expect(quoteSegments(row.literal ?? row.text)).toEqual(layout);
   });
 
   it("stays on a steer row", () => {
     const row = steerTranscriptItem({ text: model, literal, chrome: "steer" });
     expect(row?.text).toBe(model);
-    expect(splitQuoteBlocks(row?.literal ?? "")).toEqual(layout);
+    expect(quoteSegments(row?.literal ?? "")).toEqual(layout);
   });
 
   it("stays on the row of a queued prompt that starts", () => {
     const [row] = appendQueuedPromptUserBubble([], model, [], literal);
     expect(row.kind === "msg" && row.msg.text).toBe(model);
-    expect(row.kind === "msg" && splitQuoteBlocks(row.msg.literal ?? "")).toEqual(layout);
+    expect(row.kind === "msg" && quoteSegments(row.msg.literal ?? "")).toEqual(layout);
   });
 
   it("comes back from the server with a message row and a steer row", () => {
@@ -49,8 +49,8 @@ describe("the literal text on a transcript row", () => {
     const user = items.find((item) => item.kind === "msg" && item.msg.role === "user");
     const steer = items.find((item) => item.kind === "steer");
     expect(user?.kind === "msg" && user.msg.text).toBe(model);
-    expect(user?.kind === "msg" && splitQuoteBlocks(user.msg.literal ?? "")).toEqual(layout);
-    expect(steer?.kind === "steer" && splitQuoteBlocks(steer.literal ?? "")).toEqual(layout);
+    expect(user?.kind === "msg" && quoteSegments(user.msg.literal ?? "")).toEqual(layout);
+    expect(steer?.kind === "steer" && quoteSegments(steer.literal ?? "")).toEqual(layout);
   });
 
   it("is not kept when it has no layout mark, so a plain message has one text", () => {

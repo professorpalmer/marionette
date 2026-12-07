@@ -52,7 +52,7 @@ import {
 } from "../lib/clickableOutput";
 import { splitMarkdownBlocks, splitStreamingMarkdown } from "../lib/streamMarkdown";
 import { rehypeStreamCaret, STREAM_CARET_CLASS } from "../lib/streamCaret";
-import { splitQuoteBlocks, type QuoteSegment } from "../lib/quoteText";
+import { quoteSegments, type QuoteSegment } from "../lib/quotedInput";
 import {
   activityWorkDurationMs,
   activityHeadline,
@@ -4119,7 +4119,7 @@ function ClampedProse({
   literal?: string;
   fadeClassName: string;
 }) {
-  return splitQuoteBlocks(literal ?? text).map((segment, index) => (
+  return quoteSegments(literal ?? text).map((segment, index) => (
     <ClampedSegment key={index} segment={segment} first={index === 0} fadeClassName={fadeClassName} />
   ));
 }

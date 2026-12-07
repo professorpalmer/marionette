@@ -167,7 +167,8 @@ export type FloatingBarProps = {
 
 /**
  * A small bar or card above a virtual anchor. With no `initialFocus` it does
- * not take focus, so the page keeps its selection and its focused field.
+ * not take focus, so the page keeps its selection and its focused field. The
+ * bar stays inside its boundary when the anchor scrolls out of it.
  *
  * The anchor is often a text selection, and a press starts the next selection.
  * Thus the bar closes when a press starts outside it, not at the click that
@@ -215,6 +216,7 @@ export function FloatingBar({
           sideOffset={6}
           anchor={anchor}
           collisionBoundary={boundary ?? undefined}
+          sticky
         >
           <Popover.Popup
             ref={popupRef}

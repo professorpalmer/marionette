@@ -6,7 +6,7 @@ import {
   sentComposerContent,
   stashPreEditDraft,
 } from "../components/conversation/preEditDraft";
-import { composeQuotedLiteral, composeQuotedMessage } from "../lib/quoteText";
+import { composeQuotedLiteral, composeQuotedMessage, composeQuotedSubmission } from "../lib/quotedInput";
 
 const item = (id: string, quote: string, reply = ""): ComposerQuote => ({ id, quote, reply });
 
@@ -70,9 +70,15 @@ describe("the composer content of a sent message that an edit opens", () => {
     { quote: "second quote", reply: "" },
   ];
 
-  it("gives the items with their replies and the composer text", () => {
-    const literal = composeQuotedLiteral(items, "general text");
-    expect(sentComposerContent(literal, composeQuotedMessage(items, "general text"))).toEqual({ items, text: "general text" });
+  it("gives the items with their replies and the typed text", () => {
+    const literal = composeQuotedLiteral({ items, text: "general text" });
+    expect(sentComposerContent(literal, composeQuotedMessage({ items, text: "general text" }))).toEqual({ items, text: "general text" });
+    expect(sentComposerContent(composeQuotedLiteral({ items, text: "" }), composeQuotedMessage({ items, text: "" }))).toEqual({ items, text: "" });
+  });
+
+  it("reads the literal text that the server gives back with no space at its ends", () => {
+    const sent = composeQuotedSubmission(items, "general text \n");
+    expect(sentComposerContent(sent.original_text.trim(), sent.text.trim())).toEqual({ items, text: "general text" });
   });
 
   it("gives nothing for a message with no layout mark, as v0.9.703 sent it", () => {
@@ -80,16 +86,21 @@ describe("the composer content of a sent message that an edit opens", () => {
     expect(sentComposerContent("> a quote\n\nmy reply", "> a quote\n\nmy reply")).toBeNull();
   });
 
-  it("gives nothing when the model text has more than the literal text", () => {
-    const literal = composeQuotedLiteral(items, "see the selection");
-    const model = `${composeQuotedMessage(items, "see the selection")}\n\n[terminal selection]\nls -la`;
-    expect(sentComposerContent(literal, model)).toBeNull();
+  it("takes the typed text from the model text, which can have a terminal selection", () => {
+    const sent = composeQuotedSubmission(items, "see @terminal", "see\n```\n$ ls -la\n```");
+    expect(sentComposerContent(sent.original_text, sent.text)).toEqual({ items, text: "see\n```\n$ ls -la\n```" });
+  });
+
+  it("gives nothing when the model text does not start with the items", () => {
+    const literal = composeQuotedLiteral({ items, text: "general" });
+    expect(sentComposerContent(literal, "some other text")).toBeNull();
+    expect(sentComposerContent(literal, `${composeQuotedMessage({ items, text: "" })} and more on the same line`)).toBeNull();
   });
 });
 
 describe("an edit of a typed message that starts with a quote line", () => {
-  it("opens the typed text with no item", () => {
+  it("has no item, so the edit opens the typed text", () => {
     const typed = "> typed by the user\n\nmore text";
-    expect(sentComposerContent(composeQuotedLiteral([], typed), typed)).toEqual({ items: [], text: typed });
+    expect(sentComposerContent(composeQuotedLiteral({ items: [], text: typed }), typed)).toBeNull();
   });
 });

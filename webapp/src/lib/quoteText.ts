@@ -1,14 +1,15 @@
 /**
  * Highlight and quote: selected transcript text becomes a quote in the next
- * user message, with a reply that belongs to it. This module is the pure part:
- * selection to Markdown, the message that is sent, and the split that the
- * transcript renders.
+ * user message, with a reply that belongs to it. This module reads a selection
+ * as Markdown. `quotedInput.ts` has the text that a send writes.
  *
  * The transcript marks three things for the reader of a selection:
  *   data-quote="code-block"  a fenced code block
  *   data-quote="code"        inline code that is not a <code> element
  *   data-quote="skip"        a control inside selectable text
  */
+
+import { asBlockquote } from "./quotedInput";
 
 /** A message body: the only place a selection can become a quote. */
 export const QUOTE_SOURCE_SELECTOR = ".transcript-msg-body";
@@ -289,173 +290,15 @@ export function quotableRange(range: Range, feed: Element): Range | null {
   return null;
 }
 
-/** One line for a quote in the composer: the quote with its line breaks and code marks removed. */
+/** The longest preview: more than one line of the composer or two lines of the card can show. */
+const PREVIEW_CHARS = 240;
+
+/**
+ * One line for a quote in the composer and in the card: the start of the quote
+ * with its line breaks and code marks removed.
+ */
 export function quotePreview(quote: string): string {
-  return quote.replace(/^`{3,}.*$/gm, "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
-}
-
-/** A Markdown blockquote: each line of the text gets the quote mark. */
-export function asBlockquote(text: string): string {
-  return text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
-}
-
-/** A quote with the reply that belongs to it. The reply can be empty. */
-export type QuoteItem = { quote: string; reply: string };
-
-/**
- * The layout marks of a user message. A user message has two texts. The model
- * text is plain Markdown: each quote as a blockquote, then its reply. The
- * literal text is the same text with one mark before each quote line that the
- * quote feature wrote and one mark before the text of the composer. The marks
- * are Unicode noncharacters, which are for internal use only. Typed and pasted
- * text has no mark, because a send removes each mark from it. Thus a quote
- * line that the user typed is never a quote block, also inside a reply.
- * The literal text goes to the input receipt of the server and comes back with
- * the transcript row. It never goes to the model.
- */
-export const QUOTE_LINE_MARK = "\uFDD0";
-export const TEXT_START_MARK = "\uFDD1";
-const LAYOUT_MARKS = /[\uFDD0\uFDD1]/g;
-
-export function hasLayoutMarks(text: string): boolean {
-  return text.includes(QUOTE_LINE_MARK) || text.includes(TEXT_START_MARK);
-}
-
-/** The literal text as plain Markdown: the form that the model gets. */
-export function withoutLayoutMarks(text: string): string {
-  return text.replace(LAYOUT_MARKS, "");
-}
-
-/** A reply as typed, without the blank lines and spaces around it. */
-function replyText(reply: string): string {
-  return reply.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
-}
-
-/** A quote line as `asBlockquote` writes it: the mark alone, or the mark, a space and the text. */
-const QUOTE_LINE = /^>(?: |$)/;
-
-function composed(items: readonly QuoteItem[], text: string, marked: boolean): string {
-  const typed = (part: string) => (marked ? withoutLayoutMarks(part) : part);
-  if (items.length === 0) {
-    const plain = typed(text);
-    // A message with no mark that starts with a quote line is a quote of v0.9.703.
-    // The mark says that the user typed this one.
-    const typedQuoteLine = marked && QUOTE_LINE.test(plain.trimStart().split("\n", 1)[0]);
-    return typedQuoteLine ? TEXT_START_MARK + plain : plain;
-  }
-  const parts: string[] = [];
-  for (const item of items) {
-    const quote = asBlockquote(typed(item.quote));
-    parts.push(marked ? quote.split("\n").map((line) => QUOTE_LINE_MARK + line).join("\n") : quote);
-    const reply = replyText(typed(item.reply));
-    if (reply) parts.push(reply);
-  }
-  if (text.trim()) parts.push(marked ? TEXT_START_MARK + typed(text) : text);
-  return parts.join("\n\n");
-}
-
-/**
- * The user message for the model: for each item its quote as a blockquote,
- * then its reply as plain text. The text of the composer comes last.
- */
-export function composeQuotedMessage(items: readonly QuoteItem[], text: string): string {
-  return composed(items, text, false);
-}
-
-/** The same message with the layout marks: the literal text of the input. */
-export function composeQuotedLiteral(items: readonly QuoteItem[], text: string): string {
-  return composed(items, text, true);
-}
-
-/**
- * One part of a user message on screen. A `reply` is typed text that belongs to
- * the quote before it. A `text` is the typed text of the composer.
- */
-export type QuoteSegment = { kind: "quote" | "reply" | "text"; text: string };
-
-/** True for a user message that a send gave a quote block. */
-export function startsWithQuote(message: string): boolean {
-  return QUOTE_LINE.test(withoutLayoutMarks(message.split("\n", 1)[0]));
-}
-
-/**
- * A message with no layout mark, as v0.9.703 and each typed message has it. A
- * send of v0.9.703 put the quotes at the start of the message, so only quote
- * lines there are quotes. Each other message, and the text after the quotes, is
- * one text run, unchanged: a pasted prompt or code block with a ">" mark stays
- * as the user typed it.
- */
-function plainSegments(message: string): QuoteSegment[] {
-  const lines = message.split("\n");
-  const segments: QuoteSegment[] = [];
-  let at = 0;
-  while (at < lines.length && QUOTE_LINE.test(lines[at])) {
-    const quote: string[] = [];
-    for (; at < lines.length && QUOTE_LINE.test(lines[at]); at += 1) quote.push(lines[at].replace(/^> ?/, ""));
-    segments.push({ kind: "quote", text: quote.join("\n") });
-    // The blank lines after a quote are its margin, not content.
-    while (at < lines.length && !lines[at].trim()) at += 1;
-  }
-  if (segments.length === 0) return [{ kind: "text", text: message }];
-  if (at < lines.length) segments.push({ kind: "text", text: lines.slice(at).join("\n") });
-  return segments;
-}
-
-/** A literal text: only a marked line is a quote line. Each other line is typed text. */
-function markedSegments(literal: string): QuoteSegment[] {
-  const textAt = literal.indexOf(TEXT_START_MARK);
-  const head = textAt < 0 ? literal : literal.slice(0, textAt);
-  const segments: QuoteSegment[] = [];
-  let quote: string[] = [];
-  let typed: string[] = [];
-  const flushQuote = () => {
-    if (quote.length) segments.push({ kind: "quote", text: quote.join("\n") });
-    quote = [];
-  };
-  const flushTyped = () => {
-    const text = replyText(typed.join("\n"));
-    // Typed text with no quote before it cannot come from a send. It stays text.
-    if (text) segments.push({ kind: segments.length ? "reply" : "text", text });
-    typed = [];
-  };
-  for (const line of head.split("\n")) {
-    if (line.startsWith(QUOTE_LINE_MARK)) {
-      flushTyped();
-      quote.push(withoutLayoutMarks(line).replace(/^> ?/, ""));
-    } else {
-      flushQuote();
-      typed.push(line);
-    }
-  }
-  flushQuote();
-  flushTyped();
-  if (textAt >= 0) {
-    const text = withoutLayoutMarks(literal.slice(textAt));
-    if (text.trim()) segments.push({ kind: "text", text });
-  }
-  return segments;
-}
-
-/**
- * A user message as its quotes, their replies and the text of the composer.
- * Give it the literal text when the message has one.
- */
-export function splitQuoteBlocks(message: string): QuoteSegment[] {
-  return hasLayoutMarks(message) ? markedSegments(message) : plainSegments(message);
-}
-
-/**
- * The composer content of a sent message: its items and its text. Null for a
- * message with no layout mark, because its quote lines can be typed text.
- */
-export function quoteItemsOf(literal: string): { items: QuoteItem[]; text: string } | null {
-  if (!hasLayoutMarks(literal)) return null;
-  const items: QuoteItem[] = [];
-  let text = "";
-  for (const segment of markedSegments(literal)) {
-    if (segment.kind === "quote") items.push({ quote: segment.text, reply: "" });
-    else if (segment.kind === "reply" && items.length) items[items.length - 1].reply = segment.text;
-    else text = text ? `${text}\n\n${segment.text}` : segment.text;
-  }
-  return { items, text };
+  const line = quote.replace(/^`{3,}.*$/gm, "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
+  const chars = Array.from(line);
+  return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join("").trimEnd()}...` : line;
 }

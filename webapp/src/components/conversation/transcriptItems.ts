@@ -20,7 +20,7 @@ import {
 } from "./nestedActionBounds";
 import { hoistCardsBeforeTrailingFinals } from "./thinkingToolPrep";
 import { suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
-import { hasLayoutMarks } from "../../lib/quoteText";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 
 /** Same SHA-256 hex gate as SSE ``appendCommandApproval`` (streamApply). */
 const COMMAND_HASH_HEX = /^[0-9a-f]{64}$/;

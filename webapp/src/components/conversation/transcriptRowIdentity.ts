@@ -7,7 +7,7 @@
  */
 
 import type { Item, Msg } from "../TranscriptList";
-import { hasLayoutMarks } from "../../lib/quoteText";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 
 export const TRANSCRIPT_BODY_BLOCK_ID = "body";
 export const TRANSCRIPT_PROGRESS_BLOCK_ID = "progress";

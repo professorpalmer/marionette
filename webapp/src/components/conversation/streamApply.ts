@@ -44,7 +44,7 @@ import {
 import { normalizeToolKind } from "../../lib/turnProgress";
 import { sessionNoteKey, type SessionNoteItem } from "./SessionNoteRow";
 import { CAUSE_PROVIDER_EOF, suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
-import { hasLayoutMarks } from "../../lib/quoteText";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 
 export {
   boundActionField,

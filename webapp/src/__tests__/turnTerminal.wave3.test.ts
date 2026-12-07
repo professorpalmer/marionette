@@ -423,7 +423,7 @@ describe("Wave 3: Continue / Retry", () => {
       msg("user", "please finish the auth patch"),
       msg("assistant", "I started by reading"),
     ];
-    expect(latestUserAsk(items)).toBe("please finish the auth patch");
+    expect(latestUserAsk(items)?.text).toBe("please finish the auth patch");
     expect(CONTINUE_PROMPT).toMatch(/continue/i);
   });
 
@@ -433,8 +433,17 @@ describe("Wave 3: Continue / Retry", () => {
       msg("assistant", "I started by reading"),
       msg("user", CONTINUE_PROMPT),
     ];
-    expect(latestUserAsk(items)).toBe("please finish the auth patch");
-    expect(latestUserAsk(items)).not.toBe(CONTINUE_PROMPT);
+    expect(latestUserAsk(items)).toEqual({ text: "please finish the auth patch", literal: undefined });
+  });
+
+  it("Retry sends the literal text of an ask with quote items again, so the ask keeps its layout", () => {
+    const literal = "\uFDD0> a quote\n\nits reply\n\n\uFDD1general text";
+    const items: Item[] = [
+      { kind: "msg", msg: { role: "user", text: "> a quote\n\nits reply\n\ngeneral text", literal } },
+      msg("assistant", "[error] the provider refused the request"),
+    ];
+    expect(latestUserAsk(items)).toEqual({ text: "> a quote\n\nits reply\n\ngeneral text", literal });
+    expect(latestUserAsk([msg("assistant", "no ask")])).toBeNull();
   });
 });
 

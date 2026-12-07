@@ -75,6 +75,7 @@ export default function ConversationChatColumn({
   onSecretRequest,
   onAuthFailureRetry,
   composerDock,
+  composerRef,
   showJumpToBottom = false,
   onJumpToBottom,
   sessionId,
@@ -114,6 +115,8 @@ export default function ConversationChatColumn({
   onSecretRequest?: (item: SecretRequestItem, decision: { action: "save"; value: string } | { action: "dismiss" }) => void;
   onAuthFailureRetry?: () => void;
   composerDock: ReactNode;
+  /** The message input inside `composerDock`. */
+  composerRef: RefObject<HTMLTextAreaElement | null>;
   showJumpToBottom?: boolean;
   onJumpToBottom?: () => void;
   sessionId?: string;
@@ -159,7 +162,7 @@ export default function ConversationChatColumn({
     >
       <div ref={feedBoxRef} className="relative flex-1 min-h-0 flex flex-col">
         {findBar}
-        <QuoteReplyCard key={sessionId || ""} feedRef={feedRef} hostRef={feedBoxRef} sessionId={sessionId || ""} />
+        <QuoteReplyCard key={sessionId || ""} feedRef={feedRef} hostRef={feedBoxRef} composerRef={composerRef} sessionId={sessionId || ""} />
         {paneList.map((id) => {
           const visible = !id || id === sessionId;
           const live = id === itemSessionId;

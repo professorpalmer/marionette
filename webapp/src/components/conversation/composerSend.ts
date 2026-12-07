@@ -7,7 +7,7 @@ import type { CommandPaletteActionId } from "../../lib/commandPalette";
 import { isPilotMouthBusy } from "./runnersBusy";
 import type { InputDocument, ReasoningEffort } from "../../lib/api";
 import type { Item, SteerItem } from "../TranscriptList";
-import { hasLayoutMarks } from "../../lib/quoteText";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 import { appendCompaction } from "./streamApply";
 
 export type PilotSetupGate =
