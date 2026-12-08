@@ -1376,8 +1376,15 @@ class SendLoopMixin:
                     time.monotonic() + TURN_CONTEXT_BUDGET_S,
                 )
                 if cg_context:
-                    self._history.append({"role": "user", "content": cg_context})
-        return user_message
+                    # One user row for the turn: see the alternation note above.
+                    if self._history and self._history[-1].get("role") == "user":
+                        from .vision import merge_user_contents
+                        self._history[-1]["content"] = merge_user_contents(
+                            self._history[-1].get("content"), cg_context,
+                        )
+                    else:
+                        self._history.append({"role": "user", "content": cg_context})
+        return sent_message
 
     def _send_locked_inner(self, user_message: str, images: Optional[list] = None, plan: bool = False, resume: bool = False, *, input_id=None, handoff_token=None) -> Iterator[ConvEvent]:
         from .conversation import (

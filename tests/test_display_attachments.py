@@ -140,6 +140,38 @@ def test_turn_depth_reads_the_typed_text_not_an_attached_document(session, monke
     assert not getattr(session, "_pending_swarm_active", False)
 
 
+def _prepared(session, text, input_id=None):
+    from harness.stream_performance import StreamTimingAccumulator
+
+    steps = session._prepare_user_turn(text, None, False, StreamTimingAccumulator(), input_id=input_id)
+    try:
+        while True:
+            next(steps)
+    except StopIteration as done:
+        return done.value
+
+
+def test_later_reads_get_the_typed_text_not_the_attached_document(session, monkeypatch):  # noqa: F811
+    svc = services(session)
+    _, doc = _files(svc)
+    receipt = session_input_store(session).admit(
+        "summarize this", documents=[{"path": str(doc), "name": "notes.txt"}], upload_root=svc.upload_dir)
+    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
+    assert _prepared(session, "summarize this", receipt["id"]) == "summarize this"
+    assert "parser notes" in str(session._history[-1]["content"])
+
+
+def test_codegraph_block_joins_the_user_row(session, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("harness.jev.judge.prefetch_turn_judgment", lambda *_: None)
+    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
+    monkeypatch.setattr(session, "_get_codegraph_context", lambda _q: "<codegraph-context>\nx\n</codegraph-context>")
+    _prepared(session, "explain how the parser handles errors")
+    roles = [m["role"] for m in session._history]
+    assert roles[-1] == "user" and roles[-2] != "user"
+    content = str(session._history[-1]["content"])
+    assert "explain how the parser handles errors" in content and "<codegraph-context>" in content
+
+
 def test_rows_without_a_receipt_stay_plain(session):  # noqa: F811
     model = session.config.driver
     assert user_display_row(session, "hello", None) == {
