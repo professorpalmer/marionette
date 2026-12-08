@@ -281,6 +281,39 @@ def _normalize_result_path(line: str) -> str:
     return prefix.replace("\\", "/") + ":" + rest
 
 
+# A minified or lockfile match can be one enormous line. A row shows at most
+# this many characters, around the first match on the line.
+_SEARCH_LINE_CAP = 500
+_RG_CLIP_MARK = " [... omitted end of long line]"
+_RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
+_RG_FILE_MATCH_ROW = re.compile(r"^()(\d+):")
+_MAX_WINDOWED_ROWS = 50
+
+
+def _match_window(line: str, compiled: "re.Pattern[str]") -> str:
+    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match."""
+    if len(line) <= _SEARCH_LINE_CAP:
+        return line
+    m = compiled.search(line)
+    at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
+    start = max(0, min(at - max(0, _SEARCH_LINE_CAP - width) // 2, len(line) - _SEARCH_LINE_CAP))
+    end = start + _SEARCH_LINE_CAP
+    head = f"[... {start} chars] " if start else ""
+    tail = f" [... {len(line) - end} chars]" if end < len(line) else ""
+    return head + line[start:end] + tail
+
+
+def _read_line(file_path: str, line_num: int) -> Optional[str]:
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+            for n, line in enumerate(f, 1):
+                if n == line_num:
+                    return line.rstrip("\r\n")
+    except OSError:
+        return None
+    return None
+
+
 def _is_regex_parse_failure(outcome: Any) -> bool:
     ok, _status, detail = outcome
     return not ok and "regex parse error" in str(detail)
@@ -334,7 +367,7 @@ def _file_match_lines(
             if not multiline:
                 for line_num, line in enumerate(f, 1):
                     if compiled.search(line):
-                        line_text = line.rstrip("\r\n")
+                        line_text = _match_window(line.rstrip("\r\n"), compiled)
                         rows.append(f"{rel_path}:{line_num}: {line_text}")
                 return rows
             text = f.read()
@@ -909,12 +942,12 @@ class ToolDispatchMixin:
         """Return ``(ok, status, lines)``, or None when ripgrep is unusable."""
         from .search_hints import is_multiline_query
 
-        # A minified or lockfile match can be one enormous line; clip it.
         cmd = [rg_path, "--line-number", "--no-heading", "--color=never",
-               "--max-columns=500", "--max-columns-preview"]
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
+        multiline = not fixed and is_multiline_query(query)
         if fixed:
             cmd.append("--fixed-strings")
-        elif is_multiline_query(query):
+        elif multiline:
             # A query containing newlines can only match across lines.
             cmd.append("--multiline")
         if options.case_insensitive:
@@ -944,7 +977,42 @@ class ToolDispatchMixin:
         output = p.stdout or ""
         if p.returncode > 1:
             return False, "exception", f"ripgrep failed with code {p.returncode}: {output.strip()}"
-        return True, "success", [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        lines = [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        if not multiline and not options.files_only:
+            lines = self._window_clipped_rows(lines, query, paths, options, fixed)
+        return True, "success", lines
+
+    def _window_clipped_rows(
+        self, lines: list[str], query: str, paths: list[str],
+        options: SearchOptions, fixed: bool,
+    ) -> list[str]:
+        """Show the match on a line that ripgrep cut at the column cap.
+
+        ripgrep keeps the first columns, so a match further in was not shown.
+        """
+        try:
+            compiled = re.compile(re.escape(query) if fixed else query,
+                                  re.IGNORECASE if options.case_insensitive else 0)
+        except re.error:
+            return lines
+        # ripgrep leaves the path out when it searches one file.
+        only_file = paths[0] if len(paths) == 1 and paths[0] else ""
+        if only_file and not os.path.isfile(self._absolute_repo_path(only_file)):
+            only_file = ""
+        row_shape = _RG_FILE_MATCH_ROW if only_file else _RG_MATCH_ROW
+        out: list[str] = []
+        budget = _MAX_WINDOWED_ROWS
+        for row in lines:
+            m = row_shape.match(row) if budget and row.endswith(_RG_CLIP_MARK) else None
+            full = None
+            if m:
+                full = _read_line(self._absolute_repo_path(m.group(1) or only_file), int(m.group(2)))
+            if full is None or not compiled.search(full):
+                out.append(row)
+                continue
+            budget -= 1
+            out.append(f"{m.group(0)}{_match_window(full, compiled)}")
+        return out
 
     def _python_matching_lines(
         self, query: str, paths: list[str], max_results: int,
