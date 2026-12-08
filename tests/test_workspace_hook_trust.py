@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 from harness import hooks as hk
 from harness.workspace_hook_trust import (
@@ -56,9 +57,12 @@ def test_run_hooks_skips_stale_digest(tmp_path, monkeypatch):
     (tmp_path / "hooks.json").write_text(json.dumps(payload), encoding="utf-8")
 
     calls = []
+    me = threading.get_ident()
 
     def fake_run(cmd, **kwargs):
-        calls.append(cmd)
+        # The patch is process-wide: a git call from a thread of an earlier test is not a hook.
+        if threading.get_ident() == me:
+            calls.append(cmd)
         return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
     monkeypatch.setattr(hk.subprocess, "run", fake_run)

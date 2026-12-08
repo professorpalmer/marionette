@@ -291,6 +291,13 @@ async function press(element: Element) {
 }
 
 const cardInput = () => screen.getByTestId("quote-card").querySelector("textarea")!;
+const quoteButton = () => screen.getByRole("button", { name: "Quote" });
+
+/** A drag over the text, then a press on the Quote button that the selection shows. */
+async function quoteDrag(from: string, to: string) {
+  await drag(from, to);
+  await press(quoteButton());
+}
 const VIEW = { top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) };
 const TEXT = { ...VIEW, top: 100, bottom: 120, left: 10, right: 300, width: 290, height: 20, x: 10, y: 100 };
 
@@ -305,10 +312,47 @@ describe("quote reply card", () => {
     Range.prototype.getBoundingClientRect = rangeBox;
   });
 
-  it("opens for a selection in one message, with the quote and an input that has the cursor", async () => {
+  it("shows only a Quote button for a selection in one message, and leaves the focus and the selection alone", async () => {
+    render(<Feed />);
+    await drag("first", "first");
+    expect(screen.getByTestId("quote-offer")).toBeTruthy();
+    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(window.getSelection()?.toString()).toBe("first message text");
+    // A press on the button does not take the selection away from the page.
+    expect(fireEvent.mouseDown(quoteButton())).toBe(false);
+    expect(peekComposerQuotes("s")).toEqual([]);
+  });
+
+  it("closes the Quote button with no item and no card on a press elsewhere", async () => {
+    render(<Feed />);
+    await drag("first", "first");
+    // A press on text puts the caret there: the browser drops the selection.
+    window.getSelection()!.collapse(screen.getByTestId("settings").firstChild!, 0);
+    await press(screen.getByTestId("settings"));
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
+    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(peekComposerQuotes("s")).toEqual([]);
+  });
+
+  it("closes the Quote button on Escape, keeps the selection, and does not show it again for that selection", async () => {
+    render(<Feed />);
+    await drag("first", "first");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await frame();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
+    expect(window.getSelection()?.toString()).toBe("first message text");
+    fireEvent.mouseUp(screen.getByTestId("first"));
+    await frame();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
+    expect(peekComposerQuotes("s")).toEqual([]);
+  });
+
+  it("opens the card on Quote, with the quote and an input that has the cursor", async () => {
     render(<Feed />);
     expect(screen.queryByTestId("quote-card")).toBeNull();
-    await drag("first", "first");
+    await quoteDrag("first", "first");
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
     expect(screen.getByTestId("quote-card-preview").textContent).toBe("first message text");
     expect(cardInput().getAttribute("aria-label")).toBe("Reply to the quote");
     expect(document.activeElement).toBe(cardInput());
@@ -317,7 +361,7 @@ describe("quote reply card", () => {
 
   it("makes one item with the quote and the typed reply on Enter, closes, and gives the cursor to the message input", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "my reply to this" } });
     expect(fireEvent.keyDown(cardInput(), { key: "Enter" })).toBe(false);
     expect(items("s")).toEqual([{ quote: "first message text", reply: "my reply to this" }]);
@@ -327,7 +371,7 @@ describe("quote reply card", () => {
 
   it("stays open with its reply for a press in the card while the page keeps the selection", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "half a reply" } });
     // A browser that keeps the page selection while the input has the cursor: the selection is still the quoted text.
     const text = screen.getByTestId("first").querySelector("p")!.firstChild!;
@@ -343,9 +387,9 @@ describe("quote reply card", () => {
 
   it("makes an item with no reply on Enter in an empty input, and with the button", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.keyDown(cardInput(), { key: "Enter" });
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.click(screen.getByRole("button", { name: "Add to the message" }));
     expect(items("s")).toEqual([
       { quote: "first message text", reply: "" },
@@ -355,7 +399,7 @@ describe("quote reply card", () => {
 
   it("keeps a new line on Shift and Enter and makes no item", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     expect(fireEvent.keyDown(cardInput(), { key: "Enter", shiftKey: true })).toBe(true);
     expect(screen.getByTestId("quote-card")).toBeTruthy();
     expect(peekComposerQuotes("s")).toEqual([]);
@@ -363,7 +407,7 @@ describe("quote reply card", () => {
 
   it("does not submit on the Enter that ends an input method composition", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "\u65e5\u672c" } });
     expect(fireEvent.keyDown(cardInput(), { key: "Enter", keyCode: 229, isComposing: true })).toBe(true);
     expect(screen.getByTestId("quote-card")).toBeTruthy();
@@ -372,10 +416,10 @@ describe("quote reply card", () => {
 
   it("gives each of two selections its own reply", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "reply one" } });
     fireEvent.keyDown(cardInput(), { key: "Enter" });
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     expect(cardInput().value).toBe("");
     fireEvent.change(cardInput(), { target: { value: "reply two" } });
     fireEvent.keyDown(cardInput(), { key: "Enter" });
@@ -385,19 +429,19 @@ describe("quote reply card", () => {
     ]);
   });
 
-  it("does not open for a selection across two messages, in the composer, or outside a message", async () => {
+  it("shows no Quote button for a selection across two messages, in the composer, or outside a message", async () => {
     render(<Feed />);
     await drag("first", "second");
-    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
     await drag("composer-row", "composer-row");
-    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
     await drag("settings", "settings");
-    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
   });
 
   it("closes with no item on Escape, with the typed reply dropped and the text selected again", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "not wanted" } });
     fireEvent.keyDown(cardInput(), { key: "Escape" });
     await frame();
@@ -408,7 +452,7 @@ describe("quote reply card", () => {
 
   it("keeps a typed reply as an item when a press elsewhere closes the card", async () => {
     render(<Feed />);
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.change(cardInput(), { target: { value: "keep this" } });
     await press(screen.getByTestId("settings"));
     expect(screen.queryByTestId("quote-card")).toBeNull();
@@ -417,7 +461,7 @@ describe("quote reply card", () => {
 
   it("adds the item of a pressed-away card when the button is up, not while it is down", async () => {
     render(<Feed />);
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.change(cardInput(), { target: { value: "keep this" } });
     // A row that goes in during the press moves the transcript below the pointer of a new selection.
     fireEvent.mouseDown(screen.getByTestId("first"));
@@ -434,7 +478,7 @@ describe("quote reply card", () => {
     ["a change of the session", () => cleanup()],
   ])("adds the item of a pressed-away card at %s, when no release comes", async (_name, end) => {
     render(<Feed />);
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.change(cardInput(), { target: { value: "keep this" } });
     fireEvent.mouseDown(screen.getByTestId("settings"));
     await frame();
@@ -445,7 +489,7 @@ describe("quote reply card", () => {
 
   it("closes with no item on a press elsewhere when no reply is typed", async () => {
     render(<Feed />);
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.change(cardInput(), { target: { value: "  " } });
     await press(screen.getByTestId("settings"));
     expect(screen.queryByTestId("quote-card")).toBeNull();
@@ -454,7 +498,7 @@ describe("quote reply card", () => {
 
   it("stays open for a press inside the card", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "typed" } });
     await press(screen.getByTestId("quote-card-preview"));
     expect(screen.getByTestId("quote-card")).toBeTruthy();
@@ -464,9 +508,9 @@ describe("quote reply card", () => {
 
   it("opens the card of a new selection with an empty input, and keeps the typed reply of the old card as an item", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "for the first" } });
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.click(screen.getByTestId("second"));
     await frame();
     expect(screen.getByTestId("quote-card-preview").textContent).toBe("second message text");
@@ -476,15 +520,15 @@ describe("quote reply card", () => {
 
   it("replaces a card that has no reply with the card of a new selection, with no item", async () => {
     render(<Feed />);
-    await drag("first", "first");
-    await drag("second", "second");
+    await quoteDrag("first", "first");
+    await quoteDrag("second", "second");
     expect(screen.getByTestId("quote-card-preview").textContent).toBe("second message text");
     expect(peekComposerQuotes("s")).toEqual([]);
   });
 
   it("keeps a typed reply as an item of its session when the session changes", async () => {
     const view = render(<Feed sessionId="s" />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "typed before the switch" } });
     view.rerender(<Feed sessionId="other" />);
     await frame();
@@ -495,7 +539,7 @@ describe("quote reply card", () => {
 
   it("keeps a typed reply as an item when its message goes away", async () => {
     const view = render(<Feed />);
-    await drag("second", "second");
+    await quoteDrag("second", "second");
     fireEvent.change(cardInput(), { target: { value: "typed before the change" } });
     view.rerender(<Feed second={false} />);
     await frame();
@@ -506,7 +550,7 @@ describe("quote reply card", () => {
 
   it("closes a card with no reply when its text leaves the view, and keeps a card with a reply", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.change(cardInput(), { target: { value: "typed" } });
     Range.prototype.getBoundingClientRect = () => ({ ...TEXT, top: -50, bottom: -30, y: -50 });
     fireEvent.scroll(screen.getByTestId("host"));
@@ -521,7 +565,7 @@ describe("quote reply card", () => {
 
   it("stays open while its text is in the view during a scroll", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     Range.prototype.getBoundingClientRect = () => ({ ...TEXT, top: 300, bottom: 320, y: 300 });
     fireEvent.scroll(screen.getByTestId("host"));
     await frame();
@@ -530,20 +574,20 @@ describe("quote reply card", () => {
 
   it("opens again for a new drag over the text that Escape closed it for", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     fireEvent.keyDown(cardInput(), { key: "Escape" });
     await frame();
     expect(screen.queryByTestId("quote-card")).toBeNull();
     fireEvent.mouseUp(screen.getByTestId("first"));
     await frame();
-    expect(screen.queryByTestId("quote-card")).toBeNull();
+    expect(screen.queryByTestId("quote-offer")).toBeNull();
     await drag("first", "first");
-    expect(screen.getByTestId("quote-card")).toBeTruthy();
+    expect(screen.getByTestId("quote-offer")).toBeTruthy();
   });
 
   it("copies the quoted text when no text is selected in the input", async () => {
     render(<Feed />);
-    await drag("first", "first");
+    await quoteDrag("first", "first");
     const setData = vi.fn();
     fireEvent.copy(cardInput(), { clipboardData: { setData } });
     expect(setData).toHaveBeenCalledWith("text/plain", "first message text");
