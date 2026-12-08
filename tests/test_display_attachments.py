@@ -71,6 +71,22 @@ def test_sent_message_row_lists_its_attachments(session):  # noqa: F811
     assert [(a["kind"], a["name"]) for a in row["attachments"]] == [("image", "shot.png"), ("document", "notes.txt")]
 
 
+def test_sent_document_row_shows_the_typed_text_and_the_model_gets_the_file(session, monkeypatch):  # noqa: F811
+    from harness.stream_performance import StreamTimingAccumulator
+
+    svc = services(session)
+    _, doc = _files(svc)
+    receipt = session_input_store(session).admit(
+        "check these", documents=[{"path": str(doc), "name": "notes.txt"}], upload_root=svc.upload_dir)
+    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
+    list(session._prepare_user_turn("check these", None, False, StreamTimingAccumulator(), input_id=receipt["id"]))
+    row = session._display_transcript[-1]
+    assert row["text"] == "check these"
+    assert [a["name"] for a in row["attachments"]] == ["notes.txt"]
+    sent = str(session._history[-1]["content"])
+    assert "parser notes" in sent and "check these" in sent
+
+
 def test_rows_without_a_receipt_stay_plain(session):  # noqa: F811
     model = session.config.driver
     assert user_display_row(session, "hello", None) == {

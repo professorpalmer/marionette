@@ -1236,6 +1236,8 @@ class SendLoopMixin:
         """Retain and publish a user input before the model turn begins."""
         from .conversation import ConvEvent
 
+        # The display row shows what the user sent, not the document blocks that delivery adds.
+        sent_message = user_message
         if hasattr(self, '_queue_lock') and (input_id is not None or not getattr(self, '_auto_mode', False)):
             from .input_receipts import session_input_store, InputReceiptError
             try:
@@ -1332,7 +1334,7 @@ class SendLoopMixin:
                     if input_id not in ids:
                         ids.append(input_id)
                 from .input_receipts import user_display_row
-                self._display_transcript.append(user_display_row(self, user_message, input_id))
+                self._display_transcript.append(user_display_row(self, sent_message, input_id))
                 if input_id:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):
