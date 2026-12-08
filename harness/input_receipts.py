@@ -891,16 +891,17 @@ def user_display_row(session, text, input_id=None, *, steer=False):
             receipt = None
         if receipt is not None:
             original = str(receipt.get('original_text') or '').strip()
-            if steer and original:
-                row['text'] = without_layout_marks(original)
-            # The transcript reads from the marks which lines are quotes.
-            if any(mark in original for mark in LAYOUT_MARKS):
-                row['literal'] = original
             attachments = [
                 {'kind': a['kind'], 'name': a.get('name') or '', 'ref': a['ref']}
                 for a in receipt.get('attachments') or ()
                 if a.get('kind') in ('image', 'document')
             ]
+            # An image-only steer has no typed text: the row shows its attachments only.
+            if steer and (original or attachments):
+                row['text'] = without_layout_marks(original)
+            # The transcript reads from the marks which lines are quotes.
+            if any(mark in original for mark in LAYOUT_MARKS):
+                row['literal'] = original
             if attachments:
                 row['attachments'] = attachments
     if steer:

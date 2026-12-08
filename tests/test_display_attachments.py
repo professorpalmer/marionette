@@ -43,6 +43,22 @@ def test_steer_row_keeps_steer_chrome_original_text_and_attachments(session, mon
     assert ref.startswith("input:") and session_input_store(session).attachment(ref) == PNG
 
 
+def test_image_only_steer_row_shows_no_sidecar_transcription(session, monkeypatch):  # noqa: F811
+    svc = services(session)
+    image, _ = _files(svc)
+    monkeypatch.setattr("harness.vision.session_supports_native_images", lambda *_: False)
+    monkeypatch.setattr("harness.vision.transcribe_images",
+                        lambda paths: [type("R", (), {"text": "a login form", "error": None})()])
+    code, reply = post_session_steer({"text": "", "images": [str(image)]}, svc)
+    assert code == 200, reply
+    list(session._check_and_inject_steer())
+    row = session._display_transcript[-1]
+    assert row["steer"] is True
+    assert row["text"] == ""  # nothing was typed; the model alone gets the transcription
+    assert [a["name"] for a in row["attachments"]] == ["shot.png"]
+    assert "a login form" in str(session._history[-1]["content"])
+
+
 def test_sent_message_row_lists_its_attachments(session):  # noqa: F811
     svc = services(session)
     image, doc = _files(svc)
