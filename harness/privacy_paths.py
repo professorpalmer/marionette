@@ -28,10 +28,15 @@ def normalize_pattern(value: object) -> str:
     text = str(value or "").strip().replace("\\", "/")
     if not text or len(text) > _MAX_PATTERN_LEN or "\x00" in text:
         raise ValueError("forbidden pattern must be a nonempty path glob")
-    if text.startswith("/") or re.match(r"^[A-Za-z]:/", text):
+    if text.startswith("/"):
         raise ValueError("forbidden patterns are workspace-relative")
-    # The same spelling rule as the paths: "./.env" is ".env".
-    return posixpath.normpath(text)
+    # The same spelling rule as the paths: "./.env" is ".env". A trailing
+    # slash names a directory: "secrets/" is "secrets/**".
+    directory = text.endswith("/")
+    text = posixpath.normpath(text)
+    if text in (".", "..") or re.match(r"^[A-Za-z]:(/|$)", text):
+        raise ValueError("forbidden patterns are workspace-relative")
+    return text + "/**" if directory else text
 
 
 def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:

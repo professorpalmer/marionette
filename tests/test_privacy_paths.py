@@ -159,3 +159,19 @@ def test_patterns_with_other_spellings_still_refuse_the_file():
     assert forbidden_reason("/repo/.env", ["./.env"])
     assert forbidden_reason("/repo/config/prod.env", ["config//prod.env"])
     assert normalize_pattern("secrets/**") == "secrets/**"
+
+
+def test_a_directory_pattern_refuses_the_files_inside():
+    from harness.privacy_paths import forbidden_reason, normalize_pattern
+
+    assert normalize_pattern("secrets/") == "secrets/**"
+    assert forbidden_reason("/repo/secrets/key.txt", ["secrets/"])
+
+
+def test_a_pattern_that_normalizes_to_an_absolute_path_is_refused():
+    import pytest
+    from harness.privacy_paths import normalize_pattern
+
+    for bad in ("./C:/secrets/key.txt", "./", "C:/x"):
+        with pytest.raises(ValueError):
+            normalize_pattern(bad)
