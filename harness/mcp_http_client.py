@@ -39,7 +39,7 @@ from .web_tools import _PinnedIP
 
 # The TypeScript MCP SDK answers a request with an unknown session id with
 # HTTP 400 and JSON-RPC code -32000, not 404. Only these texts mean a lost
-# session; a plain 400 stays a request error.
+# session. A plain 400 stays a request error.
 _SESSION_GATE_CODE = -32000
 _SESSION_GATE_TEXTS = frozenset({
     "bad request: no valid session id provided",
