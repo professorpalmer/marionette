@@ -1,9 +1,11 @@
 /**
- * Highlight and quote: text selected in one message of the transcript opens a
- * small card at the selection. The card shows the quote and has an input for
+ * Highlight and quote: text selected in one message of the transcript shows a
+ * Quote button at the selection. The button takes no focus and the page keeps
+ * its selection, so a selection for a copy stays a plain selection. A press on
+ * Quote opens the reply card: the card shows the quote and has an input for
  * the reply. Enter puts the quote and its reply into the composer as one item.
  *
- * The card opens after the mouse button is up. A typed reply is never lost:
+ * The button shows after the mouse button is up. A typed reply is never lost:
  * when a press elsewhere, a new selection, a change of the message or a change
  * of the session closes the card, the quote and its reply go to the composer
  * as an item. A card with no reply closes with no item. Escape closes the card
@@ -14,7 +16,7 @@
  * can be the start of the next selection.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type RefObject } from "react";
-import { CornerDownLeft } from "lucide-react";
+import { CornerDownLeft, TextQuote } from "lucide-react";
 import { quotableRange, quotePreview, rangeSelectedText, rangeToQuoteText } from "../../lib/quoteText";
 import { FloatingBar, type FloatingBarClose } from "../ui/overlay";
 import { addComposerQuote } from "./composerDraftCache";
@@ -27,6 +29,8 @@ type Card = {
   /** The quoted text in the document. It stays correct when the selection goes away. */
   range: Range;
   quote: string;
+  /** `offer`: only the Quote button. `reply`: the card with the quote and the reply input. */
+  step: "offer" | "reply";
 };
 
 type Held = { quote: string; reply: string };
@@ -71,6 +75,10 @@ export default function QuoteReplyCard({
   // The open card and its reply, as the document listeners see them.
   const live = useRef<{ card: Card | null; reply: string }>({ card: null, reply: "" });
   live.current = { card, reply };
+  // The bar keeps the look of its last card while it closes.
+  const lastCard = useRef<Card | null>(null);
+  if (card) lastCard.current = card;
+  const shown = card ?? lastCard.current;
   // The selection that Escape closed the card for.
   const closedFor = useRef<Range | null>(null);
   // The item of a card that a press closed. It waits for the release of the button.
@@ -109,7 +117,7 @@ export default function QuoteReplyCard({
       dismiss();
       closedFor.current = null;
       setReply("");
-      setCard({ range: range.cloneRange(), quote });
+      setCard({ range: range.cloneRange(), quote, step: "offer" });
     };
     // A new selection starts: a drag over the same text is a new selection.
     const onSelectStart = (event: Event) => {
@@ -165,10 +173,13 @@ export default function QuoteReplyCard({
     };
   }, [card, feedRef, hostRef, dismiss]);
 
+  // The Quote button leaves the page selection as it is. The input of the card takes it.
+  const replyRange = card?.step === "reply" ? card.range : null;
   useEffect(() => {
-    paintHighlight(card?.range ?? null);
+    paintHighlight(replyRange);
+    if (replyRange) inputRef.current?.focus();
     return () => paintHighlight(null);
-  }, [card]);
+  }, [replyRange]);
 
   const anchor = useMemo(
     () => (card ? { getBoundingClientRect: () => card.range.getBoundingClientRect() } : null),
@@ -176,6 +187,11 @@ export default function QuoteReplyCard({
     [card, moved],
   );
 
+  /** Quote: the card opens with the quote and the reply input. */
+  const openReply = () => {
+    const open = live.current.card;
+    if (open) setCard({ ...open, step: "reply" });
+  };
   /** Escape: no item. The text is selected again, as before the card. */
   const cancel = () => {
     const open = live.current.card;
@@ -217,6 +233,31 @@ export default function QuoteReplyCard({
     event.clipboardData.setData("text/plain", rangeSelectedText(card.range));
   };
 
+  if (shown?.step === "offer") {
+    return (
+      <FloatingBar
+        anchor={anchor}
+        onClose={close}
+        label="Selection"
+        boundary={hostRef.current}
+        align="center"
+        testId="quote-offer"
+        className="flex items-center rounded-lg border border-edge2 bg-panel p-0.5 shadow-lg shadow-black/30 select-none"
+      >
+        <button
+          type="button"
+          // The page keeps its selection while the pointer is on the button.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={openReply}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-ui-12 text-txt hover:bg-panel2 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+        >
+          <TextQuote size={13} aria-hidden />
+          Quote
+        </button>
+      </FloatingBar>
+    );
+  }
+
   return (
     <FloatingBar
       anchor={anchor}
@@ -224,16 +265,15 @@ export default function QuoteReplyCard({
       label="Reply to the selected text"
       boundary={hostRef.current}
       align="center"
-      initialFocus={inputRef}
       testId="quote-card"
       className="flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-xl border border-edge2 bg-panel p-2.5 shadow-lg shadow-black/30"
     >
       <p
         data-testid="quote-card-preview"
-        title={card?.quote}
+        title={shown?.quote}
         className="line-clamp-2 break-words border-l-2 border-edge2 pl-2 text-ui-12 leading-snug text-muted select-none"
       >
-        {card ? quotePreview(card.quote) : ""}
+        {shown ? quotePreview(shown.quote) : ""}
       </p>
       <div className="flex items-end gap-1.5">
         <textarea
