@@ -125,3 +125,12 @@ def test_privacy_api_set_add_remove(tmp_path, monkeypatch):
 
     code, payload = post_privacy({"action": "set", "patterns": "nope"}, svc)
     assert code == 400
+
+
+def test_directory_glob_refuses_an_absolute_path_under_the_directory():
+    from harness.privacy_paths import forbidden_reason
+
+    for pattern in ("secrets/**", "secrets/*"):
+        assert forbidden_reason("/repo/secrets/key.txt", [pattern])
+        assert forbidden_reason("C:\\repo\\secrets\\key.txt", [pattern])
+        assert forbidden_reason("/repo/src/key.txt", [pattern]) is None

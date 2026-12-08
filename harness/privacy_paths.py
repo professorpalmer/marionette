@@ -106,6 +106,11 @@ def _candidate_names(path: str) -> List[str]:
     names = [raw, base]
     if raw.startswith("./"):
         names.append(raw[2:])
+    # The patterns are workspace-relative and callers pass absolute paths:
+    # each tail of the path is a candidate, so "secrets/**" refuses
+    # /repo/secrets/key.txt. A tail can only refuse more, never less.
+    parts = raw.split("/")
+    names.extend("/".join(parts[i:]) for i in range(1, len(parts) - 1))
     return [name for name in names if name]
 
 

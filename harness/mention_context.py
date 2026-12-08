@@ -270,7 +270,9 @@ def read_file_mention(
         ), 0
     from .privacy_paths import refuse_path
 
-    denied = None if data is not None else refuse_path(file_path, state_dir=state_dir)
+    # A sealed attachment has no readable path on disk: its name is checked.
+    denied = refuse_path(token, state_dir=state_dir) or (
+        None if data is not None else refuse_path(file_path, state_dir=state_dir))
     if denied:
         return format_file_mention_skip(token, reason=denied), 0
     try:
@@ -285,8 +287,11 @@ def read_file_mention(
             with open(file_path, "rb") as fh:
                 raw = fh.read(read_cap)
         truncated = file_size > read_cap
-        content = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(raw, final=not truncated)
-        bytes_read = len(content.encode("utf-8"))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        content = decoder.decode(raw, final=not truncated)
+        # Count the file bytes shown, not the re-encoded text: each invalid
+        # byte becomes a 3-byte U+FFFD.
+        bytes_read = len(raw) - len(decoder.getstate()[0])
         if not truncated:
             return format_file_mention_block(
                 token,

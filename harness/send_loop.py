@@ -1149,7 +1149,10 @@ class SendLoopMixin:
                 if path and os.path.isfile(os.path.join(repo, path)):
                     return path, int(number.group(1))
             m = hit_re.search(line)
-            return (m.group(1), int(m.group(2))) if m else None
+            # Text such as localhost:8001 is not a hit: the path must exist.
+            if m and os.path.isfile(os.path.join(repo, m.group(1))):
+                return m.group(1), int(m.group(2))
+            return None
 
         seen: set = set()
         hits: list[tuple[str, int]] = []

@@ -243,3 +243,24 @@ def test_read_file_mention_caps_bytes_not_characters():
             assert added <= 50 * 1024
             assert f"showing first {added} of 60000 bytes" in block
             assert "�" not in block
+
+
+def test_read_file_mention_counts_file_bytes_for_invalid_utf8():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "latin.txt")
+        with open(path, "wb") as fh:
+            fh.write(b"\xe9" * 60000)
+        block, added = read_file_mention(path, "latin.txt", total_size=0)
+        assert 50 * 1024 - 4 < added <= 50 * 1024
+        assert f"showing first {added} of 60000 bytes" in block
+
+
+def test_read_file_mention_refuses_a_forbidden_name_with_sealed_data():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        from harness.privacy_paths import save_forbidden_patterns
+
+        save_forbidden_patterns(["*.pem"], state_dir=tmpdir)
+        block, added = read_file_mention(
+            os.path.join(tmpdir, "blob"), "prod.pem", total_size=0, state_dir=tmpdir, data=b"PRIVATE KEY\n")
+        assert added == 0
+        assert "PRIVATE KEY" not in block

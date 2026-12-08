@@ -156,3 +156,33 @@ def test_get_codegraph_context_skips_a_file_the_privacy_rules_refuse(tmp_path, m
     block = sess._get_codegraph_context("API_KEY")
     assert "VISIBLE = 1" in block
     assert "TOP-SECRET" not in block
+
+
+def test_get_codegraph_context_honors_a_directory_glob(tmp_path, monkeypatch):
+    from harness.privacy_paths import save_forbidden_patterns
+
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "keys.py").write_text("API_KEY = 'TOP-SECRET'\n")
+    state = tmp_path / "state"
+    state.mkdir()
+    save_forbidden_patterns(["secrets/*"], state_dir=str(state))
+
+    class _FakeCompleted:
+        returncode = 0
+        stdout = "secrets/keys.py:1  API_KEY\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _FakeCompleted())
+    sess = _make_session(str(tmp_path))
+    sess.state_dir = str(state)
+    assert "TOP-SECRET" not in sess._get_codegraph_context("API_KEY")
+
+
+def test_get_codegraph_context_text_with_a_port_is_not_a_hit(tmp_path, monkeypatch):
+    (tmp_path / "mod.py").write_text("REAL = 1\n")
+
+    class _FakeCompleted:
+        returncode = 0
+        stdout = "".join(f'  url = "http://localhost:800{i}"\n' for i in range(5)) + "mod.py:1  REAL\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _FakeCompleted())
+    assert "REAL = 1" in _make_session(str(tmp_path))._get_codegraph_context("REAL")
