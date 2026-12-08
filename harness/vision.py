@@ -48,7 +48,17 @@ class VisionResult:
     error: Optional[str] = None
 
 
-def _media_type(path: str) -> str:
+def _media_type(path: str, data: bytes = b"") -> str:
+    """The image type that *data* holds, else the type that the name gives.
+
+    A file name can lie (a JPEG saved as ``shot.png``), and a provider refuses
+    an image whose bytes do not match the stated type.
+    """
+    from .image_fit import sniff_image_type
+
+    sniffed = sniff_image_type(data)
+    if sniffed:
+        return sniffed
     p = path.lower()
     if p.endswith(".png"): return "image/png"
     if p.endswith((".jpg", ".jpeg")): return "image/jpeg"
@@ -62,7 +72,7 @@ def _read_data_url(image_path: str) -> str:
     from .seal import read_file
 
     raw = read_file(image_path)
-    fitted = fit_image_bytes(raw, _media_type(image_path))
+    fitted = fit_image_bytes(raw, _media_type(image_path, raw))
     if fitted is None:
         raise ValueError(image_too_large_text(len(raw), os.path.basename(image_path)))
     data, media_type = fitted
@@ -213,7 +223,8 @@ class AnthropicVisionSidecar:
     def transcribe(self, image_path: str) -> VisionResult:
         from .seal import read_file
 
-        b64 = base64.b64encode(read_file(image_path)).decode()
+        raw = read_file(image_path)
+        b64 = base64.b64encode(raw).decode()
         body = {
             "model": self.model,
             "max_tokens": 800,
@@ -223,7 +234,7 @@ class AnthropicVisionSidecar:
                     {"type": "text", "text": _VLM_PROMPT},
                     {"type": "image", "source": {
                         "type": "base64",
-                        "media_type": _media_type(image_path),
+                        "media_type": _media_type(image_path, raw),
                         "data": b64,
                     }},
                 ],

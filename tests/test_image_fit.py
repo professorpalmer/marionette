@@ -117,3 +117,49 @@ def test_refused_image_request_does_not_inflate_the_prompt_clock(monkeypatch):
     # Before: len(prompt) // 4, about 3.5M tokens for a 14 MB image.
     assert session._tokens_in == len("ask ") // 4 + IMAGE_TOKEN_ESTIMATE
     assert session._last_prompt_tokens == session._tokens_in
+
+
+_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+_GIF = b"GIF89a\x01\x00\x01\x00\x00\x00\x00;"
+_WEBP = b"RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00"
+
+
+@pytest.mark.parametrize("data,kind", [
+    (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "image/png"),
+    (_JPEG, "image/jpeg"),
+    (_GIF, "image/gif"),
+    (_WEBP, "image/webp"),
+    (b"BM\x00\x00", None),
+    (b"", None),
+])
+def test_the_bytes_name_the_image_type(data, kind):
+    assert image_fit.sniff_image_type(data) == kind
+
+
+def test_a_jpeg_named_png_is_sent_as_a_jpeg(tmp_path):
+    from harness.vision import _read_data_url
+
+    path = tmp_path / "shot.png"
+    path.write_bytes(_JPEG)
+    assert _read_data_url(str(path)).startswith("data:image/jpeg;base64,")
+
+
+def test_a_file_name_still_names_a_type_that_the_bytes_do_not_show(tmp_path):
+    from harness.vision import _media_type
+
+    assert _media_type("photo.webp", b"not an image") == "image/webp"
+
+
+def test_a_history_image_with_the_wrong_stated_type_gets_the_type_of_its_bytes():
+    history = [_row("data:image/png;base64," + base64.b64encode(_JPEG).decode())]
+    assert fit_history_images(history) == 1
+    url = history[0]["content"][1]["image_url"]["url"]
+    assert url == "data:image/jpeg;base64," + base64.b64encode(_JPEG).decode()
+    assert fit_history_images(history) == 0
+
+
+def test_a_history_image_with_the_right_stated_type_is_not_changed():
+    url = "data:image/gif;base64," + base64.b64encode(_GIF).decode()
+    history = [_row(url)]
+    assert fit_history_images(history) == 0
+    assert history[0]["content"][1]["image_url"]["url"] == url
