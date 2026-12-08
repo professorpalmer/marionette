@@ -610,7 +610,7 @@ export default function ComposerDock({
                 {editingIndex !== null && (
                   <button
                     type="button"
-                    disabled={editBusy || !input.trim()}
+                    disabled={editBusy || !(input.trim() || quotes.length > 0)}
                     onClick={() => send()}
                     className="text-accent hover:text-txt transition font-semibold text-ui-10 px-1.5 py-0.5 rounded border border-accent/40 bg-accent/10 hover:bg-accent/20 disabled:opacity-50"
                     title="Wipe back to this message and run the edited prompt"
@@ -1037,7 +1037,7 @@ export default function ComposerDock({
             </div>
           )}
 
-          <ComposerQuoteStack sessionId={sessionId} />
+          <ComposerQuoteStack sessionId={sessionId} inputRef={taRef} />
 
           <textarea ref={taRef} value={input} disabled={editBusy} readOnly={dictation.active}
             aria-label="Message"

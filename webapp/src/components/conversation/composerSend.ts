@@ -7,6 +7,7 @@ import type { CommandPaletteActionId } from "../../lib/commandPalette";
 import { isPilotMouthBusy } from "./runnersBusy";
 import type { InputDocument, ReasoningEffort } from "../../lib/api";
 import type { Item, SteerItem } from "../TranscriptList";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 import { appendCompaction } from "./streamApply";
 
 export type PilotSetupGate =
@@ -203,6 +204,8 @@ export function steerResultChrome(opts: {
  *  Carries what was attached so the row matches what was sent. */
 export function steerTranscriptItem(opts: {
   text: string;
+  /** The literal text of the input. The row keeps it only when it has layout marks. */
+  literal?: string;
   chrome: "steer" | "queue" | "interrupt";
   images?: SteerItem["images"];
   documents?: SteerItem["documents"];
@@ -211,6 +214,7 @@ export function steerTranscriptItem(opts: {
   return {
     kind: "steer",
     text: opts.text,
+    ...(opts.literal && hasLayoutMarks(opts.literal) ? { literal: opts.literal } : {}),
     ...(opts.chrome === "interrupt" ? { mode: "interrupt" as const } : {}),
     ...(opts.images?.length ? { images: opts.images } : {}),
     ...(opts.documents?.length ? { documents: opts.documents } : {}),

@@ -10,7 +10,7 @@
 import { layout, prepare, type PreparedText } from "@chenglou/pretext";
 import type { GroupedItem, Msg } from "../TranscriptList";
 import { isWorkingEllipsisFallback } from "../../lib/turnProgress";
-import { startsWithQuote } from "../../lib/quoteText";
+import { startsWithQuote } from "../../lib/quotedInput";
 import { isAssistantStatusOnly } from "./thinkingToolPrep";
 import { MONO_STACK, SANS_STACK } from "../../lib/fontStacks";
 
@@ -178,7 +178,7 @@ export function rowNeedsDomMeasure(item: GroupedItem): boolean {
       return false;
     }
     case "steer":
-      return Boolean(item.images?.length || item.documents?.length);
+      return Boolean(item.images?.length || item.documents?.length) || startsWithQuote(item.text);
     case "activity_group":
     case "turn_work":
     case "turn_changes":

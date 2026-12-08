@@ -1149,7 +1149,10 @@ class SendLoopMixin:
                 if path and os.path.isfile(os.path.join(repo, path)):
                     return path, int(number.group(1))
             m = hit_re.search(line)
-            return (m.group(1), int(m.group(2))) if m else None
+            # Text such as localhost:8001 is not a hit: the path must exist.
+            if m and os.path.isfile(os.path.join(repo, m.group(1))):
+                return m.group(1), int(m.group(2))
+            return None
 
         seen: set = set()
         hits: list[tuple[str, int]] = []
@@ -1173,6 +1176,10 @@ class SendLoopMixin:
             try:
                 abs_path = path if os.path.isabs(path) else os.path.join(repo, path)
                 if not is_safe_path(abs_path, repo):
+                    continue
+                from .privacy_paths import refuse_path
+
+                if refuse_path(abs_path, state_dir=getattr(self, "state_dir", None)):
                     continue
                 with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
                     lines = fh.readlines()
@@ -1236,14 +1243,20 @@ class SendLoopMixin:
         """Retain and publish a user input before the model turn begins."""
         from .conversation import ConvEvent
 
+        # What the user sent, without the document blocks and referenced
+        # files that delivery adds. The model gets the delivery text; each
+        # read of the user's intent (row, budget, depth, context) gets this.
+        sent_message = user_message
         if hasattr(self, '_queue_lock') and (input_id is not None or not getattr(self, '_auto_mode', False)):
-            from .input_receipts import session_input_store, InputReceiptError
+            from .input_receipts import session_input_store, InputReceiptError, without_layout_marks
             try:
                 receipts = session_input_store(self)
                 if input_id is None:
                     input_id = receipts.admit(user_message, images=images,
                         upload_root=getattr(self, '_input_upload_root', None))['id']
                 receipts.prepare_delivery(input_id, handoff_token=handoff_token)
+                receipt = receipts.get(input_id)
+                sent_message = without_layout_marks(str(receipt.get('delivery_text', receipt['original_text']) or ''))
                 user_message, images = receipts.delivery_content(input_id, user_message)
             except InputReceiptError as exc:
                 yield ConvEvent('error', exc.payload())
@@ -1262,14 +1275,14 @@ class SendLoopMixin:
         reset_fresh_turn_state(self)
         yield from yield_timed_phase(
             timing, "task_profile",
-            emit_turn_task_profile(self, user_message),
+            emit_turn_task_profile(self, sent_message),
         )
         try:
             from .turn_budget import turn_budget_enabled
 
             if turn_budget_enabled():
                 self._turn_budget = self._turn_economy.parse_output_directive(
-                    user_message
+                    sent_message
                 )
         except Exception:
             pass
@@ -1281,16 +1294,16 @@ class SendLoopMixin:
         if self._resolve_append_only():
             with timed_phase(timing, "user_append"):
                 processed_message = self._append_turn_context_trailer(
-                    processed_message, user_message, timing,
+                    processed_message, sent_message, timing,
                 )
         else:
             from .task_profile import is_conversational_followup
 
-            if is_conversational_followup(user_message):
+            if is_conversational_followup(sent_message):
                 from .pilot_guards import swarm_policy_turn_note
 
                 processed_message += (
-                    self._TURN_CONTEXT_TRAILER + swarm_policy_turn_note(user_message)
+                    self._TURN_CONTEXT_TRAILER + swarm_policy_turn_note(sent_message)
                 )
 
         if plan:
@@ -1332,7 +1345,7 @@ class SendLoopMixin:
                     if input_id not in ids:
                         ids.append(input_id)
                 from .input_receipts import user_display_row
-                self._display_transcript.append(user_display_row(self, user_message, input_id))
+                self._display_transcript.append(user_display_row(self, sent_message, input_id))
                 if input_id:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):
@@ -1350,7 +1363,7 @@ class SendLoopMixin:
         # so the driver sees the most relevant code BEFORE it starts calling tools.
         # Skip for no_delegation worker sessions (they run in a fresh worktree with
         # no CodeGraph index). Degrades to a no-op when codegraph is unavailable.
-        _skip_cg, _ = profile_skips_auto_inject(self, user_message)
+        _skip_cg, _ = profile_skips_auto_inject(self, sent_message)
         if (
             not getattr(self.config, "no_delegation", False)
             and not self._resolve_append_only()
@@ -1366,12 +1379,19 @@ class SendLoopMixin:
                 # A `codegraph search` subprocess: bounded like the other
                 # pre-request lookups, left out when it is late.
                 cg_context = _turn_context_result(
-                    _submit_turn_context(self._get_codegraph_context, working_query(self, user_message)),
+                    _submit_turn_context(self._get_codegraph_context, working_query(self, sent_message)),
                     time.monotonic() + TURN_CONTEXT_BUDGET_S,
                 )
                 if cg_context:
-                    self._history.append({"role": "user", "content": cg_context})
-        return user_message
+                    # One user row for the turn: see the alternation note above.
+                    if self._history and self._history[-1].get("role") == "user":
+                        from .vision import merge_user_contents
+                        self._history[-1]["content"] = merge_user_contents(
+                            self._history[-1].get("content"), cg_context,
+                        )
+                    else:
+                        self._history.append({"role": "user", "content": cg_context})
+        return sent_message
 
     def _send_locked_inner(self, user_message: str, images: Optional[list] = None, plan: bool = False, resume: bool = False, *, input_id=None, handoff_token=None) -> Iterator[ConvEvent]:
         from .conversation import (

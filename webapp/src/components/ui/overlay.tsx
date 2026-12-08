@@ -3,7 +3,7 @@
  * return; call sites only paint with tokens. Do not add document listeners for
  * these behaviors anywhere else.
  */
-import type { ComponentProps, KeyboardEvent, ReactNode, RefObject } from "react";
+import { useEffect, useRef, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
@@ -143,41 +143,88 @@ export function pointAnchor(x: number, y: number) {
 
 type BarAnchor = { getBoundingClientRect: () => DOMRect };
 
+/** Why a floating bar closes: Escape, a press outside it, or a different cause (focus went away). */
+export type FloatingBarClose = "escape" | "press" | "other";
+
 export type FloatingBarProps = {
   /** The box the bar sits at, for example a text selection. Null: closed. */
   anchor: BarAnchor | null;
   /** Escape or a press outside the bar. */
-  onClose: () => void;
+  onClose: (cause: FloatingBarClose) => void;
   label: string;
   children: ReactNode;
   className?: string;
   /** The bar stays inside this element. */
   boundary?: Element | null;
+  /** Where the bar sits along the top edge of the anchor. */
+  align?: "start" | "center" | "end";
+  /** The element that gets focus when the bar opens. Omit: the bar takes no focus. */
+  initialFocus?: RefObject<HTMLElement | null>;
+  /** The element that gets focus when Escape closes the bar. Omit: focus stays. */
+  finalFocus?: FinalFocus;
   testId?: string;
 };
 
 /**
- * A small bar above the end of a virtual anchor. It does not take focus, so
- * the page keeps its selection and its focused field.
+ * A small bar or card above a virtual anchor. With no `initialFocus` it does
+ * not take focus, so the page keeps its selection and its focused field. The
+ * bar stays inside its boundary when the anchor scrolls out of it.
+ *
+ * The anchor is often a text selection, and a press starts the next selection.
+ * Thus the bar closes when a press starts outside it, not at the click that
+ * ends the press: that click comes after the bar of the new selection is open.
  */
-export function FloatingBar({ anchor, onClose, label, children, className, boundary, testId }: FloatingBarProps) {
+export function FloatingBar({
+  anchor,
+  onClose,
+  label,
+  children,
+  className,
+  boundary,
+  align = "end",
+  initialFocus,
+  finalFocus,
+  testId,
+}: FloatingBarProps) {
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const open = anchor !== null;
+  useEffect(() => {
+    if (!open) return;
+    const onPress = (event: MouseEvent) => {
+      if (event.target instanceof Node && popupRef.current?.contains(event.target)) return;
+      closeRef.current("press");
+    };
+    document.addEventListener("mousedown", onPress, true);
+    return () => document.removeEventListener("mousedown", onPress, true);
+  }, [open]);
   return (
-    <Popover.Root open={anchor !== null} onOpenChange={(next) => { if (!next) onClose(); }}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(next, details) => {
+        // The press listener above owns the close for a press outside the bar.
+        if (next || details.reason === "outside-press") return;
+        onClose(details.reason === "escape-key" ? "escape" : "other");
+      }}
+    >
       <Popover.Portal>
         <Popover.Positioner
           className="z-50 outline-none"
           side="top"
-          align="end"
+          align={align}
           sideOffset={6}
           anchor={anchor}
           collisionBoundary={boundary ?? undefined}
+          sticky
         >
           <Popover.Popup
+            ref={popupRef}
             aria-label={label}
             className={className}
             data-testid={testId}
-            initialFocus={false}
-            finalFocus={false}
+            initialFocus={initialFocus ?? false}
+            finalFocus={finalFocus ?? false}
           >
             {children}
           </Popover.Popup>

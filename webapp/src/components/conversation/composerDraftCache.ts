@@ -7,22 +7,49 @@
  * localStorage is plain text. A draft of an encrypted session, or of a session
  * that no session list named yet, stays in memory only.
  *
- * A draft is the typed text and the quote chips. The typed text lives in
- * React state and comes here on a switch or a pause. The quotes live here,
- * so a session switch needs no code for them.
+ * A draft is the typed text and the quote items. A quote item is a quote from
+ * the transcript with the reply that belongs to it. The typed text lives in
+ * React state and comes here on a switch or a pause. The quote items live
+ * here, so a session switch needs no code for them.
  */
+import { normalQuoteItem, type QuoteItem } from "../../lib/quotedInput";
 
 const STORE_KEY = "marionette.composerDrafts.v1";
 const MAX_STORED_DRAFTS = 100;
 const MAX_STORED_CHARS = 100_000;
 
-type StoredDraft = { text: string; at: number; quotes?: string[] };
+const REPLY_STORE_DELAY_MS = 300;
+
+/** A quote item of the composer. The id is for this page only: it is not stored. */
+export type ComposerQuote = QuoteItem & { id: string };
+
+type StoredDraft = { text: string; at: number; quotes: readonly QuoteItem[] };
 type StoredDrafts = Record<string, StoredDraft>;
 
-const NO_QUOTES: readonly string[] = [];
+const NO_QUOTES: readonly ComposerQuote[] = [];
 
 const composerDraftBySessionId = new Map<string, string>();
-const composerQuotesBySessionId = new Map<string, readonly string[]>();
+const composerQuotesBySessionId = new Map<string, readonly ComposerQuote[]>();
+const replyStoreTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let nextQuoteId = 1;
+
+/**
+ * A stored quote. v0.9.703 stored each quote chip as a string: it is an item
+ * with no reply.
+ */
+function storedQuote(value: unknown): QuoteItem | null {
+  if (typeof value === "string") return normalQuoteItem(value, "");
+  if (!value || typeof value !== "object") return null;
+  const quote: unknown = "quote" in value ? value.quote : undefined;
+  const reply: unknown = "reply" in value ? value.reply : undefined;
+  if (typeof quote !== "string") return null;
+  return normalQuoteItem(quote, typeof reply === "string" ? reply : "");
+}
+
+function withId(item: QuoteItem): ComposerQuote {
+  nextQuoteId += 1;
+  return { id: `q${nextQuoteId}`, quote: item.quote, reply: item.reply };
+}
 const quoteListeners = new Set<() => void>();
 const plainSessionIds = new Set<string>();
 
@@ -33,10 +60,11 @@ function readStore(): StoredDrafts {
     const drafts: StoredDrafts = {};
     for (const [id, entry] of Object.entries(parsed)) {
       if (entry && typeof entry.text === "string" && typeof entry.at === "number") {
-        const quotes: unknown = entry.quotes;
-        drafts[id] = Array.isArray(quotes) && quotes.length > 0 && quotes.every((quote) => typeof quote === "string")
-          ? { text: entry.text, at: entry.at, quotes }
-          : { text: entry.text, at: entry.at };
+        const held: unknown = entry.quotes;
+        const quotes = Array.isArray(held)
+          ? held.map(storedQuote).filter((quote): quote is QuoteItem => quote !== null)
+          : [];
+        drafts[id] = { text: entry.text, at: entry.at, quotes };
       }
     }
     return drafts;
@@ -62,21 +90,38 @@ function store(sessionId: string) {
   const drafts = readStore();
   const held = drafts[sessionId];
   const text = composerDraftBySessionId.get(sessionId) ?? held?.text ?? "";
-  const quotes = composerQuotesBySessionId.get(sessionId) ?? held?.quotes ?? NO_QUOTES;
-  const size = quotes.reduce((sum, quote) => sum + quote.length, text.length);
+  const quotes: readonly QuoteItem[] = composerQuotesBySessionId.get(sessionId) ?? held?.quotes ?? [];
+  const size = quotes.reduce((sum, item) => sum + item.quote.length + item.reply.length, text.length);
   const keep = (text.trim().length > 0 || quotes.length > 0) && size <= MAX_STORED_CHARS;
   if (!keep && !held) return;
-  if (keep) drafts[sessionId] = quotes.length > 0 ? { text, at: Date.now(), quotes: [...quotes] } : { text, at: Date.now() };
+  if (keep) drafts[sessionId] = { text, at: Date.now(), quotes: quotes.map(({ quote, reply }) => ({ quote, reply })) };
   else delete drafts[sessionId];
   writeStore(drafts);
 }
 
 function unstore(sessionId: string) {
+  cancelReplyStore(sessionId);
   const drafts = readStore();
   if (!(sessionId in drafts)) return;
   delete drafts[sessionId];
   writeStore(drafts);
 }
+
+function cancelReplyStore(key: string) {
+  const timer = replyStoreTimers.get(key);
+  if (timer !== undefined) clearTimeout(timer);
+  replyStoreTimers.delete(key);
+}
+
+/** Write each reply that waits for its pause. A page that goes away calls this. */
+export function flushComposerQuoteStore() {
+  for (const key of Array.from(replyStoreTimers.keys())) {
+    cancelReplyStore(key);
+    if (plainSessionIds.has(key)) store(key);
+  }
+}
+
+if (typeof window !== "undefined") window.addEventListener("pagehide", flushComposerQuoteStore);
 
 function quotesChanged() {
   for (const listener of quoteListeners) listener();
@@ -94,6 +139,7 @@ export function clearComposerDraftCache() {
 
 /** Test helper: drop the memory copy only, as a reload does. */
 export function forgetComposerDraftMemory() {
+  for (const key of Array.from(replyStoreTimers.keys())) cancelReplyStore(key);
   composerDraftBySessionId.clear();
   composerQuotesBySessionId.clear();
   plainSessionIds.clear();
@@ -142,37 +188,61 @@ function quoteKey(sessionId: string): string {
 }
 
 /**
- * The quote chips of a session, in the order of the clicks. The same array
- * comes back until the quotes change, so it can be a store snapshot.
+ * The quote items of a session, in the order made. The same array comes back
+ * until the items change, so it can be a store snapshot.
  */
-export function peekComposerQuotes(sessionId: string): readonly string[] {
+export function peekComposerQuotes(sessionId: string): readonly ComposerQuote[] {
   const key = quoteKey(sessionId);
   const held = composerQuotesBySessionId.get(key);
   if (held) return held;
-  const stored = readStore()[key]?.quotes ?? NO_QUOTES;
-  composerQuotesBySessionId.set(key, stored);
-  return stored;
+  const stored = readStore()[key]?.quotes;
+  const quotes = stored?.length ? stored.map(withId) : NO_QUOTES;
+  composerQuotesBySessionId.set(key, quotes);
+  return quotes;
 }
 
-function writeComposerQuotes(sessionId: string, quotes: readonly string[]) {
+function writeComposerQuotes(sessionId: string, quotes: readonly ComposerQuote[], soon = false) {
   const key = quoteKey(sessionId);
   composerQuotesBySessionId.set(key, quotes.length > 0 ? quotes : NO_QUOTES);
-  if (plainSessionIds.has(key)) store(key);
+  cancelReplyStore(key);
+  if (plainSessionIds.has(key)) {
+    if (soon) {
+      replyStoreTimers.set(key, setTimeout(() => {
+        replyStoreTimers.delete(key);
+        if (plainSessionIds.has(key)) store(key);
+      }, REPLY_STORE_DELAY_MS));
+    } else {
+      store(key);
+    }
+  }
   quotesChanged();
 }
 
-/** Add a quote after the others. Blank text and a quote already there do nothing. */
-export function addComposerQuote(sessionId: string, quote: string) {
-  const text = quote.trim();
+/**
+ * Add a quote with its reply after the other items. A blank quote, and an item
+ * with the same quote and the same reply, do nothing.
+ */
+export function addComposerQuote(sessionId: string, quote: string, reply: string) {
+  const item = normalQuoteItem(quote, reply);
   const quotes = peekComposerQuotes(sessionId);
-  if (!text || quotes.includes(text)) return;
-  writeComposerQuotes(sessionId, [...quotes, text]);
+  if (!item || quotes.some((held) => held.quote === item.quote && held.reply.trim() === item.reply.trim())) return;
+  writeComposerQuotes(sessionId, [...quotes, withId(item)]);
 }
 
-/** Remove quotes: one chip that was closed, or the quotes that a send carried. */
-export function dropComposerQuotes(sessionId: string, gone: readonly string[]) {
+/** The reply of one item changed in the composer. The store gets it after a pause. */
+export function setComposerQuoteReply(sessionId: string, id: string, reply: string) {
   const quotes = peekComposerQuotes(sessionId);
-  const left = quotes.filter((quote) => !gone.includes(quote));
+  if (!quotes.some((item) => item.id === id && item.reply !== reply)) return;
+  writeComposerQuotes(sessionId, quotes.map((item) => (item.id === id ? { ...item, reply } : item)), true);
+}
+
+/**
+ * Remove items: one that was closed, or the items that a send carried. An item
+ * whose reply changed after the send took it stays, as changed typed text does.
+ */
+export function dropComposerQuotes(sessionId: string, gone: readonly ComposerQuote[]) {
+  const quotes = peekComposerQuotes(sessionId);
+  const left = quotes.filter((item) => !gone.some((sent) => sent.id === item.id && sent.reply === item.reply));
   if (left.length !== quotes.length) writeComposerQuotes(sessionId, left);
 }
 
@@ -180,11 +250,22 @@ export function clearComposerQuotes(sessionId: string) {
   if (peekComposerQuotes(sessionId).length > 0) writeComposerQuotes(sessionId, NO_QUOTES);
 }
 
-/** Put a whole chip list in place: the chips that an edit set aside come back this way. */
-export function setComposerQuotes(sessionId: string, quotes: readonly string[]) {
+/** Put a whole item list in place: the items that an edit set aside come back this way. */
+export function setComposerQuotes(sessionId: string, quotes: readonly ComposerQuote[]) {
   const held = peekComposerQuotes(sessionId);
-  if (held.length === quotes.length && held.every((quote, n) => quote === quotes[n])) return;
+  const same = held.length === quotes.length
+    && held.every((item, n) => item.id === quotes[n].id && item.reply === quotes[n].reply && item.quote === quotes[n].quote);
+  if (!same) writeComposerQuotes(sessionId, quotes);
+}
+
+/**
+ * Replace the items with the items of a sent message that an edit opens. The
+ * new items come back, each with its id.
+ */
+export function loadComposerQuotes(sessionId: string, items: readonly QuoteItem[]): readonly ComposerQuote[] {
+  const quotes = items.map(withId);
   writeComposerQuotes(sessionId, quotes);
+  return quotes;
 }
 
 export function subscribeComposerQuotes(listener: () => void): () => void {

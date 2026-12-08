@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  asBlockquote,
-  composeQuotedMessage,
-  nodeToQuoteText,
-  quotableRange,
-  quotePreview,
-  rangeToQuoteText,
-  splitQuoteBlocks,
-} from "../lib/quoteText";
+import { nodeToQuoteText, quotableRange, quotePreview, rangeToQuoteText } from "../lib/quoteText";
 
 /** A feed with message bodies, shaped like the transcript rows. */
 function feedOf(...bodies: string[]): HTMLElement {
@@ -187,68 +179,11 @@ describe("which selection can be a quote", () => {
   });
 });
 
-describe("the message that is sent", () => {
-  it("makes each line of a quote a quote line", () => {
-    expect(asBlockquote("one\n\n- two\n- three")).toBe("> one\n>\n> - two\n> - three");
-  });
-
-  it("puts the quotes first, in chip order, and the reply after them", () => {
-    expect(composeQuotedMessage(["first quote", "second\nquote"], "my reply")).toBe(
-      "> first quote\n\n> second\n> quote\n\nmy reply",
-    );
-  });
-
-  it("sends only the quotes when there is no reply", () => {
-    expect(composeQuotedMessage(["a quote"], "  \n")).toBe("> a quote");
-  });
-
-  it("does not change a message that has no quote", () => {
-    expect(composeQuotedMessage([], "  plain text \n")).toBe("  plain text \n");
-  });
-});
-
-describe("the quote blocks of a user message", () => {
-  it("gives back the quotes and the reply of a sent message", () => {
-    const sent = composeQuotedMessage(["first quote", "- item a\n- item b"], "my reply\nline two");
-    expect(splitQuoteBlocks(sent)).toEqual([
-      { kind: "quote", text: "first quote" },
-      { kind: "quote", text: "- item a\n- item b" },
-      { kind: "text", text: "my reply\nline two" },
-    ]);
-  });
-
-  it("keeps a message with no quote as one unchanged run", () => {
-    expect(splitQuoteBlocks("plain\n\n  text 3 > 2")).toEqual([{ kind: "text", text: "plain\n\n  text 3 > 2" }]);
-  });
-
-  it("keeps the blank lines inside a quote and inside a reply", () => {
-    expect(splitQuoteBlocks("> one\n>\n> two\n\nafter\n\nlast")).toEqual([
-      { kind: "quote", text: "one\n\ntwo" },
-      { kind: "text", text: "after\n\nlast" },
-    ]);
-  });
-
-  it("reads quotes only at the start of a message, where a send puts them", () => {
-    const typed = "before\n\n> one\n\nafter";
-    expect(splitQuoteBlocks(typed)).toEqual([{ kind: "text", text: typed }]);
-    expect(splitQuoteBlocks("> a quote\n\nreply\n> not a quote")).toEqual([
-      { kind: "quote", text: "a quote" },
-      { kind: "text", text: "reply\n> not a quote" },
-    ]);
-  });
-
-  it("does not change a pasted code block or prompt that has lines with a > mark", () => {
-    const pasted = "Run this:\n```\n>>> print(1)\n> echo hi\n```";
-    expect(splitQuoteBlocks(pasted)).toEqual([{ kind: "text", text: pasted }]);
-    const prompt = ">>> print(1)\n>> next";
-    expect(splitQuoteBlocks(prompt)).toEqual([{ kind: "text", text: prompt }]);
-  });
-
-  it("keeps a nested quote as a quote inside the quote", () => {
-    const sent = composeQuotedMessage(["> inner\n\nouter"], "reply");
-    expect(splitQuoteBlocks(sent)).toEqual([
-      { kind: "quote", text: "> inner\n\nouter" },
-      { kind: "text", text: "reply" },
-    ]);
+describe("the one-line preview of a quote", () => {
+  it("cuts a long quote, so a row and its name stay short", () => {
+    const preview = quotePreview(`${"word ".repeat(100)}end`);
+    expect(Array.from(preview)).toHaveLength(242);
+    expect(preview.endsWith("word...")).toBe(true);
+    expect(quotePreview("a short quote")).toBe("a short quote");
   });
 });

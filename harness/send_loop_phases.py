@@ -164,6 +164,16 @@ STREAM_ARGUMENT_NUDGE = (
 )
 
 
+def _layout_literal(session: Any, input_id: Any) -> Dict[str, str]:
+    """The ``literal`` field of a queued prompt event, for an input with a quote item."""
+    try:
+        from .input_receipts import input_layout_literal
+        literal = input_layout_literal(session, input_id)
+    except Exception:
+        literal = ''
+    return {'literal': literal} if literal else {}
+
+
 def stream_fault_retry(exc: BaseException) -> Optional[Dict[str, Any]]:
     """How to retry a step whose stream a guard cut, or None for other errors.
 
@@ -2862,7 +2872,8 @@ def drain_idle_turn(
             for content in contents:
                 session._history.append({'role': 'user', 'content': content})
         for index, text in enumerate(mailbox_texts):
-            yield ConvEvent('queued_prompt', {'id': mailbox_actions[index].id if mailbox_actions is not None else '', 'text': text, 'images': []})
+            input_id = mailbox_actions[index].id if mailbox_actions is not None else ''
+            yield ConvEvent('queued_prompt', {'id': input_id, 'text': text, 'images': [], **_layout_literal(session, input_id)})
         if leftover_queued and leftover_queued.get("text"):
             queued = leftover_queued
         else:
@@ -2904,7 +2915,7 @@ def drain_idle_turn(
         q_text = queued.get("text", "")
         q_images = [p for p in (queued.get("images") or []) if p]
         if queued.get("source") != "goal_mode":
-            yield ConvEvent("queued_prompt", {"id": queued.get("id", ""), "text": q_text, "images": list(q_images)})
+            yield ConvEvent("queued_prompt", {"id": queued.get("id", ""), "text": q_text, "images": list(q_images), **_layout_literal(session, queued.get("input_id"))})
         # A queued prompt is a genuine fresh user turn, so it carries
         # its image attachments the same way a normal turn does
         # (_send_locked_inner). The step loop already holds a valid

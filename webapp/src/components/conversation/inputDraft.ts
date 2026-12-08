@@ -1,4 +1,5 @@
 import type { InputDocument, InputReceipt } from "../../lib/api";
+import { parseQuotedLiteral, type QuotedInput } from "../../lib/quotedInput";
 import type { ComposerAttachedImage } from "./composerAttachmentCache";
 
 export class InputRetryKeys {
@@ -20,14 +21,15 @@ export class InputRetryKeys {
   copied(session: string): void { this.pending.delete(session); }
 }
 
-export function receiptDraft(receipt: InputReceipt, session: string): {
-  text: string; images: ComposerAttachedImage[]; documents: InputDocument[];
-} {
+/** A saved input as composer content: its quote items, its typed text and its attachments. */
+export type OriginalDraft = QuotedInput & { images: ComposerAttachedImage[]; documents: InputDocument[] };
+
+export function receiptDraft(receipt: InputReceipt, session: string): OriginalDraft {
   if (receipt.attachments.some(a => !a.ref.startsWith(`input:${session}:`))) {
     throw new Error("This original contains attachments from another session.");
   }
   return {
-    text: receipt.original_text,
+    ...parseQuotedLiteral(receipt.original_text),
     images: receipt.attachments.filter(a => a.kind === "image").map(a => ({ path: a.ref, name: a.name, previewUrl: "" })),
     documents: receipt.attachments.filter(a => a.kind === "document").map(a => ({ ref: a.ref, name: a.name })),
   };

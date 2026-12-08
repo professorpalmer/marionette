@@ -1,13 +1,15 @@
 /**
  * Highlight and quote: selected transcript text becomes a quote in the next
- * user message. This module is the pure part: selection to Markdown, the
- * message that is sent, and the split that the transcript renders.
+ * user message, with a reply that belongs to it. This module reads a selection
+ * as Markdown. `quotedInput.ts` has the text that a send writes.
  *
  * The transcript marks three things for the reader of a selection:
  *   data-quote="code-block"  a fenced code block
  *   data-quote="code"        inline code that is not a <code> element
  *   data-quote="skip"        a control inside selectable text
  */
+
+import { asBlockquote } from "./quotedInput";
 
 /** A message body: the only place a selection can become a quote. */
 export const QUOTE_SOURCE_SELECTOR = ".transcript-msg-body";
@@ -257,7 +259,8 @@ export function rangeToQuoteText(range: Range): string {
   return nodeToQuoteText(shell, outer);
 }
 
-function selectedText(range: Range): string {
+/** The text of a range as the screen shows it: the text that a copy gives. */
+export function rangeSelectedText(range: Range): string {
   return plainText(range.cloneContents(), walkAt(range.commonAncestorContainer)).trim();
 }
 
@@ -281,58 +284,21 @@ export function quotableRange(range: Range, feed: Element): Range | null {
     before.setEnd(inside.startContainer, inside.startOffset);
     const after = range.cloneRange();
     after.setStart(inside.endContainer, inside.endOffset);
-    if (selectedText(before) || selectedText(after) || !selectedText(inside)) continue;
+    if (rangeSelectedText(before) || rangeSelectedText(after) || !rangeSelectedText(inside)) continue;
     return inside;
   }
   return null;
 }
 
-/** One line for a quote chip: the quote with its line breaks and code marks removed. */
-export function quotePreview(quote: string): string {
-  return quote.replace(/^`{3,}.*$/gm, "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
-}
-
-/** A Markdown blockquote: each line of the text gets the quote mark. */
-export function asBlockquote(text: string): string {
-  return text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
-}
-
-/** The user message: each quote as a blockquote, in order, then the reply. */
-export function composeQuotedMessage(quotes: readonly string[], reply: string): string {
-  if (quotes.length === 0) return reply;
-  const parts = quotes.map(asBlockquote);
-  if (reply.trim()) parts.push(reply);
-  return parts.join("\n\n");
-}
-
-export type QuoteSegment = { kind: "quote" | "text"; text: string };
-
-/** A quote line as `asBlockquote` writes it: the mark alone, or the mark, a space and the text. */
-const QUOTE_LINE = /^>(?: |$)/;
-
-/** True for a user message that a send gave a quote block. */
-export function startsWithQuote(message: string): boolean {
-  return QUOTE_LINE.test(message.split("\n", 1)[0]);
-}
+/** The longest preview: more than one line of the composer or two lines of the card can show. */
+const PREVIEW_CHARS = 240;
 
 /**
- * A user message as its quotes and its reply. A send puts the quotes at the
- * start of the message, so only quote lines there are quotes. Each other
- * message, and the text after the quotes, is one text run, unchanged: a pasted
- * prompt or code block with a ">" mark stays as the user typed it.
+ * One line for a quote in the composer and in the card: the start of the quote
+ * with its line breaks and code marks removed.
  */
-export function splitQuoteBlocks(message: string): QuoteSegment[] {
-  const lines = message.split("\n");
-  const segments: QuoteSegment[] = [];
-  let at = 0;
-  while (at < lines.length && QUOTE_LINE.test(lines[at])) {
-    const quote: string[] = [];
-    for (; at < lines.length && QUOTE_LINE.test(lines[at]); at += 1) quote.push(lines[at].replace(/^> ?/, ""));
-    segments.push({ kind: "quote", text: quote.join("\n") });
-    // The blank lines after a quote are its margin, not content.
-    while (at < lines.length && !lines[at].trim()) at += 1;
-  }
-  if (segments.length === 0) return [{ kind: "text", text: message }];
-  if (at < lines.length) segments.push({ kind: "text", text: lines.slice(at).join("\n") });
-  return segments;
+export function quotePreview(quote: string): string {
+  const line = quote.replace(/^`{3,}.*$/gm, "").replace(/`+/g, "").replace(/\s+/g, " ").trim();
+  const chars = Array.from(line);
+  return chars.length > PREVIEW_CHARS ? `${chars.slice(0, PREVIEW_CHARS).join("").trimEnd()}...` : line;
 }

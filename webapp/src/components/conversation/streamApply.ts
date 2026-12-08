@@ -44,6 +44,7 @@ import {
 import { normalizeToolKind } from "../../lib/turnProgress";
 import { sessionNoteKey, type SessionNoteItem } from "./SessionNoteRow";
 import { CAUSE_PROVIDER_EOF, suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 
 export {
   boundActionField,
@@ -1696,6 +1697,7 @@ export function appendQueuedPromptUserBubble(
   items: Item[],
   text: string,
   images: string[] = [],
+  literal = "",
 ): Item[] {
   const bubbleImgs = images.map((p: string) => ({
     path: p,
@@ -1704,7 +1706,7 @@ export function appendQueuedPromptUserBubble(
   }));
   return [
     ...items,
-    { kind: "msg", msg: { role: "user", text, images: bubbleImgs } },
+    { kind: "msg", msg: { role: "user", text, ...(hasLayoutMarks(literal) ? { literal } : {}), images: bubbleImgs } },
   ];
 }
 

@@ -248,7 +248,7 @@ export function recoveryControlsAvailable(lifecycle: TurnLifecycle): boolean {
 export const CONTINUE_PROMPT = "Continue from where you left off.";
 
 export type TurnItemLike =
-  | { kind: "msg"; msg: { role: string; text?: string; workerStream?: boolean } }
+  | { kind: "msg"; msg: { role: string; text?: string; literal?: string; workerStream?: boolean } }
   | { kind: string; [key: string]: unknown };
 
 function itemsInCurrentTurn(items: TurnItemLike[]): TurnItemLike[] {
@@ -263,17 +263,20 @@ function itemsInCurrentTurn(items: TurnItemLike[]): TurnItemLike[] {
   return lastUser >= 0 ? items.slice(lastUser + 1) : items;
 }
 
-export function latestUserAsk(items: TurnItemLike[]): string {
+/** The latest ask of the user. `literal` is its literal text, when the ask has quote items. */
+export type UserAsk = { text: string; literal: string | undefined };
+
+export function latestUserAsk(items: TurnItemLike[]): UserAsk | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
     if (it.kind !== "msg") continue;
-    const msg = (it as { msg: { role: string; text?: string } }).msg;
+    const msg = (it as { msg: { role: string; text?: string; literal?: string } }).msg;
     const text = String(msg.text || "").trim();
     if (msg.role === "user" && text && text !== CONTINUE_PROMPT) {
-      return text;
+      return { text, literal: msg.literal };
     }
   }
-  return "";
+  return null;
 }
 
 /** The one recovery action the composer offers after a failed or cut turn. */

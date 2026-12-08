@@ -914,6 +914,13 @@ body.is-row-resizing iframe {
 }
 
 
+/* The reply card of a quote has the cursor, so the page selection is in its
+   input. This highlight keeps the quoted text marked as a selection. */
+::highlight(quote-reply) {
+  background-color: Highlight;
+  color: HighlightText;
+}
+
 /* Feed selection: highlight a clean text range, not fold chrome.
    Spoken body stays regular weight (400); fold chrome / labels stay regular
    too (345 hold) — never inherit semibold from rail/header ancestors. */

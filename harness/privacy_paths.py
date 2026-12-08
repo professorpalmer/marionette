@@ -4,6 +4,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import posixpath
 import re
 from typing import Iterable, List, Optional, Sequence
 
@@ -24,25 +25,42 @@ def privacy_config_path(state_dir: Optional[str] = None) -> str:
 
 
 def normalize_pattern(value: object) -> str:
-    text = str(value or "").strip().replace("\\", "/")
-    if not text or len(text) > _MAX_PATTERN_LEN or "\x00" in text:
+    """The saved form of a forbidden pattern. A second call gives the same text.
+
+    The paths get the same spelling rule ("./.env" is ".env"), and a
+    trailing slash names a directory ("secrets/" is "secrets/**").
+    """
+    text = str(value or "").replace("\\", "/").strip()
+    if not text or "\x00" in text:
         raise ValueError("forbidden pattern must be a nonempty path glob")
-    if text.startswith("/") or re.match(r"^[A-Za-z]:/", text):
+    directory = text.endswith("/")
+    # A strip can expose a slash and normpath can expose a space: repeat
+    # until the text is stable. Each pass keeps or shortens it.
+    stable = None
+    while text != stable:
+        stable, text = text, posixpath.normpath(text).strip()
+    if (not text or text in (".", "..") or text.startswith(("/", "../"))
+            or re.match(r"^[A-Za-z]:(/|$)", text)):
         raise ValueError("forbidden patterns are workspace-relative")
+    if directory and text.rsplit("/", 1)[-1] != "**":
+        text += "/**"
+    # The limit applies to the saved form, so a load does not drop it.
+    if len(text) > _MAX_PATTERN_LEN:
+        raise ValueError("forbidden pattern must be a nonempty path glob")
     return text
 
 
 def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
     path = privacy_config_path(state_dir)
+    # A state folder with no readable privacy.json (a fork runtime, a
+    # changed state_dir) still gets the patterns handed over in the env.
     try:
         raw = json.loads(open(path, encoding="utf-8").read())
-    except FileNotFoundError:
-        return []
     except (OSError, ValueError, TypeError):
-        return []
+        raw = []
     items = raw.get("forbidden_patterns") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
-        return []
+        items = []
     out: List[str] = []
     seen = set()
     for item in items[:_MAX_PATTERNS]:
@@ -102,10 +120,17 @@ def _candidate_names(path: str) -> List[str]:
     raw = str(path or "").replace("\\", "/").rstrip("/")
     if not raw:
         return []
+    # One spelling for each path: "a/./b" and "a//b" are "a/b".
+    raw = posixpath.normpath(raw)
     base = raw.rsplit("/", 1)[-1]
     names = [raw, base]
     if raw.startswith("./"):
         names.append(raw[2:])
+    # The patterns are workspace-relative and callers pass absolute paths:
+    # each tail of the path is a candidate, so "secrets/**" refuses
+    # /repo/secrets/key.txt. A tail can only refuse more, never less.
+    parts = raw.split("/")
+    names.extend("/".join(parts[i:]) for i in range(1, len(parts) - 1))
     return [name for name in names if name]
 
 

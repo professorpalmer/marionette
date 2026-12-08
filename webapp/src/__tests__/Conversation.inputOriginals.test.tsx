@@ -6,7 +6,8 @@ import Conversation from '../components/Conversation';
 import { api, type InputReceipt, type ServerQueueItem } from '../lib/api';
 import { withEndpointDiscovery } from './endpointFixture';
 import { clearComposerAttachmentCache } from '../components/conversation/composerAttachmentCache';
-import { clearComposerDraftCache } from '../components/conversation/composerDraftCache';
+import { addComposerQuote, clearComposerDraftCache, peekComposerQuotes } from '../components/conversation/composerDraftCache';
+import { composeQuotedLiteral, composeQuotedMessage, hasLayoutMarks } from '../lib/quotedInput';
 import type { PilotSetupGate } from '../components/conversation/composerSend';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
@@ -427,4 +428,153 @@ it('/clear mid-turn keeps the live turn stoppable', async () => {
   await act(async () => { await Promise.resolve(); });
   expect(screen.queryByText('start turn')).toBeNull();
   expect(screen.getByRole('button', { name: 'Stop', exact: true })).toBeInTheDocument();
+});
+
+const QUOTED = { items: [{ quote: 'first quote', reply: 'reply one\n> a typed quote line' }, { quote: 'second quote', reply: '' }], text: 'general text' };
+const QUOTED_TEXT = composeQuotedMessage(QUOTED);
+const QUOTED_LITERAL = composeQuotedLiteral(QUOTED);
+function addQuoteItems() {
+  act(() => { for (const { quote, reply } of QUOTED.items) addComposerQuote('A', quote, reply); });
+}
+const quoteItems = () => peekComposerQuotes('A').map(({ quote, reply }) => ({ quote, reply }));
+
+it('a send writes the quote items and the typed text as one message, with the layout only in the literal text', async () => {
+  const stream = streamMock();
+  const { input } = await mount();
+  addQuoteItems();
+  fireEvent.change(input, { target: { value: QUOTED.text } });
+  await send();
+  expect(stream.chat.mock.calls[0][0]).toBe(QUOTED_TEXT);
+  expect(hasLayoutMarks(QUOTED_TEXT)).toBe(false);
+  expect(stream.chat.mock.calls[0][6]?.original_text).toBe(QUOTED_LITERAL);
+  await stream.accept();
+  expect(quoteItems()).toEqual([]);
+  expect(input).toHaveValue('');
+});
+
+it('a send with quote items and no typed text is a message', async () => {
+  const stream = streamMock();
+  await mount();
+  addQuoteItems();
+  await send();
+  expect(stream.chat.mock.calls[0][0]).toBe(composeQuotedMessage({ ...QUOTED, text: '' }));
+  expect(stream.chat.mock.calls[0][6]?.original_text).toBe(composeQuotedLiteral({ ...QUOTED, text: '' }));
+});
+
+it('a queued prompt carries the same two texts as a send', async () => {
+  const save = vi.spyOn(api, 'queueAdd').mockRejectedValue(new Error('keep the draft'));
+  const { input } = await mount();
+  addQuoteItems();
+  fireEvent.change(input, { target: { value: QUOTED.text } });
+  queue(); await screen.findByText('keep the draft');
+  expect(save.mock.calls[0][0]).toBe(QUOTED_TEXT);
+  expect(save.mock.calls[0][3]?.original_text).toBe(QUOTED_LITERAL);
+  expect(quoteItems()).toEqual(QUOTED.items);
+});
+
+it('a mid-turn send carries the same two texts as a send', async () => {
+  const stream = streamMock();
+  const steer = vi.spyOn(api, 'steerSession').mockRejectedValue(new Error('keep steer'));
+  const { input } = await mount();
+  fireEvent.change(input, { target: { value: 'start turn' } }); await send(); await stream.accept();
+  addQuoteItems();
+  fireEvent.change(input, { target: { value: QUOTED.text } });
+  fireEvent.keyDown(input, { key: 'Enter', altKey: true });
+  await waitFor(() => expect(steer).toHaveBeenCalled());
+  expect(steer.mock.calls[0][0]).toBe(QUOTED_TEXT);
+  expect(steer.mock.calls[0][3]).toMatchObject({ sessionId: 'A', original_text: QUOTED_LITERAL });
+});
+
+it('queue edit gives the quote items back as items and the typed text with no layout mark', async () => {
+  vi.spyOn(api, 'queueRemove').mockResolvedValue({ ok: true, id: original.id });
+  const receipt = { ...original, original_text: QUOTED_LITERAL, attachments: [] };
+  const { input } = await mount([{ id: original.id, text: QUOTED_TEXT }], [receipt]);
+  fireEvent.change(input, { target: { value: 'existing' } });
+  fireEvent.click(await screen.findByRole('button', { name: /^Edit queued prompt 1/ }));
+  expect(quoteItems()).toEqual(QUOTED.items);
+  expect(input).toHaveValue('existing\n\ngeneral text');
+  expect(screen.getAllByTestId('composer-quote-pill').map(pill => pill.textContent)).toEqual(['With reply', 'No reply']);
+});
+
+async function sendQuoted(stream: ReturnType<typeof streamMock>, input: HTMLElement, text = QUOTED.text) {
+  addQuoteItems();
+  fireEvent.change(input, { target: { value: text } });
+  await send();
+  await stream.accept();
+}
+const transcriptParts = () => Array.from(document.querySelectorAll('[data-part]'), part => [part.getAttribute('data-part'), part.textContent?.trim()]);
+
+it('the sent message shows each quote with its reply below it, then the typed text', async () => {
+  const stream = streamMock();
+  const { input } = await mount();
+  await sendQuoted(stream, input);
+  expect(transcriptParts()).toEqual([
+    ['text', 'prior'],
+    ['quote', 'first quote'],
+    ['reply', 'reply one\n> a typed quote line'],
+    ['quote', 'second quote'],
+    ['text', 'general text'],
+  ]);
+});
+
+it('a copy of the sent message gives the text that the model got, with no layout mark', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  const stream = streamMock();
+  const { input } = await mount();
+  await sendQuoted(stream, input);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Copy message' }).at(-1)!);
+  expect(writeText).toHaveBeenCalledWith(QUOTED_TEXT);
+});
+
+it('Retry sends the two texts of the failed message again, so the message keeps its layout', async () => {
+  const stream = streamMock();
+  const { input } = await mount();
+  await sendQuoted(stream, input);
+  await stream.fail();
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(stream.chat).toHaveBeenCalledTimes(2));
+  expect(stream.chat.mock.calls[1][0]).toBe(QUOTED_TEXT);
+  expect(stream.chat.mock.calls[1][6]?.original_text).toBe(QUOTED_LITERAL);
+});
+
+it('Edit gives the quote items of the message back as items, and Cancel gives the unsent items back', async () => {
+  vi.spyOn(api, 'rewindSession').mockResolvedValue({ ok: true, prefill: QUOTED_TEXT });
+  vi.spyOn(api, 'restoreRewind').mockResolvedValue({
+    ok: true,
+    history: [{ role: 'user', content: QUOTED_TEXT }],
+    display: [{ type: 'message', role: 'user', text: QUOTED_TEXT, literal: QUOTED_LITERAL }],
+  });
+  const stream = streamMock();
+  const { input } = await mount();
+  await sendQuoted(stream, input);
+  await stream.finish();
+  act(() => { addComposerQuote('A', 'an unsent quote', 'an unsent reply'); });
+  fireEvent.change(input, { target: { value: 'an unsent draft' } });
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!);
+  await waitFor(() => expect(quoteItems()).toEqual(QUOTED.items));
+  expect(input).toHaveValue('general text');
+  // The controls of the edit are off until the edit is open.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(quoteItems()).toEqual([{ quote: 'an unsent quote', reply: 'an unsent reply' }]));
+  expect(input).toHaveValue('an unsent draft');
+  expect(transcriptParts().map(([kind]) => kind)).toEqual(['quote', 'reply', 'quote', 'text']);
+});
+
+it('Edit of a message of only quote items can be sent again with no typed text', async () => {
+  vi.spyOn(api, 'rewindSession').mockResolvedValue({ ok: true, prefill: composeQuotedMessage({ ...QUOTED, text: '' }) });
+  const stream = streamMock();
+  const { input } = await mount();
+  await sendQuoted(stream, input, '');
+  await stream.finish();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!);
+  await waitFor(() => expect(quoteItems()).toEqual(QUOTED.items));
+  expect(input).toHaveValue('');
+  const resubmit = screen.getByRole('button', { name: 'Resubmit' });
+  await waitFor(() => expect(resubmit).toBeEnabled());
+  fireEvent.click(resubmit);
+  await waitFor(() => expect(stream.chat).toHaveBeenCalledTimes(2));
+  expect(stream.chat.mock.calls[1][0]).toBe(composeQuotedMessage({ ...QUOTED, text: '' }));
+  expect(stream.chat.mock.calls[1][6]?.original_text).toBe(composeQuotedLiteral({ ...QUOTED, text: '' }));
 });

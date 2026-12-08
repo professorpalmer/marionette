@@ -15,6 +15,7 @@ Spaced paths use a quoted token convention shared with the composer:
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from typing import Optional
@@ -269,20 +270,28 @@ def read_file_mention(
         ), 0
     from .privacy_paths import refuse_path
 
-    denied = None if data is not None else refuse_path(file_path, state_dir=state_dir)
+    # A sealed attachment has no readable path on disk: its name is checked.
+    denied = refuse_path(token, state_dir=state_dir) or (
+        None if data is not None else refuse_path(file_path, state_dir=state_dir))
     if denied:
         return format_file_mention_skip(token, reason=denied), 0
     try:
         read_cap = min(per_file_cap, budget_left)
+        # The caps count bytes: read bytes, then decode. A cut inside a
+        # multibyte character drops that character, not the cap.
         if data is not None:
             file_size = len(data)
-            content = data.decode("utf-8", errors="replace")[:read_cap]
+            raw = data[:read_cap]
         else:
             file_size = os.path.getsize(file_path)
-            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-                content = fh.read(read_cap)
-        bytes_read = len(content.encode("utf-8"))
+            with open(file_path, "rb") as fh:
+                raw = fh.read(read_cap)
         truncated = file_size > read_cap
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        content = decoder.decode(raw, final=not truncated)
+        # Count the file bytes shown, not the re-encoded text: each invalid
+        # byte becomes a 3-byte U+FFFD.
+        bytes_read = len(raw) - len(decoder.getstate()[0])
         if not truncated:
             return format_file_mention_block(
                 token,

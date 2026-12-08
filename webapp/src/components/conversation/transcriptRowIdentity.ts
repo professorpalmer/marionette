@@ -7,6 +7,7 @@
  */
 
 import type { Item, Msg } from "../TranscriptList";
+import { hasLayoutMarks } from "../../lib/quotedInput";
 
 export const TRANSCRIPT_BODY_BLOCK_ID = "body";
 export const TRANSCRIPT_PROGRESS_BLOCK_ID = "progress";
@@ -131,6 +132,8 @@ export function withLiveMessageId(
 
 export function optimisticUserEchoMsg(opts: {
   text: string;
+  /** The literal text of the input. The row keeps it only when it has layout marks. */
+  literal?: string;
   images?: Msg["images"];
   documents?: Msg["documents"];
   id: string;
@@ -139,6 +142,7 @@ export function optimisticUserEchoMsg(opts: {
   return {
     role: "user",
     text: opts.text,
+    ...(opts.literal && hasLayoutMarks(opts.literal) ? { literal: opts.literal } : {}),
     images: opts.images,
     ...(opts.documents?.length ? { documents: opts.documents } : {}),
     ...(opts.model ? { model: opts.model } : {}),

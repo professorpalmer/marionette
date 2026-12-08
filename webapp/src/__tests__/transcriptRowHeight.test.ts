@@ -166,6 +166,8 @@ describe("transcriptRowHeight", () => {
     expect(rowNeedsDomMeasure(msg("user", "short note"))).toBe(false);
     expect(rowNeedsDomMeasure(msg("user", "> a quote from a chip\n\nmy reply"))).toBe(true);
     expect(rowNeedsDomMeasure(msg("user", "text first\n> not a quote block"))).toBe(false);
+    expect(rowNeedsDomMeasure({ kind: "steer", text: "plain steer", mode: "steer" })).toBe(false);
+    expect(rowNeedsDomMeasure({ kind: "steer", text: "> a quote\n\nits reply", mode: "steer" })).toBe(true);
     expect(rowNeedsDomMeasure(msg("assistant", "```py\nprint(1)\n```"))).toBe(true);
     expect(
       rowNeedsDomMeasure(msg("assistant", "| A | B |\n|---|---|\n| 1 | 2 |")),
