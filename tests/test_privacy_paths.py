@@ -191,3 +191,21 @@ def test_normalized_patterns_load_again_unchanged():
         assert normalize_pattern(once) == once
     with pytest.raises(ValueError):
         normalize_pattern("x" * 255 + "/")
+
+
+def test_normalize_pattern_is_idempotent():
+    import random
+    from harness.privacy_paths import forbidden_reason, normalize_pattern
+
+    assert normalize_pattern("secrets**/") == "secrets**/**"
+    assert forbidden_reason("/repo/secrets.py", ["secrets**/"]) is None
+    assert normalize_pattern(normalize_pattern("./ notes.txt")) == normalize_pattern("./ notes.txt")
+    alphabet = list("ab./ *\\:C") + ["..", "**", "/"]
+    rng = random.Random(7)
+    for _ in range(20000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 14)))
+        try:
+            once = normalize_pattern(text)
+        except ValueError:
+            continue
+        assert normalize_pattern(once) == once, text

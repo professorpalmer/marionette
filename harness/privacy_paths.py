@@ -25,18 +25,24 @@ def privacy_config_path(state_dir: Optional[str] = None) -> str:
 
 
 def normalize_pattern(value: object) -> str:
-    text = str(value or "").strip().replace("\\", "/")
-    if not text or len(text) > _MAX_PATTERN_LEN or "\x00" in text:
+    """The saved form of a forbidden pattern. A second call gives the same text.
+
+    The paths get the same spelling rule ("./.env" is ".env"), and a
+    trailing slash names a directory ("secrets/" is "secrets/**").
+    """
+    text = str(value or "").replace("\\", "/").strip()
+    if not text or "\x00" in text:
         raise ValueError("forbidden pattern must be a nonempty path glob")
-    if text.startswith("/"):
-        raise ValueError("forbidden patterns are workspace-relative")
-    # The same spelling rule as the paths: "./.env" is ".env". A trailing
-    # slash names a directory: "secrets/" is "secrets/**".
     directory = text.endswith("/")
-    text = posixpath.normpath(text)
-    if text in (".", "..") or text.startswith("../") or re.match(r"^[A-Za-z]:(/|$)", text):
+    # A strip can expose a slash and normpath can expose a space: repeat
+    # until the text is stable. Each pass keeps or shortens it.
+    stable = None
+    while text != stable:
+        stable, text = text, posixpath.normpath(text).strip()
+    if (not text or text in (".", "..") or text.startswith(("/", "../"))
+            or re.match(r"^[A-Za-z]:(/|$)", text)):
         raise ValueError("forbidden patterns are workspace-relative")
-    if directory and not text.endswith("**"):
+    if directory and text.rsplit("/", 1)[-1] != "**":
         text += "/**"
     # The limit applies to the saved form, so a load does not drop it.
     if len(text) > _MAX_PATTERN_LEN:
