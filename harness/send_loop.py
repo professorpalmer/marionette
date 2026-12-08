@@ -1237,7 +1237,8 @@ class SendLoopMixin:
         from .conversation import ConvEvent
 
         # What the user sent, without the document blocks and referenced
-        # files that delivery adds: the display row and the turn budget read it.
+        # files that delivery adds. The model gets the delivery text; each
+        # read of the user's intent (row, budget, depth, context) gets this.
         sent_message = user_message
         if hasattr(self, '_queue_lock') and (input_id is not None or not getattr(self, '_auto_mode', False)):
             from .input_receipts import session_input_store, InputReceiptError, without_layout_marks
@@ -1267,7 +1268,7 @@ class SendLoopMixin:
         reset_fresh_turn_state(self)
         yield from yield_timed_phase(
             timing, "task_profile",
-            emit_turn_task_profile(self, user_message),
+            emit_turn_task_profile(self, sent_message),
         )
         try:
             from .turn_budget import turn_budget_enabled
@@ -1286,16 +1287,16 @@ class SendLoopMixin:
         if self._resolve_append_only():
             with timed_phase(timing, "user_append"):
                 processed_message = self._append_turn_context_trailer(
-                    processed_message, user_message, timing,
+                    processed_message, sent_message, timing,
                 )
         else:
             from .task_profile import is_conversational_followup
 
-            if is_conversational_followup(user_message):
+            if is_conversational_followup(sent_message):
                 from .pilot_guards import swarm_policy_turn_note
 
                 processed_message += (
-                    self._TURN_CONTEXT_TRAILER + swarm_policy_turn_note(user_message)
+                    self._TURN_CONTEXT_TRAILER + swarm_policy_turn_note(sent_message)
                 )
 
         if plan:
@@ -1355,7 +1356,7 @@ class SendLoopMixin:
         # so the driver sees the most relevant code BEFORE it starts calling tools.
         # Skip for no_delegation worker sessions (they run in a fresh worktree with
         # no CodeGraph index). Degrades to a no-op when codegraph is unavailable.
-        _skip_cg, _ = profile_skips_auto_inject(self, user_message)
+        _skip_cg, _ = profile_skips_auto_inject(self, sent_message)
         if (
             not getattr(self.config, "no_delegation", False)
             and not self._resolve_append_only()
@@ -1371,7 +1372,7 @@ class SendLoopMixin:
                 # A `codegraph search` subprocess: bounded like the other
                 # pre-request lookups, left out when it is late.
                 cg_context = _turn_context_result(
-                    _submit_turn_context(self._get_codegraph_context, working_query(self, user_message)),
+                    _submit_turn_context(self._get_codegraph_context, working_query(self, sent_message)),
                     time.monotonic() + TURN_CONTEXT_BUDGET_S,
                 )
                 if cg_context:
