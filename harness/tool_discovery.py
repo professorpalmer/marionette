@@ -191,15 +191,14 @@ def discovery_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-def tool_schema_is_usable(schema: Any, name: str = "") -> bool:
+def tool_schema_is_usable(schema: Any) -> bool:
     """True when *schema* is a JSON-object tool parameter schema providers accept.
 
     Missing ``type`` is treated as ``object``. Empty or missing ``properties``
     is fine. Reject a non-dict, a present ``type`` that is not ``object``,
-    a string ``parameters`` field, or list-valued ``properties``. *name* is
-    accepted for callers that log the tool being checked.
+    a string ``parameters`` field, list-valued ``properties``, or a property
+    key at any depth that a provider refuses.
     """
-    del name  # API for callers; unused in the predicate itself.
     if not isinstance(schema, dict):
         return False
     schema_type = schema.get("type")
@@ -209,7 +208,36 @@ def tool_schema_is_usable(schema: Any, name: str = "") -> bool:
         return False
     if isinstance(schema.get("properties"), list):
         return False
+    return _property_names_portable(schema)
+
+
+# Provider limits for a function name and a schema property key (OpenAI,
+# Anthropic, Gemini). One tool outside them makes the provider refuse the
+# whole request, so every turn fails.
+_SCHEMA_DATA_KEYS = frozenset({"default", "examples", "example", "const", "enum"})
+_PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_PORTABLE_PROPERTY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def _property_names_portable(schema: dict) -> bool:
+    stack: list = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            props = node.get("properties")
+            if isinstance(props, dict) and not all(
+                isinstance(key, str) and _PORTABLE_PROPERTY_NAME.fullmatch(key) for key in props
+            ):
+                return False
+            stack.extend(v for k, v in node.items() if k not in _SCHEMA_DATA_KEYS)
+        elif isinstance(node, list):
+            stack.extend(node)
     return True
+
+
+def mcp_tool_is_usable(server: str, name: str, schema: Any) -> bool:
+    """True when the wire name ``mcp_{server}__{name}`` and *schema* are portable."""
+    return bool(_PORTABLE_TOOL_NAME.fullmatch(f"mcp_{server}__{name}")) and tool_schema_is_usable(schema)
 
 
 MCP_LIST_MAX_PAGES = 100
@@ -334,7 +362,7 @@ def mcp_tools_from_list_result(server: str, result: Any) -> List["McpTool"]:
         schema = entry.get("inputSchema", {})
         if schema is None:
             schema = {}
-        if not tool_schema_is_usable(schema, name):
+        if not mcp_tool_is_usable(server, name, schema):
             skipped.append(name)
             continue
         out.append(
