@@ -149,3 +149,13 @@ def test_env_patterns_apply_when_the_state_folder_has_no_privacy_file(tmp_path, 
     monkeypatch.setenv(FORBIDDEN_ENV, json.dumps([".env"]))
     assert load_forbidden_patterns(str(tmp_path)) == [".env"]
     assert refuse_path(str(tmp_path / ".env"), state_dir=str(tmp_path))
+
+
+def test_patterns_with_other_spellings_still_refuse_the_file():
+    from harness.privacy_paths import forbidden_reason, normalize_pattern
+
+    assert normalize_pattern("./.env") == ".env"
+    assert normalize_pattern("config//prod.env") == "config/prod.env"
+    assert forbidden_reason("/repo/.env", ["./.env"])
+    assert forbidden_reason("/repo/config/prod.env", ["config//prod.env"])
+    assert normalize_pattern("secrets/**") == "secrets/**"

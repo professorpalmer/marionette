@@ -30,7 +30,8 @@ def normalize_pattern(value: object) -> str:
         raise ValueError("forbidden pattern must be a nonempty path glob")
     if text.startswith("/") or re.match(r"^[A-Za-z]:/", text):
         raise ValueError("forbidden patterns are workspace-relative")
-    return text
+    # The same spelling rule as the paths: "./.env" is ".env".
+    return posixpath.normpath(text)
 
 
 def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
