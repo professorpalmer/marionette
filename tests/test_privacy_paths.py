@@ -175,3 +175,19 @@ def test_a_pattern_that_normalizes_to_an_absolute_path_is_refused():
     for bad in ("./C:/secrets/key.txt", "./", "C:/x"):
         with pytest.raises(ValueError):
             normalize_pattern(bad)
+
+
+def test_normalized_patterns_load_again_unchanged():
+    import pytest
+    from harness.privacy_paths import forbidden_reason, normalize_pattern
+
+    assert normalize_pattern("secrets/**/") == "secrets/**"
+    assert forbidden_reason("/repo/secrets/key.txt", ["secrets/**/"])
+    for pattern in ("secrets/", "./a//b", "x" * 250 + "/", "secrets/**/"):
+        try:
+            once = normalize_pattern(pattern)
+        except ValueError:
+            continue
+        assert normalize_pattern(once) == once
+    with pytest.raises(ValueError):
+        normalize_pattern("x" * 255 + "/")

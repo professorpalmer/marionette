@@ -36,7 +36,12 @@ def normalize_pattern(value: object) -> str:
     text = posixpath.normpath(text)
     if text in (".", "..") or re.match(r"^[A-Za-z]:(/|$)", text):
         raise ValueError("forbidden patterns are workspace-relative")
-    return text + "/**" if directory else text
+    if directory and not text.endswith("**"):
+        text += "/**"
+    # The limit applies to the saved form, so a load does not drop it.
+    if len(text) > _MAX_PATTERN_LEN:
+        raise ValueError("forbidden pattern must be a nonempty path glob")
+    return text
 
 
 def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
