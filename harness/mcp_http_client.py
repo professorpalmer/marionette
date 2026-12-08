@@ -37,8 +37,31 @@ from .mcp_client import (
 from .web_tools import _PinnedIP
 
 
+# The TypeScript MCP SDK answers a request with an unknown session id with
+# HTTP 400 and JSON-RPC code -32000, not 404. Only these texts mean a lost
+# session; a plain 400 stays a request error.
+_SESSION_GATE_CODE = -32000
+_SESSION_GATE_TEXTS = frozenset({
+    "bad request: no valid session id provided",
+    "bad request: server not initialized",
+})
+_ERROR_BODY_CAP = 64 * 1024
+
+
+def _session_gate_400(body: bytes) -> bool:
+    try:
+        error = json.loads(body.decode("utf-8", "replace")).get("error")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(error, dict) or error.get("code") != _SESSION_GATE_CODE:
+        return False
+    message = error.get("message")
+    return isinstance(message, str) and message.strip().lower() in _SESSION_GATE_TEXTS
+
+
 class _SessionExpired(McpRemoteError):
-    """HTTP 404 to a request that carried an ``Mcp-Session-Id``.
+    """HTTP 404 (or the SDK session-gate 400) to a request that carried an
+    ``Mcp-Session-Id``.
 
     The MCP spec says the server ended that session, and the client must
     start a new one with a fresh ``initialize``.
@@ -380,12 +403,12 @@ class HttpMcpClient:
             # Application HTTP errors (4xx/5xx) do not clear liveness; the
             # server answered. Redirect/SSRF blocks also arrive as HTTPError.
             try:
-                e.read()
+                err_body = e.read(_ERROR_BODY_CAP)
             except Exception:
-                pass
-            if e.code == 404 and sent_session:
+                err_body = b""
+            if sent_session and (e.code == 404 or (e.code == 400 and _session_gate_400(err_body))):
                 raise _SessionExpired(
-                    f"MCP server '{self.name}' HTTP 404 (session expired)", sent_session)
+                    f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)
             if 400 <= e.code < 500:
                 raise McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
             raise McpError(f"MCP server '{self.name}' HTTP {e.code}")

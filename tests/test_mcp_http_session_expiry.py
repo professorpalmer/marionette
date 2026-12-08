@@ -22,6 +22,7 @@ class _Server(http.server.BaseHTTPRequestHandler):
     always_expire = False
     stateless = False
     raw_reply = None
+    expired_reply = None  # (status, payload) in place of the 404
 
     def log_message(self, *_a):
         return
@@ -61,7 +62,10 @@ class _Server(http.server.BaseHTTPRequestHandler):
             self._reply(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {}}}, new)
             return
         if sid not in cls.live or cls.always_expire:
-            self._reply(404)
+            if cls.expired_reply is not None:
+                self._reply(*cls.expired_reply)
+            else:
+                self._reply(404)
             return
         if "id" not in msg:
             self._reply(202)
@@ -74,7 +78,7 @@ class _Server(http.server.BaseHTTPRequestHandler):
 def server(monkeypatch):
     monkeypatch.setenv("HARNESS_ALLOW_PRIVATE_URLS", "1")
     _Server.live, _Server.issued, _Server.seen, _Server.always_expire = set(), 0, [], False
-    _Server.stateless, _Server.raw_reply = False, None
+    _Server.stateless, _Server.raw_reply, _Server.expired_reply = False, None, None
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Server)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
@@ -148,3 +152,39 @@ def test_null_result_is_an_empty_result(server):
     client.start()
     _Server.raw_reply = ("application/json", '{"jsonrpc": "2.0", "id": ID, "result": null}')
     assert client.call_tool("echo", {}) == {}
+
+
+def _gate(message, code=-32000):
+    return (400, {"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}})
+
+
+@pytest.mark.parametrize("message", [
+    "Bad Request: No valid session ID provided",
+    "Bad Request: Server not initialized",
+    "  bad request: no valid session id provided  ",
+])
+def test_sdk_session_gate_400_starts_a_new_session(server, message):
+    # The TypeScript MCP SDK answers an unknown session id with HTTP 400 and
+    # JSON-RPC -32000, not 404.
+    client = HttpMcpClient("hosted", server)
+    client.start()
+    _Server.expired_reply = _gate(message)
+    _Server.live = set()
+    assert client.call_tool("echo", {})["content"][0]["text"] == "ok s2"
+    assert [m for m, _ in _Server.seen].count("initialize") == 2
+
+
+@pytest.mark.parametrize("reply", [
+    _gate("Bad Request: No valid session ID provided", code=-32600),
+    _gate("Bad Request: missing field"),
+    (400, None),
+    (400, ["not", "an", "object"]),
+])
+def test_other_400_is_a_request_error(server, reply):
+    client = HttpMcpClient("hosted", server)
+    client.start()
+    _Server.expired_reply = reply
+    _Server.live = set()
+    with pytest.raises(McpRemoteError, match="HTTP 400"):
+        client.call_tool("echo", {})
+    assert [m for m, _ in _Server.seen].count("initialize") == 1
