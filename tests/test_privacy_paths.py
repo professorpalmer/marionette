@@ -172,7 +172,7 @@ def test_a_pattern_that_normalizes_to_an_absolute_path_is_refused():
     import pytest
     from harness.privacy_paths import normalize_pattern
 
-    for bad in ("./C:/secrets/key.txt", "./", "C:/x"):
+    for bad in ("./C:/secrets/key.txt", "./", "C:/x", "../secrets/key.txt", "a/../../b"):
         with pytest.raises(ValueError):
             normalize_pattern(bad)
 

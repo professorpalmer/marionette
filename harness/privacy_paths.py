@@ -34,7 +34,7 @@ def normalize_pattern(value: object) -> str:
     # slash names a directory: "secrets/" is "secrets/**".
     directory = text.endswith("/")
     text = posixpath.normpath(text)
-    if text in (".", "..") or re.match(r"^[A-Za-z]:(/|$)", text):
+    if text in (".", "..") or text.startswith("../") or re.match(r"^[A-Za-z]:(/|$)", text):
         raise ValueError("forbidden patterns are workspace-relative")
     if directory and not text.endswith("**"):
         text += "/**"
