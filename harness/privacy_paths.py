@@ -4,6 +4,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import posixpath
 import re
 from typing import Iterable, List, Optional, Sequence
 
@@ -34,15 +35,15 @@ def normalize_pattern(value: object) -> str:
 
 def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
     path = privacy_config_path(state_dir)
+    # A state folder with no readable privacy.json (a fork runtime, a
+    # changed state_dir) still gets the patterns handed over in the env.
     try:
         raw = json.loads(open(path, encoding="utf-8").read())
-    except FileNotFoundError:
-        return []
     except (OSError, ValueError, TypeError):
-        return []
+        raw = []
     items = raw.get("forbidden_patterns") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
-        return []
+        items = []
     out: List[str] = []
     seen = set()
     for item in items[:_MAX_PATTERNS]:
@@ -102,6 +103,8 @@ def _candidate_names(path: str) -> List[str]:
     raw = str(path or "").replace("\\", "/").rstrip("/")
     if not raw:
         return []
+    # One spelling for each path: "a/./b" and "a//b" are "a/b".
+    raw = posixpath.normpath(raw)
     base = raw.rsplit("/", 1)[-1]
     names = [raw, base]
     if raw.startswith("./"):

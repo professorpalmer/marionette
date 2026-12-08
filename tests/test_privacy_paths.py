@@ -134,3 +134,18 @@ def test_directory_glob_refuses_an_absolute_path_under_the_directory():
         assert forbidden_reason("/repo/secrets/key.txt", [pattern])
         assert forbidden_reason("C:\\repo\\secrets\\key.txt", [pattern])
         assert forbidden_reason("/repo/src/key.txt", [pattern]) is None
+
+
+def test_other_spellings_of_a_forbidden_path_are_refused():
+    from harness.privacy_paths import forbidden_reason
+
+    for path in ("config/./prod.env", "config//prod.env", "/repo/config/./prod.env", "config/x/../prod.env"):
+        assert forbidden_reason(path, ["config/prod.env"]), path
+
+
+def test_env_patterns_apply_when_the_state_folder_has_no_privacy_file(tmp_path, monkeypatch):
+    from harness.privacy_paths import FORBIDDEN_ENV, load_forbidden_patterns, refuse_path
+
+    monkeypatch.setenv(FORBIDDEN_ENV, json.dumps([".env"]))
+    assert load_forbidden_patterns(str(tmp_path)) == [".env"]
+    assert refuse_path(str(tmp_path / ".env"), state_dir=str(tmp_path))
