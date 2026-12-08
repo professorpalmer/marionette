@@ -877,8 +877,8 @@ def user_display_row(session, text, input_id=None, *, steer=False):
 
     Attachment names and retained image refs come from the input receipt
     (``/api/image?path=input:...`` serves the refs), so a reloaded session
-    keeps thumbnails and file chips. A steer shows what was typed, never the
-    sidecar transcription folded into the delivered text. An input with a
+    keeps thumbnails and file chips. The row text comes from the receipt, so
+    it never holds what delivery folds into the text. An input with a
     quote item also gives ``literal``: the typed text with the layout marks.
     Best effort: a missing receipt leaves a plain row.
     """
@@ -896,9 +896,12 @@ def user_display_row(session, text, input_id=None, *, steer=False):
                 for a in receipt.get('attachments') or ()
                 if a.get('kind') in ('image', 'document')
             ]
-            # An image-only steer has no typed text: the row shows its attachments only.
-            if steer and (original or attachments):
-                row['text'] = without_layout_marks(original)
+            # The row shows what the user sent: never the document blocks,
+            # referenced files or sidecar transcription that delivery adds.
+            # An input with no typed text shows its attachments only.
+            sent = original if steer else str(receipt.get('delivery_text', original) or '').strip()
+            if sent or attachments:
+                row['text'] = without_layout_marks(sent)
             # The transcript reads from the marks which lines are quotes.
             if any(mark in original for mark in LAYOUT_MARKS):
                 row['literal'] = original

@@ -87,6 +87,43 @@ def test_sent_document_row_shows_the_typed_text_and_the_model_gets_the_file(sess
     assert "parser notes" in sent and "check these" in sent
 
 
+def test_document_row_built_from_the_delivered_text_shows_the_typed_text(session):  # noqa: F811
+    svc = services(session)
+    _, doc = _files(svc)
+    store = session_input_store(session)
+    receipt = store.admit(
+        "check these", documents=[{"path": str(doc), "name": "notes.txt"}], upload_root=svc.upload_dir)
+    delivered, _ = store.delivery_content(receipt["id"], "check these")
+    assert "parser notes" in delivered
+    assert user_display_row(session, delivered, receipt["id"])["text"] == "check these"
+
+
+def test_mention_row_shows_the_typed_text_not_the_referenced_files(session, monkeypatch):  # noqa: F811
+    from harness.stream_performance import StreamTimingAccumulator
+
+    receipt = session_input_store(session).admit("explain @a.py")
+    enriched = "Referenced files:\n--- File: a.py ---\nx = 1\n\n\nexplain @a.py"
+    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
+    list(session._prepare_user_turn(enriched, None, False, StreamTimingAccumulator(), input_id=receipt["id"]))
+    assert session._display_transcript[-1]["text"] == "explain @a.py"
+
+
+def test_turn_budget_reads_the_typed_text_not_an_attached_document(session, monkeypatch):  # noqa: F811
+    from harness.stream_performance import StreamTimingAccumulator
+
+    svc = services(session)
+    doc = Path(svc.upload_dir) / "budget.txt"
+    doc.write_text("ask for +5k! when the answer is long\n", encoding="utf-8")
+    receipt = session_input_store(session).admit(
+        "summarize this", documents=[{"path": str(doc), "name": "budget.txt"}], upload_root=svc.upload_dir)
+    monkeypatch.setenv("HARNESS_TURN_BUDGET", "1")
+    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
+    session._turn_budget = None
+    list(session._prepare_user_turn("summarize this", None, False, StreamTimingAccumulator(), input_id=receipt["id"]))
+    assert "+5k!" in str(session._history[-1]["content"])
+    assert not session._turn_budget
+
+
 def test_rows_without_a_receipt_stay_plain(session):  # noqa: F811
     model = session.config.driver
     assert user_display_row(session, "hello", None) == {

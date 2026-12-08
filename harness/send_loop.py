@@ -1236,16 +1236,19 @@ class SendLoopMixin:
         """Retain and publish a user input before the model turn begins."""
         from .conversation import ConvEvent
 
-        # The display row shows what the user sent, not the document blocks that delivery adds.
+        # What the user sent, without the document blocks and referenced
+        # files that delivery adds: the display row and the turn budget read it.
         sent_message = user_message
         if hasattr(self, '_queue_lock') and (input_id is not None or not getattr(self, '_auto_mode', False)):
-            from .input_receipts import session_input_store, InputReceiptError
+            from .input_receipts import session_input_store, InputReceiptError, without_layout_marks
             try:
                 receipts = session_input_store(self)
                 if input_id is None:
                     input_id = receipts.admit(user_message, images=images,
                         upload_root=getattr(self, '_input_upload_root', None))['id']
                 receipts.prepare_delivery(input_id, handoff_token=handoff_token)
+                receipt = receipts.get(input_id)
+                sent_message = without_layout_marks(str(receipt.get('delivery_text', receipt['original_text']) or ''))
                 user_message, images = receipts.delivery_content(input_id, user_message)
             except InputReceiptError as exc:
                 yield ConvEvent('error', exc.payload())
@@ -1271,7 +1274,7 @@ class SendLoopMixin:
 
             if turn_budget_enabled():
                 self._turn_budget = self._turn_economy.parse_output_directive(
-                    user_message
+                    sent_message
                 )
         except Exception:
             pass
