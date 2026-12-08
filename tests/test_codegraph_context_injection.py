@@ -135,3 +135,24 @@ def test_get_codegraph_context_empty_without_repo(monkeypatch):
     sess.config = HarnessConfig(repo="")
     assert sess._get_codegraph_context("q") == ""
     assert called["n"] == 0
+
+
+def test_get_codegraph_context_skips_a_file_the_privacy_rules_refuse(tmp_path, monkeypatch):
+    from harness.privacy_paths import save_forbidden_patterns
+
+    (tmp_path / "secrets.py").write_text("API_KEY = 'TOP-SECRET'\n")
+    (tmp_path / "mod.py").write_text("VISIBLE = 1\n")
+    state = tmp_path / "state"
+    state.mkdir()
+    save_forbidden_patterns(["secrets.py"], state_dir=str(state))
+
+    class _FakeCompleted:
+        returncode = 0
+        stdout = "secrets.py:1  API_KEY\nmod.py:1  VISIBLE\n"
+
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: _FakeCompleted())
+    sess = _make_session(str(tmp_path))
+    sess.state_dir = str(state)
+    block = sess._get_codegraph_context("API_KEY")
+    assert "VISIBLE = 1" in block
+    assert "TOP-SECRET" not in block

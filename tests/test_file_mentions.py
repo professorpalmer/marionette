@@ -231,3 +231,15 @@ def test_at_file_truncation_honesty_on_send(owned_server):
                 assert "50KB per-file cap" in sent_msg
             finally:
                 httpd.shutdown()
+
+
+def test_read_file_mention_caps_bytes_not_characters():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for char in ("é", "€"):
+            path = os.path.join(tmpdir, "wide.txt")
+            with open(path, "wb") as fh:
+                fh.write((char * (60000 // len(char.encode("utf-8")))).encode("utf-8"))
+            block, added = read_file_mention(path, "wide.txt", total_size=0)
+            assert added <= 50 * 1024
+            assert f"showing first {added} of 60000 bytes" in block
+            assert "�" not in block

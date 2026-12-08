@@ -1174,6 +1174,10 @@ class SendLoopMixin:
                 abs_path = path if os.path.isabs(path) else os.path.join(repo, path)
                 if not is_safe_path(abs_path, repo):
                     continue
+                from .privacy_paths import refuse_path
+
+                if refuse_path(abs_path, state_dir=getattr(self, "state_dir", None)):
+                    continue
                 with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
                     lines = fh.readlines()
             except Exception:

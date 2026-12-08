@@ -15,6 +15,7 @@ Spaced paths use a quoted token convention shared with the composer:
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from typing import Optional
@@ -274,15 +275,18 @@ def read_file_mention(
         return format_file_mention_skip(token, reason=denied), 0
     try:
         read_cap = min(per_file_cap, budget_left)
+        # The caps count bytes: read bytes, then decode. A cut inside a
+        # multibyte character drops that character, not the cap.
         if data is not None:
             file_size = len(data)
-            content = data.decode("utf-8", errors="replace")[:read_cap]
+            raw = data[:read_cap]
         else:
             file_size = os.path.getsize(file_path)
-            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
-                content = fh.read(read_cap)
-        bytes_read = len(content.encode("utf-8"))
+            with open(file_path, "rb") as fh:
+                raw = fh.read(read_cap)
         truncated = file_size > read_cap
+        content = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(raw, final=not truncated)
+        bytes_read = len(content.encode("utf-8"))
         if not truncated:
             return format_file_mention_block(
                 token,
