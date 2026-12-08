@@ -174,9 +174,38 @@ _CONTEXT_PATTERNS = [
     "prompt is too long", "input is too long",
     "exceeds the maximum context", "exceeded the context",
     "context_length_exceeded", "request too large",
-    # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
-    "decoded body exceeds",
 ]
+
+# A request over a provider cap on images or on body bytes. These come as a
+# 400 that names no context window, and the same images fail the next turn
+# too. Overflow recovery removes earlier history images before it compacts.
+_MEDIA_COUNT_LIMIT = re.compile(
+    r"too (?:many|much) (?:total )?(?:images?|media|pdfs?|documents?)"
+    r"|(?:number of|count of) (?:the )?(?:input )?images?\b.{0,40}exceed"
+    r"|image count exceeds"
+    r"|\d+ images?\b[^.]{0,20}exceed"
+    r"|maximum (?:number )?of (?:\(?\d+\)? )?images?"
+    r"|at most \d+ images?"
+)
+_BODY_BYTES_LIMIT = re.compile(
+    r"requestsize\(bytes\)"
+    r"|(?<!response )\brequest ?size (?:is )?(?:exceed|too large)"
+    r"|(?<!response )\brequest (?:body|entity) (?:is )?too large"
+    r"|\bpayload (?:is )?too large"
+    # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
+    r"|\b(?:decoded|request) body exceeds \d+ bytes"
+)
+
+
+def media_or_size_limit(message: Optional[str]) -> bool:
+    """True when the error names a cap on images or on request bytes.
+
+    A text that counts tokens is a token cap, not this.
+    """
+    msg = _norm(message)
+    if "token" in msg:
+        return False
+    return bool(_MEDIA_COUNT_LIMIT.search(msg) or _BODY_BYTES_LIMIT.search(msg))
 
 # A throttle that names tokens, such as the Bedrock "ThrottlingException: Too
 # many tokens, please wait before trying again." The prompt fits the window.
@@ -264,7 +293,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     # Context-overflow can surface as a 400 OR (rarely) a 413; the body text is
     # the reliable signal, so check it before the generic 400=fatal rule.
     throttled = any(p in msg for p in _THROTTLE_PATTERNS)
-    if not throttled and any(p in msg for p in _CONTEXT_PATTERNS):
+    if not throttled and (
+        any(p in msg for p in _CONTEXT_PATTERNS) or media_or_size_limit(msg)
+    ):
         # Guard: a 401 mentioning a context hint is still auth.
         if http_status not in (401, 403):
             return ErrorClass.CONTEXT_OVERFLOW
