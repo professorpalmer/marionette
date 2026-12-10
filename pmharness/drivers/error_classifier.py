@@ -351,6 +351,10 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         return ErrorClass.RETRYABLE
     if any(p in msg for p in _RATE_LIMIT_PATTERNS):
         return ErrorClass.RATE_LIMIT
+    # A quota text that is_quota_message refused names a short window, which
+    # clears by itself.
+    if any(p in msg for p in _QUOTA_PATTERNS):
+        return ErrorClass.RATE_LIMIT
     if any(p in msg for p in _RETRYABLE_PATTERNS):
         return ErrorClass.RETRYABLE
 
