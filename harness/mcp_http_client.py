@@ -51,7 +51,7 @@ _ERROR_BODY_CAP = 64 * 1024
 def _session_gate_400(body: bytes) -> bool:
     try:
         error = json.loads(body.decode("utf-8", "replace")).get("error")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return False
     if not isinstance(error, dict) or error.get("code") != _SESSION_GATE_CODE:
         return False
@@ -395,7 +395,10 @@ class HttpMcpClient:
                         f"MCP server '{self.name}': response exceeded "
                         f"{MCP_MAX_RESPONSE_BYTES} bytes"
                     )
-                raw = raw_bytes.decode()
+                try:
+                    raw = raw_bytes.decode()
+                except UnicodeDecodeError:
+                    raise McpError(f"MCP server '{self.name}': non-UTF-8 response")
                 ctype = r.headers.get("Content-Type", "")
         except McpError:
             raise
@@ -421,7 +424,8 @@ class HttpMcpClient:
             raise McpError(f"MCP server '{self.name}' unreachable: {e}")
         if not raw.strip():
             return None  # notification -> empty 202
-        if "text/event-stream" in ctype:
+        # Media types are case-insensitive.
+        if "text/event-stream" in ctype.lower():
             # Streamable HTTP sends server notifications as SSE frames before
             # the response frame. This is the only place we see them.
             for obj in _sse_json_objects(raw):
