@@ -276,6 +276,9 @@ def key_scoped_failure(http_status: Optional[int], message: Optional[str] = None
     if http_status in (402, 429):
         # A refused request fails the same way on every key.
         return not any(p in _norm(message) for p in _POLICY_PATTERNS)
+    if http_status == 400:
+        # A 400 for used-up credit fails on this key only.
+        return classify(http_status, message) == ErrorClass.QUOTA
     if http_status not in (401, 403) or classify(http_status, message) != ErrorClass.AUTH:
         return False
     return http_status == 401 or any(p in _norm(message) for p in _ACCOUNT_DENIAL_PATTERNS)
@@ -314,7 +317,8 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         return ErrorClass.RATE_LIMIT
 
     if http_status is not None:
-        if http_status in (402, 429) and is_quota_message(message):
+        # Anthropic answers an empty credit balance with a 400.
+        if http_status in (400, 402, 429) and is_quota_message(message):
             return ErrorClass.QUOTA
         if http_status == 429:
             return ErrorClass.RATE_LIMIT
