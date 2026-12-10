@@ -422,6 +422,10 @@ class HttpMcpClient:
         except (TimeoutError, OSError, socket.timeout) as e:
             self._initialized = False
             raise McpError(f"MCP server '{self.name}' unreachable: {e}")
+        except http.client.HTTPException as e:
+            # A body cut short (IncompleteRead) is a transport failure too.
+            self._initialized = False
+            raise McpError(f"MCP server '{self.name}' unreachable: {e!r}")
         if not raw.strip():
             return None  # notification -> empty 202
         # Media types are case-insensitive.
@@ -432,9 +436,13 @@ class HttpMcpClient:
                 self.tools_revision.note(obj)
             return _sse_rpc_message(raw)
         try:
-            return json.loads(raw)
+            msg = json.loads(raw)
         except json.JSONDecodeError:
             raise McpError(f"MCP server '{self.name}': non-JSON response")
+        # Callers read the reply as one JSON-RPC object; a batch array is not one.
+        if not isinstance(msg, dict):
+            raise McpError(f"MCP server '{self.name}': JSON response is not an object")
+        return msg
 
     def _call(self, method: str, params: dict) -> dict:
         return {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}
