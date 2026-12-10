@@ -102,9 +102,15 @@ Plan-step link: a TODO item gets `session` (child id) and `session_name`.
 3. Wake: if a delivered note has `wake`, no sibling child is `working`, and
    the parent made fewer than 8 automatic turns since the last user message,
    the backend runs one headless resume turn on the parent.
-4. A busy parent keeps the notes. Its own `finalize_turn` delivers them, and
-   a retry thread (one for each parent, every 0.5 s for 1 min) covers a note
-   that lands while that turn closes.
+4. A parent whose turn runs reads its notes at the next step start, before
+   its next model call (`_inject_at_step_start`: after the steer inject and
+   only at a safe tool-pair boundary, never after Stop). The notes go into
+   the history and the display as in step 2, and they stay in the inbox. The
+   turn-end delivery finds their rows, drops the notes and starts no wake for
+   them, because the running turn read them.
+5. A note that lands after the last step of a busy turn waits. The parent's
+   own `finalize_turn` delivers it, and a retry thread (one for each parent,
+   every 0.5 s for 1 min) covers a note that lands while that turn closes.
 
 ## Robustness rules
 

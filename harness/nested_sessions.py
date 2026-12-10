@@ -7,7 +7,8 @@ with a ``nest`` link and its own runner. The backend drives a child turn with
 no browser attached (``harness.headless_turn``). When a child turn ends,
 ``on_turn_end`` records its status and report and puts a note in the parent
 inbox. ``deliver`` moves notes into an idle parent and can wake the parent
-with one resume turn.
+with one resume turn. A parent whose turn runs takes its notes at the next
+step start (``take_reports_into_turn``).
 
 Pure helpers (names, report text, note text, live status, wake rule) are at
 the top so tests can check them without a server.
@@ -707,26 +708,14 @@ class NestedSupervisor:
         appended = False
         notes: List[dict] = []
         try:
-            notes = sessions.peek_nest_notes(parent_id)
-            seen = {row.get("note_id") for row in runner._display_transcript
-                    if isinstance(row, dict) and row.get("type") == "session_note"}
-            fresh = [n for n in notes if note_id(n) not in seen]
+            notes, fresh, rows = self._take_fresh(parent_id, runner)
             if fresh:
-                history = runner._history
-                text = "\n\n".join(note_text(n) for n in fresh)
-                if history and history[-1].get("role") == "user" and isinstance(history[-1].get("content"), str):
-                    history[-1]["content"] = history[-1]["content"].rstrip() + "\n\n" + text
-                else:
-                    history.append({"role": "user", "content": text})
                 pending_events = getattr(runner, "_nest_note_events", None)
                 if pending_events is None:
                     pending_events = []
                     runner._nest_note_events = pending_events
-                for note in fresh:
-                    row = note_display_row(note)
-                    runner._display_transcript.append(row)
-                    # The next turn streams the rows to a client that shows this session.
-                    pending_events.append(dict(row))
+                # The next turn streams the rows to a client that shows this session.
+                pending_events.extend(dict(row) for row in rows)
                 appended = True
                 if any(n.get("wake") for n in fresh):
                     sessions.nest_parent_state(parent_id, pending_wake=True)
@@ -760,6 +749,41 @@ class NestedSupervisor:
         )
         self._begin(parent_id, "", driver="wake", resume=True)
         return True
+
+    def _take_fresh(self, parent_id: str, runner: Any) -> "tuple[List[dict], List[dict], List[dict]]":
+        """Put the inbox notes that ``runner`` does not hold yet into its history and transcript.
+
+        The caller owns the runner's turn (``_busy``). Returns all inbox notes,
+        the fresh notes and their transcript rows. The inbox keeps every note.
+        """
+        notes = self.svc.sessions.peek_nest_notes(parent_id)
+        seen = {row.get("note_id") for row in runner._display_transcript
+                if isinstance(row, dict) and row.get("type") == "session_note"}
+        fresh = [n for n in notes if note_id(n) not in seen]
+        if not fresh:
+            return notes, [], []
+        history = runner._history
+        text = "\n\n".join(note_text(n) for n in fresh)
+        if history and history[-1].get("role") == "user" and isinstance(history[-1].get("content"), str):
+            history[-1]["content"] = history[-1]["content"].rstrip() + "\n\n" + text
+        else:
+            history.append({"role": "user", "content": text})
+        rows = [note_display_row(n) for n in fresh]
+        runner._display_transcript.extend(rows)
+        return notes, fresh, rows
+
+    def take_into_turn(self, parent_id: str, runner: Any) -> List[dict]:
+        """Child reports for a parent whose turn runs. Returns the new transcript rows.
+
+        The turn thread calls this at a step start, before the next model call,
+        so the running turn reads the report. Before, a busy parent got the
+        report only after its turn ended. The inbox keeps the notes: the
+        turn-end ``deliver`` finds their rows, drops the notes, and starts no
+        wake turn for them.
+        """
+        if not parent_id or runner is None or not hasattr(runner, "_display_transcript"):
+            return []
+        return self._take_fresh(parent_id, runner)[2]
 
     def _retry_later(self, parent_id: str) -> None:
         """Try ``deliver`` again while the parent is busy (one thread per parent).
@@ -889,6 +913,19 @@ def active_child_tree() -> str:
     if not row or not (row.get("nest") or {}).get("parent_id"):
         return ""
     return run_repo(row)
+
+
+def take_reports_into_turn(session: Any) -> List[dict]:
+    """``NestedSupervisor.take_into_turn`` for the running turn of ``session``. Never raises."""
+    sup = _supervisor
+    sid = getattr(session, "harness_session_id", "") or ""
+    if sup is None or not sid:
+        return []
+    try:
+        return sup.take_into_turn(sid, session)
+    except Exception as exc:
+        sup.svc.diag("nested.take_into_turn", exc)
+        return []
 
 
 def deliver_when_ready(session_id: str, get_runner: Callable[[str], Any]) -> None:
