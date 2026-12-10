@@ -9,10 +9,9 @@ COMMON_PROSE_WORDS = {
 }
 
 def has_common_prose_word(line: str) -> bool:
-    # Find all word characters
-    words = re.findall(r'\b[a-zA-Z]+\b', line.lower())
-    for w in words:
-        if w in COMMON_PROSE_WORDS:
+    # A prose word is a whole token: a path part such as "go" in src/go/f.py is not.
+    for token in line.lower().split():
+        if token.strip(".,;:!?()[]{}\"'`*_~\u201c\u201d\u2018\u2019") in COMMON_PROSE_WORDS:
             return True
     return False
 
@@ -189,6 +188,9 @@ def clean_say(text: str) -> str:
     if is_working_ellipsis_fallback(result):
         return ""
     if len(result.strip()) < 5:
+        if result.strip() and result.strip() == text.strip():
+            # Nothing was removed: a short real reply ("Yes.", "42") stays.
+            return result
         fallback = get_first_sentence(text)
         if is_working_ellipsis_fallback(fallback):
             return ""

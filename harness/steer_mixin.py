@@ -526,6 +526,22 @@ class SteerMixin:
             for action in actions:
                 yield ConvEvent('steer', {'text': action.text, 'input_id': action.id})
 
+    def _inject_at_step_start(self) -> Iterator["ConvEvent"]:
+        """Step start, before the next model call: pending steers, then child reports.
+
+        A child-session report that landed while this turn ran joins the
+        history here, so the running turn reads it (``take_reports_into_turn``).
+        Not after Stop, and not inside an open tool pair.
+        """
+        yield from self._check_and_inject_steer()
+        if self._steer_boundary_blocks_inject() or not self._steer_inject_boundary_is_safe():
+            return
+        from .conversation import ConvEvent
+        from .nested_sessions import take_reports_into_turn
+
+        for row in take_reports_into_turn(self):
+            yield ConvEvent("session_note", row)
+
     def _tool_result_is_adjacent(self, i: int) -> bool:
         """True when the tool-role message at history index ``i`` is part of the
         contiguous run of tool results IMMEDIATELY following an assistant

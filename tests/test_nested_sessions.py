@@ -497,6 +497,8 @@ def test_a_report_arrives_once_when_the_save_fails(tmp_path):
     assert len(h.store.peek_nest_notes(pid)) == 1
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     h.sup.deliver(pid)
+    # The second delivery saves the rows that only memory held, then drops the note.
+    assert h.persisted == [pid]
     assert h.store.peek_nest_notes(pid) == []
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     assert parent._history[-1]["content"].count("<nested-session-event>") == 1
@@ -567,3 +569,96 @@ def test_the_workspace_read_finds_the_open_child_worktree(tmp_path):
         assert ns.active_child_tree() == str(tree)
     finally:
         ns.set_supervisor(None)
+
+
+# -- reports reach a parent whose turn runs --------------------------------
+
+
+def test_a_running_parent_takes_the_report_at_its_next_step(tmp_path):
+    h = Harness(tmp_path)
+    parent = h.parent()
+    pid = parent.harness_session_id
+    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
+    h.status[pid] = "running"
+    parent._history.append({"role": "user", "content": "start the child, then keep working"})
+    parent._history.append({"role": "assistant", "content": "working"})
+    h.end_turn(child_id, reply="Bag fix done. Commit abc123.")
+    assert not parent._display_transcript  # deliver waits for an idle parent
+
+    rows = h.sup.take_into_turn(pid, parent)
+
+    assert [r["type"] for r in rows] == ["session_note"] and rows[0]["name"] == "kid"
+    assert parent._display_transcript == rows
+    assert parent._history[-1]["role"] == "user"
+    assert "Bag fix done" in parent._history[-1]["content"]
+    assert h.sup.take_into_turn(pid, parent) == []  # once only
+    turns_before = len(h.turns)
+    saves_before = len(h.persisted)
+    h.end_turn(pid)
+    assert h.persisted[saves_before:] == [pid]  # saved before the inbox drop
+    # The running turn read the report: no second row, no wake turn, empty inbox.
+    assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
+    assert len(h.turns) == turns_before
+    assert h.store.peek_nest_notes(pid) == []
+    assert not h.store.nest_parent_state(pid).get("pending_wake")
+
+
+def test_take_reports_into_turn_needs_a_supervisor_and_a_session_id(tmp_path, monkeypatch):
+    h = Harness(tmp_path)
+    parent = h.parent()
+    monkeypatch.setattr(ns, "_supervisor", None)
+    assert ns.take_reports_into_turn(parent) == []
+    monkeypatch.setattr(ns, "_supervisor", h.sup)
+    assert ns.take_reports_into_turn(object()) == []
+    assert ns.take_reports_into_turn(parent) == []  # empty inbox
+
+
+def test_the_send_loop_gives_the_report_to_the_next_model_call(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+
+    import harness.server  # noqa: F401  send() imports it, and the import installs the app supervisor
+
+    h = Harness(tmp_path)
+    monkeypatch.setattr(ns, "_supervisor", h.sup)
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path / "state")))
+    row = h.store.create("Parent", repo=str(tmp_path), workspace_root=str(tmp_path))
+    session.harness_session_id = row["id"]
+    h.runners[row["id"]] = session
+    h.status[row["id"]] = "running"
+    seen = []
+
+    def fake_chat(*_a, **_k):
+        seen.append(json.dumps(session._history))
+        resp = MagicMock()
+        resp.meta = {"finish_reason": "stop"}
+        resp.error = None
+        if len(seen) == 1:
+            # A child ends its turn while the parent's first step runs.
+            h.store.push_nest_note(row["id"], {
+                "id": "n1", "child_id": "c1", "name": "kid", "status": "done",
+                "report": "Bag fix done.", "driver": "parent", "at": 1.0, "wake": True,
+            })
+            resp.text = json.dumps({"say": "Looking.", "actions": [{"kind": "list_dir", "path": "."}]})
+        else:
+            resp.text = json.dumps({"say": "The child finished the bag fix.", "actions": []})
+        return resp
+
+    pilot = MagicMock()
+    pilot.chat.side_effect = fake_chat
+    pilot.chat_stream = None
+    session.pilot = pilot
+    monkeypatch.setattr("harness.send_loop_actions.dispatch_readonly_action", lambda *a, **k: iter(()))
+    monkeypatch.setattr("harness.send_loop_actions.run_parallel_prefetch", lambda *a, **k: {})
+
+    events = list(session.send("start work"))
+
+    assert len(seen) >= 2
+    assert "Bag fix done." not in seen[0]
+    assert "Bag fix done." in seen[1]
+    notes = [e for e in events if e.kind == "session_note"]
+    assert len(notes) == 1 and notes[0].data["name"] == "kid"
+    assert [r for r in session._display_transcript if r.get("type") == "session_note"][0]["note_id"] == "n1"

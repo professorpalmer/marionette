@@ -1494,7 +1494,7 @@ class SendLoopMixin:
             # history and the model will see it this iteration, so clear the flag.
             # (_check_and_inject_steer itself refuses inject after Stop.)
             self._steer_pending = False
-            yield from self._check_and_inject_steer()
+            yield from self._inject_at_step_start()
             self._steer_pending = False
 
             from .turn_split import local_turn_split_steps, split_due

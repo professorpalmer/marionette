@@ -100,6 +100,34 @@ _BACKTICKS = (
         pytest.param("Working...", "", id="working3"),
         pytest.param("Working..", "", id="working2"),
         pytest.param("working...", "", id="working_lower"),
+        # A short real reply is not pollution: nothing was removed, so it stays.
+        # Path parts such as "go", "in" or "out" are not prose words.
+        pytest.param(
+            "Here are the files in the folder:\n" + "\n".join("src/go/f%d.py" % i for i in range(6)) + "\nThat is all of them.",
+            "Here are the files in the folder:\n(output collapsed)\nThat is all of them.",
+            id="listing_under_go",
+        ),
+        pytest.param(
+            "Here are the files in the folder:\n" + "\n".join("out/in/a%d.txt" % i for i in range(6)) + "\nThat is all of them.",
+            "Here are the files in the folder:\n(output collapsed)\nThat is all of them.",
+            id="listing_under_out_in",
+        ),
+        # A whole prose word with sentence marks still makes a line prose.
+        pytest.param(
+            "Here are the notes:\n" + "\n".join("look in." for _ in range(6)) + "\nThat is all.",
+            "Here are the notes:\n" + "\n".join("look in." for _ in range(6)) + "\nThat is all.",
+            id="prose_word_with_period",
+        ),
+        # Markdown emphasis around a prose word keeps the line prose.
+        pytest.param(
+            "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
+            "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
+            id="emphasis_prose_word",
+        ),
+        pytest.param("Yes.", "Yes.", id="short_yes"),
+        pytest.param("42", "42", id="short_number"),
+        pytest.param("  Done\n", "Done", id="short_padded"),
+        pytest.param("Ok\nUSER: (run_command 'x' completed with exit code 1)", "", id="short_after_strip"),
     ],
 )
 def test_clean_say(text, expected):
