@@ -219,36 +219,42 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
 def _restore_text_file(target_path: str, original: Optional[str], existed: bool) -> None:
     """Put ``target_path`` back after a failed post-write verify.
 
-    Raises ValueError when the file existed but its old content is not known.
+    Raises OSError when the restore fails, and ValueError when the file
+    existed but its old content is not known.
     """
     if existed and original is None:
-        # A silent no-op would leave the unverified content as if it were restored.
         raise ValueError(f"the old content of {target_path} was not read before the write")
+    if not existed:
+        if os.path.lexists(target_path):
+            os.remove(target_path)
+        return
+    target_dir = os.path.dirname(target_path) or "."
+    fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
     try:
-        if not existed:
-            if os.path.lexists(target_path):
-                os.remove(target_path)
-            return
-        target_dir = os.path.dirname(target_path) or "."
-        fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(original)
+        # mkstemp makes the file 0600; keep the mode the file has now.
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(original)
-            # mkstemp makes the file 0600; keep the mode the file has now.
+            shutil.copymode(target_path, temp_path)
+        except OSError:
+            pass
+        os.replace(temp_path, target_path)
+    except Exception:
+        if os.path.exists(temp_path):
             try:
-                shutil.copymode(target_path, temp_path)
+                os.remove(temp_path)
             except OSError:
                 pass
-            os.replace(temp_path, target_path)
-        except Exception:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-            raise
-    except OSError:
-        pass
+        raise
+
+
+def _restore_failure_note(display_path: str, target_path: str, original: Optional[str], existed: bool) -> str:
+    """Restore after a failed verify; text to add when the restore cannot run."""
+    try:
+        _restore_text_file(target_path, original, existed)
+    except (OSError, ValueError) as e:
+        return f"\n{display_path} could not be restored ({e}), so the unverified content is still on disk."
+    return ""
 
 
 def _result_limit(raw: Any, default: int = 50) -> int:
@@ -382,10 +388,11 @@ def _file_match_lines(
         with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
-                    if line.endswith("\r\n"):
-                        line = line[:-2] + "\n"
+                    # Search the line without its terminator, as ripgrep does.
+                    if line.endswith("\n"):
+                        line = line[:-2] if line.endswith("\r\n") else line[:-1]
                     if compiled.search(line):
-                        line_text = _match_window(line.rstrip("\r\n"), compiled)
+                        line_text = _match_window(line, compiled)
                         rows.append(f"{rel_path}:{line_num}: {line_text}")
                 return rows
             text = f.read().replace("\r\n", "\n")
@@ -2062,6 +2069,9 @@ class ToolDispatchMixin:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(act.content)
+                if existed and os.path.isfile(target_path):
+                    # mkstemp makes the file 0600; keep the mode of the file it replaces.
+                    shutil.copymode(target_path, temp_path)
                 os.replace(temp_path, target_path)
             except Exception:
                 if os.path.exists(temp_path):
@@ -2071,13 +2081,7 @@ class ToolDispatchMixin:
 
             mismatch = verify_written_text(target_path, act.content)
             if mismatch:
-                try:
-                    _restore_text_file(target_path, original, existed)
-                except ValueError:
-                    mismatch = (
-                        f"{mismatch}\n{act.path} could not be restored: its old content was not"
-                        " readable before the write, so the unverified content is still on disk."
-                    )
+                mismatch += _restore_failure_note(act.path, target_path, original, existed)
                 return False, "verification_failed", mismatch
             bytes_written = len(act.content.encode("utf-8"))
             note = getattr(self, "note_working_path", None)
@@ -2130,6 +2134,12 @@ class ToolDispatchMixin:
 
             old_str = act.old_str
             new_str = act.new_str
+            if "\r\n" in original_content and original_content.count("\n") == original_content.count("\r\n"):
+                # Every line of the file ends in CRLF and the pilot sends LF text.
+                if "\r" not in old_str:
+                    old_str = old_str.replace("\n", "\r\n")
+                if "\r" not in new_str:
+                    new_str = new_str.replace("\n", "\r\n")
             occurrences = original_content.count(old_str)
             if not occurrences and "\r\n" in original_content and "\r" not in old_str:
                 # The pilot sends LF text; match it against the file's CRLF lines.
@@ -2167,11 +2177,11 @@ class ToolDispatchMixin:
 
             inserted = new_str
             if "\r\n" in original_content and "\r" not in new_str and "\n" not in old_str.replace("\r\n", ""):
-                # Insert CRLF lines in a CRLF file, also when old_str matched as is.
+                # A mixed file: insert CRLF lines where old_str matched with no LF of its own.
                 inserted = new_str.replace("\n", "\r\n")
             new_content = original_content.replace(old_str, inserted, 1)
             headline = (
-                f"edited {act.path}: replaced {len(old_str)} chars -> {len(new_str)} chars"
+                f"edited {act.path}: replaced {len(act.old_str)} chars -> {len(act.new_str)} chars"
             )
             if not write:
                 return True, "success", headline
@@ -2196,7 +2206,7 @@ class ToolDispatchMixin:
                 raise
             mismatch = verify_written_text(target_path, new_content)
             if mismatch:
-                _restore_text_file(target_path, original_content, True)
+                mismatch += _restore_failure_note(act.path, target_path, original_content, True)
                 return False, "verification_failed", mismatch
             note = getattr(self, "note_working_path", None)
             if callable(note):
