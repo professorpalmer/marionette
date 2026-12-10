@@ -59,7 +59,9 @@ def affordable_output_tokens(message: Optional[str]) -> Optional[int]:
 # A quota on a short window clears by itself. Vertex AI answers a per-minute
 # token quota with "Quota exceeded for ..._tokens_per_minute...", and the
 # Gemini API names "...PerMinute..." in its quotaId. These are rate limits.
-_SHORT_WINDOW = re.compile(r"per[ _-]?(?:minute|min|second|sec)(?![a-z])|(?<![a-z])(?:tpm|rpm|qpm)(?![a-z])")
+# Lowercased, a quotaId glues the next word on ("perminuteperproject"), so a
+# following "per" also ends the window word.
+_SHORT_WINDOW = re.compile(r"per[ _-]?(?:minute|min|second|sec)(?:(?![a-z])|(?=per))|(?<![a-z])(?:tpm|rpm|qpm)(?![a-z])")
 
 
 def is_quota_message(message: Optional[str]) -> bool:
