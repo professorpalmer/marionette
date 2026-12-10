@@ -221,10 +221,17 @@ class AnthropicVisionSidecar:
         return _sidecar_key(self.api_key_env, api_key_only=True)
 
     def transcribe(self, image_path: str) -> VisionResult:
+        from .image_fit import fit_image_bytes, image_too_large_text
         from .seal import read_file
 
         raw = read_file(image_path)
-        b64 = base64.b64encode(raw).decode()
+        # Anthropic refuses an inline image over 5 MB, so fit it first.
+        fitted = fit_image_bytes(raw, _media_type(image_path, raw))
+        if fitted is None:
+            return VisionResult("", model=self.name, error=image_too_large_text(
+                len(raw), os.path.basename(image_path)))
+        data, media_type = fitted
+        b64 = base64.b64encode(data).decode()
         body = {
             "model": self.model,
             "max_tokens": 800,
@@ -234,7 +241,7 @@ class AnthropicVisionSidecar:
                     {"type": "text", "text": _VLM_PROMPT},
                     {"type": "image", "source": {
                         "type": "base64",
-                        "media_type": _media_type(image_path, raw),
+                        "media_type": media_type,
                         "data": b64,
                     }},
                 ],
