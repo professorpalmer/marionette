@@ -11,6 +11,20 @@ from __future__ import annotations
 import os
 from typing import Mapping, Optional, Tuple
 
+# git 2.54+ also runs hooks that config defines (``hook.<name>.command`` with
+# ``hook.<name>.event``), whatever core.hooksPath says. ``hook.<event>.enabled``
+# turns off every hook of one event. Older git ignores the keys.
+_HOOK_EVENTS = (
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
+    "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+    "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive",
+    "update", "proc-receive", "post-receive", "post-update",
+    "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite",
+    "sendemail-validate", "fsmonitor-watchman", "p4-changelist",
+    "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+    "post-index-change",
+)
+
 _GIT_EXTRA_ARGS = (
     "-c",
     "core.hooksPath=",
@@ -20,7 +34,10 @@ _GIT_EXTRA_ARGS = (
     "core.fsmonitorHook=",
     "-c",
     "alias.help=help",
-)
+    # A repository log.showSignature runs the gpg.program it names.
+    "-c",
+    "log.showSignature=false",
+) + tuple(arg for event in _HOOK_EVENTS for arg in ("-c", f"hook.{event}.enabled=false"))
 
 
 # Content diffs also ignore a configured external diff program and textconv
@@ -38,5 +55,5 @@ def git_spawn_env(base: Optional[Mapping[str, str]] = None) -> dict:
 
 
 def git_extra_args() -> Tuple[str, ...]:
-    """``git -c`` flags that disable hooks, fsmonitor, and ``alias.help``."""
+    """``git -c`` flags that disable hooks, fsmonitor, signature checks, and ``alias.help``."""
     return _GIT_EXTRA_ARGS
