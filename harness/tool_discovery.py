@@ -225,11 +225,18 @@ def _property_names_portable(schema: dict) -> bool:
         node = stack.pop()
         if isinstance(node, dict):
             props = node.get("properties")
-            if isinstance(props, dict) and not all(
-                isinstance(key, str) and _PORTABLE_PROPERTY_NAME.fullmatch(key) for key in props
-            ):
-                return False
-            stack.extend(v for k, v in node.items() if k not in _SCHEMA_DATA_KEYS)
+            if isinstance(props, dict):
+                if not all(
+                    isinstance(key, str) and _PORTABLE_PROPERTY_NAME.fullmatch(key) for key in props
+                ):
+                    return False
+                # Property names are not schema keywords, so each value is a schema.
+                stack.extend(props.values())
+            stack.extend(
+                v
+                for k, v in node.items()
+                if k not in _SCHEMA_DATA_KEYS and not (k == "properties" and isinstance(v, dict))
+            )
         elif isinstance(node, list):
             stack.extend(node)
     return True
@@ -355,8 +362,9 @@ def mcp_tools_from_list_result(server: str, result: Any) -> List["McpTool"]:
             skipped.append("<non-object>")
             continue
         raw_name = entry.get("name")
-        name = raw_name.strip() if isinstance(raw_name, str) else ""
-        if not name:
+        # Keep the raw name: tools/call must send the name the server listed.
+        name = raw_name if isinstance(raw_name, str) else ""
+        if not name.strip():
             skipped.append("<missing-name>")
             continue
         schema = entry.get("inputSchema", {})
@@ -365,11 +373,12 @@ def mcp_tools_from_list_result(server: str, result: Any) -> List["McpTool"]:
         if not mcp_tool_is_usable(server, name, schema):
             skipped.append(name)
             continue
+        description = entry.get("description", "")
         out.append(
             McpTool(
                 server=server,
                 name=name,
-                description=entry.get("description", "") or "",
+                description=description if isinstance(description, str) else "",
                 input_schema=schema,
             )
         )
