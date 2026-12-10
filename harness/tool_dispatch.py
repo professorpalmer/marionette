@@ -27,7 +27,7 @@ from typing import Any, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
-from .paths import is_safe_path, targets_git_dir, tool_target_path
+from .paths import is_safe_path, open_regular_file, targets_git_dir, tool_target_path
 from .pilot import PilotAction
 
 # Re-export for callers that historically imported from tool_dispatch /
@@ -470,13 +470,13 @@ class ToolDispatchMixin:
         """Text stream; a sealed spill under the results root is opened first."""
         from .seal import is_envelope, read_file
 
-        with open(target_path, "rb") as f:
+        with open_regular_file(target_path) as f:
             head = f.read(4)
         spill_root = os.path.join(os.path.abspath(self._state_dir_or_tempdir), "pmharness-results")
         if is_envelope(head) and is_safe_path(target_path, spill_root):
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
-        return open(target_path, "r", encoding="utf-8", errors="replace")
+        return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
 
     def _do_read_file(self, act: PilotAction) -> tuple[bool, str, str]:
         if is_internal_uri(act.path):
@@ -621,7 +621,7 @@ class ToolDispatchMixin:
                 return False, "error", f"view_image: not an image file or not found: {act.path}"
             from . import seal
 
-            with open(target_path, "rb") as fh:
+            with open_regular_file(target_path) as fh:
                 sealed_image = seal.is_envelope(fh.read(len(seal.MAGIC)))
             if sealed_image:
                 # Later readers open any key this process holds: refuse here an
@@ -2085,7 +2085,7 @@ class ToolDispatchMixin:
             if os.path.isdir(target_path):
                 return False, "is_directory", f"edit_file: path is a directory: {act.path}"
 
-            with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+            with open_regular_file(target_path, "r", encoding="utf-8", errors="replace") as f:
                 original_content = f.read()
 
             from .edit_hints import (
