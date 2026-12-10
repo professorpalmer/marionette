@@ -9,10 +9,9 @@ COMMON_PROSE_WORDS = {
 }
 
 def has_common_prose_word(line: str) -> bool:
-    # Find all word characters
-    words = re.findall(r'\b[a-zA-Z]+\b', line.lower())
-    for w in words:
-        if w in COMMON_PROSE_WORDS:
+    # A prose word is a whole token: a path part such as "go" in src/go/f.py is not.
+    for token in line.lower().split():
+        if token.strip(".,;:!?()[]{}\"'`") in COMMON_PROSE_WORDS:
             return True
     return False
 
