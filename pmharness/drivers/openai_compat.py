@@ -112,6 +112,28 @@ def _tool_arguments_are_complete(arguments) -> bool:
     return True
 
 
+def _tool_call_extras_for(model: str, messages: list) -> list:
+    """Keep tool-call ``extra_content`` only for a Gemini model.
+
+    Gemini's OpenAI-compatible endpoint puts the thought signature of a tool
+    call in ``extra_content.google.thought_signature`` and refuses the next
+    turn without it. Another provider can refuse the unknown field after a
+    model switch, and a signature is valid only for the model that made it.
+    """
+    if "gemini" in str(model or "").lower():
+        return messages
+    out = []
+    for msg in messages:
+        calls = msg.get("tool_calls") if isinstance(msg, dict) else None
+        if isinstance(calls, list) and any(isinstance(c, dict) and "extra_content" in c for c in calls):
+            msg = dict(msg, tool_calls=[
+                {k: v for k, v in c.items() if k != "extra_content"} if isinstance(c, dict) else c
+                for c in calls
+            ])
+        out.append(msg)
+    return out
+
+
 def _executable_stream_tool_calls(assembled: dict, finish_reason: str) -> list:
     """Return only tool calls that are safe to dispatch.
 
@@ -437,6 +459,8 @@ class _OpenAIChatSseAccumulator:
                         "arguments": tc_func.get("arguments") or "",
                     },
                 }
+                if isinstance(tc.get("extra_content"), dict):
+                    self.assembled_tool_calls[idx]["extra_content"] = dict(tc["extra_content"])
             else:
                 existing = self.assembled_tool_calls[idx]
                 if tc.get("id"):
@@ -447,6 +471,8 @@ class _OpenAIChatSseAccumulator:
                     existing["function"]["name"] += name_piece
                 if tc_func.get("arguments"):
                     existing["function"]["arguments"] += tc_func["arguments"]
+                if isinstance(tc.get("extra_content"), dict):
+                    existing.setdefault("extra_content", {}).update(tc["extra_content"])
             hint = self.assembled_tool_calls[idx]["function"]["name"]
             if name_piece and hint and self.on_tool_hint is not None:
                 self.on_tool_hint(hint)
@@ -1440,7 +1466,7 @@ class OpenAICompatDriver:
         full_messages = []
         if system:
             full_messages.append({"role": "system", "content": system})
-        full_messages.extend(chat_completions_messages(messages))
+        full_messages.extend(_tool_call_extras_for(self.model, chat_completions_messages(messages)))
 
         body = {
             "model": self.model,
