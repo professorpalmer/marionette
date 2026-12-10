@@ -184,6 +184,7 @@ class _CredentialSafeRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _redirect_safe_opener = urllib.request.build_opener(_CredentialSafeRedirect)
+_redirect_handler = next(h for h in _redirect_safe_opener.handlers if isinstance(h, _CredentialSafeRedirect))
 
 
 def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:
@@ -227,9 +228,18 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
     resp.url = req.full_url
     resp.msg = resp.reason
     if 300 <= resp.status < 400:
-        resp.read()
+        # Follow the redirect from this response. Opening the original request
+        # again through urllib would send (and bill) the same POST twice.
+        body = resp.read()
         resp.close()
-        return _open_via_urllib(req, timeout)
+        fp = io.BytesIO(body)
+        req.timeout = timeout
+        follow = None
+        if resp.status in (301, 302, 303, 307, 308):
+            follow = _redirect_handler.http_error_302(req, fp, resp.status, resp.reason, resp.headers)
+        if follow is None:
+            raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, fp)
+        return follow
     if resp.status >= 400:
         body = resp.read()
         resp.close()
