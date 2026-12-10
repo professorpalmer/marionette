@@ -217,13 +217,17 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
 
 
 def _restore_text_file(target_path: str, original: Optional[str], existed: bool) -> None:
-    """Put ``target_path`` back after a failed post-write verify."""
+    """Put ``target_path`` back after a failed post-write verify.
+
+    Raises ValueError when the file existed but its old content is not known.
+    """
+    if existed and original is None:
+        # A silent no-op would leave the unverified content as if it were restored.
+        raise ValueError(f"the old content of {target_path} was not read before the write")
     try:
         if not existed:
             if os.path.lexists(target_path):
                 os.remove(target_path)
-            return
-        if original is None:
             return
         target_dir = os.path.dirname(target_path) or "."
         fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
@@ -315,8 +319,10 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
             for n, line in enumerate(f, 1):
                 if n == line_num:
                     # Strip one terminator only; a CR before a CRLF is content.
-                    line = line[:-1] if line.endswith("\n") else line
-                    return line[:-1] if line.endswith("\r") else line
+                    if line.endswith("\n"):
+                        line = line[:-1]
+                        return line[:-1] if line.endswith("\r") else line
+                    return line
     except OSError:
         return None
     return None
@@ -394,7 +400,7 @@ def _file_match_lines(
         if body[skipped:]:
             line_num += skipped
             body = body[skipped:]
-        first_line = body.splitlines()[0] if body else ""
+        first_line = body.split("\n", 1)[0]
         rows.append(f"{rel_path}:{line_num}: {first_line}")
     return rows
 
@@ -2065,7 +2071,13 @@ class ToolDispatchMixin:
 
             mismatch = verify_written_text(target_path, act.content)
             if mismatch:
-                _restore_text_file(target_path, original, existed)
+                try:
+                    _restore_text_file(target_path, original, existed)
+                except ValueError:
+                    mismatch = (
+                        f"{mismatch}\n{act.path} could not be restored: its old content was not"
+                        " readable before the write, so the unverified content is still on disk."
+                    )
                 return False, "verification_failed", mismatch
             bytes_written = len(act.content.encode("utf-8"))
             note = getattr(self, "note_working_path", None)
@@ -2153,7 +2165,11 @@ class ToolDispatchMixin:
                     message += f"\nMatches at:\n{locations}"
                 return False, "ambiguous", message
 
-            new_content = original_content.replace(old_str, new_str, 1)
+            inserted = new_str
+            if "\r\n" in original_content and "\r" not in new_str and "\n" not in old_str.replace("\r\n", ""):
+                # Insert CRLF lines in a CRLF file, also when old_str matched as is.
+                inserted = new_str.replace("\n", "\r\n")
+            new_content = original_content.replace(old_str, inserted, 1)
             headline = (
                 f"edited {act.path}: replaced {len(old_str)} chars -> {len(new_str)} chars"
             )
