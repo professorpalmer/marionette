@@ -896,7 +896,8 @@ def normalize_endpoint_url(url: str) -> str:
         path = "/v1"
     elif not path.rstrip("/").endswith("/v1"):
         # Keep vendor-specific roots (Ollama /api) but default OpenAI-compat to /v1.
-        if "/api" not in path:
+        # Match a whole segment so a root such as /apiary still gets /v1.
+        if "api" not in path.split("/"):
             path = path.rstrip("/") + "/v1"
     return urlunparse((
         parsed.scheme or "http",
