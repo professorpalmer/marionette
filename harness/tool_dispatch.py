@@ -231,7 +231,7 @@ def _restore_text_file(target_path: str, original: Optional[str], existed: bool)
     target_dir = os.path.dirname(target_path) or "."
     fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(original)
         # mkstemp makes the file 0600; keep the mode the file has now.
         try:
@@ -407,7 +407,7 @@ def _file_match_lines(
         if body[skipped:]:
             line_num += skipped
             body = body[skipped:]
-        first_line = body.split("\n", 1)[0]
+        first_line = _match_window(body.split("\n", 1)[0], compiled)
         rows.append(f"{rel_path}:{line_num}: {first_line}")
     return rows
 
@@ -2058,7 +2058,8 @@ class ToolDispatchMixin:
         original: Optional[str] = None
         if existed and os.path.isfile(target_path):
             try:
-                with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                # Keep the exact bytes (CRLF, bytes that are not UTF-8) for a restore.
+                with open(target_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
                     original = f.read()
             except OSError:
                 original = None

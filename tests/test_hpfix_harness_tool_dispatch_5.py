@@ -88,3 +88,25 @@ def test_line_search_does_not_see_the_line_terminator(tmp_path):
     assert empty == ["a.txt:2: "]
     end = _file_match_lines(re.compile(r"c\Z"), str(path), "a.txt", False)
     assert end == ["a.txt:1: abc"]
+
+
+# Fifth round: the restore puts back the exact bytes, and a multiline row is clipped.
+
+
+def test_write_file_restore_puts_back_crlf_and_raw_bytes(tmp_path):
+    path = tmp_path / "a.txt"
+    original = b"one\r\ntwo \xff\r\n"
+    path.write_bytes(original)
+    act = SimpleNamespace(path="a.txt", content="new\n")
+    with patch("harness.edit_hints.verify_written_text", return_value="content differs"):
+        ok, status, _msg = _session(tmp_path)._do_write_file(act, write=True)
+    assert (ok, status) == (False, "verification_failed")
+    assert path.read_bytes() == original
+
+
+def test_multiline_row_is_clipped_like_a_line_row(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("start " + "x" * 5000 + "\nend\n")
+    rows = _file_match_lines(re.compile(r"start x+\nend"), str(path), "a.txt", True)
+    assert len(rows) == 1
+    assert len(rows[0]) < 700
