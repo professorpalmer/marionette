@@ -269,7 +269,8 @@ class AnthropicVisionSidecar:
             return VisionResult("", error=repr(e), latency_ms=(time.time()-t0)*1000, model=self.name)
         try:
             blocks = raw.get("content", []) or []
-            text = next((b.get("text", "") for b in blocks if b.get("type") == "text"), "")
+            # A reply can split its text over several blocks; keep all of them.
+            text = "".join(b.get("text", "") or "" for b in blocks if b.get("type") == "text")
         except (AttributeError, TypeError):
             return VisionResult("", error=f"bad VLM response: {str(raw)[:200]}",
                                 latency_ms=(time.time()-t0)*1000, model=self.name)
