@@ -497,6 +497,8 @@ def test_a_report_arrives_once_when_the_save_fails(tmp_path):
     assert len(h.store.peek_nest_notes(pid)) == 1
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     h.sup.deliver(pid)
+    # The second delivery saves the rows that only memory held, then drops the note.
+    assert h.persisted == [pid]
     assert h.store.peek_nest_notes(pid) == []
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     assert parent._history[-1]["content"].count("<nested-session-event>") == 1
@@ -591,7 +593,9 @@ def test_a_running_parent_takes_the_report_at_its_next_step(tmp_path):
     assert "Bag fix done" in parent._history[-1]["content"]
     assert h.sup.take_into_turn(pid, parent) == []  # once only
     turns_before = len(h.turns)
+    saves_before = len(h.persisted)
     h.end_turn(pid)
+    assert h.persisted[saves_before:] == [pid]  # saved before the inbox drop
     # The running turn read the report: no second row, no wake turn, empty inbox.
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     assert len(h.turns) == turns_before

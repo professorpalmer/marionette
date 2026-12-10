@@ -721,15 +721,17 @@ class NestedSupervisor:
                     sessions.nest_parent_state(parent_id, pending_wake=True)
         finally:
             busy.release()
-        if appended:
+        if notes:
+            # Save before the drop, also when no row is new: a failed save or
+            # the running turn (``take_into_turn``) put the rows in memory only.
             try:
                 self.svc.persist(parent_id, runner)
             except Exception as exc:
                 # The notes stay in the inbox. The rows in memory stop a second copy.
                 self.svc.diag("nested.persist_parent", exc)
                 return False
-            bump_rev()
-        if notes:
+            if appended:
+                bump_rev()
             sessions.drop_nest_notes(parent_id, [note_id(n) for n in notes])
         state = sessions.nest_parent_state(parent_id)
         siblings_working = any(
