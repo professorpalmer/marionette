@@ -286,7 +286,6 @@ def _normalize_result_path(line: str) -> str:
 _SEARCH_LINE_CAP = 500
 _RG_CLIP_MARK = " [... omitted end of long line]"
 _RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
-_RG_FILE_MATCH_ROW = re.compile(r"^()(\d+):")
 _MAX_WINDOWED_ROWS = 50
 
 
@@ -305,7 +304,8 @@ def _match_window(line: str, compiled: "re.Pattern[str]") -> str:
 
 def _read_line(file_path: str, line_num: int) -> Optional[str]:
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
             for n, line in enumerate(f, 1):
                 if n == line_num:
                     return line.rstrip("\r\n")
@@ -376,7 +376,13 @@ def _file_match_lines(
 
     for match in compiled.finditer(text):
         line_num = text.count("\n", 0, match.start()) + 1
-        first_line = match.group(0).splitlines()[0] if match.group(0) else ""
+        body = match.group(0)
+        # A match that opens with newlines is shown on its first line of text.
+        skipped = len(body) - len(body.lstrip("\n"))
+        if body[skipped:]:
+            line_num += skipped
+            body = body[skipped:]
+        first_line = body.splitlines()[0] if body else ""
         rows.append(f"{rel_path}:{line_num}: {first_line}")
     return rows
 
@@ -468,12 +474,14 @@ class ToolDispatchMixin:
 
     def _open_text(self, target_path: str):
         """Text stream; a sealed spill under the results root is opened first."""
-        from .seal import is_envelope, read_file
+        from .seal import MAGIC, VERSION, is_envelope, read_file
 
         with open_regular_file(target_path) as f:
-            head = f.read(4)
+            head = f.read(len(MAGIC) + 1)
         spill_root = os.path.join(os.path.abspath(self._state_dir_or_tempdir), "pmharness-results")
-        if is_envelope(head) and is_safe_path(target_path, spill_root):
+        # Text output can start with the magic; a sealed spill also has the version byte.
+        sealed = is_envelope(head) and head[len(MAGIC):] == bytes([VERSION])
+        if sealed and is_safe_path(target_path, spill_root):
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
         return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
@@ -617,7 +625,7 @@ class ToolDispatchMixin:
                 return False, "error", f"view_image: not an image file or not found: {act.path}"
 
             ext = os.path.splitext(target_path)[1].lower()
-            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                 return False, "error", f"view_image: not an image file or not found: {act.path}"
             from . import seal
 
@@ -942,7 +950,7 @@ class ToolDispatchMixin:
         """Return ``(ok, status, lines)``, or None when ripgrep is unusable."""
         from .search_hints import is_multiline_query
 
-        cmd = [rg_path, "--line-number", "--no-heading", "--color=never",
+        cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
                f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
         multiline = not fixed and is_multiline_query(query)
         if fixed:
@@ -995,18 +1003,13 @@ class ToolDispatchMixin:
                                   re.IGNORECASE if options.case_insensitive else 0)
         except re.error:
             return lines
-        # ripgrep leaves the path out when it searches one file.
-        only_file = paths[0] if len(paths) == 1 and paths[0] else ""
-        if only_file and not os.path.isfile(self._absolute_repo_path(only_file)):
-            only_file = ""
-        row_shape = _RG_FILE_MATCH_ROW if only_file else _RG_MATCH_ROW
         out: list[str] = []
         budget = _MAX_WINDOWED_ROWS
         for row in lines:
-            m = row_shape.match(row) if budget and row.endswith(_RG_CLIP_MARK) else None
+            m = _RG_MATCH_ROW.match(row) if budget and row.endswith(_RG_CLIP_MARK) else None
             full = None
             if m:
-                full = _read_line(self._absolute_repo_path(m.group(1) or only_file), int(m.group(2)))
+                full = _read_line(self._absolute_repo_path(m.group(1)), int(m.group(2)))
             if full is None or not compiled.search(full):
                 out.append(row)
                 continue
@@ -2085,8 +2088,9 @@ class ToolDispatchMixin:
             if os.path.isdir(target_path):
                 return False, "is_directory", f"edit_file: path is a directory: {act.path}"
 
-            with open_regular_file(target_path, "r", encoding="utf-8", errors="replace") as f:
-                original_content = f.read()
+            # Keep CRLF as is, so an edit does not rewrite every line ending.
+            with open_regular_file(target_path) as f:
+                original_content = f.read().decode("utf-8", errors="replace")
 
             from .edit_hints import (
                 describe_match_locations,
@@ -2098,6 +2102,14 @@ class ToolDispatchMixin:
             old_str = act.old_str
             new_str = act.new_str
             occurrences = original_content.count(old_str)
+            if not occurrences and "\r\n" in original_content and "\r" not in old_str:
+                # The pilot sends LF text; match it against the file's CRLF lines.
+                crlf_old = old_str.replace("\n", "\r\n")
+                crlf_count = original_content.count(crlf_old) if crlf_old != old_str else 0
+                if crlf_count:
+                    old_str, occurrences = crlf_old, crlf_count
+                    if "\r" not in new_str:
+                        new_str = new_str.replace("\n", "\r\n")
             if occurrences == 0:
                 if is_edit_already_applied(original_content, old_str, new_str):
                     # A re-sent edit that already landed is the pilot's intent
