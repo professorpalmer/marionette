@@ -215,6 +215,9 @@ def tool_schema_is_usable(schema: Any) -> bool:
 # Anthropic, Gemini). One tool outside them makes the provider refuse the
 # whole request, so every turn fails.
 _SCHEMA_DATA_KEYS = frozenset({"default", "examples", "example", "const", "enum"})
+# Keys whose value maps free names to schemas. A name there may be a keyword
+# like "properties", so it must not be read as one.
+_SCHEMA_MAP_KEYS = frozenset({"$defs", "definitions", "patternProperties", "dependentSchemas"})
 _PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PORTABLE_PROPERTY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -224,6 +227,10 @@ def _property_names_portable(schema: dict) -> bool:
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
+            for key in _SCHEMA_MAP_KEYS:
+                defs = node.get(key)
+                if isinstance(defs, dict):
+                    stack.extend(defs.values())
             props = node.get("properties")
             if isinstance(props, dict):
                 if not all(
@@ -235,7 +242,9 @@ def _property_names_portable(schema: dict) -> bool:
             stack.extend(
                 v
                 for k, v in node.items()
-                if k not in _SCHEMA_DATA_KEYS and not (k == "properties" and isinstance(v, dict))
+                if k not in _SCHEMA_DATA_KEYS
+                and not (k in _SCHEMA_MAP_KEYS and isinstance(v, dict))
+                and not (k == "properties" and isinstance(v, dict))
             )
         elif isinstance(node, list):
             stack.extend(node)
@@ -244,6 +253,10 @@ def _property_names_portable(schema: dict) -> bool:
 
 def mcp_tool_is_usable(server: str, name: str, schema: Any) -> bool:
     """True when the wire name ``mcp_{server}__{name}`` and *schema* are portable."""
+    # Dispatch splits the wire name at the first "__", so a server name with
+    # "__" or a trailing "_" would route the call to the wrong server and tool.
+    if "__" in server or server.endswith("_"):
+        return False
     return bool(_PORTABLE_TOOL_NAME.fullmatch(f"mcp_{server}__{name}")) and tool_schema_is_usable(schema)
 
 
