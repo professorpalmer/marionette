@@ -118,6 +118,12 @@ _BACKTICKS = (
             "Here are the notes:\n" + "\n".join("look in." for _ in range(6)) + "\nThat is all.",
             id="prose_word_with_period",
         ),
+        # Markdown emphasis around a prose word keeps the line prose.
+        pytest.param(
+            "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
+            "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
+            id="emphasis_prose_word",
+        ),
         pytest.param("Yes.", "Yes.", id="short_yes"),
         pytest.param("42", "42", id="short_number"),
         pytest.param("  Done\n", "Done", id="short_padded"),
