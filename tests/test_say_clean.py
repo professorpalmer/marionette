@@ -100,6 +100,11 @@ _BACKTICKS = (
         pytest.param("Working...", "", id="working3"),
         pytest.param("Working..", "", id="working2"),
         pytest.param("working...", "", id="working_lower"),
+        # A short real reply is not pollution: nothing was removed, so it stays.
+        pytest.param("Yes.", "Yes.", id="short_yes"),
+        pytest.param("42", "42", id="short_number"),
+        pytest.param("  Done\n", "Done", id="short_padded"),
+        pytest.param("Ok\nUSER: (run_command 'x' completed with exit code 1)", "", id="short_after_strip"),
     ],
 )
 def test_clean_say(text, expected):
