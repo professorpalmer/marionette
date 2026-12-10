@@ -38,8 +38,8 @@ AGENT_IDENTITY_NAMES = frozenset({
 _LOCAL_ENDPOINT_KEY = re.compile(r"^LOCAL_[A-Z0-9_]*API_KEY$")
 
 
-# Names that the operator gave at run time (``harness exec --api-key-env``).
-# The registries do not know them, so the drop set did not hold them.
+# Credential names that the operator gives at run time
+# (``harness exec --api-key-env``). No provider registry holds them.
 _RUNTIME_SECRET_NAMES: Set[str] = set()
 
 
