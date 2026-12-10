@@ -29,6 +29,25 @@ IMAGE_TOKEN_ESTIMATE = 1600
 
 _DATA_URL_RE = re.compile(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
 
+_IMAGE_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+# Base64 characters that hold the first 12 bytes, enough for each magic.
+_MAGIC_B64_CHARS = 16
+
+
+def sniff_image_type(data: bytes) -> Optional[str]:
+    """The media type that the first bytes of *data* show, or None."""
+    for magic, kind in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return kind
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
 
 def _fit_with_sips(data: bytes) -> Optional[bytes]:
     if sys.platform != "darwin" or not shutil.which("sips"):
@@ -103,7 +122,8 @@ def image_too_large_text(size_bytes: int, label: str = "") -> str:
 def fit_history_images(messages: Any) -> int:
     """Fit every oversized ``image_url`` data URL in ``messages`` in place.
 
-    A part that cannot be fitted becomes a text part. Returns the number of
+    A data URL whose stated type does not match its bytes gets the type of
+    the bytes. A part that cannot be fitted becomes a text part. Returns the number of
     parts changed. Small images cost one length check each.
     """
     changed = 0
@@ -119,14 +139,26 @@ def fit_history_images(messages: Any) -> int:
                 continue
             image = part.get("image_url")
             url = image.get("url") if isinstance(image, dict) else image
-            if not isinstance(url, str) or len(url) <= limit:
+            if not isinstance(url, str):
                 continue
             if not url.startswith("data:image/") or ";base64," not in url:
                 continue
             head, b64 = url.split(",", 1)
-            if len(b64) * 3 // 4 - (len(b64) - len(b64.rstrip("="))) <= MAX_INLINE_IMAGE_BYTES:
-                continue
             media_type = head[len("data:"):].split(";", 1)[0]
+            # A stored image with the wrong stated type fails each later call.
+            try:
+                actual = sniff_image_type(base64.b64decode(b64[:_MAGIC_B64_CHARS]))
+            except Exception:
+                actual = None
+            retyped = bool(actual) and actual != media_type
+            if retyped:
+                media_type = actual
+                content[idx] = _with_url(part, image, f"data:{actual};base64,{b64}")
+            if len(url) <= limit or (
+                len(b64) * 3 // 4 - (len(b64) - len(b64.rstrip("="))) <= MAX_INLINE_IMAGE_BYTES
+            ):
+                changed += retyped
+                continue
             try:
                 raw = base64.b64decode(b64)
             except Exception:
@@ -138,13 +170,17 @@ def fit_history_images(messages: Any) -> int:
                 content[idx] = {"type": "text", "text": image_too_large_text(len(raw))}
             else:
                 data, kind = fitted
-                new_url = f"data:{kind};base64,{base64.b64encode(data).decode()}"
-                if isinstance(image, dict):
-                    content[idx] = {**part, "image_url": {**image, "url": new_url}}
-                else:
-                    content[idx] = {**part, "image_url": new_url}
+                content[idx] = _with_url(
+                    part, image, f"data:{kind};base64,{base64.b64encode(data).decode()}",
+                )
             changed += 1
     return changed
+
+
+def _with_url(part: dict, image: Any, url: str) -> dict:
+    if isinstance(image, dict):
+        return {**part, "image_url": {**image, "url": url}}
+    return {**part, "image_url": url}
 
 
 def estimate_text_tokens(text: str) -> int:

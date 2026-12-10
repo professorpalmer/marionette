@@ -140,9 +140,35 @@ def _unwrap_ipv4_mapped(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
     return ip
 
 
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+
+
+def _embedded_ipv4s(ip: ipaddress._BaseAddress) -> list:
+    """*ip* and each IPv4 address that an IPv6 form carries.
+
+    A NAT64 gateway, a 6to4 relay or a Teredo relay delivers the packet to
+    the inner IPv4 address, so a metadata check must read it there too.
+    A zone id is dropped, because the request later goes to the bare address.
+    """
+    if isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None:
+        ip = ipaddress.IPv6Address(str(ip).split("%")[0])
+    found = [ip]
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return found
+    if ip.ipv4_mapped is not None:
+        found.append(ip.ipv4_mapped)
+    if ip.sixtofour is not None:
+        found.append(ip.sixtofour)
+    if ip.teredo is not None:
+        found.extend(ip.teredo)
+    if ip in _NAT64_WELL_KNOWN or ip in _IPV4_COMPATIBLE:
+        found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return found
+
+
 def _ip_is_metadata(ip: ipaddress._BaseAddress) -> bool:
-    check = _unwrap_ipv4_mapped(ip)
-    return str(check) in METADATA_IPS
+    return any(str(check) in METADATA_IPS for check in _embedded_ipv4s(ip))
 
 
 def _ip_is_cgnat(ip: ipaddress._BaseAddress) -> bool:

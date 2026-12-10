@@ -289,3 +289,67 @@ def test_the_thinking_tokens_count_as_output_tokens(monkeypatch, call, encode):
         resp = call(d)
     assert resp.tokens_out == 43
     assert resp.tokens_in == 5
+
+
+# A cap on images or on request bytes. Before, these were FATAL: the turn
+# ended, and the same history images failed the next turn too.
+_MEDIA_OR_SIZE_LIMITS = [
+    "Invalid data for image - reason too many images in request (max 32)",
+    '{"type":"error","error":{"type":"invalid_request_error",'
+    '"message":"messages: too many total images in request (max 100)"}}',
+    "Too many images in request: 35 > 30",
+    "[invalid_request_error] request contains 52 images, exceeding the maximum of 50 allowed per request",
+    "Total number of images exceeds the maximum allowed of 20.",
+    "[invalid_parameter] Image count exceeds limit: 101 (max: 100)",
+    "Exceeded maximum number of images (50) allowed in the request.",
+    "The request failed because the number of the input image (54) exceeds the limit (50).",
+    "At most 8 image(s) may be provided in one prompt.",
+    "Too many PDFs in request: 6 > 3",
+    "RequestSize(bytes): 34021227, Limit(bytes): 33554432",
+    "request body too large, must be less than 20MB",
+    "Request size exceeds the limit of 32MB",
+    "decoded body exceeds 50331648 bytes",
+]
+
+
+@pytest.mark.parametrize("text", _MEDIA_OR_SIZE_LIMITS)
+def test_a_cap_on_images_or_request_bytes_is_a_context_overflow(text):
+    assert classify(400, text) == ErrorClass.CONTEXT_OVERFLOW
+
+
+@pytest.mark.parametrize("status,text,expected", [
+    (429, "Too many requests", ErrorClass.RATE_LIMIT),
+    (400, "Request body too large for gpt-4.1 model. Max size: 8000 tokens.", ErrorClass.FATAL),
+    (400, "response size exceeds the limit", ErrorClass.FATAL),
+    (400, "tools[0].description content length exceeds maximum allowed", ErrorClass.FATAL),
+    (400, "request size parameter page_size exceeds the maximum of 100", ErrorClass.FATAL),
+    (401, "Too many images in request: 35 > 30", ErrorClass.AUTH),
+])
+def test_a_text_that_is_not_a_media_or_byte_cap_keeps_its_class(status, text, expected):
+    assert classify(status, text) == expected
+
+
+def test_a_media_cap_goes_to_the_emergency_compaction_that_drops_history_images():
+    from harness.send_loop import PROVIDER_ATTEMPT_RETRY, iter_provider_attempt_recovery
+    from pmharness.drivers.openai_compat import DriverResponse
+
+    class Session:
+        def __init__(self):
+            self._history = [{"role": "user", "content": "x" * 4000}]
+            self.compactions = []
+
+        def _maybe_compact_history(self, force=False, emergency=False):
+            self.compactions.append((force, emergency))
+            self._history = [{"role": "user", "content": "short"}]
+            return iter(())
+
+    session = Session()
+    resp = DriverResponse(text="", error="HTTP 400: Too many images in request: 35 > 30")
+    gen = iter_provider_attempt_recovery(session, resp, 0, None)
+    try:
+        while True:
+            next(gen)
+    except StopIteration as stop:
+        outcome = stop.value
+    assert session.compactions == [(True, True)]
+    assert outcome == PROVIDER_ATTEMPT_RETRY

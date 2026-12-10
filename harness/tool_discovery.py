@@ -191,15 +191,14 @@ def discovery_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
-def tool_schema_is_usable(schema: Any, name: str = "") -> bool:
+def tool_schema_is_usable(schema: Any) -> bool:
     """True when *schema* is a JSON-object tool parameter schema providers accept.
 
     Missing ``type`` is treated as ``object``. Empty or missing ``properties``
     is fine. Reject a non-dict, a present ``type`` that is not ``object``,
-    a string ``parameters`` field, or list-valued ``properties``. *name* is
-    accepted for callers that log the tool being checked.
+    a string ``parameters`` field, list-valued ``properties``, or a property
+    key at any depth that a provider refuses.
     """
-    del name  # API for callers; unused in the predicate itself.
     if not isinstance(schema, dict):
         return False
     schema_type = schema.get("type")
@@ -209,7 +208,58 @@ def tool_schema_is_usable(schema: Any, name: str = "") -> bool:
         return False
     if isinstance(schema.get("properties"), list):
         return False
+    return _property_names_portable(schema)
+
+
+# Provider limits for a function name and a schema property key (OpenAI,
+# Anthropic, Gemini). One tool outside them makes the provider refuse the
+# whole request, so every turn fails.
+_SCHEMA_DATA_KEYS = frozenset({"default", "examples", "example", "const", "enum"})
+# Keys whose value maps free names to schemas. A name there may be a keyword
+# like "properties", so it must not be read as one.
+_SCHEMA_MAP_KEYS = frozenset(
+    {"$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
+)
+_PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_PORTABLE_PROPERTY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def _property_names_portable(schema: dict) -> bool:
+    stack: list = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key in _SCHEMA_MAP_KEYS:
+                defs = node.get(key)
+                if isinstance(defs, dict):
+                    stack.extend(defs.values())
+            props = node.get("properties")
+            if isinstance(props, dict):
+                if not all(
+                    isinstance(key, str) and _PORTABLE_PROPERTY_NAME.fullmatch(key) for key in props
+                ):
+                    return False
+                # Property names are not schema keywords, so each value is a schema.
+                stack.extend(props.values())
+            stack.extend(
+                v
+                for k, v in node.items()
+                if k not in _SCHEMA_DATA_KEYS
+                and not (k in _SCHEMA_MAP_KEYS and isinstance(v, dict))
+                and not (k == "properties" and isinstance(v, dict))
+            )
+        elif isinstance(node, list):
+            stack.extend(node)
     return True
+
+
+def mcp_tool_is_usable(server: str, name: str, schema: Any) -> bool:
+    """True when the wire name ``mcp_{server}__{name}`` and *schema* are portable."""
+    # Dispatch splits the wire name at the first "__", so a server name with
+    # "__" or a trailing "_" would route the call to the wrong server and tool.
+    if "__" in server or server.endswith("_"):
+        return False
+    return bool(_PORTABLE_TOOL_NAME.fullmatch(f"mcp_{server}__{name}")) and tool_schema_is_usable(schema)
 
 
 MCP_LIST_MAX_PAGES = 100
@@ -327,21 +377,23 @@ def mcp_tools_from_list_result(server: str, result: Any) -> List["McpTool"]:
             skipped.append("<non-object>")
             continue
         raw_name = entry.get("name")
-        name = raw_name.strip() if isinstance(raw_name, str) else ""
-        if not name:
+        # Keep the raw name: tools/call must send the name the server listed.
+        name = raw_name if isinstance(raw_name, str) else ""
+        if not name.strip():
             skipped.append("<missing-name>")
             continue
         schema = entry.get("inputSchema", {})
         if schema is None:
             schema = {}
-        if not tool_schema_is_usable(schema, name):
+        if not mcp_tool_is_usable(server, name, schema):
             skipped.append(name)
             continue
+        description = entry.get("description", "")
         out.append(
             McpTool(
                 server=server,
                 name=name,
-                description=entry.get("description", "") or "",
+                description=description if isinstance(description, str) else "",
                 input_schema=schema,
             )
         )

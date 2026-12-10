@@ -16,8 +16,9 @@ Safety rules:
 - A pooled connection is checked before reuse: any readable byte or EOF means
   the peer closed it or a driver shut it down, so it is discarded. There is no
   automatic resend of a request, so a POST can never be billed twice.
-- Proxies, redirects and any replaced ``urllib.request.urlopen`` (test seams)
-  go through urllib unchanged.
+- Proxies and redirects go through urllib. A redirect to another origin
+  carries no credential header. A replaced ``urllib.request.urlopen`` (test
+  seam) is called unchanged.
 """
 
 from __future__ import annotations
@@ -157,6 +158,39 @@ def _request_headers(req: urllib.request.Request) -> dict:
     return headers
 
 
+def _origin(url: str) -> tuple:
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    return scheme, (parts.hostname or "").lower(), parts.port or (443 if scheme == "https" else 80)
+
+
+class _CredentialSafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect, but send no credentials to another origin.
+
+    urllib copies every request header to the redirect target. A provider,
+    relay or local endpoint that answers 3xx to another host then got the
+    API key. On a cross-origin hop only the headers below go along.
+    """
+
+    _CROSS_ORIGIN_HEADERS = frozenset({"accept", "user-agent"})
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(new.full_url) != _origin(req.full_url):
+            for name in list(new.headers):
+                if name.lower() not in self._CROSS_ORIGIN_HEADERS:
+                    del new.headers[name]
+        return new
+
+
+_redirect_safe_opener = urllib.request.build_opener(_CredentialSafeRedirect)
+_redirect_handler = next(h for h in _redirect_safe_opener.handlers if isinstance(h, _CredentialSafeRedirect))
+
+
+def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:
+    return _redirect_safe_opener.open(req, timeout=timeout)
+
+
 def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any:
     """``urllib.request.urlopen`` over reusable connections (see module doc)."""
     if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
@@ -165,7 +199,7 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
     scheme = parts.scheme.lower()
     host = parts.hostname or ""
     if scheme not in ("http", "https") or not host or _proxied(scheme, host):
-        return _ORIGINAL_URLOPEN(req, timeout=timeout)
+        return _open_via_urllib(req, timeout)
     port = parts.port or (443 if scheme == "https" else 80)
     key = (scheme, host, port)
     path = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
@@ -194,9 +228,18 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
     resp.url = req.full_url
     resp.msg = resp.reason
     if 300 <= resp.status < 400:
-        resp.read()
+        # Follow the redirect from this response. Opening the original request
+        # again through urllib would send (and bill) the same POST twice.
+        body = resp.read()
         resp.close()
-        return _ORIGINAL_URLOPEN(req, timeout=timeout)
+        fp = io.BytesIO(body)
+        req.timeout = timeout
+        follow = None
+        if resp.status in (301, 302, 303, 307, 308):
+            follow = _redirect_handler.http_error_302(req, fp, resp.status, resp.reason, resp.headers)
+        if follow is None:
+            raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, fp)
+        return follow
     if resp.status >= 400:
         body = resp.read()
         resp.close()

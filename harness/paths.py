@@ -18,6 +18,7 @@ redefine it in tool_dispatch / web_tools / conversation.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import threading
 import time
@@ -334,3 +335,20 @@ def resolve_workspace_path(repo: str, user_path: str) -> tuple[str, str]:
     if rel_posix == ".":
         rel_posix = ""
     return abs_path, rel_posix
+
+
+def open_regular_file(path: str, mode: str = "rb", encoding: Optional[str] = None, errors: Optional[str] = None):
+    """Open *path* for reading only when it is a regular file.
+
+    A plain ``open`` of a FIFO waits for a writer, and a read of a device can
+    wait for ever. The open does not wait (``O_NONBLOCK``), and the type is
+    checked on the open handle, so a swap after a stat cannot get past it.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file (FIFO, device or socket): {path}")
+        return os.fdopen(fd, mode, encoding=encoding, errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise

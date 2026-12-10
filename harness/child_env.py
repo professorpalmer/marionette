@@ -15,7 +15,7 @@ the user's own tokens (``GH_TOKEN``, ``NPM_TOKEN``) still reach the child.
 
 import os
 import re
-from typing import FrozenSet, Mapping, Optional
+from typing import FrozenSet, Mapping, Optional, Set
 
 _STATIC_SECRET_NAMES = frozenset({
     "ANTHROPIC_AUTH_TOKEN",
@@ -38,9 +38,20 @@ AGENT_IDENTITY_NAMES = frozenset({
 _LOCAL_ENDPOINT_KEY = re.compile(r"^LOCAL_[A-Z0-9_]*API_KEY$")
 
 
+# Credential names that the operator gives at run time
+# (``harness exec --api-key-env``). No provider registry holds them.
+_RUNTIME_SECRET_NAMES: Set[str] = set()
+
+
+def register_secret_name(name: str) -> None:
+    """Treat env var *name* as a credential for the rest of this process."""
+    if name:
+        _RUNTIME_SECRET_NAMES.add(name)
+
+
 def managed_secret_names() -> FrozenSet[str]:
     """Env var names that hold credentials Marionette manages."""
-    names = set(_STATIC_SECRET_NAMES)
+    names = set(_STATIC_SECRET_NAMES) | _RUNTIME_SECRET_NAMES
     try:
         from .keys import BEDROCK_SECRET_FIELDS
         names.update(BEDROCK_SECRET_FIELDS)

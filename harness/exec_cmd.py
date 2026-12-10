@@ -18,6 +18,7 @@ import sys
 import time
 from typing import Optional
 
+from .child_env import register_secret_name
 from .reasoning_effort import (
     ENDPOINT_REASONING_EFFORT_ENV,
     REASONING_EFFORT_LEVELS,
@@ -84,6 +85,7 @@ def _endpoint_spec(url: str, model: str, key_env: str, context_window: Optional[
     if not model:
         raise SystemExit("--endpoint needs --model")
     _pin_workers(model)
+    register_secret_name(key_env)
     snapshot = get_manager().save_external(
         url,
         api_key=os.environ.get(key_env, "") if key_env else "",
@@ -105,6 +107,7 @@ def _gemini_spec(url: str, model: str, key_env: str) -> str:
     if not model:
         raise SystemExit("--gemini-base-url needs --model")
     key_env = key_env or "GEMINI_API_KEY"
+    register_secret_name(key_env)
     key = os.environ.get(key_env, "").strip()
     if not key:
         raise SystemExit("harness exec: no key in %s" % key_env)

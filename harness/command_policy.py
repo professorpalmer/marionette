@@ -21,6 +21,7 @@ and never tries to "sanitize" or rewrite a command -- it only labels it.
 """
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import subprocess
@@ -231,6 +232,25 @@ def kill_owned_command_procs(owners: Iterable[Any]) -> dict[str, Any]:
         token = _owner_token(owner)
         if token is not None and token not in tokens:
             tokens.append(token)
+    return _kill_owned_tokens(tokens)
+
+
+def kill_all_owned_command_procs() -> dict[str, Any]:
+    """Kill every Marionette-owned command tree. Runs at interpreter exit.
+
+    A background command runs in its own process group on a daemon thread.
+    Without this, the tree outlives a ``harness exec`` run or a backend that
+    shuts down.
+    """
+    with _owned_command_lock:
+        tokens = list(_owned_command_procs)
+    return _kill_owned_tokens(tokens)
+
+
+atexit.register(kill_all_owned_command_procs)
+
+
+def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
     if not tokens:
         return {"killed": 0, "signaled": [], "orphaned": []}
 

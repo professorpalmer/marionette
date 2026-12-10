@@ -20,6 +20,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from typing import Any, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
-from .paths import is_safe_path, targets_git_dir, tool_target_path
+from .paths import is_safe_path, open_regular_file, targets_git_dir, tool_target_path
 from .pilot import PilotAction
 
 # Re-export for callers that historically imported from tool_dispatch /
@@ -216,29 +217,44 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
 
 
 def _restore_text_file(target_path: str, original: Optional[str], existed: bool) -> None:
-    """Put ``target_path`` back after a failed post-write verify."""
+    """Put ``target_path`` back after a failed post-write verify.
+
+    Raises OSError when the restore fails, and ValueError when the file
+    existed but its old content is not known.
+    """
+    if existed and original is None:
+        raise ValueError(f"the old content of {target_path} was not read before the write")
+    if not existed:
+        if os.path.lexists(target_path):
+            os.remove(target_path)
+        return
+    target_dir = os.path.dirname(target_path) or "."
+    fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
     try:
-        if not existed:
-            if os.path.lexists(target_path):
-                os.remove(target_path)
-            return
-        if original is None:
-            return
-        target_dir = os.path.dirname(target_path) or "."
-        fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-restore-")
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(original)
+        # mkstemp makes the file 0600; keep the mode the file has now.
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-                f.write(original)
-            os.replace(temp_path, target_path)
-        except Exception:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-            raise
-    except OSError:
-        pass
+            shutil.copymode(target_path, temp_path)
+        except OSError:
+            pass
+        os.replace(temp_path, target_path)
+    except Exception:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        raise
+
+
+def _restore_failure_note(display_path: str, target_path: str, original: Optional[str], existed: bool) -> str:
+    """Restore after a failed verify; text to add when the restore cannot run."""
+    try:
+        _restore_text_file(target_path, original, existed)
+    except (OSError, ValueError) as e:
+        return f"\n{display_path} could not be restored ({e}), so the unverified content is still on disk."
+    return ""
 
 
 def _result_limit(raw: Any, default: int = 50) -> int:
@@ -279,6 +295,43 @@ def _normalize_result_path(line: str) -> str:
         return line
     prefix, rest = line.split(":", 1)
     return prefix.replace("\\", "/") + ":" + rest
+
+
+# A minified or lockfile match can be one enormous line. A row shows at most
+# this many characters, around the first match on the line.
+_SEARCH_LINE_CAP = 500
+_RG_CLIP_MARK = " [... omitted end of long line]"
+_RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
+_MAX_WINDOWED_ROWS = 50
+
+
+def _match_window(line: str, compiled: "re.Pattern[str]") -> str:
+    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match."""
+    if len(line) <= _SEARCH_LINE_CAP:
+        return line
+    m = compiled.search(line)
+    at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
+    start = max(0, min(at - max(0, _SEARCH_LINE_CAP - width) // 2, len(line) - _SEARCH_LINE_CAP))
+    end = start + _SEARCH_LINE_CAP
+    head = f"[... {start} chars] " if start else ""
+    tail = f" [... {len(line) - end} chars]" if end < len(line) else ""
+    return head + line[start:end] + tail
+
+
+def _read_line(file_path: str, line_num: int) -> Optional[str]:
+    try:
+        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
+            for n, line in enumerate(f, 1):
+                if n == line_num:
+                    # Strip one terminator only; a CR before a CRLF is content.
+                    if line.endswith("\n"):
+                        line = line[:-1]
+                        return line[:-1] if line.endswith("\r") else line
+                    return line
+    except OSError:
+        return None
+    return None
 
 
 def _is_regex_parse_failure(outcome: Any) -> bool:
@@ -330,20 +383,31 @@ def _file_match_lines(
     """Return ``path:line: text`` rows for every match in one file."""
     rows: list[str] = []
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        # Split on LF only, as ripgrep and _read_line do, so a lone CR does not shift line numbers.
+        # CRLF still reads as LF, so patterns match as before.
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
+                    # Search the line without its terminator, as ripgrep does.
+                    if line.endswith("\n"):
+                        line = line[:-2] if line.endswith("\r\n") else line[:-1]
                     if compiled.search(line):
-                        line_text = line.rstrip("\r\n")
+                        line_text = _match_window(line, compiled)
                         rows.append(f"{rel_path}:{line_num}: {line_text}")
                 return rows
-            text = f.read()
+            text = f.read().replace("\r\n", "\n")
     except Exception:
         return []
 
     for match in compiled.finditer(text):
         line_num = text.count("\n", 0, match.start()) + 1
-        first_line = match.group(0).splitlines()[0] if match.group(0) else ""
+        body = match.group(0)
+        # A match that opens with newlines is shown on its first line of text.
+        skipped = len(body) - len(body.lstrip("\n"))
+        if body[skipped:]:
+            line_num += skipped
+            body = body[skipped:]
+        first_line = _match_window(body.split("\n", 1)[0], compiled)
         rows.append(f"{rel_path}:{line_num}: {first_line}")
     return rows
 
@@ -434,16 +498,18 @@ class ToolDispatchMixin:
         )
 
     def _open_text(self, target_path: str):
-        """Text stream; a sealed spill under the results root is opened first."""
-        from .seal import is_envelope, read_file
+        """Text stream; a sealed file (spill or upload) is opened first."""
+        from .seal import MAGIC, VERSION, is_envelope, read_file
 
-        with open(target_path, "rb") as f:
-            head = f.read(4)
-        spill_root = os.path.join(os.path.abspath(self._state_dir_or_tempdir), "pmharness-results")
-        if is_envelope(head) and is_safe_path(target_path, spill_root):
+        with open_regular_file(target_path) as f:
+            head = f.read(len(MAGIC) + 1)
+        # Text output can start with the magic; a sealed file also has the version byte.
+        # The owner limits keys to this session and uploads, so any path is safe to open.
+        sealed = is_envelope(head) and head[len(MAGIC):] == bytes([VERSION])
+        if sealed:
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
-        return open(target_path, "r", encoding="utf-8", errors="replace")
+        return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
 
     def _do_read_file(self, act: PilotAction) -> tuple[bool, str, str]:
         if is_internal_uri(act.path):
@@ -584,11 +650,11 @@ class ToolDispatchMixin:
                 return False, "error", f"view_image: not an image file or not found: {act.path}"
 
             ext = os.path.splitext(target_path)[1].lower()
-            if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                 return False, "error", f"view_image: not an image file or not found: {act.path}"
             from . import seal
 
-            with open(target_path, "rb") as fh:
+            with open_regular_file(target_path) as fh:
                 sealed_image = seal.is_envelope(fh.read(len(seal.MAGIC)))
             if sealed_image:
                 # Later readers open any key this process holds: refuse here an
@@ -909,12 +975,12 @@ class ToolDispatchMixin:
         """Return ``(ok, status, lines)``, or None when ripgrep is unusable."""
         from .search_hints import is_multiline_query
 
-        # A minified or lockfile match can be one enormous line; clip it.
-        cmd = [rg_path, "--line-number", "--no-heading", "--color=never",
-               "--max-columns=500", "--max-columns-preview"]
+        cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
+        multiline = not fixed and is_multiline_query(query)
         if fixed:
             cmd.append("--fixed-strings")
-        elif is_multiline_query(query):
+        elif multiline:
             # A query containing newlines can only match across lines.
             cmd.append("--multiline")
         if options.case_insensitive:
@@ -944,7 +1010,37 @@ class ToolDispatchMixin:
         output = p.stdout or ""
         if p.returncode > 1:
             return False, "exception", f"ripgrep failed with code {p.returncode}: {output.strip()}"
-        return True, "success", [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        lines = [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        if not multiline and not options.files_only:
+            lines = self._window_clipped_rows(lines, query, paths, options, fixed)
+        return True, "success", lines
+
+    def _window_clipped_rows(
+        self, lines: list[str], query: str, paths: list[str],
+        options: SearchOptions, fixed: bool,
+    ) -> list[str]:
+        """Show the match on a line that ripgrep cut at the column cap.
+
+        ripgrep keeps the first columns, so a match further in was not shown.
+        """
+        try:
+            compiled = re.compile(re.escape(query) if fixed else query,
+                                  re.IGNORECASE if options.case_insensitive else 0)
+        except re.error:
+            return lines
+        out: list[str] = []
+        budget = _MAX_WINDOWED_ROWS
+        for row in lines:
+            m = _RG_MATCH_ROW.match(row) if budget and row.endswith(_RG_CLIP_MARK) else None
+            full = None
+            if m:
+                full = _read_line(self._absolute_repo_path(m.group(1)), int(m.group(2)))
+            if full is None or not compiled.search(full):
+                out.append(row)
+                continue
+            budget -= 1
+            out.append(f"{m.group(0)}{_match_window(full, compiled)}")
+        return out
 
     def _python_matching_lines(
         self, query: str, paths: list[str], max_results: int,
@@ -1962,7 +2058,8 @@ class ToolDispatchMixin:
         original: Optional[str] = None
         if existed and os.path.isfile(target_path):
             try:
-                with open(target_path, "r", encoding="utf-8", errors="replace") as f:
+                # Keep the exact bytes (CRLF, bytes that are not UTF-8) for a restore.
+                with open(target_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
                     original = f.read()
             except OSError:
                 original = None
@@ -1973,6 +2070,9 @@ class ToolDispatchMixin:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(act.content)
+                if existed and os.path.isfile(target_path):
+                    # mkstemp makes the file 0600; keep the mode of the file it replaces.
+                    shutil.copymode(target_path, temp_path)
                 os.replace(temp_path, target_path)
             except Exception:
                 if os.path.exists(temp_path):
@@ -1982,7 +2082,7 @@ class ToolDispatchMixin:
 
             mismatch = verify_written_text(target_path, act.content)
             if mismatch:
-                _restore_text_file(target_path, original, existed)
+                mismatch += _restore_failure_note(act.path, target_path, original, existed)
                 return False, "verification_failed", mismatch
             bytes_written = len(act.content.encode("utf-8"))
             note = getattr(self, "note_working_path", None)
@@ -2017,8 +2117,14 @@ class ToolDispatchMixin:
             if os.path.isdir(target_path):
                 return False, "is_directory", f"edit_file: path is a directory: {act.path}"
 
-            with open(target_path, "r", encoding="utf-8", errors="replace") as f:
-                original_content = f.read()
+            # Keep CRLF as is, so an edit does not rewrite every line ending.
+            with open_regular_file(target_path) as f:
+                raw = f.read()
+            try:
+                original_content = raw.decode("utf-8")
+            except UnicodeDecodeError as e:
+                # A lossy decode would rewrite untouched bytes as U+FFFD.
+                return False, "invalid_encoding", f"edit_file refuses non UTF-8 content in {act.path}: {e}"
 
             from .edit_hints import (
                 describe_match_locations,
@@ -2029,7 +2135,21 @@ class ToolDispatchMixin:
 
             old_str = act.old_str
             new_str = act.new_str
+            if "\r\n" in original_content and original_content.count("\n") == original_content.count("\r\n"):
+                # Every line of the file ends in CRLF and the pilot sends LF text.
+                if "\r" not in old_str:
+                    old_str = old_str.replace("\n", "\r\n")
+                if "\r" not in new_str:
+                    new_str = new_str.replace("\n", "\r\n")
             occurrences = original_content.count(old_str)
+            if not occurrences and "\r\n" in original_content and "\r" not in old_str:
+                # The pilot sends LF text; match it against the file's CRLF lines.
+                crlf_old = old_str.replace("\n", "\r\n")
+                crlf_count = original_content.count(crlf_old) if crlf_old != old_str else 0
+                if crlf_count:
+                    old_str, occurrences = crlf_old, crlf_count
+                    if "\r" not in new_str:
+                        new_str = new_str.replace("\n", "\r\n")
             if occurrences == 0:
                 if is_edit_already_applied(original_content, old_str, new_str):
                     # A re-sent edit that already landed is the pilot's intent
@@ -2056,9 +2176,13 @@ class ToolDispatchMixin:
                     message += f"\nMatches at:\n{locations}"
                 return False, "ambiguous", message
 
-            new_content = original_content.replace(old_str, new_str, 1)
+            inserted = new_str
+            if "\r\n" in original_content and "\r" not in new_str and "\n" not in old_str.replace("\r\n", ""):
+                # A mixed file: insert CRLF lines where old_str matched with no LF of its own.
+                inserted = new_str.replace("\n", "\r\n")
+            new_content = original_content.replace(old_str, inserted, 1)
             headline = (
-                f"edited {act.path}: replaced {len(old_str)} chars -> {len(new_str)} chars"
+                f"edited {act.path}: replaced {len(act.old_str)} chars -> {len(act.new_str)} chars"
             )
             if not write:
                 return True, "success", headline
@@ -2074,6 +2198,8 @@ class ToolDispatchMixin:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(new_content)
+                # mkstemp makes the file 0600; keep the mode of the file being edited.
+                shutil.copymode(target_path, temp_path)
                 os.replace(temp_path, target_path)
             except Exception:
                 if os.path.exists(temp_path):
@@ -2081,7 +2207,7 @@ class ToolDispatchMixin:
                 raise
             mismatch = verify_written_text(target_path, new_content)
             if mismatch:
-                _restore_text_file(target_path, original_content, True)
+                mismatch += _restore_failure_note(act.path, target_path, original_content, True)
                 return False, "verification_failed", mismatch
             note = getattr(self, "note_working_path", None)
             if callable(note):

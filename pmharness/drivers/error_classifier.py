@@ -59,7 +59,9 @@ def affordable_output_tokens(message: Optional[str]) -> Optional[int]:
 # A quota on a short window clears by itself. Vertex AI answers a per-minute
 # token quota with "Quota exceeded for ..._tokens_per_minute...", and the
 # Gemini API names "...PerMinute..." in its quotaId. These are rate limits.
-_SHORT_WINDOW = re.compile(r"per[ _-]?(?:minute|min|second|sec)(?![a-z])|(?<![a-z])(?:tpm|rpm|qpm)(?![a-z])")
+# Lowercased, a quotaId glues the next word on ("perminuteperproject"), so a
+# following "per" also ends the window word.
+_SHORT_WINDOW = re.compile(r"per[ _-]?(?:minute|min|second|sec)(?:(?![a-z])|(?=per))|(?<![a-z])(?:tpm|rpm|qpm)(?![a-z])")
 
 
 def is_quota_message(message: Optional[str]) -> bool:
@@ -174,9 +176,38 @@ _CONTEXT_PATTERNS = [
     "prompt is too long", "input is too long",
     "exceeds the maximum context", "exceeded the context",
     "context_length_exceeded", "request too large",
-    # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
-    "decoded body exceeds",
 ]
+
+# A request over a provider cap on images or on body bytes. These come as a
+# 400 that names no context window, and the same images fail the next turn
+# too. Overflow recovery removes earlier history images before it compacts.
+_MEDIA_COUNT_LIMIT = re.compile(
+    r"too (?:many|much) (?:total )?(?:images?|media|pdfs?|documents?)"
+    r"|(?:number of|count of) (?:the )?(?:input )?images?\b.{0,40}exceed"
+    r"|image count exceeds"
+    r"|\d+ images?\b[^.]{0,20}exceed"
+    r"|maximum (?:number )?of (?:\(?\d+\)? )?images?"
+    r"|at most \d+ images?"
+)
+_BODY_BYTES_LIMIT = re.compile(
+    r"requestsize\(bytes\)"
+    r"|(?<!response )\brequest ?size (?:is )?(?:exceed|too large)"
+    r"|(?<!response )\brequest (?:body|entity) (?:is )?too large"
+    r"|\bpayload (?:is )?too large"
+    # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
+    r"|\b(?:decoded|request) body exceeds \d+ bytes"
+)
+
+
+def media_or_size_limit(message: Optional[str]) -> bool:
+    """True when the error names a cap on images or on request bytes.
+
+    A text that counts tokens is a token cap, not this.
+    """
+    msg = _norm(message)
+    if "token" in msg:
+        return False
+    return bool(_MEDIA_COUNT_LIMIT.search(msg) or _BODY_BYTES_LIMIT.search(msg))
 
 # A throttle that names tokens, such as the Bedrock "ThrottlingException: Too
 # many tokens, please wait before trying again." The prompt fits the window.
@@ -247,6 +278,9 @@ def key_scoped_failure(http_status: Optional[int], message: Optional[str] = None
     if http_status in (402, 429):
         # A refused request fails the same way on every key.
         return not any(p in _norm(message) for p in _POLICY_PATTERNS)
+    if http_status == 400:
+        # A 400 for used-up credit fails on this key only.
+        return classify(http_status, message) == ErrorClass.QUOTA
     if http_status not in (401, 403) or classify(http_status, message) != ErrorClass.AUTH:
         return False
     return http_status == 401 or any(p in _norm(message) for p in _ACCOUNT_DENIAL_PATTERNS)
@@ -264,7 +298,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     # Context-overflow can surface as a 400 OR (rarely) a 413; the body text is
     # the reliable signal, so check it before the generic 400=fatal rule.
     throttled = any(p in msg for p in _THROTTLE_PATTERNS)
-    if not throttled and any(p in msg for p in _CONTEXT_PATTERNS):
+    if not throttled and (
+        any(p in msg for p in _CONTEXT_PATTERNS) or media_or_size_limit(msg)
+    ):
         # Guard: a 401 mentioning a context hint is still auth.
         if http_status not in (401, 403):
             return ErrorClass.CONTEXT_OVERFLOW
@@ -283,7 +319,8 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         return ErrorClass.RATE_LIMIT
 
     if http_status is not None:
-        if http_status in (402, 429) and is_quota_message(message):
+        # Anthropic answers an empty credit balance with a 400.
+        if http_status in (400, 402, 429) and is_quota_message(message):
             return ErrorClass.QUOTA
         if http_status == 429:
             return ErrorClass.RATE_LIMIT
@@ -319,6 +356,10 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     if is_upstream_provider_block(message):
         return ErrorClass.RETRYABLE
     if any(p in msg for p in _RATE_LIMIT_PATTERNS):
+        return ErrorClass.RATE_LIMIT
+    # A quota text that is_quota_message refused names a short window, which
+    # clears by itself.
+    if any(p in msg for p in _QUOTA_PATTERNS):
         return ErrorClass.RATE_LIMIT
     if any(p in msg for p in _RETRYABLE_PATTERNS):
         return ErrorClass.RETRYABLE
