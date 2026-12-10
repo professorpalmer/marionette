@@ -149,7 +149,10 @@ def _embedded_ipv4s(ip: ipaddress._BaseAddress) -> list:
 
     A NAT64 gateway, a 6to4 relay or a Teredo relay delivers the packet to
     the inner IPv4 address, so a metadata check must read it there too.
+    A zone id is dropped, because the request later goes to the bare address.
     """
+    if isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None:
+        ip = ipaddress.IPv6Address(str(ip).split("%")[0])
     found = [ip]
     if not isinstance(ip, ipaddress.IPv6Address):
         return found
