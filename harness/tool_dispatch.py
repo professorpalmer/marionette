@@ -20,6 +20,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -229,6 +230,11 @@ def _restore_text_file(target_path: str, original: Optional[str], existed: bool)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(original)
+            # mkstemp makes the file 0600; keep the mode the file has now.
+            try:
+                shutil.copymode(target_path, temp_path)
+            except OSError:
+                pass
             os.replace(temp_path, target_path)
         except Exception:
             if os.path.exists(temp_path):
@@ -308,7 +314,9 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
         with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
             for n, line in enumerate(f, 1):
                 if n == line_num:
-                    return line.rstrip("\r\n")
+                    # Strip one terminator only; a CR before a CRLF is content.
+                    line = line[:-1] if line.endswith("\n") else line
+                    return line[:-1] if line.endswith("\r") else line
     except OSError:
         return None
     return None
@@ -363,14 +371,18 @@ def _file_match_lines(
     """Return ``path:line: text`` rows for every match in one file."""
     rows: list[str] = []
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+        # Split on LF only, as ripgrep and _read_line do, so a lone CR does not shift line numbers.
+        # CRLF still reads as LF, so patterns match as before.
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
+                    if line.endswith("\r\n"):
+                        line = line[:-2] + "\n"
                     if compiled.search(line):
                         line_text = _match_window(line.rstrip("\r\n"), compiled)
                         rows.append(f"{rel_path}:{line_num}: {line_text}")
                 return rows
-            text = f.read()
+            text = f.read().replace("\r\n", "\n")
     except Exception:
         return []
 
@@ -473,15 +485,15 @@ class ToolDispatchMixin:
         )
 
     def _open_text(self, target_path: str):
-        """Text stream; a sealed spill under the results root is opened first."""
+        """Text stream; a sealed file (spill or upload) is opened first."""
         from .seal import MAGIC, VERSION, is_envelope, read_file
 
         with open_regular_file(target_path) as f:
             head = f.read(len(MAGIC) + 1)
-        spill_root = os.path.join(os.path.abspath(self._state_dir_or_tempdir), "pmharness-results")
-        # Text output can start with the magic; a sealed spill also has the version byte.
+        # Text output can start with the magic; a sealed file also has the version byte.
+        # The owner limits keys to this session and uploads, so any path is safe to open.
         sealed = is_envelope(head) and head[len(MAGIC):] == bytes([VERSION])
-        if sealed and is_safe_path(target_path, spill_root):
+        if sealed:
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
         return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
@@ -2090,7 +2102,12 @@ class ToolDispatchMixin:
 
             # Keep CRLF as is, so an edit does not rewrite every line ending.
             with open_regular_file(target_path) as f:
-                original_content = f.read().decode("utf-8", errors="replace")
+                raw = f.read()
+            try:
+                original_content = raw.decode("utf-8")
+            except UnicodeDecodeError as e:
+                # A lossy decode would rewrite untouched bytes as U+FFFD.
+                return False, "invalid_encoding", f"edit_file refuses non UTF-8 content in {act.path}: {e}"
 
             from .edit_hints import (
                 describe_match_locations,
@@ -2154,6 +2171,8 @@ class ToolDispatchMixin:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(new_content)
+                # mkstemp makes the file 0600; keep the mode of the file being edited.
+                shutil.copymode(target_path, temp_path)
                 os.replace(temp_path, target_path)
             except Exception:
                 if os.path.exists(temp_path):
