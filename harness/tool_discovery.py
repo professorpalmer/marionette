@@ -217,7 +217,9 @@ def tool_schema_is_usable(schema: Any) -> bool:
 _SCHEMA_DATA_KEYS = frozenset({"default", "examples", "example", "const", "enum"})
 # Keys whose value maps free names to schemas. A name there may be a keyword
 # like "properties", so it must not be read as one.
-_SCHEMA_MAP_KEYS = frozenset({"$defs", "definitions", "patternProperties", "dependentSchemas"})
+_SCHEMA_MAP_KEYS = frozenset(
+    {"$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
+)
 _PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PORTABLE_PROPERTY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
