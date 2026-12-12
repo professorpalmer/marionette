@@ -132,7 +132,8 @@ class McpRemoteError(McpError):
 
 def remote_error(method: str, error: object) -> McpRemoteError:
     code = error.get("code") if isinstance(error, dict) else None
-    return McpRemoteError(f"{method} -> {error}", code if isinstance(code, int) else None)
+    valid = isinstance(code, int) and not isinstance(code, bool)
+    return McpRemoteError(f"{method} -> {error}", code if valid else None)
 
 
 def list_server_tools(name: str, capabilities: object, request) -> List[McpTool]:
@@ -220,6 +221,8 @@ class StdioMcpClient:
         try:
             self._proc = subprocess.Popen([command, *self.args], **popen_kwargs)
         except FileNotFoundError as e:
+            if self.cwd and not os.path.isdir(self.cwd):
+                raise McpError(f"MCP server '{self.name}': working directory not found: {self.cwd}")
             raise McpError(f"MCP server '{self.name}': command not found: {self.command} ({e})")
         if not _is_windows():
             # The session leader's pid is its pgid. The supervisor kills the
@@ -473,7 +476,8 @@ class StdioMcpClient:
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
         if "error" in msg:
             raise remote_error(method, msg["error"])
-        return msg.get("result", {})
+        result = msg.get("result")
+        return result if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

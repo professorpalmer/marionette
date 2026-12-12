@@ -148,7 +148,8 @@ def rejected_effort_levels(text: object) -> Optional[Tuple[str, ...]]:
     if match is None:
         # With no list, only a refusal that names the effort counts.
         return () if "effort" in low else None
-    words = re.findall(r"[a-z]+", match.group(1).lower())
+    # A joined token ("extra-high", "max_plus") is one word, not a level.
+    words = re.findall(r"[a-z0-9_-]+", match.group(1).lower())
     return tuple(level for level in _EFFORT_ORDER if level in words)
 
 
@@ -159,7 +160,7 @@ def weaker_listed_level(sent: object, listed: Tuple[str, ...]) -> Optional[str]:
         return None
     rank = _EFFORT_ORDER.index(token)
     below = [lvl for lvl in listed if lvl != "none" and _EFFORT_ORDER.index(lvl) < rank]
-    return below[-1] if below else None
+    return max(below, key=_EFFORT_ORDER.index) if below else None
 
 
 def current_reasoning_effort() -> str:

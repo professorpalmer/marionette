@@ -66,7 +66,8 @@ def responses_error_text(err: Any) -> str:
     if isinstance(err, dict):
         inner = err.get("error")
         if isinstance(inner, dict):
-            err = {**err, **inner}
+            # An empty nested field does not hide a top-level one.
+            err = {**err, **{k: v for k, v in inner.items() if v not in (None, "")}}
         elif isinstance(inner, str) and not err.get("message"):
             err = {**err, "message": inner}
     if not isinstance(err, dict):
@@ -86,7 +87,7 @@ def responses_error_text(err: Any) -> str:
         message = f"{message} ({', '.join(extra)})"
     code = err.get("code")
     code_text = "" if code is None or isinstance(code, bool) else str(code).strip()
-    if code_text.isdigit() and 100 <= int(code_text) <= 599:
+    if code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
         return f"HTTP {int(code_text)}: {message}"[:800]
     if code_text and code_text not in message:
         return f"{code_text}: {message}"[:800]

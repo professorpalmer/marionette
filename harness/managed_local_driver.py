@@ -35,7 +35,9 @@ class ManagedLocalDriver(OpenAICompatDriver):
             enable_reasoning=self.enable_reasoning, session_id=self.session_id,
             vendor=self.vendor, allow_keyless=self.allow_keyless,
         )
+        # Shared, so what one request learns reaches the next request.
         driver._effort_state = self._effort_state
+        driver._omit_stream_options = self._omit_stream_options
         return driver
 
     def _leased_method(self, method):
@@ -60,6 +62,11 @@ class ManagedLocalDriver(OpenAICompatDriver):
             finally:
                 if not driver.enable_reasoning:
                     self.enable_reasoning = False
+                # Keep what the server refused, so the next request skips it.
+                if driver._omit_stream_options:
+                    self._omit_stream_options = True
+                for field in [f for f in self.extra_body if f not in driver.extra_body]:
+                    self.extra_body.pop(field, None)
 
     def complete(
         self, task_prompt: str, *, system: str = SYSTEM_PROMPT,

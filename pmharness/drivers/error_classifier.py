@@ -91,7 +91,8 @@ _RESET_IN = re.compile(
     r"(?:resets?|try again|available again)\s+(?:in|after)\s+"
     r"((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![a-z])[\s,]*(?:and\s+)?)+)")
 _RESET_AT = re.compile(
-    r"resets?\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?)")
+    r"resets?\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)"
+    r"(?:\s?(z|[+-]\d{2}(?::?\d{2})?)(?![\d:]))?")
 QUOTA_RESET_MIN_SECONDS = 60.0
 QUOTA_RESET_MAX_SECONDS = 24 * 3600.0
 
@@ -108,6 +109,17 @@ def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> 
     return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
 
 
+def _utc_offset(text: Optional[str]) -> datetime.timezone:
+    """``z``, ``+05``, ``+0530`` or ``-05:30`` as a timezone. None is UTC."""
+    if not text or text == "z":
+        return datetime.timezone.utc
+    digits = text[1:].replace(":", "")
+    minutes = int(digits[:2]) * 60 + int(digits[2:4] or 0)
+    if minutes >= 24 * 60:
+        raise ValueError("offset out of range")
+    return datetime.timezone(datetime.timedelta(minutes=-minutes if text[0] == "-" else minutes))
+
+
 def _stated_reset_seconds(message: Optional[str], now: Optional[float]) -> Optional[float]:
     msg = _norm(message)
     seconds: Optional[float] = None
@@ -117,13 +129,11 @@ def _stated_reset_seconds(message: Optional[str], now: Optional[float]) -> Optio
     else:
         match = _RESET_AT.search(msg)
         if match:
-            text = match.group(1).upper().replace("Z", "+00:00")
             try:
-                when = datetime.datetime.fromisoformat(text)
+                when = datetime.datetime.fromisoformat(match.group(1).upper().replace("T", " "))
+                when = when.replace(tzinfo=_utc_offset(match.group(2)))
             except ValueError:
                 return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=datetime.timezone.utc)
             seconds = when.timestamp() - (time.time() if now is None else now)
     return seconds
 
@@ -459,7 +469,7 @@ _BODY_WAITS = [re.compile(p) for p in (
     # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
     r"retry in\s+" + _WAIT_RUN,
     r"retrydelay\W{1,4}" + _WAIT_RUN,
-    r"in\s+(\d+(?:\.\d+)?\s*seconds)",
+    r"\bin\s+(\d+(?:\.\d+)?\s*seconds)",
 )]
 
 

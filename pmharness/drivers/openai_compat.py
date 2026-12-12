@@ -1246,7 +1246,9 @@ class OpenAICompatDriver:
         state = self._effort_state
         holder, key = body, "reasoning_effort"
         if key not in body and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
-            holder, key = body["reasoning"], "effort"
+            # A copy: the nested dict can be the one in self.extra_body.
+            holder, key = dict(body["reasoning"]), "effort"
+            body["reasoning"] = holder
         sent = holder.get(key)
         if sent is not None and state.get("drop"):
             holder.pop(key, None)

@@ -334,9 +334,13 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
     return None
 
 
+# ripgrep ends this line at the colon. A path error puts more text after it.
+_RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
+
+
 def _is_regex_parse_failure(outcome: Any) -> bool:
     ok, _status, detail, _note = outcome
-    return not ok and "regex parse error" in str(detail)
+    return not ok and bool(_RG_REGEX_ERROR.search(str(detail)))
 
 
 def _format_match_lines(lines: list[str], max_results: int) -> str:
@@ -982,10 +986,10 @@ class ToolDispatchMixin:
 
         cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
                f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
-        multiline = not fixed and is_multiline_query(query)
+        multiline = is_multiline_query(query)
         if fixed:
             cmd.append("--fixed-strings")
-        elif multiline:
+        if multiline:
             # A query containing newlines can only match across lines.
             cmd.append("--multiline")
         if options.case_insensitive:
@@ -997,7 +1001,7 @@ class ToolDispatchMixin:
         elif options.context_lines:
             cmd += ["--context", str(options.context_lines)]
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query] + [p if p else "." for p in paths]
+        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
         try:
             p = subprocess.run(
                 cmd,
@@ -1012,7 +1016,9 @@ class ToolDispatchMixin:
         except Exception:
             return None
 
-        lines = [_normalize_result_path(l) for l in (p.stdout or "").splitlines() if l.strip()]
+        # Split on newlines only: splitlines() also breaks a row at a form feed.
+        rows = (p.stdout or "").split("\n")
+        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
         problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
         if p.returncode > 2 or (p.returncode == 2 and not lines):
             detail = "\n".join(problems) or (p.stdout or "").strip()
@@ -1063,7 +1069,9 @@ class ToolDispatchMixin:
 
         multiline = is_multiline_query(query)
         try:
-            compiled = re.compile(query, re.IGNORECASE if options.case_insensitive else 0)
+            # ripgrep --multiline anchors ^ and $ at each line.
+            flags = (re.IGNORECASE if options.case_insensitive else 0) | (re.MULTILINE if multiline else 0)
+            compiled = re.compile(query, flags)
         except re.error as e:
             return False, "invalid_arguments", f"Invalid regex pattern: {e}"
 
@@ -1117,7 +1125,7 @@ class ToolDispatchMixin:
         if is_multiline_query(query):
             cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query] + [p if p else "." for p in paths]
+        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
         p = subprocess.run(
             cmd,
             cwd=self.config.repo,
