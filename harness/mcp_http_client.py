@@ -31,6 +31,8 @@ from .mcp_client import (
     CLIENT_INFO,
     MCP_MAX_RESPONSE_BYTES,
     ToolsRevision,
+    list_server_tools,
+    remote_error,
 )
 # Reuse web_tools' mutable pin holder so 3xx hops update the shared IP the
 # transport handlers read (same DNS-rebinding / cross-host redirect fix).
@@ -278,6 +280,7 @@ class HttpMcpClient:
         self._initialized = False
         self._recovery_lock = threading.Lock()
         self._server_info: dict = {}
+        self.capabilities: object = None
         self.tools_revision = ToolsRevision()
         # Shared mutable pin so SafeRedirectHandler can update the IP on 3xx.
         self._pin = _PinnedIP(self._pinned_ip)
@@ -343,6 +346,7 @@ class HttpMcpClient:
             "clientInfo": CLIENT_INFO,
         }, timeout=self.timeout)
         self._server_info = resp.get("serverInfo", {})
+        self.capabilities = resp.get("capabilities")
         self._initialized = True
         # best-effort initialized notification
         try:
@@ -474,17 +478,16 @@ class HttpMcpClient:
         if msg is None:
             raise McpError(f"MCP server '{self.name}': empty response to {method}")
         if "error" in msg:
-            raise McpRemoteError(f"{method} -> {msg['error']}")
+            raise remote_error(method, msg["error"])
         result = msg.get("result")
         return result if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:
-        from .tool_discovery import mcp_list_all_tools, mcp_tools_from_list_result
-        result = mcp_list_all_tools(
-            self.name, lambda params, timeout: self._request("tools/list", params, timeout=timeout),
+        return list_server_tools(
+            self.name, self.capabilities,
+            lambda params, timeout: self._request("tools/list", params, timeout=timeout),
         )
-        return mcp_tools_from_list_result(self.name, result)
 
     def call_tool(self, tool_name: str, arguments: dict, timeout: float = 120.0) -> dict:
         return self._request("tools/call", {"name": tool_name, "arguments": arguments or {}},

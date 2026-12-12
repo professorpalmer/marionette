@@ -125,6 +125,29 @@ class McpError(RuntimeError):
 class McpRemoteError(McpError):
     """The server answered with an error; the transport itself is healthy."""
 
+    def __init__(self, message: str, code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def remote_error(method: str, error: object) -> McpRemoteError:
+    code = error.get("code") if isinstance(error, dict) else None
+    return McpRemoteError(f"{method} -> {error}", code if isinstance(code, int) else None)
+
+
+def list_server_tools(name: str, capabilities: object, request) -> List[McpTool]:
+    """tools/list through every page. A server that declares no tools
+    capability may refuse the method (-32601): that server has no tools."""
+    from .tool_discovery import mcp_list_all_tools, mcp_tools_from_list_result
+
+    try:
+        result = mcp_list_all_tools(name, request)
+    except McpRemoteError as exc:
+        if exc.code == -32601 and isinstance(capabilities, dict) and "tools" not in capabilities:
+            return []
+        raise
+    return mcp_tools_from_list_result(name, result)
+
 
 class McpTimeoutError(McpError):
     """A stdio server did not answer in time. Its process is still running."""
@@ -142,6 +165,8 @@ class StdioMcpClient:
         self.env = dict(env or {})
         self.cwd = cwd
         self.startup_timeout = startup_timeout
+        # The initialize result's capabilities; None until a handshake.
+        self.capabilities: object = None
         self._proc: Optional[subprocess.Popen] = None
         self._id = 0
         # Serializes request writes + pending-map bookkeeping only. Blocking
@@ -218,11 +243,12 @@ class StdioMcpClient:
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()
         try:
-            self._request("initialize", {
+            init = self._request("initialize", {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "clientInfo": CLIENT_INFO,
             }, timeout=self.startup_timeout)
+            self.capabilities = init.get("capabilities") if isinstance(init, dict) else None
             self._notify("notifications/initialized", {})
         except Exception:
             self.stop()
@@ -446,16 +472,15 @@ class StdioMcpClient:
         if isinstance(msg, BaseException):
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
         if "error" in msg:
-            raise McpRemoteError(f"{method} -> {msg['error']}")
+            raise remote_error(method, msg["error"])
         return msg.get("result", {})
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:
-        from .tool_discovery import mcp_list_all_tools, mcp_tools_from_list_result
-        result = mcp_list_all_tools(
-            self.name, lambda params, timeout: self._request("tools/list", params, timeout=timeout),
+        return list_server_tools(
+            self.name, self.capabilities,
+            lambda params, timeout: self._request("tools/list", params, timeout=timeout),
         )
-        return mcp_tools_from_list_result(self.name, result)
 
     def call_tool(self, tool_name: str, arguments: dict, timeout: float = 120.0) -> dict:
         result = self._request("tools/call", {"name": tool_name, "arguments": arguments or {}},
