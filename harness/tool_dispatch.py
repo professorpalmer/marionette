@@ -442,16 +442,19 @@ def _file_match_lines(
     except Exception:
         return []
 
+    shown: set = set()
     for match in compiled.finditer(text):
-        line_num = text.count("\n", 0, match.start()) + 1
+        if match.start() == len(text) and (not text or text.endswith("\n")):
+            break  # An empty match after the last newline is on no line.
         body = match.group(0)
         # A match that opens with newlines is shown on its first line of text.
         skipped = len(body) - len(body.lstrip("\n"))
-        if body[skipped:]:
-            line_num += skipped
-            body = body[skipped:]
+        start = match.start() + (skipped if body[skipped:] else 0)
+        line_num = text.count("\n", 0, start) + 1
+        if line_num in shown:
+            continue  # One row for each line, as ripgrep gives.
+        shown.add(line_num)
         # Show the whole first line of the match, as ripgrep does.
-        start = match.start() + (skipped if match.group(0)[skipped:] else 0)
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]

@@ -424,3 +424,25 @@ def test_a_newline_only_match_shows_its_own_line(tmp_path, monkeypatch):
 
 def test_a_float_code_is_a_status():
     assert responses_error_text({"code": 429.0, "message": "slow"}) == "HTTP 429: slow"
+
+
+# --- round 6: audit of 8ea59985 ----------------------------------------------
+
+def test_a_stray_number_is_not_a_status():
+    session = ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))
+    text = session._humanize_pilot_error("Rate limit exceeded: too many requests, retry in 500 seconds")
+    assert "rate-limiting" in text
+
+
+def test_a_multiline_query_gives_one_row_for_each_line(tmp_path):
+    import re
+    from harness.tool_dispatch import _file_match_lines
+
+    path = tmp_path / "a.txt"
+    path.write_text("ab ab\nc\n", encoding="utf-8")
+    assert _file_match_lines(re.compile("ab|c\n"), str(path), "a.txt", True) == ["a.txt:1: ab ab", "a.txt:2: c"]
+    assert _file_match_lines(re.compile("x*\n?"), str(path), "a.txt", True) == ["a.txt:1: ab ab", "a.txt:2: c"]
+
+
+def test_a_very_long_digit_code_does_not_crash():
+    assert responses_error_text({"code": "9" * 5000, "message": "m"}).endswith("m")

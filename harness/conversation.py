@@ -4013,8 +4013,9 @@ class ConversationalSession(
 
         status = extract_status(s)
         if status is None:
-            m = _re.search(r"\b(4\d\d|5\d\d)\b", s)
-            status = int(m.group(1)) if m else None
+            # Only a number named as a status, not "retry in 500 seconds".
+            m = _re.search(r"(?:status|code|error)\W{0,3}([45]\d\d)\b|^\W*([45]\d\d)\b", low)
+            status = int(m.group(1) or m.group(2)) if m else None
         try:
             from pmharness.drivers import error_classifier as _ec
             cls = _ec.classify(status, s)

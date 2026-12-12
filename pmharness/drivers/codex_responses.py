@@ -90,8 +90,8 @@ def responses_error_text(err: Any) -> str:
     code = err.get("code")
     if isinstance(code, float) and code.is_integer():
         code = int(code)
-    code_text = "" if code is None or isinstance(code, bool) else str(code).strip()
-    if code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
+    code_text = "" if code is None or isinstance(code, bool) else str(code).strip()[:64]
+    if len(code_text) == 3 and code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
         return f"HTTP {int(code_text)}: {message}"[:800]
     if code_text and code_text not in message:
         return f"{code_text}: {message}"[:800]
