@@ -349,3 +349,53 @@ def test_the_strongest_sent_effort_is_recorded():
                                 allow_keyless=True)
     driver._prepare_body({"model": "m", "messages": []})
     assert driver._effort_state["sent"] == "max"
+
+
+# --- round 4: audit of e4f2350f ----------------------------------------------
+
+def test_a_json_body_with_no_message_is_not_echoed():
+    session = ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))
+    body = '{"detail": {"id": "' + "x" * 2000 + '"}}'
+    text = session._humanize_pilot_error(body)
+    assert "with no message" in text and len(text) < 400
+
+
+def test_the_transport_shares_the_omitted_controls():
+    from harness.managed_local_driver import ManagedLocalDriver
+
+    driver = ManagedLocalDriver(manager=None, spec="local:managed/qwen", name="local",
+                                model="qwen", base_url="http://localhost/v1", api_key_env="")
+    driver._omitted_provider_controls.add("top_k")
+    assert driver._transport()._omitted_provider_controls == {"top_k"}
+
+
+def test_a_multiline_row_shows_the_whole_line(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("say foo\nbar\n", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    ok, _s, lines, _n = _session(tmp_path)._search_matching_lines("foo\nbar", ["."], 50, SearchOptions())
+    assert ok and lines == ["a.txt:1: say foo"]
+
+
+def test_a_class_that_starts_with_a_bracket_compiles():
+    from harness.tool_dispatch import _glob_regex
+
+    assert _glob_regex("[!]]x").match("ax") and not _glob_regex("[!]]x").match("]x")
+
+
+def test_a_reasoning_only_stream_with_no_end_is_incomplete():
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    raw = _consume_codex_sse([b'data: {"type":"response.reasoning_summary_text.delta","delta":"think"}\n'])
+    assert raw["status"] == "incomplete" and raw["error"]
+
+
+def test_a_string_error_beats_a_blank_message():
+    assert responses_error_text({"message": " ", "error": "quota gone"}) == "quota gone"
+
+
+def test_a_failed_status_on_another_event_keeps_its_error():
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    raw = _consume_codex_sse([b'data: {"type":"response.completed","response":{"status":"failed",'
+                              b'"error":{"code":429,"message":"slow"}}}\n'])
+    assert raw["error"] == "HTTP 429: slow"

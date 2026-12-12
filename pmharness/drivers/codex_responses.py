@@ -69,7 +69,7 @@ def responses_error_text(err: Any) -> str:
             # An empty nested field does not hide a top-level one.
             err = {**err, **{k: v for k, v in inner.items()
                              if v is not None and not (isinstance(v, str) and not v.strip())}}
-        elif isinstance(inner, str) and not err.get("message"):
+        elif isinstance(inner, str) and not str(err.get("message") or "").strip():
             err = {**err, "message": inner}
     if not isinstance(err, dict):
         return str(err or "").strip()[:800] or "stream error"
@@ -1166,7 +1166,7 @@ def _consume_codex_sse(
                 details = resp_obj.get("incomplete_details")
                 if details is not None:
                     terminal_incomplete_details = details
-                if event_type == "response.failed":
+                if event_type == "response.failed" or resp_obj.get("status") == "failed":
                     terminal_error = resp_obj.get("error") or resp_obj
             break
 
@@ -1229,6 +1229,10 @@ def _consume_codex_sse(
             or answer_looks_incomplete(assembled_preview)
         ) and (assembled_preview or output):
             terminal_status = "incomplete"
+        elif not assembled_preview and not output:
+            # Reasoning only and no terminal event: the reply never came.
+            terminal_status = "incomplete"
+            err_msg = err_msg or responses_stream_error(label, "ended", last_provider_event)
 
     out = {
         "status": terminal_status,

@@ -38,6 +38,8 @@ class ManagedLocalDriver(OpenAICompatDriver):
         # Shared, so what one request learns reaches the next request.
         driver._effort_state = self._effort_state
         driver._omit_stream_options = self._omit_stream_options
+        # Shared set: a control dropped on one request is reported on the next.
+        driver._omitted_provider_controls = self._omitted_provider_controls
         # A request guard on this driver (the advisor boundary) also guards the transport.
         observer = self.__dict__.get("_request_body_observer")
         if observer is not None:

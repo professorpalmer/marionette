@@ -4161,7 +4161,10 @@ class ConversationalSession(
         if message:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt}: {message.group(1)[:300]}"
-        return f"pilot: {s}"
+        if s.lstrip().startswith(("{", "[")) or '":' in s:
+            status_txt = f" HTTP {status}" if status else " an error"
+            return f"pilot: the provider returned{status_txt} with no message." + tail
+        return f"pilot: {s[:300]}"
 
     def _accumulate_session_meters(
         self,

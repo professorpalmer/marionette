@@ -338,6 +338,17 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 _RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
 
 
+def _class_end(glob: str, start: int) -> int:
+    """Index of the ``]`` that closes the class at *start*, or -1. A ``]``
+    first in the class (after an optional ``!``) is a member."""
+    j = start + 1
+    if glob.startswith("!", j):
+        j += 1
+    if glob.startswith("]", j):
+        j += 1
+    return glob.find("]", j)
+
+
 def _glob_regex(glob: str) -> "re.Pattern[str]":
     """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
     ``**/`` also matches no folder, ``[...]`` is a class."""
@@ -355,8 +366,8 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
         elif glob[i] == "?":
             out.append("[^/]")
             i += 1
-        elif glob[i] == "[" and "]" in glob[i + 2:]:
-            close = glob.index("]", i + 2)
+        elif glob[i] == "[" and _class_end(glob, i) > 0:
+            close = _class_end(glob, i)
             body = glob[i + 1:close]
             out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
             i = close + 1
@@ -439,8 +450,12 @@ def _file_match_lines(
         if body[skipped:]:
             line_num += skipped
             body = body[skipped:]
-        first_line = _match_window(body.split("\n", 1)[0], compiled)
-        rows.append(f"{rel_path}:{line_num}: {first_line}")
+        # Show the whole first line of the match, as ripgrep does.
+        start = match.start() + skipped
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", start)
+        whole = text[line_start:line_end if line_end >= 0 else len(text)]
+        rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled)}")
     return rows
 
 
