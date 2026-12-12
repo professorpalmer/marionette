@@ -4036,8 +4036,9 @@ class ConversationalSession(
                          "model not found", "unknown model")
         # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
         transient = "temporar" in low or (isinstance(status, int) and status >= 500)
-        if ("model" in low and (any(sig in low for sig in model_signals)
-                                or ("unavailable" in low and not transient))) or \
+        # A 429 is a rate limit: the classifier names it below.
+        if status != 429 and ("model" in low and (any(sig in low for sig in model_signals)
+                                                  or ("unavailable" in low and not transient))) or \
            (status == 404 and "model" in low):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "

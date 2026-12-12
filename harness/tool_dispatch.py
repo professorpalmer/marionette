@@ -451,7 +451,7 @@ def _file_match_lines(
             line_num += skipped
             body = body[skipped:]
         # Show the whole first line of the match, as ripgrep does.
-        start = match.start() + skipped
+        start = match.start() + (skipped if match.group(0)[skipped:] else 0)
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]

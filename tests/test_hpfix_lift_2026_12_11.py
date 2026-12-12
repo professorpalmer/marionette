@@ -399,3 +399,28 @@ def test_a_failed_status_on_another_event_keeps_its_error():
     raw = _consume_codex_sse([b'data: {"type":"response.completed","response":{"status":"failed",'
                               b'"error":{"code":429,"message":"slow"}}}\n'])
     assert raw["error"] == "HTTP 429: slow"
+
+
+# --- round 5: audit of a6c7f4d2 ----------------------------------------------
+
+@pytest.mark.parametrize("raw", [
+    "HTTP 429: model gpt-6 is unavailable: too many requests",
+    "HTTP 429: no access to model gpt-6 right now, rate limit reached",
+])
+def test_a_429_that_names_the_model_is_a_rate_limit(raw):
+    session = ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))
+    assert "rate-limiting" in session._humanize_pilot_error(raw)
+
+
+def test_a_newline_only_match_shows_its_own_line(tmp_path, monkeypatch):
+    from harness.tool_dispatch import _file_match_lines
+    import re
+
+    path = tmp_path / "a.txt"
+    path.write_text("one\n\n\ntwo\n", encoding="utf-8")
+    rows = _file_match_lines(re.compile("\n\n"), str(path), "a.txt", True)
+    assert rows[0] == "a.txt:1: one"
+
+
+def test_a_float_code_is_a_status():
+    assert responses_error_text({"code": 429.0, "message": "slow"}) == "HTTP 429: slow"
