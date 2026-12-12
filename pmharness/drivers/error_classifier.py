@@ -114,9 +114,10 @@ def _utc_offset(text: Optional[str]) -> datetime.timezone:
     if not text or text == "z":
         return datetime.timezone.utc
     digits = text[1:].replace(":", "")
-    minutes = int(digits[:2]) * 60 + int(digits[2:4] or 0)
-    if minutes >= 24 * 60:
+    hours, mins = int(digits[:2]), int(digits[2:4] or 0)
+    if hours >= 24 or mins >= 60:
         raise ValueError("offset out of range")
+    minutes = hours * 60 + mins
     return datetime.timezone(datetime.timedelta(minutes=-minutes if text[0] == "-" else minutes))
 
 

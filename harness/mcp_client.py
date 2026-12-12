@@ -220,10 +220,13 @@ class StdioMcpClient:
             popen_kwargs["start_new_session"] = True
         try:
             self._proc = subprocess.Popen([command, *self.args], **popen_kwargs)
-        except FileNotFoundError as e:
+        except OSError as e:
+            # The manager handles McpError only: no raw OSError leaves here.
             if self.cwd and not os.path.isdir(self.cwd):
                 raise McpError(f"MCP server '{self.name}': working directory not found: {self.cwd}")
-            raise McpError(f"MCP server '{self.name}': command not found: {self.command} ({e})")
+            if isinstance(e, FileNotFoundError):
+                raise McpError(f"MCP server '{self.name}': command not found: {self.command} ({e})")
+            raise McpError(f"MCP server '{self.name}': cannot start {self.command}: {e}")
         if not _is_windows():
             # The session leader's pid is its pgid. The supervisor kills the
             # group if the harness dies without stop().
@@ -352,10 +355,10 @@ class StdioMcpClient:
         assert self._proc is not None and self._proc.stdout is not None
         # TextIO.readline(size) returns at most `size` characters; a full line
         # longer than the cap arrives without a trailing newline.
-        line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 1)
+        line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 2)
         if line == "":
             return None
-        if len(line) > MCP_MAX_RESPONSE_BYTES:
+        if len(line.rstrip("\n")) > MCP_MAX_RESPONSE_BYTES:
             raise McpError(
                 f"MCP server '{self.name}': response exceeded "
                 f"{MCP_MAX_RESPONSE_BYTES} bytes"

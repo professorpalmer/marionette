@@ -38,6 +38,10 @@ class ManagedLocalDriver(OpenAICompatDriver):
         # Shared, so what one request learns reaches the next request.
         driver._effort_state = self._effort_state
         driver._omit_stream_options = self._omit_stream_options
+        # A request guard on this driver (the advisor boundary) also guards the transport.
+        observer = self.__dict__.get("_request_body_observer")
+        if observer is not None:
+            driver._request_body_observer = observer
         return driver
 
     def _leased_method(self, method):

@@ -1243,23 +1243,28 @@ class OpenAICompatDriver:
 
     def _apply_effort_limit(self, body: dict) -> None:
         """Keep a reasoning effort that the server refused out of the request."""
-        state = self._effort_state
-        holder, key = body, "reasoning_effort"
-        if key not in body and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
-            # A copy: the nested dict can be the one in self.extra_body.
-            holder, key = dict(body["reasoning"]), "effort"
-            body["reasoning"] = holder
-        sent = holder.get(key)
-        if sent is not None and state.get("drop"):
-            holder.pop(key, None)
-            if holder is not body and not holder:
-                body.pop("reasoning", None)
-            sent = None
-        elif sent is not None and state.get("clamp"):
-            from harness.reasoning_effort import weaker_listed_level
+        from harness.reasoning_effort import weaker_listed_level
 
-            if weaker_listed_level(sent, (state["clamp"],)) == state["clamp"]:
-                holder[key] = sent = state["clamp"]
+        state = self._effort_state
+        places = [(body, "reasoning_effort")]
+        if isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
+            # A copy: the nested dict can be the one in self.extra_body.
+            body["reasoning"] = dict(body["reasoning"])
+            places.append((body["reasoning"], "effort"))
+        sent = None
+        for holder, key in places:
+            level = holder.get(key)
+            if level is None:
+                continue
+            if state.get("drop"):
+                holder.pop(key, None)
+                if holder is not body and not holder:
+                    body.pop("reasoning")
+                continue
+            clamp = state.get("clamp")
+            if clamp and weaker_listed_level(level, (clamp,)) == clamp:
+                holder[key] = level = clamp
+            sent = sent or level
         state["sent"] = sent
 
     @staticmethod

@@ -4029,8 +4029,11 @@ class ConversationalSession(
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
                          "not permitted", "invalid model", "does not have access",
-                         "model not found", "unknown model", "unavailable")
-        if ("model" in low and any(sig in low for sig in model_signals)) or \
+                         "model not found", "unknown model")
+        # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
+        transient = "temporar" in low or (isinstance(status, int) and status >= 500)
+        if ("model" in low and (any(sig in low for sig in model_signals)
+                                or ("unavailable" in low and not transient))) or \
            (status == 404 and "model" in low):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "

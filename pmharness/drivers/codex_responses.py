@@ -67,7 +67,8 @@ def responses_error_text(err: Any) -> str:
         inner = err.get("error")
         if isinstance(inner, dict):
             # An empty nested field does not hide a top-level one.
-            err = {**err, **{k: v for k, v in inner.items() if v not in (None, "")}}
+            err = {**err, **{k: v for k, v in inner.items()
+                             if v is not None and not (isinstance(v, str) and not v.strip())}}
         elif isinstance(inner, str) and not err.get("message"):
             err = {**err, "message": inner}
     if not isinstance(err, dict):
@@ -1148,6 +1149,11 @@ def _consume_codex_sse(
         if event_type in _TERMINAL_EVENT_TYPES:
             saw_terminal = True
             resp_obj = event.get("response")
+            # The event names the status when the response object does not.
+            stated = {"response.completed": "completed", "response.incomplete": "incomplete",
+                      "response.failed": "failed"}.get(event_type)
+            if stated:
+                terminal_status = stated
             if isinstance(resp_obj, dict):
                 terminal_usage = resp_obj.get("usage")
                 rstatus = resp_obj.get("status")
@@ -1161,12 +1167,6 @@ def _consume_codex_sse(
                     terminal_incomplete_details = details
                 if event_type == "response.failed":
                     terminal_error = resp_obj.get("error") or resp_obj
-            if event_type == "response.completed":
-                terminal_status = terminal_status or "completed"
-            elif event_type == "response.incomplete":
-                terminal_status = terminal_status or "incomplete"
-            elif event_type == "response.failed":
-                terminal_status = terminal_status or "failed"
             break
 
         # Luna keeps the SSE open with in_progress / heartbeat JSON after the

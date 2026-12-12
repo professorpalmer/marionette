@@ -169,3 +169,105 @@ def test_a_dropped_nested_effort_leaves_extra_body_alone():
     body = driver._prepare_body({"model": "m", "messages": []})
     assert "reasoning" not in body
     assert driver.extra_body == {"reasoning": {"effort": "max"}}
+
+
+# --- round 2: audit of 8160bf7d and of the two long functions ---------------
+
+def test_a_command_that_cannot_start_is_an_mcp_error(tmp_path):
+    script = tmp_path / "srv.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o644)
+    client = StdioMcpClient("s", str(script))
+    with pytest.raises(McpError, match="cannot start"):
+        client.start()
+
+
+def test_a_cwd_that_is_a_file_is_named(tmp_path):
+    (tmp_path / "f").write_text("x", encoding="utf-8")
+    client = StdioMcpClient("s", sys.executable, ["-c", "pass"], cwd=str(tmp_path / "f"))
+    with pytest.raises(McpError, match="working directory not found"):
+        client.start()
+
+
+def test_a_reply_of_exactly_the_cap_is_read(monkeypatch):
+    import io
+    from harness import mcp_client
+
+    monkeypatch.setattr(mcp_client, "MCP_MAX_RESPONSE_BYTES", 10)
+    client = StdioMcpClient("s", "x")
+    client._proc = SimpleNamespace(stdout=io.StringIO("a" * 10 + "\n" + "b" * 11 + "\n"))
+    assert client._readline_bounded() == "a" * 10 + "\n"
+    with pytest.raises(McpError, match="exceeded"):
+        client._readline_bounded()
+
+
+@needs_rg
+def test_the_hidden_probe_skips_a_nested_git_folder(tmp_path):
+    from harness.search_hints import PROBE_HIDDEN
+
+    (tmp_path / "sub" / ".git").mkdir(parents=True)
+    (tmp_path / "sub" / ".git" / "config").write_text("NEEDLE\n", encoding="utf-8")
+    assert _session(tmp_path)._ripgrep_probe_count(shutil.which("rg"), "NEEDLE", ["."], PROBE_HIDDEN) == 0
+
+
+def test_a_double_star_glob_matches_no_folder_in_the_python_engine(tmp_path, monkeypatch):
+    (tmp_path / "src" / "deep").mkdir(parents=True)
+    (tmp_path / "src" / "a.ts").write_text("NEEDLE\n", encoding="utf-8")
+    (tmp_path / "src" / "deep" / "b.ts").write_text("NEEDLE\n", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    ok, _s, lines, _n = _session(tmp_path)._search_matching_lines(
+        "NEEDLE", ["."], 50, SearchOptions.parse({"glob": "src/**/*.ts"}))
+    assert ok and sorted(l.split(":")[0] for l in lines) == ["src/a.ts", "src/deep/b.ts"]
+
+
+def test_a_killed_ripgrep_is_a_failure(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    monkeypatch.setattr(sp, "run", lambda *a, **k: SimpleNamespace(returncode=-9, stdout="", stderr=""))
+    ok, status, _lines, _n = _session(tmp_path)._ripgrep_matching_lines("rg", "NEEDLE", ["."])
+    assert not ok and status == "exception"
+
+
+def test_the_transport_keeps_the_request_guard(monkeypatch):
+    from harness.managed_local_driver import ManagedLocalDriver
+
+    driver = ManagedLocalDriver(manager=None, spec="local:managed/qwen", name="local",
+                                model="qwen", base_url="http://localhost/v1", api_key_env="")
+    guard = lambda data: None
+    driver._request_body_observer = guard
+    assert driver._transport()._request_body_observer is guard
+
+
+def test_a_temporarily_unavailable_model_is_transient():
+    session = ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))
+    text = session._humanize_pilot_error("HTTP 503: model is temporarily unavailable, please retry")
+    assert "isn't available on your current" not in text
+    assert "transient" in text
+
+
+def test_a_failed_event_with_no_status_is_failed():
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    raw = _consume_codex_sse([b'data: {"type":"response.failed","response":{"error":{"code":503,"message":"x"}}}\n'])
+    assert raw["status"] == "failed" and raw["error"] == "HTTP 503: x"
+
+
+def test_a_blank_nested_field_does_not_hide_the_top_one():
+    assert responses_error_text({"message": "m", "code": "429",
+                                 "error": {"message": "  ", "code": " "}}) == "HTTP 429: m"
+
+
+def test_an_offset_minute_over_59_is_not_read():
+    assert ec.quota_reset_seconds("resets at 2026-12-03T10:00:00+05:75", now=NOW) is None
+
+
+def test_both_effort_places_are_limited():
+    driver = OpenAICompatDriver(name="x", model="m", base_url="http://localhost/v1", api_key_env="",
+                                extra_body={"reasoning_effort": "max", "reasoning": {"effort": "max"}},
+                                allow_keyless=True)
+    driver._effort_state["clamp"] = "high"
+    body = driver._prepare_body({"model": "m", "messages": []})
+    assert body["reasoning_effort"] == "high" and body["reasoning"] == {"effort": "high"}
+    driver._effort_state["drop"] = True
+    body = driver._prepare_body({"model": "m", "messages": []})
+    assert "reasoning_effort" not in body and "reasoning" not in body

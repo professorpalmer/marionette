@@ -338,6 +338,14 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 _RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
 
 
+def _zero_dir_forms(glob: str) -> list:
+    """The glob, and each form where a ``**/`` matches no folder (as ripgrep does)."""
+    forms = [glob]
+    for _ in range(min(glob.count("**/"), 4)):
+        forms += [f.replace("**/", "", 1) for f in forms if "**/" in f]
+    return list(dict.fromkeys(forms))
+
+
 def _is_regex_parse_failure(outcome: Any) -> bool:
     ok, _status, detail, _note = outcome
     return not ok and bool(_RG_REGEX_ERROR.search(str(detail)))
@@ -1020,7 +1028,8 @@ class ToolDispatchMixin:
         rows = (p.stdout or "").split("\n")
         lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
         problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
-        if p.returncode > 2 or (p.returncode == 2 and not lines):
+        # A negative code is a kill by a signal: the search did not finish.
+        if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
             detail = "\n".join(problems) or (p.stdout or "").strip()
             return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
         if not multiline and not options.files_only:
@@ -1082,8 +1091,9 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if options.glob and not (fnmatch.fnmatch(rel_path, options.glob)
-                                         or fnmatch.fnmatch(os.path.basename(rel_path), options.glob)):
+                if options.glob and not any(
+                        fnmatch.fnmatch(rel_path, g) or fnmatch.fnmatch(os.path.basename(rel_path), g)
+                        for g in _zero_dir_forms(options.glob)):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline)
                 if options.files_only:
@@ -1117,7 +1127,7 @@ class ToolDispatchMixin:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
             # .git is hidden but is never what the pilot meant to search.
-            cmd += ["--hidden", "--no-ignore", "--glob=!.git/**"]
+            cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
         elif kind == PROBE_LITERAL:
             cmd.append("-F")
         else:
