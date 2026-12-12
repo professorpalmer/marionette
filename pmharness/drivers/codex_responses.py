@@ -55,6 +55,44 @@ def responses_stream_label(*, chatgpt_backend: bool, base_url: str = "") -> str:
     return "OpenAI Responses"
 
 
+def responses_error_text(err: Any) -> str:
+    """Text of a Responses ``error`` event or ``response.failed`` error object.
+
+    Keeps the code, message, type and param, at the top level or in a nested
+    ``error``. A code in 100-599 gives an ``HTTP <code>:`` prefix, so the
+    retry classifier reads the status. With no message, a bounded JSON
+    snippet of the object stands in for it.
+    """
+    if isinstance(err, dict):
+        inner = err.get("error")
+        if isinstance(inner, dict):
+            err = {**err, **inner}
+        elif isinstance(inner, str) and not err.get("message"):
+            err = {**err, "message": inner}
+    if not isinstance(err, dict):
+        return str(err or "").strip()[:800] or "stream error"
+    message = str(err.get("message") or err.get("detail") or "").strip()
+    if not message:
+        message = json.dumps(err, default=str, sort_keys=True)[:400]
+    extra = []
+    kind = err.get("type")
+    if isinstance(kind, str) and kind and kind != "error" and not kind.startswith("response.") \
+            and kind not in message:
+        extra.append(f"type: {kind}")
+    param = err.get("param")
+    if isinstance(param, str) and param and param not in message:
+        extra.append(f"param: {param}")
+    if extra:
+        message = f"{message} ({', '.join(extra)})"
+    code = err.get("code")
+    code_text = "" if code is None or isinstance(code, bool) else str(code).strip()
+    if code_text.isdigit() and 100 <= int(code_text) <= 599:
+        return f"HTTP {int(code_text)}: {message}"[:800]
+    if code_text and code_text not in message:
+        return f"{code_text}: {message}"[:800]
+    return message[:800]
+
+
 def responses_stream_error(
     label: str,
     kind: str,
@@ -932,9 +970,7 @@ def _consume_codex_sse(
             last_meaningful = time.monotonic()
 
         if event_type == "error":
-            stream_error = str(
-                event.get("message") or event.get("error") or "stream error"
-            )[:800]
+            stream_error = responses_error_text(event)
             break
 
         if event_type == "response.output_item.added":
@@ -1174,18 +1210,8 @@ def _consume_codex_sse(
     assembled_text = "".join(text_deltas)
     err_msg = None
     if terminal_status == "failed":
-        if isinstance(terminal_error, dict):
-            err_msg = str(
-                terminal_error.get("message")
-                or terminal_error.get("detail")
-                or terminal_error
-            )
-            code = terminal_error.get("code")
-            if isinstance(code, str) and code and code not in err_msg:
-                err_msg = f"{code}: {err_msg}"
-            err_msg = err_msg[:800]
-        elif terminal_error:
-            err_msg = str(terminal_error)[:800]
+        if terminal_error:
+            err_msg = responses_error_text(terminal_error)
         else:
             err_msg = responses_stream_error(label, "failed")
     if not saw_terminal and not chatgpt_backend:
