@@ -305,12 +305,16 @@ _RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
 _MAX_WINDOWED_ROWS = 50
 
 
-def _match_window(line: str, compiled: "re.Pattern[str]") -> str:
-    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match."""
+def _match_window(line: str, compiled: "re.Pattern[str]", span: Optional[tuple] = None) -> str:
+    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match,
+    or around *span* (start, width) when the caller knows where it is."""
     if len(line) <= _SEARCH_LINE_CAP:
         return line
-    m = compiled.search(line)
-    at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
+    if span is not None:
+        at, width = span
+    else:
+        m = compiled.search(line)
+        at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
     start = max(0, min(at - max(0, _SEARCH_LINE_CAP - width) // 2, len(line) - _SEARCH_LINE_CAP))
     end = start + _SEARCH_LINE_CAP
     head = f"[... {start} chars] " if start else ""
@@ -458,7 +462,9 @@ def _file_match_lines(
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]
-        rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled)}")
+        # A multi-line pattern cannot match inside one line: give the window its place.
+        span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
+        rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
     return rows
 
 

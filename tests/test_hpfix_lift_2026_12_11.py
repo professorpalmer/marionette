@@ -446,3 +446,24 @@ def test_a_multiline_query_gives_one_row_for_each_line(tmp_path):
 
 def test_a_very_long_digit_code_does_not_crash():
     assert responses_error_text({"code": "9" * 5000, "message": "m"}).endswith("m")
+
+
+# --- round 7: audit of d7230d90 ----------------------------------------------
+
+def test_a_long_multiline_row_keeps_the_match_in_view(tmp_path):
+    import re
+    from harness.tool_dispatch import _file_match_lines
+
+    path = tmp_path / "a.txt"
+    path.write_text("x" * 3000 + "NEEDLE\nbar\n", encoding="utf-8")
+    rows = _file_match_lines(re.compile("NEEDLE\nbar"), str(path), "a.txt", True)
+    assert len(rows) == 1 and "NEEDLE" in rows[0]
+
+
+@pytest.mark.parametrize("err,text", [
+    ({"code": 429, "error": {"code": "rate_limited", "message": "slow"}}, "HTTP 429: slow"),
+    ({"code": "42", "message": "got 429 rows"}, "42: got 429 rows"),
+    ({"code": 429, "message": "HTTP 429: slow"}, "HTTP 429: slow"),
+])
+def test_the_code_prefix_reads_both_levels_once(err, text):
+    assert responses_error_text(err) == text

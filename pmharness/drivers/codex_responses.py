@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -55,17 +56,32 @@ def responses_stream_label(*, chatgpt_backend: bool, base_url: str = "") -> str:
     return "OpenAI Responses"
 
 
+def _code_text(code: Any) -> str:
+    if isinstance(code, float) and code.is_integer():
+        code = int(code)
+    return "" if code is None or isinstance(code, bool) else str(code).strip()[:64]
+
+
+def _http_status(code_text: str) -> Optional[int]:
+    if len(code_text) == 3 and code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
+        return int(code_text)
+    return None
+
+
 def responses_error_text(err: Any) -> str:
     """Text of a Responses ``error`` event or ``response.failed`` error object.
 
     Keeps the code, message, type and param, at the top level or in a nested
-    ``error``. A code in 100-599 gives an ``HTTP <code>:`` prefix, so the
-    retry classifier reads the status. With no message, a bounded JSON
-    snippet of the object stands in for it.
+    ``error``. A code in 100-599 at either level gives an ``HTTP <code>:``
+    prefix, so the retry classifier reads the status. With no message, a
+    bounded JSON snippet of the object stands in for it.
     """
+    codes = []
     if isinstance(err, dict):
         inner = err.get("error")
+        codes = [err.get("code")]
         if isinstance(inner, dict):
+            codes.insert(0, inner.get("code"))
             # An empty nested field does not hide a top-level one.
             err = {**err, **{k: v for k, v in inner.items()
                              if v is not None and not (isinstance(v, str) and not v.strip())}}
@@ -87,14 +103,14 @@ def responses_error_text(err: Any) -> str:
         extra.append(f"param: {param}")
     if extra:
         message = f"{message} ({', '.join(extra)})"
-    code = err.get("code")
-    if isinstance(code, float) and code.is_integer():
-        code = int(code)
-    code_text = "" if code is None or isinstance(code, bool) else str(code).strip()[:64]
-    if len(code_text) == 3 and code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
-        return f"HTTP {int(code_text)}: {message}"[:800]
-    if code_text and code_text not in message:
-        return f"{code_text}: {message}"[:800]
+    texts = [t for t in (_code_text(c) for c in codes) if t]
+    status = next((s for s in map(_http_status, texts) if s is not None), None)
+    if status is not None:
+        if re.match(r"HTTP\s+%d\b" % status, message, re.I):
+            return message[:800]
+        return f"HTTP {status}: {message}"[:800]
+    if texts and not re.search(r"(?<!\w)%s(?!\w)" % re.escape(texts[0]), message):
+        return f"{texts[0]}: {message}"[:800]
     return message[:800]
 
 
