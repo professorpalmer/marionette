@@ -102,6 +102,13 @@ def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> 
     Kept between one minute and one day, so a bad value cannot bench a key
     for longer or make the pool try it again at once.
     """
+    seconds = _stated_reset_seconds(message, now)
+    if seconds is None:
+        return None
+    return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
+
+
+def _stated_reset_seconds(message: Optional[str], now: Optional[float]) -> Optional[float]:
     msg = _norm(message)
     seconds: Optional[float] = None
     match = _RESET_IN.search(msg)
@@ -118,9 +125,7 @@ def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> 
             if when.tzinfo is None:
                 when = when.replace(tzinfo=datetime.timezone.utc)
             seconds = when.timestamp() - (time.time() if now is None else now)
-    if seconds is None:
-        return None
-    return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
+    return seconds
 
 
 # The provider refused the content. The same request fails again, but the key
@@ -486,3 +491,19 @@ def parse_retry_after(message: Optional[str]) -> Optional[float]:
             return _wait_run_seconds(m.group(1))
         return float(m.group(2))
     return None
+
+
+def retry_at_text(message: Optional[str], now: Optional[float] = None) -> str:
+    """" Try again at <UTC time>." from the wait that *message* states, or ''.
+
+    The response header note wins, then a body wait, then a stated quota reset.
+    A wait over a week is not believed.
+    """
+    seconds = parse_retry_after(message)
+    if seconds is None:
+        seconds = _stated_reset_seconds(message, now)
+    if seconds is None or not 0 < seconds <= 7 * 86400:
+        return ""
+    base = time.time() if now is None else now
+    when = datetime.datetime.fromtimestamp(math.ceil(base + seconds), datetime.timezone.utc)
+    return " Try again at %s UTC." % when.strftime("%Y-%m-%d %H:%M:%S")

@@ -4081,11 +4081,12 @@ class ConversationalSession(
             if cls == EC.QUOTA:
                 return ("pilot: the provider reports insufficient credit/quota on this "
                         "key. Top up or switch to a provider/model with available "
-                        "budget." + tail)
+                        "budget." + _ec.retry_at_text(s) + tail)
             if cls == EC.RATE_LIMIT:
                 return ("pilot: the provider is rate-limiting your key (too many "
                         "requests, or you hit a quota). Wait a moment and retry, or "
-                        "switch to another provider/model in the bottom bar." + tail)
+                        "switch to another provider/model in the bottom bar."
+                        + _ec.retry_at_text(s) + tail)
             if cls == EC.CONTEXT_OVERFLOW:
                 return ("pilot: this turn exceeded the model's context window. Try "
                         "/compact to shrink history, start a fresh session, or pick a "
