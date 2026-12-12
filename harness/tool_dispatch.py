@@ -1179,21 +1179,22 @@ class ToolDispatchMixin:
             cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
         cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
-        p = self._run_probe(cmd)
+
+        def run(argv: list) -> Any:
+            return subprocess.run(
+                argv,
+                cwd=self.config.repo,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=10,
+            )
+
+        p = run(cmd)
         if p.returncode == 2 and not p.stdout and "-F" not in cmd:
             # The main search ran an invalid regex as plain text: the probe does too.
-            p = self._run_probe(cmd[:1] + ["-F"] + cmd[1:])
+            p = run(cmd[:1] + ["-F"] + cmd[1:])
         return _sum_ripgrep_counts(p.stdout or "")
-
-    def _run_probe(self, cmd: list) -> Any:
-        return subprocess.run(
-            cmd,
-            cwd=self.config.repo,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace",
-            timeout=10,
-        )
 
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:
         from .search_hints import PROBE_CASE_INSENSITIVE, PROBE_LITERAL, is_multiline_query
