@@ -18,6 +18,8 @@ variables. Most people never touch env vars: paste a key in Settings and go.
 | `HARNESS_COMMAND_HARD_CEILING` | Safety ceiling in seconds when the command timeout is unbounded. Default 900. `0` / `off` disables it. Background commands also run to this ceiling. |
 | `HARNESS_COMMAND_MAX_TIMEOUT` | The largest `timeout_s` (seconds) that the model can set on one foreground `run_command`. Default 3600. `harness exec` sets 86400 unless you set a value. `0` / `off` = no maximum. A larger request is cut to the maximum. |
 | `HARNESS_STEP_METER` | `0` / `off` removes the `[harness]` meter line that the newest tool result of each step carries for the model (step number, context size, tokens and cost of the turn, elapsed time). Default on. |
+| `HARNESS_EXEC_REPORT` | `0` / `off` turns off the evidence report of `harness exec`. Default on. See [Exec evidence report](#exec-evidence-report). |
+| `HARNESS_EXEC_REPORT_DIR` | The folder for the `harness exec` report. Default: the folder of the `--events` file, else `$HARNESS_STATE_DIR/exec-reports/<time>-<pid>/`. |
 | `HARNESS_WORKER_TOKEN_BUDGET` | Default token ceiling for one unsupervised worker run. Default 250000. `0` / `off` / `unlimited` = no per-worker cap. Values from 1 through 39999 reset to 250000. |
 | `FIRECRAWL_API_KEY` | Optional. Turns on the Firecrawl MCP catalog entry (State > MCP). Native `web_fetch` does not use it. |
 | `HARNESS_JEV` | Opt-in Jev turn judgment. Default off. Only `1` / `true` / `on` / `yes` turn it on. Never required. |
@@ -47,6 +49,42 @@ An empty value never means `off`.
 
 The lab and paper for this design live in a separate repo:
 [Extractive Residuals After Compaction](https://professorpalmer.github.io/catalog-residual/).
+
+## Exec evidence report
+
+At the end of a `harness exec` run, the harness writes `report.json` and a
+short `report.md`. Code builds the report from the events of the run. The
+report does not use model text. It does not change the model loop, the
+prompts or the tool schemas.
+
+The report records these items:
+
+- The commands that ran, with their exit codes.
+- The check commands among them. The pattern list is `CHECK_PATTERNS` in
+  `harness/exec_report.py` (pytest, `python -m unittest`, tox, `npm test`,
+  vitest, jest, `cargo test`, `go test`, `make check`, `make test`, mypy,
+  `ruff check`, tsc, and similar).
+- The files that the file tools changed.
+- The tool errors, by tool.
+- The tokens, and the cost when it is known. An unknown field is left out.
+- `checked_after_last_edit`: the last check after the last file edit, with
+  its exit code. A green check before the last edit does not count.
+- `verdict`, from a fixed rule:
+  - `checked`: a check ran after the last edit and exited 0.
+  - `check_failed`: the last check after the last edit exited non-zero.
+  - `unchecked`: edits happened with no check after them.
+  - `no_edits`: the file tools changed no file.
+
+The last line on stderr is the verdict line, for example
+`harness exec: verdict checked (last check after last edit: pytest -q, exit 0) | report out/report.json`.
+A report failure never fails or changes the run.
+
+The report does not see a file that a shell command writes, or a worker
+patch. A background command counts as a check only when a later result
+gives its exit code. A pipe gives the exit code of its last part.
+
+The idea is from DeadInternetStudios/100x-engineer-skill (MIT). The code is
+ours.
 
 ## Jev turn judgment (opt-in)
 

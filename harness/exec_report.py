@@ -1,0 +1,372 @@
+"""End-of-run evidence report for `harness exec`.
+
+Code builds the report from the events that the run already emits. The
+report does not use model text. It records:
+
+- the commands that ran, with their exit codes,
+- the check commands among them (see ``CHECK_PATTERNS``),
+- the files that the file tools changed,
+- the tool errors, by tool,
+- the tokens and the cost, when they are known,
+- ``checked_after_last_edit``: the last check after the last edit, if any,
+- ``verdict``: one word from a fixed rule (``verdict_for``).
+
+The report is read-only. It does not change the model loop, the prompts or
+the tool schemas. A failure here never fails or changes the run.
+
+``HARNESS_EXEC_REPORT=0`` turns the report off.
+
+Limits (the receipts do not show these):
+
+- A shell command that writes a file (``sed -i``, a script) is not an edit.
+- A worker patch (``run_implement``) is not an edit.
+- A background command has no exit code in its first result, so it is not a
+  finished check. A later ``wait`` result with ``exit_code`` counts.
+- The exit code of a pipe is the exit code of its last part
+  (``pytest | tail`` gives the exit code of ``tail``).
+
+The idea is from DeadInternetStudios/100x-engineer-skill (MIT): the final
+summary comes from saved evidence, not from model memory. The code is ours.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shlex
+import time
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+ENV = "HARNESS_EXEC_REPORT"
+DIR_ENV = "HARNESS_EXEC_REPORT_DIR"
+_OFF = ("0", "off", "false", "no")
+
+EDIT_KINDS = frozenset({"write_file", "edit_file", "hash_edit", "apply_patch"})
+COMMAND_KINDS = frozenset({"run_command", "wait"})
+
+VERDICTS = ("checked", "check_failed", "unchecked", "no_edits")
+
+# A segment of a shell command is a check when, after the wrappers come off,
+# it starts with one of these patterns. Keep the list short and plain.
+CHECK_PATTERNS = (
+    r"pytest\b",
+    r"py\.test\b",
+    r"python[0-9.]*\s+(-\S+\s+)*-m\s+(pytest|unittest)\b",
+    r"(tox|nox)\b",
+    r"(npm|yarn|pnpm|bun)\s+(run\s+)?test\b",
+    r"(npm|yarn|pnpm)\s+run\s+(check|typecheck|lint)\b",
+    r"(vitest|jest|mocha)\b",
+    r"cargo\s+(test|check|nextest|clippy)\b",
+    r"go\s+(test|vet)\b",
+    r"make\s+(\S+\s+)*(test|check)\b",
+    r"ctest\b",
+    r"(mvn|mvnw|gradle|gradlew)\s+(\S+\s+)*(test|check|verify)\b",
+    r"dotnet\s+test\b",
+    r"(rspec|phpunit)\b",
+    r"(bundle\s+exec\s+)?rake\s+(test|spec)\b",
+    r"mypy\b",
+    r"ruff\s+check\b",
+    r"tsc\b",
+)
+_CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
+_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
+_WRAPPERS = {"npx": 0, "env": 0, "sudo": 0, "time": 0, "nice": 0, "exec": 0, "timeout": 1}
+_RUNNERS = ("uv", "poetry", "pipenv", "hatch", "pdm")
+
+
+def enabled(env: Optional[dict] = None) -> bool:
+    env = env if env is not None else os.environ
+    return (env.get(ENV, "") or "").strip().lower() not in _OFF
+
+
+def _program(token: str) -> str:
+    # ".venv/bin/python" is "python"; "./node_modules/.bin/jest" is "jest".
+    name = token.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _strip_segment(segment: str) -> str:
+    text = segment.strip().lstrip("(").strip()
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        tokens = text.split()
+    while tokens:
+        head = _program(tokens[0])
+        if _ENV_ASSIGN.match(tokens[0]):
+            tokens = tokens[1:]
+        elif head in _WRAPPERS:
+            tokens = tokens[1 + _WRAPPERS[head]:]
+        elif head in _RUNNERS and len(tokens) > 1 and tokens[1] == "run":
+            tokens = tokens[2:]
+        else:
+            break
+    if not tokens:
+        return ""
+    return " ".join([_program(tokens[0])] + tokens[1:])
+
+
+def is_check_command(command: str) -> bool:
+    """True when one segment of the command starts with a check pattern."""
+    for segment in _SEGMENT_SPLIT.split(command or ""):
+        if _CHECK_RE.match(_strip_segment(segment)):
+            return True
+    return False
+
+
+def verdict_for(timeline: List[Dict[str, Any]]) -> tuple:
+    """The verdict and the ``checked_after_last_edit`` field.
+
+    ``timeline`` is the ordered list of ``{"type": "edit"}`` and
+    ``{"type": "command", "check": bool, "exit_code": int}`` entries.
+    """
+    last_edit = -1
+    for index, entry in enumerate(timeline):
+        if entry.get("type") == "edit":
+            last_edit = index
+    if last_edit < 0:
+        return "no_edits", None
+    checks = [
+        e for e in timeline[last_edit + 1:]
+        if e.get("type") == "command" and e.get("check") and isinstance(e.get("exit_code"), int)
+    ]
+    if not checks:
+        return "unchecked", {"ran": False}
+    last = checks[-1]
+    field = {"ran": True, "command": last.get("command", ""), "exit_code": last["exit_code"]}
+    return ("checked" if last["exit_code"] == 0 else "check_failed"), field
+
+
+def _int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class ExecReport:
+    """Collects evidence from the event stream of one exec run."""
+
+    def __init__(self) -> None:
+        self.started = time.time()
+        self._starts: Dict[str, Dict[str, Any]] = {}
+        self.timeline: List[Dict[str, Any]] = []
+        self.tool_errors: Dict[str, int] = {}
+        self.run_errors = 0
+        self.checkpoints = 0
+        self._cost = 0.0
+        self._cost_known = True
+        self._cost_seen = False
+        self._meter_seen: Optional[dict] = None
+        self._counted_cost = 0.0
+
+    # ---- evidence --------------------------------------------------
+    def observe(self, kind: str, data: Any) -> None:
+        if not isinstance(data, dict):
+            data = {}
+        if kind == "action_start":
+            aid = str(data.get("id") or "")
+            if aid:
+                self._starts[aid] = data
+        elif kind == "action_result":
+            self._result(data)
+        elif kind == "checkpoint":
+            self.checkpoints += 1
+        elif kind == "error":
+            self.run_errors += 1
+
+    def _result(self, data: Dict[str, Any]) -> None:
+        start = self._starts.get(str(data.get("id") or ""), {})
+        tool = str(data.get("kind") or start.get("kind") or "unknown")
+        if data.get("error"):
+            self.tool_errors[tool] = self.tool_errors.get(tool, 0) + 1
+        exit_code = _int(data.get("exit_code"))
+        command = str(data.get("command") or "")
+        if tool in COMMAND_KINDS and exit_code is not None:
+            if not command:
+                command = str(start.get("goal") or "")
+            self.timeline.append({
+                "type": "command",
+                "command": command,
+                "exit_code": exit_code,
+                "status": str(data.get("status") or ""),
+                "check": is_check_command(command),
+            })
+        for child in data.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+            code = _int(child.get("exit_code"))
+            preview = str(child.get("command_preview") or "")
+            if code is not None and preview:
+                self.timeline.append({
+                    "type": "command", "command": preview, "exit_code": code,
+                    "status": str(child.get("status") or ""),
+                    "check": is_check_command(preview),
+                })
+        if data.get("error"):
+            return
+        edit = tool in EDIT_KINDS or (
+            "file" in (data.get("types") or []) and bool(data.get("path"))
+        )
+        if edit:
+            path = str(data.get("path") or start.get("goal") or "")
+            if path:
+                self.timeline.append({"type": "edit", "tool": tool, "path": path})
+
+    def note_turn(self, session: Any) -> None:
+        """Add the new cost in the step meter state.
+
+        The step meter makes a new state for each turn. One turn can be seen
+        more than one time (a swarm drain after a send), so count only the
+        cost that is new since the last look at the same state.
+        """
+        state = getattr(session, "_meter_state", None)
+        if not isinstance(state, dict):
+            return
+        if not state.get("cost_known", False):
+            self._cost_known = False
+            return
+        try:
+            cost = float(state.get("cost") or 0.0)
+        except (TypeError, ValueError):
+            self._cost_known = False
+            return
+        counted = self._counted_cost if state is self._meter_seen else 0.0
+        self._cost += max(0.0, cost - counted)
+        self._meter_seen = state
+        self._counted_cost = cost
+        self._cost_seen = True
+
+    # ---- report ----------------------------------------------------
+    def build(self, session: Any = None, exit_code: Optional[int] = None) -> Dict[str, Any]:
+        verdict, after = verdict_for(self.timeline)
+        commands = [e for e in self.timeline if e["type"] == "command"]
+        changed: List[str] = []
+        for entry in self.timeline:
+            if entry["type"] == "edit" and entry["path"] not in changed:
+                changed.append(entry["path"])
+        report: Dict[str, Any] = {
+            "verdict": verdict,
+            "checked_after_last_edit": after,
+            "commands": [
+                {"command": c["command"], "exit_code": c["exit_code"], "status": c["status"]}
+                for c in commands
+            ],
+            "checks": [
+                {"command": c["command"], "exit_code": c["exit_code"]}
+                for c in commands if c["check"]
+            ],
+            "files_changed": changed,
+            "edit_count": sum(1 for e in self.timeline if e["type"] == "edit"),
+            "tool_errors": dict(sorted(self.tool_errors.items())),
+            "tool_error_count": sum(self.tool_errors.values()),
+            "run_errors": self.run_errors,
+            "checkpoints": self.checkpoints,
+            "elapsed_s": round(time.time() - self.started, 1),
+            "check_patterns": list(CHECK_PATTERNS),
+        }
+        if exit_code is not None:
+            report["exit_code"] = exit_code
+        usage: Dict[str, Any] = {}
+        for key, attr in (("tokens_in", "_tokens_in"), ("tokens_cached", "_tokens_cached"),
+                          ("tokens_out", "_tokens_out")):
+            value = _int(getattr(session, attr, None)) if session is not None else None
+            if value is not None:
+                usage[key] = value
+        if self._cost_known and self._cost_seen:
+            usage["cost_usd"] = round(self._cost, 6)
+        if usage:
+            report["usage"] = usage
+        return report
+
+
+def verdict_line(report: Dict[str, Any], path: Optional[str] = None) -> str:
+    verdict = report.get("verdict", "")
+    line = "harness exec: verdict %s" % verdict
+    after = report.get("checked_after_last_edit")
+    if isinstance(after, dict) and after.get("ran"):
+        command = str(after.get("command", ""))
+        if len(command) > 120:
+            command = "..." + command[-117:]
+        line += " (last check after last edit: %s, exit %s)" % (command, after.get("exit_code"))
+    if path:
+        line += " | report %s" % path
+    return line
+
+
+def report_dir(events_path: Optional[str], state_dir: Optional[str]) -> str:
+    """Next to the events file, else under the state folder.
+
+    The report never goes into the workspace: a new file there is a change
+    in the task result.
+    """
+    explicit = (os.environ.get(DIR_ENV) or "").strip()
+    if explicit:
+        return explicit
+    if events_path:
+        return os.path.dirname(os.path.abspath(events_path)) or "."
+    base = (state_dir or os.environ.get("HARNESS_STATE_DIR", "").strip()
+            or os.path.expanduser("~/.pmharness/state"))
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-%d" % os.getpid()
+    return os.path.join(base, "exec-reports", stamp)
+
+
+def render_markdown(report: Dict[str, Any]) -> str:
+    lines = ["# harness exec report", "", "Verdict: `%s`" % report.get("verdict", "")]
+    after = report.get("checked_after_last_edit")
+    if isinstance(after, dict):
+        if after.get("ran"):
+            lines.append("Last check after the last edit: `%s` (exit %s)"
+                         % (after.get("command", ""), after.get("exit_code")))
+        else:
+            lines.append("No check ran after the last edit.")
+    lines += ["", "## Checks"]
+    lines += ["- `%s`: exit %s" % (c["command"], c["exit_code"]) for c in report.get("checks") or []] or ["- none"]
+    lines += ["", "## Files changed"]
+    lines += ["- `%s`" % p for p in report.get("files_changed") or []] or ["- none"]
+    lines += ["", "## Commands"]
+    lines += ["- `%s`: exit %s" % (c["command"][:200], c["exit_code"]) for c in report.get("commands") or []] or ["- none"]
+    lines += ["", "Tool errors: %d" % report.get("tool_error_count", 0)]
+    for tool, count in (report.get("tool_errors") or {}).items():
+        lines.append("- %s: %d" % (tool, count))
+    usage = report.get("usage") or {}
+    if usage:
+        lines += ["", "Usage: " + ", ".join("%s %s" % (k, v) for k, v in usage.items())]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(report: Dict[str, Any], directory: str) -> str:
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "report.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=2, default=str)
+        fh.write("\n")
+    with open(os.path.join(directory, "report.md"), "w", encoding="utf-8") as fh:
+        fh.write(render_markdown(report))
+    return path
+
+
+def finish(collector: Optional[ExecReport], session: Any, *, events_path: Optional[str],
+           state_dir: Optional[str], exit_code: Optional[int], stderr: Any) -> Optional[str]:
+    """Write the report and print the verdict line. Never raises."""
+    if collector is None or not enabled():
+        return None
+    try:
+        report = collector.build(session, exit_code=exit_code)
+        path = write_report(report, report_dir(events_path, state_dir))
+        print(verdict_line(report, path), file=stderr, flush=True)
+        return path
+    except Exception as exc:
+        logger.debug("exec report failed", exc_info=True)
+        try:
+            print("harness exec: report not written: %s" % exc, file=stderr, flush=True)
+        except Exception:
+            pass
+        return None
