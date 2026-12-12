@@ -4074,6 +4074,10 @@ class ConversationalSession(
                 # No provider tail — AUTH bodies often echo key material.
                 from harness.accounts import auth_failure_text
                 return auth_failure_text(str(model).split(":", 1)[0])
+            if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
+                return ("pilot: the gateway reports that this key reached its spend "
+                        "limit or budget. Ask its administrator for more budget, or "
+                        "switch to another provider/model." + tail)
             if cls == EC.QUOTA:
                 return ("pilot: the provider reports insufficient credit/quota on this "
                         "key. Top up or switch to a provider/model with available "

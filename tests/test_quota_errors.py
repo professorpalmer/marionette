@@ -84,3 +84,26 @@ def test_quota_error_text_names_credit_not_rate_limit():
     out = s._humanize_pilot_error(f"HTTP 429: {ANTHROPIC_CREDIT}")
     assert "credit/quota" in out
     assert "rate-limiting" not in out
+
+
+LITELLM_BUDGET = ('{"error":{"message":"Budget has been exceeded! Current cost: 10.02, '
+                  'Max budget: 10.0","type":"budget_exceeded","param":null,"code":"400"}}')
+GATEWAY_SPEND = ('{"error":{"code":"spend_limit_reached","message":"You have reached your '
+                 'spend limit. Contact your administrator for more access."}}')
+
+
+@pytest.mark.parametrize("status,body", [
+    (400, LITELLM_BUDGET),
+    (429, GATEWAY_SPEND),
+    (403, GATEWAY_SPEND),
+    (None, "ExceededBudget: User=u1 over budget. Spend=5.1, Budget=5.0"),
+])
+def test_a_gateway_spend_cap_is_quota(status, body):
+    # A cap that an administrator set does not reset with a wait, and it is not a bad key.
+    assert classify(status, body).value == "quota"
+
+
+def test_a_spend_cap_notice_names_the_administrator():
+    session = ConversationalSession(HarnessConfig(state_dir=tempfile.mkdtemp()))
+    text = session._humanize_pilot_error(f"HTTP 429: {GATEWAY_SPEND}")
+    assert "spend limit or budget" in text and "administrator" in text

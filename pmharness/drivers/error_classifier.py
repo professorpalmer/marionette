@@ -41,7 +41,20 @@ _QUOTA_PATTERNS = [
     "credit balance is too low", "insufficient credit", "out of credits",
     "usage limit reached", "hit your usage limit", "plan limit",
     "billing hard limit", "check your plan and billing",
+] + [
+    # A gateway or proxy spend cap that its administrator set: OpenAI-style
+    # gateways send code spend_limit_reached, LiteLLM a key or user budget.
+    "spend_limit_reached", "reached your spend limit", "budget has been exceeded",
+    "exceededbudget", "budget_exceeded",
 ]
+
+_SPEND_LIMIT_PATTERNS = _QUOTA_PATTERNS[-5:]
+
+
+def is_spend_limit_message(message: Optional[str]) -> bool:
+    """True when a gateway or proxy names a spend cap that its administrator set."""
+    msg = _norm(message)
+    return any(p in msg for p in _SPEND_LIMIT_PATTERNS)
 
 
 _AFFORDABLE_OUTPUT = re.compile(r"can only afford (\d+)", re.IGNORECASE)
@@ -321,6 +334,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
     if http_status is not None:
         # Anthropic answers an empty credit balance with a 400.
         if http_status in (400, 402, 429) and is_quota_message(message):
+            return ErrorClass.QUOTA
+        # A gateway can send its spend cap with a 403. It is a cap, not a bad key.
+        if http_status == 403 and is_spend_limit_message(message):
             return ErrorClass.QUOTA
         if http_status == 429:
             return ErrorClass.RATE_LIMIT
