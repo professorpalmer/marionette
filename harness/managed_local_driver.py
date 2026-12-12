@@ -42,6 +42,9 @@ class ManagedLocalDriver(OpenAICompatDriver):
         observer = self.__dict__.get("_request_body_observer")
         if observer is not None:
             driver._request_body_observer = observer
+        tags = getattr(self, "metering_tags", None)
+        if tags is not None:
+            driver.metering_tags = tags
         return driver
 
     def _leased_method(self, method):

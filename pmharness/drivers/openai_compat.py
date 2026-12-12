@@ -740,6 +740,13 @@ def _consume_openai_chat_sse(
     return acc.finalize(transport_error=transport_error)
 
 
+def _effort_rank(level: object) -> int:
+    from harness.reasoning_effort import _EFFORT_ORDER
+
+    token = str(level or "").strip().lower()
+    return _EFFORT_ORDER.index(token) if token in _EFFORT_ORDER else -1
+
+
 @metered
 class OpenAICompatDriver:
     # Explicit capability flag the conversation loop checks (is True) before using the
@@ -1264,7 +1271,9 @@ class OpenAICompatDriver:
             clamp = state.get("clamp")
             if clamp and weaker_listed_level(level, (clamp,)) == clamp:
                 holder[key] = level = clamp
-            sent = sent or level
+            # The strongest level sent is the one a refusal is about.
+            if sent is None or _effort_rank(level) > _effort_rank(sent):
+                sent = level
         state["sent"] = sent
 
     @staticmethod

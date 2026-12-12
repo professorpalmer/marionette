@@ -271,3 +271,81 @@ def test_both_effort_places_are_limited():
     driver._effort_state["drop"] = True
     body = driver._prepare_body({"model": "m", "messages": []})
     assert "reasoning_effort" not in body and "reasoning" not in body
+
+
+# --- round 3: audit of 4daccb19 ----------------------------------------------
+
+def test_the_transport_keeps_the_metering_tags():
+    from harness.managed_local_driver import ManagedLocalDriver
+
+    driver = ManagedLocalDriver(manager=None, spec="local:managed/qwen", name="local",
+                                model="qwen", base_url="http://localhost/v1", api_key_env="")
+    driver.metering_tags = {"session_id": "s1"}
+    assert driver._transport().metering_tags == {"session_id": "s1"}
+
+
+def test_the_reply_cap_counts_bytes(monkeypatch):
+    import io
+    from harness import mcp_client
+
+    monkeypatch.setattr(mcp_client, "MCP_MAX_RESPONSE_BYTES", 10)
+    client = StdioMcpClient("s", "x")
+    client._proc = SimpleNamespace(stdout=io.StringIO("é" * 10 + "\n"))
+    with pytest.raises(McpError, match="exceeded"):
+        client._readline_bounded()
+
+
+@pytest.mark.parametrize("glob,expected", [
+    ("src/*.py", ["src/y.py"]),
+    ("a/**/b/**/c.py", ["a/b/c.py", "a/x/b/c.py", "a/x/b/y/c.py"]),
+])
+def test_the_python_glob_reads_like_ripgrep(tmp_path, monkeypatch, glob, expected):
+    for rel in ("src/y.py", "src/sub/y.py", "a/b/c.py", "a/x/b/c.py", "a/x/b/y/c.py"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("NEEDLE\n", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    ok, _s, lines, _n = _session(tmp_path)._search_matching_lines(
+        "NEEDLE", ["."], 50, SearchOptions.parse({"glob": glob}))
+    assert ok and sorted(l.split(":")[0] for l in lines) == expected
+
+
+@needs_rg
+def test_the_case_probe_reads_an_invalid_regex_as_text(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "a.txt").write_text("foo(bar\n", encoding="utf-8")
+    assert _session(tmp_path)._ripgrep_probe_count(
+        shutil.which("rg"), "FOO(BAR", ["."], PROBE_CASE_INSENSITIVE) == 1
+
+
+def test_the_post_answer_drain_waits_through_event_lines():
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    def event(payload):
+        return [b"event: " + payload["type"].encode() + b"\n",
+                b"data: " + json.dumps(payload).encode() + b"\n", b"\n"]
+    lines = event({"type": "response.output_text.delta", "delta": "Hi"})
+    for _ in range(3):
+        lines += event({"type": "response.in_progress"})
+    lines += event({"type": "response.completed",
+                    "response": {"status": "completed", "usage": {"input_tokens": 5, "output_tokens": 1}}})
+    raw = _consume_codex_sse(lines)
+    assert raw["usage"] == {"input_tokens": 5, "output_tokens": 1}
+
+
+def test_the_http_prefix_names_the_status():
+    session = ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))
+    text = session._humanize_pilot_error("upstream 500 of 600 slots used; HTTP 429: Too many requests")
+    assert "rate-limiting" in text
+
+
+def test_a_blank_message_falls_back_to_the_detail():
+    assert responses_error_text({"message": "  ", "detail": "d"}) == "d"
+
+
+def test_the_strongest_sent_effort_is_recorded():
+    driver = OpenAICompatDriver(name="x", model="m", base_url="http://localhost/v1", api_key_env="",
+                                extra_body={"reasoning_effort": "low", "reasoning": {"effort": "max"}},
+                                allow_keyless=True)
+    driver._prepare_body({"model": "m", "messages": []})
+    assert driver._effort_state["sent"] == "max"

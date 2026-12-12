@@ -338,12 +338,32 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 _RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
 
 
-def _zero_dir_forms(glob: str) -> list:
-    """The glob, and each form where a ``**/`` matches no folder (as ripgrep does)."""
-    forms = [glob]
-    for _ in range(min(glob.count("**/"), 4)):
-        forms += [f.replace("**/", "", 1) for f in forms if "**/" in f]
-    return list(dict.fromkeys(forms))
+def _glob_regex(glob: str) -> "re.Pattern[str]":
+    """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
+    ``**/`` also matches no folder, ``[...]`` is a class."""
+    out, i = [], 0
+    while i < len(glob):
+        if glob.startswith("**/", i) and (i == 0 or glob[i - 1] == "/"):
+            out.append("(?:.*/)?")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif glob[i] == "[" and "]" in glob[i + 2:]:
+            close = glob.index("]", i + 2)
+            body = glob[i + 1:close]
+            out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
+            i = close + 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
 
 
 def _is_regex_parse_failure(outcome: Any) -> bool:
@@ -1073,8 +1093,9 @@ class ToolDispatchMixin:
         options: SearchOptions = SearchOptions(),
     ) -> tuple[bool, str, Any]:
         """Fallback without ripgrep. Context lines are not shown here."""
-        import fnmatch
         from .search_hints import is_multiline_query
+
+        glob_re = _glob_regex(options.glob) if options.glob else None
 
         multiline = is_multiline_query(query)
         try:
@@ -1091,9 +1112,7 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if options.glob and not any(
-                        fnmatch.fnmatch(rel_path, g) or fnmatch.fnmatch(os.path.basename(rel_path), g)
-                        for g in _zero_dir_forms(options.glob)):
+                if glob_re and not (glob_re.match(rel_path) or glob_re.match(os.path.basename(rel_path))):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline)
                 if options.files_only:
@@ -1136,7 +1155,14 @@ class ToolDispatchMixin:
             cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
         cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
-        p = subprocess.run(
+        p = self._run_probe(cmd)
+        if p.returncode == 2 and not p.stdout and "-F" not in cmd:
+            # The main search ran an invalid regex as plain text: the probe does too.
+            p = self._run_probe(cmd[:1] + ["-F"] + cmd[1:])
+        return _sum_ripgrep_counts(p.stdout or "")
+
+    def _run_probe(self, cmd: list) -> Any:
+        return subprocess.run(
             cmd,
             cwd=self.config.repo,
             stdout=subprocess.PIPE,
@@ -1144,7 +1170,6 @@ class ToolDispatchMixin:
             text=True, encoding="utf-8", errors="replace",
             timeout=10,
         )
-        return _sum_ripgrep_counts(p.stdout or "")
 
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:
         from .search_hints import PROBE_CASE_INSENSITIVE, PROBE_LITERAL, is_multiline_query

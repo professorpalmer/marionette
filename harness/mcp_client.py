@@ -358,7 +358,7 @@ class StdioMcpClient:
         line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 2)
         if line == "":
             return None
-        if len(line.rstrip("\n")) > MCP_MAX_RESPONSE_BYTES:
+        if len(line.rstrip("\n").encode("utf-8", "surrogatepass")) > MCP_MAX_RESPONSE_BYTES:
             raise McpError(
                 f"MCP server '{self.name}': response exceeded "
                 f"{MCP_MAX_RESPONSE_BYTES} bytes"

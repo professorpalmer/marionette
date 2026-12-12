@@ -73,7 +73,8 @@ def responses_error_text(err: Any) -> str:
             err = {**err, "message": inner}
     if not isinstance(err, dict):
         return str(err or "").strip()[:800] or "stream error"
-    message = str(err.get("message") or err.get("detail") or "").strip()
+    message = next((str(v).strip() for v in (err.get("message"), err.get("detail"))
+                    if v is not None and str(v).strip()), "")
     if not message:
         message = json.dumps(err, default=str, sort_keys=True)[:400]
     extra = []
@@ -962,13 +963,13 @@ def _consume_codex_sse(
         event_type = str(event.get("type") or "")
         if event_type:
             last_provider_event = event_type
+        # An event shows that the host is alive. Only lines with no event
+        # between them count toward an idle stop: a host that sends an
+        # `event:` line and a blank line for each event gave eight such lines
+        # inside one tool call, and the reader stopped before
+        # `response.completed`. The post-answer drain counts the same way.
+        keepalive_streak = 0
         if go_idle_armed:
-            # An event shows that the host is alive. Only lines with no event
-            # between them count toward the idle stop: a host that sends an
-            # `event:` line and a blank line for each event gave eight such
-            # lines inside one tool call, and the reader stopped before
-            # `response.completed`.
-            keepalive_streak = 0
             last_meaningful = time.monotonic()
 
         if event_type == "error":

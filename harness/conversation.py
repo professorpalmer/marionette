@@ -4009,8 +4009,12 @@ class ConversationalSession(
 
         # Pull an HTTP status out of the string when present ("HTTP 429: ...").
         import re as _re
-        m = _re.search(r"\b(4\d\d|5\d\d)\b", s)
-        status = int(m.group(1)) if m else None
+        from pmharness.drivers.retry import extract_status
+
+        status = extract_status(s)
+        if status is None:
+            m = _re.search(r"\b(4\d\d|5\d\d)\b", s)
+            status = int(m.group(1)) if m else None
         try:
             from pmharness.drivers import error_classifier as _ec
             cls = _ec.classify(status, s)
