@@ -184,21 +184,21 @@ needs_rg = pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not in
 @needs_rg
 def test_ripgrep_single_file_rows_carry_path(tmp_path):
     (tmp_path / "a.txt").write_text("NEEDLE one\n")
-    ok, status, lines = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
-    assert (ok, status, lines) == (True, "success", ["a.txt:1:NEEDLE one"])
+    outcome = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
+    assert outcome == (True, "success", ["a.txt:1:NEEDLE one"], "")
 
 
 @needs_rg
 def test_ripgrep_directory_rows_unchanged(tmp_path):
     (tmp_path / "a.txt").write_text("NEEDLE one\n")
-    ok, status, lines = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["."])
-    assert (ok, status, lines) == (True, "success", ["./a.txt:1:NEEDLE one"])
+    outcome = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["."])
+    assert outcome == (True, "success", ["./a.txt:1:NEEDLE one"], "")
 
 
 @needs_rg
 def test_ripgrep_single_file_clipped_row_is_windowed(tmp_path):
     (tmp_path / "a.txt").write_text("x" * 600 + "NEEDLE" + "y" * 600 + "\n")
-    ok, _status, lines = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
+    ok, _status, lines, _note = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
     assert ok and len(lines) == 1
     assert lines[0].startswith("a.txt:1:")
     assert "NEEDLE" in lines[0]

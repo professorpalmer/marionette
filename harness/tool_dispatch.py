@@ -335,7 +335,7 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 
 
 def _is_regex_parse_failure(outcome: Any) -> bool:
-    ok, _status, detail = outcome
+    ok, _status, detail, _note = outcome
     return not ok and "regex parse error" in str(detail)
 
 
@@ -958,9 +958,10 @@ class ToolDispatchMixin:
             if outcome is not None and _is_regex_parse_failure(outcome):
                 fixed = self._ripgrep_matching_lines(rg_path, query, paths, options, fixed=True)
                 if fixed is not None and fixed[0]:
-                    return (*fixed, _REGEX_FALLBACK_NOTE)
+                    notes = (_REGEX_FALLBACK_NOTE, fixed[3])
+                    return (*fixed[:3], "\n".join(n for n in notes if n))
             if outcome is not None:
-                return (*outcome, "")
+                return outcome
         try:
             re.compile(query)
         except re.error:
@@ -972,7 +973,11 @@ class ToolDispatchMixin:
         self, rg_path: str, query: str, paths: list[str],
         options: SearchOptions = SearchOptions(), fixed: bool = False,
     ) -> Any:
-        """Return ``(ok, status, lines)``, or None when ripgrep is unusable."""
+        """Return ``(ok, status, lines, note)``, or None when ripgrep is unusable.
+
+        Exit 2 with matches is a partial search (an unreadable folder, a broken
+        link): the matches stay, and ``note`` names what ripgrep could not read.
+        """
         from .search_hints import is_multiline_query
 
         cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
@@ -998,22 +1003,28 @@ class ToolDispatchMixin:
                 cmd,
                 cwd=self.config.repo,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=20,
             )
         except subprocess.TimeoutExpired:
-            return False, "exception", "ripgrep timed out after 20 seconds"
+            return False, "exception", "ripgrep timed out after 20 seconds", ""
         except Exception:
             return None
 
-        output = p.stdout or ""
-        if p.returncode > 1:
-            return False, "exception", f"ripgrep failed with code {p.returncode}: {output.strip()}"
-        lines = [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        lines = [_normalize_result_path(l) for l in (p.stdout or "").splitlines() if l.strip()]
+        problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
+        if p.returncode > 2 or (p.returncode == 2 and not lines):
+            detail = "\n".join(problems) or (p.stdout or "").strip()
+            return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
         if not multiline and not options.files_only:
             lines = self._window_clipped_rows(lines, query, paths, options, fixed)
-        return True, "success", lines
+        note = ""
+        if p.returncode == 2:
+            shown = "\n".join(problems[:5])
+            more = f"\n(and {len(problems) - 5} more)" if len(problems) > 5 else ""
+            note = f"(Search incomplete: ripgrep could not read some paths.)\n{shown}{more}"
+        return True, "success", lines, note
 
     def _window_clipped_rows(
         self, lines: list[str], query: str, paths: list[str],
