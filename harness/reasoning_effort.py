@@ -7,6 +7,7 @@ Codex API: omit reasoning for None; otherwise low|medium|high|xhigh|max.
 from __future__ import annotations
 
 import os
+import re
 from contextvars import ContextVar
 from functools import wraps
 from typing import Optional, Tuple
@@ -115,6 +116,50 @@ def is_reasoning_mandatory_error(text: object) -> bool:
         if marker in raw:
             return True
     return False
+
+
+# Weakest to strongest. "minimal" is an OpenAI level that Marionette never sends.
+_EFFORT_ORDER: Tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# llama-server "supported levels: low, high" and OpenAI "Supported values are: 'low', ...".
+# The lookbehind keeps "unsupported levels:" out.
+_LISTED_LEVELS = re.compile(r"(?<![a-z])supported (?:levels|values)(?: are)?\s*:\s*([^\n.]*)", re.I)
+# vLLM: a quoted "supported": [...] key, escaped or not inside a JSON string.
+_SUPPORTED_KEY = re.compile(r'\\?"supported\\?"\s*:\s*\[([^\]]*)\]', re.I)
+_REFUSAL_WORDS = ("unsupported", "not supported", "invalid", "supported levels", "supported values",
+                  "does not support", '"supported"', '\\"supported\\"')
+
+
+def rejected_effort_levels(text: object) -> Optional[Tuple[str, ...]]:
+    """Levels that a refusal of the sent reasoning effort lists as accepted.
+
+    Returns None when the text is not such a refusal, and an empty tuple when it
+    refuses the effort but lists no level. Only whole level words count.
+    """
+    try:
+        raw = str(text if text is not None else "")
+    except Exception:
+        return None
+    low = raw.lower()
+    if not any(word in low for word in ("reasoning", "effort", "thinking")):
+        return None
+    if not any(word in low for word in _REFUSAL_WORDS):
+        return None
+    match = _SUPPORTED_KEY.search(raw) or _LISTED_LEVELS.search(raw)
+    if match is None:
+        # With no list, only a refusal that names the effort counts.
+        return () if "effort" in low else None
+    words = re.findall(r"[a-z]+", match.group(1).lower())
+    return tuple(level for level in _EFFORT_ORDER if level in words)
+
+
+def weaker_listed_level(sent: object, listed: Tuple[str, ...]) -> Optional[str]:
+    """The strongest listed level below the sent one, never "none" and never stronger."""
+    token = str(sent or "").strip().lower()
+    if token not in _EFFORT_ORDER:
+        return None
+    rank = _EFFORT_ORDER.index(token)
+    below = [lvl for lvl in listed if lvl != "none" and _EFFORT_ORDER.index(lvl) < rank]
+    return below[-1] if below else None
 
 
 def current_reasoning_effort() -> str:

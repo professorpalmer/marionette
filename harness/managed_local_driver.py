@@ -27,7 +27,7 @@ class ManagedLocalDriver(OpenAICompatDriver):
         return local
 
     def _transport(self):
-        return OpenAICompatDriver(
+        driver = OpenAICompatDriver(
             name=self.name, model=self.model, base_url=self.base_url,
             api_key_env=self.api_key_env, temperature=self.temperature,
             max_tokens=self.max_tokens, timeout=self.timeout,
@@ -35,6 +35,8 @@ class ManagedLocalDriver(OpenAICompatDriver):
             enable_reasoning=self.enable_reasoning, session_id=self.session_id,
             vendor=self.vendor, allow_keyless=self.allow_keyless,
         )
+        driver._effort_state = self._effort_state
+        return driver
 
     def _leased_method(self, method):
         from functools import wraps

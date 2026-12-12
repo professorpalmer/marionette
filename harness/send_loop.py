@@ -317,6 +317,34 @@ def maybe_retry_reasoning_mandatory(session, resp) -> bool:
         return False
 
 
+def maybe_retry_rejected_effort(session, resp) -> bool:
+    """Retry once at a weaker listed level, then once with no effort field.
+
+    A server that refuses the sent reasoning effort often lists the levels it
+    takes. The pilot keeps what it learned, so later calls send an accepted
+    level. Never raises.
+    """
+    from .reasoning_effort import rejected_effort_levels, weaker_listed_level
+
+    try:
+        state = getattr(getattr(session, "pilot", None), "_effort_state", None)
+        if not isinstance(state, dict) or state.get("sent") is None:
+            return False
+        listed = rejected_effort_levels(getattr(resp, "error", None))
+        if listed is None:
+            return False
+        target = weaker_listed_level(state["sent"], listed)
+        if target and "clamp" not in state:
+            state["clamp"] = target
+            return True
+        if not state.get("drop"):
+            state["drop"] = True
+            return True
+        return False
+    except Exception:
+        return False
+
+
 PROVIDER_ATTEMPT_RETRY = "retry"
 PROVIDER_ATTEMPT_ABORT = "abort"
 PROVIDER_ATTEMPT_SETTLE = "settle"
@@ -342,6 +370,8 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
             return PROVIDER_ATTEMPT_RETRY
         return PROVIDER_ATTEMPT_ABORT
     if maybe_retry_reasoning_mandatory(session, resp):
+        return PROVIDER_ATTEMPT_RETRY
+    if maybe_retry_rejected_effort(session, resp):
         return PROVIDER_ATTEMPT_RETRY
     return PROVIDER_ATTEMPT_SETTLE
 

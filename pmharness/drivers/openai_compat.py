@@ -779,6 +779,10 @@ class OpenAICompatDriver:
         self.extra_body = extra_body or {}
         self.enable_reasoning = enable_reasoning
         self._omitted_provider_controls: set[str] = set()
+        # What a refusal of the sent reasoning effort taught: "clamp" (a level),
+        # "drop" (send none) and "sent" (the last level sent). One dict, so the
+        # shallow driver copies of request snapshots share it.
+        self._effort_state: dict = {}
         self._omit_stream_options = False
         self.session_id = session_id
         self.vendor = str(vendor or "")
@@ -1234,7 +1238,27 @@ class OpenAICompatDriver:
         except Exception:
             pass
         self._apply_openai_gpt5_chat_constraints(body)
+        self._apply_effort_limit(body)
         return body
+
+    def _apply_effort_limit(self, body: dict) -> None:
+        """Keep a reasoning effort that the server refused out of the request."""
+        state = self._effort_state
+        holder, key = body, "reasoning_effort"
+        if key not in body and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
+            holder, key = body["reasoning"], "effort"
+        sent = holder.get(key)
+        if sent is not None and state.get("drop"):
+            holder.pop(key, None)
+            if holder is not body and not holder:
+                body.pop("reasoning", None)
+            sent = None
+        elif sent is not None and state.get("clamp"):
+            from harness.reasoning_effort import weaker_listed_level
+
+            if weaker_listed_level(sent, (state["clamp"],)) == state["clamp"]:
+                holder[key] = sent = state["clamp"]
+        state["sent"] = sent
 
     @staticmethod
     def _cache_fields_from_usage(usage: dict) -> tuple[int, int]:
