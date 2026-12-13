@@ -1156,6 +1156,7 @@ class OpenAICompatDriver:
     def _drop_optional_field(self, field: str) -> None:
         if field == "reasoning":
             self.enable_reasoning = False
+            self.extra_body.pop(field, None)
         elif field == "stream_options" and self._is_llama_cpp_host():
             self._omit_stream_options = True
             self.extra_body.pop(field, None)

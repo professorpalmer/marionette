@@ -606,3 +606,83 @@ def test_the_driver_does_not_change_the_callers_extra_body():
                                 extra_body=extra, allow_keyless=True)
     driver.extra_body.pop("top_k")
     assert extra == {"top_k": 5}
+
+
+# --- release v0.9.709: audit of 9c3bf29a..3c867d71 ----------------------------
+
+def test_a_broken_pipe_on_send_is_an_mcp_error():
+    client = StdioMcpClient("s", "x")
+
+    def send(_msg):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    client._send = send
+    with pytest.raises(McpError, match="cannot send"):
+        client._request("tools/list", {}, timeout=0.2)
+    assert client._pending == {}
+
+
+@pytest.mark.parametrize("glob,path,hit", [
+    ("{[a,b],c}", ",", True),
+    ("{a,[}]}", "}", True),
+    ("\\*.txt", "*.txt", True),
+    ("\\*.txt", "a.txt", False),
+    ("a[!x]b", "a/b", False),
+    ("[^]]x", "/x", False),
+])
+def test_the_glob_reads_classes_escapes_and_folders(glob, path, hit):
+    from harness.tool_dispatch import _glob_regex
+
+    assert bool(_glob_regex(glob).match(path)) is hit
+
+
+def test_a_timeout_after_a_reasoning_item_only_is_not_an_answer():
+    import socket
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    done = {"type": "response.output_item.done",
+            "item": {"type": "reasoning", "id": "r1", "summary": [{"type": "summary_text", "text": "t"}]}}
+
+    def lines():
+        yield b"data: " + json.dumps(done).encode() + b"\n"
+        raise socket.timeout()
+
+    raw = _consume_codex_sse(lines(), chatgpt_backend=True)
+    assert raw["status"] != "completed" and raw["error"]
+
+
+def test_a_key_error_after_a_reasoning_strip_rotates_the_key(monkeypatch):
+    import io
+    import urllib.error
+    from pmharness.drivers import codex_responses as cr
+
+    driver = cr.CodexResponsesDriver("x", "m", base_url="https://example.test/v1", api_key_env="K")
+    monkeypatch.setattr(driver, "_key", lambda: "tok")
+    errors = [(400, '{"error": {"message": "reasoning is not supported"}}'), (429, "slow down")]
+
+    def urlopen(req, timeout=None):
+        code, text = errors.pop(0)
+        raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(text.encode()))
+
+    rotated = []
+    monkeypatch.setattr(cr.http_pool, "urlopen", urlopen)
+    monkeypatch.setattr(driver, "_pool_rotate_on_http_error", lambda code, detail: rotated.append(code) or None)
+    body = {"model": "m", "input": [], "reasoning": {"effort": "high"}}
+    driver._one_stream_attempt(body, json.dumps(body).encode(), on_delta=None, on_reasoning_delta=None, t0=0.0)
+    assert rotated == [429]
+
+
+def test_only_an_opencode_host_gets_the_session_header():
+    from pmharness.drivers.codex_responses import CodexResponsesDriver
+
+    driver = CodexResponsesDriver("x", "m", base_url="https://proxy.test/opencode.ai/v1", api_key_env="K",
+                                  chatgpt_backend=False)
+    headers = driver._request_headers("tok", session_id="s1")
+    assert "x-opencode-session" not in headers and headers["User-Agent"] == "pm-harness"
+
+
+def test_a_dropped_reasoning_field_is_not_sent_again():
+    driver = OpenAICompatDriver(name="x", model="m", base_url="http://localhost/v1", api_key_env="",
+                                extra_body={"reasoning": {"enabled": True}}, allow_keyless=True)
+    driver._drop_optional_field("reasoning")
+    assert "reasoning" not in driver._prepare_body({"model": "m", "messages": []})

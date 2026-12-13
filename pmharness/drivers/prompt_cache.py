@@ -448,10 +448,12 @@ def is_opencode_host(base_url: str | None) -> bool:
     """True when *base_url* points at OpenCode Go/Zen (opencode.ai)."""
     try:
         from urllib.parse import urlparse
-        host = urlparse(base_url or "").netloc.lower()
+        url = (base_url or "").strip()
+        host = (urlparse(url if "//" in url else "//" + url).hostname or "").lower()
     except Exception:
-        host = (base_url or "").lower()
-    return host == "opencode.ai" or host.endswith(".opencode.ai") or "opencode.ai" in (base_url or "").lower()
+        return False
+    # The host only: "opencode.ai" in a path is not OpenCode.
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
 
 
 def maybe_attach_opencode_session_header(

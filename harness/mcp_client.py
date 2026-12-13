@@ -464,6 +464,10 @@ class StdioMcpClient:
                 self._send(
                     {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
                 )
+            except OSError as e:
+                # The server closed its stdin: the manager handles McpError only.
+                self._pending.pop(rid, None)
+                raise McpError(f"MCP server '{self.name}': cannot send {method}: {e}") from e
             except Exception:
                 self._pending.pop(rid, None)
                 raise

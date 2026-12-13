@@ -366,20 +366,34 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
 
 def _brace_end(glob: str, start: int) -> int:
     """Index of the ``}`` that closes the ``{`` at *start*, or -1."""
-    depth = 0
-    for j in range(start, len(glob)):
+    depth, j = 0, start
+    while j < len(glob):
+        if glob[j] == "\\":
+            j += 2
+            continue
+        if glob[j] == "[" and _class_end(glob, j) > 0:
+            j = _class_end(glob, j) + 1  # A class is one unit.
+            continue
         if glob[j] == "{":
             depth += 1
         elif glob[j] == "}":
             depth -= 1
             if depth == 0:
                 return j
+        j += 1
     return -1
 
 
 def _split_alternatives(body: str) -> list:
-    parts, depth, last = [], 0, 0
-    for j, ch in enumerate(body):
+    parts, depth, last, j = [], 0, 0, 0
+    while j < len(body):
+        ch = body[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "[" and _class_end(body, j) > 0:
+            j = _class_end(body, j) + 1  # A comma in a class is a member.
+            continue
         if ch == "{":
             depth += 1
         elif ch == "}":
@@ -387,13 +401,17 @@ def _split_alternatives(body: str) -> list:
         elif ch == "," and depth == 0:
             parts.append(body[last:j])
             last = j + 1
+        j += 1
     return parts + [body[last:]]
 
 
 def _glob_body(glob: str) -> str:
     out, i = [], 0
     while i < len(glob):
-        if glob.startswith("**/", i) and (i == 0 or glob[i - 1] == "/"):
+        if glob[i] == "\\" and i + 1 < len(glob):
+            out.append(re.escape(glob[i + 1]))  # An escaped character is literal.
+            i += 2
+        elif glob.startswith("**/", i) and (i == 0 or glob[i - 1] == "/"):
             out.append("(?:.*/)?")
             i += 3
         elif glob.startswith("**", i):
@@ -408,7 +426,12 @@ def _glob_body(glob: str) -> str:
         elif glob[i] == "[" and _class_end(glob, i) > 0:
             close = _class_end(glob, i)
             body = glob[i + 1:close]
-            out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
+            body = body.replace("\\", "\\\\")
+            if body.startswith(("!", "^")):
+                # A negated class stays in one path part. A leading ] stays first.
+                rest = body[1:]
+                body = "^" + (rest[:1] + "/" + rest[1:] if rest.startswith("]") else "/" + rest)
+            out.append("[" + body + "]")
             i = close + 1
         elif glob[i] == "{" and _brace_end(glob, i) > 0:
             close = _brace_end(glob, i)

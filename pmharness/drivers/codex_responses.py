@@ -924,9 +924,12 @@ def _consume_codex_sse(
         except StopIteration:
             break
         except (TimeoutError, socket.timeout):
+            # A reasoning item alone is no answer.
+            has_reply_item = any(isinstance(item, dict) and item.get("type") != "reasoning"
+                                 for item in collected_items)
             if (
                 _idle_drain_allowed()
-                and (answer_item_done or text_deltas or collected_items)
+                and (answer_item_done or text_deltas or has_reply_item)
             ):
                 _finish_tool_free_answer()
                 break
@@ -1364,7 +1367,9 @@ class CodexResponsesDriver(CacheRefreshDriver):
             headers = _codex_cloudflare_headers(access_token, streaming=True)
         else:
             # OpenCode Go rejects generic SDK agents; identify as Marionette.
-            ua = "Marionette" if "opencode.ai" in (self.base_url or "").lower() else "pm-harness"
+            from .prompt_cache import is_opencode_host
+
+            ua = "Marionette" if is_opencode_host(self.base_url) else "pm-harness"
             headers = {
                 "User-Agent": ua,
                 "Content-Type": "application/json",
@@ -1486,6 +1491,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
         session_id: str | None = None,
     ) -> Tuple[Optional[dict], Optional[DriverResponse], bytes]:
         """POST once (with reasoning-strip / pool rotate). Returns (raw, err_resp, data)."""
+        rotated = False
         for attempt in range(3):
             self._cache_snapshot = None
             token = self._key()
@@ -1557,9 +1563,11 @@ class CodexResponsesDriver(CacheRefreshDriver):
                             continue
                     except Exception:
                         pass
-                if attempt == 0:
+                if not rotated:
+                    # One rotation for each call, also after a reasoning strip.
                     nxt = self._pool_rotate_on_http_error(e.code, detail)
                     if nxt:
+                        rotated = True
                         continue
                 return None, DriverResponse(
                     text="", model=self.name,
