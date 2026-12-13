@@ -413,7 +413,8 @@ def _content_as_text(content: Any) -> str:
     if isinstance(content, list):
         bits = []
         for b in content:
-            if isinstance(b, dict) and b.get("type") == "text":
+            # input_text: a Responses input block.
+            if isinstance(b, dict) and b.get("type") in ("text", "input_text"):
                 bits.append(str(b.get("text") or ""))
             elif isinstance(b, str):
                 bits.append(b)
@@ -449,7 +450,7 @@ def is_opencode_host(base_url: str | None) -> bool:
     try:
         from urllib.parse import urlparse
         url = (base_url or "").strip()
-        host = (urlparse(url if "//" in url else "//" + url).hostname or "").lower()
+        host = (urlparse(url if "//" in url else "//" + url).hostname or "").lower().rstrip(".")
     except Exception:
         return False
     # The host only: "opencode.ai" in a path is not OpenCode.

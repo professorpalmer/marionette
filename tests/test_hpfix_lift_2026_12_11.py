@@ -686,3 +686,50 @@ def test_a_dropped_reasoning_field_is_not_sent_again():
                                 extra_body={"reasoning": {"enabled": True}}, allow_keyless=True)
     driver._drop_optional_field("reasoning")
     assert "reasoning" not in driver._prepare_body({"model": "m", "messages": []})
+
+
+# --- release v0.9.709: audit of 3c867d71..7bad62fa ----------------------------
+
+def test_a_rotated_key_after_two_strips_is_used(monkeypatch):
+    import io
+    import urllib.error
+    from pmharness.drivers import codex_responses as cr
+    from pmharness.drivers import prompt_cache as pc
+
+    driver = cr.CodexResponsesDriver("x", "m", base_url="https://example.test/v1", api_key_env="K")
+    monkeypatch.setattr(driver, "_key", lambda: "tok")
+    monkeypatch.setattr(pc, "body_has_codex_prompt_cache_extensions", lambda body: "ext" in body)
+    monkeypatch.setattr(pc, "codex_prompt_cache_unsupported_error", lambda detail: "ext" in detail)
+    monkeypatch.setattr(pc, "strip_codex_prompt_cache_extensions", lambda body: body.pop("ext"))
+    monkeypatch.setattr(pc, "mark_codex_prompt_cache_breakpoint_unsupported", lambda *a: None)
+    errors = [(400, "reasoning is not supported"), (400, "ext is not supported"), (429, "slow"), (500, "boom")]
+
+    def urlopen(req, timeout=None):
+        code, text = errors.pop(0)
+        raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(text.encode()))
+
+    monkeypatch.setattr(cr.http_pool, "urlopen", urlopen)
+    monkeypatch.setattr(driver, "_pool_rotate_on_http_error", lambda code, detail: "next")
+    body = {"model": "m", "input": [], "reasoning": {"effort": "high"}, "ext": 1}
+    _raw, err, _data = driver._one_stream_attempt(body, json.dumps(body).encode(),
+                                                  on_delta=None, on_reasoning_delta=None, t0=0.0)
+    assert errors == [] and err.error.startswith("HTTP 500")
+
+
+def test_the_session_id_reads_the_responses_user_text():
+    from pmharness.drivers.codex_responses import CodexResponsesDriver
+
+    driver = CodexResponsesDriver("go", "m", base_url="https://opencode.ai/zen/go/v1", api_key_env="K",
+                                  chatgpt_backend=False)
+
+    def sid(text):
+        body = {"instructions": "sys", "input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}]}
+        return driver._request_headers("tok", body=body)["x-opencode-session"]
+
+    assert sid("chat one") != sid("chat two")
+
+
+def test_a_trailing_dot_host_is_opencode():
+    from pmharness.drivers.prompt_cache import is_opencode_host
+
+    assert is_opencode_host("https://opencode.ai./zen/go/v1")

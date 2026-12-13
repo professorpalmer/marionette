@@ -1492,7 +1492,9 @@ class CodexResponsesDriver(CacheRefreshDriver):
     ) -> Tuple[Optional[dict], Optional[DriverResponse], bytes]:
         """POST once (with reasoning-strip / pool rotate). Returns (raw, err_resp, data)."""
         rotated = False
-        for attempt in range(3):
+        # Each recovery runs at most once (reasoning strip, cache-extension
+        # strip, key rotation), so four posts let the last one use its fix.
+        for attempt in range(4):
             self._cache_snapshot = None
             token = self._key()
             headers = self._request_headers(token, session_id=session_id, body=body)
@@ -1528,9 +1530,9 @@ class CodexResponsesDriver(CacheRefreshDriver):
             except urllib.error.HTTPError as e:
                 detail = http_error_excerpt(e, headers, 800)
                 low = detail.lower()
+                # Each strip runs once: the body check is false after it.
                 if (
-                    attempt < 2
-                    and e.code == 400
+                    e.code == 400
                     and "reasoning" in low
                     and body.get("reasoning") is not None
                 ):
@@ -1542,7 +1544,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
                 # extensions and retry once without inventing cache hits.
                 # Only strip when the error names those fields — unrelated
                 # HTTP 400s must surface unchanged.
-                if attempt < 2 and e.code == 400:
+                if e.code == 400:
                     try:
                         from .prompt_cache import (
                             body_has_codex_prompt_cache_extensions,
