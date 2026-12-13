@@ -72,10 +72,21 @@ CHECK_PATTERNS = (
     r"tsc\b",
 )
 _CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
-_WRAPPERS = {"npx": 0, "env": 0, "sudo": 0, "time": 0, "nice": 0, "exec": 0, "timeout": 1}
+# Each has the options that take a value, and the count of arguments before
+# the real command ("timeout -k 5 600 pytest" has one: the duration).
+_WRAPPERS = {
+    "npx": (frozenset({"-p", "--package", "-c", "--call"}), 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
+    "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+                        "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T",
+                        "--command-timeout", "-U", "--other-user"}), 0),
+    "time": (frozenset({"-f", "--format", "-o", "--output"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
+}
 _RUNNERS = ("uv", "poetry", "pipenv", "hatch", "pdm")
 
 
@@ -90,18 +101,70 @@ def _program(token: str) -> str:
     return name[:-4] if name.lower().endswith(".exe") else name
 
 
+def _segments(command: str) -> List[str]:
+    """The simple commands of a shell line: split at ;, &, |, &&, || and line ends outside quotes."""
+    out: List[str] = []
+    part: List[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            part.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                part.append(command[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            part.append(ch)
+        elif ch == "\\" and i + 1 < len(command) and command[i + 1] != "\n":
+            # A Windows path keeps its backslash; an escaped separator stays in the segment.
+            part.append(ch)
+            part.append(command[i + 1])
+            i += 1
+        elif ch in ";&|\n":
+            out.append("".join(part))
+            part = []
+        else:
+            part.append(ch)
+        i += 1
+    out.append("".join(part))
+    return [x for x in out if x.strip()]
+
+
+def _tokens(text: str) -> List[str]:
+    """The words of one simple command. Not POSIX mode: that drops each backslash of a Windows path."""
+    try:
+        words = shlex.split(text, posix=False)
+    except ValueError:
+        words = text.split()
+    return [w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w for w in words]
+
+
+def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
+    """`tokens` after the wrapper `head`, its options and its fixed arguments."""
+    valued, fixed = _WRAPPERS[head]
+    rest = tokens[1:]
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        option = rest.pop(0)
+        if option == "--":
+            break
+        if option in valued and rest:
+            rest.pop(0)
+    return rest[fixed:]
+
+
 def _strip_segment(segment: str) -> str:
     text = segment.strip().lstrip("(").strip()
-    try:
-        tokens = shlex.split(text)
-    except ValueError:
-        tokens = text.split()
+    tokens = _tokens(text)
     while tokens:
         head = _program(tokens[0])
         if _ENV_ASSIGN.match(tokens[0]):
             tokens = tokens[1:]
         elif head in _WRAPPERS:
-            tokens = tokens[1 + _WRAPPERS[head]:]
+            tokens = _skip_wrapper(head, tokens)
         elif head in _RUNNERS and len(tokens) > 1 and tokens[1] == "run":
             tokens = tokens[2:]
         else:
@@ -113,7 +176,7 @@ def _strip_segment(segment: str) -> str:
 
 def is_check_command(command: str) -> bool:
     """True when one segment of the command starts with a check pattern."""
-    for segment in _SEGMENT_SPLIT.split(command or ""):
+    for segment in _segments(command or ""):
         if _CHECK_RE.match(_strip_segment(segment)):
             return True
     return False
@@ -235,7 +298,10 @@ class ExecReport:
             return
         try:
             cost = float(state.get("cost") or 0.0)
-        except (TypeError, ValueError):
+            # As the step meter: the turn cost holds the new worker cost too.
+            base_worker = float((state.get("base") or (0, 0, 0, 0.0))[3] or 0.0)
+            cost += max(0.0, float(getattr(session, "_worker_cost_usd", 0.0) or 0.0) - base_worker)
+        except (TypeError, ValueError, IndexError):
             self._cost_known = False
             return
         counted = self._counted_cost if state is self._meter_seen else 0.0
@@ -318,21 +384,30 @@ def report_dir(events_path: Optional[str], state_dir: Optional[str]) -> str:
     return os.path.join(base, "exec-reports", stamp)
 
 
+def _code(text: Any) -> str:
+    """`text` as one inline code span: line ends become spaces, and the fence is longer than each run of backticks."""
+    body = " ".join(str(text).splitlines())
+    fence = "`" * (max([len(r) for r in re.findall(r"`+", body)] or [0]) + 1)
+    if body.startswith("`") or body.endswith("`"):
+        body = " %s " % body
+    return fence + body + fence
+
+
 def render_markdown(report: Dict[str, Any]) -> str:
     lines = ["# harness exec report", "", "Verdict: `%s`" % report.get("verdict", "")]
     after = report.get("checked_after_last_edit")
     if isinstance(after, dict):
         if after.get("ran"):
-            lines.append("Last check after the last edit: `%s` (exit %s)"
-                         % (after.get("command", ""), after.get("exit_code")))
+            lines.append("Last check after the last edit: %s (exit %s)"
+                         % (_code(after.get("command", "")), after.get("exit_code")))
         else:
             lines.append("No check ran after the last edit.")
     lines += ["", "## Checks"]
-    lines += ["- `%s`: exit %s" % (c["command"], c["exit_code"]) for c in report.get("checks") or []] or ["- none"]
+    lines += ["- %s: exit %s" % (_code(c["command"]), c["exit_code"]) for c in report.get("checks") or []] or ["- none"]
     lines += ["", "## Files changed"]
-    lines += ["- `%s`" % p for p in report.get("files_changed") or []] or ["- none"]
+    lines += ["- %s" % _code(p) for p in report.get("files_changed") or []] or ["- none"]
     lines += ["", "## Commands"]
-    lines += ["- `%s`: exit %s" % (c["command"][:200], c["exit_code"]) for c in report.get("commands") or []] or ["- none"]
+    lines += ["- %s: exit %s" % (_code(c["command"][:200]), c["exit_code"]) for c in report.get("commands") or []] or ["- none"]
     lines += ["", "Tool errors: %d" % report.get("tool_error_count", 0)]
     for tool, count in (report.get("tool_errors") or {}).items():
         lines.append("- %s: %d" % (tool, count))

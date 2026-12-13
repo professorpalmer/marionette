@@ -1,0 +1,52 @@
+"""Regression tests for the bugs that the release audit of v0.9.710 confirmed in the harness exec report."""
+from __future__ import annotations
+
+import pytest
+
+from harness import exec_report
+
+
+@pytest.mark.parametrize("command", [
+    'git commit -m "fix; pytest passes"',
+    'echo "a && pytest"',
+    "grep 'x|pytest' .",
+    "ls | wc -l",
+])
+def test_a_check_word_inside_quotes_is_not_a_check(command):
+    assert not exec_report.is_check_command(command)
+
+
+@pytest.mark.parametrize("command", [
+    "timeout -k 5 600 pytest -q",
+    "timeout -s KILL 600 pytest",
+    "timeout --kill-after=5 600 pytest",
+    "nice -n 5 pytest",
+    "sudo -E pytest",
+    "time -p pytest -q",
+    "npx -y jest",
+    "env -u X pytest",
+    ".venv\\Scripts\\pytest.exe -q",
+    "cd x && pytest",
+])
+def test_a_check_behind_a_wrapper_with_options_is_a_check(command):
+    assert exec_report.is_check_command(command)
+
+
+def test_the_turn_cost_holds_the_new_worker_cost():
+    class Session:
+        _worker_cost_usd = 1.25
+        _meter_state = {"cost": 0.5, "cost_known": True, "base": (0, 0, 0, 1.0)}
+
+    report = exec_report.ExecReport()
+    report.note_turn(Session())
+    assert report.build()["usage"]["cost_usd"] == 0.75
+
+
+def test_a_multi_line_command_stays_in_its_list_item():
+    report = {"verdict": "checked", "checks": [{"command": "pytest \\\n  -q", "exit_code": 0}],
+              "commands": [{"command": "echo `a`\nls", "exit_code": 0}], "files_changed": []}
+    lines = exec_report.render_markdown(report).splitlines()
+    checks = lines[lines.index("## Checks") + 1]
+    assert checks == "- `pytest \\   -q`: exit 0"
+    commands = lines[lines.index("## Commands") + 1]
+    assert commands == "- ``echo `a` ls``: exit 0"
