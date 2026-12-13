@@ -27,7 +27,7 @@ def _as_int(val: Any) -> int:
             return 0
         n = int(val)
         return n if n > 0 else 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: int(inf)
         return 0
 
 
@@ -36,7 +36,7 @@ def _as_cost(val: Any) -> Optional[float]:
         if val is None:
             return None
         n = float(val)
-        if n != n or n < 0.0:  # NaN / negative
+        if n != n or n < 0.0 or n == float("inf"):  # NaN / negative / infinite
             return None
         return n
     except (TypeError, ValueError):
