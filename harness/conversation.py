@@ -4009,8 +4009,13 @@ class ConversationalSession(
 
         # Pull an HTTP status out of the string when present ("HTTP 429: ...").
         import re as _re
-        m = _re.search(r"\b(4\d\d|5\d\d)\b", s)
-        status = int(m.group(1)) if m else None
+        from pmharness.drivers.retry import extract_status
+
+        status = extract_status(s)
+        if status is None:
+            # Only a number named as a status, not "retry in 500 seconds".
+            m = _re.search(r"(?:status|code|error)\W{0,3}([45]\d\d)\b|^\W*([45]\d\d)\b", low)
+            status = int(m.group(1) or m.group(2)) if m else None
         try:
             from pmharness.drivers import error_classifier as _ec
             cls = _ec.classify(status, s)
@@ -4029,8 +4034,12 @@ class ConversationalSession(
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
                          "not permitted", "invalid model", "does not have access",
-                         "model not found", "unknown model", "unavailable")
-        if ("model" in low and any(sig in low for sig in model_signals)) or \
+                         "model not found", "unknown model")
+        # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
+        transient = "temporar" in low or (isinstance(status, int) and status >= 500)
+        # A 429 is a rate limit: the classifier names it below.
+        if status != 429 and not transient and ("model" in low and (any(sig in low for sig in model_signals)
+                                                                    or "unavailable" in low)) or \
            (status == 404 and "model" in low):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
@@ -4074,14 +4083,19 @@ class ConversationalSession(
                 # No provider tail — AUTH bodies often echo key material.
                 from harness.accounts import auth_failure_text
                 return auth_failure_text(str(model).split(":", 1)[0])
+            if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
+                return ("pilot: the gateway reports that this key reached its spend "
+                        "limit or budget. Ask its administrator for more budget, or "
+                        "switch to another provider/model." + tail)
             if cls == EC.QUOTA:
                 return ("pilot: the provider reports insufficient credit/quota on this "
                         "key. Top up or switch to a provider/model with available "
-                        "budget." + tail)
+                        "budget." + _ec.retry_at_text(s) + tail)
             if cls == EC.RATE_LIMIT:
                 return ("pilot: the provider is rate-limiting your key (too many "
                         "requests, or you hit a quota). Wait a moment and retry, or "
-                        "switch to another provider/model in the bottom bar." + tail)
+                        "switch to another provider/model in the bottom bar."
+                        + _ec.retry_at_text(s) + tail)
             if cls == EC.CONTEXT_OVERFLOW:
                 return ("pilot: this turn exceeded the model's context window. Try "
                         "/compact to shrink history, start a fresh session, or pick a "
@@ -4148,8 +4162,15 @@ class ConversationalSession(
         message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
         if message:
             status_txt = f" HTTP {status}" if status else " an error"
-            return f"pilot: the provider returned{status_txt}: {message.group(1)[:300]}"
-        return f"pilot: {s}"
+            try:
+                text = json.loads('"' + message.group(1) + '"')
+            except ValueError:
+                text = message.group(1)
+            return f"pilot: the provider returned{status_txt}: {str(text)[:300]}"
+        if s.lstrip().startswith(("{", "[")) or '":' in s:
+            status_txt = f" HTTP {status}" if status else " an error"
+            return f"pilot: the provider returned{status_txt} with no message." + tail
+        return f"pilot: {s[:300]}"
 
     def _accumulate_session_meters(
         self,

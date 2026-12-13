@@ -305,12 +305,16 @@ _RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
 _MAX_WINDOWED_ROWS = 50
 
 
-def _match_window(line: str, compiled: "re.Pattern[str]") -> str:
-    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match."""
+def _match_window(line: str, compiled: "re.Pattern[str]", span: Optional[tuple] = None) -> str:
+    """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match,
+    or around *span* (start, width) when the caller knows where it is."""
     if len(line) <= _SEARCH_LINE_CAP:
         return line
-    m = compiled.search(line)
-    at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
+    if span is not None:
+        at, width = span
+    else:
+        m = compiled.search(line)
+        at, width = (m.start(), m.end() - m.start()) if m else (0, 0)
     start = max(0, min(at - max(0, _SEARCH_LINE_CAP - width) // 2, len(line) - _SEARCH_LINE_CAP))
     end = start + _SEARCH_LINE_CAP
     head = f"[... {start} chars] " if start else ""
@@ -334,9 +338,114 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
     return None
 
 
+# ripgrep ends this line at the colon. A path error puts more text after it.
+_RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
+
+
+def _rg_escape(text: str) -> str:
+    """*text* as a literal in a ripgrep (Rust) regex."""
+    return "".join("\\" + ch if ch in "\\.+*?()|[]{}^$#&-~" else ch for ch in text)
+
+
+def _class_end(glob: str, start: int) -> int:
+    """Index of the ``]`` that closes the class at *start*, or -1. A ``]``
+    first in the class (after an optional ``!`` or ``^``) is a member."""
+    j = start + 1
+    if glob.startswith(("!", "^"), j):
+        j += 1
+    if glob.startswith("]", j):
+        j += 1
+    return glob.find("]", j)
+
+
+def _glob_regex(glob: str) -> "re.Pattern[str]":
+    """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
+    ``**/`` also matches no folder, ``[...]`` is a class, ``{a,b}`` is either."""
+    return re.compile(_glob_body(glob) + r"\Z")
+
+
+def _brace_end(glob: str, start: int) -> int:
+    """Index of the ``}`` that closes the ``{`` at *start*, or -1."""
+    depth, j = 0, start
+    while j < len(glob):
+        if glob[j] == "\\":
+            j += 2
+            continue
+        if glob[j] == "[" and _class_end(glob, j) > 0:
+            j = _class_end(glob, j) + 1  # A class is one unit.
+            continue
+        if glob[j] == "{":
+            depth += 1
+        elif glob[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+
+def _split_alternatives(body: str) -> list:
+    parts, depth, last, j = [], 0, 0, 0
+    while j < len(body):
+        ch = body[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "[" and _class_end(body, j) > 0:
+            j = _class_end(body, j) + 1  # A comma in a class is a member.
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[last:j])
+            last = j + 1
+        j += 1
+    return parts + [body[last:]]
+
+
+def _glob_body(glob: str) -> str:
+    out, i = [], 0
+    while i < len(glob):
+        if glob[i] == "\\" and i + 1 < len(glob):
+            out.append(re.escape(glob[i + 1]))  # An escaped character is literal.
+            i += 2
+        elif glob.startswith("**/", i) and (i == 0 or glob[i - 1] == "/"):
+            out.append("(?:.*/)?")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif glob[i] == "[" and _class_end(glob, i) > 0:
+            close = _class_end(glob, i)
+            body = glob[i + 1:close]
+            body = body.replace("\\", "\\\\")
+            if body.startswith(("!", "^")):
+                # A negated class stays in one path part. A leading ] stays first.
+                rest = body[1:]
+                body = "^" + (rest[:1] + "/" + rest[1:] if rest.startswith("]") else "/" + rest)
+            out.append("[" + body + "]")
+            i = close + 1
+        elif glob[i] == "{" and _brace_end(glob, i) > 0:
+            close = _brace_end(glob, i)
+            out.append("(?:" + "|".join(_glob_body(alt) for alt in _split_alternatives(glob[i + 1:close])) + ")")
+            i = close + 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return "".join(out)
+
+
 def _is_regex_parse_failure(outcome: Any) -> bool:
-    ok, _status, detail = outcome
-    return not ok and "regex parse error" in str(detail)
+    ok, _status, detail, _note = outcome
+    return not ok and bool(_RG_REGEX_ERROR.search(str(detail)))
 
 
 def _format_match_lines(lines: list[str], max_results: int) -> str:
@@ -399,16 +508,25 @@ def _file_match_lines(
     except Exception:
         return []
 
+    shown: set = set()
     for match in compiled.finditer(text):
-        line_num = text.count("\n", 0, match.start()) + 1
+        if match.start() == len(text) and (not text or text.endswith("\n")):
+            break  # An empty match after the last newline is on no line.
         body = match.group(0)
         # A match that opens with newlines is shown on its first line of text.
         skipped = len(body) - len(body.lstrip("\n"))
-        if body[skipped:]:
-            line_num += skipped
-            body = body[skipped:]
-        first_line = _match_window(body.split("\n", 1)[0], compiled)
-        rows.append(f"{rel_path}:{line_num}: {first_line}")
+        start = match.start() + (skipped if body[skipped:] else 0)
+        line_num = text.count("\n", 0, start) + 1
+        if line_num in shown:
+            continue  # One row for each line, as ripgrep gives.
+        shown.add(line_num)
+        # Show the whole first line of the match, as ripgrep does.
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", start)
+        whole = text[line_start:line_end if line_end >= 0 else len(text)]
+        # A multi-line pattern cannot match inside one line: give the window its place.
+        span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
+        rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
     return rows
 
 
@@ -958,9 +1076,10 @@ class ToolDispatchMixin:
             if outcome is not None and _is_regex_parse_failure(outcome):
                 fixed = self._ripgrep_matching_lines(rg_path, query, paths, options, fixed=True)
                 if fixed is not None and fixed[0]:
-                    return (*fixed, _REGEX_FALLBACK_NOTE)
+                    notes = (_REGEX_FALLBACK_NOTE, fixed[3])
+                    return (*fixed[:3], "\n".join(n for n in notes if n))
             if outcome is not None:
-                return (*outcome, "")
+                return outcome
         try:
             re.compile(query)
         except re.error:
@@ -972,17 +1091,26 @@ class ToolDispatchMixin:
         self, rg_path: str, query: str, paths: list[str],
         options: SearchOptions = SearchOptions(), fixed: bool = False,
     ) -> Any:
-        """Return ``(ok, status, lines)``, or None when ripgrep is unusable."""
+        """Return ``(ok, status, lines, note)``, or None when ripgrep is unusable.
+
+        Exit 2 with matches is a partial search (an unreadable folder, a broken
+        link): the matches stay, and ``note`` names what ripgrep could not read.
+        """
         from .search_hints import is_multiline_query
 
+        # --crlf: $ matches before a CRLF ending, as in the Python engine.
         cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
-               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
-        multiline = not fixed and is_multiline_query(query)
-        if fixed:
-            cmd.append("--fixed-strings")
-        elif multiline:
-            # A query containing newlines can only match across lines.
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
+        multiline = is_multiline_query(query)
+        pattern = query
+        if multiline:
+            # A query containing newlines can only match across lines. Each
+            # newline also matches a CRLF break, as in the Python engine.
             cmd.append("--multiline")
+            pieces = query.split("\n")
+            pattern = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
+        elif fixed:
+            cmd.append("--fixed-strings")
         if options.case_insensitive:
             cmd.append("--ignore-case")
         if options.glob:
@@ -992,28 +1120,37 @@ class ToolDispatchMixin:
         elif options.context_lines:
             cmd += ["--context", str(options.context_lines)]
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query] + [p if p else "." for p in paths]
+        cmd += ["-e", pattern, "--"] + [p if p else "." for p in paths]
         try:
             p = subprocess.run(
                 cmd,
                 cwd=self.config.repo,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=20,
             )
         except subprocess.TimeoutExpired:
-            return False, "exception", "ripgrep timed out after 20 seconds"
+            return False, "exception", "ripgrep timed out after 20 seconds", ""
         except Exception:
             return None
 
-        output = p.stdout or ""
-        if p.returncode > 1:
-            return False, "exception", f"ripgrep failed with code {p.returncode}: {output.strip()}"
-        lines = [_normalize_result_path(l) for l in output.splitlines() if l.strip()]
+        # Split on newlines only: splitlines() also breaks a row at a form feed.
+        rows = (p.stdout or "").split("\n")
+        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
+        problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
+        # A negative code is a kill by a signal: the search did not finish.
+        if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
+            detail = "\n".join(problems) or (p.stdout or "").strip()
+            return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
         if not multiline and not options.files_only:
             lines = self._window_clipped_rows(lines, query, paths, options, fixed)
-        return True, "success", lines
+        note = ""
+        if p.returncode == 2:
+            shown = "\n".join(problems[:5])
+            more = f"\n(and {len(problems) - 5} more)" if len(problems) > 5 else ""
+            note = f"(Search incomplete: ripgrep could not read some paths.)\n{shown}{more}"
+        return True, "success", lines, note
 
     def _window_clipped_rows(
         self, lines: list[str], query: str, paths: list[str],
@@ -1047,12 +1184,18 @@ class ToolDispatchMixin:
         options: SearchOptions = SearchOptions(),
     ) -> tuple[bool, str, Any]:
         """Fallback without ripgrep. Context lines are not shown here."""
-        import fnmatch
         from .search_hints import is_multiline_query
+
+        # A leading ! excludes, as ripgrep reads it.
+        glob = options.glob or ""
+        exclude = glob.startswith("!")
+        glob_re = _glob_regex(glob[1:] if exclude else glob) if glob else None
 
         multiline = is_multiline_query(query)
         try:
-            compiled = re.compile(query, re.IGNORECASE if options.case_insensitive else 0)
+            # ripgrep --multiline anchors ^ and $ at each line.
+            flags = (re.IGNORECASE if options.case_insensitive else 0) | (re.MULTILINE if multiline else 0)
+            compiled = re.compile(query, flags)
         except re.error as e:
             return False, "invalid_arguments", f"Invalid regex pattern: {e}"
 
@@ -1063,8 +1206,7 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if options.glob and not (fnmatch.fnmatch(rel_path, options.glob)
-                                         or fnmatch.fnmatch(os.path.basename(rel_path), options.glob)):
+                if glob_re and exclude == bool(glob_re.match(rel_path) or glob_re.match(os.path.basename(rel_path))):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline)
                 if options.files_only:
@@ -1098,7 +1240,7 @@ class ToolDispatchMixin:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
             # .git is hidden but is never what the pilot meant to search.
-            cmd += ["--hidden", "--no-ignore", "--glob=!.git/**"]
+            cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
         elif kind == PROBE_LITERAL:
             cmd.append("-F")
         else:
@@ -1106,15 +1248,22 @@ class ToolDispatchMixin:
         if is_multiline_query(query):
             cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query] + [p if p else "." for p in paths]
-        p = subprocess.run(
-            cmd,
-            cwd=self.config.repo,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace",
-            timeout=10,
-        )
+        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
+
+        def run(argv: list) -> Any:
+            return subprocess.run(
+                argv,
+                cwd=self.config.repo,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=10,
+            )
+
+        p = run(cmd)
+        if p.returncode == 2 and not p.stdout and "-F" not in cmd:
+            # The main search ran an invalid regex as plain text: the probe does too.
+            p = run(cmd[:1] + ["-F"] + cmd[1:])
         return _sum_ripgrep_counts(p.stdout or "")
 
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:

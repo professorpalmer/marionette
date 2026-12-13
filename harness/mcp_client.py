@@ -125,6 +125,30 @@ class McpError(RuntimeError):
 class McpRemoteError(McpError):
     """The server answered with an error; the transport itself is healthy."""
 
+    def __init__(self, message: str, code: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def remote_error(method: str, error: object) -> McpRemoteError:
+    code = error.get("code") if isinstance(error, dict) else None
+    valid = isinstance(code, int) and not isinstance(code, bool)
+    return McpRemoteError(f"{method} -> {error}", code if valid else None)
+
+
+def list_server_tools(name: str, capabilities: object, request) -> List[McpTool]:
+    """tools/list through every page. A server that declares no tools
+    capability may refuse the method (-32601): that server has no tools."""
+    from .tool_discovery import mcp_list_all_tools, mcp_tools_from_list_result
+
+    try:
+        result = mcp_list_all_tools(name, request)
+    except McpRemoteError as exc:
+        if exc.code == -32601 and isinstance(capabilities, dict) and "tools" not in capabilities:
+            return []
+        raise
+    return mcp_tools_from_list_result(name, result)
+
 
 class McpTimeoutError(McpError):
     """A stdio server did not answer in time. Its process is still running."""
@@ -142,6 +166,8 @@ class StdioMcpClient:
         self.env = dict(env or {})
         self.cwd = cwd
         self.startup_timeout = startup_timeout
+        # The initialize result's capabilities; None until a handshake.
+        self.capabilities: object = None
         self._proc: Optional[subprocess.Popen] = None
         self._id = 0
         # Serializes request writes + pending-map bookkeeping only. Blocking
@@ -194,8 +220,13 @@ class StdioMcpClient:
             popen_kwargs["start_new_session"] = True
         try:
             self._proc = subprocess.Popen([command, *self.args], **popen_kwargs)
-        except FileNotFoundError as e:
-            raise McpError(f"MCP server '{self.name}': command not found: {self.command} ({e})")
+        except (OSError, TypeError, ValueError) as e:
+            # The manager handles McpError only: no raw Popen error leaves here.
+            if self.cwd and not os.path.isdir(self.cwd):
+                raise McpError(f"MCP server '{self.name}': working directory not found: {self.cwd}")
+            if isinstance(e, FileNotFoundError):
+                raise McpError(f"MCP server '{self.name}': command not found: {self.command} ({e})")
+            raise McpError(f"MCP server '{self.name}': cannot start {self.command}: {e}")
         if not _is_windows():
             # The session leader's pid is its pgid. The supervisor kills the
             # group if the harness dies without stop().
@@ -218,11 +249,12 @@ class StdioMcpClient:
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()
         try:
-            self._request("initialize", {
+            init = self._request("initialize", {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "clientInfo": CLIENT_INFO,
             }, timeout=self.startup_timeout)
+            self.capabilities = init.get("capabilities") if isinstance(init, dict) else None
             self._notify("notifications/initialized", {})
         except Exception:
             self.stop()
@@ -323,10 +355,10 @@ class StdioMcpClient:
         assert self._proc is not None and self._proc.stdout is not None
         # TextIO.readline(size) returns at most `size` characters; a full line
         # longer than the cap arrives without a trailing newline.
-        line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 1)
+        line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 2)
         if line == "":
             return None
-        if len(line) > MCP_MAX_RESPONSE_BYTES:
+        if len(line.rstrip("\n").encode("utf-8", "surrogatepass")) > MCP_MAX_RESPONSE_BYTES:
             raise McpError(
                 f"MCP server '{self.name}': response exceeded "
                 f"{MCP_MAX_RESPONSE_BYTES} bytes"
@@ -420,16 +452,22 @@ class StdioMcpClient:
             pass
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
-        if self._reader_error is not None:
-            raise McpError(str(self._reader_error))
         waiter: "queue.Queue[Union[dict, BaseException]]" = queue.Queue(maxsize=1)
         with self._lock:
+            # Under the lock: _fail_pending sets the error before it clears the
+            # waiters, so a waiter added here is either failed or never added.
+            if self._reader_error is not None:
+                raise McpError(str(self._reader_error))
             rid = self._next_id()
             self._pending[rid] = waiter
             try:
                 self._send(
                     {"jsonrpc": "2.0", "id": rid, "method": method, "params": params}
                 )
+            except OSError as e:
+                # The server closed its stdin: the manager handles McpError only.
+                self._pending.pop(rid, None)
+                raise McpError(f"MCP server '{self.name}': cannot send {method}: {e}") from e
             except Exception:
                 self._pending.pop(rid, None)
                 raise
@@ -446,16 +484,16 @@ class StdioMcpClient:
         if isinstance(msg, BaseException):
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
         if "error" in msg:
-            raise McpRemoteError(f"{method} -> {msg['error']}")
-        return msg.get("result", {})
+            raise remote_error(method, msg["error"])
+        result = msg.get("result")
+        return result if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:
-        from .tool_discovery import mcp_list_all_tools, mcp_tools_from_list_result
-        result = mcp_list_all_tools(
-            self.name, lambda params, timeout: self._request("tools/list", params, timeout=timeout),
+        return list_server_tools(
+            self.name, self.capabilities,
+            lambda params, timeout: self._request("tools/list", params, timeout=timeout),
         )
-        return mcp_tools_from_list_result(self.name, result)
 
     def call_tool(self, tool_name: str, arguments: dict, timeout: float = 120.0) -> dict:
         result = self._request("tools/call", {"name": tool_name, "arguments": arguments or {}},

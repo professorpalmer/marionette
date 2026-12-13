@@ -740,6 +740,13 @@ def _consume_openai_chat_sse(
     return acc.finalize(transport_error=transport_error)
 
 
+def _effort_rank(level: object) -> int:
+    from harness.reasoning_effort import _EFFORT_ORDER
+
+    token = str(level or "").strip().lower()
+    return _EFFORT_ORDER.index(token) if token in _EFFORT_ORDER else -1
+
+
 @metered
 class OpenAICompatDriver:
     # Explicit capability flag the conversation loop checks (is True) before using the
@@ -776,9 +783,14 @@ class OpenAICompatDriver:
         self.extra_headers = extra_headers or {}
         # Provider-specific request fields (e.g. an OpenCode Go model's native
         # `thinking` / `reasoning_effort` dialect) merged into every request.
-        self.extra_body = extra_body or {}
+        # A copy: a dropped field must not change the caller's dict.
+        self.extra_body = dict(extra_body or {})
         self.enable_reasoning = enable_reasoning
         self._omitted_provider_controls: set[str] = set()
+        # What a refusal of the sent reasoning effort taught: "clamp" (a level),
+        # "drop" (send none) and "sent" (the last level sent). One dict, so the
+        # shallow driver copies of request snapshots share it.
+        self._effort_state: dict = {}
         self._omit_stream_options = False
         self.session_id = session_id
         self.vendor = str(vendor or "")
@@ -1144,6 +1156,7 @@ class OpenAICompatDriver:
     def _drop_optional_field(self, field: str) -> None:
         if field == "reasoning":
             self.enable_reasoning = False
+            self.extra_body.pop(field, None)
         elif field == "stream_options" and self._is_llama_cpp_host():
             self._omit_stream_options = True
             self.extra_body.pop(field, None)
@@ -1220,7 +1233,7 @@ class OpenAICompatDriver:
                 body[field] = value
         self._omitted_provider_controls.difference_update(body)
         try:
-            if "openrouter.ai" in (self.base_url or "").lower():
+            if self._is_openrouter_host():
                 # Ask OpenRouter for prompt_tokens_details (cached / cache_write).
                 body.setdefault("usage", {"include": True})
             apply_openai_compat_cache_control(body, model=self.model, base_url=self.base_url)
@@ -1234,7 +1247,36 @@ class OpenAICompatDriver:
         except Exception:
             pass
         self._apply_openai_gpt5_chat_constraints(body)
+        self._apply_effort_limit(body)
         return body
+
+    def _apply_effort_limit(self, body: dict) -> None:
+        """Keep a reasoning effort that the server refused out of the request."""
+        from harness.reasoning_effort import weaker_listed_level
+
+        state = self._effort_state
+        places = [(body, "reasoning_effort")]
+        if isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
+            # A copy: the nested dict can be the one in self.extra_body.
+            body["reasoning"] = dict(body["reasoning"])
+            places.append((body["reasoning"], "effort"))
+        sent = None
+        for holder, key in places:
+            level = holder.get(key)
+            if level is None:
+                continue
+            if state.get("drop"):
+                holder.pop(key, None)
+                if holder is not body and not holder:
+                    body.pop("reasoning")
+                continue
+            clamp = state.get("clamp")
+            if clamp and weaker_listed_level(level, (clamp,)) == clamp:
+                holder[key] = level = clamp
+            # The strongest level sent is the one a refusal is about.
+            if sent is None or _effort_rank(level) > _effort_rank(sent):
+                sent = level
+        state["sent"] = sent
 
     @staticmethod
     def _cache_fields_from_usage(usage: dict) -> tuple[int, int]:

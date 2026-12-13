@@ -27,7 +27,7 @@ class ManagedLocalDriver(OpenAICompatDriver):
         return local
 
     def _transport(self):
-        return OpenAICompatDriver(
+        driver = OpenAICompatDriver(
             name=self.name, model=self.model, base_url=self.base_url,
             api_key_env=self.api_key_env, temperature=self.temperature,
             max_tokens=self.max_tokens, timeout=self.timeout,
@@ -35,6 +35,19 @@ class ManagedLocalDriver(OpenAICompatDriver):
             enable_reasoning=self.enable_reasoning, session_id=self.session_id,
             vendor=self.vendor, allow_keyless=self.allow_keyless,
         )
+        # Shared, so what one request learns reaches the next request.
+        driver._effort_state = self._effort_state
+        driver._omit_stream_options = self._omit_stream_options
+        # Shared set: a control dropped on one request is reported on the next.
+        driver._omitted_provider_controls = self._omitted_provider_controls
+        # A request guard on this driver (the advisor boundary) also guards the transport.
+        observer = self.__dict__.get("_request_body_observer")
+        if observer is not None:
+            driver._request_body_observer = observer
+        tags = getattr(self, "metering_tags", None)
+        if tags is not None:
+            driver.metering_tags = tags
+        return driver
 
     def _leased_method(self, method):
         from functools import wraps
@@ -58,6 +71,11 @@ class ManagedLocalDriver(OpenAICompatDriver):
             finally:
                 if not driver.enable_reasoning:
                     self.enable_reasoning = False
+                # Keep what the server refused, so the next request skips it.
+                if driver._omit_stream_options:
+                    self._omit_stream_options = True
+                for field in [f for f in self.extra_body if f not in driver.extra_body]:
+                    self.extra_body.pop(field, None)
 
     def complete(
         self, task_prompt: str, *, system: str = SYSTEM_PROMPT,

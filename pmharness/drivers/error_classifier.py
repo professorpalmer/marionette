@@ -36,12 +36,25 @@ class ErrorClass(str, Enum):
 # user tops up or the plan window resets, and every model on the key fails.
 # Plain per-minute limits ("rate_limit_exceeded", "too many requests") are
 # not here: they are RATE_LIMIT and cool only the model that hit them.
+# A gateway or proxy spend cap that its administrator set: OpenAI-style
+# gateways send code spend_limit_reached, LiteLLM a key, token or user budget.
+_SPEND_LIMIT_PATTERNS = [
+    "spend_limit_reached", "reached your spend limit", "budget has been exceeded",
+    "exceededbudget", "exceededtokenbudget", "budget_exceeded",
+]
+
 _QUOTA_PATTERNS = [
     "insufficient_quota", "exceeded your current quota", "quota exceeded",
     "credit balance is too low", "insufficient credit", "out of credits",
     "usage limit reached", "hit your usage limit", "plan limit",
     "billing hard limit", "check your plan and billing",
-]
+] + _SPEND_LIMIT_PATTERNS
+
+
+def is_spend_limit_message(message: Optional[str]) -> bool:
+    """True when a gateway or proxy names a spend cap that its administrator set."""
+    msg = _norm(message)
+    return any(p in msg for p in _SPEND_LIMIT_PATTERNS)
 
 
 _AFFORDABLE_OUTPUT = re.compile(r"can only afford (\d+)", re.IGNORECASE)
@@ -78,7 +91,8 @@ _RESET_IN = re.compile(
     r"(?:resets?|try again|available again)\s+(?:in|after)\s+"
     r"((?:\d+(?:\.\d+)?\s*(?:days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)(?![a-z])[\s,]*(?:and\s+)?)+)")
 _RESET_AT = re.compile(
-    r"resets?\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?)")
+    r"resets?\s+(?:at|on)\s+(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)"
+    r"(?:\s?(z|[+-]\d{2}(?::?\d{2})?)(?![\d:]))?")
 QUOTA_RESET_MIN_SECONDS = 60.0
 QUOTA_RESET_MAX_SECONDS = 24 * 3600.0
 
@@ -89,6 +103,25 @@ def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> 
     Kept between one minute and one day, so a bad value cannot bench a key
     for longer or make the pool try it again at once.
     """
+    seconds = _stated_reset_seconds(message, now)
+    if seconds is None:
+        return None
+    return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
+
+
+def _utc_offset(text: Optional[str]) -> datetime.timezone:
+    """``z``, ``+05``, ``+0530`` or ``-05:30`` as a timezone. None is UTC."""
+    if not text or text == "z":
+        return datetime.timezone.utc
+    digits = text[1:].replace(":", "")
+    hours, mins = int(digits[:2]), int(digits[2:4] or 0)
+    if hours >= 24 or mins >= 60:
+        raise ValueError("offset out of range")
+    minutes = hours * 60 + mins
+    return datetime.timezone(datetime.timedelta(minutes=-minutes if text[0] == "-" else minutes))
+
+
+def _stated_reset_seconds(message: Optional[str], now: Optional[float]) -> Optional[float]:
     msg = _norm(message)
     seconds: Optional[float] = None
     match = _RESET_IN.search(msg)
@@ -97,17 +130,13 @@ def quota_reset_seconds(message: Optional[str], now: Optional[float] = None) -> 
     else:
         match = _RESET_AT.search(msg)
         if match:
-            text = match.group(1).upper().replace("Z", "+00:00")
             try:
-                when = datetime.datetime.fromisoformat(text)
+                when = datetime.datetime.fromisoformat(match.group(1).upper().replace("T", " "))
+                when = when.replace(tzinfo=_utc_offset(match.group(2)))
             except ValueError:
                 return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=datetime.timezone.utc)
             seconds = when.timestamp() - (time.time() if now is None else now)
-    if seconds is None:
-        return None
-    return min(max(seconds, QUOTA_RESET_MIN_SECONDS), QUOTA_RESET_MAX_SECONDS)
+    return seconds
 
 
 # The provider refused the content. The same request fails again, but the key
@@ -322,6 +351,9 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
         # Anthropic answers an empty credit balance with a 400.
         if http_status in (400, 402, 429) and is_quota_message(message):
             return ErrorClass.QUOTA
+        # A gateway can send its spend cap with a 403. It is a cap, not a bad key.
+        if http_status == 403 and is_spend_limit_message(message):
+            return ErrorClass.QUOTA
         if http_status == 429:
             return ErrorClass.RATE_LIMIT
         if http_status in (401, 403):
@@ -438,7 +470,7 @@ _BODY_WAITS = [re.compile(p) for p in (
     # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
     r"retry in\s+" + _WAIT_RUN,
     r"retrydelay\W{1,4}" + _WAIT_RUN,
-    r"in\s+(\d+(?:\.\d+)?\s*seconds)",
+    r"\bin\s+(\d+(?:\.\d+)?\s*seconds)",
 )]
 
 
@@ -470,3 +502,19 @@ def parse_retry_after(message: Optional[str]) -> Optional[float]:
             return _wait_run_seconds(m.group(1))
         return float(m.group(2))
     return None
+
+
+def retry_at_text(message: Optional[str], now: Optional[float] = None) -> str:
+    """" Try again at <UTC time>." from the wait that *message* states, or ''.
+
+    The response header note wins, then a body wait, then a stated quota reset.
+    A wait over a week is not believed.
+    """
+    seconds = parse_retry_after(message)
+    if seconds is None:
+        seconds = _stated_reset_seconds(message, now)
+    if seconds is None or not 0 < seconds <= 7 * 86400:
+        return ""
+    base = time.time() if now is None else now
+    when = datetime.datetime.fromtimestamp(math.ceil(base + seconds), datetime.timezone.utc)
+    return " Try again at %s UTC." % when.strftime("%Y-%m-%d %H:%M:%S")

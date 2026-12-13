@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -53,6 +54,64 @@ def responses_stream_label(*, chatgpt_backend: bool, base_url: str = "") -> str:
     if "opencode.ai" in host:
         return "OpenCode Responses"
     return "OpenAI Responses"
+
+
+def _code_text(code: Any) -> str:
+    if isinstance(code, float) and code.is_integer():
+        code = int(code)
+    return "" if code is None or isinstance(code, bool) else str(code).strip()[:64]
+
+
+def _http_status(code_text: str) -> Optional[int]:
+    if len(code_text) == 3 and code_text.isascii() and code_text.isdigit() and 100 <= int(code_text) <= 599:
+        return int(code_text)
+    return None
+
+
+def responses_error_text(err: Any) -> str:
+    """Text of a Responses ``error`` event or ``response.failed`` error object.
+
+    Keeps the code, message, type and param, at the top level or in a nested
+    ``error``. A code in 100-599 at either level gives an ``HTTP <code>:``
+    prefix, so the retry classifier reads the status. With no message, a
+    bounded JSON snippet of the object stands in for it.
+    """
+    codes = []
+    if isinstance(err, dict):
+        inner = err.get("error")
+        codes = [err.get("code")]
+        if isinstance(inner, dict):
+            codes.insert(0, inner.get("code"))
+            # An empty nested field does not hide a top-level one.
+            err = {**err, **{k: v for k, v in inner.items()
+                             if v is not None and not (isinstance(v, str) and not v.strip())}}
+        elif isinstance(inner, str) and not str(err.get("message") or "").strip():
+            err = {**err, "message": inner}
+    if not isinstance(err, dict):
+        return str(err or "").strip()[:800] or "stream error"
+    message = next((str(v).strip() for v in (err.get("message"), err.get("detail"))
+                    if v is not None and str(v).strip()), "")
+    if not message:
+        message = json.dumps(err, default=str, sort_keys=True)[:400]
+    extra = []
+    kind = err.get("type")
+    if isinstance(kind, str) and kind and kind != "error" and not kind.startswith("response.") \
+            and kind not in message:
+        extra.append(f"type: {kind}")
+    param = err.get("param")
+    if isinstance(param, str) and param and param not in message:
+        extra.append(f"param: {param}")
+    if extra:
+        message = f"{message} ({', '.join(extra)})"
+    texts = [t for t in (_code_text(c) for c in codes) if t]
+    status = next((s for s in map(_http_status, texts) if s is not None), None)
+    if status is not None:
+        if re.match(r"HTTP\s+%d\b" % status, message, re.I):
+            return message[:800]
+        return f"HTTP {status}: {message}"[:800]
+    if texts and not re.search(r"(?<!\w)%s(?!\w)" % re.escape(texts[0]), message):
+        return f"{texts[0]}: {message}"[:800]
+    return message[:800]
 
 
 def responses_stream_error(
@@ -136,6 +195,18 @@ def responses_input_has_tool_results(body: Optional[dict]) -> bool:
         if kind in ("function_call_output", "function_call"):
             return True
     return False
+
+
+def _mark_delivery(callback: Optional[Callable[..., None]], delivered: list) -> Optional[Callable[..., None]]:
+    """*callback* that also records in *delivered* that output reached the caller."""
+    if callback is None:
+        return None
+
+    def marked(*args: Any, **kwargs: Any) -> Any:
+        delivered.append(True)
+        return callback(*args, **kwargs)
+
+    return marked
 
 
 def _codex_cloudflare_headers(access_token: str, *, streaming: bool = True) -> Dict[str, str]:
@@ -865,9 +936,12 @@ def _consume_codex_sse(
         except StopIteration:
             break
         except (TimeoutError, socket.timeout):
+            # A reasoning item alone is no answer.
+            has_reply_item = any(isinstance(item, dict) and item.get("type") != "reasoning"
+                                 for item in collected_items)
             if (
                 _idle_drain_allowed()
-                and (answer_item_done or text_deltas or collected_items)
+                and (answer_item_done or text_deltas or has_reply_item)
             ):
                 _finish_tool_free_answer()
                 break
@@ -922,19 +996,17 @@ def _consume_codex_sse(
         event_type = str(event.get("type") or "")
         if event_type:
             last_provider_event = event_type
+        # An event shows that the host is alive. Only lines with no event
+        # between them count toward an idle stop: a host that sends an
+        # `event:` line and a blank line for each event gave eight such lines
+        # inside one tool call, and the reader stopped before
+        # `response.completed`. The post-answer drain counts the same way.
+        keepalive_streak = 0
         if go_idle_armed:
-            # An event shows that the host is alive. Only lines with no event
-            # between them count toward the idle stop: a host that sends an
-            # `event:` line and a blank line for each event gave eight such
-            # lines inside one tool call, and the reader stopped before
-            # `response.completed`.
-            keepalive_streak = 0
             last_meaningful = time.monotonic()
 
         if event_type == "error":
-            stream_error = str(
-                event.get("message") or event.get("error") or "stream error"
-            )[:800]
+            stream_error = responses_error_text(event)
             break
 
         if event_type == "response.output_item.added":
@@ -1111,6 +1183,11 @@ def _consume_codex_sse(
         if event_type in _TERMINAL_EVENT_TYPES:
             saw_terminal = True
             resp_obj = event.get("response")
+            # The event names the status when the response object does not.
+            stated = {"response.completed": "completed", "response.incomplete": "incomplete",
+                      "response.failed": "failed"}.get(event_type)
+            if stated:
+                terminal_status = stated
             if isinstance(resp_obj, dict):
                 terminal_usage = resp_obj.get("usage")
                 rstatus = resp_obj.get("status")
@@ -1122,14 +1199,8 @@ def _consume_codex_sse(
                 details = resp_obj.get("incomplete_details")
                 if details is not None:
                     terminal_incomplete_details = details
-                if event_type == "response.failed":
+                if event_type == "response.failed" or resp_obj.get("status") == "failed":
                     terminal_error = resp_obj.get("error") or resp_obj
-            if event_type == "response.completed":
-                terminal_status = terminal_status or "completed"
-            elif event_type == "response.incomplete":
-                terminal_status = terminal_status or "incomplete"
-            elif event_type == "response.failed":
-                terminal_status = terminal_status or "failed"
             break
 
         # Luna keeps the SSE open with in_progress / heartbeat JSON after the
@@ -1174,18 +1245,8 @@ def _consume_codex_sse(
     assembled_text = "".join(text_deltas)
     err_msg = None
     if terminal_status == "failed":
-        if isinstance(terminal_error, dict):
-            err_msg = str(
-                terminal_error.get("message")
-                or terminal_error.get("detail")
-                or terminal_error
-            )
-            code = terminal_error.get("code")
-            if isinstance(code, str) and code and code not in err_msg:
-                err_msg = f"{code}: {err_msg}"
-            err_msg = err_msg[:800]
-        elif terminal_error:
-            err_msg = str(terminal_error)[:800]
+        if terminal_error:
+            err_msg = responses_error_text(terminal_error)
         else:
             err_msg = responses_stream_error(label, "failed")
     if not saw_terminal and not chatgpt_backend:
@@ -1201,6 +1262,11 @@ def _consume_codex_sse(
             or answer_looks_incomplete(assembled_preview)
         ) and (assembled_preview or output):
             terminal_status = "incomplete"
+        elif not assembled_preview and not any(
+                isinstance(item, dict) and item.get("type") != "reasoning" for item in output):
+            # Reasoning only and no terminal event: the reply never came.
+            terminal_status = "incomplete"
+            err_msg = err_msg or responses_stream_error(label, "ended", last_provider_event)
 
     out = {
         "status": terminal_status,
@@ -1306,13 +1372,16 @@ class CodexResponsesDriver(CacheRefreshDriver):
         access_token: str,
         *,
         session_id: str | None = None,
+        body: Optional[dict] = None,
     ) -> Dict[str, str]:
         """Auth + transport headers for this host's Responses endpoint."""
         if self.chatgpt_backend:
             headers = _codex_cloudflare_headers(access_token, streaming=True)
         else:
             # OpenCode Go rejects generic SDK agents; identify as Marionette.
-            ua = "Marionette" if "opencode.ai" in (self.base_url or "").lower() else "pm-harness"
+            from .prompt_cache import is_opencode_host
+
+            ua = "Marionette" if is_opencode_host(self.base_url) else "pm-harness"
             headers = {
                 "User-Agent": ua,
                 "Content-Type": "application/json",
@@ -1321,10 +1390,16 @@ class CodexResponsesDriver(CacheRefreshDriver):
             }
         try:
             from .prompt_cache import maybe_attach_opencode_session_header
+            body = body if isinstance(body, dict) else {}
+            items = body.get("input")
+            # With no session id (harness exec), the instructions and the first
+            # user item give a stable one, as on the chat driver.
             maybe_attach_opencode_session_header(
                 headers,
                 base_url=self.base_url,
                 session_id=session_id,
+                messages=items if isinstance(items, list) else None,
+                system=body.get("instructions") if isinstance(body.get("instructions"), str) else None,
             )
         except Exception:
             pass
@@ -1428,10 +1503,17 @@ class CodexResponsesDriver(CacheRefreshDriver):
         session_id: str | None = None,
     ) -> Tuple[Optional[dict], Optional[DriverResponse], bytes]:
         """POST once (with reasoning-strip / pool rotate). Returns (raw, err_resp, data)."""
-        for attempt in range(3):
+        rotated = False
+        # A retry after text or reasoning reached the user repeats it.
+        delivered: list = []
+        on_delta = _mark_delivery(on_delta, delivered)
+        on_reasoning_delta = _mark_delivery(on_reasoning_delta, delivered)
+        # Each recovery runs at most once (reasoning strip, cache-extension
+        # strip, key rotation), so four posts let the last one use its fix.
+        for attempt in range(4):
             self._cache_snapshot = None
             token = self._key()
-            headers = self._request_headers(token, session_id=session_id)
+            headers = self._request_headers(token, session_id=session_id, body=body)
             if self.chatgpt_backend:
                 headers.update(
                     _codex_session_affinity_headers(body.get("prompt_cache_key"))
@@ -1464,9 +1546,9 @@ class CodexResponsesDriver(CacheRefreshDriver):
             except urllib.error.HTTPError as e:
                 detail = http_error_excerpt(e, headers, 800)
                 low = detail.lower()
+                # Each strip runs once: the body check is false after it.
                 if (
-                    attempt < 2
-                    and e.code == 400
+                    e.code == 400
                     and "reasoning" in low
                     and body.get("reasoning") is not None
                 ):
@@ -1478,7 +1560,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
                 # extensions and retry once without inventing cache hits.
                 # Only strip when the error names those fields — unrelated
                 # HTTP 400s must surface unchanged.
-                if attempt < 2 and e.code == 400:
+                if e.code == 400:
                     try:
                         from .prompt_cache import (
                             body_has_codex_prompt_cache_extensions,
@@ -1499,9 +1581,11 @@ class CodexResponsesDriver(CacheRefreshDriver):
                             continue
                     except Exception:
                         pass
-                if attempt == 0:
+                if not rotated:
+                    # One rotation for each call, also after a reasoning strip.
                     nxt = self._pool_rotate_on_http_error(e.code, detail)
                     if nxt:
+                        rotated = True
                         continue
                 return None, DriverResponse(
                     text="", model=self.name,
@@ -1512,6 +1596,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
                 return None, DriverResponse(
                     text="", model=self.name, error=repr(e),
                     latency_ms=(time.time() - t0) * 1000.0,
+                    meta={"stream_started": True} if delivered else {},
                 ), data
         return None, DriverResponse(
             text="", model=self.name, error="empty response",

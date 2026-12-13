@@ -410,10 +410,13 @@ def _content_as_text(content: Any) -> str:
         return ""
     if isinstance(content, str):
         return content
+    if isinstance(content, dict):
+        content = [content]
     if isinstance(content, list):
         bits = []
         for b in content:
-            if isinstance(b, dict) and b.get("type") == "text":
+            # input_text: a Responses input block.
+            if isinstance(b, dict) and b.get("type") in ("text", "input_text"):
                 bits.append(str(b.get("text") or ""))
             elif isinstance(b, str):
                 bits.append(b)
@@ -448,10 +451,13 @@ def is_opencode_host(base_url: str | None) -> bool:
     """True when *base_url* points at OpenCode Go/Zen (opencode.ai)."""
     try:
         from urllib.parse import urlparse
-        host = urlparse(base_url or "").netloc.lower()
+        url = (base_url or "").strip()
+        has_host = "://" in url or url.startswith("//")
+        host = (urlparse(url if has_host else "//" + url).hostname or "").lower().rstrip(".")
     except Exception:
-        host = (base_url or "").lower()
-    return host == "opencode.ai" or host.endswith(".opencode.ai") or "opencode.ai" in (base_url or "").lower()
+        return False
+    # The host only: "opencode.ai" in a path is not OpenCode.
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
 
 
 def maybe_attach_opencode_session_header(
