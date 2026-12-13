@@ -223,7 +223,8 @@ def _runner_command(tokens: List[str]) -> List[str]:
 def _joined(tokens: List[str]) -> str:
     """The words with one space between them. A space inside one word becomes "_", a word character, so a quoted
     argument such as 'my test' stays one word for the check patterns and their \\b."""
-    return " ".join(re.sub(r"\s", "_", t) for t in tokens)
+    # An empty word ('' or "") stays a word: "go '' test" does not run go test.
+    return " ".join(re.sub(r"\s", "_", t) if t else "''" for t in tokens)
 
 
 def _strip_segment(segment: str) -> str:

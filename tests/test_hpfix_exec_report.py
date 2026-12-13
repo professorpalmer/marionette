@@ -79,6 +79,7 @@ def test_runner_option_values_and_quoted_words(command, check):
 
 @pytest.mark.parametrize("command, check", [
     ('go "test x"', False),
+    ("go '' test", False),
     ("uv run --with pytest python script.py", False),
     ("uv run --with pytest pytest -q", True),
 ])
