@@ -206,10 +206,14 @@ def _runner_command(tokens: List[str]) -> List[str]:
         if word.startswith("-") and word != "-":
             i += 1
             continue
+        previous = tokens[i - 1] if i else ""
+        if previous in _RUNNER_VALUED:
+            # The value of a known option ("--with pytest") is never the program.
+            i += 1
+            continue
         if _CHECK_RE.match(_joined(tokens[i:])):
             return tokens[i:]
-        after_option = i > 0 and tokens[i - 1].startswith("-") and "=" not in tokens[i - 1]
-        if after_option and (tokens[i - 1] in _RUNNER_VALUED or i + 1 < len(tokens)):
+        if previous.startswith("-") and "=" not in previous and i + 1 < len(tokens):
             i += 1
             continue
         return tokens[i:]
@@ -217,9 +221,9 @@ def _runner_command(tokens: List[str]) -> List[str]:
 
 
 def _joined(tokens: List[str]) -> str:
-    """The words with one space between them. A space inside one word becomes NUL, so a quoted argument such as
-    'my test' stays one word for the check patterns."""
-    return " ".join(re.sub(r"\s", "\x00", t) for t in tokens)
+    """The words with one space between them. A space inside one word becomes "_", a word character, so a quoted
+    argument such as 'my test' stays one word for the check patterns and their \\b."""
+    return " ".join(re.sub(r"\s", "_", t) for t in tokens)
 
 
 def _strip_segment(segment: str) -> str:

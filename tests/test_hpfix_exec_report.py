@@ -75,3 +75,12 @@ def test_a_check_after_quotes_runner_options_or_a_line_continuation_is_a_check(c
 ])
 def test_runner_option_values_and_quoted_words(command, check):
     assert exec_report.is_check_command(command) is check
+
+
+@pytest.mark.parametrize("command, check", [
+    ('go "test x"', False),
+    ("uv run --with pytest python script.py", False),
+    ("uv run --with pytest pytest -q", True),
+])
+def test_a_known_option_value_and_a_quoted_word_are_not_the_check(command, check):
+    assert exec_report.is_check_command(command) is check
