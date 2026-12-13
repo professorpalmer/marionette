@@ -1099,7 +1099,9 @@ class ToolDispatchMixin:
         from .search_hints import is_multiline_query
 
         # --crlf: $ matches before a CRLF ending, as in the Python engine.
-        cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
+        # --no-config: a RIPGREP_CONFIG_PATH file of the user must not change
+        # the output that the parser below reads.
+        cmd = [rg_path, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color=never",
                f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
         multiline = is_multiline_query(query)
         pattern = query
@@ -1235,7 +1237,7 @@ class ToolDispatchMixin:
             is_multiline_query,
         )
 
-        cmd = [rg_path, "--count-matches", "--no-heading", "--color=never"]
+        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never"]
         if kind == PROBE_CASE_INSENSITIVE:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
