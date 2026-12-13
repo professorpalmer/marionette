@@ -194,6 +194,34 @@ def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
     return rest[fixed:]
 
 
+def _runner_command(tokens: List[str]) -> List[str]:
+    """The command after the options of "uv run" (or another runner). An option of the runner can take a value
+    that no list here names ("uv run -P requests pytest"). So a word right after an option is its value when the
+    words from the next one on are a check, and else the program."""
+    i = 0
+    while i < len(tokens):
+        word = tokens[i]
+        if word == "--":
+            return tokens[i + 1:]
+        if word.startswith("-") and word != "-":
+            i += 1
+            continue
+        if _CHECK_RE.match(_joined(tokens[i:])):
+            return tokens[i:]
+        after_option = i > 0 and tokens[i - 1].startswith("-") and "=" not in tokens[i - 1]
+        if after_option and (tokens[i - 1] in _RUNNER_VALUED or i + 1 < len(tokens)):
+            i += 1
+            continue
+        return tokens[i:]
+    return []
+
+
+def _joined(tokens: List[str]) -> str:
+    """The words with one space between them. A space inside one word becomes NUL, so a quoted argument such as
+    'my test' stays one word for the check patterns."""
+    return " ".join(re.sub(r"\s", "\x00", t) for t in tokens)
+
+
 def _strip_segment(segment: str) -> str:
     text = segment.strip().lstrip("(").strip()
     tokens = _tokens(text)
@@ -204,18 +232,12 @@ def _strip_segment(segment: str) -> str:
         elif head in _WRAPPERS:
             tokens = _skip_wrapper(head, tokens)
         elif head in _RUNNERS and len(tokens) > 1 and tokens[1] == "run":
-            tokens = tokens[2:]
-            while tokens and tokens[0].startswith("-") and tokens[0] != "-":
-                option = tokens.pop(0)
-                if option == "--":
-                    break
-                if option in _RUNNER_VALUED and tokens:
-                    tokens.pop(0)
+            tokens = _runner_command(tokens[2:])
         else:
             break
     if not tokens:
         return ""
-    return " ".join([_program(tokens[0])] + tokens[1:])
+    return _joined([_program(tokens[0])] + tokens[1:])
 
 
 def is_check_command(command: str) -> bool:

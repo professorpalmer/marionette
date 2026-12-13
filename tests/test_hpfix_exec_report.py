@@ -64,3 +64,14 @@ def test_a_multi_line_command_stays_in_its_list_item():
 ])
 def test_a_check_after_quotes_runner_options_or_a_line_continuation_is_a_check(command):
     assert exec_report.is_check_command(command)
+
+
+@pytest.mark.parametrize("command, check", [
+    ("uv run -P requests pytest", True),
+    ("uv run --exclude-newer 2026-01-01 pytest -q", True),
+    ("uv run python script.py --name pytest", False),
+    ("make -C 'my test' build", False),
+    ("make -C 'my dir' test", True),
+])
+def test_runner_option_values_and_quoted_words(command, check):
+    assert exec_report.is_check_command(command) is check
