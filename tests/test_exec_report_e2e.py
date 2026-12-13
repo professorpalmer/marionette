@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.server
 import json
 import shlex
+import subprocess
 import sys
 import threading
 
@@ -22,7 +23,9 @@ TEST_FILE = "def add(a, b):\n    return a + b\n\n\ndef test_add():\n    assert a
 
 def _script():
     # The interpreter path can hold a space ("Application Support").
-    check = "%s -m pytest -q -p no:cacheprovider test_add.py" % shlex.quote(sys.executable)
+    # run_command uses shell=True: cmd.exe on Windows reads only double quotes.
+    exe = subprocess.list2cmdline([sys.executable]) if sys.platform == "win32" else shlex.quote(sys.executable)
+    check = "%s -m pytest -q -p no:cacheprovider test_add.py" % exe
     return [
         ("write_file", {"path": "test_add.py", "content": TEST_FILE}),
         ("run_command", {"command": check}),
