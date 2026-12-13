@@ -132,3 +132,16 @@ def test_the_verdict_line_is_one_line():
     line = exec_report.verdict_line(
         {"verdict": "checked", "checked_after_last_edit": {"ran": True, "command": "cd x &&\npytest", "exit_code": 0}})
     assert "\n" not in line
+
+
+@pytest.mark.parametrize("command, known", [
+    ("echo $(true; pytest -q)", False),
+    ("pytest -q $(git ls-files | head -1)", True),
+    ("pytest -q `git ls-files | head -1`", True),
+])
+def test_a_command_substitution_stays_in_its_command(command, known):
+    assert exec_report.check_exit_known(command) is known
+
+
+def test_a_line_continuation_inside_a_word_joins_the_word():
+    assert exec_report._segments("pyt\\\nest -q") == ["pytest -q"]

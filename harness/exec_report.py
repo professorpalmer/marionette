@@ -110,11 +110,13 @@ def _program(token: str) -> str:
 def _split(command: str) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
     |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
-    separators. A comment (# at the start of a word) runs to the line end and is not a command."""
+    separators. A comment (# at the start of a word) runs to the line end and is not a command. A command
+    substitution ($(...) or `...`) stays inside the command that holds it."""
     out: List[tuple] = []
     part: List[str] = []
     before = ""
     quote = ""
+    depth = 0
     i = 0
     while i < len(command):
         ch = command[i]
@@ -125,18 +127,24 @@ def _split(command: str) -> List[tuple]:
                 i += 1
             elif ch == quote:
                 quote = ""
-        elif ch in "'\"":
+        elif ch in "'\"`":
             quote = ch
             part.append(ch)
         elif ch == "\\" and command[i + 1:i + 2] == "\n":
-            # A line continuation joins the two lines into one command.
-            part.append(" ")
+            # A line continuation joins the two lines into one command, also inside one word.
             i += 1
         elif ch == "\\" and i + 1 < len(command):
             # A Windows path keeps its backslash; an escaped separator stays in the segment.
             part.append(ch)
             part.append(command[i + 1])
             i += 1
+        elif ch == "$" and command[i + 1:i + 2] == "(":
+            depth += 1
+            part.append("$(")
+            i += 1
+        elif depth:
+            depth += 1 if ch == "(" else -1 if ch == ")" else 0
+            part.append(ch)
         elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
