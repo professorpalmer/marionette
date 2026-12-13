@@ -119,6 +119,7 @@ def _split(command: str) -> List[tuple]:
     # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
     # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
     opened: List[str] = []
+    escaped_at = -1  # len(part) right after an escaped character: an escaped space does not end a word
     i = 0
     while i < len(command):
         ch = command[i]
@@ -144,6 +145,7 @@ def _split(command: str) -> List[tuple]:
             # A Windows path keeps its backslash; an escaped separator stays in the segment.
             part.append(ch)
             part.append(command[i + 1])
+            escaped_at = len(part)
             i += 1
         elif ch == "$" and command[i + 1:i + 2] == "(":
             opened.append("")
@@ -159,7 +161,7 @@ def _split(command: str) -> List[tuple]:
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
             part.append(ch)
-        elif ch == "#" and (not part or part[-1].isspace()):
+        elif ch == "#" and (not part or (part[-1].isspace() and len(part) != escaped_at)):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue

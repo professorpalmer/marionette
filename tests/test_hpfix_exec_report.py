@@ -154,3 +154,8 @@ def test_a_substitution_inside_double_quotes_with_its_own_quotes_stays_whole():
 
 def test_an_escaped_backtick_inside_backticks_does_not_close_them():
     assert exec_report._segments("echo `echo \\`a;b\\``; pytest") == ["echo `echo \\`a;b\\``", " pytest"]
+
+
+def test_a_hash_after_an_escaped_space_is_not_a_comment():
+    assert exec_report._segments("echo a\\ #b; pytest") == ["echo a\\ #b", " pytest"]
+    assert exec_report._segments("echo a #b; pytest") == ["echo a "]
