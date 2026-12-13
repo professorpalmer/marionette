@@ -542,6 +542,7 @@ ConvEventKind = Literal[
     "notice",
     "pending_review",
     "pilot_resume",
+    "prompt_cache_drop",
     "quality_gate",
     "queued_prompt",
     "steer",

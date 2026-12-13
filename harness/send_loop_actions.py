@@ -78,6 +78,9 @@ def _session_action_id(session: Any, base: str) -> str:
 def execute_turn_actions(session: Any, **kwargs: Any) -> Iterator[Any]:
     """Run one step's actions, then give the model its meter line."""
     result = yield from _execute_turn_actions(session, **kwargs)
+    from .cache_drop import drain_events
+
+    yield from drain_events(session)
     if result[0] is None:
         from .step_meter import stamp_step
 
