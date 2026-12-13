@@ -1,0 +1,583 @@
+"""End-of-run evidence report for `harness exec`.
+
+Code builds the report from the events that the run already emits. The
+report does not use model text. It records:
+
+- the commands that ran, with their exit codes,
+- the check commands among them (see ``CHECK_PATTERNS``),
+- the files that the file tools changed,
+- the tool errors, by tool,
+- the tokens and the cost, when they are known,
+- ``checked_after_last_edit``: the last check after the last edit, if any,
+- ``verdict``: one word from a fixed rule (``verdict_for``).
+
+The report is read-only. It does not change the model loop, the prompts or
+the tool schemas. A failure here never fails or changes the run.
+
+``HARNESS_EXEC_REPORT=0`` turns the report off.
+
+Limits (the receipts do not show these):
+
+- A shell command that writes a file (``sed -i``, a script) is not an edit.
+- A worker patch (``run_implement``) is not an edit.
+- A background command has no exit code in its first result, so it is not a
+  finished check. A later ``wait`` result with ``exit_code`` counts.
+- The exit code of a pipe is the exit code of its last part
+  (``pytest | tail`` gives the exit code of ``tail``).
+
+The idea is from DeadInternetStudios/100x-engineer-skill (MIT): the final
+summary comes from saved evidence, not from model memory. The code is ours.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+ENV = "HARNESS_EXEC_REPORT"
+DIR_ENV = "HARNESS_EXEC_REPORT_DIR"
+_OFF = ("0", "off", "false", "no")
+
+EDIT_KINDS = frozenset({"write_file", "edit_file", "hash_edit", "apply_patch"})
+COMMAND_KINDS = frozenset({"run_command", "wait"})
+
+VERDICTS = ("checked", "check_failed", "check_unknown", "unchecked", "no_edits")
+
+# A segment of a shell command is a check when, after the wrappers come off,
+# it starts with one of these patterns. Keep the list short and plain.
+CHECK_PATTERNS = (
+    r"pytest\b",
+    r"py\.test\b",
+    # -X and -W take a value: "python -X dev -m pytest".
+    r"python[0-9.]*\s+(-[XW]\s+\S+\s+|-\S+\s+)*-m\s+(pytest|unittest)\b",
+    r"(tox|nox)\b",
+    r"(npm|yarn|pnpm|bun)\s+(run\s+)?test\b",
+    r"(npm|yarn|pnpm)\s+run\s+(check|typecheck|lint)\b",
+    r"(vitest|jest|mocha)\b",
+    r"cargo\s+(test|check|nextest|clippy)\b",
+    r"go\s+(test|vet)\b",
+    r"make\s+(\S+\s+)*(test|check)\b",
+    r"ctest\b",
+    r"(mvn|mvnw|gradle|gradlew)\s+(\S+\s+)*(test|check|verify)\b",
+    r"dotnet\s+test\b",
+    r"(rspec|phpunit)\b",
+    r"(bundle\s+exec\s+)?rake\s+(test|spec)\b",
+    r"mypy\b",
+    r"ruff\s+check\b",
+    r"tsc\b",
+)
+_CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
+# Each has the options that take a value, and the count of arguments before
+# the real command ("timeout -k 5 600 pytest" has one: the duration).
+_WRAPPERS = {
+    "npx": (frozenset({"-p", "--package", "-c", "--call"}), 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
+    "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
+                        "-t", "--type",
+                        "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T",
+                        "--command-timeout", "-U", "--other-user"}), 0),
+    "time": (frozenset({"-f", "--format", "-o", "--output"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
+}
+_RUNNERS = ("uv", "poetry", "pipenv", "hatch", "pdm")
+# The options of "uv run" (and the other runners) that take a value: "uv run --with x pytest".
+_RUNNER_VALUED = frozenset({"--with", "--with-editable", "--with-requirements", "--python", "-p", "--extra",
+                            "--group", "--only-group", "--no-group", "--env-file", "--directory", "--project",
+                            "--package", "--index", "--index-url", "--default-index", "--extra-index-url",
+                            "--config-file", "--cache-dir", "-e", "--env"})
+
+
+def enabled(env: Optional[dict] = None) -> bool:
+    env = env if env is not None else os.environ
+    return (env.get(ENV, "") or "").strip().lower() not in _OFF
+
+
+def _program(token: str) -> str:
+    # ".venv/bin/python" is "python"; "./node_modules/.bin/jest" is "jest".
+    name = token.replace("\\", "/").rsplit("/", 1)[-1]
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _split(command: str) -> List[tuple]:
+    """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
+    |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
+    separators. A comment (# at the start of a word) runs to the line end and is not a command. A command
+    substitution ($(...) or `...`) stays inside the command that holds it."""
+    out: List[tuple] = []
+    part: List[str] = []
+    before = ""
+    quote = ""
+    # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
+    # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
+    opened: List[str] = []
+    escaped_at = -1  # len(part) right after an escaped character: an escaped space does not end a word
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote == '"' and ch == "$" and command[i + 1:i + 2] == "(":
+            opened.append(quote)
+            quote = ""
+            part.append("$(")
+            i += 1
+        elif quote:
+            part.append(ch)
+            if ch == "\\" and quote in ('"', "`") and i + 1 < len(command):
+                part.append(command[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "'\"`":
+            quote = ch
+            part.append(ch)
+        elif ch == "\\" and command[i + 1:i + 2] == "\n":
+            # A line continuation joins the two lines into one command, also inside one word.
+            i += 1
+        elif ch == "\\" and i + 1 < len(command):
+            # A Windows path keeps its backslash; an escaped separator stays in the segment.
+            part.append(ch)
+            part.append(command[i + 1])
+            escaped_at = len(part)
+            i += 1
+        elif ch == "$" and command[i + 1:i + 2] == "(":
+            opened.append("")
+            part.append("$(")
+            i += 1
+        elif opened:
+            if ch == "(":
+                opened.append("")
+            elif ch == ")":
+                quote = opened.pop()
+            part.append(ch)
+        elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
+            part.append(ch)
+        elif ch == "|" and part and part[-1] == ">":
+            part.append(ch)
+        elif ch == "#" and (not part or (part[-1].isspace() and len(part) != escaped_at)):
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
+        elif ch in ";&|\n":
+            sep = ch
+            if ch in "&|" and command[i + 1:i + 2] in (ch, "&" if ch == "|" else ch):
+                sep += command[i + 1]
+                i += 1
+            out.append((before, "".join(part)))
+            part, before = [], sep
+        else:
+            part.append(ch)
+        i += 1
+    out.append((before, "".join(part)))
+    return out
+
+
+def _segments(command: str) -> List[str]:
+    """The simple commands of a shell line (see `_split`)."""
+    return [text for _, text in _split(command) if text.strip()]
+
+
+def check_exit_known(command: str) -> bool:
+    """True when the exit code of the shell line is the exit code of a check: the last command of the line is a
+    check, and it runs after ``;``, ``&&``, ``|`` or a line end. A check that pipes into ``tail``, or a line that
+    ends with ``|| true`` or ``&``, gives the exit code of another command."""
+    parts = _split(command or "")
+    while parts and not parts[-1][1].strip():
+        if parts[-1][0] in ("&", "||", "|&"):
+            return False
+        parts.pop()
+    if not parts:
+        return False
+    before, text = parts[-1]
+    return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
+
+
+def _tokens(text: str) -> List[str]:
+    """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
+    word). A backslash outside quotes stays, so a Windows path keeps its parts."""
+    words: List[str] = []
+    word: List[str] = []
+    started = False
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                word.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`"):
+                word.append(text[i + 1])
+                i += 1
+            else:
+                word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            started = True
+        elif ch.isspace():
+            if started or word:
+                words.append("".join(word))
+            word, started = [], False
+        else:
+            word.append(ch)
+        i += 1
+    if started or word:
+        words.append("".join(word))
+    return words
+
+
+def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
+    """`tokens` after the wrapper `head`, its options and its fixed arguments."""
+    valued, fixed = _WRAPPERS[head]
+    rest = tokens[1:]
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        option = rest.pop(0)
+        if option == "--":
+            break
+        if option in valued and rest:
+            rest.pop(0)
+    return rest[fixed:]
+
+
+def _runner_command(tokens: List[str]) -> List[str]:
+    """The command after the options of "uv run" (or another runner). An option of the runner can take a value
+    that no list here names ("uv run -P requests pytest"). So a word right after an option is its value when the
+    words from the next one on are a check, and else the program."""
+    i = 0
+    while i < len(tokens):
+        word = tokens[i]
+        if word == "--":
+            return tokens[i + 1:]
+        if word.startswith("-") and word != "-":
+            i += 1
+            continue
+        previous = tokens[i - 1] if i else ""
+        if previous in _RUNNER_VALUED:
+            # The value of a known option ("--with pytest") is never the program.
+            i += 1
+            continue
+        if _CHECK_RE.match(_joined(tokens[i:])):
+            return tokens[i:]
+        if previous.startswith("-") and "=" not in previous and i + 1 < len(tokens):
+            i += 1
+            continue
+        return tokens[i:]
+    return []
+
+
+def _joined(tokens: List[str]) -> str:
+    """The words with one space between them. A space inside one word becomes "_", a word character, so a quoted
+    argument such as 'my test' stays one word for the check patterns and their \\b."""
+    # An empty word ('' or "") stays a word: "go '' test" does not run go test.
+    return " ".join(re.sub(r"\s", "_", t) if t else "''" for t in tokens)
+
+
+def _strip_segment(segment: str) -> str:
+    text = segment.strip().lstrip("(").strip()
+    tokens = _tokens(text)
+    while tokens:
+        head = _program(tokens[0])
+        if _ENV_ASSIGN.match(tokens[0]):
+            tokens = tokens[1:]
+        elif head in _WRAPPERS:
+            tokens = _skip_wrapper(head, tokens)
+        elif head in _RUNNERS and len(tokens) > 1 and tokens[1] == "run":
+            tokens = _runner_command(tokens[2:])
+        else:
+            break
+    if not tokens:
+        return ""
+    return _joined([_program(tokens[0])] + tokens[1:])
+
+
+def is_check_command(command: str) -> bool:
+    """True when one segment of the command starts with a check pattern."""
+    for segment in _segments(command or ""):
+        if _CHECK_RE.match(_strip_segment(segment)):
+            return True
+    return False
+
+
+def verdict_for(timeline: List[Dict[str, Any]]) -> tuple:
+    """The verdict and the ``checked_after_last_edit`` field.
+
+    ``timeline`` is the ordered list of ``{"type": "edit"}`` and
+    ``{"type": "command", "check": bool, "exit_code": int}`` entries.
+    """
+    last_edit = -1
+    for index, entry in enumerate(timeline):
+        if entry.get("type") == "edit":
+            last_edit = index
+    if last_edit < 0:
+        return "no_edits", None
+    checks = [
+        e for e in timeline[last_edit + 1:]
+        if e.get("type") == "command" and e.get("check") and isinstance(e.get("exit_code"), int)
+    ]
+    if not checks:
+        return "unchecked", {"ran": False}
+    last = checks[-1]
+    field = {"ran": True, "command": last.get("command", ""), "exit_code": last["exit_code"]}
+    if not last.get("exit_known", True):
+        # "pytest | tail -3": the exit code is the exit code of tail, not of the check.
+        return "check_unknown", dict(field, exit_is_check=False)
+    return ("checked" if last["exit_code"] == 0 else "check_failed"), field
+
+
+def _int(value: Any) -> Optional[int]:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class ExecReport:
+    """Collects evidence from the event stream of one exec run."""
+
+    def __init__(self) -> None:
+        self.started = time.time()
+        self._starts: Dict[str, Dict[str, Any]] = {}
+        self.timeline: List[Dict[str, Any]] = []
+        self.tool_errors: Dict[str, int] = {}
+        self.run_errors = 0
+        self.checkpoints = 0
+        self._cost = 0.0
+        self._cost_known = True
+        self._cost_seen = False
+        self._meter_seen: Optional[dict] = None
+        self._counted_cost = 0.0
+
+    # ---- evidence --------------------------------------------------
+    def observe(self, kind: str, data: Any) -> None:
+        if not isinstance(data, dict):
+            data = {}
+        if kind == "action_start":
+            aid = str(data.get("id") or "")
+            if aid:
+                self._starts[aid] = data
+        elif kind == "action_result":
+            self._result(data)
+        elif kind == "checkpoint":
+            self.checkpoints += 1
+        elif kind == "error":
+            self.run_errors += 1
+
+    def _result(self, data: Dict[str, Any]) -> None:
+        start = self._starts.get(str(data.get("id") or ""), {})
+        tool = str(data.get("kind") or start.get("kind") or "unknown")
+        if data.get("error"):
+            self.tool_errors[tool] = self.tool_errors.get(tool, 0) + 1
+        exit_code = _int(data.get("exit_code"))
+        command = str(data.get("command") or "")
+        if tool in COMMAND_KINDS and exit_code is not None:
+            if not command:
+                command = str(start.get("goal") or "")
+            self.timeline.append({
+                "type": "command",
+                "command": command,
+                "exit_code": exit_code,
+                "status": str(data.get("status") or ""),
+                "check": is_check_command(command),
+                "exit_known": check_exit_known(command),
+            })
+        for child in data.get("children") or []:
+            if not isinstance(child, dict):
+                continue
+            code = _int(child.get("exit_code"))
+            preview = str(child.get("command_preview") or "")
+            if code is not None and preview:
+                self.timeline.append({
+                    "type": "command", "command": preview, "exit_code": code,
+                    "status": str(child.get("status") or ""),
+                    "check": is_check_command(preview),
+                    "exit_known": check_exit_known(preview),
+                })
+        if data.get("error"):
+            return
+        edit = tool in EDIT_KINDS or (
+            "file" in (data.get("types") or []) and bool(data.get("path"))
+        )
+        if edit:
+            path = str(data.get("path") or start.get("goal") or "")
+            if path:
+                self.timeline.append({"type": "edit", "tool": tool, "path": path})
+
+    def note_turn(self, session: Any) -> None:
+        """Add the new cost in the step meter state.
+
+        The step meter makes a new state for each turn. One turn can be seen
+        more than one time (a swarm drain after a send), so count only the
+        cost that is new since the last look at the same state.
+        """
+        state = getattr(session, "_meter_state", None)
+        if not isinstance(state, dict):
+            return
+        if not state.get("cost_known", False):
+            self._cost_known = False
+            return
+        try:
+            cost = float(state.get("cost") or 0.0)
+            # As the step meter: the turn cost holds the new worker cost too.
+            base_worker = float((state.get("base") or (0, 0, 0, 0.0))[3] or 0.0)
+            cost += max(0.0, float(getattr(session, "_worker_cost_usd", 0.0) or 0.0) - base_worker)
+        except (TypeError, ValueError, IndexError):
+            self._cost_known = False
+            return
+        counted = self._counted_cost if state is self._meter_seen else 0.0
+        self._cost += max(0.0, cost - counted)
+        self._meter_seen = state
+        self._counted_cost = cost
+        self._cost_seen = True
+
+    # ---- report ----------------------------------------------------
+    def build(self, session: Any = None, exit_code: Optional[int] = None) -> Dict[str, Any]:
+        verdict, after = verdict_for(self.timeline)
+        commands = [e for e in self.timeline if e["type"] == "command"]
+        changed: List[str] = []
+        for entry in self.timeline:
+            if entry["type"] == "edit" and entry["path"] not in changed:
+                changed.append(entry["path"])
+        report: Dict[str, Any] = {
+            "verdict": verdict,
+            "checked_after_last_edit": after,
+            "commands": [
+                {"command": c["command"], "exit_code": c["exit_code"], "status": c["status"]}
+                for c in commands
+            ],
+            "checks": [
+                {"command": c["command"], "exit_code": c["exit_code"]}
+                for c in commands if c["check"]
+            ],
+            "files_changed": changed,
+            "edit_count": sum(1 for e in self.timeline if e["type"] == "edit"),
+            "tool_errors": dict(sorted(self.tool_errors.items())),
+            "tool_error_count": sum(self.tool_errors.values()),
+            "run_errors": self.run_errors,
+            "checkpoints": self.checkpoints,
+            "elapsed_s": round(time.time() - self.started, 1),
+            "check_patterns": list(CHECK_PATTERNS),
+        }
+        if exit_code is not None:
+            report["exit_code"] = exit_code
+        usage: Dict[str, Any] = {}
+        for key, attr in (("tokens_in", "_tokens_in"), ("tokens_cached", "_tokens_cached"),
+                          ("tokens_out", "_tokens_out")):
+            value = _int(getattr(session, attr, None)) if session is not None else None
+            if value is not None:
+                usage[key] = value
+        if self._cost_known and self._cost_seen:
+            usage["cost_usd"] = round(self._cost, 6)
+        if usage:
+            report["usage"] = usage
+        return report
+
+
+def verdict_line(report: Dict[str, Any], path: Optional[str] = None) -> str:
+    verdict = report.get("verdict", "")
+    line = "harness exec: verdict %s" % verdict
+    after = report.get("checked_after_last_edit")
+    if isinstance(after, dict) and after.get("ran"):
+        command = " ".join(str(after.get("command", "")).split())
+        if len(command) > 120:
+            command = "..." + command[-117:]
+        line += " (last check after last edit: %s, exit %s%s)" % (command, after.get("exit_code"), _masked(after))
+    if path:
+        line += " | report %s" % path
+    return line
+
+
+def _masked(after: Dict[str, Any]) -> str:
+    return " of another command, not of the check" if after.get("exit_is_check") is False else ""
+
+
+def report_dir(events_path: Optional[str], state_dir: Optional[str]) -> str:
+    """Next to the events file, else under the state folder.
+
+    The report never goes into the workspace: a new file there is a change
+    in the task result.
+    """
+    explicit = (os.environ.get(DIR_ENV) or "").strip()
+    if explicit:
+        return explicit
+    if events_path:
+        return os.path.dirname(os.path.abspath(events_path)) or "."
+    base = (state_dir or os.environ.get("HARNESS_STATE_DIR", "").strip()
+            or os.path.expanduser("~/.pmharness/state"))
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-%d" % os.getpid()
+    return os.path.join(base, "exec-reports", stamp)
+
+
+def _code(text: Any) -> str:
+    """`text` as one inline code span: line ends become spaces, and the fence is longer than each run of backticks."""
+    body = " ".join(str(text).splitlines())
+    fence = "`" * (max([len(r) for r in re.findall(r"`+", body)] or [0]) + 1)
+    if body.startswith("`") or body.endswith("`"):
+        body = " %s " % body
+    return fence + body + fence
+
+
+def render_markdown(report: Dict[str, Any]) -> str:
+    lines = ["# harness exec report", "", "Verdict: `%s`" % report.get("verdict", "")]
+    after = report.get("checked_after_last_edit")
+    if isinstance(after, dict):
+        if after.get("ran"):
+            lines.append("Last check after the last edit: %s (exit %s%s)"
+                         % (_code(after.get("command", "")), after.get("exit_code"), _masked(after)))
+        else:
+            lines.append("No check ran after the last edit.")
+    lines += ["", "## Checks"]
+    lines += ["- %s: exit %s" % (_code(c["command"]), c["exit_code"]) for c in report.get("checks") or []] or ["- none"]
+    lines += ["", "## Files changed"]
+    lines += ["- %s" % _code(p) for p in report.get("files_changed") or []] or ["- none"]
+    lines += ["", "## Commands"]
+    lines += ["- %s: exit %s" % (_code(c["command"][:200]), c["exit_code"]) for c in report.get("commands") or []] or ["- none"]
+    lines += ["", "Tool errors: %d" % report.get("tool_error_count", 0)]
+    for tool, count in (report.get("tool_errors") or {}).items():
+        lines.append("- %s: %d" % (tool, count))
+    usage = report.get("usage") or {}
+    if usage:
+        lines += ["", "Usage: " + ", ".join("%s %s" % (k, v) for k, v in usage.items())]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(report: Dict[str, Any], directory: str) -> str:
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "report.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=2, default=str)
+        fh.write("\n")
+    with open(os.path.join(directory, "report.md"), "w", encoding="utf-8") as fh:
+        fh.write(render_markdown(report))
+    return path
+
+
+def finish(collector: Optional[ExecReport], session: Any, *, events_path: Optional[str],
+           state_dir: Optional[str], exit_code: Optional[int], stderr: Any) -> Optional[str]:
+    """Write the report and print the verdict line. Never raises."""
+    if collector is None or not enabled():
+        return None
+    try:
+        report = collector.build(session, exit_code=exit_code)
+        path = write_report(report, report_dir(events_path, state_dir))
+        print(verdict_line(report, path), file=stderr, flush=True)
+        return path
+    except Exception as exc:
+        logger.debug("exec report failed", exc_info=True)
+        try:
+            print("harness exec: report not written: %s" % exc, file=stderr, flush=True)
+        except Exception:
+            pass
+        return None

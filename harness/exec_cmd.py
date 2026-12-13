@@ -135,6 +135,53 @@ def _attach_task_mcp(session) -> None:
     session._mcp = mcp
 
 
+def _new_report():
+    """The evidence collector for the end-of-run report, or None. Never raises."""
+    try:
+        from . import exec_report
+
+        return exec_report.ExecReport() if exec_report.enabled() else None
+    except Exception:
+        return None
+
+
+def _observe(collector, ev) -> None:
+    if collector is None:
+        return
+    try:
+        collector.observe(ev.kind, ev.data)
+    except Exception:
+        pass
+
+
+def _note_turn(collector, session) -> None:
+    if collector is None:
+        return
+    try:
+        collector.note_turn(session)
+    except Exception:
+        pass
+
+
+def _finish_report(collector, session, events_path, cfg, state) -> None:
+    """Write report.json and report.md and print the verdict line. Never raises."""
+    if collector is None:
+        return
+    try:
+        from . import exec_report
+
+        exec_report.finish(
+            collector, session,
+            events_path=events_path,
+            state_dir=getattr(cfg, "state_dir", None),
+            # A SIGTERM exit (143) does not reach the end of the loop.
+            exit_code=(1 if state["failed"] else 0) if state["ended"] else None,
+            stderr=sys.stderr,
+        )
+    except Exception:
+        pass
+
+
 def run_exec(argv) -> int:
     args = _parse(argv)
     task = args.task
@@ -205,12 +252,14 @@ def run_exec(argv) -> int:
     if task_container.active():
         _attach_task_mcp(session)
     sink = open(args.events, "a", encoding="utf-8") if args.events else None
-    state = {"failed": False}
+    state = {"failed": False, "ended": False}
+    collector = _new_report()
 
     def consume(events) -> bool:
         """Print and log events. True when the pilot must resume."""
         resume = False
         for ev in events:
+            _observe(collector, ev)
             if sink is not None:
                 sink.write(json.dumps({"kind": ev.kind, "data": ev.data}, default=str) + "\n")
                 sink.flush()
@@ -223,6 +272,7 @@ def run_exec(argv) -> int:
                 print("error: %s" % ((ev.data or {}).get("error") or ev.data), file=sys.stderr, flush=True)
             elif ev.kind == "pilot_resume":
                 resume = True
+        _note_turn(collector, session)
         return resume
 
     try:
@@ -241,6 +291,7 @@ def run_exec(argv) -> int:
                 continue
             time.sleep(POLL_SECONDS)
             resume = consume(session.drain_swarm_results())
+        state["ended"] = True
     finally:
         if task_container.active():
             # File-tool edits after the last command still have to reach the task.
@@ -251,4 +302,5 @@ def run_exec(argv) -> int:
                 print("error: final sync to the task container failed: %s" % exc, file=sys.stderr, flush=True)
         if sink is not None:
             sink.close()
+        _finish_report(collector, session, args.events, cfg, state)
     return 1 if state["failed"] else 0
