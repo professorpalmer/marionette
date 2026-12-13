@@ -46,7 +46,7 @@ _OFF = ("0", "off", "false", "no")
 EDIT_KINDS = frozenset({"write_file", "edit_file", "hash_edit", "apply_patch"})
 COMMAND_KINDS = frozenset({"run_command", "wait"})
 
-VERDICTS = ("checked", "check_failed", "unchecked", "no_edits")
+VERDICTS = ("checked", "check_failed", "check_unknown", "unchecked", "no_edits")
 
 # A segment of a shell command is a check when, after the wrappers come off,
 # it starts with one of these patterns. Keep the list short and plain.
@@ -106,10 +106,12 @@ def _program(token: str) -> str:
     return name[:-4] if name.lower().endswith(".exe") else name
 
 
-def _segments(command: str) -> List[str]:
-    """The simple commands of a shell line: split at ;, &, |, &&, || and line ends outside quotes."""
-    out: List[str] = []
+def _split(command: str) -> List[tuple]:
+    """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
+    |, &&, || and line ends outside quotes. The & of a redirect (2>&1, &>) is not a separator."""
+    out: List[tuple] = []
     part: List[str] = []
+    before = ""
     quote = ""
     i = 0
     while i < len(command):
@@ -133,14 +135,40 @@ def _segments(command: str) -> List[str]:
             part.append(ch)
             part.append(command[i + 1])
             i += 1
+        elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
+            part.append(ch)
         elif ch in ";&|\n":
-            out.append("".join(part))
-            part = []
+            sep = ch
+            if ch in "&|" and command[i + 1:i + 2] in (ch, "&" if ch == "|" else ch):
+                sep += command[i + 1]
+                i += 1
+            out.append((before, "".join(part)))
+            part, before = [], sep
         else:
             part.append(ch)
         i += 1
-    out.append("".join(part))
-    return [x for x in out if x.strip()]
+    out.append((before, "".join(part)))
+    return out
+
+
+def _segments(command: str) -> List[str]:
+    """The simple commands of a shell line (see `_split`)."""
+    return [text for _, text in _split(command) if text.strip()]
+
+
+def check_exit_known(command: str) -> bool:
+    """True when the exit code of the shell line is the exit code of a check: the last command of the line is a
+    check, and it runs after ``;``, ``&&``, ``|`` or a line end. A check that pipes into ``tail``, or a line that
+    ends with ``|| true`` or ``&``, gives the exit code of another command."""
+    parts = _split(command or "")
+    while parts and not parts[-1][1].strip():
+        if parts[-1][0] in ("&", "||", "|&"):
+            return False
+        parts.pop()
+    if not parts:
+        return False
+    before, text = parts[-1]
+    return before in ("", ";", "\n", "&&", "|") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
 def _tokens(text: str) -> List[str]:
@@ -273,6 +301,9 @@ def verdict_for(timeline: List[Dict[str, Any]]) -> tuple:
         return "unchecked", {"ran": False}
     last = checks[-1]
     field = {"ran": True, "command": last.get("command", ""), "exit_code": last["exit_code"]}
+    if not last.get("exit_known", True):
+        # "pytest | tail -3": the exit code is the exit code of tail, not of the check.
+        return "check_unknown", dict(field, exit_is_check=False)
     return ("checked" if last["exit_code"] == 0 else "check_failed"), field
 
 
@@ -332,6 +363,7 @@ class ExecReport:
                 "exit_code": exit_code,
                 "status": str(data.get("status") or ""),
                 "check": is_check_command(command),
+                "exit_known": check_exit_known(command),
             })
         for child in data.get("children") or []:
             if not isinstance(child, dict):
@@ -343,6 +375,7 @@ class ExecReport:
                     "type": "command", "command": preview, "exit_code": code,
                     "status": str(child.get("status") or ""),
                     "check": is_check_command(preview),
+                    "exit_known": check_exit_known(preview),
                 })
         if data.get("error"):
             return
@@ -432,10 +465,14 @@ def verdict_line(report: Dict[str, Any], path: Optional[str] = None) -> str:
         command = str(after.get("command", ""))
         if len(command) > 120:
             command = "..." + command[-117:]
-        line += " (last check after last edit: %s, exit %s)" % (command, after.get("exit_code"))
+        line += " (last check after last edit: %s, exit %s%s)" % (command, after.get("exit_code"), _masked(after))
     if path:
         line += " | report %s" % path
     return line
+
+
+def _masked(after: Dict[str, Any]) -> str:
+    return " of another command, not of the check" if after.get("exit_is_check") is False else ""
 
 
 def report_dir(events_path: Optional[str], state_dir: Optional[str]) -> str:
@@ -469,8 +506,8 @@ def render_markdown(report: Dict[str, Any]) -> str:
     after = report.get("checked_after_last_edit")
     if isinstance(after, dict):
         if after.get("ran"):
-            lines.append("Last check after the last edit: %s (exit %s)"
-                         % (_code(after.get("command", "")), after.get("exit_code")))
+            lines.append("Last check after the last edit: %s (exit %s%s)"
+                         % (_code(after.get("command", "")), after.get("exit_code"), _masked(after)))
         else:
             lines.append("No check ran after the last edit.")
     lines += ["", "## Checks"]

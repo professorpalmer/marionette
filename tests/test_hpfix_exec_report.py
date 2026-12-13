@@ -85,3 +85,29 @@ def test_runner_option_values_and_quoted_words(command, check):
 ])
 def test_a_known_option_value_and_a_quoted_word_are_not_the_check(command, check):
     assert exec_report.is_check_command(command) is check
+
+
+@pytest.mark.parametrize("command, known", [
+    ("pytest -q", True),
+    ("cd x && pytest -q", True),
+    ("pytest -q 2>&1", True),
+    ("pytest -q 2>&1 | tail -3", False),
+    ("pytest -q || true", False),
+    ("pytest -q; echo done", False),
+    ("pytest -q &", False),
+])
+def test_check_exit_known(command, known):
+    assert exec_report.check_exit_known(command) is known
+
+
+def test_a_check_piped_into_tail_gives_check_unknown_not_checked():
+    timeline = [
+        {"type": "edit"},
+        {"type": "command", "command": "pytest -q | tail -3", "exit_code": 0, "check": True,
+         "exit_known": exec_report.check_exit_known("pytest -q | tail -3")},
+    ]
+    verdict, field = exec_report.verdict_for(timeline)
+    assert verdict == "check_unknown"
+    assert field["exit_is_check"] is False
+    line = exec_report.verdict_line({"verdict": verdict, "checked_after_last_edit": field})
+    assert "not of the check" in line

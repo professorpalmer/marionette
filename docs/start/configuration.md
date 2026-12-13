@@ -72,6 +72,8 @@ The report records these items:
 - `verdict`, from a fixed rule:
   - `checked`: a check ran after the last edit and exited 0.
   - `check_failed`: the last check after the last edit exited non-zero.
+  - `check_unknown`: a check ran after the last edit, but the exit code of its shell line is the exit code of
+    another command (`pytest | tail -3`, `pytest || true`, `pytest; echo done`).
   - `unchecked`: edits happened with no check after them.
   - `no_edits`: the file tools changed no file.
 
