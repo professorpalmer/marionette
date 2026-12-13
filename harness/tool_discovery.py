@@ -201,8 +201,7 @@ def tool_schema_is_usable(schema: Any) -> bool:
     """
     if not isinstance(schema, dict):
         return False
-    schema_type = schema.get("type")
-    if schema_type is not None and schema_type != "object":
+    if "type" in schema and schema["type"] != "object":
         return False
     if isinstance(schema.get("parameters"), str):
         return False

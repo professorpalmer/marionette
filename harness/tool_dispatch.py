@@ -1135,7 +1135,6 @@ class ToolDispatchMixin:
                 cwd=self.config.repo,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="replace",
                 timeout=20,
             )
         except subprocess.TimeoutExpired:
@@ -1143,13 +1142,16 @@ class ToolDispatchMixin:
         except Exception:
             return None
 
+        # Bytes, not text=True: universal newlines would split a row at a lone CR.
+        stdout = (p.stdout or b"").decode("utf-8", "replace")
+        stderr = (p.stderr or b"").decode("utf-8", "replace")
         # Split on newlines only: splitlines() also breaks a row at a form feed.
-        rows = (p.stdout or "").split("\n")
+        rows = stdout.split("\n")
         lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
-        problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
+        problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
-            detail = "\n".join(problems) or (p.stdout or "").strip()
+            detail = "\n".join(problems) or stdout.strip()
             return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
         if not multiline and not options.files_only:
             lines = self._window_clipped_rows(lines, query, paths, options, fixed)

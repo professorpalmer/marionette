@@ -68,3 +68,28 @@ def test_a_removed_duplicate_dispatch_does_not_shift_the_read_guard():
     results = [e.data for e in events if e.kind == "action_result"]
     assert results[-1].get("error") is None
     assert "Read 4 chars from a.py" in str(results[-1].get("artifacts"))
+
+
+def test_distinct_symbol_goals_both_dispatch():
+    from harness.pilot_guards import dedupe_dispatch_actions, normalize_objective_key
+
+    acts = [PilotAction(kind="run_implement", goal="port the parser to C++"),
+            PilotAction(kind="run_implement", goal="port the parser to C#")]
+    assert len(dedupe_dispatch_actions(acts)) == 2
+    assert normalize_objective_key('Fix "auth" (now)!') == normalize_objective_key("fix auth now")
+
+
+def test_a_null_schema_type_is_refused():
+    assert not mcp_tool_is_usable("srv", "t", {"type": None, "properties": {}})
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+def test_a_lone_cr_does_not_split_a_ripgrep_row(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_bytes(b"needle one\rtail\n")
+    session = ConversationalSession(HarnessConfig(repo=str(repo), swarm_adapter="demo",
+                                                  state_dir=str(tmp_path / "state")))
+    ok, _status, lines, _note = session._ripgrep_matching_lines(shutil.which("rg"), "needle", ["."])
+    assert ok
+    assert len(lines) == 1 and lines[0].endswith("a.txt:1:needle one\rtail")

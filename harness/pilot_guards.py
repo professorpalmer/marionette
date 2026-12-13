@@ -1005,11 +1005,12 @@ def normalize_objective_key(goal: str) -> str:
     """Canonical objective fingerprint for in-flight + same-turn dispatch dedupe.
 
     Collapses whitespace/case, normalizes path separators, and strips decorative
-    punctuation so near-identical implement goals (slash vs backslash, trailing
-    periods) still collide.
+    punctuation (quotes, brackets, commas, ! and ?) so near-identical implement
+    goals (slash vs backslash, trailing periods) still collide. A symbol that
+    carries meaning (C++ against C#, a == b) stays.
     """
     text = _norm_whitespace(goal or "").lower().replace("\\", "/")
-    text = re.sub(r"[^\w\s/.:_-]+", " ", text)
+    text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;!?]+", " ", text)
     text = _norm_whitespace(text).strip(".:_-")
     return _norm_whitespace(text)
 
