@@ -93,3 +93,17 @@ def test_a_lone_cr_does_not_split_a_ripgrep_row(tmp_path):
     ok, _status, lines, _note = session._ripgrep_matching_lines(shutil.which("rg"), "needle", ["."])
     assert ok
     assert len(lines) == 1 and lines[0].endswith("a.txt:1:needle one\rtail")
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_long_first_line_of_a_multiline_match_shows_the_match(tmp_path, fixed):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("x" * 900 + " NEEDLE\nnext line\n", encoding="utf-8")
+    session = ConversationalSession(HarnessConfig(repo=str(repo), swarm_adapter="demo",
+                                                  state_dir=str(tmp_path / "state")))
+    ok, _status, lines, _note = session._ripgrep_matching_lines(
+        shutil.which("rg"), "NEEDLE\nnext", ["."], fixed=fixed)
+    assert ok
+    assert "NEEDLE" in lines[0]

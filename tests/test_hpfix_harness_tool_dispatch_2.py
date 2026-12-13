@@ -113,7 +113,7 @@ def _clipped(tmp_path, first_line):
     wrong = "z" * 100 + "NEEDLE" + "w" * 600
     (tmp_path / "a.txt").write_bytes(first_line + long_ok.encode() + b"\n" + wrong.encode() + b"\n")
     row = "a.txt:2:" + long_ok[:500] + " [... omitted end of long line]"
-    out = _session(tmp_path)._window_clipped_rows([row], "NEEDLE", ["."], SearchOptions(), False)
+    out = _session(tmp_path)._window_clipped_rows([row], "NEEDLE", SearchOptions(), False, False)
     return out[0]
 
 

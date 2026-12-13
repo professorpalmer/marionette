@@ -1153,8 +1153,8 @@ class ToolDispatchMixin:
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
             detail = "\n".join(problems) or stdout.strip()
             return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
-        if not multiline and not options.files_only:
-            lines = self._window_clipped_rows(lines, query, paths, options, fixed)
+        if not options.files_only:
+            lines = self._window_clipped_rows(lines, query, options, fixed, multiline)
         note = ""
         if p.returncode == 2:
             shown = "\n".join(problems[:5])
@@ -1163,16 +1163,23 @@ class ToolDispatchMixin:
         return True, "success", lines, note
 
     def _window_clipped_rows(
-        self, lines: list[str], query: str, paths: list[str],
-        options: SearchOptions, fixed: bool,
+        self, lines: list[str], query: str,
+        options: SearchOptions, fixed: bool, multiline: bool,
     ) -> list[str]:
         """Show the match on a line that ripgrep cut at the column cap.
 
         ripgrep keeps the first columns, so a match further in was not shown.
+        A multi-line match starts at the end of its first line: that line is
+        windowed on the first piece of the query.
         """
+        pattern = re.escape(query) if fixed else query
+        if multiline:
+            first = query.split("\n")[0]
+            if not first:
+                return lines
+            pattern = (re.escape(first) if fixed else "(?:%s)" % first) + r"\r?$"
         try:
-            compiled = re.compile(re.escape(query) if fixed else query,
-                                  re.IGNORECASE if options.case_insensitive else 0)
+            compiled = re.compile(pattern, re.IGNORECASE if options.case_insensitive else 0)
         except re.error:
             return lines
         out: list[str] = []
