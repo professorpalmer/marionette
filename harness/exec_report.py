@@ -129,7 +129,7 @@ def _split(command: str) -> List[tuple]:
             i += 1
         elif quote:
             part.append(ch)
-            if ch == "\\" and quote == '"' and i + 1 < len(command):
+            if ch == "\\" and quote in ('"', "`") and i + 1 < len(command):
                 part.append(command[i + 1])
                 i += 1
             elif ch == quote:
