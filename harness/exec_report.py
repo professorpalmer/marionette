@@ -34,7 +34,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import time
 from typing import Any, Dict, List, Optional
 
@@ -79,7 +78,8 @@ _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPERS = {
     "npx": (frozenset({"-p", "--package", "-c", "--call"}), 0),
     "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
-    "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+    "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
+                        "-t", "--type",
                         "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T",
                         "--command-timeout", "-U", "--other-user"}), 0),
     "time": (frozenset({"-f", "--format", "-o", "--output"}), 0),
@@ -88,6 +88,11 @@ _WRAPPERS = {
     "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
 }
 _RUNNERS = ("uv", "poetry", "pipenv", "hatch", "pdm")
+# The options of "uv run" (and the other runners) that take a value: "uv run --with x pytest".
+_RUNNER_VALUED = frozenset({"--with", "--with-editable", "--with-requirements", "--python", "-p", "--extra",
+                            "--group", "--only-group", "--no-group", "--env-file", "--directory", "--project",
+                            "--package", "--index", "--index-url", "--default-index", "--extra-index-url",
+                            "--config-file", "--cache-dir", "-e", "--env"})
 
 
 def enabled(env: Optional[dict] = None) -> bool:
@@ -119,7 +124,11 @@ def _segments(command: str) -> List[str]:
         elif ch in "'\"":
             quote = ch
             part.append(ch)
-        elif ch == "\\" and i + 1 < len(command) and command[i + 1] != "\n":
+        elif ch == "\\" and command[i + 1:i + 2] == "\n":
+            # A line continuation joins the two lines into one command.
+            part.append(" ")
+            i += 1
+        elif ch == "\\" and i + 1 < len(command):
             # A Windows path keeps its backslash; an escaped separator stays in the segment.
             part.append(ch)
             part.append(command[i + 1])
@@ -135,12 +144,41 @@ def _segments(command: str) -> List[str]:
 
 
 def _tokens(text: str) -> List[str]:
-    """The words of one simple command. Not POSIX mode: that drops each backslash of a Windows path."""
-    try:
-        words = shlex.split(text, posix=False)
-    except ValueError:
-        words = text.split()
-    return [w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" else w for w in words]
+    """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
+    word). A backslash outside quotes stays, so a Windows path keeps its parts."""
+    words: List[str] = []
+    word: List[str] = []
+    started = False
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                word.append(ch)
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`"):
+                word.append(text[i + 1])
+                i += 1
+            else:
+                word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            started = True
+        elif ch.isspace():
+            if started or word:
+                words.append("".join(word))
+            word, started = [], False
+        else:
+            word.append(ch)
+        i += 1
+    if started or word:
+        words.append("".join(word))
+    return words
 
 
 def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
@@ -167,6 +205,12 @@ def _strip_segment(segment: str) -> str:
             tokens = _skip_wrapper(head, tokens)
         elif head in _RUNNERS and len(tokens) > 1 and tokens[1] == "run":
             tokens = tokens[2:]
+            while tokens and tokens[0].startswith("-") and tokens[0] != "-":
+                option = tokens.pop(0)
+                if option == "--":
+                    break
+                if option in _RUNNER_VALUED and tokens:
+                    tokens.pop(0)
         else:
             break
     if not tokens:

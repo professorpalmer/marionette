@@ -11,6 +11,7 @@ from harness import exec_report
     'echo "a && pytest"',
     "grep 'x|pytest' .",
     "ls | wc -l",
+    "echo \\\n  pytest",
 ])
 def test_a_check_word_inside_quotes_is_not_a_check(command):
     assert not exec_report.is_check_command(command)
@@ -50,3 +51,16 @@ def test_a_multi_line_command_stays_in_its_list_item():
     assert checks == "- `pytest \\   -q`: exit 0"
     commands = lines[lines.index("## Commands") + 1]
     assert commands == "- ``echo `a` ls``: exit 0"
+
+
+@pytest.mark.parametrize("command", [
+    'FOO="a b" pytest',
+    "env BAR='x y' pytest -q",
+    "python -m \\\npytest",
+    "uv run --frozen pytest -q",
+    "uv run --with pytest-xdist pytest -q",
+    "sudo -r role -t type pytest",
+    '"C:\\Program Files\\Python\\python.exe" -m pytest',
+])
+def test_a_check_after_quotes_runner_options_or_a_line_continuation_is_a_check(command):
+    assert exec_report.is_check_command(command)
