@@ -1492,6 +1492,14 @@ class CodexResponsesDriver(CacheRefreshDriver):
     ) -> Tuple[Optional[dict], Optional[DriverResponse], bytes]:
         """POST once (with reasoning-strip / pool rotate). Returns (raw, err_resp, data)."""
         rotated = False
+        delivered = []
+        if on_delta is not None:
+            user_delta = on_delta
+
+            def on_delta(*args, **kwargs):
+                # A retry after this point repeats text the user already saw.
+                delivered.append(True)
+                return user_delta(*args, **kwargs)
         # Each recovery runs at most once (reasoning strip, cache-extension
         # strip, key rotation), so four posts let the last one use its fix.
         for attempt in range(4):
@@ -1580,6 +1588,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
                 return None, DriverResponse(
                     text="", model=self.name, error=repr(e),
                     latency_ms=(time.time() - t0) * 1000.0,
+                    meta={"stream_started": True} if delivered else {},
                 ), data
         return None, DriverResponse(
             text="", model=self.name, error="empty response",

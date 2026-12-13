@@ -410,6 +410,8 @@ def _content_as_text(content: Any) -> str:
         return ""
     if isinstance(content, str):
         return content
+    if isinstance(content, dict):
+        content = [content]
     if isinstance(content, list):
         bits = []
         for b in content:
@@ -450,7 +452,8 @@ def is_opencode_host(base_url: str | None) -> bool:
     try:
         from urllib.parse import urlparse
         url = (base_url or "").strip()
-        host = (urlparse(url if "//" in url else "//" + url).hostname or "").lower().rstrip(".")
+        has_host = "://" in url or url.startswith("//")
+        host = (urlparse(url if has_host else "//" + url).hostname or "").lower().rstrip(".")
     except Exception:
         return False
     # The host only: "opencode.ai" in a path is not OpenCode.
