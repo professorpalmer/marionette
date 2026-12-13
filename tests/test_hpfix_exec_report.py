@@ -111,3 +111,24 @@ def test_a_check_piped_into_tail_gives_check_unknown_not_checked():
     assert field["exit_is_check"] is False
     line = exec_report.verdict_line({"verdict": verdict, "checked_after_last_edit": field})
     assert "not of the check" in line
+
+
+@pytest.mark.parametrize("command", ["python -X dev -m pytest", "python -W error -m pytest -q"])
+def test_a_python_option_with_a_value_before_m_pytest_is_a_check(command):
+    assert exec_report.is_check_command(command)
+
+
+@pytest.mark.parametrize("command", ["ls |& pytest", "pytest # run; echo x", "pytest >| out.txt"])
+def test_the_exit_of_these_lines_is_the_exit_of_the_check(command):
+    assert exec_report.check_exit_known(command)
+
+
+def test_a_comment_and_a_clobber_redirect_make_no_command():
+    assert exec_report._segments("echo x >| f") == ["echo x >| f"]
+    assert not exec_report.is_check_command("echo a # pytest")
+
+
+def test_the_verdict_line_is_one_line():
+    line = exec_report.verdict_line(
+        {"verdict": "checked", "checked_after_last_edit": {"ran": True, "command": "cd x &&\npytest", "exit_code": 0}})
+    assert "\n" not in line

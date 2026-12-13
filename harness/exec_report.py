@@ -53,7 +53,8 @@ VERDICTS = ("checked", "check_failed", "check_unknown", "unchecked", "no_edits")
 CHECK_PATTERNS = (
     r"pytest\b",
     r"py\.test\b",
-    r"python[0-9.]*\s+(-\S+\s+)*-m\s+(pytest|unittest)\b",
+    # -X and -W take a value: "python -X dev -m pytest".
+    r"python[0-9.]*\s+(-[XW]\s+\S+\s+|-\S+\s+)*-m\s+(pytest|unittest)\b",
     r"(tox|nox)\b",
     r"(npm|yarn|pnpm|bun)\s+(run\s+)?test\b",
     r"(npm|yarn|pnpm)\s+run\s+(check|typecheck|lint)\b",
@@ -108,7 +109,8 @@ def _program(token: str) -> str:
 
 def _split(command: str) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
-    |, &&, || and line ends outside quotes. The & of a redirect (2>&1, &>) is not a separator."""
+    |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
+    separators. A comment (# at the start of a word) runs to the line end and is not a command."""
     out: List[tuple] = []
     part: List[str] = []
     before = ""
@@ -137,6 +139,12 @@ def _split(command: str) -> List[tuple]:
             i += 1
         elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
             part.append(ch)
+        elif ch == "|" and part and part[-1] == ">":
+            part.append(ch)
+        elif ch == "#" and (not part or part[-1].isspace()):
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
         elif ch in ";&|\n":
             sep = ch
             if ch in "&|" and command[i + 1:i + 2] in (ch, "&" if ch == "|" else ch):
@@ -168,7 +176,7 @@ def check_exit_known(command: str) -> bool:
     if not parts:
         return False
     before, text = parts[-1]
-    return before in ("", ";", "\n", "&&", "|") and bool(_CHECK_RE.match(_strip_segment(text)))
+    return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
 def _tokens(text: str) -> List[str]:
@@ -462,7 +470,7 @@ def verdict_line(report: Dict[str, Any], path: Optional[str] = None) -> str:
     line = "harness exec: verdict %s" % verdict
     after = report.get("checked_after_last_edit")
     if isinstance(after, dict) and after.get("ran"):
-        command = str(after.get("command", ""))
+        command = " ".join(str(after.get("command", "")).split())
         if len(command) > 120:
             command = "..." + command[-117:]
         line += " (last check after last edit: %s, exit %s%s)" % (command, after.get("exit_code"), _masked(after))
