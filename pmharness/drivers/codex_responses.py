@@ -197,6 +197,18 @@ def responses_input_has_tool_results(body: Optional[dict]) -> bool:
     return False
 
 
+def _mark_delivery(callback: Optional[Callable[..., None]], delivered: list) -> Optional[Callable[..., None]]:
+    """*callback* that also records in *delivered* that output reached the caller."""
+    if callback is None:
+        return None
+
+    def marked(*args: Any, **kwargs: Any) -> Any:
+        delivered.append(True)
+        return callback(*args, **kwargs)
+
+    return marked
+
+
 def _codex_cloudflare_headers(access_token: str, *, streaming: bool = True) -> Dict[str, str]:
     headers = {
         "User-Agent": "codex_cli_rs/0.0.0 (Marionette)",
@@ -1492,14 +1504,10 @@ class CodexResponsesDriver(CacheRefreshDriver):
     ) -> Tuple[Optional[dict], Optional[DriverResponse], bytes]:
         """POST once (with reasoning-strip / pool rotate). Returns (raw, err_resp, data)."""
         rotated = False
-        delivered = []
-        if on_delta is not None:
-            user_delta = on_delta
-
-            def on_delta(*args, **kwargs):
-                # A retry after this point repeats text the user already saw.
-                delivered.append(True)
-                return user_delta(*args, **kwargs)
+        # A retry after text or reasoning reached the user repeats it.
+        delivered: list = []
+        on_delta = _mark_delivery(on_delta, delivered)
+        on_reasoning_delta = _mark_delivery(on_reasoning_delta, delivered)
         # Each recovery runs at most once (reasoning strip, cache-extension
         # strip, key rotation), so four posts let the last one use its fix.
         for attempt in range(4):

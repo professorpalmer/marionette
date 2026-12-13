@@ -776,3 +776,29 @@ def test_the_text_of_a_single_block_and_a_path_with_slashes():
 
     assert _content_as_text({"type": "text", "text": "hi"}) == "hi"
     assert is_opencode_host("opencode.ai/zen/go/v1?next=//x")
+
+
+def test_a_stream_that_dies_after_reasoning_is_not_posted_again(monkeypatch):
+    import http.client
+    from pmharness.drivers import codex_responses as cr
+
+    driver = cr.CodexResponsesDriver("x", "m", base_url="https://example.test/v1", api_key_env="K")
+    monkeypatch.setattr(driver, "_key", lambda: "tok")
+
+    class Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def __iter__(self):
+            yield b'data: {"type":"response.reasoning_summary_text.delta","delta":"think"}\n'
+            raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(cr.http_pool, "urlopen", lambda req, timeout=None: Resp())
+    seen = []
+    body = {"model": "m", "input": []}
+    _raw, err, _data = driver._one_stream_attempt(body, json.dumps(body).encode(), on_delta=None,
+                                                  on_reasoning_delta=seen.append, t0=0.0)
+    assert seen and err.meta.get("stream_started")
