@@ -116,11 +116,18 @@ def _split(command: str) -> List[tuple]:
     part: List[str] = []
     before = ""
     quote = ""
-    depth = 0
+    # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
+    # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
+    opened: List[str] = []
     i = 0
     while i < len(command):
         ch = command[i]
-        if quote:
+        if quote == '"' and ch == "$" and command[i + 1:i + 2] == "(":
+            opened.append(quote)
+            quote = ""
+            part.append("$(")
+            i += 1
+        elif quote:
             part.append(ch)
             if ch == "\\" and quote == '"' and i + 1 < len(command):
                 part.append(command[i + 1])
@@ -139,11 +146,14 @@ def _split(command: str) -> List[tuple]:
             part.append(command[i + 1])
             i += 1
         elif ch == "$" and command[i + 1:i + 2] == "(":
-            depth += 1
+            opened.append("")
             part.append("$(")
             i += 1
-        elif depth:
-            depth += 1 if ch == "(" else -1 if ch == ")" else 0
+        elif opened:
+            if ch == "(":
+                opened.append("")
+            elif ch == ")":
+                quote = opened.pop()
             part.append(ch)
         elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
             part.append(ch)
