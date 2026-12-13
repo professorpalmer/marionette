@@ -220,7 +220,6 @@ _SCHEMA_DATA_KEYS = frozenset({"default", "examples", "example", "const", "enum"
 _SCHEMA_MAP_KEYS = frozenset(
     {"$defs", "definitions", "patternProperties", "dependentSchemas", "dependencies"}
 )
-_PORTABLE_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _PORTABLE_PROPERTY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
 
@@ -254,12 +253,13 @@ def _property_names_portable(schema: dict) -> bool:
 
 
 def mcp_tool_is_usable(server: str, name: str, schema: Any) -> bool:
-    """True when the wire name ``mcp_{server}__{name}`` and *schema* are portable."""
+    """True when the tool gets a wire name (``mcp_wire_tool_name``) and *schema* is portable."""
     # Dispatch splits the wire name at the first "__", so a server name with
     # "__" or a trailing "_" would route the call to the wrong server and tool.
-    if "__" in server or server.endswith("_"):
-        return False
-    return bool(_PORTABLE_TOOL_NAME.fullmatch(f"mcp_{server}__{name}")) and tool_schema_is_usable(schema)
+    # A name that is not portable gets a short wire name (mcp_wire_tool_name).
+    from .mcp_client import mcp_wire_tool_name
+
+    return mcp_wire_tool_name(server, name) is not None and tool_schema_is_usable(schema)
 
 
 MCP_LIST_MAX_PAGES = 100

@@ -23,8 +23,11 @@ def _names(server, entries):
     "query.run",       # dot is not legal in a function name
     "tool/v2",
 ])
-def test_tool_with_a_bad_wire_name_is_left_out(name):
-    assert _names("gh", [{"name": name, "inputSchema": GOOD}, {"name": "ok", "inputSchema": GOOD}]) == ["ok"]
+def test_tool_with_a_bad_wire_name_stays_with_a_short_wire_name(name):
+    tools = mcp_tools_from_list_result("gh", {"tools": [{"name": name, "inputSchema": GOOD},
+                                                        {"name": "ok", "inputSchema": GOOD}]})
+    assert [t.name for t in tools] == [name, "ok"]
+    assert tools[0].wire_name != name and tools[1].wire_name == "ok"
 
 
 @pytest.mark.parametrize("schema", [
@@ -47,12 +50,13 @@ def test_portable_tool_stays(schema):
     assert _names("gh", [{"name": "ok", "inputSchema": schema}]) == ["ok"]
 
 
-def test_build_tools_schema_leaves_out_a_bad_tool():
+def test_build_tools_schema_leaves_out_a_bad_schema_and_shortens_a_long_name():
     good = McpTool(server="gh", name="ok", description="", input_schema=GOOD)
     long_name = McpTool(server="gh", name="y" * 60, description="", input_schema=GOOD)
     bad_key = McpTool(server="gh", name="bad", description="",
                       input_schema={"type": "object", "properties": {"a b": {}}})
     names = {t["function"]["name"] for t in build_tools_schema([good, long_name, bad_key])}
     assert "mcp_gh__ok" in names
-    assert not any(n.startswith("mcp_gh__y") for n in names)
     assert "mcp_gh__bad" not in names
+    long_wire = [n for n in names if n.startswith("mcp_gh__y")]
+    assert len(long_wire) == 1 and len(long_wire[0]) <= 64

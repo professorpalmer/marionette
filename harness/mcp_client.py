@@ -22,9 +22,11 @@ by ``McpManager``:
     }}
 """
 
+import hashlib
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -83,9 +85,44 @@ class McpTool:
     input_schema: dict = field(default_factory=dict)
 
     @property
+    def wire_name(self) -> Optional[str]:
+        """The tool part of the model-facing name ``mcp_{server}__{wire}``."""
+        return mcp_wire_tool_name(self.server, self.name)
+
+    @property
     def qualified(self) -> str:
         # namespaced so two servers can expose same-named tools
-        return f"{self.server}.{self.name}"
+        return f"{self.server}.{self.wire_name or self.name}"
+
+
+_WIRE_CHARS = re.compile(r"[A-Za-z0-9_-]+")
+_WIRE_LIMIT = 64
+
+
+def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
+    """The tool part of ``mcp_{server}__{tool}`` that providers accept.
+
+    Provider tool names allow only ``[A-Za-z0-9_-]`` and 64 characters. MCP
+    allows more (dots, up to 128 characters). Such a name gets a short form:
+    the name with other characters as ``_``, cut to fit, and 8 hex digits of
+    its SHA-256, so each listed name keeps one stable wire name. Calls still
+    send the listed name. None when the server name itself cannot route:
+    dispatch splits the wire name at the first ``__``. Idea from the Pi MCP
+    client (MIT).
+    """
+    if not server or "__" in server or server.endswith("_") or not _WIRE_CHARS.fullmatch(server):
+        return None
+    if not name:
+        return None
+    prefix = "mcp_%s__" % server
+    if _WIRE_CHARS.fullmatch(name) and len(prefix) + len(name) <= _WIRE_LIMIT:
+        return name
+    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    room = _WIRE_LIMIT - len(prefix) - len(digest) - 1
+    if room < 1:
+        return None
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:room]
+    return "%s_%s" % (base, digest)
 
 
 TOOLS_LIST_CHANGED = "notifications/tools/list_changed"

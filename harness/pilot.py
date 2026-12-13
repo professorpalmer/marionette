@@ -2575,11 +2575,12 @@ def build_tools_schema(
     # MCP tools — use mcp_{server}__{tool} so underscores in either segment
     # round-trip (legacy mcp_{server}_{tool} still parses via fallback).
     if mcp_tools:
+        from .mcp_client import mcp_wire_tool_name
         from .tool_discovery import mcp_tool_is_usable
         for tool in mcp_tools:
             if not mcp_tool_is_usable(tool.server, tool.name, tool.input_schema):
                 continue
-            mcp_name = f"mcp_{tool.server}__{tool.name}"
+            mcp_name = f"mcp_{tool.server}__{mcp_wire_tool_name(tool.server, tool.name)}"
             schema.append({
                 "type": "function",
                 "function": {
