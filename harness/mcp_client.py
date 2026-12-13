@@ -117,7 +117,7 @@ def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
     prefix = "mcp_%s__" % server
     if _WIRE_CHARS.fullmatch(name) and len(prefix) + len(name) <= _WIRE_LIMIT:
         return name
-    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:8]
     room = _WIRE_LIMIT - len(prefix) - len(digest) - 1
     if room < 1:
         return None

@@ -342,6 +342,19 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 _RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
 
 
+def _rg_query(query: str, fixed: bool) -> "tuple[list, str]":
+    """ripgrep flags and pattern for *query*, as plain text when *fixed*."""
+    from .search_hints import is_multiline_query
+
+    if not is_multiline_query(query):
+        return (["--fixed-strings"] if fixed else []), query
+    # A query containing newlines can only match across lines. Each newline
+    # also matches a CRLF break, as in the Python engine.
+    pieces = query.split("\n")
+    joined = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
+    return ["--multiline"], joined
+
+
 def _rg_escape(text: str) -> str:
     """*text* as a literal in a ripgrep (Rust) regex."""
     return "".join("\\" + ch if ch in "\\.+*?()|[]{}^$#&-~" else ch for ch in text)
@@ -1104,15 +1117,8 @@ class ToolDispatchMixin:
         cmd = [rg_path, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color=never",
                f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
         multiline = is_multiline_query(query)
-        pattern = query
-        if multiline:
-            # A query containing newlines can only match across lines. Each
-            # newline also matches a CRLF break, as in the Python engine.
-            cmd.append("--multiline")
-            pieces = query.split("\n")
-            pattern = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
-        elif fixed:
-            cmd.append("--fixed-strings")
+        flags, pattern = _rg_query(query, fixed)
+        cmd += flags
         if options.case_insensitive:
             cmd.append("--ignore-case")
         if options.glob:
@@ -1234,23 +1240,24 @@ class ToolDispatchMixin:
             PROBE_CASE_INSENSITIVE,
             PROBE_HIDDEN,
             PROBE_LITERAL,
-            is_multiline_query,
         )
 
-        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never"]
+        # Same --crlf and query form as the main search, so a probe counts
+        # what the main search would find with the one changed option.
+        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never", "--crlf"]
         if kind == PROBE_CASE_INSENSITIVE:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
             # .git is hidden but is never what the pilot meant to search.
             cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
-        elif kind == PROBE_LITERAL:
-            cmd.append("-F")
-        else:
+        elif kind != PROBE_LITERAL:
             return 0
-        if is_multiline_query(query):
-            cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
+        tail = ["--"] + [p if p else "." for p in paths]
+
+        def with_query(fixed: bool) -> list:
+            flags, pattern = _rg_query(query, fixed)
+            return cmd + flags + ["-e", pattern] + tail
 
         def run(argv: list) -> Any:
             return subprocess.run(
@@ -1262,10 +1269,11 @@ class ToolDispatchMixin:
                 timeout=10,
             )
 
-        p = run(cmd)
-        if p.returncode == 2 and not p.stdout and "-F" not in cmd:
+        literal = kind == PROBE_LITERAL
+        p = run(with_query(literal))
+        if p.returncode == 2 and not p.stdout and not literal:
             # The main search ran an invalid regex as plain text: the probe does too.
-            p = run(cmd[:1] + ["-F"] + cmd[1:])
+            p = run(with_query(True))
         return _sum_ripgrep_counts(p.stdout or "")
 
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:

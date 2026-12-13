@@ -196,7 +196,7 @@ def tool_schema_is_usable(schema: Any) -> bool:
 
     Missing ``type`` is treated as ``object``. Empty or missing ``properties``
     is fine. Reject a non-dict, a present ``type`` that is not ``object``,
-    a string ``parameters`` field, list-valued ``properties``, or a property
+    a string ``parameters`` field, or list-valued ``properties`` or a property
     key at any depth that a provider refuses.
     """
     if not isinstance(schema, dict):
@@ -205,8 +205,6 @@ def tool_schema_is_usable(schema: Any) -> bool:
     if schema_type is not None and schema_type != "object":
         return False
     if isinstance(schema.get("parameters"), str):
-        return False
-    if isinstance(schema.get("properties"), list):
         return False
     return _property_names_portable(schema)
 
@@ -233,6 +231,8 @@ def _property_names_portable(schema: dict) -> bool:
                 if isinstance(defs, dict):
                     stack.extend(defs.values())
             props = node.get("properties")
+            if isinstance(props, list):
+                return False
             if isinstance(props, dict):
                 if not all(
                     isinstance(key, str) and _PORTABLE_PROPERTY_NAME.fullmatch(key) for key in props
