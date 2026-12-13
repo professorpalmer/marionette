@@ -1356,6 +1356,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
         access_token: str,
         *,
         session_id: str | None = None,
+        body: Optional[dict] = None,
     ) -> Dict[str, str]:
         """Auth + transport headers for this host's Responses endpoint."""
         if self.chatgpt_backend:
@@ -1371,10 +1372,16 @@ class CodexResponsesDriver(CacheRefreshDriver):
             }
         try:
             from .prompt_cache import maybe_attach_opencode_session_header
+            body = body if isinstance(body, dict) else {}
+            items = body.get("input")
+            # With no session id (harness exec), the instructions and the first
+            # user item give a stable one, as on the chat driver.
             maybe_attach_opencode_session_header(
                 headers,
                 base_url=self.base_url,
                 session_id=session_id,
+                messages=items if isinstance(items, list) else None,
+                system=body.get("instructions") if isinstance(body.get("instructions"), str) else None,
             )
         except Exception:
             pass
@@ -1481,7 +1488,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
         for attempt in range(3):
             self._cache_snapshot = None
             token = self._key()
-            headers = self._request_headers(token, session_id=session_id)
+            headers = self._request_headers(token, session_id=session_id, body=body)
             if self.chatgpt_backend:
                 headers.update(
                     _codex_session_affinity_headers(body.get("prompt_cache_key"))

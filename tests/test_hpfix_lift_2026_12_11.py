@@ -467,3 +467,16 @@ def test_a_long_multiline_row_keeps_the_match_in_view(tmp_path):
 ])
 def test_the_code_prefix_reads_both_levels_once(err, text):
     assert responses_error_text(err) == text
+
+
+# --- release v0.9.709: live probe of harness exec on OpenCode Go Responses ---
+
+def test_a_go_responses_request_with_no_session_id_names_one():
+    from pmharness.drivers.codex_responses import CodexResponsesDriver
+
+    driver = CodexResponsesDriver("go", "subq-savant-1.4-free", base_url="https://opencode.ai/zen/go/v1",
+                                  api_key_env="OPENCODE_GO_API_KEY")
+    body = {"instructions": "sys", "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}]}
+    first = driver._request_headers("tok", body=body)["x-opencode-session"]
+    assert first and driver._request_headers("tok", body=body)["x-opencode-session"] == first
+    assert driver._request_headers("tok", session_id="s1", body=body)["x-opencode-session"] == "s1"
