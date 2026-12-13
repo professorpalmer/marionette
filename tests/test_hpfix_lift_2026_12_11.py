@@ -480,3 +480,129 @@ def test_a_go_responses_request_with_no_session_id_names_one():
     first = driver._request_headers("tok", body=body)["x-opencode-session"]
     assert first and driver._request_headers("tok", body=body)["x-opencode-session"] == first
     assert driver._request_headers("tok", session_id="s1", body=body)["x-opencode-session"] == "s1"
+
+
+# --- release v0.9.709: audit of v0.9.708..9c3bf29a ----------------------------
+
+def _humanize(raw):
+    return ConversationalSession(HarnessConfig(state_dir=str(__import__("tempfile").mkdtemp())))._humanize_pilot_error(raw)
+
+
+def test_a_5xx_that_names_a_missing_model_is_not_a_plan_gap():
+    assert "API key or plan" not in _humanize("HTTP 503: model gpt-6 does not exist on this replica")
+
+
+def test_an_escaped_quote_in_the_message_is_shown_plain():
+    text = _humanize('{"error": {"message": "bad \\"x\\" field"}}')
+    assert 'bad "x" field' in text and "\\" not in text
+
+
+def test_a_popen_type_error_is_an_mcp_error(tmp_path):
+    client = StdioMcpClient("s", "true", args=[1], cwd=str(tmp_path))
+    with pytest.raises(McpError, match="cannot start"):
+        client.start()
+
+
+def test_a_request_after_the_reader_failed_inside_the_lock_fails_at_once():
+    import threading
+
+    client = StdioMcpClient("s", "x")
+    client._proc = SimpleNamespace(stdin=None)
+
+    class Lock:
+        fired = False
+
+        def __enter__(self):
+            # The reader fails between the old check and the waiter add.
+            if not Lock.fired:
+                Lock.fired = True
+                client._fail_pending(RuntimeError("reader died"))
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    client._lock = Lock()
+    with pytest.raises(McpError, match="reader died"):
+        client._request("tools/list", {}, timeout=0.2)
+
+
+def test_a_413_with_no_size_words_is_a_context_overflow(monkeypatch):
+    from harness import send_loop
+
+    seen = []
+
+    def fake(session, resp, attempt, timing):
+        seen.append(resp.error)
+        return send_loop.PROVIDER_ATTEMPT_SETTLE
+        yield
+
+    monkeypatch.setattr(send_loop, "iter_overflow_byte_recovery", fake)
+    gen = send_loop.iter_provider_attempt_recovery(
+        SimpleNamespace(_cancel=None), SimpleNamespace(error="HTTP 413: nginx"), 0, None)
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert seen == ["HTTP 413: nginx"]
+
+
+@pytest.mark.parametrize("glob,expected", [
+    ("!*.log", ["a.txt", "b.py"]),
+    ("*.{txt,py}", ["a.txt", "b.py"]),
+])
+def test_the_python_glob_reads_negation_and_braces(tmp_path, monkeypatch, glob, expected):
+    for name in ("a.txt", "b.py", "c.log"):
+        (tmp_path / name).write_text("NEEDLE\n", encoding="utf-8")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    ok, _s, lines, _n = _session(tmp_path)._search_matching_lines(
+        "NEEDLE", ["."], 50, SearchOptions.parse({"glob": glob}))
+    assert ok and sorted(l.split(":")[0] for l in lines) == expected
+
+
+def test_a_caret_class_that_starts_with_a_bracket_compiles():
+    from harness.tool_dispatch import _glob_regex
+
+    assert _glob_regex("[^]]x").match("ax") and not _glob_regex("[^]]x").match("]x")
+
+
+@needs_rg
+@pytest.mark.parametrize("query,fixed", [("bar$", False), ("foo\nbar", False), ("x.y(z\nq", True)])
+def test_ripgrep_reads_crlf_files_as_the_python_engine(tmp_path, query, fixed):
+    (tmp_path / "a.txt").write_bytes(b"foo\r\nbar\r\nend")
+    (tmp_path / "b.txt").write_bytes(b"x.y(z\r\nq\r\n")
+    result = _session(tmp_path)._ripgrep_matching_lines(
+        shutil.which("rg"), query, ["."], SearchOptions(), fixed)
+    assert result[0] is True and result[2], result
+
+
+def test_a_chatgpt_stream_with_a_reasoning_item_only_is_incomplete():
+    from pmharness.drivers.codex_responses import _consume_codex_sse
+
+    done = {"type": "response.output_item.done",
+            "item": {"type": "reasoning", "id": "r1", "summary": [{"type": "summary_text", "text": "t"}]}}
+    raw = _consume_codex_sse([b"data: " + json.dumps(done).encode() + b"\n"], chatgpt_backend=True)
+    assert raw["status"] == "incomplete" and raw["error"]
+
+
+def test_a_litellm_token_budget_is_a_spend_cap():
+    text = "ExceededTokenBudget: Current spend for token: 10.1; Max Budget for Token: 10.0"
+    assert ec.is_spend_limit_message(text) and ec.classify(400, text) == ec.ErrorClass.QUOTA
+
+
+def test_the_level_list_ends_at_a_semicolon():
+    text = "Unsupported reasoning effort. Supported levels: low, medium, high; you sent max"
+    assert rejected_effort_levels(text) == ("low", "medium", "high")
+
+
+def test_openrouter_is_read_from_the_host():
+    driver = OpenAICompatDriver(name="x", model="m", base_url="http://proxy.local/openrouter.ai/v1",
+                                api_key_env="", allow_keyless=True)
+    body = driver._prepare_body({"model": "m", "messages": []})
+    assert "usage" not in body
+
+
+def test_the_driver_does_not_change_the_callers_extra_body():
+    extra = {"top_k": 5}
+    driver = OpenAICompatDriver(name="x", model="m", base_url="http://localhost/v1", api_key_env="",
+                                extra_body=extra, allow_keyless=True)
+    driver.extra_body.pop("top_k")
+    assert extra == {"top_k": 5}

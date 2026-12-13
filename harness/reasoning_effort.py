@@ -122,7 +122,7 @@ def is_reasoning_mandatory_error(text: object) -> bool:
 _EFFORT_ORDER: Tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 # llama-server "supported levels: low, high" and OpenAI "Supported values are: 'low', ...".
 # The lookbehind keeps "unsupported levels:" out.
-_LISTED_LEVELS = re.compile(r"(?<![a-z])supported (?:levels|values)(?: are)?\s*:\s*([^\n.]*)", re.I)
+_LISTED_LEVELS = re.compile(r"(?<![a-z])supported (?:levels|values)(?: are)?\s*:\s*([^\n.;]*)", re.I)
 # vLLM: a quoted "supported": [...] key, escaped or not inside a JSON string.
 _SUPPORTED_KEY = re.compile(r'\\?"supported\\?"\s*:\s*\[([^\]]*)\]', re.I)
 _REFUSAL_WORDS = ("unsupported", "not supported", "invalid", "supported levels", "supported values",

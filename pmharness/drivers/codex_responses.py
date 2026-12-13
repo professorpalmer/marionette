@@ -1247,7 +1247,8 @@ def _consume_codex_sse(
             or answer_looks_incomplete(assembled_preview)
         ) and (assembled_preview or output):
             terminal_status = "incomplete"
-        elif not assembled_preview and not output:
+        elif not assembled_preview and not any(
+                isinstance(item, dict) and item.get("type") != "reasoning" for item in output):
             # Reasoning only and no terminal event: the reply never came.
             terminal_status = "incomplete"
             err_msg = err_msg or responses_stream_error(label, "ended", last_provider_event)

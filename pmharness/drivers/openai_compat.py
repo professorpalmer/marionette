@@ -783,7 +783,8 @@ class OpenAICompatDriver:
         self.extra_headers = extra_headers or {}
         # Provider-specific request fields (e.g. an OpenCode Go model's native
         # `thinking` / `reasoning_effort` dialect) merged into every request.
-        self.extra_body = extra_body or {}
+        # A copy: a dropped field must not change the caller's dict.
+        self.extra_body = dict(extra_body or {})
         self.enable_reasoning = enable_reasoning
         self._omitted_provider_controls: set[str] = set()
         # What a refusal of the sent reasoning effort taught: "clamp" (a level),
@@ -1231,7 +1232,7 @@ class OpenAICompatDriver:
                 body[field] = value
         self._omitted_provider_controls.difference_update(body)
         try:
-            if "openrouter.ai" in (self.base_url or "").lower():
+            if self._is_openrouter_host():
                 # Ask OpenRouter for prompt_tokens_details (cached / cache_write).
                 body.setdefault("usage", {"include": True})
             apply_openai_compat_cache_control(body, model=self.model, base_url=self.base_url)

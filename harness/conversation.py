@@ -4038,8 +4038,8 @@ class ConversationalSession(
         # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
         transient = "temporar" in low or (isinstance(status, int) and status >= 500)
         # A 429 is a rate limit: the classifier names it below.
-        if status != 429 and ("model" in low and (any(sig in low for sig in model_signals)
-                                                  or ("unavailable" in low and not transient))) or \
+        if status != 429 and not transient and ("model" in low and (any(sig in low for sig in model_signals)
+                                                                    or "unavailable" in low)) or \
            (status == 404 and "model" in low):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
@@ -4162,7 +4162,11 @@ class ConversationalSession(
         message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
         if message:
             status_txt = f" HTTP {status}" if status else " an error"
-            return f"pilot: the provider returned{status_txt}: {message.group(1)[:300]}"
+            try:
+                text = json.loads('"' + message.group(1) + '"')
+            except ValueError:
+                text = message.group(1)
+            return f"pilot: the provider returned{status_txt}: {str(text)[:300]}"
         if s.lstrip().startswith(("{", "[")) or '":' in s:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt} with no message." + tail

@@ -342,11 +342,16 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 _RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
 
 
+def _rg_escape(text: str) -> str:
+    """*text* as a literal in a ripgrep (Rust) regex."""
+    return "".join("\\" + ch if ch in "\\.+*?()|[]{}^$#&-~" else ch for ch in text)
+
+
 def _class_end(glob: str, start: int) -> int:
     """Index of the ``]`` that closes the class at *start*, or -1. A ``]``
-    first in the class (after an optional ``!``) is a member."""
+    first in the class (after an optional ``!`` or ``^``) is a member."""
     j = start + 1
-    if glob.startswith("!", j):
+    if glob.startswith(("!", "^"), j):
         j += 1
     if glob.startswith("]", j):
         j += 1
@@ -355,7 +360,37 @@ def _class_end(glob: str, start: int) -> int:
 
 def _glob_regex(glob: str) -> "re.Pattern[str]":
     """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
-    ``**/`` also matches no folder, ``[...]`` is a class."""
+    ``**/`` also matches no folder, ``[...]`` is a class, ``{a,b}`` is either."""
+    return re.compile(_glob_body(glob) + r"\Z")
+
+
+def _brace_end(glob: str, start: int) -> int:
+    """Index of the ``}`` that closes the ``{`` at *start*, or -1."""
+    depth = 0
+    for j in range(start, len(glob)):
+        if glob[j] == "{":
+            depth += 1
+        elif glob[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _split_alternatives(body: str) -> list:
+    parts, depth, last = [], 0, 0
+    for j, ch in enumerate(body):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[last:j])
+            last = j + 1
+    return parts + [body[last:]]
+
+
+def _glob_body(glob: str) -> str:
     out, i = [], 0
     while i < len(glob):
         if glob.startswith("**/", i) and (i == 0 or glob[i - 1] == "/"):
@@ -375,10 +410,14 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
             body = glob[i + 1:close]
             out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
             i = close + 1
+        elif glob[i] == "{" and _brace_end(glob, i) > 0:
+            close = _brace_end(glob, i)
+            out.append("(?:" + "|".join(_glob_body(alt) for alt in _split_alternatives(glob[i + 1:close])) + ")")
+            i = close + 1
         else:
             out.append(re.escape(glob[i]))
             i += 1
-    return re.compile("".join(out) + r"\Z")
+    return "".join(out)
 
 
 def _is_regex_parse_failure(outcome: Any) -> bool:
@@ -1036,14 +1075,19 @@ class ToolDispatchMixin:
         """
         from .search_hints import is_multiline_query
 
+        # --crlf: $ matches before a CRLF ending, as in the Python engine.
         cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
-               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
         multiline = is_multiline_query(query)
-        if fixed:
-            cmd.append("--fixed-strings")
+        pattern = query
         if multiline:
-            # A query containing newlines can only match across lines.
+            # A query containing newlines can only match across lines. Each
+            # newline also matches a CRLF break, as in the Python engine.
             cmd.append("--multiline")
+            pieces = query.split("\n")
+            pattern = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
+        elif fixed:
+            cmd.append("--fixed-strings")
         if options.case_insensitive:
             cmd.append("--ignore-case")
         if options.glob:
@@ -1053,7 +1097,7 @@ class ToolDispatchMixin:
         elif options.context_lines:
             cmd += ["--context", str(options.context_lines)]
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
+        cmd += ["-e", pattern, "--"] + [p if p else "." for p in paths]
         try:
             p = subprocess.run(
                 cmd,
@@ -1119,7 +1163,10 @@ class ToolDispatchMixin:
         """Fallback without ripgrep. Context lines are not shown here."""
         from .search_hints import is_multiline_query
 
-        glob_re = _glob_regex(options.glob) if options.glob else None
+        # A leading ! excludes, as ripgrep reads it.
+        glob = options.glob or ""
+        exclude = glob.startswith("!")
+        glob_re = _glob_regex(glob[1:] if exclude else glob) if glob else None
 
         multiline = is_multiline_query(query)
         try:
@@ -1136,7 +1183,7 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if glob_re and not (glob_re.match(rel_path) or glob_re.match(os.path.basename(rel_path))):
+                if glob_re and exclude == bool(glob_re.match(rel_path) or glob_re.match(os.path.basename(rel_path))):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline)
                 if options.files_only:

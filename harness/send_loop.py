@@ -361,7 +361,9 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
         return PROVIDER_ATTEMPT_SETTLE
     from pmharness.drivers import error_classifier
 
-    err_cls = error_classifier.classify(None, resp.error)
+    from pmharness.drivers.retry import extract_status
+
+    err_cls = error_classifier.classify(extract_status(str(resp.error)), resp.error)
     if err_cls == error_classifier.ErrorClass.CONTEXT_OVERFLOW:
         retry = yield from iter_overflow_byte_recovery(
             session, resp, attempt, timing,

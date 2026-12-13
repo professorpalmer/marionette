@@ -220,8 +220,8 @@ class StdioMcpClient:
             popen_kwargs["start_new_session"] = True
         try:
             self._proc = subprocess.Popen([command, *self.args], **popen_kwargs)
-        except OSError as e:
-            # The manager handles McpError only: no raw OSError leaves here.
+        except (OSError, TypeError, ValueError) as e:
+            # The manager handles McpError only: no raw Popen error leaves here.
             if self.cwd and not os.path.isdir(self.cwd):
                 raise McpError(f"MCP server '{self.name}': working directory not found: {self.cwd}")
             if isinstance(e, FileNotFoundError):
@@ -452,10 +452,12 @@ class StdioMcpClient:
             pass
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
-        if self._reader_error is not None:
-            raise McpError(str(self._reader_error))
         waiter: "queue.Queue[Union[dict, BaseException]]" = queue.Queue(maxsize=1)
         with self._lock:
+            # Under the lock: _fail_pending sets the error before it clears the
+            # waiters, so a waiter added here is either failed or never added.
+            if self._reader_error is not None:
+                raise McpError(str(self._reader_error))
             rid = self._next_id()
             self._pending[rid] = waiter
             try:

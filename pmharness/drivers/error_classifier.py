@@ -36,19 +36,19 @@ class ErrorClass(str, Enum):
 # user tops up or the plan window resets, and every model on the key fails.
 # Plain per-minute limits ("rate_limit_exceeded", "too many requests") are
 # not here: they are RATE_LIMIT and cool only the model that hit them.
+# A gateway or proxy spend cap that its administrator set: OpenAI-style
+# gateways send code spend_limit_reached, LiteLLM a key, token or user budget.
+_SPEND_LIMIT_PATTERNS = [
+    "spend_limit_reached", "reached your spend limit", "budget has been exceeded",
+    "exceededbudget", "exceededtokenbudget", "budget_exceeded",
+]
+
 _QUOTA_PATTERNS = [
     "insufficient_quota", "exceeded your current quota", "quota exceeded",
     "credit balance is too low", "insufficient credit", "out of credits",
     "usage limit reached", "hit your usage limit", "plan limit",
     "billing hard limit", "check your plan and billing",
-] + [
-    # A gateway or proxy spend cap that its administrator set: OpenAI-style
-    # gateways send code spend_limit_reached, LiteLLM a key or user budget.
-    "spend_limit_reached", "reached your spend limit", "budget has been exceeded",
-    "exceededbudget", "budget_exceeded",
-]
-
-_SPEND_LIMIT_PATTERNS = _QUOTA_PATTERNS[-5:]
+] + _SPEND_LIMIT_PATTERNS
 
 
 def is_spend_limit_message(message: Optional[str]) -> bool:
