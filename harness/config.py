@@ -84,6 +84,8 @@ class HarnessConfig:
                 file_cfg = json.loads(path.read_text())
             except (ValueError, OSError):
                 file_cfg = {}
+            if not isinstance(file_cfg, dict):  # valid JSON that is not an object
+                file_cfg = {}
 
         def pick(env_key, file_key, default):
             if env_key in os.environ:

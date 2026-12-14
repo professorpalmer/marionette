@@ -132,7 +132,7 @@ def attach_view(
             sync_harness_repo_from_cfg(svc.cfg)
             return svc.get_pilot()
 
-    created = True
+    created = False
     # Opt-in only: callers that need Hermes-style cold attach pass
     # defer_cold_build=True (sessions/switch, create, workspace/open). Other
     # paths stay synchronous so rebuild/meter tests are not raced.
@@ -259,6 +259,10 @@ def attach_view(
         return runner
 
     def _factory():
+        # get_or_create can return a runner that another thread registered
+        # after the lookup above. Only a runner built here is new.
+        nonlocal created
+        created = True
         if factory is not None:
             runner = factory()
         else:

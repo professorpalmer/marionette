@@ -339,20 +339,110 @@ def _read_line(file_path: str, line_num: int) -> Optional[str]:
 
 
 # ripgrep ends this line at the colon. A path error puts more text after it.
-_RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
+# A `\n` in a pattern without --multiline gives its own message.
+_RG_REGEX_ERROR = re.compile(
+    r"(?m)(?:(?:^|: )(?:rg: )?regex parse error:\s*$|(?:^|: )(?:rg: )?the literal \"\\n\" is not allowed in a regex$)")
 
 
 def _rg_query(query: str, fixed: bool) -> "tuple[list, str]":
     """ripgrep flags and pattern for *query*, as plain text when *fixed*."""
     from .search_hints import is_multiline_query
 
-    if not is_multiline_query(query):
-        return (["--fixed-strings"] if fixed else []), query
     # A query containing newlines can only match across lines. Each newline
     # also matches a CRLF break, as in the Python engine.
-    pieces = query.split("\n")
-    joined = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
-    return ["--multiline"], joined
+    if fixed:
+        if not is_multiline_query(query):
+            return ["--fixed-strings"], query
+        return ["--multiline"], r"\r?\n".join(_rg_escape(x) for x in query.split("\n"))
+    if not _regex_spans_lines(query):
+        return [], query
+    # A newline in a character class stays one character: `[\n]`, not `[(?:\r?\n)]`.
+    return ["--multiline"], "".join(
+        (r"\n" if in_class else r"(?:\r?\n)") if kind == "newline" else text
+        for kind, text, _depth, in_class in _regex_tokens(query))
+
+
+def _regex_spans_lines(query: str) -> bool:
+    """True when the regex *query* can match a newline: one typed or as ``\\n``, also in a class.
+
+    ripgrep refuses each of them without --multiline (probed with rg 15.2).
+    """
+    return any(kind == "newline" or text == "\\n" for kind, text, _depth, _in_class in _regex_tokens(query))
+
+
+_POSIX_CLASSES = {
+    "alnum": "0-9A-Za-z", "alpha": "A-Za-z", "ascii": r"\x00-\x7f", "blank": r"\t ",
+    "cntrl": r"\x00-\x1f\x7f", "digit": "0-9", "graph": r"!-~", "lower": "a-z", "print": r" -~",
+    "punct": r"!-/:-@\[-`{-~", "space": r"\t\n\v\f\r ", "upper": "A-Z", "word": "0-9A-Za-z_",
+    "xdigit": "0-9A-Fa-f",
+}
+
+
+def _regex_tokens(pattern: str) -> "list[tuple[str, str, int, bool]]":
+    """The parts of a ripgrep regex: (kind, text, group depth, inside a class).
+
+    kind is "newline", "bar" (a ``|``), or "text". A ``[:name:]`` inside a
+    class is one text token. An escape is one token with its next character.
+    """
+    out: list = []
+    depth, in_class, class_start, i = 0, False, 0, 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            # `\n` is a newline in both engines. Without --multiline ripgrep refuses it.
+            kind = "newline" if pattern.startswith("\\n", i) and not in_class else "text"
+            out.append((kind, pattern[i:i + 2], depth, in_class))
+            i += 2
+            continue
+        if in_class:
+            posix = re.match(r"\[:\^?[a-z]+:\]", pattern[i:])
+            if posix:
+                out.append(("text", posix.group(0), depth, True))
+                i += posix.end()
+                continue
+            if ch == "]" and i > class_start:
+                in_class = False
+        elif ch == "[":
+            in_class, class_start = True, i + 1
+            if pattern.startswith("^", class_start):
+                class_start += 1
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        kind = "newline" if ch == "\n" else "bar" if ch == "|" and not in_class and depth == 0 else "text"
+        out.append((kind, ch, depth, in_class or (ch == "[" and kind == "text" and i + 1 == class_start)))
+        i += 1
+    return out
+
+
+def _first_line_pattern(query: str) -> str:
+    """A Python regex for the first line of a match of the ripgrep regex *query*.
+
+    Each top-level alternative is one choice. An alternative that crosses a
+    line matches its first part at the end of the line. ``[[:space:]]`` and
+    the other POSIX classes become Python ranges.
+    """
+    alternatives: list = [[]]
+    for token in _regex_tokens(query):
+        if token[0] == "bar":
+            alternatives.append([])
+        else:
+            alternatives[-1].append(token)
+    parts = []
+    for tokens in alternatives:
+        cut = next((index for index, token in enumerate(tokens) if token[0] == "newline" and not token[3]), None)
+        body = "".join(_python_token(token) for token in (tokens if cut is None else tokens[:cut]))
+        parts.append("(?:%s)" % body if cut is None else "(?:%s)\r?$" % body)
+    return "|".join(parts)
+
+
+def _python_token(token: "tuple[str, str, int, bool]") -> str:
+    kind, text, _depth, in_class = token
+    posix = re.fullmatch(r"\[:(\^?)([a-z]+):\]", text) if in_class else None
+    if posix and posix.group(2) in _POSIX_CLASSES and not posix.group(1):
+        return _POSIX_CLASSES[posix.group(2)]
+    return r"\n" if kind == "newline" else text
 
 
 def _rg_escape(text: str) -> str:
@@ -1109,15 +1199,13 @@ class ToolDispatchMixin:
         Exit 2 with matches is a partial search (an unreadable folder, a broken
         link): the matches stay, and ``note`` names what ripgrep could not read.
         """
-        from .search_hints import is_multiline_query
-
         # --crlf: $ matches before a CRLF ending, as in the Python engine.
         # --no-config: a RIPGREP_CONFIG_PATH file of the user must not change
         # the output that the parser below reads.
         cmd = [rg_path, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color=never",
                f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
-        multiline = is_multiline_query(query)
         flags, pattern = _rg_query(query, fixed)
+        multiline = "--multiline" in flags
         cmd += flags
         if options.case_insensitive:
             cmd.append("--ignore-case")
@@ -1172,12 +1260,12 @@ class ToolDispatchMixin:
         A multi-line match starts at the end of its first line: that line is
         windowed on the first piece of the query.
         """
-        pattern = re.escape(query) if fixed else query
-        if multiline:
+        pattern = re.escape(query) if fixed else _first_line_pattern(query)
+        if multiline and fixed:
             first = query.split("\n")[0]
             if not first:
                 return lines
-            pattern = (re.escape(first) if fixed else "(?:%s)" % first) + r"\r?$"
+            pattern = re.escape(first) + r"\r?$"
         try:
             compiled = re.compile(pattern, re.IGNORECASE if options.case_insensitive else 0)
         except re.error:
@@ -1208,7 +1296,7 @@ class ToolDispatchMixin:
         exclude = glob.startswith("!")
         glob_re = _glob_regex(glob[1:] if exclude else glob) if glob else None
 
-        multiline = is_multiline_query(query)
+        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         try:
             # ripgrep --multiline anchors ^ and $ at each line.
             flags = (re.IGNORECASE if options.case_insensitive else 0) | (re.MULTILINE if multiline else 0)
@@ -1297,7 +1385,7 @@ class ToolDispatchMixin:
             # files were skipped" hint would be a false positive here.
             return 0
 
-        multiline = is_multiline_query(query)
+        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         found = 0
         for path in paths:
             for file_path in _walk_searchable_files(

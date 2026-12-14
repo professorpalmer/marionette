@@ -1010,7 +1010,8 @@ def normalize_objective_key(goal: str) -> str:
     carries meaning (C++ against C#, a == b) stays.
     """
     text = _norm_whitespace(goal or "").lower().replace("\\", "/")
-    text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;!?]+", " ", text)
+    # `!=` is an operator, not decoration: `a != b` and `a = b` are two goals.
+    text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;]+|[!?](?!=)", " ", text)
     text = _norm_whitespace(text).strip(".:_-")
     return _norm_whitespace(text)
 

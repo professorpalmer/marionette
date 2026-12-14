@@ -39,7 +39,7 @@ def _as_cost(val: Any) -> Optional[float]:
         if n != n or n < 0.0 or n == float("inf"):  # NaN / negative / infinite
             return None
         return n
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

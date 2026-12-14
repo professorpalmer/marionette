@@ -199,7 +199,9 @@ def _task_text(args: argparse.Namespace, stdin) -> str:
     if args.stdin:
         piped = stdin.read()
         if piped.strip():
-            task = "%s\n\n<stdin>\n%s\n</stdin>" % ((task or "").rstrip(), piped.rstrip("\n"))
+            block = "<stdin>\n%s\n</stdin>" % piped.rstrip("\n")
+            head = (task or "").rstrip()
+            task = "%s\n\n%s" % (head, block) if head.strip() else block
     if not (task or "").strip():
         raise ValueError("no task text")
     return task

@@ -240,7 +240,8 @@ def classify_models(models: list[str]) -> tuple[list[str], list[str]]:
     cheap = []
     strong = []
     for m in models:
-        m_lower = m.lower()
+        # "gemini" holds "mini": a Gemini model is cheap only by its own marker (flash).
+        m_lower = m.lower().replace("gemini", "")
         if "flash" in m_lower or "mini" in m_lower or "haiku" in m_lower or "fast" in m_lower or "cheap" in m_lower:
             cheap.append(m)
         else:
