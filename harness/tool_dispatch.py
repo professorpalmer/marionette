@@ -449,6 +449,11 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
     return re.compile(_glob_body(glob) + r"\Z")
 
 
+def _inside(rel: str) -> bool:
+    """True when the relative path *rel* does not leave its root."""
+    return rel != ".." and not rel.startswith(".." + os.sep)
+
+
 def _glob_keeps(glob: Optional[str]) -> "Callable[[str], bool]":
     """``keeps(rel_path)``: True when the search glob keeps the file. A leading
     ! excludes, as ripgrep reads it. A slash anchors the glob at the
@@ -1366,15 +1371,22 @@ class ToolDispatchMixin:
 
     def _repo_rel(self, path: str) -> str:
         """*path* relative to the repository, with forward slashes."""
-        # The root as given, then its real path, then also the real folder of the
-        # path: a link above or at the root must not give a "../" path. The last
-        # name is never resolved, so a file that is a link keeps its own name.
+        # The path as given, against the root and then its real path. A link above
+        # or at the root must not give a "../" path. A ".." after a linked folder
+        # goes where the OS goes, so such a path uses the real folder only. The
+        # last name is never resolved: a file that is a link keeps its own name.
         target = self._absolute_repo_path(path)
-        root, real_root = self.config.repo, os.path.realpath(self.config.repo)
+        root = self.config.repo
+        dotdot = ".." in target.replace(os.sep, "/").split("/")
+        if not dotdot:
+            rel = os.path.relpath(target, root)
+            if _inside(rel):
+                return rel.replace(os.sep, "/")
+        real_root = os.path.realpath(root)
         real_target = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
-        rels = [os.path.relpath(t, r) for t, r in ((target, root), (target, real_root), (real_target, real_root))]
-        rel = next((r for r in rels if r != ".." and not r.startswith(".." + os.sep)), rels[0])
-        return rel.replace(os.sep, "/")
+        pairs = ((real_target, real_root),) if dotdot else ((target, real_root), (real_target, real_root))
+        rels = [os.path.relpath(t, r) for t, r in pairs]
+        return next((r for r in rels if _inside(r)), rels[0]).replace(os.sep, "/")
 
     def _is_repo_file(self, path: str) -> bool:
         try:
@@ -1453,7 +1465,7 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if not keeps(rel_path):
+                if options.glob and not keeps(self._repo_rel(file_path)):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline,
                                          bool(_CR_IN_QUERY.search(query)))

@@ -439,3 +439,23 @@ def test_a_real_path_under_a_linked_temp_folder_gives_a_repo_path(tmp_path):
     (tmp_path / "link").symlink_to(tmp_path / "alias" / "real")
     given = os.path.join(str(tmp_path / "alias"), "real", "pkg", "a.py")
     assert _Search(tmp_path / "link")._repo_rel(given) == "pkg/a.py"
+
+
+@pytest.mark.parametrize("engine", ["rg", "python"])
+def test_a_dot_dot_after_a_linked_folder_names_the_file_the_os_opens(tmp_path, engine):
+    if engine == "rg" and not HAS_RG:
+        pytest.skip("ripgrep not installed")
+    repo = tmp_path / "repo"
+    (tmp_path / "out" / "sub").mkdir(parents=True)
+    repo.mkdir()
+    (repo / "ld").symlink_to(tmp_path / "out" / "sub")
+    (repo / "y.py").write_text("y\n", encoding="utf-8")
+    (tmp_path / "out" / "y.py").write_text("y\n", encoding="utf-8")
+    search = _Search(repo)
+    assert search._repo_rel("ld/../y.py") == "../out/y.py"
+    # The anchored glob keeps only the root y.py, not the file that the OS opens.
+    if engine == "rg":
+        rows = search._ripgrep_matching_lines(shutil.which("rg"), "y", ["ld/../y.py"], SearchOptions(glob="/y.py"))[2]
+    else:
+        rows = search._python_matching_lines("y", ["ld/../y.py"], 10, SearchOptions(glob="/y.py"))[2]
+    assert rows == []
