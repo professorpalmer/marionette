@@ -1415,7 +1415,8 @@ def _attach_view(
         if outgoing and any(r["id"] == outgoing for r in _sessions.rows()):
             _sessions.pilot_preferences(outgoing, seed_driver=_cfg.driver)
         existing = _runners.get(session_id)
-        # "" is a session with no model picked: only a missing driver takes the live one.
+        # A runner with driver "" has no model picked and keeps it. With no runner,
+        # the live driver is only the seed: pilot_preferences decides.
         seed = getattr(getattr(existing, "config", None), "driver", None)
         if not isinstance(seed, str):
             seed = _cfg.driver
