@@ -512,3 +512,30 @@ def test_read_file_reads_utf16_with_a_bom(tmp_path):
     path.write_bytes(b"\xff\xfe" + "a\nb".encode("utf-16-le"))
     with _Search(tmp_path)._open_text(str(path)) as stream:
         assert stream.read() == "a\nb"
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("query", ["^[a[^b]]$", "^[^a[^b]]$", "^[x[a[^b]]]$"])
+def test_a_negated_nested_class_matches_as_in_ripgrep(tmp_path, query):
+    (tmp_path / "x.txt").write_text("a\nb\nc\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), query, ["x.txt"])[2]
+    py_rows = [row.replace(": ", ":", 1) for row in search._python_matching_lines(query, ["x.txt"], 10)[2]]
+    assert rg_rows and py_rows == rg_rows
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_both_python_modes_keep_a_last_lone_cr(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"xa\r")
+    search = _Search(tmp_path)
+    rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), "xa", ["a.txt"])[2]
+    single = search._python_matching_lines("xa", ["a.txt"], 10)[2]
+    multi = search._python_matching_lines("xa(?:\\n)?", ["a.txt"], 10)[2]
+    assert rg_rows == ["a.txt:1:xa\r"] and single == multi == ["a.txt:1: xa\r"]
+
+
+def test_a_leading_double_star_also_matches_the_root():
+    from harness.privacy_paths import pattern_matches
+
+    assert pattern_matches(".env", "**/.env") and pattern_matches("a/.env", "**/.env")
+    assert not pattern_matches("a/x.env", "**/.env")

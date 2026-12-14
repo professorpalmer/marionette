@@ -139,10 +139,10 @@ def pattern_matches(path: str, pattern: str) -> bool:
         compiled = normalize_pattern(pattern)
     except ValueError:
         return False
+    # A leading **/ also matches no folder: **/.env holds a .env at the root.
+    forms = [compiled, compiled[3:]] if compiled.startswith("**/") and len(compiled) > 3 else [compiled]
     for name in _candidate_names(path):
-        if fnmatch.fnmatch(name, compiled):
-            return True
-        if fnmatch.fnmatch(name.lower(), compiled.lower()):
+        if any(fnmatch.fnmatch(name, form) or fnmatch.fnmatch(name.lower(), form.lower()) for form in forms):
             return True
         if not _GLOB_SPECIAL.search(compiled) and (
             name == compiled or name.endswith("/" + compiled)

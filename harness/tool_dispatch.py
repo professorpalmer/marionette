@@ -469,28 +469,63 @@ def _gaps(ranges: "list[tuple[int, int]]") -> "list[tuple[int, int]]":
 
 def _python_regex(pattern: str) -> str:
     """The ripgrep (Rust) regex *pattern* in Python syntax: a POSIX class is its
-    ranges, a nested class that is not negated joins its outer class, a named
-    group ``(?<name>`` is ``(?P<name>``, and ``\\z`` is ``\\Z``."""
-    out, dropped = [], []
+    ranges, nested classes are their union, a named group ``(?<name>`` is
+    ``(?P<name>``, and ``\\z`` is ``\\Z``."""
+    out = []
     pieces = _regex_pieces(pattern)
-    for at, (text, _newline, in_class) in enumerate(pieces):
-        if in_class and text.startswith("[:"):
-            out.append(_posix_members(text))
-        elif in_class and text.startswith("["):
-            nested = bool(dropped) and not text.startswith("[^")
-            dropped.append(nested)
-            # A "]" first in a joined class stays a member, so it is escaped.
-            out.append(text[1:].replace("]", "\\]") if nested else text)
-        elif not in_class and text == "\\z":
-            out.append("\\Z")
+    at = 0
+    while at < len(pieces):
+        text, _newline, in_class = pieces[at]
+        if in_class and text.startswith("[") and not text.startswith("[:"):
+            negated, members, units, at = _class_parts(pieces, at)
+            out.append(_python_class(negated, members, units))
+            continue
+        if not in_class and text == "\\z":
+            text = "\\Z"
         elif (not in_class and text == "<" and at >= 2 and [p[0] for p in pieces[at - 2:at]] == ["(", "?"]
               and at + 1 < len(pieces) and pieces[at + 1][0] not in ("=", "!")):
-            out.append("P<")
-        elif in_class and text == "]" and dropped:
-            out.append("" if dropped.pop() else "]")
-        else:
-            out.append(text)
+            text = "P<"
+        out.append(text)
+        at += 1
     return "".join(out)
+
+
+def _class_parts(pieces: list, at: int) -> tuple:
+    """The class that opens at ``pieces[at]``: (negated, Python members, units,
+    index after its ``]``). A nested class that is not a plain member list is a
+    unit: a one-character Python regex of its own."""
+    opener = pieces[at][0]
+    negated = opener.startswith("[^")
+    members = ["\\]"] if opener.endswith("]") and len(opener) > (2 if negated else 1) else []
+    units: list = []
+    at += 1
+    while at < len(pieces):
+        text = pieces[at][0]
+        if text == "]":
+            return negated, "".join(members), units, at + 1
+        if text.startswith("[:"):
+            members.append(_posix_members(text))
+            at += 1
+        elif text.startswith("["):
+            inner_negated, inner_members, inner_units, at = _class_parts(pieces, at)
+            if inner_negated or inner_units:
+                units.append(_python_class(inner_negated, inner_members, inner_units))
+            else:
+                members.append(inner_members)
+        else:
+            members.append(text)
+            at += 1
+    return negated, "".join(members), units, at
+
+
+def _python_class(negated: bool, members: str, units: list) -> str:
+    """One Python regex for a class: its members, or any of its units. A
+    negated class with units matches a character that none of them matches."""
+    if not units:
+        return "[" + ("^" if negated else "") + members + "]"
+    if not negated:
+        return "(?:" + "|".join((["[" + members + "]"] if members else []) + units) + ")"
+    return "(?:" + "".join("(?!" + unit + ")" for unit in units) + ("[^" + members + "]" if members else "(?s:.)") + ")"
 
 
 def _rg_escape(text: str) -> str:
@@ -747,8 +782,8 @@ def _file_match_lines(
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]
-        if whole.endswith("\r"):
-            whole = whole[:-1]  # The CR of a CRLF break, when the text keeps it.
+        if keep_cr and line_end >= 0 and whole.endswith("\r"):
+            whole = whole[:-1]  # The CR of a CRLF break. Other CRs are line text, as with ripgrep.
         # A multi-line pattern cannot match inside one line: give the window its place.
         span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
         rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
