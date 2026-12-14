@@ -393,3 +393,31 @@ def test_the_glob_applies_to_a_named_file(tmp_path, glob, expected):
     assert sorted(rows) == expected
     python_rows = search._python_matching_lines("foo", ["a.txt", "b.py"], 10, SearchOptions(glob=glob))[2]
     assert sorted(row.replace(": ", ":", 1) for row in python_rows) == expected
+
+
+@pytest.mark.parametrize("glob, rel_path, kept", [
+    # ripgrep, probed with rg 15.2: a slash in a brace choice anchors the glob.
+    ("{a/b,c}", "c", True),
+    ("{a/b,c}", "a/b", True),
+    ("{a/b,c}", "q/c", False),
+    ("a/b", "x/a/b", False),
+    ("!{a/b,c}", "q/c", True),
+    ("!{a/b,c}", "x/a/b", True),
+])
+def test_a_slash_anywhere_anchors_the_glob(glob, rel_path, kept):
+    assert tool_dispatch._glob_keeps(glob)(rel_path) is kept
+
+
+def test_a_linked_repository_gives_a_repo_path(tmp_path):
+    real = tmp_path / "real"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert _Search(link)._repo_rel(str(real / "pkg" / "a.py")) == "pkg/a.py"
+
+
+@pytest.mark.parametrize("query", ["x\\r$", "x\r"])
+def test_a_cr_query_matches_a_crlf_line_in_the_python_engine(tmp_path, query):
+    (tmp_path / "a.txt").write_bytes(b"x\r\ny\n")
+    assert _Search(tmp_path)._python_matching_lines(query, ["."], 10)[2] == ["a.txt:1: x"]

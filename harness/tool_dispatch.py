@@ -451,15 +451,18 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
 
 def _glob_keeps(glob: Optional[str]) -> "Callable[[str], bool]":
     """``keeps(rel_path)``: True when the search glob keeps the file. A leading
-    ! excludes, as ripgrep reads it. A leading / anchors the glob at the
+    ! excludes, as ripgrep reads it. A slash anchors the glob at the
     repository root. A trailing / names folders only."""
     if not glob:
         return lambda rel_path: True
     exclude = glob.startswith("!")
     body = glob[1:] if exclude else glob
-    anchored = body.startswith("/")
     folders_only = len(body) > 1 and body.endswith("/")
-    glob_re = _glob_regex(body[1 if anchored else 0:len(body) - 1 if folders_only else len(body)])
+    if folders_only:
+        body = body[:-1]
+    # A slash anywhere, also in a brace choice, anchors at the root (probed with rg 15.2).
+    anchored = "/" in body
+    glob_re = _glob_regex(body[1:] if body.startswith("/") else body)
     return lambda rel_path: exclude != _glob_hits(glob_re, rel_path, anchored, exclude, folders_only)
 
 
@@ -622,12 +625,16 @@ def _file_match_lines(
         with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="\n") as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
-                    # Search the line without its terminator, as ripgrep does.
-                    if line.endswith("\n"):
-                        line = line[:-2] if line.endswith("\r\n") else line[:-1]
-                    if compiled.search(line):
-                        line_text = _match_window(line, compiled)
-                        rows.append(f"{rel_path}:{line_num}: {line_text}")
+                    # Search the line without its terminator, as ripgrep does. A
+                    # query that names a CR (*keep_cr*) searches the CR of a CRLF.
+                    ends = line.endswith("\n")
+                    if ends:
+                        line = line[:-1]
+                    shown = line[:-1] if ends and line.endswith("\r") else line
+                    m = compiled.search(line if keep_cr else shown)
+                    if m:
+                        span = (min(m.start(), len(shown)), max(0, min(m.end(), len(shown)) - m.start()))
+                        rows.append(f"{rel_path}:{line_num}: {_match_window(shown, compiled, span)}")
                 return rows
             # A newline also matches a CRLF break, as with ripgrep. A query
             # that names a CR (*keep_cr*) reads the text as it is.
@@ -1359,7 +1366,9 @@ class ToolDispatchMixin:
 
     def _repo_rel(self, path: str) -> str:
         """*path* relative to the repository, with forward slashes."""
-        return os.path.relpath(self._absolute_repo_path(path), self.config.repo).replace(os.sep, "/")
+        # Real paths: a repository folder that is a link must not give a "../" path.
+        real = os.path.relpath(os.path.realpath(self._absolute_repo_path(path)), os.path.realpath(self.config.repo))
+        return real.replace(os.sep, "/")
 
     def _is_repo_file(self, path: str) -> bool:
         try:
