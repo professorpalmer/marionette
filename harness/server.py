@@ -1415,7 +1415,10 @@ def _attach_view(
         if outgoing and any(r["id"] == outgoing for r in _sessions.rows()):
             _sessions.pilot_preferences(outgoing, seed_driver=_cfg.driver)
         existing = _runners.get(session_id)
-        seed = getattr(getattr(existing, "config", None), "driver", None) or _cfg.driver
+        # "" is a session with no model picked: only a missing driver takes the live one.
+        seed = getattr(getattr(existing, "config", None), "driver", None)
+        if not isinstance(seed, str):
+            seed = _cfg.driver
         prefs = _sessions.pilot_preferences(session_id, seed_driver=seed)
         previous_driver = _cfg.driver
         _cfg.driver = prefs.get("driver", "")
@@ -2324,16 +2327,17 @@ def _attach_services():
     )
 
 
-def _live_pilot_driver() -> str:
+def _live_pilot_driver() -> Optional[str]:
     """Driver bound to the live ConversationalSession (may lag ``_cfg.driver``
-    after a deferred mid-turn picker change)."""
+    after a deferred mid-turn picker change). "" is a pilot with no model
+    picked, which a picked model replaces. None is no bound string driver."""
     try:
         d = getattr(getattr(_pilot, "config", None), "driver", None)
         # MagicMock / half-init pilots used in detach tests have a non-str
         # driver; never treat those as a real mismatch worth rebuilding.
-        return d.strip() if isinstance(d, str) else ""
+        return d.strip() if isinstance(d, str) else None
     except Exception:
-        return ""
+        return None
 
 
 def _history_for_pilot_swap(pilot: Any) -> Any:
@@ -2460,7 +2464,7 @@ def _ensure_pilot_matches_driver(target: str | None = None) -> bool:
     if not want:
         return True
     have = _live_pilot_driver()
-    if not have:
+    if have is None:
         # No bound string driver (unit-test MagicMock, half-init) -- leave alone.
         return True
     if want == have:

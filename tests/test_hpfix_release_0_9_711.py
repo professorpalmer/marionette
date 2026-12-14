@@ -8,6 +8,8 @@ import types
 from types import SimpleNamespace
 from unittest import mock
 
+import sys
+
 import pytest
 
 from harness import tool_dispatch
@@ -441,6 +443,7 @@ def test_a_real_path_under_a_linked_temp_folder_gives_a_repo_path(tmp_path):
     assert _Search(tmp_path / "link")._repo_rel(given) == "pkg/a.py"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows resolves .. by text before links: the name is the file it opens")
 @pytest.mark.parametrize("engine", ["rg", "python"])
 def test_a_dot_dot_after_a_linked_folder_names_the_file_the_os_opens(tmp_path, engine):
     if engine == "rg" and not HAS_RG:
