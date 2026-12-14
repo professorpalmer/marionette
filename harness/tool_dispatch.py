@@ -1366,10 +1366,13 @@ class ToolDispatchMixin:
 
     def _repo_rel(self, path: str) -> str:
         """*path* relative to the repository, with forward slashes."""
-        # The root as given, then its real path: a repository folder that is a link
-        # must not give a "../" path. The path itself is not resolved: a link keeps its name.
+        # The root as given, then its real path, then also the real folder of the
+        # path: a link above or at the root must not give a "../" path. The last
+        # name is never resolved, so a file that is a link keeps its own name.
         target = self._absolute_repo_path(path)
-        rels = [os.path.relpath(target, root) for root in (self.config.repo, os.path.realpath(self.config.repo))]
+        root, real_root = self.config.repo, os.path.realpath(self.config.repo)
+        real_target = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
+        rels = [os.path.relpath(t, r) for t, r in ((target, root), (target, real_root), (real_target, real_root))]
         rel = next((r for r in rels if r != ".." and not r.startswith(".." + os.sep)), rels[0])
         return rel.replace(os.sep, "/")
 

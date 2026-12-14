@@ -427,3 +427,15 @@ def test_a_linked_file_keeps_its_own_name(tmp_path):
     (tmp_path / "data.txt").write_text("x\n", encoding="utf-8")
     (tmp_path / "link.py").symlink_to(tmp_path / "data.txt")
     assert _Search(tmp_path)._repo_rel("link.py") == "link.py"
+
+
+def test_a_real_path_under_a_linked_temp_folder_gives_a_repo_path(tmp_path):
+    # On macOS /var is a link to /private/var: neither root form holds the path as given.
+    import os
+    base = tmp_path / "base"
+    (base / "real" / "pkg").mkdir(parents=True)
+    (base / "real" / "pkg" / "a.py").write_text("x\n", encoding="utf-8")
+    (tmp_path / "alias").symlink_to(base)
+    (tmp_path / "link").symlink_to(tmp_path / "alias" / "real")
+    given = os.path.join(str(tmp_path / "alias"), "real", "pkg", "a.py")
+    assert _Search(tmp_path / "link")._repo_rel(given) == "pkg/a.py"
