@@ -339,3 +339,32 @@ def test_a_named_binary_file_gives_no_notice_row(tmp_path):
     (tmp_path / "a.txt").write_text("x: binary file matches (found \"\\0\" byte around offset 3) foo\n", encoding="utf-8")
     rows = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "foo", ["b.bin", "a.txt"])[2]
     assert rows == ['a.txt:1:x: binary file matches (found "\\0" byte around offset 3) foo']
+
+
+def test_a_zero_resource_wait_stays_zero(monkeypatch, tmp_path):
+    monkeypatch.setenv("HARNESS_CONFIG", str(tmp_path / "none.json"))
+    monkeypatch.setenv("HARNESS_RESOURCE_PRESSURE_WAIT_TIMEOUT_SEC", "0")
+    assert HarnessConfig.from_env().resource_pressure_wait_timeout_sec == 0.0
+    monkeypatch.delenv("HARNESS_RESOURCE_PRESSURE_WAIT_TIMEOUT_SEC")
+    assert HarnessConfig.from_env().resource_pressure_wait_timeout_sec == 5.0
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_forbidden_folder_glob_also_drops_a_nested_folder(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    for name in ("a/secrets/k.txt", "secrets/j.txt", "b.txt"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("key\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    with mock.patch("harness.privacy_paths.load_forbidden_patterns", lambda state_dir=None: ["secrets/**"]):
+        assert search._ripgrep_matching_lines(shutil.which("rg"), "key", ["."])[2] == ["./b.txt:1:key"]
+        assert search._ripgrep_probe_count(shutil.which("rg"), "KEY", ["."], PROBE_CASE_INSENSITIVE) == 1
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("query", ["one\\rtwo", "one\rtwo", "one\\x{d}two"])
+def test_a_query_that_names_a_cr_searches(tmp_path, query):
+    (tmp_path / "c.txt").write_bytes(b"one\rtwo\nthree\n")
+    ok, status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), query, ["c.txt"])
+    assert (ok, status) == (True, "success") and rows == ["c.txt:1:one\rtwo"]

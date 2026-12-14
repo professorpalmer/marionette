@@ -241,12 +241,10 @@ class HarnessConfig:
             resource_pressure_load_reject=_opt_float(
                 "HARNESS_RESOURCE_PRESSURE_LOAD_REJECT", "resource_pressure_load_reject",
             ),
-            resource_pressure_wait_timeout_sec=float(
-                _opt_float(
-                    "HARNESS_RESOURCE_PRESSURE_WAIT_TIMEOUT_SEC",
-                    "resource_pressure_wait_timeout_sec",
-                ) or 5.0
-            ),
+            # 0 is a valid wait (do not wait). Only no value gives the default.
+            resource_pressure_wait_timeout_sec=next(
+                (v for v in [_opt_float("HARNESS_RESOURCE_PRESSURE_WAIT_TIMEOUT_SEC",
+                                        "resource_pressure_wait_timeout_sec")] if v is not None), 5.0),
             resource_pressure_poll_interval_sec=float(
                 _opt_float(
                     "HARNESS_RESOURCE_PRESSURE_POLL_INTERVAL_SEC",

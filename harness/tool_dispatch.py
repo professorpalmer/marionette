@@ -590,7 +590,7 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
 
 
 # A carriage return in a Python regex: typed, or as an escape.
-_CR_IN_QUERY = re.compile(r"\r|\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15)")
+_CR_IN_QUERY = re.compile(r"\r|\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15|[xuU]\{0*[dD]\})")
 
 
 def _file_match_lines(
@@ -1200,8 +1200,11 @@ class ToolDispatchMixin:
         from .privacy_paths import load_forbidden_patterns
 
         # --iglob: the privacy check matches a forbidden path without case.
+        # It also matches each tail of a path, so `secrets/**` is also `**/secrets/**`.
         for pattern in load_forbidden_patterns(getattr(self, "state_dir", None)):
             cmd.extend(["--iglob", "!" + pattern])
+            if "/" in pattern and not pattern.startswith(("**/", "/")):
+                cmd.extend(["--iglob", "!**/" + pattern])
 
     def _search_matching_lines(
         self, query: str, paths: list[str], max_results: int,
@@ -1245,7 +1248,10 @@ class ToolDispatchMixin:
         # --no-config: a RIPGREP_CONFIG_PATH file of the user must not change
         # the output that the parser below reads.
         cmd = [rg_path, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color=never",
-               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
+        # --crlf refuses a query that names a CR (probed with rg 15.2). Such a query reads the CR as it is.
+        crlf = [] if _CR_IN_QUERY.search(query) else ["--crlf"]
+        cmd += crlf
         flags, pattern = _rg_query(query, fixed)
         cmd += flags
         if options.case_insensitive:
@@ -1287,7 +1293,7 @@ class ToolDispatchMixin:
             detail = "\n".join(problems) or stdout.strip()
             return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
         if not options.files_only:
-            lines = self._window_clipped_rows(lines, cmd[:1] + ["--no-config", "--json", "--crlf"] + flags
+            lines = self._window_clipped_rows(lines, cmd[:1] + ["--no-config", "--json"] + crlf + flags
                                               + (["--ignore-case"] if options.case_insensitive else [])
                                               + ["-e", pattern, "--"])
         note = ""
@@ -1444,7 +1450,8 @@ class ToolDispatchMixin:
 
         # Same --crlf and query form as the main search, so a probe counts
         # what the main search would find with the one changed option.
-        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never", "--crlf"]
+        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never"]
+        cmd += [] if _CR_IN_QUERY.search(query) else ["--crlf"]
         if kind == PROBE_CASE_INSENSITIVE:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
