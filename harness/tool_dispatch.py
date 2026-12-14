@@ -477,11 +477,20 @@ def _gaps(ranges: "list[tuple[int, int]]") -> "list[tuple[int, int]]":
 
 
 def _python_regex(pattern: str) -> str:
-    """The ripgrep (Rust) regex *pattern* in Python syntax: a POSIX class is its
-    ranges, nested classes are their union, a named group ``(?<name>`` is
-    ``(?P<name>``, and ``\\z`` is ``\\Z``."""
+    """The ripgrep (Rust) regex *pattern* in Python syntax, for the fallback
+    without ripgrep. It reads a subset: a POSIX class is its ranges, nested
+    classes are their union, a named group ``(?<name>`` is ``(?P<name>``,
+    ``\\z`` is ``\\Z``, and a braced escape (``\\x{41}``) is a Python escape.
+    Class set operations (``&&``, ``--``, ``~~``) and Unicode classes
+    (``\\p``, ``\\P``) need ripgrep: they raise ``re.error`` with that note."""
     out = []
     pieces = _regex_pieces(pattern)
+    for at, (text, _newline, in_class) in enumerate(pieces):
+        if text[:2] in ("\\p", "\\P"):
+            raise re.error(_NEEDS_RIPGREP % text)
+        pair = text + (pieces[at + 1][0] if at + 1 < len(pieces) else "")
+        if in_class and pair in ("&&", "--", "~~") and pieces[at + 1][2]:
+            raise re.error(_NEEDS_RIPGREP % pair)
     at = 0
     while at < len(pieces):
         text, _newline, in_class = pieces[at]
@@ -499,6 +508,9 @@ def _python_regex(pattern: str) -> str:
         out.append(text)
         at += 1
     return "".join(out)
+
+
+_NEEDS_RIPGREP = "%s needs ripgrep: the Python fallback does not read it"
 
 
 def _class_parts(pieces: list, at: int) -> tuple:
@@ -530,6 +542,8 @@ def _class_parts(pieces: list, at: int) -> tuple:
 def _python_class(negated: bool, members: str, units: list) -> str:
     """One Python regex for a class: its members, or any of its units. A
     negated class with units matches a character that none of them matches."""
+    if members.startswith("^"):
+        members = "\\" + members  # A "^" first is a member, not a negation.
     if not units:
         return "[" + ("^" if negated else "") + members + "]"
     if not negated:

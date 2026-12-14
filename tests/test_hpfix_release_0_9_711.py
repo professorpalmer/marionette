@@ -561,3 +561,29 @@ def test_a_double_star_part_also_matches_no_folder(path, pattern, refused):
     from harness.privacy_paths import pattern_matches
 
     assert pattern_matches(path, pattern) is refused
+
+
+@pytest.mark.parametrize("path, pattern, refused", [
+    ("/".join(["a"] * 13), "/".join(["a"] + ["**", "a"] * 12), True),
+    ("secrets", "secrets/**", True),
+    ("/repo/secrets", "secrets/**", True),
+    ("secretsx", "secrets/**", False),
+    ("K.PEM", "*.pem", True),
+])
+def test_privacy_patterns_have_no_form_cap_and_name_the_folder(path, pattern, refused):
+    from harness.privacy_paths import pattern_matches
+
+    assert pattern_matches(path, pattern) is refused
+
+
+def test_a_caret_member_after_a_nested_class_stays_a_member():
+    import re
+    regex = tool_dispatch._python_regex("^[[a]^]$")
+    assert re.search(regex, "a") and re.search(regex, "^") and not re.search(regex, "b")
+
+
+@pytest.mark.parametrize("query", ["[a-z&&[^aeiou]]", "\\pL", "[a-z--[b]]", "[a~~b]"])
+def test_rust_only_syntax_gives_a_clear_note_in_the_fallback(tmp_path, query):
+    (tmp_path / "a.txt").write_text("b\n", encoding="utf-8")
+    ok, status, text = _Search(tmp_path)._python_matching_lines(query, ["a.txt"], 10)
+    assert (ok, status) == (False, "invalid_arguments") and "needs ripgrep" in text
