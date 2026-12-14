@@ -384,6 +384,14 @@ def _regex_spans_lines(query: str) -> bool:
 _RG_NEWLINE_ESCAPE = re.compile(r"\\(?:n|\n|x0[aA]|u000[aA]|U0000000[aA]|[xuU]\{0*[aA]\})")
 # A POSIX class inside a class, such as [:digit:] or [:^space:].
 _RG_POSIX_CLASS = re.compile(r"\[:\^?[a-z]+:\]")
+_RG_BRACED_ESCAPE = re.compile(r"\\[xuU]\{[0-9a-fA-F]{1,8}\}")
+
+
+def _python_escape(text: str) -> str:
+    """A braced Rust code point escape (\\x{41}) as a Python escape."""
+    if _RG_BRACED_ESCAPE.fullmatch(text):
+        return "\\U%08x" % int(text[3:-1], 16)
+    return text
 
 
 def _regex_pieces(pattern: str) -> "list[tuple[str, bool, bool]]":
@@ -399,7 +407,8 @@ def _regex_pieces(pattern: str) -> "list[tuple[str, bool, bool]]":
         ch = pattern[i]
         if ch == "\\":
             m = _RG_NEWLINE_ESCAPE.match(pattern, i)
-            text = m.group(0) if m else pattern[i:i + 2]
+            braced = None if m else _RG_BRACED_ESCAPE.match(pattern, i)
+            text = (m or braced).group(0) if (m or braced) else pattern[i:i + 2]
             out.append((text, bool(m), depth > 0))
             i += len(text)
             continue
@@ -482,6 +491,8 @@ def _python_regex(pattern: str) -> str:
             continue
         if not in_class and text == "\\z":
             text = "\\Z"
+        elif text.startswith("\\"):
+            text = _python_escape(text)
         elif (not in_class and text == "<" and at >= 2 and [p[0] for p in pieces[at - 2:at]] == ["(", "?"]
               and at + 1 < len(pieces) and pieces[at + 1][0] not in ("=", "!")):
             text = "P<"
@@ -492,8 +503,9 @@ def _python_regex(pattern: str) -> str:
 
 def _class_parts(pieces: list, at: int) -> tuple:
     """The class that opens at ``pieces[at]``: (negated, Python members, units,
-    index after its ``]``). A nested class that is not a plain member list is a
-    unit: a one-character Python regex of its own."""
+    index after its ``]``). Each nested class is a unit: a one-character Python
+    regex of its own, so its text never joins the outer members (a nested "-"
+    must not make a range)."""
     opener = pieces[at][0]
     negated = opener.startswith("[^")
     members = ["\\]"] if opener.endswith("]") and len(opener) > (2 if negated else 1) else []
@@ -508,12 +520,9 @@ def _class_parts(pieces: list, at: int) -> tuple:
             at += 1
         elif text.startswith("["):
             inner_negated, inner_members, inner_units, at = _class_parts(pieces, at)
-            if inner_negated or inner_units:
-                units.append(_python_class(inner_negated, inner_members, inner_units))
-            else:
-                members.append(inner_members)
+            units.append(_python_class(inner_negated, inner_members, inner_units))
         else:
-            members.append(text)
+            members.append(_python_escape(text))
             at += 1
     return negated, "".join(members), units, at
 

@@ -134,13 +134,28 @@ def _candidate_names(path: str) -> List[str]:
     return [name for name in names if name]
 
 
+def _zero_folder_forms(pattern: str) -> "list[str]":
+    """*pattern* and each form where a ``**/`` part matches no folder: a leading
+    ``**/.env`` holds ``.env``, and ``a/**/b`` holds ``a/b``."""
+    forms, todo = {pattern}, [pattern]
+    while todo and len(forms) < 64:
+        form = todo.pop()
+        cuts = [3] if form.startswith("**/") and len(form) > 3 else []
+        cuts += [i + 4 for i in range(len(form)) if form.startswith("/**/", i)]
+        for cut in cuts:
+            shorter = form[:cut - 3] + form[cut:]
+            if shorter not in forms:
+                forms.add(shorter)
+                todo.append(shorter)
+    return sorted(forms)
+
+
 def pattern_matches(path: str, pattern: str) -> bool:
     try:
         compiled = normalize_pattern(pattern)
     except ValueError:
         return False
-    # A leading **/ also matches no folder: **/.env holds a .env at the root.
-    forms = [compiled, compiled[3:]] if compiled.startswith("**/") and len(compiled) > 3 else [compiled]
+    forms = _zero_folder_forms(compiled)
     for name in _candidate_names(path):
         if any(fnmatch.fnmatch(name, form) or fnmatch.fnmatch(name.lower(), form.lower()) for form in forms):
             return True

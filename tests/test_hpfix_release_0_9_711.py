@@ -539,3 +539,25 @@ def test_a_leading_double_star_also_matches_the_root():
 
     assert pattern_matches(".env", "**/.env") and pattern_matches("a/.env", "**/.env")
     assert not pattern_matches("a/x.env", "**/.env")
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("query", ["^[a[-]z]$", "^\\x{41}$", "^[\\x{41}-\\x{43}]$", "^[a[bc]]$"])
+def test_nested_classes_and_braced_escapes_match_as_in_ripgrep(tmp_path, query):
+    (tmp_path / "x.txt").write_text("a\n-\nz\nm\nA\nB\nb\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), query, ["x.txt"])[2]
+    py_rows = [row.replace(": ", ":", 1) for row in search._python_matching_lines(query, ["x.txt"], 10)[2]]
+    assert rg_rows and py_rows == rg_rows
+
+
+@pytest.mark.parametrize("path, pattern, refused", [
+    ("a/b", "a/**/b", True),
+    ("a/c/b", "a/**/b", True),
+    ("x/y", "**/x/**/y", True),
+    ("ab", "a/**/b", False),
+])
+def test_a_double_star_part_also_matches_no_folder(path, pattern, refused):
+    from harness.privacy_paths import pattern_matches
+
+    assert pattern_matches(path, pattern) is refused
