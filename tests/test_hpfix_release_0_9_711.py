@@ -421,3 +421,9 @@ def test_a_linked_repository_gives_a_repo_path(tmp_path):
 def test_a_cr_query_matches_a_crlf_line_in_the_python_engine(tmp_path, query):
     (tmp_path / "a.txt").write_bytes(b"x\r\ny\n")
     assert _Search(tmp_path)._python_matching_lines(query, ["."], 10)[2] == ["a.txt:1: x"]
+
+
+def test_a_linked_file_keeps_its_own_name(tmp_path):
+    (tmp_path / "data.txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "link.py").symlink_to(tmp_path / "data.txt")
+    assert _Search(tmp_path)._repo_rel("link.py") == "link.py"
