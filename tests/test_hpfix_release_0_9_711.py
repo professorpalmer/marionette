@@ -368,3 +368,12 @@ def test_a_query_that_names_a_cr_searches(tmp_path, query):
     (tmp_path / "c.txt").write_bytes(b"one\rtwo\nthree\n")
     ok, status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), query, ["c.txt"])
     assert (ok, status) == (True, "success") and rows == ["c.txt:1:one\rtwo"]
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_row_keeps_a_cr_that_is_line_text(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"foo1\r\nfoo2\r\r\nfoo3\nfoo4\r")
+    rows = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "foo", ["a.txt"])[2]
+    assert rows == ["a.txt:1:foo1", "a.txt:2:foo2\r", "a.txt:3:foo3", "a.txt:4:foo4\r"]
+    python_rows = _Search(tmp_path)._python_matching_lines("foo", ["."], 10)[2]
+    assert [row.replace(": ", ":", 1) for row in python_rows] == rows

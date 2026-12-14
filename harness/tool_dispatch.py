@@ -1285,8 +1285,10 @@ class ToolDispatchMixin:
         # A path that names a binary file gives a notice, not a match (a folder
         # search skips such files). The Python engine skips them too.
         named = {p if p else "." for p in paths}
-        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows
-                 if l.strip() and not _binary_notice_of(l.rstrip("\r"), named)]
+        # Cut one CR only: ripgrep ends each row with the line end of the file (one
+        # CRLF, also added to a last line), and a CR before it is line text.
+        rows = [row[:-1] if row.endswith("\r") else row for row in rows]
+        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)]
         problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
