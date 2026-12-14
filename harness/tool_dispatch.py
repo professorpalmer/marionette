@@ -427,6 +427,64 @@ def _regex_pieces(pattern: str) -> "list[tuple[str, bool, bool]]":
     return out
 
 
+_POSIX_RANGES = {
+    "alnum": "0-9A-Za-z", "alpha": "A-Za-z", "ascii": "\x00-\x7f", "blank": "\t ",
+    "cntrl": "\x00-\x1f\x7f", "digit": "0-9", "graph": "!-~", "lower": "a-z", "print": " -~",
+    "punct": "!-/:-@[-`{-~", "space": "\t\n\x0b\x0c\r ", "upper": "A-Z", "word": "0-9A-Za-z_",
+    "xdigit": "0-9A-Fa-f",
+}
+
+
+def _posix_members(piece: str) -> str:
+    """Python class members for the ripgrep POSIX class *piece* ([:alpha:])."""
+    negated = piece.startswith("[:^")
+    spec = _POSIX_RANGES.get(piece[3 if negated else 2:-2])
+    if spec is None:
+        return re.escape(piece)
+    ranges, i = [], 0
+    while i < len(spec):
+        lo = hi = ord(spec[i])
+        if i + 2 < len(spec) and spec[i + 1] == "-":
+            hi = ord(spec[i + 2])
+            i += 3
+        else:
+            i += 1
+        ranges.append((lo, hi))
+    if negated:
+        ranges = _gaps(sorted(ranges))
+    return "".join("\\U%08x" % a if a == b else "\\U%08x-\\U%08x" % (a, b) for a, b in ranges)
+
+
+def _gaps(ranges: "list[tuple[int, int]]") -> "list[tuple[int, int]]":
+    """The code points that *ranges* (sorted) leave out."""
+    out, at = [], 0
+    for lo, hi in ranges:
+        if lo > at:
+            out.append((at, lo - 1))
+        at = max(at, hi + 1)
+    if at <= 0x10FFFF:
+        out.append((at, 0x10FFFF))
+    return out
+
+
+def _python_regex(pattern: str) -> str:
+    """The ripgrep (Rust) regex *pattern* in Python syntax: a POSIX class is its
+    ranges, and a nested class that is not negated joins its outer class."""
+    out, dropped = [], []
+    for text, _newline, in_class in _regex_pieces(pattern):
+        if in_class and text.startswith("[:"):
+            out.append(_posix_members(text))
+        elif in_class and text.startswith("["):
+            nested = bool(dropped) and not text.startswith("[^")
+            dropped.append(nested)
+            out.append(text[1:] if nested else text)
+        elif in_class and text == "]" and dropped:
+            out.append("" if dropped.pop() else "]")
+        else:
+            out.append(text)
+    return "".join(out)
+
+
 def _rg_escape(text: str) -> str:
     """*text* as a literal in a ripgrep (Rust) regex."""
     return "".join("\\" + ch if ch in "\\.+*?()|[]{}^$#&-~" else ch for ch in text)
@@ -584,6 +642,22 @@ def _format_match_lines(lines: list[str], max_results: int) -> str:
     return text
 
 
+def _text_encoding(head: bytes) -> Optional[str]:
+    """The text encoding of a file that starts with *head*, as ripgrep reads it:
+    UTF-16 with a byte order mark, else UTF-8 (BOM dropped). None for a binary
+    file (a NUL byte and no UTF-16 mark)."""
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    return None if b"\x00" in head else "utf-8-sig"
+
+
+def _open_text(file_path: str):
+    """*file_path* open as text in the encoding of :func:`_text_encoding`."""
+    with open(file_path, "rb") as f:
+        encoding = _text_encoding(f.read(2)) or "utf-8-sig"
+    return open(file_path, "r", encoding=encoding, errors="replace", newline="\n")
+
+
 def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
     """Yield text-file paths under ``root``, skipping vendor dirs and binaries."""
     if os.path.isfile(root):
@@ -591,7 +665,7 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
             return
         try:
             with open(root, "rb") as f:
-                if b"\x00" not in f.read(8000):
+                if _text_encoding(f.read(8000)):
                     yield root
         except Exception:
             pass
@@ -604,7 +678,7 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
                 continue
             try:
                 with open(file_path, "rb") as f:
-                    if b"\x00" in f.read(8000):
+                    if not _text_encoding(f.read(8000)):
                         continue
             except Exception:
                 continue
@@ -625,9 +699,9 @@ def _file_match_lines(
     """Return ``path:line: text`` rows for every match in one file."""
     rows: list[str] = []
     try:
-        # Split on LF only, as ripgrep and _read_line do, so a lone CR does not shift line numbers.
+        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
         # CRLF still reads as LF, so patterns match as before.
-        with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="\n") as f:
+        with _open_text(file_path) as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
                     # Search the line without its terminator, as ripgrep does. A
@@ -677,7 +751,7 @@ def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool,
     """Count the matches in one file as ``rg --count-matches`` does: each
     match on a line, and no empty match directly after a match (Rust regex)."""
     try:
-        with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="\n") as f:
+        with _open_text(file_path) as f:
             text = f.read()
     except Exception:
         return 0
@@ -1454,7 +1528,7 @@ class ToolDispatchMixin:
         try:
             # ripgrep --multiline anchors ^ and $ at each line.
             flags = (re.IGNORECASE if options.case_insensitive else 0) | (re.MULTILINE if multiline else 0)
-            compiled = re.compile(query, flags)
+            compiled = re.compile(_python_regex(query), flags)
         except re.error as e:
             return False, "invalid_arguments", f"Invalid regex pattern: {e}"
 
@@ -1537,7 +1611,7 @@ class ToolDispatchMixin:
             # The flags of the search: ^ and $ at each line in multi-line mode.
             flags = re.IGNORECASE | (re.MULTILINE if multiline else 0)
             try:
-                compiled = re.compile(query, flags)
+                compiled = re.compile(_python_regex(query), flags)
             except re.error:
                 compiled = re.compile(re.escape(query), flags)
         elif kind == PROBE_LITERAL:
