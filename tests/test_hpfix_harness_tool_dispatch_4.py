@@ -9,7 +9,6 @@ import pytest
 from harness.tool_dispatch import (
     ToolDispatchMixin,
     _file_match_lines,
-    _read_line,
     _restore_text_file,
 )
 
@@ -154,19 +153,3 @@ def test_multiline_match_row_cut_at_lf(tmp_path):
     path.write_bytes(b"xy\r\nneedle\n")
     rows = _file_match_lines(re.compile(r"xy\nneedle"), str(path), "a.txt", True)
     assert rows == ["a.txt:1: xy"]
-
-
-# _read_line strips only a CRLF terminator
-
-
-def test_read_line_keeps_lone_trailing_cr_on_last_line(tmp_path):
-    path = tmp_path / "f.txt"
-    path.write_bytes(b"a\nb\r")
-    assert _read_line(str(path), 2) == "b\r"
-
-
-def test_read_line_strips_crlf_terminator(tmp_path):
-    path = tmp_path / "f.txt"
-    path.write_bytes(b"a\r\nb\r\n")
-    assert _read_line(str(path), 1) == "a"
-    assert _read_line(str(path), 2) == "b"

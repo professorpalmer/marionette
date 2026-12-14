@@ -28,7 +28,7 @@ def factory(tmp_path, monkeypatch):
     monkeypatch.setattr('harness.plugin_registry.list_enabled_plugin_skills', lambda *_a, **_k: [])
     monkeypatch.setattr('harness.browser_auth.ensure_shared_browser_env', lambda: {})
     def make(sid='A'):
-        s = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
+        s = ConversationalSession(HarnessConfig(state_dir=str(tmp_path), driver='test-model'))
         s.harness_session_id = sid
         return s
     return make

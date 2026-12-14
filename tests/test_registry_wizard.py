@@ -188,7 +188,8 @@ def test_registry_recommend_endpoint(test_server):
     assert "pilot" in data
     assert "pilot_driver" in data
     assert data["pilot"] == data["pilot_driver"]
-    assert data["pilot_driver"] in {"qwen3-coder-30b", "glm-4.7-flash"}
+    # No compiled-in default since ed62020c: "" when no candidate model runs.
+    assert data["pilot_driver"] in {"", "glm-4.7-flash"}
     assert "roles" in data
     assert isinstance(data["roles"], dict)
     assert "explore" in data["roles"]

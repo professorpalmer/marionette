@@ -89,7 +89,14 @@ class Session:
             self.driver = reg.build(self.config.driver, reach=self.config.reach)
         except Exception:
             from . import providers as _prov
-            self.driver = _prov.build_pilot(self.config.driver)
+            try:
+                self.driver = _prov.build_pilot(self.config.driver)
+            except _prov.ProviderError as exc:
+                if self.config.driver.strip():
+                    raise
+                # No model picked yet: the app must still start.
+                from pmharness.drivers.unavailable import UnavailablePilotDriver
+                self.driver = UnavailablePilotDriver("", str(exc))
         # Propagate repo/adapter to env so the bridge's execute_intent picks them
         # up. Real analysis requires BOTH a repo and the openai adapter.
         # Do not clobber a different live workspace (deferred multi-session).

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -134,15 +135,48 @@ def _candidate_names(path: str) -> List[str]:
     return [name for name in names if name]
 
 
+@functools.lru_cache(maxsize=512)
+def _pattern_regex(pattern: str) -> "re.Pattern[str]":
+    """*pattern* (a saved form) as one regex, without case. A ``**`` part
+    matches any folders, also none: ``**/.env`` holds ``.env``, ``a/**/b``
+    holds ``a/b``, and ``secrets/**`` holds the folder ``secrets`` (a literal
+    folder name only). Other
+    parts read as fnmatch reads them (``*`` also crosses ``/``)."""
+    parts = []
+    for part in pattern.split("/"):
+        if not (part == "**" and parts and parts[-1] == "**"):
+            parts.append(part)
+    out, sep = [], False
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        if part != "**":
+            out.append(("/" if sep else "") + _fnmatch_body(part))
+            sep = True
+        elif i == 0:
+            out.append(".*" if last else "(?:.*/)?")
+        else:
+            # A literal folder name also matches the folder itself. A glob
+            # folder part ("secrets**/") must not match a file such as secrets.py.
+            itself = last and not _GLOB_SPECIAL.search(parts[i - 1])
+            out.append(("(?:/.*)?" if itself else "/.*") if last else "/(?:.*/)?")
+            sep = False
+    return re.compile("".join(out), re.DOTALL | re.IGNORECASE)
+
+
+def _fnmatch_body(part: str) -> str:
+    """The regex that fnmatch builds for *part*, without its wrapper."""
+    m = re.fullmatch(r"\(\?s:(.*)\)\\[Zz]", fnmatch.translate(part), re.DOTALL)
+    return m.group(1) if m else re.escape(part)
+
+
 def pattern_matches(path: str, pattern: str) -> bool:
     try:
         compiled = normalize_pattern(pattern)
     except ValueError:
         return False
+    regex = _pattern_regex(compiled)
     for name in _candidate_names(path):
-        if fnmatch.fnmatch(name, compiled):
-            return True
-        if fnmatch.fnmatch(name.lower(), compiled.lower()):
+        if regex.fullmatch(name):
             return True
         if not _GLOB_SPECIAL.search(compiled) and (
             name == compiled or name.endswith("/" + compiled)
@@ -164,4 +198,14 @@ def forbidden_reason(path: str, patterns: Iterable[str]) -> Optional[str]:
 
 
 def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
-    return forbidden_reason(path, load_forbidden_patterns(state_dir))
+    """Deny text for *path*, or for the file a link at *path* points to: a link
+    with a harmless name must not open a forbidden file."""
+    patterns = load_forbidden_patterns(state_dir)
+    reason = forbidden_reason(path, patterns)
+    if reason or not path:
+        return reason
+    try:
+        real = os.path.realpath(os.path.expanduser(str(path)))
+    except (OSError, ValueError):
+        return None
+    return forbidden_reason(real, patterns) if real != os.path.abspath(os.path.expanduser(str(path))) else None

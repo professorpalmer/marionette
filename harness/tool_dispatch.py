@@ -16,15 +16,17 @@ methods via inheritance.
 callers keep working.
 """
 
+import base64
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
@@ -301,11 +303,18 @@ def _normalize_result_path(line: str) -> str:
 # this many characters, around the first match on the line.
 _SEARCH_LINE_CAP = 500
 _RG_CLIP_MARK = " [... omitted end of long line]"
-_RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
+_RG_LINE_NUMBER = re.compile(r":(\d+):")
+_RG_BINARY_NOTICE = re.compile(r": binary file matches \(found \".*\" byte around offset \d+\)$")
+
+
+def _binary_notice_of(row: str, named: "set[str]") -> bool:
+    """True when *row* is the ripgrep notice for a binary file in *named*."""
+    m = _RG_BINARY_NOTICE.search(row)
+    return bool(m) and row[:m.start()] in named
 _MAX_WINDOWED_ROWS = 50
 
 
-def _match_window(line: str, compiled: "re.Pattern[str]", span: Optional[tuple] = None) -> str:
+def _match_window(line: str, compiled: "Optional[re.Pattern[str]]", span: Optional[tuple] = None) -> str:
     """*line* cut to ``_SEARCH_LINE_CAP`` characters around its first match,
     or around *span* (start, width) when the caller knows where it is."""
     if len(line) <= _SEARCH_LINE_CAP:
@@ -322,24 +331,227 @@ def _match_window(line: str, compiled: "re.Pattern[str]", span: Optional[tuple] 
     return head + line[start:end] + tail
 
 
-def _read_line(file_path: str, line_num: int) -> Optional[str]:
-    try:
-        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
-            for n, line in enumerate(f, 1):
-                if n == line_num:
-                    # Strip one terminator only; a CR before a CRLF is content.
-                    if line.endswith("\n"):
-                        line = line[:-1]
-                        return line[:-1] if line.endswith("\r") else line
-                    return line
-    except OSError:
+def _rg_json_text(field: Any, raw: bool = False) -> Any:
+    """The value of a ripgrep --json text field: ``{"text": ...}`` or base64
+    ``{"bytes": ...}``. Bytes when *raw*, else text. None when absent."""
+    if not isinstance(field, dict):
         return None
+    if isinstance(field.get("text"), str):
+        return field["text"].encode("utf-8", "surrogatepass") if raw else field["text"]
+    if isinstance(field.get("bytes"), str):
+        try:
+            data = base64.b64decode(field["bytes"])
+        except ValueError:
+            return None
+        return data if raw else data.decode("utf-8", "replace")
     return None
 
 
 # ripgrep ends this line at the colon. A path error puts more text after it.
-_RG_REGEX_ERROR = re.compile(r"(?m)(?:^|: )(?:rg: )?regex parse error:\s*$")
+# A `\n` in a pattern without --multiline gives its own message.
+_RG_REGEX_ERROR = re.compile(
+    r"(?m)(?:(?:^|: )(?:rg: )?regex parse error:\s*$|(?:^|: )(?:rg: )?the literal \"\\n\" is not allowed in a regex$)")
+
+
+def _rg_query(query: str, fixed: bool) -> "tuple[list, str]":
+    """ripgrep flags and pattern for *query*, as plain text when *fixed*."""
+    from .search_hints import is_multiline_query
+
+    # A query containing newlines can only match across lines. Each newline
+    # also matches a CRLF break, as in the Python engine.
+    if fixed:
+        if not is_multiline_query(query):
+            return ["--fixed-strings"], query
+        return ["--multiline"], r"\r?\n".join(_rg_escape(x) for x in query.split("\n"))
+    pieces = _regex_pieces(query)
+    if not any(newline for _text, newline, _in_class in pieces):
+        return [], query
+    # A newline in a character class stays one character: `[\n]`, not `[(?:\r?\n)]`.
+    return ["--multiline"], "".join(
+        r"(?:\r?\n)" if newline and not in_class else text for text, newline, in_class in pieces)
+
+
+def _regex_spans_lines(query: str) -> bool:
+    """True when the regex *query* can match a newline, also in a class.
+
+    ripgrep refuses each such pattern without --multiline (probed with rg 15.2).
+    """
+    return any(newline for _text, newline, _in_class in _regex_pieces(query))
+
+
+# A newline as a ripgrep (Rust regex) escape: \n, a backslash before a typed
+# newline, or its code as \x0A, \x{A}, \u000A, \u{A}, \U0000000A or \U{A}.
+_RG_NEWLINE_ESCAPE = re.compile(r"\\(?:n|\n|x0[aA]|u000[aA]|U0000000[aA]|[xuU]\{0*[aA]\})")
+# A POSIX class inside a class, such as [:digit:] or [:^space:].
+_RG_POSIX_CLASS = re.compile(r"\[:\^?[a-z]+:\]")
+_RG_BRACED_ESCAPE = re.compile(r"\\[xuU]\{[0-9a-fA-F]{1,8}\}")
+
+
+def _python_escape(text: str) -> str:
+    """A braced Rust code point escape (\\x{41}) as a Python escape."""
+    if _RG_BRACED_ESCAPE.fullmatch(text):
+        return "\\U%08x" % int(text[3:-1], 16)
+    return text
+
+
+def _regex_pieces(pattern: str) -> "list[tuple[str, bool, bool]]":
+    """The ripgrep regex *pattern* in pieces: (text, is a newline, inside a class).
+
+    An escape is one piece. Classes nest, as in the Rust regex syntax: a
+    ``[`` inside a class opens a class, except in a POSIX class. A ``]``
+    directly after ``[`` or ``[^`` is a member.
+    """
+    out: list = []
+    depth, i = 0, 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\":
+            m = _RG_NEWLINE_ESCAPE.match(pattern, i)
+            braced = None if m else _RG_BRACED_ESCAPE.match(pattern, i)
+            text = (m or braced).group(0) if (m or braced) else pattern[i:i + 2]
+            out.append((text, bool(m), depth > 0))
+            i += len(text)
+            continue
+        posix = _RG_POSIX_CLASS.match(pattern, i) if depth else None
+        if posix:
+            out.append((posix.group(0), False, True))
+            i = posix.end()
+            continue
+        if ch == "[":
+            depth += 1
+            start = i
+            i += 1
+            if pattern.startswith("^", i):
+                i += 1
+            if pattern.startswith("]", i):
+                i += 1
+            out.append((pattern[start:i], False, True))
+            continue
+        if ch == "]" and depth:
+            depth -= 1
+            out.append((ch, False, True))
+        else:
+            out.append((ch, ch == "\n", depth > 0))
+        i += 1
+    return out
+
+
+_POSIX_RANGES = {
+    "alnum": "0-9A-Za-z", "alpha": "A-Za-z", "ascii": "\x00-\x7f", "blank": "\t ",
+    "cntrl": "\x00-\x1f\x7f", "digit": "0-9", "graph": "!-~", "lower": "a-z", "print": " -~",
+    "punct": "!-/:-@[-`{-~", "space": "\t\n\x0b\x0c\r ", "upper": "A-Z", "word": "0-9A-Za-z_",
+    "xdigit": "0-9A-Fa-f",
+}
+
+
+def _posix_members(piece: str) -> str:
+    """Python class members for the ripgrep POSIX class *piece* ([:alpha:])."""
+    negated = piece.startswith("[:^")
+    spec = _POSIX_RANGES.get(piece[3 if negated else 2:-2])
+    if spec is None:
+        return re.escape(piece)
+    ranges, i = [], 0
+    while i < len(spec):
+        lo = hi = ord(spec[i])
+        if i + 2 < len(spec) and spec[i + 1] == "-":
+            hi = ord(spec[i + 2])
+            i += 3
+        else:
+            i += 1
+        ranges.append((lo, hi))
+    if negated:
+        ranges = _gaps(sorted(ranges))
+    return "".join("\\U%08x" % a if a == b else "\\U%08x-\\U%08x" % (a, b) for a, b in ranges)
+
+
+def _gaps(ranges: "list[tuple[int, int]]") -> "list[tuple[int, int]]":
+    """The code points that *ranges* (sorted) leave out."""
+    out, at = [], 0
+    for lo, hi in ranges:
+        if lo > at:
+            out.append((at, lo - 1))
+        at = max(at, hi + 1)
+    if at <= 0x10FFFF:
+        out.append((at, 0x10FFFF))
+    return out
+
+
+def _python_regex(pattern: str) -> str:
+    """The ripgrep (Rust) regex *pattern* in Python syntax, for the fallback
+    without ripgrep. It reads a subset: a POSIX class is its ranges, nested
+    classes are their union, a named group ``(?<name>`` is ``(?P<name>``,
+    ``\\z`` is ``\\Z``, and a braced escape (``\\x{41}``) is a Python escape.
+    Class set operations (``&&``, ``--``, ``~~``) and Unicode classes
+    (``\\p``, ``\\P``) need ripgrep: they raise ``re.error`` with that note."""
+    out = []
+    pieces = _regex_pieces(pattern)
+    for at, (text, _newline, in_class) in enumerate(pieces):
+        if text[:2] in ("\\p", "\\P"):
+            raise re.error(_NEEDS_RIPGREP % text)
+        pair = text + (pieces[at + 1][0] if at + 1 < len(pieces) else "")
+        if in_class and pair in ("&&", "--", "~~") and pieces[at + 1][2]:
+            raise re.error(_NEEDS_RIPGREP % pair)
+    at = 0
+    while at < len(pieces):
+        text, _newline, in_class = pieces[at]
+        if in_class and text.startswith("[") and not text.startswith("[:"):
+            negated, members, units, at = _class_parts(pieces, at)
+            out.append(_python_class(negated, members, units))
+            continue
+        if not in_class and text == "\\z":
+            text = "\\Z"
+        elif text.startswith("\\"):
+            text = _python_escape(text)
+        elif (not in_class and text == "<" and at >= 2 and [p[0] for p in pieces[at - 2:at]] == ["(", "?"]
+              and at + 1 < len(pieces) and pieces[at + 1][0] not in ("=", "!")):
+            text = "P<"
+        out.append(text)
+        at += 1
+    return "".join(out)
+
+
+_NEEDS_RIPGREP = "%s needs ripgrep: the Python fallback does not read it"
+
+
+def _class_parts(pieces: list, at: int) -> tuple:
+    """The class that opens at ``pieces[at]``: (negated, Python members, units,
+    index after its ``]``). Each nested class is a unit: a one-character Python
+    regex of its own, so its text never joins the outer members (a nested "-"
+    must not make a range)."""
+    opener = pieces[at][0]
+    negated = opener.startswith("[^")
+    members = ["\\]"] if opener.endswith("]") and len(opener) > (2 if negated else 1) else []
+    units: list = []
+    at += 1
+    while at < len(pieces):
+        text = pieces[at][0]
+        if text == "]":
+            return negated, "".join(members), units, at + 1
+        if text.startswith("[:"):
+            members.append(_posix_members(text))
+            at += 1
+        elif text.startswith("["):
+            inner_negated, inner_members, inner_units, at = _class_parts(pieces, at)
+            units.append(_python_class(inner_negated, inner_members, inner_units))
+        else:
+            # A nested class breaks the members: a "-" next to one is a literal.
+            near = pieces[at - 1][0] == "]" or (at + 1 < len(pieces) and pieces[at + 1][0].startswith("[")
+                                                and not pieces[at + 1][0].startswith("[:"))
+            members.append("\\-" if text == "-" and near else _python_escape(text))
+            at += 1
+    return negated, "".join(members), units, at
+
+
+def _python_class(negated: bool, members: str, units: list) -> str:
+    """One Python regex for a class: its members, or any of its units. A
+    negated class with units matches a character that none of them matches."""
+    if members.startswith("^"):
+        members = "\\" + members  # A "^" first is a member, not a negation.
+    if not units:
+        return "[" + ("^" if negated else "") + members + "]"
+    if not negated:
+        return "(?:" + "|".join((["[" + members + "]"] if members else []) + units) + ")"
+    return "(?:" + "".join("(?!" + unit + ")" for unit in units) + ("[^" + members + "]" if members else "(?s:.)") + ")"
 
 
 def _rg_escape(text: str) -> str:
@@ -362,6 +574,45 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
     """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
     ``**/`` also matches no folder, ``[...]`` is a class, ``{a,b}`` is either."""
     return re.compile(_glob_body(glob) + r"\Z")
+
+
+def _inside(rel: str) -> bool:
+    """True when the relative path *rel* does not leave its root."""
+    return rel != ".." and not rel.startswith(".." + os.sep)
+
+
+def _glob_keeps(glob: Optional[str]) -> "Callable[[str], bool]":
+    """``keeps(rel_path)``: True when the search glob keeps the file. A leading
+    ! excludes, as ripgrep reads it. A slash anchors the glob at the
+    repository root. A trailing / names folders only."""
+    if not glob:
+        return lambda rel_path: True
+    exclude = glob.startswith("!")
+    body = glob[1:] if exclude else glob
+    folders_only = len(body) > 1 and body.endswith("/")
+    if folders_only:
+        body = body[:-1]
+    # A slash anywhere, also in a brace choice, anchors at the root (probed with rg 15.2).
+    anchored = "/" in body
+    glob_re = _glob_regex(body[1:] if body.startswith("/") else body)
+    return lambda rel_path: exclude != _glob_hits(glob_re, rel_path, anchored, exclude, folders_only)
+
+
+def _glob_hits(
+    glob_re: "re.Pattern[str]", rel_path: str, anchored: bool, folders: bool, folders_only: bool = False,
+) -> bool:
+    """True when the glob matches *rel_path*, or with *folders* one of its folders.
+
+    As ripgrep reads it (probed with rg 15.2): an exclude glob that names a
+    folder drops the whole folder, and an include glob matches files only.
+    A glob with a trailing / (*folders_only*) never matches a file.
+    A glob that is not anchored also matches the last name of a path.
+    """
+    parts = rel_path.split("/")
+    ends = range(1, len(parts) + 1) if folders else [len(parts)]
+    names = ["/".join(parts[:end]) for end in ends if not (folders_only and end == len(parts))]
+    return any(glob_re.match(name) or (not anchored and glob_re.match(name.rsplit("/", 1)[-1]))
+               for name in names)
 
 
 def _brace_end(glob: str, start: int) -> int:
@@ -415,7 +666,9 @@ def _glob_body(glob: str) -> str:
             out.append("(?:.*/)?")
             i += 3
         elif glob.startswith("**", i):
-            out.append(".*")
+            # Only a whole path part `**` crosses folders. Else it is `*` (probed with rg 15.2).
+            whole = (i == 0 or glob[i - 1] == "/") and i + 2 == len(glob)
+            out.append(".*" if whole else "[^/]*")
             i += 2
         elif glob[i] == "*":
             out.append("[^/]*")
@@ -428,14 +681,16 @@ def _glob_body(glob: str) -> str:
             body = glob[i + 1:close]
             body = body.replace("\\", "\\\\")
             if body.startswith(("!", "^")):
-                # A negated class stays in one path part. A leading ] stays first.
-                rest = body[1:]
-                body = "^" + (rest[:1] + "/" + rest[1:] if rest.startswith("]") else "/" + rest)
-            out.append("[" + body + "]")
+                # A negated class stays in one path part. A "/" member could join a range.
+                out.append("(?!/)[^" + body[1:] + "]")
+            else:
+                out.append("[" + body + "]")
             i = close + 1
         elif glob[i] == "{" and _brace_end(glob, i) > 0:
             close = _brace_end(glob, i)
-            out.append("(?:" + "|".join(_glob_body(alt) for alt in _split_alternatives(glob[i + 1:close])) + ")")
+            # ripgrep drops an empty choice: `a{b,}` is only `ab` (probed with rg 15.2).
+            choices = [alt for alt in _split_alternatives(glob[i + 1:close]) if alt]
+            out.append("(?:" + "|".join(_glob_body(alt) for alt in choices) + ")")
             i = close + 1
         else:
             out.append(re.escape(glob[i]))
@@ -456,6 +711,22 @@ def _format_match_lines(lines: list[str], max_results: int) -> str:
     return text
 
 
+def _text_encoding(head: bytes) -> Optional[str]:
+    """The text encoding of a file that starts with *head*, as ripgrep reads it:
+    UTF-16 with a byte order mark, else UTF-8 (BOM dropped). None for a binary
+    file (a NUL byte and no UTF-16 mark)."""
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "utf-16"
+    return None if b"\x00" in head else "utf-8-sig"
+
+
+def _open_search_text(file_path: str):
+    """*file_path* open as text in the encoding of :func:`_text_encoding`."""
+    with open(file_path, "rb") as f:
+        encoding = _text_encoding(f.read(2)) or "utf-8-sig"
+    return open(file_path, "r", encoding=encoding, errors="replace", newline="\n")
+
+
 def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
     """Yield text-file paths under ``root``, skipping vendor dirs and binaries."""
     if os.path.isfile(root):
@@ -463,7 +734,7 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
             return
         try:
             with open(root, "rb") as f:
-                if b"\x00" not in f.read(8000):
+                if _text_encoding(f.read(8000)):
                     yield root
         except Exception:
             pass
@@ -476,11 +747,15 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
                 continue
             try:
                 with open(file_path, "rb") as f:
-                    if b"\x00" in f.read(8000):
+                    if not _text_encoding(f.read(8000)):
                         continue
             except Exception:
                 continue
             yield file_path
+
+
+# A carriage return in a Python regex: typed, or as an escape.
+_CR_IN_QUERY = re.compile(r"\r|\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15|[xuU]\{0*[dD]\})")
 
 
 def _file_match_lines(
@@ -488,23 +763,32 @@ def _file_match_lines(
     file_path: str,
     rel_path: str,
     multiline: bool,
+    keep_cr: bool = False,
 ) -> list[str]:
     """Return ``path:line: text`` rows for every match in one file."""
     rows: list[str] = []
     try:
-        # Split on LF only, as ripgrep and _read_line do, so a lone CR does not shift line numbers.
+        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
         # CRLF still reads as LF, so patterns match as before.
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
+        with _open_search_text(file_path) as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
-                    # Search the line without its terminator, as ripgrep does.
-                    if line.endswith("\n"):
-                        line = line[:-2] if line.endswith("\r\n") else line[:-1]
-                    if compiled.search(line):
-                        line_text = _match_window(line, compiled)
-                        rows.append(f"{rel_path}:{line_num}: {line_text}")
+                    # Search the line without its terminator, as ripgrep does. A
+                    # query that names a CR (*keep_cr*) searches the CR of a CRLF.
+                    ends = line.endswith("\n")
+                    if ends:
+                        line = line[:-1]
+                    shown = line[:-1] if ends and line.endswith("\r") else line
+                    m = compiled.search(line if keep_cr else shown)
+                    if m:
+                        span = (min(m.start(), len(shown)), max(0, min(m.end(), len(shown)) - m.start()))
+                        rows.append(f"{rel_path}:{line_num}: {_match_window(shown, compiled, span)}")
                 return rows
-            text = f.read().replace("\r\n", "\n")
+            # A newline also matches a CRLF break, as with ripgrep. A query
+            # that names a CR (*keep_cr*) reads the text as it is.
+            text = f.read()
+            if not keep_cr:
+                text = text.replace("\r\n", "\n")
     except Exception:
         return []
 
@@ -524,10 +808,39 @@ def _file_match_lines(
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]
+        if keep_cr and line_end >= 0 and whole.endswith("\r"):
+            whole = whole[:-1]  # The CR of a CRLF break. Other CRs are line text, as with ripgrep.
         # A multi-line pattern cannot match inside one line: give the window its place.
         span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
         rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
     return rows
+
+
+def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool, keep_cr: bool) -> int:
+    """Count the matches in one file as ``rg --count-matches`` does: each
+    match on a line, and no empty match directly after a match (Rust regex)."""
+    try:
+        with _open_search_text(file_path) as f:
+            text = f.read()
+    except Exception:
+        return 0
+    if not keep_cr:
+        text = text.replace("\r\n", "\n")
+    # No line follows the last newline, and an empty file has no line.
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    found = 0
+    for part in ([text] if lines else []) if multiline else lines:
+        last_end = -1
+        for m in compiled.finditer(part):
+            if m.start() == m.end() == last_end:
+                continue
+            if multiline and m.start() == len(part) and part.endswith("\n"):
+                break  # An empty match after the last newline is on no line.
+            found += 1
+            last_end = m.end()
+    return found
 
 
 def _sum_ripgrep_counts(output: str) -> int:
@@ -627,7 +940,9 @@ class ToolDispatchMixin:
         if sealed:
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
-        return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
+        # A UTF-16 byte order mark selects UTF-16, as for search (_text_encoding).
+        encoding = "utf-16" if head.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+        return open_regular_file(target_path, "r", encoding=encoding, errors="replace")
 
     def _do_read_file(self, act: PilotAction) -> tuple[bool, str, str]:
         if is_internal_uri(act.path):
@@ -1055,8 +1370,12 @@ class ToolDispatchMixin:
     def _append_forbidden_search_globs(self, cmd: list) -> None:
         from .privacy_paths import load_forbidden_patterns
 
+        # --iglob: the privacy check matches a forbidden path without case.
+        # It also matches each tail of a path, so `secrets/**` is also `**/secrets/**`.
         for pattern in load_forbidden_patterns(getattr(self, "state_dir", None)):
-            cmd.extend(["--glob", "!" + pattern])
+            cmd.extend(["--iglob", "!" + pattern])
+            if "/" in pattern and not pattern.startswith(("**/", "/")):
+                cmd.extend(["--iglob", "!**/" + pattern])
 
     def _search_matching_lines(
         self, query: str, paths: list[str], max_results: int,
@@ -1096,21 +1415,22 @@ class ToolDispatchMixin:
         Exit 2 with matches is a partial search (an unreadable folder, a broken
         link): the matches stay, and ``note`` names what ripgrep could not read.
         """
-        from .search_hints import is_multiline_query
-
+        # ripgrep does not apply --glob to a file that a path names. The Python engine does.
+        keeps = _glob_keeps(options.glob)
+        kept = [p for p in paths if not self._is_repo_file(p) or keeps(self._repo_rel(p))]
+        if paths and not kept:
+            return True, "success", [], ""
+        paths = kept
         # --crlf: $ matches before a CRLF ending, as in the Python engine.
-        cmd = [rg_path, "--line-number", "--with-filename", "--no-heading", "--color=never",
-               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview", "--crlf"]
-        multiline = is_multiline_query(query)
-        pattern = query
-        if multiline:
-            # A query containing newlines can only match across lines. Each
-            # newline also matches a CRLF break, as in the Python engine.
-            cmd.append("--multiline")
-            pieces = query.split("\n")
-            pattern = r"\r?\n".join(_rg_escape(x) for x in pieces) if fixed else r"(?:\r?\n)".join(pieces)
-        elif fixed:
-            cmd.append("--fixed-strings")
+        # --no-config: a RIPGREP_CONFIG_PATH file of the user must not change
+        # the output that the parser below reads.
+        cmd = [rg_path, "--no-config", "--line-number", "--with-filename", "--no-heading", "--color=never",
+               f"--max-columns={_SEARCH_LINE_CAP}", "--max-columns-preview"]
+        # --crlf refuses a query that names a CR (probed with rg 15.2). Such a query reads the CR as it is.
+        crlf = [] if _CR_IN_QUERY.search(query) else ["--crlf"]
+        cmd += crlf
+        flags, pattern = _rg_query(query, fixed)
+        cmd += flags
         if options.case_insensitive:
             cmd.append("--ignore-case")
         if options.glob:
@@ -1127,7 +1447,6 @@ class ToolDispatchMixin:
                 cwd=self.config.repo,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", errors="replace",
                 timeout=20,
             )
         except subprocess.TimeoutExpired:
@@ -1135,16 +1454,27 @@ class ToolDispatchMixin:
         except Exception:
             return None
 
+        # Bytes, not text=True: universal newlines would split a row at a lone CR.
+        stdout = (p.stdout or b"").decode("utf-8", "replace")
+        stderr = (p.stderr or b"").decode("utf-8", "replace")
         # Split on newlines only: splitlines() also breaks a row at a form feed.
-        rows = (p.stdout or "").split("\n")
-        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
-        problems = [l.strip() for l in (p.stderr or "").splitlines() if l.strip()]
+        rows = stdout.split("\n")
+        # A path that names a binary file gives a notice, not a match (a folder
+        # search skips such files). The Python engine skips them too.
+        named = {p if p else "." for p in paths}
+        # Cut one CR only: ripgrep ends each row with the line end of the file (one
+        # CRLF, also added to a last line), and a CR before it is line text.
+        rows = [row[:-1] if row.endswith("\r") else row for row in rows]
+        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)]
+        problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
-            detail = "\n".join(problems) or (p.stdout or "").strip()
+            detail = "\n".join(problems) or stdout.strip()
             return False, "exception", f"ripgrep failed with code {p.returncode}: {detail}", ""
-        if not multiline and not options.files_only:
-            lines = self._window_clipped_rows(lines, query, paths, options, fixed)
+        if not options.files_only:
+            lines = self._window_clipped_rows(lines, cmd[:1] + ["--no-config", "--json"] + crlf + flags
+                                              + (["--ignore-case"] if options.case_insensitive else [])
+                                              + ["-e", pattern, "--"])
         note = ""
         if p.returncode == 2:
             shown = "\n".join(problems[:5])
@@ -1152,32 +1482,108 @@ class ToolDispatchMixin:
             note = f"(Search incomplete: ripgrep could not read some paths.)\n{shown}{more}"
         return True, "success", lines, note
 
-    def _window_clipped_rows(
-        self, lines: list[str], query: str, paths: list[str],
-        options: SearchOptions, fixed: bool,
-    ) -> list[str]:
+    def _window_clipped_rows(self, lines: list[str], search: list[str]) -> list[str]:
         """Show the match on a line that ripgrep cut at the column cap.
 
         ripgrep keeps the first columns, so a match further in was not shown.
+        *search* is the ripgrep command up to its paths. It runs again with
+        --json on the files of the cut rows and gives the span of each match,
+        so no second regex engine reads the query.
         """
-        try:
-            compiled = re.compile(re.escape(query) if fixed else query,
-                                  re.IGNORECASE if options.case_insensitive else 0)
-        except re.error:
-            return lines
-        out: list[str] = []
-        budget = _MAX_WINDOWED_ROWS
-        for row in lines:
-            m = _RG_MATCH_ROW.match(row) if budget and row.endswith(_RG_CLIP_MARK) else None
-            full = None
-            if m:
-                full = _read_line(self._absolute_repo_path(m.group(1)), int(m.group(2)))
-            if full is None or not compiled.search(full):
-                out.append(row)
+        clipped: dict = {}
+        files: set = set()
+        for index, row in enumerate(lines):
+            if not row.endswith(_RG_CLIP_MARK) or len(clipped) >= _MAX_WINDOWED_ROWS:
                 continue
-            budget -= 1
-            out.append(f"{m.group(0)}{_match_window(full, compiled)}")
+            # A path can hold ":<digits>:". Each split whose path is a file is a candidate.
+            splits = [(row[:m.end()], row[:m.start()], int(m.group(1))) for m in _RG_LINE_NUMBER.finditer(row)]
+            splits = [split for split in splits if self._is_repo_file(split[1])]
+            if splits:
+                clipped[index] = splits
+                files.update(path for _head, path, _num in splits)
+        if not clipped:
+            return lines
+        spans = self._rg_match_spans(search, sorted(files))
+        out = list(lines)
+        for index, splits in clipped.items():
+            for head, path, line_num in splits:
+                found = spans.get((path, line_num))
+                if found:
+                    line, at, width = found
+                    out[index] = head + _match_window(line, None, (at, width))
+                    break
         return out
+
+    def _repo_rel(self, path: str) -> str:
+        """*path* relative to the repository, with forward slashes."""
+        # The path as given, against the root and then its real path. A link above
+        # or at the root must not give a "../" path. A ".." after a linked folder
+        # goes where the OS goes, so such a path uses the real folder only. The
+        # last name is never resolved: a file that is a link keeps its own name.
+        target = self._absolute_repo_path(path)
+        root = self.config.repo
+        dotdot = ".." in target.replace(os.sep, "/").split("/")
+        if not dotdot:
+            rel = os.path.relpath(target, root)
+            if _inside(rel):
+                return rel.replace(os.sep, "/")
+        real_root = os.path.realpath(root)
+        real_target = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
+        pairs = ((real_target, real_root),) if dotdot else ((target, real_root), (real_target, real_root))
+        rels = [os.path.relpath(t, r) for t, r in pairs]
+        return next((r for r in rels if _inside(r)), rels[0]).replace(os.sep, "/")
+
+    def _is_repo_file(self, path: str) -> bool:
+        try:
+            return os.path.isfile(self._absolute_repo_path(path))
+        except Exception:
+            return False
+
+    def _rg_match_spans(self, search: list[str], files: list[str]) -> dict:
+        """``(path, line number) -> (line, start, width)``: the first match on
+        each line of *files*, in characters of the line as ripgrep read it
+        (a BOM dropped, UTF-16 decoded). Empty when ripgrep fails."""
+        try:
+            p = subprocess.run(search + files, cwd=self.config.repo, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=20)
+        except Exception:
+            return {}
+        spans: dict = {}
+        for raw_event in (p.stdout or b"").split(b"\n"):
+            try:
+                event = json.loads(raw_event)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "match":
+                continue
+            data = event.get("data") or {}
+            path = _rg_json_text(data.get("path"))
+            text = _rg_json_text(data.get("lines"), raw=True)
+            if path is None or text is None or not isinstance(data.get("line_number"), int):
+                continue
+            path = _normalize_result_path(path + ":")[:-1]
+            line_start = 0
+            pieces = text.split(b"\n")
+            if len(pieces) > 1 and not pieces[-1]:
+                pieces.pop()  # The text ends with its newline: no line follows.
+            for offset, line in enumerate(pieces):
+                line_end = line_start + len(line)
+                key = (path, data["line_number"] + offset)
+                for sub in data.get("submatches") or []:
+                    start, end = sub.get("start"), sub.get("end")
+                    if key in spans or not isinstance(start, int) or not isinstance(end, int):
+                        continue
+                    # The line holds its text and its newline. An empty match holds no newline.
+                    if line_start <= start <= line_end if start == end else start <= line_end and end > line_start:
+                        at = max(start, line_start)
+                        # --crlf: the CR of a CRLF break is not line text. A last CR with no newline is.
+                        breaks = offset < len(pieces) - 1 or text.endswith(b"\n")
+                        shown = line_end - 1 if breaks and line.endswith(b"\r") else line_end
+                        spans[key] = (text[line_start:shown].decode("utf-8", "replace"),
+                                      len(text[line_start:min(at, shown)].decode("utf-8", "replace")),
+                                      len(text[min(at, shown):min(end, shown)].decode("utf-8", "replace")))
+                line_start = line_end + 1
+        return spans
 
     def _python_matching_lines(
         self, query: str, paths: list[str], max_results: int,
@@ -1187,15 +1593,13 @@ class ToolDispatchMixin:
         from .search_hints import is_multiline_query
 
         # A leading ! excludes, as ripgrep reads it.
-        glob = options.glob or ""
-        exclude = glob.startswith("!")
-        glob_re = _glob_regex(glob[1:] if exclude else glob) if glob else None
+        keeps = _glob_keeps(options.glob)
 
-        multiline = is_multiline_query(query)
+        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         try:
             # ripgrep --multiline anchors ^ and $ at each line.
             flags = (re.IGNORECASE if options.case_insensitive else 0) | (re.MULTILINE if multiline else 0)
-            compiled = re.compile(query, flags)
+            compiled = re.compile(_python_regex(query), flags)
         except re.error as e:
             return False, "invalid_arguments", f"Invalid regex pattern: {e}"
 
@@ -1206,9 +1610,10 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if glob_re and exclude == bool(glob_re.match(rel_path) or glob_re.match(os.path.basename(rel_path))):
+                if options.glob and not keeps(self._repo_rel(file_path)):
                     continue
-                rows = _file_match_lines(compiled, file_path, rel_path, multiline)
+                rows = _file_match_lines(compiled, file_path, rel_path, multiline,
+                                         bool(_CR_IN_QUERY.search(query)))
                 if options.files_only:
                     rows = rows[:1] and [rel_path]
                 matches.extend(rows)
@@ -1232,23 +1637,25 @@ class ToolDispatchMixin:
             PROBE_CASE_INSENSITIVE,
             PROBE_HIDDEN,
             PROBE_LITERAL,
-            is_multiline_query,
         )
 
-        cmd = [rg_path, "--count-matches", "--no-heading", "--color=never"]
+        # Same --crlf and query form as the main search, so a probe counts
+        # what the main search would find with the one changed option.
+        cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never"]
+        cmd += [] if _CR_IN_QUERY.search(query) else ["--crlf"]
         if kind == PROBE_CASE_INSENSITIVE:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
             # .git is hidden but is never what the pilot meant to search.
             cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
-        elif kind == PROBE_LITERAL:
-            cmd.append("-F")
-        else:
+        elif kind != PROBE_LITERAL:
             return 0
-        if is_multiline_query(query):
-            cmd.append("--multiline")
         self._append_forbidden_search_globs(cmd)
-        cmd += ["-e", query, "--"] + [p if p else "." for p in paths]
+        tail = ["--"] + [p if p else "." for p in paths]
+
+        def with_query(fixed: bool) -> list:
+            flags, pattern = _rg_query(query, fixed)
+            return cmd + flags + ["-e", pattern] + tail
 
         def run(argv: list) -> Any:
             return subprocess.run(
@@ -1260,17 +1667,24 @@ class ToolDispatchMixin:
                 timeout=10,
             )
 
-        p = run(cmd)
-        if p.returncode == 2 and not p.stdout and "-F" not in cmd:
+        literal = kind == PROBE_LITERAL
+        p = run(with_query(literal))
+        if p.returncode == 2 and not p.stdout and not literal:
             # The main search ran an invalid regex as plain text: the probe does too.
-            p = run(cmd[:1] + ["-F"] + cmd[1:])
+            p = run(with_query(True))
         return _sum_ripgrep_counts(p.stdout or "")
 
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:
         from .search_hints import PROBE_CASE_INSENSITIVE, PROBE_LITERAL, is_multiline_query
 
+        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         if kind == PROBE_CASE_INSENSITIVE:
-            compiled = re.compile(query, re.IGNORECASE)
+            # The flags of the search: ^ and $ at each line in multi-line mode.
+            flags = re.IGNORECASE | (re.MULTILINE if multiline else 0)
+            try:
+                compiled = re.compile(_python_regex(query), flags)
+            except re.error:
+                compiled = re.compile(re.escape(query), flags)
         elif kind == PROBE_LITERAL:
             compiled = re.compile(re.escape(query))
         else:
@@ -1278,14 +1692,13 @@ class ToolDispatchMixin:
             # files were skipped" hint would be a false positive here.
             return 0
 
-        multiline = is_multiline_query(query)
         found = 0
         for path in paths:
             for file_path in _walk_searchable_files(
                 self._absolute_repo_path(path),
                 getattr(self, "state_dir", None),
             ):
-                found += len(_file_match_lines(compiled, file_path, "", multiline))
+                found += _count_matches(compiled, file_path, multiline, bool(_CR_IN_QUERY.search(query)))
                 if found >= _PROBE_MATCH_CAP:
                     return found
         return found

@@ -80,6 +80,8 @@ from .text_clean import clean_say
 from .paths import tool_target_path
 from .tool_dispatch import _file_tool_write_denial
 from .step_meter import begin_turn as begin_meter_turn, note_step_cost
+from .cache_drop import begin_turn as begin_cache_drop_turn, drain_events as cache_drop_events
+from .cache_drop import observe as observe_cache_drop, turn_drops as cache_drops_of_turn
 from .tool_timeout import invoke_do, run_with_tool_deadline
 from .workspace_rules_refresh import maybe_refresh_workspace_rules
 from .providers import apply_session_output_cap
@@ -494,6 +496,7 @@ def persist_turn_receipt(session: Any, user_message: str = "") -> None:
             changed_files=files,
             patch_hash=compute_patch_hash(files),
             verification=verification,
+            cache_drops=cache_drops_of_turn(session),
         )
         append_receipt(state_dir, rec)
     except Exception:
@@ -517,6 +520,7 @@ def finalize_assistant_turn(
     from .conversation import ConvEvent
 
     persist_turn_receipt(session, user_message)
+    yield from cache_drop_events(session)
     cause = finalize_stop_cause(None, loop_cause=stop_cause)
     payload: Dict[str, Any] = {
         "turns": step + 1,
@@ -2656,6 +2660,7 @@ def meter_pilot_step(
         session._last_turn_cache_read_tokens = int(_cache_delta or 0)
     except Exception:
         pass
+    observe_cache_drop(session, _meta)
     if _cache_delta > 0:
         # Standing-economics warm window: refresh only on explicit cache reads.
         try:
@@ -2756,6 +2761,7 @@ def reset_fresh_turn_state(session: Any) -> None:
     with its own budget, repeat/runaway chains and stagnation history."""
     session._turn_output_tokens = 0
     begin_meter_turn(session)
+    begin_cache_drop_turn(session)
     session._turn_budget = None
     session._turn_guard_state = None
     reset_repeat_chain(session)

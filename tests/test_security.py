@@ -267,13 +267,13 @@ def test_settings_rejected_when_pilot_busy():
     orig_av = harness.providers.available_pilots
     orig_srv_av = srv._available_pilots
     try:
-        harness.providers.available_pilots = lambda: ["qwen3-coder-30b", "glm-5.2"]
+        harness.providers.available_pilots = lambda: ["kimi-k3", "glm-5.2"]
         # Validation reads the picker list via server._available_pilots(); make
-        # qwen3-coder-30b a valid target so the test exercises the busy-409 gate
+        # kimi-k3 a valid target so the test exercises the busy-409 gate
         # rather than the driver-validation 400.
-        srv._available_pilots = lambda: ["qwen3-coder-30b", "glm-5.2"]
+        srv._available_pilots = lambda: ["kimi-k3", "glm-5.2"]
 
-        # Set current driver to glm-5.2 so that swapping to qwen3-coder-30b triggers a rebuild
+        # Set current driver to glm-5.2 so that swapping to kimi-k3 triggers a rebuild
         srv._cfg.driver = "glm-5.2"
         srv._rebuild_pilot_and_session()
 
@@ -282,7 +282,7 @@ def test_settings_rejected_when_pilot_busy():
         
         # Now make a settings POST request that requires rebuild (driver change)
         try:
-            body = {"driver": "qwen3-coder-30b"}
+            body = {"driver": "kimi-k3"}
             _post(port, "/api/settings", body, {
                 "Content-Type": "application/json",
                 "X-Harness-Token": srv._TOKEN
@@ -307,14 +307,14 @@ def test_settings_rejected_when_pilot_busy():
         srv._pilot._busy.release()
         
         # Now the driver change should succeed!
-        body_driver = {"driver": "qwen3-coder-30b"}
+        body_driver = {"driver": "kimi-k3"}
         try:
             resp = _post(port, "/api/settings", body_driver, {
                 "Content-Type": "application/json",
                 "X-Harness-Token": srv._TOKEN
             })
             assert resp.status == 200
-            assert srv._cfg.driver == "qwen3-coder-30b"
+            assert srv._cfg.driver == "kimi-k3"
         except urllib.error.HTTPError as e:
             body_err = e.read().decode()
             print("ERROR BODY:", body_err)

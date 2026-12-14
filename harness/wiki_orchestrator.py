@@ -5,7 +5,7 @@ The portable-llm-wiki has an expensive "orchestrator" pass that explodes a raw
 conversation digest into structured knowledge: entity pages, concept pages,
 decision pages. That pass normally costs frontier-model tokens (Anthropic/OpenAI
 via the wiki backend, or a Puppetmaster frontier worker). But the harness already
-has a cheap local pilot running (e.g. qwen3-coder-30b via OpenRouter, ~cents per
+has a cheap local pilot running (e.g. glm-5.2 via OpenRouter, ~cents per
 session). This module makes THAT model do the structuring locally, so the wiki
 just receives finished pages -- no frontier orchestrator needed.
 

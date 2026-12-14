@@ -542,6 +542,7 @@ ConvEventKind = Literal[
     "notice",
     "pending_review",
     "pilot_resume",
+    "prompt_cache_drop",
     "quality_gate",
     "queued_prompt",
     "steer",
@@ -854,6 +855,8 @@ class ConversationalSession(
         except prov.ProviderError as exc:
             # fall back to the eval registry (OpenRouter field) for known names
             try:
+                if not config.driver.strip():
+                    raise KeyError(config.driver)
                 self.pilot = prov._finalize_driver(reg.build(config.driver, reach=config.reach))
             except KeyError:
                 from pmharness.drivers.unavailable import UnavailablePilotDriver

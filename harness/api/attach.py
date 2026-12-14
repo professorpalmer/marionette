@@ -121,10 +121,8 @@ def attach_view(
                 try:
                     release = getattr(svc.get_pilot(), "release_warm_acp", None)
                     if callable(release):
-                        release(
-                            reason="workspace",
-                            cwd=getattr(svc.cfg, "repo", None),
-                        )
+                        # The folder of the attached session, not the last live one.
+                        release(reason="workspace", cwd=view_repo or getattr(svc.cfg, "repo", None))
                 except Exception as e:
                     svc.diag("server.attach_warm_acp_workspace", e)
             # Re-assert live workspace after warm reuse — deferred builds for
@@ -132,7 +130,7 @@ def attach_view(
             sync_harness_repo_from_cfg(svc.cfg)
             return svc.get_pilot()
 
-    created = True
+    created = False
     # Opt-in only: callers that need Hermes-style cold attach pass
     # defer_cold_build=True (sessions/switch, create, workspace/open). Other
     # paths stay synchronous so rebuild/meter tests are not raced.
@@ -259,6 +257,10 @@ def attach_view(
         return runner
 
     def _factory():
+        # get_or_create can return a runner that another thread registered
+        # after the lookup above. Only a runner built here is new.
+        nonlocal created
+        created = True
         if factory is not None:
             runner = factory()
         else:

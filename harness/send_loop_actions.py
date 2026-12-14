@@ -78,6 +78,9 @@ def _session_action_id(session: Any, base: str) -> str:
 def execute_turn_actions(session: Any, **kwargs: Any) -> Iterator[Any]:
     """Run one step's actions, then give the model its meter line."""
     result = yield from _execute_turn_actions(session, **kwargs)
+    from .cache_drop import drain_events
+
+    yield from drain_events(session)
     if result[0] is None:
         from .step_meter import stamp_step
 
@@ -171,6 +174,10 @@ def _execute_turn_actions(
     if callable(_note_issued):
         # A stub for a call that never ran can say a rerun is safe.
         _note_issued(getattr(a, "tool_call_id", None) for a in turn.actions)
+    # Bulletproof same-turn dedupe: twin run_implement tool_calls with
+    # near-identical goals never both reach dispatch. It runs before the
+    # guard pass, whose bookkeeping is keyed by the action index.
+    turn.actions = dedupe_dispatch_actions(turn.actions)
     guard_suppressed: dict[int, Any] = {}
     guard_recorded_indices: set[int] = set()
     prefetch = {}
@@ -227,9 +234,6 @@ def _execute_turn_actions(
     history_len_before_actions = len(session._history)
     # Track files edited THIS turn (for the auto-verify loop below).
     turn_changed_files: list[str] = []
-    # Bulletproof same-turn dedupe: twin run_implement tool_calls with
-    # near-identical goals never both reach dispatch.
-    turn.actions = dedupe_dispatch_actions(turn.actions)
     for idx, act in enumerate(turn.actions):
         if idx > 0:
             # Cancel before steer inject so a Stop mid-spree never delivers

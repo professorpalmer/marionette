@@ -8,10 +8,8 @@ import pytest
 
 import harness.vision as vision
 from harness.tool_dispatch import (
-    SearchOptions,
     ToolDispatchMixin,
     _file_match_lines,
-    _read_line,
 )
 
 
@@ -88,23 +86,6 @@ def test_view_image_still_rejects_other_extensions(tmp_path, monkeypatch):
     assert "not an image file" in value
 
 
-# _read_line and lone CR
-
-
-def test_read_line_counts_only_lf(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\rtwo\nthree\n")
-    assert _read_line(str(path), 2) == "three"
-    assert _read_line(str(path), 1) == "one\rtwo"
-
-
-def test_read_line_strips_crlf(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\r\ntwo\r\n")
-    assert _read_line(str(path), 2) == "two"
-    assert _read_line(str(path), 3) is None
-
-
 # _window_clipped_rows and lone CR
 
 
@@ -112,17 +93,19 @@ def _clipped(tmp_path, first_line):
     long_ok = "x" * 600 + "NEEDLE" + "y" * 600
     wrong = "z" * 100 + "NEEDLE" + "w" * 600
     (tmp_path / "a.txt").write_bytes(first_line + long_ok.encode() + b"\n" + wrong.encode() + b"\n")
-    row = "a.txt:2:" + long_ok[:500] + " [... omitted end of long line]"
-    out = _session(tmp_path)._window_clipped_rows([row], "NEEDLE", ["."], SearchOptions(), False)
-    return out[0]
+    ok, _status, rows, _note = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
+    assert ok
+    return next(row for row in rows if row.startswith("a.txt:2:"))
 
 
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 def test_window_clipped_rows_with_lone_cr_uses_rg_line(tmp_path):
     out = _clipped(tmp_path, b"p\rq\n")
     assert "y" * 50 in out
     assert "z" * 10 not in out
 
 
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 def test_window_clipped_rows_without_cr(tmp_path):
     out = _clipped(tmp_path, b"pq\n")
     assert "y" * 50 in out

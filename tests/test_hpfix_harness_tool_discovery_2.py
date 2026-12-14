@@ -93,7 +93,10 @@ def test_string_and_missing_description_unchanged():
 # Bug 13736011663495331555: a padded name was stored stripped.
 def test_padded_tool_name_is_not_stored_stripped():
     result = {"tools": [{"name": " echo ", "inputSchema": {"type": "object"}}]}
-    assert [t.name for t in mcp_tools_from_list_result("srv", result)] == []
+    tools = mcp_tools_from_list_result("srv", result)
+    # Kept as listed; the model sees a short wire name (mcp_wire_tool_name).
+    assert [t.name for t in tools] == [" echo "]
+    assert tools[0].wire_name != " echo "
 
 
 def test_plain_and_blank_tool_names_unchanged():

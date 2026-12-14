@@ -20,7 +20,8 @@ class UnavailablePilotDriver:
         return DriverResponse(
             text="",
             model=self.name,
-            error=f"Pilot {self.name!r} is unavailable: {self.reason}. Pick another model.",
+            error=(f"Pilot {self.name!r} is unavailable: {self.reason}. Pick another model."
+                   if self.name else self.reason),
         )
 
     def complete(self, task_prompt: str, *, system: str = SYSTEM_PROMPT) -> DriverResponse:

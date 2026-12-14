@@ -31,8 +31,10 @@ WORKER_EFFORTS = ("low", "medium", "high", "xhigh")  # what PUPPETMASTER_WORKER_
 
 def _parse(argv) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="harness exec", description=__doc__.splitlines()[0])
-    ap.add_argument("task", nargs="?", help="the task text (or use --task-file)")
+    ap.add_argument("task", nargs="?", help="the task text, or - to read it from stdin (or use --task-file)")
     ap.add_argument("--task-file", help="read the task text from this file")
+    ap.add_argument("--stdin", action="store_true",
+                    help="add stdin to the task as a <stdin> block (close the pipe: the run waits for its end)")
     ap.add_argument("--repo", default=os.getcwd(), help="workspace directory (default: cwd)")
     ap.add_argument("--pilot", default=None, help="pilot spec (default: HARNESS_DRIVER)")
     ap.add_argument("--endpoint", default=None, help="OpenAI-compatible base URL to use as the pilot")
@@ -182,14 +184,35 @@ def _finish_report(collector, session, events_path, cfg, state) -> None:
         pass
 
 
-def run_exec(argv) -> int:
-    args = _parse(argv)
+def _task_text(args: argparse.Namespace, stdin) -> str:
+    """The task: the positional text, --task-file, or stdin. Raises ValueError."""
     task = args.task
     if args.task_file:
         with open(args.task_file, encoding="utf-8") as fh:
             task = fh.read()
+    # stdin is read only when asked: an inherited pipe that never closes
+    # would otherwise hold a headless run forever.
+    elif task == "-":
+        if args.stdin:
+            raise ValueError("- already reads the task from stdin")
+        task = stdin.read()
+    if args.stdin:
+        piped = stdin.read()
+        if piped.strip():
+            block = "<stdin>\n%s\n</stdin>" % piped.rstrip("\n")
+            head = (task or "").rstrip()
+            task = "%s\n\n%s" % (head, block) if head.strip() else block
     if not (task or "").strip():
-        print("harness exec: no task text", file=sys.stderr)
+        raise ValueError("no task text")
+    return task
+
+
+def run_exec(argv) -> int:
+    args = _parse(argv)
+    try:
+        task = _task_text(args, sys.stdin)
+    except ValueError as exc:
+        print("harness exec: %s" % exc, file=sys.stderr)
         return 2
     # The per-turn tool budget and the step ceiling hand control back to a
     # person who can say "continue". A headless run has no person, so they
