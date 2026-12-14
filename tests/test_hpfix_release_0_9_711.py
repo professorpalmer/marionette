@@ -99,21 +99,47 @@ def test_a_cost_too_large_for_a_float_is_unknown():
 
 
 def test_a_newline_in_a_class_stays_one_character():
-    assert tool_dispatch._rg_query("x[\n]y", False) == (["--multiline"], "x[\\n]y")
+    assert tool_dispatch._rg_query("x[\n]y", False) == (["--multiline"], "x[\n]y")
     assert tool_dispatch._rg_query("a\nb", False) == (["--multiline"], "a(?:\\r?\\n)b")
     assert tool_dispatch._rg_query("a.b", False) == ([], "a.b")
 
 
-@pytest.mark.parametrize("query, gap, multiline", [
-    ("NEEDLE|zz\nq", "NEEDLE", True),
-    ("[[:space:]]foo", " foo", False),
+@pytest.mark.parametrize("query", ["a\\\nb", "a\\x0ab", "a\\x{0A}b", "a\\u000Ab", "a\\U{a}b"])
+def test_each_newline_escape_spans_lines(query):
+    flags, pattern = tool_dispatch._rg_query(query, False)
+    assert flags == ["--multiline"] and pattern == "a(?:\\r?\\n)b"
+
+
+def test_a_nested_class_holds_its_bar_and_newline():
+    assert tool_dispatch._rg_query("[[a]|b]", False) == ([], "[[a]|b]")
+    assert tool_dispatch._rg_query("[[a]\nb]", False) == (["--multiline"], "[[a]\nb]")
+    assert tool_dispatch._regex_spans_lines("[\\u000a]")
+
+
+def _search(tmp_path, query, text, **options):
+    (tmp_path / "a.txt").write_text(text, encoding="utf-8", newline="\n")
+    ok, status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(
+        shutil.which("rg"), query, ["a.txt"], SearchOptions(**options))
+    assert (ok, status) == (True, "success"), rows
+    return rows
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("query, gap, tail, options", [
+    ("NEEDLE|zz\nq", "NEEDLE", "y" * 600, {}),
+    ("[[:space:]]foo", " foo", "y" * 600, {}),
+    ("[[:^digit:]]foo", "-foo", "y" * 600, {}),
+    ("(?i)needle", "NEEDLE", "y" * 600, {}),
+    ("needle", "NEEDLE", "y" * 600, {"case_insensitive": True}),
+    # A match that goes on to the next line ends its first line.
+    ("(NEEDLE\nq)", "NEEDLE", "", {}),
+    ("1(NEEDLE\nq)", "1NEEDLE", "", {}),
 ])
-def test_a_clipped_row_shows_the_match(tmp_path, query, gap, multiline):
-    line = "x" * 600 + gap + "y" * 600
-    (tmp_path / "a.txt").write_text(line + "\nq\n", encoding="utf-8")
-    out = _Search(tmp_path)._window_clipped_rows([_clipped_row("a.txt", line)], query,
-                                                 SearchOptions(), False, multiline)
-    assert gap in out[0]
+def test_a_clipped_row_shows_the_match(tmp_path, query, gap, tail, options):
+    line = "x" * 600 + "1" + gap + tail
+    rows = _search(tmp_path, query, line + "\nq\n", **options)
+    assert gap in rows[0]
+    assert rows[0].startswith("a.txt:1:[... ")
 
 
 @pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
@@ -122,6 +148,42 @@ def test_an_escaped_newline_in_a_regex_matches_across_lines(tmp_path):
     ok, status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "foo\\nbar", ["."])
     assert (ok, status) == (True, "success")
     assert any("foo" in row for row in rows)
+
+
+def test_minimax_is_not_a_mini_model():
+    import harness.registry_wizard as rw
+
+    assert rw.classify_models(["MiniMax-M3", "MiniMax-M2.7-flash", "gpt-5", "o4-mini"]) == (
+        ["MiniMax-M2.7-flash", "o4-mini"], ["MiniMax-M3", "gpt-5"])
+
+
+def _python_search(tmp_path, glob):
+    for name in ("a.txt", "d.py", "sub/b.txt", "sub/deep/c.py", "x/sub/e.txt", "x/d.py"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("hit\n", encoding="utf-8")
+    ok, _status, rows = _Search(tmp_path)._python_matching_lines("hit", ["."], 100, SearchOptions(glob=glob))
+    assert ok
+    return sorted(row.split(":")[0] for row in rows)
+
+
+@pytest.mark.parametrize("glob, files", [
+    # The ripgrep result for each glob, probed with rg 15.2.
+    ("!sub", ["a.txt", "d.py", "x/d.py"]),
+    ("/d.py", ["d.py"]),
+    ("!/sub", ["a.txt", "d.py", "x/d.py", "x/sub/e.txt"]),
+    ("d.py", ["d.py", "x/d.py"]),
+    ("sub", []),
+])
+def test_the_python_engine_reads_a_glob_as_ripgrep_does(tmp_path, glob, files):
+    assert _python_search(tmp_path, glob) == files
+
+
+def test_the_casing_probe_reads_a_bad_regex_as_text(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "a.txt").write_text("FOO(\n", encoding="utf-8")
+    assert _Search(tmp_path)._python_probe_count("foo(", ["."], PROBE_CASE_INSENSITIVE) == 1
 
 
 def test_the_message_for_a_literal_newline_is_a_regex_failure():

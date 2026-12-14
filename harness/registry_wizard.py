@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import json
 import tempfile
 import urllib.request
@@ -236,13 +237,15 @@ except ImportError:
     }
 
 # Recommendation logic
+_CHEAP_MARKER = re.compile(r"(?<![a-z])(?:flash|mini|haiku|fast|cheap)(?![a-z])")
+
+
 def classify_models(models: list[str]) -> tuple[list[str], list[str]]:
     cheap = []
     strong = []
     for m in models:
-        # "gemini" holds "mini": a Gemini model is cheap only by its own marker (flash).
-        m_lower = m.lower().replace("gemini", "")
-        if "flash" in m_lower or "mini" in m_lower or "haiku" in m_lower or "fast" in m_lower or "cheap" in m_lower:
+        # A marker is a word of its own: "gemini" and "MiniMax" hold "mini".
+        if _CHEAP_MARKER.search(m.lower()):
             cheap.append(m)
         else:
             strong.append(m)

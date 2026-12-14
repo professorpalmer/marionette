@@ -112,17 +112,19 @@ def _clipped(tmp_path, first_line):
     long_ok = "x" * 600 + "NEEDLE" + "y" * 600
     wrong = "z" * 100 + "NEEDLE" + "w" * 600
     (tmp_path / "a.txt").write_bytes(first_line + long_ok.encode() + b"\n" + wrong.encode() + b"\n")
-    row = "a.txt:2:" + long_ok[:500] + " [... omitted end of long line]"
-    out = _session(tmp_path)._window_clipped_rows([row], "NEEDLE", SearchOptions(), False, False)
-    return out[0]
+    ok, _status, rows, _note = _session(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["a.txt"])
+    assert ok
+    return next(row for row in rows if row.startswith("a.txt:2:"))
 
 
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 def test_window_clipped_rows_with_lone_cr_uses_rg_line(tmp_path):
     out = _clipped(tmp_path, b"p\rq\n")
     assert "y" * 50 in out
     assert "z" * 10 not in out
 
 
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
 def test_window_clipped_rows_without_cr(tmp_path):
     out = _clipped(tmp_path, b"pq\n")
     assert "y" * 50 in out
