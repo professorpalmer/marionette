@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
@@ -447,6 +447,20 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
     """A ripgrep-style glob as a regex: ``*`` and ``?`` stay in one path part,
     ``**/`` also matches no folder, ``[...]`` is a class, ``{a,b}`` is either."""
     return re.compile(_glob_body(glob) + r"\Z")
+
+
+def _glob_keeps(glob: Optional[str]) -> "Callable[[str], bool]":
+    """``keeps(rel_path)``: True when the search glob keeps the file. A leading
+    ! excludes, as ripgrep reads it. A leading / anchors the glob at the
+    repository root. A trailing / names folders only."""
+    if not glob:
+        return lambda rel_path: True
+    exclude = glob.startswith("!")
+    body = glob[1:] if exclude else glob
+    anchored = body.startswith("/")
+    folders_only = len(body) > 1 and body.endswith("/")
+    glob_re = _glob_regex(body[1 if anchored else 0:len(body) - 1 if folders_only else len(body)])
+    return lambda rel_path: exclude != _glob_hits(glob_re, rel_path, anchored, exclude, folders_only)
 
 
 def _glob_hits(
@@ -1244,6 +1258,12 @@ class ToolDispatchMixin:
         Exit 2 with matches is a partial search (an unreadable folder, a broken
         link): the matches stay, and ``note`` names what ripgrep could not read.
         """
+        # ripgrep does not apply --glob to a file that a path names. The Python engine does.
+        keeps = _glob_keeps(options.glob)
+        kept = [p for p in paths if not self._is_repo_file(p) or keeps(self._repo_rel(p))]
+        if paths and not kept:
+            return True, "success", [], ""
+        paths = kept
         # --crlf: $ matches before a CRLF ending, as in the Python engine.
         # --no-config: a RIPGREP_CONFIG_PATH file of the user must not change
         # the output that the parser below reads.
@@ -1337,6 +1357,10 @@ class ToolDispatchMixin:
                     break
         return out
 
+    def _repo_rel(self, path: str) -> str:
+        """*path* relative to the repository, with forward slashes."""
+        return os.path.relpath(self._absolute_repo_path(path), self.config.repo).replace(os.sep, "/")
+
     def _is_repo_file(self, path: str) -> bool:
         try:
             return os.path.isfile(self._absolute_repo_path(path))
@@ -1397,14 +1421,7 @@ class ToolDispatchMixin:
         from .search_hints import is_multiline_query
 
         # A leading ! excludes, as ripgrep reads it.
-        glob = options.glob or ""
-        exclude = glob.startswith("!")
-        body = glob[1:] if exclude else glob
-        # A leading / anchors the glob at the repository root. A trailing / names folders only.
-        anchored = body.startswith("/")
-        folders_only = len(body) > 1 and body.endswith("/")
-        body = body[1 if anchored else 0:len(body) - 1 if folders_only else len(body)]
-        glob_re = _glob_regex(body) if glob else None
+        keeps = _glob_keeps(options.glob)
 
         multiline = is_multiline_query(query) or _regex_spans_lines(query)
         try:
@@ -1421,7 +1438,7 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if glob_re and exclude == _glob_hits(glob_re, rel_path, anchored, exclude, folders_only):
+                if not keeps(rel_path):
                     continue
                 rows = _file_match_lines(compiled, file_path, rel_path, multiline,
                                          bool(_CR_IN_QUERY.search(query)))

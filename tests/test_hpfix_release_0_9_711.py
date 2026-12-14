@@ -377,3 +377,19 @@ def test_a_row_keeps_a_cr_that_is_line_text(tmp_path):
     assert rows == ["a.txt:1:foo1", "a.txt:2:foo2\r", "a.txt:3:foo3", "a.txt:4:foo4\r"]
     python_rows = _Search(tmp_path)._python_matching_lines("foo", ["."], 10)[2]
     assert [row.replace(": ", ":", 1) for row in python_rows] == rows
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("glob, expected", [
+    ("*.py", ["b.py:1:foo"]),
+    ("!*.py", ["a.txt:1:foo"]),
+    ("*.md", []),
+])
+def test_the_glob_applies_to_a_named_file(tmp_path, glob, expected):
+    (tmp_path / "a.txt").write_text("foo\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("foo\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    rows = search._ripgrep_matching_lines(shutil.which("rg"), "foo", ["a.txt", "b.py"], SearchOptions(glob=glob))[2]
+    assert sorted(rows) == expected
+    python_rows = search._python_matching_lines("foo", ["a.txt", "b.py"], 10, SearchOptions(glob=glob))[2]
+    assert sorted(row.replace(": ", ":", 1) for row in python_rows) == expected
