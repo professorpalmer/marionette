@@ -482,3 +482,33 @@ def test_the_python_engine_reads_utf16_with_a_bom(tmp_path, encoding):
     rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), "bar", ["a.txt"])[2]
     py_rows = [row.replace(": ", ":", 1) for row in search._python_matching_lines("bar", ["a.txt"], 10)[2]]
     assert rg_rows == py_rows == ["a.txt:2:bar"]
+
+
+@pytest.mark.parametrize("query, text, found", [
+    ("[a[]b]c]+", "a]bc", "a]bc"),
+    ("(?<n>ab)c", "abc", "abc"),
+    ("(?<=a)b", "ab", "b"),
+    ("abc\\z", "abc", "abc"),
+])
+def test_python_regex_reads_more_rust_syntax(query, text, found):
+    import re
+    assert re.search(tool_dispatch._python_regex(query), text).group(0) == found
+
+
+def test_a_link_with_a_harmless_name_to_a_forbidden_file_is_refused(tmp_path):
+    from harness.privacy_paths import refuse_path
+
+    (tmp_path / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (tmp_path / "notes.txt").symlink_to(tmp_path / ".env")
+    (tmp_path / "plain.txt").write_text("x\n", encoding="utf-8")
+    with mock.patch("harness.privacy_paths.load_forbidden_patterns", lambda state_dir=None: [".env"]):
+        assert refuse_path(str(tmp_path / "notes.txt"))
+        assert refuse_path(str(tmp_path / "plain.txt")) is None
+        assert _Search(tmp_path)._python_matching_lines("SECRET", ["."], 10)[2] == []
+
+
+def test_read_file_reads_utf16_with_a_bom(tmp_path):
+    path = tmp_path / "u.txt"
+    path.write_bytes(b"\xff\xfe" + "a\nb".encode("utf-16-le"))
+    with _Search(tmp_path)._open_text(str(path)) as stream:
+        assert stream.read() == "a\nb"

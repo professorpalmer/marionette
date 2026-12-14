@@ -469,15 +469,23 @@ def _gaps(ranges: "list[tuple[int, int]]") -> "list[tuple[int, int]]":
 
 def _python_regex(pattern: str) -> str:
     """The ripgrep (Rust) regex *pattern* in Python syntax: a POSIX class is its
-    ranges, and a nested class that is not negated joins its outer class."""
+    ranges, a nested class that is not negated joins its outer class, a named
+    group ``(?<name>`` is ``(?P<name>``, and ``\\z`` is ``\\Z``."""
     out, dropped = [], []
-    for text, _newline, in_class in _regex_pieces(pattern):
+    pieces = _regex_pieces(pattern)
+    for at, (text, _newline, in_class) in enumerate(pieces):
         if in_class and text.startswith("[:"):
             out.append(_posix_members(text))
         elif in_class and text.startswith("["):
             nested = bool(dropped) and not text.startswith("[^")
             dropped.append(nested)
-            out.append(text[1:] if nested else text)
+            # A "]" first in a joined class stays a member, so it is escaped.
+            out.append(text[1:].replace("]", "\\]") if nested else text)
+        elif not in_class and text == "\\z":
+            out.append("\\Z")
+        elif (not in_class and text == "<" and at >= 2 and [p[0] for p in pieces[at - 2:at]] == ["(", "?"]
+              and at + 1 < len(pieces) and pieces[at + 1][0] not in ("=", "!")):
+            out.append("P<")
         elif in_class and text == "]" and dropped:
             out.append("" if dropped.pop() else "]")
         else:
@@ -651,7 +659,7 @@ def _text_encoding(head: bytes) -> Optional[str]:
     return None if b"\x00" in head else "utf-8-sig"
 
 
-def _open_text(file_path: str):
+def _open_search_text(file_path: str):
     """*file_path* open as text in the encoding of :func:`_text_encoding`."""
     with open(file_path, "rb") as f:
         encoding = _text_encoding(f.read(2)) or "utf-8-sig"
@@ -701,7 +709,7 @@ def _file_match_lines(
     try:
         # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
         # CRLF still reads as LF, so patterns match as before.
-        with _open_text(file_path) as f:
+        with _open_search_text(file_path) as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
                     # Search the line without its terminator, as ripgrep does. A
@@ -751,7 +759,7 @@ def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool,
     """Count the matches in one file as ``rg --count-matches`` does: each
     match on a line, and no empty match directly after a match (Rust regex)."""
     try:
-        with _open_text(file_path) as f:
+        with _open_search_text(file_path) as f:
             text = f.read()
     except Exception:
         return 0
@@ -871,7 +879,9 @@ class ToolDispatchMixin:
         if sealed:
             raw = io.BytesIO(read_file(target_path, owner=getattr(self, "harness_session_id", "") or ""))
             return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
-        return open_regular_file(target_path, "r", encoding="utf-8", errors="replace")
+        # A UTF-16 byte order mark selects UTF-16, as for search (_text_encoding).
+        encoding = "utf-16" if head.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+        return open_regular_file(target_path, "r", encoding=encoding, errors="replace")
 
     def _do_read_file(self, act: PilotAction) -> tuple[bool, str, str]:
         if is_internal_uri(act.path):

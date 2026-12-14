@@ -164,4 +164,14 @@ def forbidden_reason(path: str, patterns: Iterable[str]) -> Optional[str]:
 
 
 def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
-    return forbidden_reason(path, load_forbidden_patterns(state_dir))
+    """Deny text for *path*, or for the file a link at *path* points to: a link
+    with a harmless name must not open a forbidden file."""
+    patterns = load_forbidden_patterns(state_dir)
+    reason = forbidden_reason(path, patterns)
+    if reason or not path:
+        return reason
+    try:
+        real = os.path.realpath(os.path.expanduser(str(path)))
+    except (OSError, ValueError):
+        return None
+    return forbidden_reason(real, patterns) if real != os.path.abspath(os.path.expanduser(str(path))) else None
