@@ -251,3 +251,18 @@ def test_the_python_probe_counts_matches_as_ripgrep_does(tmp_path):
     # rg --count-matches gives 2 and 7 (probed with rg 15.2).
     assert search._python_probe_count("AB", ["."], PROBE_CASE_INSENSITIVE) == 2
     assert search._python_probe_count("B|", ["."], PROBE_CASE_INSENSITIVE) == 7
+
+
+@pytest.mark.parametrize("data, query, count", [
+    # rg --count-matches, probed with rg 15.2 (-U for the multi-line cases).
+    (b"", "", 0),
+    (b"", "x*", 0),
+    (b"a\n", "x*", 2),
+    (b"a\n", "a\n", 1),
+    (b"a\n", "a\n$", 1),
+])
+def test_the_python_probe_counts_at_the_end_of_a_file(tmp_path, data, query, count):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "a.txt").write_bytes(data)
+    assert _Search(tmp_path)._python_probe_count(query, ["."], PROBE_CASE_INSENSITIVE) == count

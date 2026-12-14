@@ -650,14 +650,18 @@ def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool,
         return 0
     if not keep_cr:
         text = text.replace("\r\n", "\n")
-    if text.endswith("\n"):
-        text = text[:-1]  # No line follows the last newline.
+    # No line follows the last newline, and an empty file has no line.
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
     found = 0
-    for part in [text] if multiline else text.split("\n"):
+    for part in ([text] if lines else []) if multiline else lines:
         last_end = -1
         for m in compiled.finditer(part):
             if m.start() == m.end() == last_end:
                 continue
+            if multiline and m.start() == len(part) and part.endswith("\n"):
+                break  # An empty match after the last newline is on no line.
             found += 1
             last_end = m.end()
     return found
