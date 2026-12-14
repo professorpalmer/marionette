@@ -121,10 +121,8 @@ def attach_view(
                 try:
                     release = getattr(svc.get_pilot(), "release_warm_acp", None)
                     if callable(release):
-                        release(
-                            reason="workspace",
-                            cwd=getattr(svc.cfg, "repo", None),
-                        )
+                        # The folder of the attached session, not the last live one.
+                        release(reason="workspace", cwd=view_repo or getattr(svc.cfg, "repo", None))
                 except Exception as e:
                     svc.diag("server.attach_warm_acp_workspace", e)
             # Re-assert live workspace after warm reuse — deferred builds for

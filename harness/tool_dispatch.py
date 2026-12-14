@@ -304,6 +304,13 @@ def _normalize_result_path(line: str) -> str:
 _SEARCH_LINE_CAP = 500
 _RG_CLIP_MARK = " [... omitted end of long line]"
 _RG_LINE_NUMBER = re.compile(r":(\d+):")
+_RG_BINARY_NOTICE = re.compile(r": binary file matches \(found \".*\" byte around offset \d+\)$")
+
+
+def _binary_notice_of(row: str, named: "set[str]") -> bool:
+    """True when *row* is the ripgrep notice for a binary file in *named*."""
+    m = _RG_BINARY_NOTICE.search(row)
+    return bool(m) and row[:m.start()] in named
 _MAX_WINDOWED_ROWS = 50
 
 
@@ -598,7 +605,7 @@ def _file_match_lines(
     try:
         # Split on LF only, as ripgrep and _read_line do, so a lone CR does not shift line numbers.
         # CRLF still reads as LF, so patterns match as before.
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="\n") as f:
             if not multiline:
                 for line_num, line in enumerate(f, 1):
                     # Search the line without its terminator, as ripgrep does.
@@ -644,7 +651,7 @@ def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool,
     """Count the matches in one file as ``rg --count-matches`` does: each
     match on a line, and no empty match directly after a match (Rust regex)."""
     try:
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace", newline="\n") as f:
             text = f.read()
     except Exception:
         return 0
@@ -1192,8 +1199,9 @@ class ToolDispatchMixin:
     def _append_forbidden_search_globs(self, cmd: list) -> None:
         from .privacy_paths import load_forbidden_patterns
 
+        # --iglob: the privacy check matches a forbidden path without case.
         for pattern in load_forbidden_patterns(getattr(self, "state_dir", None)):
-            cmd.extend(["--glob", "!" + pattern])
+            cmd.extend(["--iglob", "!" + pattern])
 
     def _search_matching_lines(
         self, query: str, paths: list[str], max_results: int,
@@ -1268,7 +1276,11 @@ class ToolDispatchMixin:
         stderr = (p.stderr or b"").decode("utf-8", "replace")
         # Split on newlines only: splitlines() also breaks a row at a form feed.
         rows = stdout.split("\n")
-        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows if l.strip()]
+        # A path that names a binary file gives a notice, not a match (a folder
+        # search skips such files). The Python engine skips them too.
+        named = {p if p else "." for p in paths}
+        lines = [_normalize_result_path(l.rstrip("\r")) for l in rows
+                 if l.strip() and not _binary_notice_of(l.rstrip("\r"), named)]
         problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):

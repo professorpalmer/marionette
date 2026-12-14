@@ -266,3 +266,76 @@ def test_the_python_probe_counts_at_the_end_of_a_file(tmp_path, data, query, cou
 
     (tmp_path / "a.txt").write_bytes(data)
     assert _Search(tmp_path)._python_probe_count(query, ["."], PROBE_CASE_INSENSITIVE) == count
+
+
+def test_a_warm_attach_retargets_to_the_attached_folder(monkeypatch):
+    from harness.api.attach import AttachServices, attach_view
+
+    calls = []
+
+    class Runner:
+        state_dir = "/s"
+
+        def release_warm_acp(self, reason=None, cwd=None):
+            calls.append(cwd)
+
+    runner = Runner()
+    holder = {}
+    noop = lambda *a, **k: None  # noqa: E731
+    svc = AttachServices(
+        get_pilot=lambda: holder.get("p"), set_pilot=lambda p: holder.__setitem__("p", p),
+        get_session=lambda: SimpleNamespace(state_dir=""), set_session=noop, cfg=SimpleNamespace(repo="/old/root"),
+        runners=SimpleNamespace(get=lambda sid: runner, set_active_view=lambda sid, repo=None: None),
+        sessions=None, pilot_swap_lock=None, bind_pilot_services=noop, build_conversational_pilot=noop,
+        sync_pilot_session_id=noop, sessions_state_dir=lambda: "/s", diag=noop, apply_model_context_window=noop,
+        freeze_pilot_meters_into_boot_carry=noop, runner_config_snapshot=noop, lock_already_held=True,
+    )
+    monkeypatch.setenv("HARNESS_REPO", "/old/root")
+    attach_view("sid", svc, view_repo="/new/root")
+    assert calls == ["/new/root"]
+
+
+def test_a_null_in_the_config_file_gives_the_default(tmp_path, monkeypatch):
+    path = tmp_path / "c.json"
+    path.write_text('{"auto_verify": null, "browser_enabled": null, "driver": null}', encoding="utf-8")
+    monkeypatch.setenv("HARNESS_CONFIG", str(path))
+    for key in ("HARNESS_AUTO_VERIFY", "HARNESS_BROWSER", "HARNESS_BROWSER_ENABLED", "HARNESS_DRIVER"):
+        monkeypatch.delenv(key, raising=False)
+    cfg, default = HarnessConfig.from_env(), HarnessConfig()
+    assert (cfg.auto_verify, cfg.browser_enabled, cfg.driver) == (
+        default.auto_verify, default.browser_enabled, default.driver)
+
+
+def test_a_long_server_name_keeps_a_hash_wire_name():
+    from harness.mcp_client import mcp_wire_tool_name
+
+    server = "s" * 50
+    wire = mcp_wire_tool_name(server, "a.b")
+    assert wire and len("mcp_%s__%s" % (server, wire)) <= 64
+    assert wire != mcp_wire_tool_name(server, "a.c")
+    assert mcp_wire_tool_name("s" * 60, "a.b") is None
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_forbidden_glob_matches_without_case(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "Dir").mkdir()
+    (tmp_path / "Dir" / "z.txt").write_text("secret\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    with mock.patch("harness.privacy_paths.load_forbidden_patterns", lambda state_dir=None: ["dir/**"]):
+        assert search._ripgrep_probe_count(shutil.which("rg"), "SECRET", ["."], PROBE_CASE_INSENSITIVE) == 0
+        assert search._ripgrep_matching_lines(shutil.which("rg"), "secret", ["."])[2] == []
+
+
+def test_the_python_engine_drops_a_bom(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"\xef\xbb\xbfimport x\n")
+    assert _Search(tmp_path)._python_matching_lines("^import", ["."], 10)[2] == ["a.txt:1: import x"]
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_named_binary_file_gives_no_notice_row(tmp_path):
+    (tmp_path / "b.bin").write_bytes(b"abc\0def foo\n")
+    (tmp_path / "a.txt").write_text("x: binary file matches (found \"\\0\" byte around offset 3) foo\n", encoding="utf-8")
+    rows = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "foo", ["b.bin", "a.txt"])[2]
+    assert rows == ['a.txt:1:x: binary file matches (found "\\0" byte around offset 3) foo']

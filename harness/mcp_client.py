@@ -105,8 +105,9 @@ def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
     Provider tool names allow only ``[A-Za-z0-9_-]`` and 64 characters. MCP
     allows more (dots, up to 128 characters). Such a name gets a short form:
     the name with other characters as ``_``, cut to fit, and 8 hex digits of
-    its SHA-256, so each listed name keeps one stable wire name. Calls still
-    send the listed name. None when the server name itself cannot route:
+    its SHA-256, so each listed name keeps one stable wire name. With a long
+    server name the short form is the hash only. Calls still send the listed
+    name. None when the server name itself cannot route:
     dispatch splits the wire name at the first ``__``. Idea from the Pi MCP
     client (MIT).
     """
@@ -118,9 +119,13 @@ def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
     if _WIRE_CHARS.fullmatch(name) and len(prefix) + len(name) <= _WIRE_LIMIT:
         return name
     digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:8]
-    room = _WIRE_LIMIT - len(prefix) - len(digest) - 1
-    if room < 1:
+    rest = _WIRE_LIMIT - len(prefix)
+    if rest < 1:
         return None
+    room = rest - len(digest) - 1
+    if room < 1:
+        # A long server name leaves room for the hash only.
+        return digest[:rest]
     base = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:room]
     return "%s_%s" % (base, digest)
 

@@ -90,7 +90,9 @@ class HarnessConfig:
         def pick(env_key, file_key, default):
             if env_key in os.environ:
                 return os.environ[env_key]
-            return file_cfg.get(file_key, default)
+            # A null in the file is no value: the default applies.
+            value = file_cfg.get(file_key)
+            return default if value is None else value
 
         repo_val = pick("HARNESS_REPO", "repo", "")
         # Standalone by default: a repo-scoped swarm routes through the built-in
