@@ -213,7 +213,7 @@ PROVIDERS = (
         env_vars=("OPENROUTER_API_KEY",),
         base_url="https://openrouter.ai/api/v1",
         api_mode="chat_completions", display_name="OpenRouter",
-        pilot_models=("qwen/qwen3-coder-30b-a3b-instruct", "z-ai/glm-5.2",
+        pilot_models=("z-ai/glm-5.2",
                       "deepseek/deepseek-v4-pro", "moonshotai/kimi-k3",
                       "anthropic/claude-opus-4.8", "openai/gpt-5.6-sol",
                       "openai/gpt-5.6-terra", "openai/gpt-5.5"),
@@ -648,6 +648,8 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
     # Providers that require a field receive a 32K fallback below.
     if max_tokens is None:
         max_tokens = requested_max_output_tokens()
+    if not spec.strip():
+        raise ProviderError("No model is selected. Pick a model in the model menu.")
 
     preset_name = spec
     if spec.startswith("moa:"):
@@ -695,7 +697,7 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
             provider = canonical
     if provider is None:
         # last resort: OpenRouter (one key, whole field) if present.
-        # Translate a catalog short-name (e.g. "qwen3-coder-30b") to its real
+        # Translate a catalog short-name (e.g. "glm-5.2") to its real
         # OpenRouter slug so we don't send an invalid model ID.
         provider = get_provider("openrouter")
         if provider is not None and "/" not in model:

@@ -1,7 +1,7 @@
 """Focused defaults for HarnessConfig driver / from_env layering.
 
-Keeps the shipped default (qwen3-coder-30b) honest against stale docs that once
-claimed glm-5.2. Hermetic: no network, no subprocess.
+The driver has no compiled-in default: an empty driver means no model is
+picked yet. Hermetic: no network, no subprocess.
 """
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ import json
 from harness.config import HarnessConfig
 
 
-def test_dataclass_default_driver_is_qwen3_coder_30b():
-    assert HarnessConfig().driver == "qwen3-coder-30b"
+def test_dataclass_has_no_default_driver():
+    assert HarnessConfig().driver == ""
 
 
-def test_from_env_default_driver_is_qwen3_coder_30b(monkeypatch, tmp_path):
+def test_from_env_has_no_default_driver(monkeypatch, tmp_path):
     # Point at a missing config file so ~/.harness.json cannot leak in.
     monkeypatch.setenv("HARNESS_CONFIG", str(tmp_path / "absent.json"))
     monkeypatch.delenv("HARNESS_DRIVER", raising=False)
-    assert HarnessConfig.from_env().driver == "qwen3-coder-30b"
+    assert HarnessConfig.from_env().driver == ""
 
 
 def test_from_env_file_driver_overrides_default(monkeypatch, tmp_path):
@@ -63,3 +63,23 @@ def test_from_env_bools_are_case_insensitive(monkeypatch, tmp_path):
     assert cfg.no_delegation is True
     assert cfg.auto_verify is False
     assert cfg.browser_enabled is True
+
+
+def test_no_selected_model_is_a_clear_error():
+    import pytest
+    from harness.providers import ProviderError, build_pilot
+    with pytest.raises(ProviderError, match="No model is selected"):
+        build_pilot("")
+
+
+def test_a_session_with_no_model_opens_and_asks_for_one(tmp_path):
+    from harness.conversation import ConversationalSession
+    s = ConversationalSession(HarnessConfig(state_dir=str(tmp_path), driver=""))
+    reply = s.pilot.chat([{"role": "user", "content": "hi"}])
+    assert reply.error == "No model is selected. Pick a model in the model menu."
+
+
+def test_the_tracker_session_starts_with_no_model(tmp_path):
+    from harness.session import Session
+    s = Session(HarnessConfig(state_dir=str(tmp_path), driver=""))
+    assert s.driver.name == ""

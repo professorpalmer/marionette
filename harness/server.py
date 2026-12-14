@@ -1014,7 +1014,7 @@ def _picker_spec_for(driver: str, pilots: list):
 
     An enabled spec is 'provider:model'. The driver may be that spec, the bare
     model id, or a bare catalog name whose provider slug differs (e.g.
-    'qwen3-coder-30b' vs 'openrouter:qwen/qwen3-coder-30b-a3b-instruct').
+    'glm-5.2' vs 'openrouter:z-ai/glm-5.2').
     """
     if not driver or not pilots:
         return None
@@ -1059,7 +1059,7 @@ def _resolve_available_driver():
             return
         spec = _picker_spec_for(_cfg.driver, candidates) if provider_ok else None
         if spec:
-            # A bare catalog alias (the compiled-in 'qwen3-coder-30b') runs, but
+            # A bare catalog alias (a saved 'glm-5.2') runs, but
             # the picker cannot label it or show its facts. Use the picker spec.
             _cfg.driver = spec
             return
@@ -1418,7 +1418,7 @@ def _attach_view(
         seed = getattr(getattr(existing, "config", None), "driver", None) or _cfg.driver
         prefs = _sessions.pilot_preferences(session_id, seed_driver=seed)
         previous_driver = _cfg.driver
-        _cfg.driver = prefs["driver"]
+        _cfg.driver = prefs.get("driver", "")
         try:
             _apply_model_context_window()
             attach_services = _attach_services()
@@ -1457,7 +1457,7 @@ def _ensure_background_runner(session_id: str) -> Any:
     if row is None:
         raise RuntimeError("unknown session")
     repo = run_repo(row) or session_stored_root(row) or _cfg.repo or ""
-    driver = _sessions.pilot_preferences(session_id, seed_driver=_cfg.driver)["driver"]
+    driver = _sessions.pilot_preferences(session_id, seed_driver=_cfg.driver).get("driver", "")
     config = _runner_config_snapshot()
     config.repo = repo
     config.driver = driver
@@ -2481,7 +2481,7 @@ def _ensure_session_driver(session_id: str) -> bool:
     with _pilot_swap_lock:
         if old is None or _runners.get(session_id) is not old:
             raise RuntimeError("session has no matching pilot")
-        desired = _sessions.pilot_preferences(session_id, seed_driver=old.config.driver)["driver"]
+        desired = _sessions.pilot_preferences(session_id, seed_driver=old.config.driver).get("driver", "")
         if desired == old.config.driver:
             return True
         if old._busy.locked():

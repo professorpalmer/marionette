@@ -27,7 +27,7 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr('harness.conversation.WikiClient', lambda *_a, **_k: SimpleNamespace(configured=False))
     monkeypatch.setattr('harness.plugin_registry.list_enabled_plugin_skills', lambda *_a, **_k: [])
     monkeypatch.setattr('harness.browser_auth.ensure_shared_browser_env', lambda: {})
-    s = ConversationalSession(HarnessConfig(state_dir=str(tmp_path), repo='', swarm_adapter='demo'))
+    s = ConversationalSession(HarnessConfig(state_dir=str(tmp_path), repo='', swarm_adapter='demo', driver='test-model'))
     s.harness_session_id = 'receipts-test'
     s.bind_prompt_queue(str(tmp_path), s.harness_session_id)
     return s

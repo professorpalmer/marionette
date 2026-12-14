@@ -295,7 +295,7 @@ def get_recommendations() -> dict:
         candidates.sort(key=lambda x: x[0])
         pilot_driver = candidates[0][1]
     else:
-        pilot_driver = "qwen3-coder-30b"
+        pilot_driver = ""
 
     if not active_provs:
         rec_provider = get_provider("openrouter") or PROVIDERS[0]

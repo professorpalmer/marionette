@@ -33,7 +33,7 @@ class MockPilot:
         return MockDriverResponse(text='{"say": "Sure, I can help you with that.", "actions": []}')
 
 def test_display_transcript_accumulation():
-    cfg = HarnessConfig()
+    cfg = HarnessConfig(driver='test-model')
     session = ConversationalSession(cfg)
     session.pilot = MockPilot()  # type: ignore
 

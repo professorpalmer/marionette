@@ -216,13 +216,22 @@ def test_bare_go_catalog_id_available_when_openrouter_disconnected(monkeypatch):
     assert srv._driver_provider_available(srv._cfg.driver)
 
 
-def test_bare_default_becomes_its_openrouter_picker_spec(monkeypatch):
-    """OpenRouter key only, no curation: the compiled-in bare 'qwen3-coder-30b'
-    runs through OpenRouter, but the picker showed it as a separate row with
-    "Details unknown". The driver must be the picker spec the profile lists."""
-    spec = "openrouter:qwen/qwen3-coder-30b-a3b-instruct"
+def test_bare_saved_driver_becomes_its_openrouter_picker_spec(monkeypatch):
+    """OpenRouter key only, no curation: a saved bare 'glm-5.2' runs through
+    OpenRouter, but the picker showed it as a separate row with "Details
+    unknown". The driver must be the picker spec the profile lists."""
+    spec = "openrouter:z-ai/glm-5.2"
     pilots = ["openrouter:openai/gpt-6.1-sol", spec]
-    _install_cfg(monkeypatch, enabled=pilots, driver="qwen3-coder-30b")
+    _install_cfg(monkeypatch, enabled=pilots, driver="glm-5.2")
     srv._resolve_available_driver()
     assert srv._cfg.driver == spec
     assert srv._available_pilots() == [spec, "openrouter:openai/gpt-6.1-sol"]
+
+
+def test_no_driver_lands_on_the_first_runnable_picker_spec(monkeypatch):
+    """No model picked (the config has no compiled-in default): startup takes
+    the first runnable picker model, as for a dropped one."""
+    pilots = ["openrouter:openai/gpt-6.1-sol", "openrouter:z-ai/glm-5.2"]
+    _install_cfg(monkeypatch, enabled=pilots, driver="")
+    srv._resolve_available_driver()
+    assert srv._cfg.driver == "openrouter:openai/gpt-6.1-sol"

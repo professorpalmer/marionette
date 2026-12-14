@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-"""Harness configuration. Driver is a swappable choice -- the research proved
-the whole open-weights field drives at 100% under a good harness, so the default
-is picked on efficiency + quality + license (qwen3-coder-30b: lowest tokens on
-both eval batteries, Apache-2.0). Override via HARNESS_DRIVER or ~/.harness.json;
-from_env layers defaults < file < environment."""
+"""Harness configuration. The driver (pilot model) has no compiled-in default:
+an empty driver means the user has not picked a model, and startup driver
+resolution moves it to the first runnable picker model. Set it via
+HARNESS_DRIVER or ~/.harness.json; from_env layers defaults < file < environment."""
 
 from dataclasses import dataclass
 
@@ -18,7 +17,7 @@ def parse_truthy(raw: object, default: str = "") -> bool:
 
 @dataclass
 class HarnessConfig:
-    driver: str = "qwen3-coder-30b"   # default: wins both eval batteries (100%, lowest tokens, Apache-2.0)
+    driver: str = ""                 # empty: no model picked yet
     reach: str = "openrouter"        # one key, whole field
     budget: int = 3                  # orchestration steps per task
     state_dir: str = ""              # PM state dir; blank -> per-session temp
@@ -121,7 +120,7 @@ class HarnessConfig:
         if swarm_adapter_val == "demo" and not allow_demo_swarm():
             swarm_adapter_val = "agentic"
 
-        driver_val = pick("HARNESS_DRIVER", "driver", "qwen3-coder-30b")
+        driver_val = pick("HARNESS_DRIVER", "driver", "")
 
         # Context budget resolution, in priority order:
         #   1. explicit HARNESS_MAX_CONTEXT_TOKENS env / config -> always wins
