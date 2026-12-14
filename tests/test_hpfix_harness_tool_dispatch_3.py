@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness import seal
-from harness.tool_dispatch import ToolDispatchMixin, _file_match_lines, _read_line
+from harness.tool_dispatch import ToolDispatchMixin, _file_match_lines
 
 
 class _Session(ToolDispatchMixin):
@@ -95,21 +95,6 @@ def test_file_match_lines_crlf_still_matches_line_end(tmp_path):
     assert _file_match_lines(re.compile("needle$"), str(path), "a.txt", False) == ["a.txt:2: needle"]
     assert _file_match_lines(re.compile(r"one\nneedle"), str(path), "a.txt", True) == ["a.txt:1: one"]
 
-
-# _read_line keeps a content CR
-
-
-def test_read_line_keeps_cr_before_crlf(tmp_path):
-    path = tmp_path / "f.txt"
-    path.write_bytes(b"a\r\r\nb\n")
-    assert _read_line(str(path), 1) == "a\r"
-    assert _read_line(str(path), 2) == "b"
-
-
-def test_read_line_still_strips_plain_crlf(tmp_path):
-    path = tmp_path / "f.txt"
-    path.write_bytes(b"a\r\nb\n")
-    assert _read_line(str(path), 1) == "a"
 
 
 # _open_text and sealed uploads outside the results root

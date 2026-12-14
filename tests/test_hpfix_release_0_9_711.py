@@ -179,6 +179,7 @@ def _python_search(tmp_path, glob):
     ("d{.py,}", ["d.py", "x/d.py"]),
     ("s**", []),
     ("!s**", ["a.txt", "d.py", "x/d.py"]),
+    ("[!-a]*", ["d.py", "sub/b.txt", "sub/deep/c.py", "x/d.py", "x/sub/e.txt"]),
 ])
 def test_the_python_engine_reads_a_glob_as_ripgrep_does(tmp_path, glob, files):
     assert _python_search(tmp_path, glob) == files
@@ -224,4 +225,29 @@ def test_a_match_that_ends_with_its_newline_gives_no_span_to_the_next_line(tmp_p
     search = _Search(tmp_path)
     spans = search._rg_match_spans([shutil.which("rg"), "--no-config", "--json", "--multiline", "-e", "abc\\n", "--"],
                                    ["f.txt"])
-    assert spans == {("f.txt", 1): (0, 3), ("f.txt", 2): (2, 3)}
+    assert spans == {("f.txt", 1): ("abc", 0, 3), ("f.txt", 2): ("zzabc", 2, 3)}
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("data, line_end", [
+    (b"\xef\xbb\xbf", b"\n"),   # A BOM: ripgrep drops it, so the offsets start after it.
+    (b"", b"\r\n"),             # CRLF: the CR is not line text.
+    (b"q\rr\n", b"\n"),         # A lone CR does not end a line.
+])
+def test_the_window_uses_the_line_that_ripgrep_read(tmp_path, data, line_end):
+    match = "N" + "E" * 498 + "D"
+    (tmp_path / "a.txt").write_bytes(data + b"x" * 600 + match.encode() + b"y" * 600 + line_end)
+    ok, _status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NE+D", ["a.txt"])
+    assert ok and len(rows) == 1
+    assert rows[0].endswith(match + " [... 600 chars]")
+    assert "\r" not in rows[0]
+
+
+def test_the_python_probe_counts_matches_as_ripgrep_does(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "a.txt").write_text("ab ab\nzz\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    # rg --count-matches gives 2 and 7 (probed with rg 15.2).
+    assert search._python_probe_count("AB", ["."], PROBE_CASE_INSENSITIVE) == 2
+    assert search._python_probe_count("B|", ["."], PROBE_CASE_INSENSITIVE) == 7

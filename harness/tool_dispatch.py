@@ -340,22 +340,6 @@ def _rg_json_text(field: Any, raw: bool = False) -> Any:
     return None
 
 
-def _read_line(file_path: str, line_num: int) -> Optional[str]:
-    try:
-        # Split on LF only, as ripgrep does, so a lone CR does not shift line numbers.
-        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
-            for n, line in enumerate(f, 1):
-                if n == line_num:
-                    # Strip one terminator only; a CR before a CRLF is content.
-                    if line.endswith("\n"):
-                        line = line[:-1]
-                        return line[:-1] if line.endswith("\r") else line
-                    return line
-    except OSError:
-        return None
-    return None
-
-
 # ripgrep ends this line at the colon. A path error puts more text after it.
 # A `\n` in a pattern without --multiline gives its own message.
 _RG_REGEX_ERROR = re.compile(
@@ -541,10 +525,10 @@ def _glob_body(glob: str) -> str:
             body = glob[i + 1:close]
             body = body.replace("\\", "\\\\")
             if body.startswith(("!", "^")):
-                # A negated class stays in one path part. A leading ] stays first.
-                rest = body[1:]
-                body = "^" + (rest[:1] + "/" + rest[1:] if rest.startswith("]") else "/" + rest)
-            out.append("[" + body + "]")
+                # A negated class stays in one path part. A "/" member could join a range.
+                out.append("(?!/)[^" + body[1:] + "]")
+            else:
+                out.append("[" + body + "]")
             i = close + 1
         elif glob[i] == "{" and _brace_end(glob, i) > 0:
             close = _brace_end(glob, i)
@@ -654,6 +638,29 @@ def _file_match_lines(
         span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
         rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
     return rows
+
+
+def _count_matches(compiled: "re.Pattern[str]", file_path: str, multiline: bool, keep_cr: bool) -> int:
+    """Count the matches in one file as ``rg --count-matches`` does: each
+    match on a line, and no empty match directly after a match (Rust regex)."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="replace", newline="\n") as f:
+            text = f.read()
+    except Exception:
+        return 0
+    if not keep_cr:
+        text = text.replace("\r\n", "\n")
+    if text.endswith("\n"):
+        text = text[:-1]  # No line follows the last newline.
+    found = 0
+    for part in [text] if multiline else text.split("\n"):
+        last_end = -1
+        for m in compiled.finditer(part):
+            if m.start() == m.end() == last_end:
+                continue
+            found += 1
+            last_end = m.end()
+    return found
 
 
 def _sum_ripgrep_counts(output: str) -> int:
@@ -1299,10 +1306,10 @@ class ToolDispatchMixin:
         out = list(lines)
         for index, splits in clipped.items():
             for head, path, line_num in splits:
-                span = spans.get((path, line_num))
-                full = _read_line(self._absolute_repo_path(path), line_num) if span else None
-                if full is not None:
-                    out[index] = head + _match_window(full, None, span)
+                found = spans.get((path, line_num))
+                if found:
+                    line, at, width = found
+                    out[index] = head + _match_window(line, None, (at, width))
                     break
         return out
 
@@ -1313,8 +1320,9 @@ class ToolDispatchMixin:
             return False
 
     def _rg_match_spans(self, search: list[str], files: list[str]) -> dict:
-        """``(path, line number) -> (start, width)`` in characters, of the first
-        match on each line of *files*. Empty when ripgrep fails."""
+        """``(path, line number) -> (line, start, width)``: the first match on
+        each line of *files*, in characters of the line as ripgrep read it
+        (a BOM dropped, UTF-16 decoded). Empty when ripgrep fails."""
         try:
             p = subprocess.run(search + files, cwd=self.config.repo, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, timeout=20)
@@ -1348,8 +1356,12 @@ class ToolDispatchMixin:
                     # The line holds its text and its newline. An empty match holds no newline.
                     if line_start <= start <= line_end if start == end else start <= line_end and end > line_start:
                         at = max(start, line_start)
-                        spans[key] = (len(text[line_start:at].decode("utf-8", "replace")),
-                                      len(text[at:min(end, line_end)].decode("utf-8", "replace")))
+                        # --crlf: the CR of a CRLF break is not line text. A last CR with no newline is.
+                        breaks = offset < len(pieces) - 1 or text.endswith(b"\n")
+                        shown = line_end - 1 if breaks and line.endswith(b"\r") else line_end
+                        spans[key] = (text[line_start:shown].decode("utf-8", "replace"),
+                                      len(text[line_start:min(at, shown)].decode("utf-8", "replace")),
+                                      len(text[min(at, shown):min(end, shown)].decode("utf-8", "replace")))
                 line_start = line_end + 1
         return spans
 
@@ -1472,8 +1484,7 @@ class ToolDispatchMixin:
                 self._absolute_repo_path(path),
                 getattr(self, "state_dir", None),
             ):
-                found += len(_file_match_lines(compiled, file_path, "", multiline,
-                                               bool(_CR_IN_QUERY.search(query))))
+                found += _count_matches(compiled, file_path, multiline, bool(_CR_IN_QUERY.search(query)))
                 if found >= _PROBE_MATCH_CAP:
                     return found
         return found

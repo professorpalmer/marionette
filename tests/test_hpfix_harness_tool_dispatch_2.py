@@ -8,10 +8,8 @@ import pytest
 
 import harness.vision as vision
 from harness.tool_dispatch import (
-    SearchOptions,
     ToolDispatchMixin,
     _file_match_lines,
-    _read_line,
 )
 
 
@@ -86,23 +84,6 @@ def test_view_image_still_rejects_other_extensions(tmp_path, monkeypatch):
     ok, status, value = _view(tmp_path, monkeypatch, "a.bmp")
     assert (ok, status) == (False, "error")
     assert "not an image file" in value
-
-
-# _read_line and lone CR
-
-
-def test_read_line_counts_only_lf(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\rtwo\nthree\n")
-    assert _read_line(str(path), 2) == "three"
-    assert _read_line(str(path), 1) == "one\rtwo"
-
-
-def test_read_line_strips_crlf(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\r\ntwo\r\n")
-    assert _read_line(str(path), 2) == "two"
-    assert _read_line(str(path), 3) is None
 
 
 # _window_clipped_rows and lone CR
