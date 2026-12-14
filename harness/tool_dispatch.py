@@ -534,7 +534,10 @@ def _class_parts(pieces: list, at: int) -> tuple:
             inner_negated, inner_members, inner_units, at = _class_parts(pieces, at)
             units.append(_python_class(inner_negated, inner_members, inner_units))
         else:
-            members.append(_python_escape(text))
+            # A nested class breaks the members: a "-" next to one is a literal.
+            near = pieces[at - 1][0] == "]" or (at + 1 < len(pieces) and pieces[at + 1][0].startswith("[")
+                                                and not pieces[at + 1][0].startswith("[:"))
+            members.append("\\-" if text == "-" and near else _python_escape(text))
             at += 1
     return negated, "".join(members), units, at
 

@@ -587,3 +587,13 @@ def test_rust_only_syntax_gives_a_clear_note_in_the_fallback(tmp_path, query):
     (tmp_path / "a.txt").write_text("b\n", encoding="utf-8")
     ok, status, text = _Search(tmp_path)._python_matching_lines(query, ["a.txt"], 10)
     assert (ok, status) == (False, "invalid_arguments") and "needs ripgrep" in text
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+@pytest.mark.parametrize("query", ["^[x[a-c]-z]$", "^[[a-c]-]$", "^[a-c[x]]$"])
+def test_a_dash_next_to_a_nested_class_is_a_literal(tmp_path, query):
+    (tmp_path / "x.txt").write_text("y\n-\nz\nx\nb\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), query, ["x.txt"])[2]
+    py_rows = [row.replace(": ", ":", 1) for row in search._python_matching_lines(query, ["x.txt"], 10)[2]]
+    assert rg_rows and py_rows == rg_rows
