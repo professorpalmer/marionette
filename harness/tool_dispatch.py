@@ -303,7 +303,7 @@ def _normalize_result_path(line: str) -> str:
 # this many characters, around the first match on the line.
 _SEARCH_LINE_CAP = 500
 _RG_CLIP_MARK = " [... omitted end of long line]"
-_RG_MATCH_ROW = re.compile(r"^(.+?):(\d+):")
+_RG_LINE_NUMBER = re.compile(r":(\d+):")
 _MAX_WINDOWED_ROWS = 50
 
 
@@ -458,15 +458,19 @@ def _glob_regex(glob: str) -> "re.Pattern[str]":
     return re.compile(_glob_body(glob) + r"\Z")
 
 
-def _glob_hits(glob_re: "re.Pattern[str]", rel_path: str, anchored: bool, folders: bool) -> bool:
+def _glob_hits(
+    glob_re: "re.Pattern[str]", rel_path: str, anchored: bool, folders: bool, folders_only: bool = False,
+) -> bool:
     """True when the glob matches *rel_path*, or with *folders* one of its folders.
 
     As ripgrep reads it (probed with rg 15.2): an exclude glob that names a
     folder drops the whole folder, and an include glob matches files only.
+    A glob with a trailing / (*folders_only*) never matches a file.
     A glob that is not anchored also matches the last name of a path.
     """
     parts = rel_path.split("/")
-    names = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)] if folders else [rel_path]
+    ends = range(1, len(parts) + 1) if folders else [len(parts)]
+    names = ["/".join(parts[:end]) for end in ends if not (folders_only and end == len(parts))]
     return any(glob_re.match(name) or (not anchored and glob_re.match(name.rsplit("/", 1)[-1]))
                for name in names)
 
@@ -522,7 +526,9 @@ def _glob_body(glob: str) -> str:
             out.append("(?:.*/)?")
             i += 3
         elif glob.startswith("**", i):
-            out.append(".*")
+            # Only a whole path part `**` crosses folders. Else it is `*` (probed with rg 15.2).
+            whole = (i == 0 or glob[i - 1] == "/") and i + 2 == len(glob)
+            out.append(".*" if whole else "[^/]*")
             i += 2
         elif glob[i] == "*":
             out.append("[^/]*")
@@ -542,7 +548,9 @@ def _glob_body(glob: str) -> str:
             i = close + 1
         elif glob[i] == "{" and _brace_end(glob, i) > 0:
             close = _brace_end(glob, i)
-            out.append("(?:" + "|".join(_glob_body(alt) for alt in _split_alternatives(glob[i + 1:close])) + ")")
+            # ripgrep drops an empty choice: `a{b,}` is only `ab` (probed with rg 15.2).
+            choices = [alt for alt in _split_alternatives(glob[i + 1:close]) if alt]
+            out.append("(?:" + "|".join(_glob_body(alt) for alt in choices) + ")")
             i = close + 1
         else:
             out.append(re.escape(glob[i]))
@@ -590,11 +598,16 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
             yield file_path
 
 
+# A carriage return in a Python regex: typed, or as an escape.
+_CR_IN_QUERY = re.compile(r"\r|\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15)")
+
+
 def _file_match_lines(
     compiled: "re.Pattern[str]",
     file_path: str,
     rel_path: str,
     multiline: bool,
+    keep_cr: bool = False,
 ) -> list[str]:
     """Return ``path:line: text`` rows for every match in one file."""
     rows: list[str] = []
@@ -611,7 +624,11 @@ def _file_match_lines(
                         line_text = _match_window(line, compiled)
                         rows.append(f"{rel_path}:{line_num}: {line_text}")
                 return rows
-            text = f.read().replace("\r\n", "\n")
+            # A newline also matches a CRLF break, as with ripgrep. A query
+            # that names a CR (*keep_cr*) reads the text as it is.
+            text = f.read()
+            if not keep_cr:
+                text = text.replace("\r\n", "\n")
     except Exception:
         return []
 
@@ -631,6 +648,8 @@ def _file_match_lines(
         line_start = text.rfind("\n", 0, start) + 1
         line_end = text.find("\n", start)
         whole = text[line_start:line_end if line_end >= 0 else len(text)]
+        if whole.endswith("\r"):
+            whole = whole[:-1]  # The CR of a CRLF break, when the text keeps it.
         # A multi-line pattern cannot match inside one line: give the window its place.
         span = (start - line_start, min(match.end(), line_start + len(whole)) - start)
         rows.append(f"{rel_path}:{line_num}: {_match_window(whole, compiled, span)}")
@@ -1264,20 +1283,34 @@ class ToolDispatchMixin:
         so no second regex engine reads the query.
         """
         clipped: dict = {}
+        files: set = set()
         for index, row in enumerate(lines):
-            m = _RG_MATCH_ROW.match(row) if row.endswith(_RG_CLIP_MARK) else None
-            if m and len(clipped) < _MAX_WINDOWED_ROWS:
-                clipped[index] = (m.group(0), m.group(1), int(m.group(2)))
+            if not row.endswith(_RG_CLIP_MARK) or len(clipped) >= _MAX_WINDOWED_ROWS:
+                continue
+            # A path can hold ":<digits>:". Each split whose path is a file is a candidate.
+            splits = [(row[:m.end()], row[:m.start()], int(m.group(1))) for m in _RG_LINE_NUMBER.finditer(row)]
+            splits = [split for split in splits if self._is_repo_file(split[1])]
+            if splits:
+                clipped[index] = splits
+                files.update(path for _head, path, _num in splits)
         if not clipped:
             return lines
-        spans = self._rg_match_spans(search, sorted({path for _head, path, _num in clipped.values()}))
+        spans = self._rg_match_spans(search, sorted(files))
         out = list(lines)
-        for index, (head, path, line_num) in clipped.items():
-            span = spans.get((path, line_num))
-            full = _read_line(self._absolute_repo_path(path), line_num) if span else None
-            if full is not None:
-                out[index] = head + _match_window(full, None, span)
+        for index, splits in clipped.items():
+            for head, path, line_num in splits:
+                span = spans.get((path, line_num))
+                full = _read_line(self._absolute_repo_path(path), line_num) if span else None
+                if full is not None:
+                    out[index] = head + _match_window(full, None, span)
+                    break
         return out
+
+    def _is_repo_file(self, path: str) -> bool:
+        try:
+            return os.path.isfile(self._absolute_repo_path(path))
+        except Exception:
+            return False
 
     def _rg_match_spans(self, search: list[str], files: list[str]) -> dict:
         """``(path, line number) -> (start, width)`` in characters, of the first
@@ -1302,14 +1335,18 @@ class ToolDispatchMixin:
                 continue
             path = _normalize_result_path(path + ":")[:-1]
             line_start = 0
-            for offset, line in enumerate(text.split(b"\n")):
+            pieces = text.split(b"\n")
+            if len(pieces) > 1 and not pieces[-1]:
+                pieces.pop()  # The text ends with its newline: no line follows.
+            for offset, line in enumerate(pieces):
                 line_end = line_start + len(line)
                 key = (path, data["line_number"] + offset)
                 for sub in data.get("submatches") or []:
                     start, end = sub.get("start"), sub.get("end")
                     if key in spans or not isinstance(start, int) or not isinstance(end, int):
                         continue
-                    if start <= line_end and end >= line_start and (start < line_end or start == end):
+                    # The line holds its text and its newline. An empty match holds no newline.
+                    if line_start <= start <= line_end if start == end else start <= line_end and end > line_start:
                         at = max(start, line_start)
                         spans[key] = (len(text[line_start:at].decode("utf-8", "replace")),
                                       len(text[at:min(end, line_end)].decode("utf-8", "replace")))
@@ -1327,9 +1364,11 @@ class ToolDispatchMixin:
         glob = options.glob or ""
         exclude = glob.startswith("!")
         body = glob[1:] if exclude else glob
-        # A leading / anchors the glob at the repository root.
+        # A leading / anchors the glob at the repository root. A trailing / names folders only.
         anchored = body.startswith("/")
-        glob_re = _glob_regex(body[1:] if anchored else body) if glob else None
+        folders_only = len(body) > 1 and body.endswith("/")
+        body = body[1 if anchored else 0:len(body) - 1 if folders_only else len(body)]
+        glob_re = _glob_regex(body) if glob else None
 
         multiline = is_multiline_query(query) or _regex_spans_lines(query)
         try:
@@ -1346,9 +1385,10 @@ class ToolDispatchMixin:
                 getattr(self, "state_dir", None),
             ):
                 rel_path = os.path.relpath(file_path, self.config.repo).replace(os.sep, "/")
-                if glob_re and exclude == _glob_hits(glob_re, rel_path, anchored, exclude):
+                if glob_re and exclude == _glob_hits(glob_re, rel_path, anchored, exclude, folders_only):
                     continue
-                rows = _file_match_lines(compiled, file_path, rel_path, multiline)
+                rows = _file_match_lines(compiled, file_path, rel_path, multiline,
+                                         bool(_CR_IN_QUERY.search(query)))
                 if options.files_only:
                     rows = rows[:1] and [rel_path]
                 matches.extend(rows)
@@ -1411,11 +1451,14 @@ class ToolDispatchMixin:
     def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:
         from .search_hints import PROBE_CASE_INSENSITIVE, PROBE_LITERAL, is_multiline_query
 
+        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         if kind == PROBE_CASE_INSENSITIVE:
+            # The flags of the search: ^ and $ at each line in multi-line mode.
+            flags = re.IGNORECASE | (re.MULTILINE if multiline else 0)
             try:
-                compiled = re.compile(query, re.IGNORECASE)
+                compiled = re.compile(query, flags)
             except re.error:
-                compiled = re.compile(re.escape(query), re.IGNORECASE)
+                compiled = re.compile(re.escape(query), flags)
         elif kind == PROBE_LITERAL:
             compiled = re.compile(re.escape(query))
         else:
@@ -1423,14 +1466,14 @@ class ToolDispatchMixin:
             # files were skipped" hint would be a false positive here.
             return 0
 
-        multiline = is_multiline_query(query) or _regex_spans_lines(query)
         found = 0
         for path in paths:
             for file_path in _walk_searchable_files(
                 self._absolute_repo_path(path),
                 getattr(self, "state_dir", None),
             ):
-                found += len(_file_match_lines(compiled, file_path, "", multiline))
+                found += len(_file_match_lines(compiled, file_path, "", multiline,
+                                               bool(_CR_IN_QUERY.search(query))))
                 if found >= _PROBE_MATCH_CAP:
                     return found
         return found

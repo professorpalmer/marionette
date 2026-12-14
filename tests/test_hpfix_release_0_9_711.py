@@ -174,6 +174,11 @@ def _python_search(tmp_path, glob):
     ("!/sub", ["a.txt", "d.py", "x/d.py", "x/sub/e.txt"]),
     ("d.py", ["d.py", "x/d.py"]),
     ("sub", []),
+    ("!sub/", ["a.txt", "d.py", "x/d.py"]),
+    ("sub/", []),
+    ("d{.py,}", ["d.py", "x/d.py"]),
+    ("s**", []),
+    ("!s**", ["a.txt", "d.py", "x/d.py"]),
 ])
 def test_the_python_engine_reads_a_glob_as_ripgrep_does(tmp_path, glob, files):
     assert _python_search(tmp_path, glob) == files
@@ -189,3 +194,34 @@ def test_the_casing_probe_reads_a_bad_regex_as_text(tmp_path):
 def test_the_message_for_a_literal_newline_is_a_regex_failure():
     detail = 'ripgrep failed with code 2: rg: the literal "\\n" is not allowed in a regex'
     assert tool_dispatch._is_regex_parse_failure((False, "exception", detail, ""))
+
+
+def test_a_query_that_names_a_cr_reads_the_cr(tmp_path):
+    (tmp_path / "a.txt").write_bytes(b"one\r\ntwo\r\n")
+    search = _Search(tmp_path)
+    assert search._python_matching_lines(r"one\r\ntwo", ["."], 10)[2] == ["a.txt:1: one"]
+    assert search._python_matching_lines("one\ntwo", ["."], 10)[2] == ["a.txt:1: one"]
+
+
+def test_the_casing_probe_anchors_at_each_line_in_multi_line_mode(tmp_path):
+    from harness.search_hints import PROBE_CASE_INSENSITIVE
+
+    (tmp_path / "a.txt").write_text("X\nY\n", encoding="utf-8")
+    assert _Search(tmp_path)._python_probe_count("x\n^y", ["."], PROBE_CASE_INSENSITIVE) == 1
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_path_with_a_line_number_part_is_windowed(tmp_path):
+    line = "x" * 600 + "NEEDLE" + "y" * 600
+    (tmp_path / "a:1:b.txt").write_text("q\n" + line + "\n", encoding="utf-8")
+    ok, _status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(shutil.which("rg"), "NEEDLE", ["."])
+    assert ok and rows[0].startswith("./a:1:b.txt:2:[... ") and "NEEDLE" in rows[0]
+
+
+@pytest.mark.skipif(not HAS_RG, reason="ripgrep not installed")
+def test_a_match_that_ends_with_its_newline_gives_no_span_to_the_next_line(tmp_path):
+    (tmp_path / "f.txt").write_text("abc\nzzabc\n", encoding="utf-8")
+    search = _Search(tmp_path)
+    spans = search._rg_match_spans([shutil.which("rg"), "--no-config", "--json", "--multiline", "-e", "abc\\n", "--"],
+                                   ["f.txt"])
+    assert spans == {("f.txt", 1): (0, 3), ("f.txt", 2): (2, 3)}
