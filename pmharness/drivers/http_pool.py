@@ -132,8 +132,7 @@ class _PooledResponse(http.client.HTTPResponse):
         # fp is released by http.client only when the body ended at its framed
         # length or terminal chunk; before that, or with will_close, the
         # connection state is unknown and must not be reused.
-        self._read_short_tail()
-        finished = self.fp is None and not self.will_close
+        finished = self._read_short_tail() and self.fp is None and not self.will_close
         super().close()
         conn, self._pool_conn = self._pool_conn, None
         if conn is None:
@@ -143,28 +142,31 @@ class _PooledResponse(http.client.HTTPResponse):
         else:
             conn.close()
 
-    def _read_short_tail(self) -> None:
+    def _read_short_tail(self) -> bool:
         """Read a few bytes to the framed end of a body the caller left.
 
         A streaming driver stops at ``[DONE]`` or ``message_stop`` before the
         terminal chunk, so the connection was never reused. A tail over
         ``_TAIL_BYTES`` or slower than ``_TAIL_SECONDS`` leaves the connection
-        unfinished, and ``close`` discards it.
+        unfinished, and ``close`` discards it. False when a read failed:
+        http.client also drops ``fp`` when the peer cuts the body.
         """
         conn = self._pool_conn
         if conn is None or self.fp is None or self.will_close or conn.sock is None:
-            return
+            return True
         deadline = time.monotonic() + _TAIL_SECONDS
         taken = 0
         try:
             while self.fp is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or taken > _TAIL_BYTES:
-                    return
+                    return True
                 conn.sock.settimeout(remaining)
                 taken += len(self.read1(_TAIL_BYTES + 1 - taken))
         except Exception:
-            return
+            return False
+        # A cut length-framed body also ends with fp None, with bytes still owed.
+        return not self.length
 
 
 def _proxied(scheme: str, host: str) -> bool:

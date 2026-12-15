@@ -54,3 +54,9 @@ def test_a_respelling_gets_the_same_refusal_as_its_real_name(tmp_path, monkeypat
     read_target = _session(tmp_path / "ws", [tmp_path / "ws"])
     _target, refused = read_target(str(ssh / "id'key"))
     assert refused is not None and refused[1] == "forbidden"
+
+
+def test_apostrophe_and_narrow_space_together(tmp_path):
+    shot = tmp_path / "Owner\u2019s shot 2026-12-15 at 9.15.03\u202fPM.png"
+    shot.write_bytes(b"png")
+    assert existing_respelling("Owner's shot 2026-12-15 at 9.15.03 PM.png", str(tmp_path)) == str(shot)

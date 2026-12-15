@@ -184,11 +184,11 @@ def _respellings(text: str) -> list:
     out = []
     for base in (text, _UNICODE_SPACES.sub(" ", text)):
         am_pm = base.replace(" AM.", "\u202fAM.").replace(" PM.", "\u202fPM.")
-        curly = base.replace("'", "\u2019")
-        for variant in (base, am_pm, unicodedata.normalize("NFD", base), curly,
-                        unicodedata.normalize("NFD", curly)):
-            if variant != text and variant not in out:
-                out.append(variant)
+        for spaced in (base, am_pm):
+            for quoted in (spaced, spaced.replace("'", "\u2019")):
+                for variant in (quoted, unicodedata.normalize("NFD", quoted)):
+                    if variant != text and variant not in out:
+                        out.append(variant)
     return out
 
 

@@ -308,9 +308,10 @@ def load_workspace_rules(repo: Optional[str]) -> str:
             if not content:
                 continue
             available_bytes = min(max_file_size, max_total_size - total_bytes_read)
-            cut = len(content) > available_bytes
-            content = content[:available_bytes]
-            total_bytes_read += len(content)
+            raw = content.encode("utf-8")
+            cut = len(raw) > available_bytes
+            content = raw[:available_bytes].decode("utf-8", "ignore")
+            total_bytes_read += len(content.encode("utf-8"))
             if cut:
                 # The model must know the rule text stops here, or it acts on
                 # half a rule file.

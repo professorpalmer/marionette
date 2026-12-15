@@ -96,3 +96,13 @@ def test_files_past_the_total_budget_are_listed(tmp_path):
     text = load_workspace_rules(str(tmp_path))
     assert "never use semicolons" not in text
     assert "# Workspace rules not loaded (16 KB budget used)\n- .cursor/rules/style.md" in text
+
+
+def test_rule_budget_counts_utf8_bytes(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("é" * 8000, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("一" * 8000, encoding="utf-8")
+    text = load_workspace_rules(str(tmp_path))
+    bodies = [block.split("\n", 1)[1].split("\n[cut here:")[0] for block in text.split("# Workspace rules (from ")[1:]]
+    assert all(len(body.encode("utf-8")) <= 8 * 1024 for body in bodies)
+    assert sum(len(body.encode("utf-8")) for body in bodies) <= 16 * 1024
+    assert "[cut here: AGENTS.md" in text

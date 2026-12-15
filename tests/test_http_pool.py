@@ -148,3 +148,42 @@ def test_a_replaced_urlopen_still_intercepts(server):
     with patch("urllib.request.urlopen", side_effect=RuntimeError("patched")):
         with pytest.raises(RuntimeError, match="patched"):
             http_pool.urlopen(_post(server + "/x"), timeout=5)
+
+
+@pytest.fixture
+def cut_server():
+    """Raw server: headers promise more body than it sends, then it closes."""
+    http_pool.reset()
+    lsock = socket.socket()
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(4)
+    mode = {"value": "chunked"}
+
+    def serve():
+        while True:
+            try:
+                conn, _ = lsock.accept()
+            except OSError:
+                return
+            conn.recv(65536)
+            if mode["value"] == "chunked":
+                conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                             b"9\r\ndata: 0\n\n\r\n4\r\nda")
+            else:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\ndata: 0\n\nda")
+            time.sleep(0.02)
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield f"http://127.0.0.1:{lsock.getsockname()[1]}", mode
+    lsock.close()
+    http_pool.reset()
+
+
+@pytest.mark.parametrize("framing", ["chunked", "length"])
+def test_a_body_cut_during_the_tail_read_is_not_pooled(cut_server, framing):
+    url, mode = cut_server
+    mode["value"] = framing
+    with http_pool.urlopen(urllib.request.Request(url + "/s"), timeout=5) as resp:
+        assert resp.readline() == b"data: 0\n"
+    assert http_pool.stats()["idle"] == 0
