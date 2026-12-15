@@ -1342,11 +1342,11 @@ class ToolDispatchMixin:
         target = tool_target_path(requested, self.config.repo)
         if not os.path.lexists(target):
             target = existing_respelling(requested, self.config.repo) or target
+        state_dir = getattr(self, "state_dir", None) or getattr(self.config, "state_dir", None)
         if any(is_safe_path(target, root) for root in self._read_allowed_roots()):
-            return target, None
+            return target, _forbidden_tool_result(target, state_dir)
         if not os.path.lexists(target):
             return target, (False, "not_found", _missing_path_text(requested, target))
-        state_dir = getattr(self, "state_dir", None) or getattr(self.config, "state_dir", None)
         state_dirs = [
             state_dir,
             os.environ.get("HARNESS_STATE_DIR"),

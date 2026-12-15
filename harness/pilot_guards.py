@@ -280,18 +280,29 @@ _EXPLICIT_SWARM_NEG_RE = re.compile(
     re.IGNORECASE,
 )
 
-# A negation, a launch verb, at most two words from a closed list, then the
-# worker noun. "do not run more than three workers" is a limit, not a refusal.
+# A negation, a launch verb, at most three words, then the worker noun.
+# A count word is not one of the three: "do not run more than three workers"
+# is a limit, not a refusal. Model names ("claude", "glm", "opus 5.5") are.
 _REFUSAL_NEGATION = r"(?:do\s+not|don['’]?t|dont|never|no\s+need\s+to|without)"
 _LAUNCH_VERB = r"(?:use|launch|start|run|dispatch|spawn|spin\s+up|fan\s+out)"
+_REFUSAL_QUALIFIER = (
+    r"(?!(?:than|fewer|less|over|under|above|beyond|at|most|up|to|max|maximum|"
+    r"one|two|three|four|five|six|seven|eight|nine|ten|\d+|"
+    r"until|till|when|while|before|after|if|unless|because|once)\s)[\w.'’/-]+\s+"
+)
+# The worker noun ends the phrase: "the old swarm results" names results.
+_WORKER_NOUN_END = (
+    r"(?!\s+(?:results?|tracker|outputs?|findings|reports?|logs?|status|history|"
+    r"runs?|jobs?|ids?|cards?|panel|tab|code|config))"
+)
 
 _DELEGATION_OPT_OUT_RE = re.compile(
     r"(?:"
     r"\bno\s+(?:(?:additional|more|external|remote|parallel)\s+)?(?:workers?|swarms?|delegation)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+(?:delegate|swarm)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+" + _LAUNCH_VERB + r"\s+"
-    r"(?:(?:a|an|any|the|more|agentic|extra|additional|parallel)\s+){0,2}"
-    r"(?:workers?|swarms?|agents|subagents)\b|"
+    r"(?:" + _REFUSAL_QUALIFIER + r"){0,3}"
+    r"(?:workers?|swarms?|agents|subagents)\b" + _WORKER_NOUN_END + r"|"
     r"\bwithout\s+(?:any\s+)?(?:delegation|workers?|a\s+swarm)\b|"
     r"\b(?:local\s+)?native\s+tools?\s+only\b"
     r")",

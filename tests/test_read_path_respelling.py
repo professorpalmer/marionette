@@ -60,3 +60,22 @@ def test_apostrophe_and_narrow_space_together(tmp_path):
     shot = tmp_path / "Owner\u2019s shot 2026-12-15 at 9.15.03\u202fPM.png"
     shot.write_bytes(b"png")
     assert existing_respelling("Owner's shot 2026-12-15 at 9.15.03 PM.png", str(tmp_path)) == str(shot)
+
+
+def test_a_workspace_file_under_a_privacy_rule_is_refused(tmp_path):
+    import json
+
+    from harness.privacy_paths import privacy_config_path
+
+    state = tmp_path / "state"
+    state.mkdir()
+    ws = tmp_path / "ws"
+    (ws / "secrets").mkdir(parents=True)
+    (ws / "secrets" / "key.png").write_bytes(b"png")
+    with open(privacy_config_path(str(state)), "w", encoding="utf-8") as fh:
+        json.dump({"forbidden_patterns": ["secrets/**"]}, fh)
+    session = SimpleNamespace(config=SimpleNamespace(repo=str(ws), state_dir=str(state)),
+                              state_dir=str(state), _read_allowed_roots=lambda: [str(ws)])
+    _target, refused = ToolDispatchMixin._read_target(session, "secrets/key.png")
+    assert refused is not None and refused[1] == "forbidden"
+    assert ToolDispatchMixin._read_target(session, "other.txt")[1] is None
