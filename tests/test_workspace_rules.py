@@ -106,3 +106,21 @@ def test_rule_budget_counts_utf8_bytes(tmp_path):
     assert all(len(body.encode("utf-8")) <= 8 * 1024 for body in bodies)
     assert sum(len(body.encode("utf-8")) for body in bodies) <= 16 * 1024
     assert "[cut here: AGENTS.md" in text
+
+
+def test_a_full_size_file_with_a_bad_byte_is_not_cut(tmp_path):
+    (tmp_path / "AGENTS.md").write_bytes(b"a" * 8191 + b"\xff")
+    text = load_workspace_rules(str(tmp_path))
+    assert "[cut here" not in text
+    assert "�" in text
+
+
+def test_an_empty_file_after_the_budget_is_not_listed(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("a" * 9000)
+    (tmp_path / "CLAUDE.md").write_text("b" * 9000)
+    (tmp_path / ".cursorrules").write_text("")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "copilot-instructions.md").write_text("c")
+    text = load_workspace_rules(str(tmp_path))
+    assert "- .github/copilot-instructions.md" in text
+    assert "- .cursorrules" not in text

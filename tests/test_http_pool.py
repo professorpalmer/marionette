@@ -1,4 +1,5 @@
 """Provider keep-alive pool: reuse only provably healthy, fully read connections."""
+import http.client
 import json
 import socket
 import threading
@@ -186,4 +187,15 @@ def test_a_body_cut_during_the_tail_read_is_not_pooled(cut_server, framing):
     mode["value"] = framing
     with http_pool.urlopen(urllib.request.Request(url + "/s"), timeout=5) as resp:
         assert resp.readline() == b"data: 0\n"
+    assert http_pool.stats()["idle"] == 0
+
+
+def test_a_body_cut_during_the_callers_own_read_is_not_pooled(cut_server):
+    url, mode = cut_server
+    mode["value"] = "length"
+    with http_pool.urlopen(urllib.request.Request(url + "/s"), timeout=5) as resp:
+        try:
+            resp.read()
+        except http.client.IncompleteRead:
+            pass
     assert http_pool.stats()["idle"] == 0
