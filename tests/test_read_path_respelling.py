@@ -1,0 +1,56 @@
+"""A read path that names nothing tries the spellings macOS uses.
+
+macOS writes U+202F before AM/PM in screenshot names and U+2019 for a typed
+apostrophe. A model retypes the name with plain characters, and the read
+failed with "does not exist".
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from harness.paths import existing_respelling
+from harness.tool_dispatch import ToolDispatchMixin
+
+
+def _session(repo, roots):
+    session = SimpleNamespace(config=SimpleNamespace(repo=str(repo)), state_dir=None,
+                              _read_allowed_roots=lambda: [str(r) for r in roots])
+    return lambda path: ToolDispatchMixin._read_target(session, path)
+
+
+def test_narrow_space_before_pm_is_found(tmp_path):
+    shot = tmp_path / "Screen Shot 2026-12-15 at 9.15.03 PM.png"
+    shot.write_bytes(b"png")
+    read_target = _session(tmp_path, [tmp_path])
+    target, refused = read_target("Screen Shot 2026-12-15 at 9.15.03 PM.png")
+    assert refused is None
+    assert target == str(shot)
+
+
+def test_curly_apostrophe_and_typed_no_break_space(tmp_path):
+    notes = tmp_path / "Owner’s notes.txt"
+    notes.write_text("x")
+    assert existing_respelling("Owner's notes.txt", str(tmp_path)) == str(notes)
+    plain = tmp_path / "plain name.txt"
+    plain.write_text("x")
+    assert existing_respelling("plain name.txt", str(tmp_path)) == str(plain)
+
+
+def test_existing_path_and_no_match_keep_the_typed_target(tmp_path):
+    (tmp_path / "a PM.txt").write_text("x")
+    read_target = _session(tmp_path, [tmp_path])
+    assert read_target("a PM.txt") == (str(tmp_path / "a PM.txt"), None)
+    target, refused = read_target(str(tmp_path / "missing.txt"))
+    assert target == str(tmp_path / "missing.txt")
+    assert existing_respelling("missing.txt", str(tmp_path)) is None
+
+
+def test_a_respelling_gets_the_same_refusal_as_its_real_name(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    ssh = home / ".ssh"
+    ssh.mkdir(parents=True)
+    (ssh / "id’key").write_text("secret")
+    monkeypatch.setenv("HOME", str(home))
+    read_target = _session(tmp_path / "ws", [tmp_path / "ws"])
+    _target, refused = read_target(str(ssh / "id'key"))
+    assert refused is not None and refused[1] == "forbidden"

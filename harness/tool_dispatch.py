@@ -30,7 +30,9 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
-from .paths import is_safe_path, open_regular_file, targets_git_dir, tool_target_path
+from .paths import (
+    existing_respelling, is_safe_path, open_regular_file, targets_git_dir, tool_target_path,
+)
 from .pilot import PilotAction
 
 # Re-export for callers that historically imported from tool_dispatch /
@@ -1338,6 +1340,8 @@ class ToolDispatchMixin:
         follow that policy.
         """
         target = tool_target_path(requested, self.config.repo)
+        if not os.path.lexists(target):
+            target = existing_respelling(requested, self.config.repo) or target
         if any(is_safe_path(target, root) for root in self._read_allowed_roots()):
             return target, None
         if not os.path.lexists(target):
