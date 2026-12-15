@@ -1233,6 +1233,7 @@ class ConversationalSession(
         self._synthetic_tool_call_seq = 0
         self._task_tx = None
         self._turn_ran_command = False
+        self._edits_after_command = []
         self._verify_remind_count = 0
         self._turn_user_message = ""
         self._turn_verification = ""

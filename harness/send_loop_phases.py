@@ -376,6 +376,8 @@ def _yield_task_profile_escalation(session: Any, turn_changed_files: list) -> It
         )
     except Exception:
         pass
+    after = list(getattr(session, "_edits_after_command", None) or [])
+    session._edits_after_command = list(dict.fromkeys(after + list(turn_changed_files)))
     try:
         uniq = len(dict.fromkeys(turn_changed_files))
         payload = session._maybe_escalate_task_profile(files_touched=uniq)
@@ -394,6 +396,7 @@ def begin_turn_task_kernel(session: Any, user_message: str) -> None:
     except Exception:
         session._task_tx = None
     session._turn_ran_command = False
+    session._edits_after_command = []
     session._verify_remind_count = 0
     from .todo_reminder import reset_turn_plan_state
 
@@ -412,6 +415,7 @@ def _note_turn_command(session: Any, verification: str = "") -> None:
     """Mark that this turn ran a command (or auto-verify). Never raises."""
     try:
         session._turn_ran_command = True
+        session._edits_after_command = []
         text = (verification or "").strip()
         if not text:
             return
@@ -882,13 +886,16 @@ def maybe_soft_verify_nudge(session: Any) -> Iterator[Any]:
         txd = as_dict(getattr(session, "_task_tx", None))
         files = verifiable_files(txd.get("files") or [])
         profile = getattr(session, "_task_profile", "") or ""
-        ran = bool(getattr(session, "_turn_ran_command", False))
+        # A command checks only the edits made before it ran.
+        after = verifiable_files(getattr(session, "_edits_after_command", None) or [])
+        ran_before = bool(getattr(session, "_turn_ran_command", False))
+        ran = ran_before and not after
         count = int(getattr(session, "_verify_remind_count", 0) or 0)
         nfiles = len(files)
         if SoftToolRequirement.should_remind_verify(profile, nfiles, ran, count):
             session._history.append({
                 "role": "user",
-                "content": SoftToolRequirement.remind_message(),
+                "content": SoftToolRequirement.remind_message(after if ran_before else ()),
             })
             session._verify_remind_count = count + 1
             return True

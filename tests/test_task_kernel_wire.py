@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness.send_loop_phases import (
+    _note_turn_command,
     _yield_task_profile_escalation,
     begin_turn_task_kernel,
     drain_idle_turn,
@@ -294,3 +295,37 @@ def test_queued_prompt_starts_with_fresh_turn_guards():
     assert session._turn_output_tokens == 0
     assert session._stagnation_streak == 0
     assert session._failed_objective_resume_counts == {}
+
+
+def _nudge(session):
+    gen = maybe_soft_verify_nudge(session)
+    try:
+        while True:
+            next(gen)
+    except StopIteration as stop:
+        return stop.value
+
+
+def test_edits_after_the_last_command_get_the_reminder():
+    session = SimpleNamespace(_history=[], _task_profile=STANDARD, _verify_remind_count=0)
+    begin_turn_task_kernel(session, "fix the parser")
+    session._maybe_escalate_task_profile = lambda **_k: None
+    list(_yield_task_profile_escalation(session, ["parser.py"]))
+    _note_turn_command(session, "pass")
+    list(_yield_task_profile_escalation(session, ["parser.py", "README.md", "lexer.py"]))
+    assert _nudge(session) is True
+    text = session._history[-1]["content"]
+    assert "after your last command" in text
+    assert "parser.py, lexer.py" in text and "README.md" not in text
+
+
+def test_a_command_after_the_last_edit_needs_no_reminder():
+    session = SimpleNamespace(_history=[], _task_profile=STANDARD, _verify_remind_count=0)
+    begin_turn_task_kernel(session, "fix the parser")
+    session._maybe_escalate_task_profile = lambda **_k: None
+    list(_yield_task_profile_escalation(session, ["parser.py"]))
+    _note_turn_command(session, "pass")
+    list(_yield_task_profile_escalation(session, ["lexer.py"]))
+    _note_turn_command(session, "pass")
+    assert _nudge(session) is False
+    assert session._history == []

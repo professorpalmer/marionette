@@ -7,7 +7,7 @@ before settling. After one reminder with still no ``run_command``,
 callers may escalate rather than silently accept unverified edits.
 """
 
-from typing import Iterable, Optional, Union
+from typing import Iterable, Optional, Sequence, Union
 
 from .task_profile import MICRO, STANDARD, normalize_profile
 
@@ -59,8 +59,18 @@ class SoftToolRequirement:
         return _as_int(remind_count) < SoftToolRequirement.MAX_REMINDS
 
     @staticmethod
-    def remind_message() -> str:
-        """Short nudge to run tests/verify before finishing."""
+    def remind_message(changed_after: Sequence[str] = ()) -> str:
+        """Short nudge to run tests/verify before finishing.
+
+        ``changed_after`` names files edited after the last command of the turn.
+        """
+        if changed_after:
+            names = ", ".join(changed_after[:5])
+            more = f" and {len(changed_after) - 5} more" if len(changed_after) > 5 else ""
+            return (
+                f"You changed {len(changed_after)} file(s) after your last command "
+                f"({names}{more}). Run tests/verify again before finishing."
+            )
         return (
             "You changed files but have not run tests or a verify command yet. "
             "Run tests/verify before finishing."
