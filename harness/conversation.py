@@ -314,6 +314,8 @@ def load_workspace_rules(repo: Optional[str]) -> str:
             total_bytes_read += len(kept)
             # final=False drops a character that the byte cut split in two.
             content = codecs.getincrementaldecoder("utf-8")("replace").decode(kept, final=not cut)
+            # The text-mode read that this replaced gave universal newlines.
+            content = content.replace("\r\n", "\n").replace("\r", "\n")
             if cut:
                 # The model must know the rule text stops here, or it acts on
                 # half a rule file.

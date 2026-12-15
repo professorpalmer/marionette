@@ -64,6 +64,8 @@ def base_url():
 @pytest.mark.parametrize("late", [False, True])
 def test_streamed_turns_share_one_connection(base_url, monkeypatch, late):
     monkeypatch.setattr(_Sse, "late", late)
+    # The time bound has its own test; a loaded runner can hold the tail longer.
+    monkeypatch.setattr(http_pool, "_TAIL_SECONDS", 2.0)
     driver = OpenAICompatDriver("local:e/m", "m", base_url, "LOCAL_E_API_KEY", allow_keyless=True)
     for _ in range(3):
         result = driver.chat_stream([{"role": "user", "content": "x"}], on_delta=lambda s: None)

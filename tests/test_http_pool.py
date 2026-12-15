@@ -76,12 +76,13 @@ def _post(url, data=b"{}"):
 
 
 def test_sequential_requests_reuse_one_connection(server):
+    before = http_pool.stats()["reused"]
     for i in range(5):
         with http_pool.urlopen(_post(server + "/x", json.dumps({"i": i}).encode()), timeout=5) as resp:
             assert json.loads(resp.read())["echo"] == json.dumps({"i": i})
             assert resp.status == 200
     assert len(_Handler.connections) == 1
-    assert http_pool.stats()["reused"] == 4
+    assert http_pool.stats()["reused"] - before == 4
 
 
 def test_streamed_chunked_body_read_to_the_end_is_reused(server):

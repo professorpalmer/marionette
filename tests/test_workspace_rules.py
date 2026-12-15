@@ -124,3 +124,9 @@ def test_an_empty_file_after_the_budget_is_not_listed(tmp_path):
     text = load_workspace_rules(str(tmp_path))
     assert "- .github/copilot-instructions.md" in text
     assert "- .cursorrules" not in text
+
+
+def test_crlf_rule_files_load_with_plain_newlines(tmp_path):
+    (tmp_path / "AGENTS.md").write_bytes(b"use tabs\r\nno emojis\r\n")
+    text = load_workspace_rules(str(tmp_path))
+    assert "\r" not in text and "use tabs\nno emojis\n" in text
