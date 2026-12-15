@@ -2,6 +2,7 @@
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,9 +48,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
-        for i in range(3):
+        lines = 40 if self.path == "/long" else 3
+        for i in range(lines):
             line = f"data: {i}\n\n".encode()
             self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
+        self.wfile.flush()
+        if self.path == "/stall":
+            time.sleep(1.0)
         self.wfile.write(b"0\r\n\r\n")
 
 
@@ -86,12 +91,34 @@ def test_streamed_chunked_body_read_to_the_end_is_reused(server):
     assert len(_Handler.connections) == 1
 
 
-def test_abandoned_stream_is_never_reused(server):
-    with http_pool.urlopen(urllib.request.Request(server + "/stream"), timeout=5) as resp:
+def test_abandoned_long_stream_is_never_reused(server):
+    with http_pool.urlopen(urllib.request.Request(server + "/long"), timeout=5) as resp:
         resp.readline()
     with http_pool.urlopen(urllib.request.Request(server + "/stream"), timeout=5) as resp:
         resp.read()
     assert len(_Handler.connections) == 2
+
+
+def test_stream_left_before_its_short_tail_is_reused(server):
+    # A driver stops at [DONE]; the blank line and terminal chunk remain.
+    before = http_pool.stats()["reused"]
+    for _ in range(3):
+        with http_pool.urlopen(urllib.request.Request(server + "/stream"), timeout=5) as resp:
+            for line in resp:
+                if line == b"data: 2\n":
+                    break
+    assert len(_Handler.connections) == 1
+    assert http_pool.stats()["reused"] - before == 2
+
+
+def test_stalled_tail_is_discarded_without_a_long_wait(server):
+    with http_pool.urlopen(urllib.request.Request(server + "/stall"), timeout=5) as resp:
+        for line in resp:
+            if line == b"data: 2\n":
+                break
+        started = time.monotonic()
+    assert time.monotonic() - started < 0.5
+    assert http_pool.stats()["idle"] == 0
 
 
 def test_server_close_and_shut_down_sockets_are_discarded(server):
