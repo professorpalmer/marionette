@@ -662,3 +662,30 @@ def test_the_send_loop_gives_the_report_to_the_next_model_call(tmp_path, monkeyp
     notes = [e for e in events if e.kind == "session_note"]
     assert len(notes) == 1 and notes[0].data["name"] == "kid"
     assert [r for r in session._display_transcript if r.get("type") == "session_note"][0]["note_id"] == "n1"
+
+
+def test_boot_resume_is_counted_and_gives_up_after_the_limit(tmp_path):
+    h = Harness(tmp_path)
+    parent = h.parent()
+    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
+    for attempt in range(1, ns.BOOT_RESUME_LIMIT + 1):
+        h.turns.clear()
+        assert h.sup.reconcile_on_boot() == [child_id]
+        assert h.store.nest_of(child_id)["boot_resumes"] == attempt
+    h.turns.clear()
+    assert h.sup.reconcile_on_boot() == []
+    assert h.turns == []
+    nest = h.store.nest_of(child_id)
+    assert nest["status"] == "failed" and "restarted" in nest["report"]
+    notes = [n for r in h.store.rows() if r.get("id") == parent.harness_session_id
+             for n in r.get("nest_inbox") or []]
+    assert notes and notes[-1]["status"] == "failed" and notes[-1]["wake"] is False
+
+
+def test_a_turn_that_ends_resets_the_boot_resume_count(tmp_path):
+    h = Harness(tmp_path)
+    parent = h.parent()
+    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
+    assert h.sup.reconcile_on_boot() == [child_id]
+    h.end_turn(child_id, reply="done after the restart")
+    assert h.store.nest_of(child_id)["boot_resumes"] == 0
