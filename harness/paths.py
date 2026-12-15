@@ -18,10 +18,12 @@ redefine it in tool_dispatch / web_tools / conversation.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from typing import Optional
 
@@ -167,6 +169,39 @@ def tool_target_path(requested: str, repo: str) -> str:
             return task_container.mirror().to_local(path)
         return path
     return os.path.join(repo, path)
+
+
+# Spaces that a model or a paste can put where the file name has another one.
+_UNICODE_SPACES = re.compile("[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
+
+
+def _respellings(text: str) -> list:
+    """Other spellings of a path that names nothing, in the order to try.
+
+    macOS puts U+202F before AM/PM in screenshot names, can store names in
+    NFD, and writes a typed apostrophe as U+2019. A model types plain forms.
+    """
+    out = []
+    for base in (text, _UNICODE_SPACES.sub(" ", text)):
+        am_pm = base.replace(" AM.", "\u202fAM.").replace(" PM.", "\u202fPM.")
+        for spaced in (base, am_pm):
+            for quoted in (spaced, spaced.replace("'", "\u2019")):
+                for variant in (quoted, unicodedata.normalize("NFD", quoted)):
+                    if variant != text and variant not in out:
+                        out.append(variant)
+    return out
+
+
+def existing_respelling(requested: str, repo: str) -> Optional[str]:
+    """Target of the first respelling of ``requested`` that exists, else None.
+
+    Only the requested text changes, never the workspace or home part.
+    """
+    for variant in _respellings(str(requested or "")):
+        target = tool_target_path(variant, repo)
+        if os.path.lexists(target):
+            return target
+    return None
 
 
 def _strip_file_uri(raw: str) -> str:

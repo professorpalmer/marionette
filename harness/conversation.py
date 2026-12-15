@@ -30,6 +30,7 @@ Events yielded (for GUI/CLI):
 - ("error", {error})
 """
 
+import codecs
 import copy
 import json
 import os
@@ -299,18 +300,22 @@ def load_workspace_rules(repo: Optional[str]) -> str:
             continue
         if not os.path.isfile(full_path):
             continue
-        if total_bytes_read >= max_total_size:
-            skipped.append(name)
-            continue
         try:
-            with open(full_path, "r", encoding="utf-8", errors="replace") as f:
-                content = f.read(max_file_size + 1)
-            if not content:
+            with open(full_path, "rb") as f:
+                raw = f.read(max_file_size + 1)
+            if not raw:
+                continue
+            if total_bytes_read >= max_total_size:
+                skipped.append(name)
                 continue
             available_bytes = min(max_file_size, max_total_size - total_bytes_read)
-            cut = len(content) > available_bytes
-            content = content[:available_bytes]
-            total_bytes_read += len(content)
+            cut = len(raw) > available_bytes
+            kept = raw[:available_bytes]
+            total_bytes_read += len(kept)
+            # final=False drops a character that the byte cut split in two.
+            content = codecs.getincrementaldecoder("utf-8")("replace").decode(kept, final=not cut)
+            # The text-mode read that this replaced gave universal newlines.
+            content = content.replace("\r\n", "\n").replace("\r", "\n")
             if cut:
                 # The model must know the rule text stops here, or it acts on
                 # half a rule file.
@@ -1233,6 +1238,7 @@ class ConversationalSession(
         self._synthetic_tool_call_seq = 0
         self._task_tx = None
         self._turn_ran_command = False
+        self._edits_after_command = []
         self._verify_remind_count = 0
         self._turn_user_message = ""
         self._turn_verification = ""

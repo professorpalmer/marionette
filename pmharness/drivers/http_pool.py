@@ -38,6 +38,9 @@ from typing import Any, Optional
 _ORIGINAL_URLOPEN = urllib.request.urlopen
 _IDLE_MAX_S = 45.0
 _IDLE_PER_ORIGIN = 4
+# Body tail read at close: about the size of "data: [DONE]" plus framing.
+_TAIL_BYTES = 64
+_TAIL_SECONDS = 0.1
 
 _lock = threading.Lock()
 _idle: dict[tuple[str, str, int], list[tuple[float, http.client.HTTPConnection]]] = {}
@@ -129,7 +132,7 @@ class _PooledResponse(http.client.HTTPResponse):
         # fp is released by http.client only when the body ended at its framed
         # length or terminal chunk; before that, or with will_close, the
         # connection state is unknown and must not be reused.
-        finished = self.fp is None and not self.will_close
+        finished = self._read_short_tail() and self.fp is None and not self.will_close
         super().close()
         conn, self._pool_conn = self._pool_conn, None
         if conn is None:
@@ -138,6 +141,31 @@ class _PooledResponse(http.client.HTTPResponse):
             _checkin(self._pool_key, conn)
         else:
             conn.close()
+
+    def _read_short_tail(self) -> bool:
+        """Read a few bytes to the framed end of a body the caller left.
+
+        A streaming driver stops at ``[DONE]`` or ``message_stop`` before the
+        terminal chunk, so the connection was never reused. A tail over
+        ``_TAIL_BYTES`` or slower than ``_TAIL_SECONDS`` leaves the connection
+        unfinished, and ``close`` discards it. False when a read failed or a
+        cut length-framed body still owes bytes.
+        """
+        conn = self._pool_conn
+        if conn is None or self.fp is None or self.will_close or conn.sock is None:
+            return not self.length
+        deadline = time.monotonic() + _TAIL_SECONDS
+        taken = 0
+        try:
+            while self.fp is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or taken > _TAIL_BYTES:
+                    return True
+                conn.sock.settimeout(remaining)
+                taken += len(self.read1(_TAIL_BYTES + 1 - taken))
+        except Exception:
+            return False
+        return not self.length
 
 
 def _proxied(scheme: str, host: str) -> bool:

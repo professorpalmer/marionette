@@ -45,7 +45,9 @@ _VERIFY_COMMAND_RE = re.compile(
     r"\bnpm(?:\s+run)?\s+(?:test|lint|typecheck|build|ci)\b|"
     r"\b(?:pnpm|yarn|bun)(?:\s+run)?\s+(?:test|lint|typecheck|build|ci)\b|"
     r"\bnpx\s+(?:tsx\s+--test|vitest|tsc|eslint|playwright)\b|"
-    r"\b(?:pytest|vitest)\b|"
+    # pytest/vitest only as the program of a command (not "pip install pytest").
+    r"(?:^|[;&|(]|\b(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run)\s*(?:\w+=\S*\s+)*"
+    r"(?:\S*/)?(?:pytest|vitest)\b|"
     r"\btsc\s+--noEmit\b|"
     r"\bpython(?:\d+(?:\.\d+)*)?\s+-m\s+pytest\b|"
     r"\bnode\s+scripts/tests/run\.mjs\b"

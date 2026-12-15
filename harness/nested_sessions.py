@@ -38,6 +38,9 @@ READ_MESSAGE_CHARS = 1200
 READ_TAIL_CHARS = 6000
 # Automatic parent turns since the last user message. Stops report loops.
 MAX_AUTO_WAKES = 8
+# Resumes in a row after a restart cut the child's turn (idea from hermes-agent
+# auto_resume MAX_AUTO_ATTEMPTS, MIT). A turn that ends normally resets it.
+BOOT_RESUME_LIMIT = 2
 # Delivery retry while the parent is busy: every half second for one minute.
 RETRY_SECONDS = 0.5
 RETRY_TRIES = 120
@@ -670,7 +673,7 @@ class NestedSupervisor:
         history = list(getattr(runner, "_history", None) or []) if runner is not None else []
         report = report_from_history(history)
         now = time.time()
-        self.svc.sessions.update_nest(sid, status=status, report=report, updated=now)
+        self.svc.sessions.update_nest(sid, status=status, report=report, boot_resumes=0, updated=now)
         driver = "parent" if parent_driven else "user"
         self.svc.sessions.push_nest_note(nest["parent_id"], {
             "id": uuid.uuid4().hex, "child_id": sid, "name": nest.get("name", ""), "status": status,
@@ -828,19 +831,37 @@ class NestedSupervisor:
         """A child still marked ``working`` lost its turn to a restart.
 
         Mark it ``stopped`` and send it one turn to continue. Returns the ids.
+        The resume is counted on the row before it runs, so a resume that
+        takes the app down again cannot loop over restarts: after
+        ``BOOT_RESUME_LIMIT`` resumes in a row the child fails with one note.
         """
-        resumed = []
+        resumed, gave_up = [], False
         for row in self.svc.sessions.nested_rows():
             nest = row.get("nest") or {}
             if not nest.get("parent_id") or nest.get("status") != "working":
                 continue
             sid = row["id"]
-            self.svc.sessions.update_nest(sid, status="stopped", updated=time.time())
-            if os.environ.get("HARNESS_NESTED_RESUME_ON_BOOT", "1") != "0":
-                self._begin(sid, "The app restarted during your last turn. Continue the task "
-                                 "from where you stopped.", driver="parent")
-                resumed.append(sid)
-        if resumed:
+            now = time.time()
+            if os.environ.get("HARNESS_NESTED_RESUME_ON_BOOT", "1") == "0":
+                self.svc.sessions.update_nest(sid, status="stopped", updated=now)
+                continue
+            count = int(nest.get("boot_resumes") or 0)
+            if count >= BOOT_RESUME_LIMIT:
+                text = ("The app restarted during each of the last %d resumed turns of this "
+                        "session, so it was not resumed again." % count)
+                self.svc.sessions.update_nest(sid, status="failed", report=text, updated=now)
+                self.svc.sessions.push_nest_note(nest["parent_id"], {
+                    "id": uuid.uuid4().hex, "child_id": sid, "name": nest.get("name", ""),
+                    "status": "failed", "report": text, "driver": "parent", "at": now,
+                    "wake": False,
+                })
+                gave_up = True
+                continue
+            self.svc.sessions.update_nest(sid, status="stopped", boot_resumes=count + 1, updated=now)
+            self._begin(sid, "The app restarted during your last turn. Continue the task "
+                             "from where you stopped.", driver="parent")
+            resumed.append(sid)
+        if resumed or gave_up:
             bump_rev()
         return resumed
 

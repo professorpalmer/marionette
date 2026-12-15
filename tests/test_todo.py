@@ -561,3 +561,13 @@ def test_drain_swarm_result_includes_todo_landing(tmp_path):
         if isinstance(row, dict) and row.get("type") == "swarm_result"
     )
     assert display["todos"]["phases"][0]["tasks"][0]["status"] == "completed"
+
+
+def test_a_command_that_only_names_pytest_is_not_a_check():
+    from harness.todo import is_verify_command
+
+    for text in ("pip install pytest", "cat pytest.ini", "grep -r vitest .", "echo pytest"):
+        assert not is_verify_command(text), text
+    for text in ("pytest -q", ".venv/bin/pytest tests", "cd w && pytest", "uv run pytest",
+                 "CI=1 pytest", "npx vitest run", "(cd w && vitest)"):
+        assert is_verify_command(text), text

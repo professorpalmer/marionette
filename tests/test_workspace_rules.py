@@ -96,3 +96,37 @@ def test_files_past_the_total_budget_are_listed(tmp_path):
     text = load_workspace_rules(str(tmp_path))
     assert "never use semicolons" not in text
     assert "# Workspace rules not loaded (16 KB budget used)\n- .cursor/rules/style.md" in text
+
+
+def test_rule_budget_counts_utf8_bytes(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("é" * 8000, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("一" * 8000, encoding="utf-8")
+    text = load_workspace_rules(str(tmp_path))
+    bodies = [block.split("\n", 1)[1].split("\n[cut here:")[0] for block in text.split("# Workspace rules (from ")[1:]]
+    assert all(len(body.encode("utf-8")) <= 8 * 1024 for body in bodies)
+    assert sum(len(body.encode("utf-8")) for body in bodies) <= 16 * 1024
+    assert "[cut here: AGENTS.md" in text
+
+
+def test_a_full_size_file_with_a_bad_byte_is_not_cut(tmp_path):
+    (tmp_path / "AGENTS.md").write_bytes(b"a" * 8191 + b"\xff")
+    text = load_workspace_rules(str(tmp_path))
+    assert "[cut here" not in text
+    assert "�" in text
+
+
+def test_an_empty_file_after_the_budget_is_not_listed(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("a" * 9000)
+    (tmp_path / "CLAUDE.md").write_text("b" * 9000)
+    (tmp_path / ".cursorrules").write_text("")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "copilot-instructions.md").write_text("c")
+    text = load_workspace_rules(str(tmp_path))
+    assert "- .github/copilot-instructions.md" in text
+    assert "- .cursorrules" not in text
+
+
+def test_crlf_rule_files_load_with_plain_newlines(tmp_path):
+    (tmp_path / "AGENTS.md").write_bytes(b"use tabs\r\nno emojis\r\n")
+    text = load_workspace_rules(str(tmp_path))
+    assert "\r" not in text and "use tabs\nno emojis\n" in text
