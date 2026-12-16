@@ -40,6 +40,16 @@ def read_text_for_diff(path: str) -> Optional[str]:
         return None
 
 
+def _lines(text: str) -> list:
+    """Lines as git counts them: split at \\n only. str.splitlines also
+    splits at form feed, U+2028 and a lone CR."""
+    parts = text.split("\n")
+    out = [part + "\n" for part in parts[:-1]]
+    if parts[-1]:
+        out.append(parts[-1])
+    return out
+
+
 def edit_diff(before: Optional[str], path: str, display_path: str) -> Optional[dict]:
     """``{added, removed, patch, truncated}`` for the write that changed
     ``path`` from ``before``, or ``None`` when no text diff is possible."""
@@ -50,8 +60,8 @@ def edit_diff(before: Optional[str], path: str, display_path: str) -> Optional[d
         return None
     try:
         lines = list(difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
+            _lines(before),
+            _lines(after),
             fromfile=f"a/{display_path}" if before else "/dev/null",
             tofile=f"b/{display_path}",
             n=3,

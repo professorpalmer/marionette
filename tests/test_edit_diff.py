@@ -91,3 +91,13 @@ def test_body_lines_that_start_like_headers_are_counted(tmp_path):
     path.write_text("x;\n++i;\n")
     diff = edit_diff("x;\n-- old\n", str(path), "a.c")
     assert (diff["added"], diff["removed"]) == (1, 1)
+
+
+def test_a_form_feed_or_line_separator_is_not_a_line_break(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("a\x0cb c NEW\n", encoding="utf-8")
+    diff = edit_diff("q\x0cr\n", str(path), "a.txt")
+    assert (diff["added"], diff["removed"]) == (1, 1)
+    path.write_text("x\x0cy z\n", encoding="utf-8")
+    diff = edit_diff("a\x0cb c\n", str(path), "a.txt")
+    assert (diff["added"], diff["removed"]) == (1, 1)
