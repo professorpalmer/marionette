@@ -43,6 +43,19 @@ describe("composer draft store", () => {
     expect(stored()).toContain("typed before the list came");
   });
 
+  it("keeps a draft that holds a key out of localStorage", () => {
+    noteSessionSeals([{ id: "k" }]);
+    writeComposerDraft("k", "plain words");
+    expect(stored()).toContain("plain words");
+    writeComposerDraft("k", "use sk-ant-api03-AAAAAAAAAAAAAAAA for it");
+    expect(peekComposerDraft("k")).toBe("use sk-ant-api03-AAAAAAAAAAAAAAAA for it");
+    expect(stored()).toBe("");
+    writeComposerDraft("k", "OPENROUTER key sk-or-v1-0123456789abcdef");
+    expect(stored()).toBe("");
+    writeComposerDraft("k", "the key is gone now");
+    expect(stored()).toContain("the key is gone now");
+  });
+
   it("removes a stored draft when the session turns out to be encrypted", () => {
     noteSessionSeals([{ id: "s" }]);
     writeComposerDraft("s", "words");

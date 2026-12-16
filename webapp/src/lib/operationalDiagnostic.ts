@@ -8,6 +8,7 @@
  */
 
 import { getCorrelationId } from "./correlationId";
+import { SECRET_LIKE } from "./secretShape";
 
 export type DiagnosticScope =
   | "desktop_bridge"
@@ -66,8 +67,6 @@ export const MALFORMED_DIAGNOSTIC_WIRE = "malformed_diagnostic_wire";
 const SUMMARY_MAX = 160;
 const DETAIL_MAX = 280;
 
-const SECRET_LIKE =
-  /(?:bearer\s+[a-z0-9._\-+=\/]+|sk-[a-z0-9]{8,}|api[_-]?key\s*[:=]\s*\S+|x-harness-token\s*[:=]\s*\S+|authorization\s*[:=]\s*\S+|AIza[0-9A-Za-z_\-]{10,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/gi;
 
 let nextId = 0;
 

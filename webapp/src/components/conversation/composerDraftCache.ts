@@ -13,6 +13,7 @@
  * here, so a session switch needs no code for them.
  */
 import { normalQuoteItem, type QuoteItem } from "../../lib/quotedInput";
+import { hasSecretShape } from "../../lib/secretShape";
 
 const STORE_KEY = "marionette.composerDrafts.v1";
 const MAX_STORED_DRAFTS = 100;
@@ -92,7 +93,9 @@ function store(sessionId: string) {
   const text = composerDraftBySessionId.get(sessionId) ?? held?.text ?? "";
   const quotes: readonly QuoteItem[] = composerQuotesBySessionId.get(sessionId) ?? held?.quotes ?? [];
   const size = quotes.reduce((sum, item) => sum + item.quote.length + item.reply.length, text.length);
-  const keep = (text.trim().length > 0 || quotes.length > 0) && size <= MAX_STORED_CHARS;
+  // A pasted key stays in memory only: localStorage is plain text on disk.
+  const secret = hasSecretShape(text) || quotes.some((item) => hasSecretShape(item.quote) || hasSecretShape(item.reply));
+  const keep = (text.trim().length > 0 || quotes.length > 0) && size <= MAX_STORED_CHARS && !secret;
   if (!keep && !held) return;
   if (keep) drafts[sessionId] = { text, at: Date.now(), quotes: quotes.map(({ quote, reply }) => ({ quote, reply })) };
   else delete drafts[sessionId];
