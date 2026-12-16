@@ -16,7 +16,7 @@ DEFAULT_KEEP_RECENT_ROUNDS = 6
 DEFAULT_MIN_CHARS = 1500
 DEFAULT_CACHE_TTL_SECONDS = 300.0
 
-_SPILL_URI_RE = re.compile(r"spill://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+_SPILL_URI_RE = re.compile(r"spill://[A-Za-z0-9._-]+/[A-Za-z0-9._-]*[A-Za-z0-9_-]")
 
 Recover = Callable[[str, str], Optional[str]]
 
@@ -53,8 +53,8 @@ def _first_kept_index(history: List[dict], keep_recent_rounds: int) -> int:
     return rounds[-keep_recent_rounds]
 
 
-def result_header(content: str) -> Optional[str]:
-    """The ``(tool ... exit code N)`` first line of a result, if it has one.
+def result_header(content: str, tool: str) -> Optional[str]:
+    """The ``(<tool> ... exit code N)`` first line of a result, if it has one.
 
     It holds the outcome (exit code, failed, refused), which a stub must keep.
     Idea from hermes-agent outcome stubs (MIT).
@@ -63,7 +63,7 @@ def result_header(content: str) -> Optional[str]:
 
     text = persisted_preview(content) or content
     line = text.split("\n", 1)[0].strip()
-    if line.startswith("(") and line.endswith(")") and len(line) <= 300:
+    if line.startswith(f"({tool} ") and line.endswith(")") and len(line) <= 300:
         return line
     return None
 
@@ -114,7 +114,7 @@ def age_tool_results(
                 handle = None
         tool = names.get(call_id) or message.get("name") or "the tool"
         replaced = dict(message)
-        replaced["content"] = aged_stub(str(tool), len(content), handle, result_header(content))
+        replaced["content"] = aged_stub(str(tool), len(content), handle, result_header(content, str(tool)))
         out[i] = replaced
         aged.add(call_id)
     return out, frozenset(aged)

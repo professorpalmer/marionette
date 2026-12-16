@@ -225,3 +225,13 @@ def test_stub_keeps_the_outcome_line_of_the_result():
     assert "run run_command again if you need it" not in stub
     plain, _ = age_tool_results(_history(3, name="run_command"), keep_recent_rounds=1)
     assert "exit code" not in _tool_contents(plain)["call_0"]
+
+
+def test_stub_takes_only_the_header_of_its_own_tool():
+    from harness.tool_result_aging import result_header
+
+    assert result_header("(3 of 5) files changed (2 skipped)\nx", "read_file") is None
+    assert result_header("(run_ipython c3 failed: E (x))\n", "run_ipython") == "(run_ipython c3 failed: E (x))"
+    spilled = "Saved to spill://sess/c0.\n" + BIG
+    new, _ = age_tool_results(_history(3, content=spilled), keep_recent_rounds=1)
+    assert "read_file spill://sess/c0]" in _tool_contents(new)["call_0"]
