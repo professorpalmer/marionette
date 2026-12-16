@@ -17,9 +17,10 @@ from typing import List, Tuple
 def _same_json(text: object, value: object) -> bool:
     if not isinstance(text, str):
         return False
+    # Compare the JSON text, not Python values: True == 1 in Python.
     try:
-        return json.loads(text) == value
-    except ValueError:
+        return json.dumps(json.loads(text), sort_keys=True) == json.dumps(value, sort_keys=True)
+    except (ValueError, TypeError, RecursionError):
         return False
 
 

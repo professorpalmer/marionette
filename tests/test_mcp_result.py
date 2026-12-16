@@ -104,3 +104,12 @@ def test_a_text_pilot_is_told_the_images_are_not_shown(monkeypatch):
     session = _dispatch(out, monkeypatch, vision_pilot=False)
     assert "cannot see images, so 1 image(s) are not shown" in session._append_action_result.call_args.args[2]
     assert session._history == []
+
+
+def test_same_json_compares_json_not_python_values():
+    from harness.mcp_result import _same_json
+
+    assert not _same_json("true", 1)
+    assert not _same_json("[" * 100000, 1)
+    text, _ = mcp_result_parts({"content": [{"type": "text", "text": "true"}], "structuredContent": 1})
+    assert text.startswith("1")
