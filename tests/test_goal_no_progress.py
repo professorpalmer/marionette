@@ -119,3 +119,30 @@ def test_send_pauses_a_goal_after_empty_continuations():
     assert session._session_goal.status == "paused"
     assert "goal_no_progress" in reasons
     assert session.list_prompts() == []
+
+
+def test_a_user_stop_pauses_the_goal_and_queues_no_continuation():
+    import tempfile
+
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from test_post_swarm_synthesis import _SequencePilot, _pilot_envelope
+
+    config = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
+    config.goal_auto_continue = True
+    session = ConversationalSession(config)
+
+    def stopped_reply(**kwargs):
+        session._cancel.set()
+        return _pilot_envelope()
+
+    session.pilot = _SequencePilot([stopped_reply])
+    session._build_visible_tools_schema = lambda: []
+    session._maybe_compact_history = lambda *a, **k: iter(())
+    session._submit_housekeeping = lambda *a, **k: None
+    session._session_goal = SessionGoal().set("Ship it")
+    events = list(session.send("work on it"))
+    assert any(e.kind == "assistant_done" and e.data.get("stop_cause") == "cancelled" for e in events)
+    assert session._session_goal.status == "paused"
+    assert "goal_user_stop" in [e.data.get("reason") for e in events if e.kind == "notice"]
+    assert session.list_prompts() == []
