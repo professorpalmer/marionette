@@ -63,9 +63,12 @@ def result_header(content: str, tool: str) -> Optional[str]:
 
     text = persisted_preview(content) or content
     line = text.split("\n", 1)[0].strip()
-    if line.startswith(f"({tool} ") and line.endswith(")") and len(line) <= 300:
+    if not line.startswith(f"({tool} "):
+        return None
+    if line.endswith(")") and len(line) <= 300:
         return line
-    return None
+    # A long or multi-line failure message: keep its start, which holds the status.
+    return line[:280].rstrip() + " ...)"
 
 
 def aged_stub(tool: str, chars: int, handle: Optional[str], header: Optional[str] = None) -> str:

@@ -235,3 +235,11 @@ def test_stub_takes_only_the_header_of_its_own_tool():
     spilled = "Saved to spill://sess/c0.\n" + BIG
     new, _ = age_tool_results(_history(3, content=spilled), keep_recent_rounds=1)
     assert "read_file spill://sess/c0]" in _tool_contents(new)["call_0"]
+
+
+def test_a_long_or_multi_line_failure_header_keeps_its_status():
+    from harness.tool_result_aging import result_header
+
+    assert result_header("(run_command c1 failed: boom\nmore)", "run_command") == "(run_command c1 failed: boom ...)"
+    long = result_header("(run_command c1 failed: " + "x" * 400 + ")", "run_command")
+    assert long.startswith("(run_command c1 failed: x") and len(long) < 300
