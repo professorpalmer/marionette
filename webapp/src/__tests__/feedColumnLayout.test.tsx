@@ -69,9 +69,10 @@ describe("chat column feed alignment", () => {
       `${FEED_COMPOSER_CLEARANCE_PX}px`,
     );
     expect(content.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Starters sit below the composer, so the composer is centered between them and the heading.
-    const starters = screen.getByTestId("empty-session-starters");
-    expect(composer.compareDocumentPosition(starters) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // An empty box sits below the composer, so the composer is centered between it and the heading.
+    const lower = screen.getByTestId("empty-session-lower");
+    expect(composer.compareDocumentPosition(lower) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(lower.childElementCount).toBe(0);
   });
 
   it("keeps a short transcript in the feed column, not under the composer", () => {
