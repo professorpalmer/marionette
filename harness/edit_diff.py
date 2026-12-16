@@ -58,8 +58,11 @@ def edit_diff(before: Optional[str], path: str, display_path: str) -> Optional[d
         ))
     except Exception:
         return None
-    added = sum(1 for ln in lines if ln.startswith("+") and not ln.startswith("+++"))
-    removed = sum(1 for ln in lines if ln.startswith("-") and not ln.startswith("---"))
+    # The first two lines are the file headers. A body line such as "+++i;"
+    # is a real change, so count by position, not by prefix.
+    body = lines[2:]
+    added = sum(1 for ln in body if ln.startswith("+"))
+    removed = sum(1 for ln in body if ln.startswith("-"))
     truncated = len(lines) > MAX_PATCH_LINES
     shown = lines[:MAX_PATCH_LINES]
     patch = "".join(ln if ln.endswith("\n") else ln + "\n" for ln in shown)

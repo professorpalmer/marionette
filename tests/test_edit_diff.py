@@ -84,3 +84,10 @@ def test_edit_file_action_result_carries_the_diff(tmp_path):
     diff = events[0].data["diff"]
     assert (diff["added"], diff["removed"]) == (1, 1)
     assert "+x = 2\n" in diff["patch"]
+
+
+def test_body_lines_that_start_like_headers_are_counted(tmp_path):
+    path = tmp_path / "a.c"
+    path.write_text("x;\n++i;\n")
+    diff = edit_diff("x;\n-- old\n", str(path), "a.c")
+    assert (diff["added"], diff["removed"]) == (1, 1)
