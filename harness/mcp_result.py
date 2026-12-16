@@ -20,7 +20,9 @@ def _canon(value: object) -> object:
     if isinstance(value, bool) or value is None or isinstance(value, str):
         return (type(value).__name__, value)
     if isinstance(value, (int, float, Decimal)):
-        return ("num", Decimal(repr(value)) if isinstance(value, float) else Decimal(value))
+        number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+        # NaN is never equal to itself, so compare it by name.
+        return ("nan",) if number.is_nan() else ("num", number)
     if isinstance(value, dict):
         return ("obj", {str(k): _canon(v) for k, v in value.items()})
     if isinstance(value, (list, tuple)):

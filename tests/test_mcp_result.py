@@ -120,3 +120,9 @@ def test_same_json_reads_one_number_in_each_form():
 
     assert _same_json("100.0", 100) and _same_json("1e2", 100)
     assert not _same_json("1", True)
+
+
+def test_same_json_reads_nan_as_the_same_value():
+    from harness.mcp_result import _same_json
+
+    assert _same_json("[NaN]", [float("nan")])
