@@ -11,16 +11,29 @@ one-line note. Idea from Codex mixed MCP output (Apache-2.0); code ours.
 import base64
 import binascii
 import json
+from decimal import Decimal
 from typing import List, Tuple
+
+
+def _canon(value: object) -> object:
+    """A JSON value where true is not 1, but 100, 100.0 and 1e2 are one number."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return (type(value).__name__, value)
+    if isinstance(value, (int, float, Decimal)):
+        return ("num", Decimal(repr(value)) if isinstance(value, float) else Decimal(value))
+    if isinstance(value, dict):
+        return ("obj", {str(k): _canon(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return ("arr", [_canon(v) for v in value])
+    raise TypeError(type(value).__name__)
 
 
 def _same_json(text: object, value: object) -> bool:
     if not isinstance(text, str):
         return False
-    # Compare the JSON text, not Python values: True == 1 in Python.
     try:
-        return json.dumps(json.loads(text), sort_keys=True) == json.dumps(value, sort_keys=True)
-    except (ValueError, TypeError, RecursionError):
+        return _canon(json.loads(text, parse_float=Decimal)) == _canon(value)
+    except (ValueError, TypeError, RecursionError, ArithmeticError):
         return False
 
 

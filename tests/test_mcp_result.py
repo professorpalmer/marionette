@@ -113,3 +113,10 @@ def test_same_json_compares_json_not_python_values():
     assert not _same_json("[" * 100000, 1)
     text, _ = mcp_result_parts({"content": [{"type": "text", "text": "true"}], "structuredContent": 1})
     assert text.startswith("1")
+
+
+def test_same_json_reads_one_number_in_each_form():
+    from harness.mcp_result import _same_json
+
+    assert _same_json("100.0", 100) and _same_json("1e2", 100)
+    assert not _same_json("1", True)
