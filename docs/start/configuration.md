@@ -22,6 +22,8 @@ variables. Most people never touch env vars: paste a key in Settings and go.
 | `HARNESS_EXEC_REPORT_DIR` | The folder for the `harness exec` report. Default: the folder of the `--events` file, else `$HARNESS_STATE_DIR/exec-reports/<time>-<pid>/`. |
 | `HARNESS_WORKER_TOKEN_BUDGET` | Default token ceiling for one unsupervised worker run. Default 250000. `0` / `off` / `unlimited` = no per-worker cap. Values from 1 through 39999 reset to 250000. |
 | `FIRECRAWL_API_KEY` | Optional. Turns on the Firecrawl MCP catalog entry (State > MCP). Native `web_fetch` does not use it. |
+| `PMHARNESS_MCP_ALLOW_PRIVATE` | HTTP MCP servers on loopback and LAN addresses. Default on. `0` blocks them. Cloud metadata addresses stay blocked. See [MCP servers](../features/mcp.md). |
+| `HARNESS_MCP_SUPERVISOR` | Supervisor that stops stdio MCP servers when the backend stops. Default on. `0` turns it off. Always off on Windows. |
 | `HARNESS_JEV` | Opt-in Jev turn judgment. Default off. Only `1` / `true` / `on` / `yes` turn it on. Never required. |
 | `HARNESS_COMPACTION_RESIDUAL` | Compact residual. Default `catalog` (also the fallback for an empty or invalid value). Settings cycle: catalog, hybrid, summary. `off` is env-only. |
 | `HARNESS_LOCAL_TURN_SPLIT_STEPS` | Local-model pilots compact a long tool loop every N steps. Default `0` = never. Context fill still compacts at 75% of the window. Cloud pilots keep one unbroken turn. |
