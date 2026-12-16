@@ -387,3 +387,9 @@ def test_a_bad_port_or_bracket_is_a_refusal_not_an_error():
     ok, reason = is_safe_url("http://1.1.1.1:99999/")
     assert not ok and reason.startswith("URL is not valid")
     assert is_safe_url("http://[::1/")[0] is False
+
+
+@pytest.mark.parametrize("host", ["::ffff:0:a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"])
+def test_translated_and_local_nat64_metadata_forms_are_refused(host):
+    ok, reason, _ = is_safe_url_pinned(f"http://[{host}]/", allow_private=True)
+    assert not ok and "metadata" in reason

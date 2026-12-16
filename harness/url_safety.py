@@ -142,6 +142,19 @@ def _unwrap_ipv4_mapped(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
 
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+# SIIT IPv4-translated addresses (RFC 2765) carry the IPv4 address in the
+# last 32 bits.
+_IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")
+# Local-use NAT64 (RFC 8215). The operator picks a prefix of /48 or longer,
+# so read each RFC 6052 position for such a prefix.
+_NAT64_LOCAL_USE = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _rfc6052_ipv4s(ip: ipaddress.IPv6Address) -> list:
+    b = ip.packed
+    # Bits 64-71 (byte 8) are the reserved u octet and never carry the address.
+    spans = (b[6:8] + b[9:11], b[7:8] + b[9:12], b[9:13], b[12:16])
+    return [ipaddress.IPv4Address(s) for s in spans]
 
 
 def _embedded_ipv4s(ip: ipaddress._BaseAddress) -> list:
@@ -162,8 +175,10 @@ def _embedded_ipv4s(ip: ipaddress._BaseAddress) -> list:
         found.append(ip.sixtofour)
     if ip.teredo is not None:
         found.extend(ip.teredo)
-    if ip in _NAT64_WELL_KNOWN or ip in _IPV4_COMPATIBLE:
+    if ip in _NAT64_WELL_KNOWN or ip in _IPV4_COMPATIBLE or ip in _IPV4_TRANSLATED:
         found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip in _NAT64_LOCAL_USE:
+        found.extend(_rfc6052_ipv4s(ip))
     return found
 
 
