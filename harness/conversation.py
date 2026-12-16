@@ -3668,6 +3668,15 @@ class ConversationalSession(
             if m.get("role") == "system" and m.get("source") == "goal_mode" else m
             for m in outbound
         ]
+        # The model gets the model switches that the UI shows. Only this
+        # outbound copy has the note. It needs the input ids, so it goes
+        # before they are removed.
+        from .model_switch_note import apply_switch_notes
+        outbound = apply_switch_notes(
+            outbound,
+            getattr(self, '_display_transcript', None) or (),
+            str(getattr(getattr(self, 'config', None), 'driver', '') or ''),
+        )
         outbound = [{key: value for key, value in message.items()
                      if key not in ('input_id', 'input_ids') and not str(key).startswith('_')}
                     for message in outbound]
