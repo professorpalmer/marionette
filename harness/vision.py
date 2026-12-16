@@ -68,15 +68,24 @@ def _media_type(path: str, data: bytes = b"") -> str:
 
 
 def _read_data_url(image_path: str) -> str:
-    from .image_fit import fit_image_bytes, image_too_large_text
     from .seal import read_file
 
     raw = read_file(image_path)
-    fitted = fit_image_bytes(raw, _media_type(image_path, raw))
+    return image_data_url(raw, _media_type(image_path, raw), os.path.basename(image_path))
+
+
+def image_data_url(raw: bytes, media_type: str, name: str) -> str:
+    """A data URL of *raw*, fit under the provider image limit.
+
+    ValueError when the image cannot fit (the text names *name*).
+    """
+    from .image_fit import fit_image_bytes, image_too_large_text, sniff_image_type
+
+    fitted = fit_image_bytes(raw, sniff_image_type(raw) or media_type)
     if fitted is None:
-        raise ValueError(image_too_large_text(len(raw), os.path.basename(image_path)))
-    data, media_type = fitted
-    return f"data:{media_type};base64,{base64.b64encode(data).decode()}"
+        raise ValueError(image_too_large_text(len(raw), name))
+    data, fitted_type = fitted
+    return f"data:{fitted_type};base64,{base64.b64encode(data).decode()}"
 
 
 def _sidecar_key(api_key_env: str, *, api_key_only: bool = False) -> str:

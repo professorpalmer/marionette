@@ -3456,7 +3456,9 @@ def dispatch_local_action(
     import json
     import os
 
-    from .conversation import ConvEvent, _mcp_result_text
+    from .conversation import ConvEvent
+    from .mcp_result import mcp_result_parts
+    from .vision import session_supports_native_images
     from .tool_dispatch import is_safe_path
 
     if act_goal is None:
@@ -4673,17 +4675,33 @@ def dispatch_local_action(
             )
             if timed_out:
                 raise TimeoutError("tool call timed out after %dms" % timed_out)
-            text = _mcp_result_text(out)
+            text, images = mcp_result_parts(out)
         except Exception as e:
             yield ConvEvent("action_result", {"id": aid, "error": f"mcp: {e}"})
             session._append_action_result(act, aid, f"(mcp {act.tool} failed: {e})", is_native)
             return
+        sees_images = bool(images) and session_supports_native_images(session)
+        if images and not sees_images:
+            text += f"\n(The pilot model cannot see images, so {len(images)} image(s) are not shown.)"
         yield ConvEvent("action_result", {
             "id": aid, "tool": act.tool, "num": 1,
             "types": ["mcp"], "adapter": "mcp", "mode": "tool",
             "artifacts": [{"type": "mcp", "headline": f"{act.tool}: {text[:120]}"}],
         })
-        session._append_action_result(act, aid, f"(mcp {act.tool} returned)\n{text[:2000]}", is_native)
+        # The full text: _append_action_result spills a large result to disk.
+        session._append_action_result(act, aid, f"(mcp {act.tool} returned)\n{text}", is_native)
+        if sees_images:
+            from .vision import image_data_url
+
+            parts: list = [{"type": "text", "text": f"[native vision: images from MCP tool {act.tool}]"}]
+            for n, (mime, raw) in enumerate(images, 1):
+                try:
+                    url = image_data_url(raw, mime, f"{act.tool} image {n}")
+                except ValueError as exc:
+                    parts.append({"type": "text", "text": str(exc)})
+                    continue
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            session._history.append({"role": "user", "content": parts})
         return
     if act.kind == "manage_mcp":
         if session._mcp is None:
