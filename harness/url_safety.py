@@ -261,7 +261,11 @@ def _is_safe_url_impl(
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url.strip()):
         return False, "URL has a control character", None
 
-    parsed = urllib.parse.urlsplit(url.strip())
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        parsed.port
+    except ValueError as exc:
+        return False, f"URL is not valid: {exc}", None
     # Python ends the authority only at / ? #. A browser also ends it at a
     # backslash, so http://169.254.169.254\@example.com/ names two hosts.
     # Idea from hermes-agent url_safety (MIT).

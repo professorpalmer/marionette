@@ -381,3 +381,9 @@ def test_a_backslash_in_the_host_part_is_refused_before_any_lookup():
 def test_a_control_character_is_refused():
     assert is_safe_url("http://1.1.1.1/\tx") == (False, "URL has a control character")
     assert is_safe_url("http://1.1.1.1/\x7f") == (False, "URL has a control character")
+
+
+def test_a_bad_port_or_bracket_is_a_refusal_not_an_error():
+    ok, reason = is_safe_url("http://1.1.1.1:99999/")
+    assert not ok and reason.startswith("URL is not valid")
+    assert is_safe_url("http://[::1/")[0] is False
