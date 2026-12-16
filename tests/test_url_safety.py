@@ -368,3 +368,28 @@ def test_browser_loopback_opt_out(monkeypatch):
     _patch_resolve(monkeypatch, "127.0.0.1")
     ok, _ = is_safe_browser_url("http://127.0.0.1:8080/")
     assert not ok
+
+
+def test_a_backslash_in_the_host_part_is_refused_before_any_lookup():
+    # Python reads the host as example.com, a browser reads 169.254.169.254.
+    url = "http://169.254.169.254\\@example.com/"
+    assert is_safe_url(url) == (False, "URL has a backslash in its host part")
+    assert is_safe_browser_url(url) == (False, "URL has a backslash in its host part")
+    assert is_safe_url("http://1.1.1.1/a\\b") == (True, "")
+
+
+def test_a_control_character_is_refused():
+    assert is_safe_url("http://1.1.1.1/\tx") == (False, "URL has a control character")
+    assert is_safe_url("http://1.1.1.1/\x7f") == (False, "URL has a control character")
+
+
+def test_a_bad_port_or_bracket_is_a_refusal_not_an_error():
+    ok, reason = is_safe_url("http://1.1.1.1:99999/")
+    assert not ok and reason.startswith("URL is not valid")
+    assert is_safe_url("http://[::1/")[0] is False
+
+
+@pytest.mark.parametrize("host", ["::ffff:0:a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"])
+def test_translated_and_local_nat64_metadata_forms_are_refused(host):
+    ok, reason, _ = is_safe_url_pinned(f"http://[{host}]/", allow_private=True)
+    assert not ok and "metadata" in reason

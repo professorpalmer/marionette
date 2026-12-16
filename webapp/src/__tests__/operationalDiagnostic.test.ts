@@ -56,6 +56,9 @@ describe("sanitizeDiagnosticText", () => {
     expect(sanitizeDiagnosticText("Authorization: Bearer sk-abc123456789")).toContain("[redacted]");
     expect(sanitizeDiagnosticText("api_key=secret-value")).toContain("[redacted]");
     expect(sanitizeDiagnosticText("Authorization: Bearer sk-abc123456789")).not.toMatch(/sk-abc/);
+    expect(sanitizeDiagnosticText("key sk-ant-api03-AAAA1111BBBB2222 failed")).not.toMatch(/AAAA1111/);
+    expect(sanitizeDiagnosticText("key sk-or-v1-0123456789abcdef0123 failed")).not.toMatch(/0123456789/);
+    expect(sanitizeDiagnosticText("worker task-in-progress-7 failed")).toBe("worker task-in-progress-7 failed");
   });
 
   it("keeps a multi-line auth error inside the budget", () => {

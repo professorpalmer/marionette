@@ -1,7 +1,7 @@
 {
   "name": "pm-harness",
   "private": true,
-  "version": "0.9.712",
+  "version": "0.9.713",
   "type": "module",
   "scripts": {
     "dev": "vite",

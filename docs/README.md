@@ -18,6 +18,7 @@ Short tour and install: the [project README](../README.md).
 | [Capabilities](features/capabilities.md) | Three panes and the full capability table |
 | [Encrypted sessions](features/encrypted-sessions.md) | Opt-in encryption at rest |
 | [Computer use](features/computer-use.md) | In-app browser and native app control |
+| [MCP servers](features/mcp.md) | Add stdio and HTTP MCP servers |
 | [Discord MCP](features/discord-mcp.md) | Optional Discord MCP recipe |
 
 ## Design

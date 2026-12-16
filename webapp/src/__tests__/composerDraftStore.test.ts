@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addComposerQuote,
   clearComposerDraftCache,
   dropComposerDraft,
+  flushComposerQuoteStore,
   forgetComposerDraftMemory,
   noteSessionSeals,
   peekComposerDraft,
@@ -41,6 +43,37 @@ describe("composer draft store", () => {
     expect(stored()).toBe("");
     noteSessionSeals([{ id: "new" }]);
     expect(stored()).toContain("typed before the list came");
+  });
+
+  it("keeps a draft that holds a key out of localStorage", () => {
+    noteSessionSeals([{ id: "k" }]);
+    writeComposerDraft("k", "plain words");
+    expect(stored()).toContain("plain words");
+    writeComposerDraft("k", "use sk-ant-api03-AAAAAAAAAAAAAAAA for it");
+    expect(peekComposerDraft("k")).toBe("use sk-ant-api03-AAAAAAAAAAAAAAAA for it");
+    expect(stored()).toBe("");
+    writeComposerDraft("k", "OPENROUTER key sk-or-v1-0123456789abcdef");
+    expect(stored()).toBe("");
+    writeComposerDraft("k", "the key is gone now");
+    expect(stored()).toContain("the key is gone now");
+  });
+
+  it("stores ordinary words that look like part of a key", () => {
+    noteSessionSeals([{ id: "w" }]);
+    const text =
+      "pip install flask-sqlalchemy, add a task-scheduler, ask-anything about task-12345678, " +
+      "risk-assessment, the bearer token expires, Authorization: required, api_key = os.environ";
+    writeComposerDraft("w", text);
+    expect(stored()).toContain("task-scheduler");
+  });
+
+  it("keeps a key in a quote or a reply out of localStorage", () => {
+    noteSessionSeals([{ id: "q" }]);
+    writeComposerDraft("q", "plain words");
+    addComposerQuote("q", "some quote", "use sk-ant-api03-AAAA1111BBBB2222");
+    flushComposerQuoteStore();
+    expect(stored()).not.toContain("sk-ant");
+    expect(stored()).not.toContain("plain words");
   });
 
   it("removes a stored draft when the session turns out to be encrypted", () => {

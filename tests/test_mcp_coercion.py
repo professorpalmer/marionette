@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from harness.conversation import _mcp_result_text
+from harness.mcp_result import mcp_result_parts
 from harness.mcp_client import McpTool
 from harness.mcp_manager import McpManager
 from harness.tool_discovery import coerce_mcp_arguments
@@ -66,7 +66,7 @@ def test_manager_sends_coerced_args_and_notes_the_model(tmp_path, monkeypatch):
     mgr, client = _mgr(tmp_path, monkeypatch)
     out = mgr.call("srv.t", {"filter": '{"a": 1}'})
     assert client.sent == [{"filter": {"a": 1}}]
-    text = _mcp_result_text(out)
+    text = mcp_result_parts(out)[0]
     assert text.startswith("Note: Marionette converted arguments")
     assert "filter (JSON string -> object)" in text
     assert text.endswith("done")
@@ -77,4 +77,4 @@ def test_manager_sends_original_args_without_note_when_proof_fails(tmp_path, mon
     args = {"filter": '{"a": 1}', "ids": "oops"}
     out = mgr.call("srv.t", args)
     assert client.sent == [args]
-    assert _mcp_result_text(out) == "done"
+    assert mcp_result_parts(out)[0] == "done"

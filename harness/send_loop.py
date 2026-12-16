@@ -983,6 +983,23 @@ class SendLoopMixin:
                                     or 0
                                 )
                                 goal.record_turn_usage(tokens=tokens)
+                            if (
+                                goal is not None and goal.is_active()
+                                and (ev.data or {}).get("stop_cause") == "cancelled"
+                            ):
+                                # The user stopped the turn: a continuation
+                                # would start the work again at once. Idea
+                                # from opencode goal plugin (MIT).
+                                goal.pause()
+                                self._persist_session_goal()
+                                yield ConvEvent("notice", {
+                                    "message": (
+                                        "Session goal paused: you stopped the turn. "
+                                        "Resume the goal to continue."
+                                    ),
+                                    "reason": "goal_user_stop",
+                                })
+                            elif goal is not None and goal.is_active():
                                 stalled = goal.record_turn_outcome(
                                     automatic=(user_message or "").startswith(CONTINUATION_HEAD),
                                     **turn_progress(self._history),

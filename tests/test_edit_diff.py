@@ -84,3 +84,27 @@ def test_edit_file_action_result_carries_the_diff(tmp_path):
     diff = events[0].data["diff"]
     assert (diff["added"], diff["removed"]) == (1, 1)
     assert "+x = 2\n" in diff["patch"]
+
+
+def test_body_lines_that_start_like_headers_are_counted(tmp_path):
+    path = tmp_path / "a.c"
+    path.write_text("x;\n++i;\n")
+    diff = edit_diff("x;\n-- old\n", str(path), "a.c")
+    assert (diff["added"], diff["removed"]) == (1, 1)
+
+
+def test_a_form_feed_or_line_separator_is_not_a_line_break(tmp_path):
+    path = tmp_path / "a.txt"
+    path.write_text("a\x0cb c NEW\n", encoding="utf-8")
+    diff = edit_diff("q\x0cr\n", str(path), "a.txt")
+    assert (diff["added"], diff["removed"]) == (1, 1)
+    path.write_text("x\x0cy z\n", encoding="utf-8")
+    diff = edit_diff("a\x0cb c\n", str(path), "a.txt")
+    assert (diff["added"], diff["removed"]) == (1, 1)
+
+
+def test_a_final_newline_change_is_marked_as_git_does(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("a\n")
+    diff = edit_diff("a", str(path), "f.txt")
+    assert "-a\n\\ No newline at end of file\n+a\n" in diff["patch"]

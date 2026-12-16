@@ -5,7 +5,7 @@ import textwrap
 
 import pytest
 
-from harness.conversation import _mcp_result_text
+from harness.mcp_result import mcp_result_parts
 from harness.mcp_client import McpError, McpRemoteError, McpTimeoutError, McpTool, StdioMcpClient
 from harness.mcp_manager import McpManager
 
@@ -113,7 +113,7 @@ def test_application_errors_do_not_count(setup):
     for _ in range(4):
         client.results.append(dict(rejected))
         out = mgr.call("srv.t", {})
-        text = _mcp_result_text(out)
+        text = mcp_result_parts(out)[0]
         assert "answered and rejected this call" in text
         assert "check your arguments" in text
         assert "bad path" in text

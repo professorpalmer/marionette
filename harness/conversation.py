@@ -351,20 +351,6 @@ SEALED_MEMORY_HEADER = (
 )
 
 
-def _mcp_result_text(out: dict) -> str:
-    """Flatten an MCP tools/call result into plain text for the transcript."""
-    if not isinstance(out, dict):
-        return str(out)
-    parts = []
-    for block in out.get("content", []) or []:
-        if isinstance(block, dict):
-            if block.get("type") == "text":
-                parts.append(block.get("text", ""))
-            elif "text" in block:
-                parts.append(str(block["text"]))
-    return "\n".join(parts) if parts else str(out)
-
-
 def _format_mcp_tools_section(mcp_manager, tool_catalog=None, *, no_delegation: bool = False, browser_enabled: bool = True) -> str:
     """Format connected MCP tools for the system prompt."""
     if tool_catalog is not None:

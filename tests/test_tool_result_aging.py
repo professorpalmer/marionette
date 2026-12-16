@@ -63,8 +63,8 @@ def test_stub_names_tool_size_and_recovery():
     new, _ = age_tool_results(history, keep_recent_rounds=1)
     stub = _tool_contents(new)["call_0"]
     assert stub == (
-        "[aged tool result: run_command returned 3000 chars. "
-        "Not stored; run run_command again if you need it.]"
+        "[aged tool result: run_command returned 3000 chars. Not stored. The call ran: "
+        "do not run run_command again only to read its output when it changes files or state.]"
     )
     spilled = "<persisted-output> preview spill://sess/call_0 " + BIG
     new, _ = age_tool_results(_history(3, content=spilled), keep_recent_rounds=1)
@@ -215,3 +215,31 @@ def test_session_drops_earlier_turn_reasoning_on_a_cold_cache(session):
     payload = maybe_age_session_tool_results(session, clock=lambda: 500.0)
     assert payload["reasoning_chars_dropped"] == 3000
     assert session._history[2]["reasoning_content"] == ""
+
+
+def test_stub_keeps_the_outcome_line_of_the_result():
+    body = "(run_command a7 completed with exit code 2)\n" + BIG
+    new, _ = age_tool_results(_history(3, content=body, name="run_command"), keep_recent_rounds=1)
+    stub = _tool_contents(new)["call_0"]
+    assert "(run_command a7 completed with exit code 2)" in stub
+    assert "run run_command again if you need it" not in stub
+    plain, _ = age_tool_results(_history(3, name="run_command"), keep_recent_rounds=1)
+    assert "exit code" not in _tool_contents(plain)["call_0"]
+
+
+def test_stub_takes_only_the_header_of_its_own_tool():
+    from harness.tool_result_aging import result_header
+
+    assert result_header("(3 of 5) files changed (2 skipped)\nx", "read_file") is None
+    assert result_header("(run_ipython c3 failed: E (x))\n", "run_ipython") == "(run_ipython c3 failed: E (x))"
+    spilled = "Saved to spill://sess/c0.\n" + BIG
+    new, _ = age_tool_results(_history(3, content=spilled), keep_recent_rounds=1)
+    assert "read_file spill://sess/c0]" in _tool_contents(new)["call_0"]
+
+
+def test_a_long_or_multi_line_failure_header_keeps_its_status():
+    from harness.tool_result_aging import result_header
+
+    assert result_header("(run_command c1 failed: boom\nmore)", "run_command") == "(run_command c1 failed: boom ...)"
+    long = result_header("(run_command c1 failed: " + "x" * 400 + ")", "run_command")
+    assert long.startswith("(run_command c1 failed: x") and len(long) < 300
