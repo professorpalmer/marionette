@@ -53,12 +53,28 @@ def _first_kept_index(history: List[dict], keep_recent_rounds: int) -> int:
     return rounds[-keep_recent_rounds]
 
 
-def aged_stub(tool: str, chars: int, handle: Optional[str]) -> str:
+def result_header(content: str) -> Optional[str]:
+    """The ``(tool ... exit code N)`` first line of a result, if it has one.
+
+    It holds the outcome (exit code, failed, refused), which a stub must keep.
+    Idea from hermes-agent outcome stubs (MIT).
+    """
+    from .context_budget import persisted_preview
+
+    text = persisted_preview(content) or content
+    line = text.split("\n", 1)[0].strip()
+    if line.startswith("(") and line.endswith(")") and len(line) <= 300:
+        return line
+    return None
+
+
+def aged_stub(tool: str, chars: int, handle: Optional[str], header: Optional[str] = None) -> str:
+    outcome = f" {header}" if header else ""
     if handle:
-        return f"{AGED_PREFIX}{tool} returned {chars} chars. Full text: read_file {handle}]"
+        return f"{AGED_PREFIX}{tool} returned {chars} chars.{outcome} Full text: read_file {handle}]"
     return (
-        f"{AGED_PREFIX}{tool} returned {chars} chars. "
-        f"Not stored; run {tool} again if you need it.]"
+        f"{AGED_PREFIX}{tool} returned {chars} chars.{outcome} Not stored. "
+        f"The call ran: do not run {tool} again only to read its output when it changes files or state.]"
     )
 
 
@@ -98,7 +114,7 @@ def age_tool_results(
                 handle = None
         tool = names.get(call_id) or message.get("name") or "the tool"
         replaced = dict(message)
-        replaced["content"] = aged_stub(str(tool), len(content), handle)
+        replaced["content"] = aged_stub(str(tool), len(content), handle, result_header(content))
         out[i] = replaced
         aged.add(call_id)
     return out, frozenset(aged)
