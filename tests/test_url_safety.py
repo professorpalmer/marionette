@@ -368,3 +368,16 @@ def test_browser_loopback_opt_out(monkeypatch):
     _patch_resolve(monkeypatch, "127.0.0.1")
     ok, _ = is_safe_browser_url("http://127.0.0.1:8080/")
     assert not ok
+
+
+def test_a_backslash_in_the_host_part_is_refused_before_any_lookup():
+    # Python reads the host as example.com, a browser reads 169.254.169.254.
+    url = "http://169.254.169.254\\@example.com/"
+    assert is_safe_url(url) == (False, "URL has a backslash in its host part")
+    assert is_safe_browser_url(url) == (False, "URL has a backslash in its host part")
+    assert is_safe_url("http://1.1.1.1/a\\b") == (True, "")
+
+
+def test_a_control_character_is_refused():
+    assert is_safe_url("http://1.1.1.1/\tx") == (False, "URL has a control character")
+    assert is_safe_url("http://1.1.1.1/\x7f") == (False, "URL has a control character")

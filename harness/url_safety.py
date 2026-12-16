@@ -258,8 +258,15 @@ def _is_safe_url_impl(
     """Shared implementation for is_safe_url and is_safe_url_pinned."""
     if not url or not isinstance(url, str):
         return False, "empty or non-string URL", None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in url.strip()):
+        return False, "URL has a control character", None
 
     parsed = urllib.parse.urlsplit(url.strip())
+    # Python ends the authority only at / ? #. A browser also ends it at a
+    # backslash, so http://169.254.169.254\@example.com/ names two hosts.
+    # Idea from hermes-agent url_safety (MIT).
+    if "\\" in parsed.netloc:
+        return False, "URL has a backslash in its host part", None
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"}:
         return False, f"blocked non-http(s) URL scheme {scheme!r}", None
