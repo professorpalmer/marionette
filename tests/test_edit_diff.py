@@ -101,3 +101,10 @@ def test_a_form_feed_or_line_separator_is_not_a_line_break(tmp_path):
     path.write_text("x\x0cy z\n", encoding="utf-8")
     diff = edit_diff("a\x0cb c\n", str(path), "a.txt")
     assert (diff["added"], diff["removed"]) == (1, 1)
+
+
+def test_a_final_newline_change_is_marked_as_git_does(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("a\n")
+    diff = edit_diff("a", str(path), "f.txt")
+    assert "-a\n\\ No newline at end of file\n+a\n" in diff["patch"]

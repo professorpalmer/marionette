@@ -75,5 +75,9 @@ def edit_diff(before: Optional[str], path: str, display_path: str) -> Optional[d
     removed = sum(1 for ln in body if ln.startswith("-"))
     truncated = len(lines) > MAX_PATCH_LINES
     shown = lines[:MAX_PATCH_LINES]
-    patch = "".join(ln if ln.endswith("\n") else ln + "\n" for ln in shown)
+    # As git does, mark a last line with no newline, or a change that only
+    # adds or drops the final newline shows two identical lines.
+    patch = "".join(
+        ln if ln.endswith("\n") else ln + "\n\\ No newline at end of file\n" for ln in shown
+    )
     return {"added": added, "removed": removed, "patch": patch, "truncated": truncated}
