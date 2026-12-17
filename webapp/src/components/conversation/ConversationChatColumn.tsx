@@ -20,7 +20,6 @@ import {
   type Item,
 } from "../TranscriptList";
 import TranscriptEmptyState, { type EmptySessionContext } from "./TranscriptEmptyState";
-import EmptySessionStarters from "./EmptySessionStarters";
 import {
   feedContentLayoutClass,
   feedLiveStreamOpen,
@@ -248,11 +247,8 @@ export default function ConversationChatColumn({
       <div className="transcript-fold-chrome select-none shrink-0 min-w-0" data-testid="composer-chrome">
         {composerDock}
       </div>
-      {emptyLayout ? (
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          <EmptySessionStarters sessionId={sessionId} />
-        </div>
-      ) : null}
+      {/* The empty lower half keeps the composer in the middle of an empty session. */}
+      {emptyLayout ? <div data-testid="empty-session-lower" className="flex-1 min-h-0" /> : null}
     </div>
   );
 }

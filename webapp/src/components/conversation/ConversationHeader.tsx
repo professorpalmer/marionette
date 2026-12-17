@@ -1,34 +1,10 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useRef, type CSSProperties } from "react";
 import { GitBranch } from "lucide-react";
 import StatusPill from "./StatusPill";
 import TraceCopy from "./TraceCopy";
 import WorkspaceChip from "./WorkspaceChip";
 import type { SessionHeading } from "./useSessionHeading";
-import {
-  TITLEBAR_CHROME_PAD_X_PX,
-  TITLEBAR_TRAFFIC_PAD_PX,
-  titlebarLeftPad,
-} from "../../lib/titlebarSafe";
-
-/** Left pad that clears the traffic lights only where this strip meets them;
- *  re-measured whenever the strip or the window changes size. */
-function useTitlebarLeftPad(ref: { current: HTMLElement | null }): number {
-  const [pad, setPad] = useState(TITLEBAR_TRAFFIC_PAD_PX);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const measure = () => setPad(titlebarLeftPad(el.getBoundingClientRect()));
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(el);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener("resize", measure);
-    };
-  }, [ref]);
-  return pad;
-}
+import { TITLEBAR_CHROME_PAD_X_PX, useTitlebarLeftPad } from "../../lib/titlebarSafe";
 
 /**
  * Session title, project, and branch for the conversation pane. The turn

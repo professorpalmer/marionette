@@ -213,6 +213,14 @@ private func snapshot(_ request: [String: Any]) throws -> [String: Any] {
     return response
 }
 
+/// Is the app in front now? Read through Accessibility on each call. This helper has no run loop,
+/// so `NSWorkspace.frontmostApplication` and `isActive` keep the value from before the activation.
+private func isFrontmost(_ pid: pid_t) -> Bool {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), kAXFrontmostAttribute as CFString, &value) == .success
+        && (value as? Bool) == true
+}
+
 private func checkedSnapshot(_ request: [String: Any]) throws -> SnapshotState {
     guard AXIsProcessTrusted() else { throw HelperError.message("Accessibility permission is required before controlling an app") }
     guard let appID = request["app_id"] as? String,
@@ -231,8 +239,8 @@ private func checkedSnapshot(_ request: [String: Any]) throws -> SnapshotState {
     application.activate(options: [.activateIgnoringOtherApps])
     AXUIElementPerformAction(currentWindow, kAXRaiseAction as CFString)
     let deadline = Date().addingTimeInterval(1)
-    while NSWorkspace.shared.frontmostApplication?.processIdentifier != state.pid && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == state.pid,
+    while !isFrontmost(state.pid) && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+    guard isFrontmost(state.pid),
           try cgWindowID(pid: state.pid, window: focusedWindow(for: application)) == state.windowID else {
         snapshots.removeAll(); throw HelperError.message("The selected window could not receive focus")
     }

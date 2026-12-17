@@ -1,3 +1,5 @@
+import { useLayoutEffect, useState } from "react";
+
 /** Fixed macOS hiddenInset traffic-light / chrome clearances (px, not rem).
 
 Rem-based Tailwind padding (`pl-24`, `px-6`) shrinks when `html { font-size: clamp(...) }`
@@ -26,4 +28,25 @@ export const MACOS_TITLEBAR_BAND_PX = 40;
 export function titlebarLeftPad(rect: { left: number; top: number }): number {
   if (rect.top >= MACOS_TITLEBAR_BAND_PX) return TITLEBAR_CHROME_PAD_X_PX;
   return Math.max(TITLEBAR_CHROME_PAD_X_PX, TITLEBAR_TRAFFIC_PAD_PX - Math.max(0, rect.left));
+}
+
+/** Left pad that clears the traffic lights only where this strip meets them;
+ *  re-measured whenever the strip or the window changes size. A strip that
+ *  renders only some of the time passes `shown`, so its first paint is measured. */
+export function useTitlebarLeftPad(ref: { current: HTMLElement | null }, shown = true): number {
+  const [pad, setPad] = useState(TITLEBAR_TRAFFIC_PAD_PX);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setPad(titlebarLeftPad(el.getBoundingClientRect()));
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [ref, shown]);
+  return pad;
 }

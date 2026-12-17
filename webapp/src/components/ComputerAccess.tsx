@@ -1,5 +1,6 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { getHarnessIpc } from "../lib/transport";
+import { useTitlebarLeftPad } from "../lib/titlebarSafe";
 
 interface ComputerState {
   sessionId: string;
@@ -37,8 +38,12 @@ export default function ComputerAccess({
     if (requestedSession === sessionId) onOpenBrowser();
     else if (requestedSession && onStealSession) onStealSession(requestedSession);
   }), [ipc, sessionId, onOpenBrowser, onStealSession]);
-  if (!state || state.sessionId !== sessionId || (!state.pending && !state.apps.length)) return null;
-  return <div role="status" className="flex items-center justify-between gap-3 px-4 py-2 text-sm bg-[var(--shell-chrome)] text-[var(--text-primary)] border-b border-[var(--shell-panel-border)]">
+  const shown = !!state && state.sessionId === sessionId && (state.pending || state.apps.length > 0);
+  // The strip can be the first row of the window: its text starts past the macOS traffic lights.
+  const stripRef = useRef<HTMLDivElement>(null);
+  const leftPad = useTitlebarLeftPad(stripRef, shown);
+  if (!shown || !state) return null;
+  return <div ref={stripRef} role="status" style={{ paddingLeft: leftPad }} className="flex items-center justify-between gap-3 pr-4 py-2 text-sm bg-[var(--shell-chrome)] text-[var(--text-primary)] border-b border-[var(--shell-panel-border)]">
     <span>{state.pending ? "Computer access awaiting approval" : `Computer access: ${state.apps.map(app => app.name).join(", ")}`}</span>
     <button type="button" className="underline focus-visible:outline" onClick={() => { void ipc?.revokeComputerAccess?.(); }}>Stop computer control</button>
   </div>;
