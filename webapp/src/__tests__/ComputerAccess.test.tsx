@@ -23,6 +23,8 @@ describe("ComputerAccess", () => {
     expect(screen.queryByRole("status")).toBeNull();
     act(() => state({ sessionId: "one", apps: [{ app_id: "fixture", name: "Fixture" }], pending: false }));
     expect(screen.getByText("Computer access: Fixture")).toBeTruthy();
+    // The first row of the window: its text starts past the macOS traffic lights.
+    expect((screen.getByRole("status") as HTMLElement).style.paddingLeft).toBe("120px");
     fireEvent.click(screen.getByRole("button", { name: "Stop computer control" }));
     expect(ipc.revokeComputerAccess).toHaveBeenCalledOnce();
     open("other");
