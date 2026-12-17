@@ -46,7 +46,15 @@ def display_model_id(model: str) -> str:
 
 
 def note_text(old: str, new: str) -> str:
-    return NOTE_TEMPLATE.format(old=display_model_id(old), new=display_model_id(new))
+    """The note for a switch from *old* to *new*.
+
+    Two ids with the same display id (one model on two providers) keep their
+    full ids, so the note names the change.
+    """
+    old_name, new_name = display_model_id(old), display_model_id(new)
+    if old_name == new_name:
+        old_name, new_name = str(old or "").strip(), str(new or "").strip()
+    return NOTE_TEMPLATE.format(old=old_name, new=new_name)
 
 
 def _input_ids(message: dict) -> List[str]:

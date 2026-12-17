@@ -9,6 +9,7 @@ import pytest
 
 from harness.conversation import ConversationalSession
 from harness.model_switch_note import (
+    NOTE_TEMPLATE,
     apply_switch_notes,
     display_model_id,
     note_text,
@@ -39,6 +40,14 @@ def _history(*prompts):
 
 def _count(messages, needle="Note: the model changed here"):
     return json.dumps(messages).count(needle)
+
+
+def test_note_text_names_full_ids_when_the_display_ids_are_equal():
+    assert note_text("openrouter:openai/gpt-6", "openai:gpt-6") == NOTE_TEMPLATE.format(
+        old="openrouter:openai/gpt-6", new="openai:gpt-6")
+    history, display = _history(("i1", "p:a/x"), ("i2", "q:b/x"))
+    notes = switch_notes(history, display, "q:b/x")
+    assert list(notes.values()) == [NOTE_TEMPLATE.format(old="p:a/x", new="q:b/x")]
 
 
 def test_note_text_uses_display_ids():
