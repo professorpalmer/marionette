@@ -624,8 +624,10 @@ export function turnSpanMs(
   items: Array<{ kind: string; card?: { ts?: number; turn_ts?: number; result?: { duration_ms?: number | null } | null } }>,
   /** Saved time of the turn's final answer, when the turn has one. */
   endTs?: number,
+  /** Saved time of the row that started the turn (a turn with no tool call). */
+  startTs?: number,
 ): number | null {
-  let start = Infinity;
+  let start = startTs ?? Infinity;
   let end = endTs ?? -Infinity;
   for (const it of items) {
     const card = it.kind === "card" ? it.card : undefined;

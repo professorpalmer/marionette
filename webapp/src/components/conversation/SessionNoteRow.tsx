@@ -11,6 +11,8 @@ export type SessionNoteItem = {
   report: string;
   driver: "parent" | "user";
   ts: number;
+  /** The report joined a running turn, so it does not start a turn. */
+  in_turn?: boolean;
 };
 
 function parseStatus(raw: unknown): NestStatus {
@@ -31,6 +33,7 @@ export function parseSessionNote(raw: unknown): SessionNoteItem | null {
     report: typeof row.report === "string" ? row.report : "",
     driver: row.driver === "user" ? "user" : "parent",
     ts: typeof row.ts === "number" && Number.isFinite(row.ts) ? row.ts : 0,
+    ...(row.in_turn === true ? { in_turn: true } : {}),
   };
 }
 

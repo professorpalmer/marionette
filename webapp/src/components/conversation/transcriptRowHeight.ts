@@ -53,6 +53,7 @@ const FIXED_ROW_HEIGHT_PX: Partial<Record<GroupedItem["kind"], number>> = {
   session_note: 72,
   compaction: 36,
   turn_changes: 28,
+  turn_duration: 20,
 };
 
 export type TranscriptRowPretextSpec = {

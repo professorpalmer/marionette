@@ -755,11 +755,13 @@ class NestedSupervisor:
         self._begin(parent_id, "", driver="wake", resume=True)
         return True
 
-    def _take_fresh(self, parent_id: str, runner: Any) -> "tuple[List[dict], List[dict], List[dict]]":
+    def _take_fresh(self, parent_id: str, runner: Any, *, in_turn: bool = False) -> "tuple[List[dict], List[dict], List[dict]]":
         """Put the inbox notes that ``runner`` does not hold yet into its history and transcript.
 
         The caller owns the runner's turn (``_busy``). Returns all inbox notes,
         the fresh notes and their transcript rows. The inbox keeps every note.
+        ``in_turn`` marks rows that join a running turn: they do not start a
+        turn in the transcript (a wake turn starts at its note).
         """
         notes = self.svc.sessions.peek_nest_notes(parent_id)
         seen = {row.get("note_id") for row in runner._display_transcript
@@ -774,6 +776,9 @@ class NestedSupervisor:
         else:
             history.append({"role": "user", "content": text})
         rows = [note_display_row(n) for n in fresh]
+        if in_turn:
+            for row in rows:
+                row["in_turn"] = True
         runner._display_transcript.extend(rows)
         return notes, fresh, rows
 
@@ -788,7 +793,7 @@ class NestedSupervisor:
         """
         if not parent_id or runner is None or not hasattr(runner, "_display_transcript"):
             return []
-        return self._take_fresh(parent_id, runner)[2]
+        return self._take_fresh(parent_id, runner, in_turn=True)[2]
 
     def _retry_later(self, parent_id: str) -> None:
         """Try ``deliver`` again while the parent is busy (one thread per parent).

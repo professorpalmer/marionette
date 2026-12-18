@@ -275,7 +275,9 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
     );
     expect(screen.getByRole("button", { name: /^Thought 2s$/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ran 1 command, 1 swarm/i })).toBeTruthy();
-    expect(screen.queryByText(/Worked for/i)).toBeNull();
+    // The busy clock of the turn is its duration line, not a fold.
+    expect(screen.getByTestId("turn-duration").textContent).toBe("Worked for 11m 22s");
+    expect(screen.queryByRole("button", { name: /Worked for/i })).toBeNull();
   });
 
   it("holdSwarmAwait with active pilot turn keeps mid-turn Investigating, not a sealed group", () => {

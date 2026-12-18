@@ -7,7 +7,14 @@ import { replayStream } from "./helpers/replayStream";
 import { transcriptShape } from "./helpers/transcriptShape";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
 import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
-import { clearActivityFoldPrefs, TranscriptList, type Item } from "../components/TranscriptList";
+import {
+  clearActivityFoldPrefs,
+  closeSealedTurns,
+  groupAgentActivity,
+  TranscriptList,
+  turnWorkId,
+  type Item,
+} from "../components/TranscriptList";
 
 // Each fixture is one real turn, recorded on 2026-12-18 through OpenCode Go:
 // the SSE frames of the live turn (`events`) and the rows the backend stored
@@ -101,8 +108,9 @@ describe.each(TURNS)("stream order for $name", ({ turn, rows }) => {
     expect(transcriptShape(replayStream(turn.events, seed), false)).toEqual(rows);
   });
 
-  it("shows the same rows after a reload of the session", () => {
-    expect(transcriptShape(transcriptResponseToItems({ display: turn.display }), false)).toEqual(rows);
+  it("shows the same rows after a reload of the session, with the duration line from the saved times", () => {
+    const stored = transcriptShape(transcriptResponseToItems({ display: turn.display }), false);
+    expect(stored).toEqual([...rows.slice(0, -1), "turn_duration", "turn_changes"]);
   });
 
   it("never moves a row that is on screen while the turn runs", () => {
@@ -232,7 +240,6 @@ describe("the rendered transcript", () => {
 
   it("shows each Claude message with its tools below it and nothing to open", () => {
     renderStored(claude.display);
-    expect(screen.queryByText(/Worked for/)).toBeNull();
     const first = screen.getByText(/I'll start by setting up the plan/);
     const explored = screen.getByRole("button", { name: /Explored 2 files/ });
     const second = screen.getByText(/^What I see:/);
@@ -260,5 +267,135 @@ describe("the rendered transcript", () => {
     renderStored(openModel.display);
     expect(screen.getAllByTestId("thought-fold")).toHaveLength(3);
     expect(document.querySelectorAll(".transcript-msg-body")).toHaveLength(2);
+  });
+});
+
+describe("the duration line of a finished turn", () => {
+  const sealed = (items: Item[], open = false, clock?: (turnId: string) => number | null) =>
+    closeSealedTurns(groupAgentActivity(items), open, clock);
+  const durations = (items: Item[], open = false, clock?: (turnId: string) => number | null) =>
+    sealed(items, open, clock).filter((row) => row.kind === "turn_duration");
+
+  it("is the time from the user message to the saved final answer", () => {
+    // The Claude turn: user message at 1797572079177, final answer at 1797572102981.
+    expect(durations(transcriptResponseToItems({ display: claude.display }))).toEqual([
+      expect.objectContaining({ ms: 23_804 }),
+    ]);
+  });
+
+  it("is one plain line below the final answer, not a fold", () => {
+    const items = transcriptResponseToItems({ display: claude.display as never[] }, "s1");
+    render(
+      <TranscriptList items={items} status="done" compactingStatus={null} editingIndex={null} auto={false} plan={false}
+        turnOpen={false} scrollContainerRef={{ current: null }} onEditMessage={vi.fn()} onExecuteSend={vi.fn()}
+        onImageClick={vi.fn()} onSetCard={vi.fn()} onExecutePlan={vi.fn()} />,
+    );
+    const line = screen.getByTestId("turn-duration");
+    expect(line.textContent).toBe("Worked for 23s");
+    expect(line.closest("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Worked for/ })).toBeNull();
+    const answers = document.querySelectorAll(".transcript-msg-body");
+    const last = answers[answers.length - 1];
+    expect(Boolean(last.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    const footer = screen.getByTestId("turn-changes");
+    expect(Boolean(line.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("uses the busy clock of the live turn when the rows have no saved times", () => {
+    const live = replayStream(claude.events, seed);
+    expect(durations(live)).toEqual([]);
+    const id = turnWorkId(groupAgentActivity(live));
+    expect(id).toBeTruthy();
+    expect(durations(live, false, (turnId) => (turnId === id ? 125_000 : null))).toEqual([
+      { kind: "turn_duration", id, ms: 125_000 },
+    ]);
+  });
+
+  it("shows the busy clock of a turn that ran in this window when the turn ends", () => {
+    const live = replayStream(claude.events, seed);
+    const list = (open: boolean, busyElapsedMs: number | null) => (
+      <TranscriptList items={live} sessionId="s1" status={open ? "executing" : "done"} compactingStatus={null}
+        editingIndex={null} auto={false} plan={false} turnOpen={open} busyElapsedMs={busyElapsedMs}
+        scrollContainerRef={{ current: null }} onEditMessage={vi.fn()} onExecuteSend={vi.fn()}
+        onImageClick={vi.fn()} onSetCard={vi.fn()} onExecutePlan={vi.fn()} />
+    );
+    const view = render(list(true, 125_000));
+    expect(screen.queryByTestId("turn-duration")).toBeNull();
+    view.rerender(list(false, null));
+    expect(screen.getByTestId("turn-duration").textContent).toBe("Worked for 2m 5s");
+  });
+
+  it("is kept after a reload for a turn whose only work is a Thought row", () => {
+    const stored = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "Explain the cache.", ts: 1_000 },
+        { type: "thinking", text: "The cache keys on the prefix.", duration_ms: 4_000 },
+        { type: "message", role: "assistant", text: "It keys on the prefix.", ts: 9_000 },
+      ] as never[],
+    });
+    expect(durations(stored)).toEqual([expect.objectContaining({ ms: 8_000 })]);
+  });
+
+  it("does not split a running turn at a child report that joined it", () => {
+    const display = [
+      { type: "message", role: "user", text: "Start the child and keep going.", ts: 1_000 },
+      { type: "card", id: "c1", kind: "read_file", goal: "a.py", ts: 2_000, turn_ts: 1_000, result: { ok: true } },
+      { type: "session_note", child_id: "k1", name: "child", status: "done", report: "Done.", ts: 3_000, in_turn: true },
+      { type: "card", id: "c2", kind: "read_file", goal: "b.py", ts: 4_000, turn_ts: 1_000, result: { ok: true } },
+    ];
+    const live = transcriptResponseToItems({ display: display as never[] });
+    expect(durations(live, true)).toEqual([]);
+    const done = transcriptResponseToItems({
+      display: [...display, { type: "message", role: "assistant", text: "Both read.", ts: 6_000 }] as never[],
+    });
+    expect(durations(done)).toEqual([expect.objectContaining({ ms: 5_000 })]);
+  });
+
+  it("does not start the live turn at the older time of a report that waited", () => {
+    const live = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "Go on." },
+        { type: "session_note", child_id: "k1", name: "child", status: "done", report: "Done.", ts: 1_000 },
+        // A live card has no saved times yet; the answer has a server time.
+        { type: "card", id: "c1", kind: "read_file", goal: "a.py", result: { ok: true } },
+        { type: "message", role: "assistant", text: "Read it.", ts: 7_210_000 },
+      ] as never[],
+    });
+    expect(durations(live).map((row) => row.kind === "turn_duration" && row.ms)).not.toContain(7_209_000);
+  });
+
+  it("is not on a turn that still runs", () => {
+    const cut = claude.events.findIndex((event) => event.kind === "action_result");
+    const live = replayStream(claude.events.slice(0, cut + 1), seed);
+    expect(durations(live, true, () => 9_000)).toEqual([]);
+  });
+
+  it("is not on a turn that only answered", () => {
+    const stored = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "What is 2 + 2?", ts: 1_000 },
+        { type: "message", role: "assistant", text: "The answer is 4.", ts: 3_000 },
+      ] as never[],
+    });
+    expect(durations(stored, false, () => 9_000)).toEqual([]);
+  });
+
+  it("stays on an earlier turn while the next turn runs", () => {
+    const first = transcriptResponseToItems({ display: claude.display });
+    const next: Item[] = [...first, { kind: "msg", msg: { role: "user", text: "Now the next task." } }];
+    const rows = sealed(next, true).map((row) => row.kind);
+    expect(rows.slice(-3)).toEqual(["turn_duration", "turn_changes", "msg"]);
+  });
+
+  it("is on a stopped turn, below the Stopped row", () => {
+    let results = 0;
+    const cut = claude.events.findIndex((event) => event.kind === "action_result" && ++results === 8);
+    const live: Item[] = [
+      ...replayStream(claude.events.slice(0, cut + 1), seed),
+      { kind: "turn_terminal", id: "t1", cause: "cancelled", state: "interrupted", text: "Stopped." },
+    ];
+    const rows = sealed(live, false, () => 40_000).map((row) => row.kind);
+    expect(rows.indexOf("turn_duration")).toBeGreaterThan(rows.indexOf("turn_terminal"));
+    expect(rows.filter((kind) => kind === "turn_duration")).toHaveLength(1);
   });
 });
