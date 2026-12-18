@@ -173,6 +173,8 @@ def tool_target_path(requested: str, repo: str) -> str:
 
 # Spaces that a model or a paste can put where the file name has another one.
 _UNICODE_SPACES = re.compile("[\u00a0\u2000-\u200a\u202f\u205f\u3000]")
+# AM/PM in either case: some locales (en_AU) write "am" (idea from pi, MIT).
+_AM_PM = re.compile(r" ([AaPp][Mm])\.")
 
 
 def _respellings(text: str) -> list:
@@ -183,7 +185,7 @@ def _respellings(text: str) -> list:
     """
     out = []
     for base in (text, _UNICODE_SPACES.sub(" ", text)):
-        am_pm = base.replace(" AM.", "\u202fAM.").replace(" PM.", "\u202fPM.")
+        am_pm = _AM_PM.sub("\u202f\\1.", base)
         for spaced in (base, am_pm):
             for quoted in (spaced, spaced.replace("'", "\u2019")):
                 for variant in (quoted, unicodedata.normalize("NFD", quoted)):
