@@ -289,3 +289,14 @@ def test_a_transient_missing_tool_or_quota_error_is_not_a_model_access_gap(raw):
 def test_an_invalid_model_id_is_still_a_model_access_gap():
     out = _s()._humanize_pilot_error("HTTP 400: invalid model: claude-9")
     assert "isn't available on your current" in out
+
+
+def test_a_field_named_credit_card_is_not_a_billing_error():
+    out = _s()._humanize_pilot_error("HTTP 400: invalid request: credit_card field")
+    assert "credit/quota" not in out
+
+
+def test_a_provider_message_with_newlines_is_one_line():
+    s = _s()
+    assert "\n" not in s._humanize_pilot_error('HTTP 400: {"error":{"message":"bad\\nline"}}')
+    assert "\n" not in s._humanize_pilot_error("odd failure\nsecond line")

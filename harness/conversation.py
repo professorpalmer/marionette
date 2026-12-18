@@ -4133,8 +4133,9 @@ class ConversationalSession(
                         "It usually clears on a retry -- send again in a moment." + tail)
 
         # Credit/quota exhaustion is a frequent, confusing FATAL case.
-        if any(k in low for k in ("insufficient", "quota", "billing", "credit",
-                                  "payment", "exceeded your current")):
+        # Whole words: a field name such as credit_card is not a billing error.
+        if ("exceeded your current" in low
+                or _re.search(r"\b(?:insufficient|quota|billing|credits?|payment)\b", low)):
             return ("pilot: the provider reports insufficient credit/quota on this "
                     "key. Top up or switch to a provider/model with available "
                     "budget." + tail)
@@ -4196,11 +4197,11 @@ class ConversationalSession(
                 text = message.group(1).strip()
         if text:
             status_txt = f" HTTP {status}" if status else " an error"
-            return f"pilot: the provider returned{status_txt}: {text[:300]}"
+            return f"pilot: the provider returned{status_txt}: {' '.join(text.split())[:300]}"
         if s.lstrip().startswith(("{", "[")) or '":' in s:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt} with no message." + tail
-        return f"pilot: {s[:300]}"
+        return f"pilot: {' '.join(s.split())[:300]}"
 
     def _accumulate_session_meters(
         self,
