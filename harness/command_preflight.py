@@ -243,32 +243,140 @@ _SCAN_PROGRAMS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "find",
 _RECURSIVE_BY_DEFAULT = frozenset({"rg", "ag", "ack", "find", "fd", "du"})
 _HOME_SPELLINGS = frozenset({"~", "~/", "$HOME", "$HOME/", "${HOME}", "${HOME}/"})
 _SYSTEM_ROOTS = frozenset({"/", "/Users", "/Users/", "/home", "/home/", "/Volumes", "/System", "C:\\", "C:/", "C:"})
-_SEGMENT_SPLIT = frozenset({"&&", "||", "|", ";", "&"})
-# A token of only these characters ends a command: ";", "&&", "|", a newline.
-_SEPARATOR_CHARS = frozenset(";&|\n")
+# Unquoted characters that end a simple command: ";", "&&", "|", a newline,
+# and the parentheses of a subshell or of "$(...)".
+_OPERATOR_CHARS = frozenset(";&|()\n")
+# A separator of segments in the word list of `_shell_words`.
+_SEP = None
 # Wrapper programs and their options that take a value ("sudo -u root grep ...").
 _WRAPPERS = {
-    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}),
-    "nice": frozenset({"-n"}),
-    "time": frozenset({"-f", "-o"}),
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T",
+                       "--user", "--group", "--close-from", "--chdir", "--host",
+                       "--prompt", "--role", "--type", "--other-user", "--command-timeout"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "nohup": frozenset(),
     "command": frozenset(),
 }
+# Options of a search program that take the next word as a value.
+_GREP_VALUE_OPTS = frozenset({"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D",
+                              "--regexp", "--file", "--max-count", "--include",
+                              "--exclude", "--exclude-dir", "--context",
+                              "--after-context", "--before-context"})
+_RG_VALUE_OPTS = _GREP_VALUE_OPTS | frozenset({"-g", "-t", "-T", "-j", "-M", "-E", "-r",
+                                               "--glob", "--iglob", "--type", "--type-not",
+                                               "--threads", "--max-columns", "--encoding",
+                                               "--replace", "--max-depth", "--max-filesize"})
+_PATTERN_PROGRAMS = {"grep": _GREP_VALUE_OPTS, "egrep": _GREP_VALUE_OPTS,
+                     "fgrep": _GREP_VALUE_OPTS, "rg": _RG_VALUE_OPTS,
+                     "ag": _RG_VALUE_OPTS, "ack": _RG_VALUE_OPTS}
 
 
-def _is_separator(token: str) -> bool:
-    return bool(token) and (token in _SEGMENT_SPLIT or set(token) <= _SEPARATOR_CHARS)
+def _shell_words(command: str) -> Optional[List[Optional[str]]]:
+    """The words of a shell line, with `_SEP` where an unquoted operator ends a
+    command. Quotes and backslashes are removed as the shell removes them, so a
+    quoted ";" is a word. None for an unclosed quote."""
+    out: List[Optional[str]] = []
+    word: List[str] = []
+    has_word = False
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        nonlocal has_word
+        if has_word:
+            out.append("".join(word))
+        word.clear()
+        has_word = False
+
+    while i < n:
+        ch = command[i]
+        if ch == "'":
+            close = command.find("'", i + 1)
+            if close < 0:
+                return None
+            word.append(command[i + 1:close])
+            has_word = True
+            i = close + 1
+            continue
+        if ch == '"':
+            i += 1
+            while i < n and command[i] != '"':
+                if command[i] == "\\" and i + 1 < n and command[i + 1] in '"\\$`\n':
+                    i += 1
+                word.append(command[i])
+                i += 1
+            if i >= n:
+                return None
+            has_word = True
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and command[i + 1] != "\n":
+                word.append(command[i + 1])
+                has_word = True
+            i += 2
+            continue
+        if ch in " \t\r":
+            flush()
+            i += 1
+            continue
+        if ch == "&" and word and word[-1] and word[-1][-1] in "<>":
+            word.append(ch)  # a redirection such as 2>&1
+            i += 1
+            continue
+        if ch in _OPERATOR_CHARS:
+            flush()
+            if not out or out[-1] is not _SEP:
+                out.append(_SEP)
+            i += 1
+            continue
+        word.append(ch)
+        has_word = True
+        i += 1
+    flush()
+    return out
 
 
 def _skip_wrappers(segment: List[str], idx: int) -> int:
-    """Index of the real program after wrappers and their options."""
-    while idx < len(segment):
+    """Index of the real program after env assignments, wrappers and their options."""
+    while True:
+        idx = idx + _skip_env_assignments(segment[idx:])
+        if idx >= len(segment):
+            return idx
         takes_value = _WRAPPERS.get(_program_name(segment[idx]))
         if takes_value is None:
             return idx
         idx += 1
-        while idx < len(segment) and segment[idx].startswith("-"):
+        while idx < len(segment) and segment[idx].startswith("-") and segment[idx] != "-":
             idx += 2 if segment[idx] in takes_value else 1
-    return idx
+
+
+def _scan_targets(program: str, args: List[str]) -> List[str]:
+    """The path words of a scan: for a pattern program, not the pattern."""
+    value_opts = _PATTERN_PROGRAMS.get(program)
+    if value_opts is None:
+        return args
+    out: List[str] = []
+    pattern_given = False
+    skip = False
+    for i, arg in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if arg == "--":
+            rest = args[i + 1:]
+            return out + (rest if pattern_given else rest[1:])
+        if arg.startswith("-") and arg != "-":
+            if arg in ("-e", "-f", "--regexp", "--file") or arg.startswith(("--regexp=", "--file=")):
+                pattern_given = True
+            skip = arg in value_opts
+            continue
+        if not pattern_given:
+            pattern_given = True  # the first word is the pattern
+            continue
+        out.append(arg)
+    return out
 
 
 def _broad_target(token: str, home: str) -> bool:
@@ -318,21 +426,16 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     home or system root, with no depth bound, is never the scoped search a
     workspace task needs. Never raises.
     """
-    try:
-        # punctuation_chars splits a separator glued to a word: "cd x;grep -r y ~".
-        lexer = shlex.shlex(command or "", posix=True, punctuation_chars="();<>|&\n")
-        lexer.whitespace = " \t\r"  # a newline is a separator, not a space
-        lexer.whitespace_split = True
-        tokens = list(lexer)
-    except ValueError:
+    words = _shell_words(command or "")
+    if words is None:
         return None
     home = os.path.expanduser("~")
     segment: List[str] = []
-    for token in tokens + [";"]:
-        if not _is_separator(token):
-            segment.append(token)
+    for word in words + [_SEP]:
+        if word is not _SEP:
+            segment.append(word)
             continue
-        idx = _skip_wrappers(segment, _skip_env_assignments(segment))
+        idx = _skip_wrappers(segment, 0)
         if idx < len(segment):
             program = _program_name(segment[idx])
             args = segment[idx + 1:]
@@ -341,7 +444,7 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
                 and _is_recursive(program, args)
                 and not _scan_is_bounded(program, args)
             ):
-                target = next((a for a in args if _broad_target(a, home)), None)
+                target = next((a for a in _scan_targets(program, args) if _broad_target(a, home)), None)
                 if target is not None:
                     return f"{program} recursively over {target}"
         segment = []

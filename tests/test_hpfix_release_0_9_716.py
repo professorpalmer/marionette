@@ -140,3 +140,23 @@ def test_a_scan_after_a_newline_or_wrapper_options_is_seen(command):
 
 def test_a_quoted_newline_is_not_a_separator():
     assert unbounded_scan_reason('echo "a\nb" && ls') is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -r ";" ~',
+        'grep -r "|" ~',
+        "(grep -r x ~)",
+        "echo $(grep -r x ~)",
+        "sudo --user root grep -r x ~",
+        "sudo FOO=1 grep -r x ~",
+    ],
+)
+def test_quotes_subshells_and_wrapper_forms_do_not_hide_a_scan(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ['grep -rn "/Users" src', "grep -r / src", 'rg "~" src'])
+def test_a_search_pattern_is_not_a_scan_target(command):
+    assert unbounded_scan_reason(command) is None
