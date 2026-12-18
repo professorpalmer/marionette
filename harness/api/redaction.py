@@ -19,10 +19,14 @@ _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "acce
 # unclosed one runs to the line end) and plain characters, up to the first
 # space outside quotes. Neither the separator nor a scheme word crosses a
 # line end, and a value that the URL pass already redacted is left alone.
-_KV_DQ = r'"(?:\\.|[^"\\\n])*(?:"|(?=\n)|$)'
-_KV_SQ = r"'(?:\\.|[^'\\\n])*(?:'|(?=\n)|$)"
-_KV_CLOSED = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
+# A backslash escapes the next character; a lone one at the line end is kept.
+_KV_ESC = r"\\(?:[^\n]|(?=\n)|$)"
+_KV_DQ = r'"(?:' + _KV_ESC + r'|[^"\\\n])*(?:"|(?=\n)|$)'
+_KV_SQ = r"'(?:" + _KV_ESC + r"|[^'\\\n])*(?:'|(?=\n)|$)"
+_KV_CLOSED = re.compile(r'"(?:\\[^\n]|[^"\\\n])*"|\'(?:\\[^\n]|[^\'\\\n])*\'')
 _KV_PART = r"(?:" + _KV_DQ + "|" + _KV_SQ + r"|[^\s\"'])"
+# The value grammar of every secret pattern below: one shell-like word.
+_KV_WORD = _KV_PART + "+"
 _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
@@ -48,9 +52,9 @@ _VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A
 # its value after a space, curl -u user:pass, and URL user:password@.
 _SECRET_ENV_ASSIGN_RE = re.compile(
     r"\b([A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)=)"
-    r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)")
-_SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)\s+)([^\s-][^\s]*)")
-_CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)\s+[^\s:]+:)(\S+)")
+    r"(" + _KV_WORD + ")")
+_SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
+_CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)[ \t]+[^\s:]+:)(" + _KV_WORD + ")")
 # The last "@" of the authority ends the password ("p@ss" is one password).
 _URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s?#]+)(@)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")

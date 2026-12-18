@@ -44,10 +44,11 @@ class QuotedSecretTests(unittest.TestCase):
 class RedactionPropertyTests(unittest.TestCase):
     """Generated values: the secret text never survives, the neighbours do."""
 
-    PIECES = ["SECRETab", "SECRET", 'SE"CRET', "SE'CRET", 'SE\\"CRET', "SE\\'CRET", "SE@CRET", "SE&CRET", "SE,CRET"]
-    WRAPS = ["{}", '"{}"', "'{}'", '"{}', "'{}", '"{}"x', "x'{}'", 'a"{}"b']
+    PIECES = ["SECRETab", "SECRET", "SECRET\\\\", 'SE"CRET', "SE'CRET", 'SE\\"CRET', "SE\\'CRET", "SE@CRET", "SE&CRET", "SE,CRET"]
+    WRAPS = ["{}", '"{}"', "'{}'", '"{} more"', "'{} more'", '"{}', "'{}", '"{}"x', "x'{}'", 'a"{}"b']
     KEYS = ["password=", "password: ", 'token="', '"password": ', "api_key=", "Authorization: Bearer ",
-            "aws_secret_access_key = ", '"secret_key": ', "db.password=", "GH_TOKEN="]
+            "aws_secret_access_key = ", '"secret_key": ', "db.password=", "GH_TOKEN=",
+            "PASSWORD=", "MY_API_KEY=", "--password ", "--token ", "-u user:"]
 
     def test_no_secret_text_survives_and_the_next_line_stays(self):
         import itertools
@@ -61,6 +62,19 @@ class RedactionPropertyTests(unittest.TestCase):
                 self.assertNotIn("SECRET", head.replace("REDACTED", ""))
                 self.assertNotIn("CRET", head.replace("REDACTED", ""))
                 self.assertEqual(rest, "user=bob tail")
+
+    def test_a_closed_quote_with_spaces_is_one_secret(self):
+        import itertools
+
+        keys = [k for k in self.KEYS if not k.endswith('"')]  # token=" opens its own quote
+        for key, q in itertools.product(keys, "\"'"):
+            for piece in ["SE CRET", "SE\\" + q + "C RET", "SE\\\\ C RET"]:
+                line = key + q + piece + q + " next"
+                with self.subTest(line=line):
+                    out = redact_secret_text(line)
+                    rest = out.replace("REDACTED", "")
+                    self.assertFalse([t for t in ("SE", "C", "RET") if t in rest.replace(key, "")], out)
+                    self.assertTrue(out.endswith(" next"), out)
 
     def test_counts_and_ordinary_names_stay(self):
         for text in ["max_tokens=5", "prompt_tokens: 10", "token_count=3", "secretary=bob", "token budget: 3"]:
