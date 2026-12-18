@@ -354,7 +354,12 @@ def post_file_mkdir(body: dict, svc: FileServices) -> tuple[int, dict]:
 
 
 def post_file_reveal(body: dict, svc: FileServices) -> tuple[int, dict]:
-    """POST /api/file/reveal — OS file-manager reveal for a workspace path."""
+    """POST /api/file/reveal — OS file-manager reveal for an editor path.
+
+    A workspace path, or an outside file that the editor previews read-only
+    (``external_preview_path``). A reveal changes nothing, so it follows the
+    read rule, not the write rule.
+    """
     # Prefer Electron shell.showItemInFolder when the preload bridge is present;
     # this HTTP path covers stale shells and HTTP-only UIs so the FILES menu
     # never toasts "web build".
@@ -367,8 +372,11 @@ def post_file_reveal(body: dict, svc: FileServices) -> tuple[int, dict]:
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:
-        msg = str(e)
-        return _mutate_path_error_status(msg), {"error": msg}
+        external = external_preview_path(rel_path)
+        if not external:
+            msg = str(e)
+            return _mutate_path_error_status(msg), {"error": msg}
+        target_path = rel_posix = external
     if not os.path.exists(target_path):
         return 404, {"error": "Path not found", "path": rel_posix}
     try:
