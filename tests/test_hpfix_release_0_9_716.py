@@ -1,0 +1,130 @@
+"""Faults that the v0.9.716 release audit confirmed in the process view work.
+
+Each test fails on the code before the fix.
+"""
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import harness.command_policy as cp
+from harness import command_live
+from harness.api.redaction import redact_secret_text
+from harness.command_jobs import COMMAND_JOB_KIND, backgrounded_receipt
+from harness.command_live import LiveCommand
+from harness.command_preflight import unbounded_scan_reason
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    command_live.clear_for_tests()
+    yield
+    command_live.clear_for_tests()
+
+
+def _live(job_id, **kw):
+    args = dict(
+        session_id="s1", action_id="a-" + job_id, command_preview="echo", cwd="/tmp",
+        mode=command_live.FOREGROUND, cancel_event=threading.Event(), timeout=None,
+    )
+    args.update(kw)
+    return command_live.register(LiveCommand(job_id, **args))
+
+
+def test_the_prune_keeps_the_commands_that_finished_last(monkeypatch):
+    monkeypatch.setattr(command_live, "RECENT_LIMIT", 2)
+    first = _live("long")  # starts first, finishes last
+    time.sleep(0.01)
+    quick = [_live(f"q{i}") for i in range(3)]
+    for q in quick:
+        q.finish("completed", 0)
+    first.finish("completed", 0)
+    assert command_live.get("long") is not None
+    assert command_live.get("q0") is None
+
+
+def test_elapsed_does_not_follow_a_wall_clock_step(monkeypatch):
+    live = _live("c")
+    time.sleep(0.05)
+    real = time.time
+    # The wall clock steps back one hour while the command runs.
+    monkeypatch.setattr(command_live.time, "time", lambda: real() - 3600.0)
+    live.finish("completed", 0)
+    assert 0.04 <= live.summary()["elapsed_s"] < 60.0
+
+
+def test_a_move_after_detach_does_not_register_the_ended_process(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cp, "register_owned_command_proc", lambda ev, proc: seen.append((ev, proc)))
+    monkeypatch.setattr(cp, "unregister_owned_command_proc", lambda ev, proc: None)
+    owner = threading.Event()
+    live = _live("d", background_owner=owner, background_timeout=900.0)
+    proc = SimpleNamespace(pid=4242)
+    live.attach_proc(proc)
+    live.detach_proc(proc)
+    assert live.request_background()
+    assert all(ev is not owner for ev, _ in seen)
+
+
+@pytest.mark.parametrize(
+    "fg, bg, want",
+    [(3600.0, 900.0, 3600.0), (120.0, 900.0, 900.0), (None, 900.0, None), (3600.0, None, None)],
+)
+def test_a_move_never_cuts_the_time_limit(fg, bg, want):
+    live = _live("t", timeout=fg, background_owner=threading.Event(), background_timeout=bg)
+    assert live.request_background()
+    assert live.timeout() == want
+
+
+def test_a_receipt_for_a_job_that_already_ended_keeps_its_end():
+    row = {"id": "j1", "status": "timeout", "exit_code": 124, "job_kind": COMMAND_JOB_KIND}
+    session = SimpleNamespace(get_local_job=lambda jid: dict(row) if jid == "j1" else None)
+    receipt = backgrounded_receipt(session, "j1")
+    assert receipt["status"] == "timeout"
+    assert receipt["moved_to_background"] is True
+
+
+def test_a_running_job_receipt_says_running():
+    row = {"id": "j2", "status": "running", "job_kind": COMMAND_JOB_KIND}
+    session = SimpleNamespace(get_local_job=lambda jid: dict(row))
+    assert backgrounded_receipt(session, "j2")["status"] == "running"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'curl -H "Authorization: Bearer abc123secret" http://x',
+        "curl -H 'authorization: basic dXNlcjpwYXNz' http://x",
+        "token: Bearer abc123secret",
+    ],
+)
+def test_an_auth_header_value_loses_the_token_too(text):
+    out = redact_secret_text(text)
+    assert "abc123secret" not in out and "dXNlcjpwYXNz" not in out
+    assert "REDACTED" in out
+
+
+def test_the_output_cap_counts_bytes(monkeypatch):
+    monkeypatch.setattr(cp, "MAX_CAPTURED_OUTPUT", 2048)
+    # 1000 four-byte characters: 4000 bytes, over the 2048-byte cap.
+    body = "import sys;sys.stdout.buffer.write(('\\U0001F600' * 1000).encode());sys.stdout.flush()"
+    out, _code, status = cp.run_cancellable(f'"{sys.executable}" -c "{body}"', timeout=10)
+    assert status == "truncated"
+    kept = out.split("\n\n[output truncated")[0]
+    assert len(kept.encode("utf-8")) <= 2048
+
+
+@pytest.mark.parametrize(
+    "command", ["cd /tmp; grep -r x ~", "cd x&&grep -r x ~", "ls|grep -r x ~"],
+)
+def test_a_scan_after_a_glued_separator_is_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ["grep -rn foo src", 'echo "a;b"', "find . -name '*.py' | head"])
+def test_a_scoped_command_is_not_a_scan(command):
+    assert unbounded_scan_reason(command) is None

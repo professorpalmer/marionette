@@ -12,7 +12,8 @@ _REDACTED = "REDACTED"
 _MAX_LABEL = 40
 _MAX_SUMMARY = 240
 _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "access_token", "refresh_token", "client_secret", "api_key", "password", "secret", "token"}
-_SECRET_KV_RE = re.compile(r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)\s*[=:]\s*)(\S+)")
+# The value can start with an auth scheme ("Authorization: Bearer <token>"): the scheme and the token go.
+_SECRET_KV_RE = re.compile(r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)\s*[=:]\s*)((?:(?:bearer|basic|token)\s+)?[^\s\"']+)")
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")

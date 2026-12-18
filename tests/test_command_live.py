@@ -98,7 +98,7 @@ def test_finish_sets_state_exit_code_and_elapsed():
 def test_request_background_needs_an_owner_and_a_running_foreground():
     assert _live().request_background() is False  # no background owner
     owner = threading.Event()
-    live = _live(background_owner=owner, background_timeout=900)
+    live = _live(timeout=120, background_owner=owner, background_timeout=900)
     assert live.summary()["can_background"] is True
     assert live.request_background() is True
     assert live.mode == command_live.BACKGROUND

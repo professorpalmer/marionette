@@ -858,6 +858,10 @@ def move_command_to_background(job_id: str) -> Dict[str, Any]:
 def backgrounded_receipt(session: Any, job_id: str) -> Dict[str, Any]:
     """The tool result the pilot gets when the user moved its command away."""
     receipt = build_pending_receipt(lookup_command_job(session, job_id) or {"id": job_id})
+    if receipt.get("status") in COMMAND_TERMINAL_STATES:
+        # The job ended before this receipt: the row has the real end.
+        receipt["moved_to_background"] = True
+        return receipt
     receipt["status"] = "running"
     receipt["mode"] = "background"
     receipt["moved_to_background"] = True

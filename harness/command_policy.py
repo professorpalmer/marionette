@@ -759,6 +759,13 @@ def run_cancellable(
             sandbox_cleanup()
 
 
+def _nbytes(chunk) -> int:
+    """UTF-8 size of a pipe chunk: the output cap counts bytes."""
+    if isinstance(chunk, (bytes, bytearray)):
+        return len(chunk)
+    return len(chunk.encode("utf-8", "replace"))
+
+
 def _run_cancellable_wait(
     proc,
     *,
@@ -849,13 +856,13 @@ def _run_cancellable_wait(
                 except queue.Empty:
                     break
                 _keep(chunk)
-                total_read += len(chunk)
+                total_read += _nbytes(chunk)
         elif proc.stdout:
             try:
                 chunk = proc.stdout.read(65536)
                 if chunk:
                     _keep(chunk)
-                    total_read += len(chunk)
+                    total_read += _nbytes(chunk)
             except (IOError, TypeError):
                 # IOError/TypeError on read from a closed/non-blocking pipe is fine.
                 pass
@@ -887,7 +894,7 @@ def _run_cancellable_wait(
             except queue.Empty:
                 break
             _keep(chunk)
-            total_read += len(chunk)
+            total_read += _nbytes(chunk)
     elif proc.stdout:
         try:
             drain_until = _time.monotonic() + 0.1
@@ -896,7 +903,7 @@ def _run_cancellable_wait(
                 if not chunk:
                     break
                 _keep(chunk)
-                total_read += len(chunk)
+                total_read += _nbytes(chunk)
         except (IOError, TypeError):
             pass
         finally:
@@ -913,7 +920,8 @@ def _run_cancellable_wait(
         status = "truncated"
 
     if total_read > MAX_CAPTURED_OUTPUT or status == "truncated":
-        output = output[:MAX_CAPTURED_OUTPUT]
+        # The cap counts UTF-8 bytes, not characters.
+        output = output.encode("utf-8", "replace")[:MAX_CAPTURED_OUTPUT].decode("utf-8", "ignore")
         output += f"\n\n[output truncated at {int(MAX_CAPTURED_OUTPUT / 1024 / 1024)} MiB cap]"
     exit_code = proc.returncode if proc.returncode is not None else -1
     if status == "truncated":

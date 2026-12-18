@@ -11,6 +11,7 @@ the turn thread stops waiting (``request_background``).
 """
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -23,6 +24,9 @@ RECENT_LIMIT = 40
 FOREGROUND = "foreground"
 BACKGROUND = "background"
 RUNNING = "running"
+
+# Finish order, for the prune of finished commands.
+_finish_order = itertools.count(1)
 
 
 class LiveCommand:
@@ -54,6 +58,8 @@ class LiveCommand:
         self._state = RUNNING
         self._exit_code: Optional[int] = None
         self._finished_at: Optional[float] = None
+        self._finished_mono: Optional[float] = None
+        self.finish_seq = 0
         self._text = ""
         self._dropped = 0  # chars cut from the front of the tail
         self._cancel_event = cancel_event
@@ -79,6 +85,9 @@ class LiveCommand:
 
         with self._lock:
             unregister_owned_command_proc(self._cancel_event, proc)
+            # A move after this point must not register the ended process again.
+            if self._proc is proc:
+                self._proc = None
 
     def append(self, chunk: str) -> None:
         if not chunk:
@@ -106,6 +115,8 @@ class LiveCommand:
                 self._state = status or "failed"
                 self._exit_code = exit_code
                 self._finished_at = time.time()
+                self._finished_mono = time.monotonic()
+                self.finish_seq = next(_finish_order)
             mode = self._mode
         self.changed.set()
         _prune()
@@ -131,7 +142,9 @@ class LiveCommand:
             cancel_event = self._background_owner
             if cancel_event is None:
                 return False
-            timeout = self._background_timeout
+            # The longer limit wins: a move never cuts a limit that the
+            # foreground run already had. None is no limit.
+            timeout = _longer_limit(self._timeout, self._background_timeout)
             old = self._cancel_event
             proc = self._proc
             if proc is not None:
@@ -190,10 +203,9 @@ class LiveCommand:
         return facts
 
     def _facts_locked(self) -> Dict[str, Any]:
-        end = self._finished_at
-        elapsed = (end - self.started_at) if end is not None else (
-            time.monotonic() - self._started_mono
-        )
+        # One clock for the whole run: a wall clock step does not change it.
+        end = self._finished_mono if self._finished_mono is not None else time.monotonic()
+        elapsed = end - self._started_mono
         return {
             "job_id": self.job_id,
             "session_id": self.session_id,
@@ -215,6 +227,12 @@ class LiveCommand:
             ),
             "can_stop": self._state == RUNNING and self._mode == BACKGROUND,
         }
+
+
+def _longer_limit(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    if a is None or b is None:
+        return None
+    return max(a, b)
 
 
 _registry_lock = threading.Lock()
@@ -268,7 +286,7 @@ def _prune() -> None:
         done = [r for r in _registry.values() if r.state != RUNNING]
         if len(done) <= RECENT_LIMIT:
             return
-        done.sort(key=lambda r: r.started_at)
+        done.sort(key=lambda r: r.finish_seq)
         for r in done[: len(done) - RECENT_LIMIT]:
             _registry.pop(r.job_id, None)
 

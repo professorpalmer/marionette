@@ -294,7 +294,10 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     workspace task needs. Never raises.
     """
     try:
-        tokens = shlex.split(command or "", posix=True)
+        # punctuation_chars splits a separator glued to a word: "cd x;grep -r y ~".
+        lexer = shlex.shlex(command or "", posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
     except ValueError:
         return None
     home = os.path.expanduser("~")
