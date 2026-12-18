@@ -205,3 +205,8 @@ def test_round_five_an_attached_value_is_not_a_depth_bound():
 )
 def test_round_five_scoped_commands_are_not_scans(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize("command", ["ag --depth 2 pattern ~", "ag --depth=2 pattern ~"])
+def test_round_six_ag_depth_is_a_bound(command):
+    assert unbounded_scan_reason(command) is None

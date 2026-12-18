@@ -275,7 +275,7 @@ _RG_VALUE_OPTS = _GREP_VALUE_OPTS | frozenset({"-g", "-t", "-T", "-j", "-M", "-E
                                                "--sortr", "--type-add", "--colors",
                                                "--context-separator", "--field-match-separator"})
 # ag and ack: -r means recurse and -f follows links or lists files; no value.
-_AG_VALUE_OPTS = (_GREP_VALUE_OPTS - {"-f"}) | frozenset({"-g", "-G", "--ignore", "--ignore-dir",
+_AG_VALUE_OPTS = (_GREP_VALUE_OPTS - {"-f"}) | frozenset({"--depth", "-g", "-G", "--ignore", "--ignore-dir",
                                                "--file-search-regex", "--type"})
 _PATTERN_PROGRAMS = {"grep": _GREP_VALUE_OPTS, "egrep": _GREP_VALUE_OPTS,
                      "fgrep": _GREP_VALUE_OPTS, "rg": _RG_VALUE_OPTS,
@@ -446,6 +446,8 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
             or (a.startswith("-") and not a.startswith("--") and ("s" in a or "d" in a))
             for a in args
         )
+    if program == "ag":
+        return any(a.startswith("--depth") for a in args)  # --depth 2 or --depth=2
     if program == "tree":
         return any(_short_has(a, "L", program) for a in args)  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
