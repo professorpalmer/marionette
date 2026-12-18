@@ -285,3 +285,21 @@ def test_round_fourteen_scans_are_seen(command):
 @pytest.mark.parametrize("command", ["fd ~", "fd --exact-depth 2 x ~", "find . -name / -print"])
 def test_round_fourteen_scoped_commands_are_not_scans(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find -L / -name x",
+        "fd foo --search-path /",
+        "fd . / -x ls -d",
+        "grep -r 2&>/dev/null ~",
+        "grep --recursiv foo /",
+    ],
+)
+def test_round_fifteen_scans_are_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+def test_round_fifteen_find_global_options_keep_a_scoped_path():
+    assert unbounded_scan_reason("find -L . -name x") is None

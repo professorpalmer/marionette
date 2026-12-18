@@ -301,6 +301,10 @@ _OPTION_SPECS = {
     "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
                               "--time-style", "--files0-from", "--max-depth"})),
 }
+# Options whose value is a whole command up to ";" or the end ("fd . -x ls -d").
+_COMMAND_OPTS = {"fd": frozenset({"-x", "-X", "--exec", "--exec-batch"})}
+# Option values that are scan paths ("fd foo --search-path /").
+_PATH_OPTS = {"fd": frozenset({"--search-path", "--base-directory"})}
 # Options that give the pattern, so no operand is the pattern ("rg --files ~").
 _GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
 _PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
@@ -384,7 +388,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             continue
         if ch in "<>" or (ch == "&" and command[i + 1:i + 2] == ">"):
             # A redirection: "2>" drops its descriptor number, "~>out" keeps "~".
-            if has_word and not quoted and "".join(word).isdigit():
+            if ch != "&" and has_word and not quoted and "".join(word).isdigit():
                 word.clear()
                 has_word = False
             flush()
@@ -448,6 +452,7 @@ def _parse_options(
     if program == "find":
         return _parse_find(args)
     short_values, long_values = _OPTION_SPECS.get(program, ("", frozenset()))
+    command_opts = _COMMAND_OPTS.get(program, frozenset())
     opts: List[str] = []
     operands: List[str] = []
     values: List[Tuple[str, str]] = []
@@ -458,6 +463,14 @@ def _parse_options(
         if arg == "--":
             operands.extend(args[i:])
             break
+        if arg in command_opts or (
+            not arg.startswith("--") and arg[:1] == "-" and "-" + arg[-1:] in command_opts
+        ):
+            # The rest up to ";" is the command of the option, not ours.
+            while i < len(args) and args[i] != ";":
+                i += 1
+            i += 1
+            continue
         if arg.startswith("--"):
             opts.append(arg)
             name, eq, value = arg.partition("=")
@@ -485,13 +498,17 @@ def _parse_options(
 
 
 def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
-    """find PATH... EXPRESSION: the paths end at the first "-", "(" or "!" word."""
+    """find [-H|-L|-P|-D x|-O n] PATH... EXPRESSION: the paths end at the first
+    "-", "(" or "!" word."""
+    opts: List[str] = []
     paths: List[str] = []
     i = 0
+    while i < len(args) and (args[i] in ("-H", "-L", "-P", "-D") or args[i].startswith("-O")):
+        opts.append(args[i])
+        i += 2 if args[i] == "-D" else 1
     while i < len(args) and not args[i].startswith(("-", "(", "!")):
         paths.append(args[i])
         i += 1
-    opts: List[str] = []
     values: List[Tuple[str, str]] = []
     while i < len(args):
         word = args[i]
@@ -514,13 +531,15 @@ def _short_letters(opts: List[str]) -> str:
 
 def _scan_targets(program: str, args: List[str]) -> List[str]:
     """The path words of a scan: for a pattern program, not the pattern."""
-    opts, operands, _ = _parse_options(program, args)
+    opts, operands, values = _parse_options(program, args)
+    path_opts = _PATH_OPTS.get(program, frozenset())
+    extra = [v for name, v in values if name in path_opts]
     pattern_opts = _PATTERN_OPTS.get(program)
     if pattern_opts is None:
-        return operands
+        return operands + extra
     names = {o.split("=", 1)[0] for o in opts if o.startswith("--")}
     names |= {"-" + c for c in _short_letters(opts)}
-    return operands if names & pattern_opts else operands[1:]
+    return (operands if names & pattern_opts else operands[1:]) + extra
 
 
 def _path_key(token: str, home: str) -> str:
@@ -578,11 +597,19 @@ def _short_has(arg: str, letter: str, program: str) -> bool:
     return letter in _short_letters(opts)
 
 
+def _long_prefix(opt: str, name: str, least: int) -> bool:
+    """getopt_long takes a unique prefix of a long option: "--recursiv" is
+    "--recursive". `least` is the shortest prefix that no other option shares."""
+    word = opt.split("=", 1)[0]
+    return len(word) >= least and name.startswith(word)
+
+
 def _is_recursive(program: str, args: List[str]) -> bool:
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
     opts, _, values = _parse_options(program, args)
-    if any(o in ("--recursive", "--dereference-recursive") for o in opts):
+    if any(_long_prefix(o, "--recursive", 5) or _long_prefix(o, "--dereference-recursive", 5)
+           for o in opts):
         return True
     if any(name in ("-d", "--directories") and value == "recurse" for name, value in values):
         return True  # grep -d recurse
@@ -599,6 +626,11 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     output, and hits from other projects. A recursive scan program aimed at a
     home or system root, with no depth bound, is never the scoped search a
     workspace task needs. Never raises.
+
+    Contract: a speed guard that fails open, not a security boundary. It reads
+    the shell forms and the options of the scan programs that the tables above
+    name. A form that it does not model gives None, and the command runs under
+    its normal time limit. It must not refuse a scoped command.
     """
     words = _shell_words(command or "")
     if words is None:
