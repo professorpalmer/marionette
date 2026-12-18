@@ -352,3 +352,11 @@ def test_round_twenty_an_exact_long_option_is_not_a_prefix():
 
     assert not _long_prefix("--dereference", "--dereference-recursive", 5)
     assert _long_prefix("--derefer", "--dereference-recursive", 5)
+
+
+@pytest.mark.parametrize("home", ["C:\\Users\\runneradmin", "/home/runner", "/Users/me"])
+def test_the_folder_of_all_homes_is_a_root_on_each_platform(monkeypatch, home):
+    # Regression: on Windows ~/.. is C:\Users, which was not in the root list.
+    monkeypatch.setattr("os.path.expanduser", lambda p: home if p == "~" else p)
+    assert unbounded_scan_reason("grep -r foo ~/..")
+    assert unbounded_scan_reason("grep -r foo ~/src") is None

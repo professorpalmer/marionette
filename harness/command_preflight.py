@@ -604,6 +604,8 @@ def _broad_target(token: str, home: str) -> bool:
     roots = {_path_key(r, home) for r in _SYSTEM_ROOTS}
     if home:
         roots.add(_path_key(home, home))
+        # The folder of all homes: /Users, /home, C:\Users ("~/..").
+        roots.add(_path_key(home + "/..", home))
     else:
         roots.update(_path_key(h, "") for h in _HOME_SPELLINGS)  # no home: the words
     return key in roots
