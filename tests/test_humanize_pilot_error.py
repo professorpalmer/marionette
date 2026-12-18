@@ -247,3 +247,56 @@ def test_account_ids_never_reach_the_error_line():
     s = _s()
     out = s._humanize_pilot_error("upstream said no; organization_id=org-ZZ9 account_id: acct_ZZ9")
     assert "org-ZZ9" not in out and "acct_ZZ9" not in out
+
+
+@pytest.mark.parametrize("raw", [
+    "HTTP 400: {\"error\":{\"message\":\"model 'Foo-Q4_K_M' not found\"}}",
+    'HTTP 400: model "qwen3-coder:30b" not found',
+    "HTTP 400: model `gemma-5` was not found",
+])
+def test_a_quoted_model_id_that_is_not_found_names_the_model(raw):
+    s = _s()
+    s.config.driver = "local:Foo-Q4_K_M"
+    out = s._humanize_pilot_error(raw)
+    assert "isn't available on your current" in out
+    assert "Switch to a model" in out
+
+
+def test_a_quoted_tool_that_is_not_found_is_not_a_missing_model():
+    s = _s()
+    out = s._humanize_pilot_error("HTTP 400: {\"error\":{\"message\":\"tool 'x' not found\"}}")
+    assert "isn't available on your current" not in out
+
+
+def test_an_empty_provider_message_says_there_is_no_message():
+    out = _s()._humanize_pilot_error('HTTP 400: {"error":{"message":"","type":"x"}}')
+    assert "with no message" in out
+    assert not out.rstrip().endswith(":")
+
+
+@pytest.mark.parametrize("raw", [
+    "HTTP 404: model temporarily unavailable",
+    "HTTP 400: Invalid request: tool 'x' does not exist for model",
+    "HTTP 402: insufficient credit; model not permitted until you top up",
+    "HTTP 400: Invalid model parameter temperature",
+    "The model is currently unavailable, please try again later",
+])
+def test_a_transient_missing_tool_or_quota_error_is_not_a_model_access_gap(raw):
+    out = _s()._humanize_pilot_error(raw)
+    assert "isn't available on your current" not in out
+
+
+def test_an_invalid_model_id_is_still_a_model_access_gap():
+    out = _s()._humanize_pilot_error("HTTP 400: invalid model: claude-9")
+    assert "isn't available on your current" in out
+
+
+def test_a_field_named_credit_card_is_not_a_billing_error():
+    out = _s()._humanize_pilot_error("HTTP 400: invalid request: credit_card field")
+    assert "credit/quota" not in out
+
+
+def test_a_provider_message_with_newlines_is_one_line():
+    s = _s()
+    assert "\n" not in s._humanize_pilot_error('HTTP 400: {"error":{"message":"bad\\nline"}}')
+    assert "\n" not in s._humanize_pilot_error("odd failure\nsecond line")

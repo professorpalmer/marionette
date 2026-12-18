@@ -79,3 +79,25 @@ def test_a_workspace_file_under_a_privacy_rule_is_refused(tmp_path):
     _target, refused = ToolDispatchMixin._read_target(session, "secrets/key.png")
     assert refused is not None and refused[1] == "forbidden"
     assert ToolDispatchMixin._read_target(session, "other.txt")[1] is None
+
+
+def test_a_lowercase_am_screenshot_name_is_found(tmp_path):
+    shot = tmp_path / "Screenshot 2026-12-17 at 10.00.00\u202fam.png"
+    shot.write_bytes(b"png")
+    assert existing_respelling("Screenshot 2026-12-17 at 10.00.00 am.png", str(tmp_path)) == str(shot)
+
+
+def test_the_name_as_written_beats_a_narrow_space_sibling(tmp_path):
+    typed = tmp_path / "shot 10.00.00 pm.png"
+    typed.write_bytes(b"a")
+    (tmp_path / "shot 10.00.00\u202fpm.png").write_bytes(b"b")
+    read_target = _session(tmp_path, [tmp_path])
+    assert read_target("shot 10.00.00 pm.png") == (str(typed), None)
+
+
+def test_a_screenshot_copy_with_a_counter_is_found(tmp_path):
+    for suffix in (" 2.png", " (2).png"):
+        shot = tmp_path / ("Screenshot 2026-12-17 at 9.15.03\u202fPM" + suffix)
+        shot.write_bytes(b"png")
+        typed = "Screenshot 2026-12-17 at 9.15.03 PM" + suffix
+        assert existing_respelling(typed, str(tmp_path)) == str(shot)

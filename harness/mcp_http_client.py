@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -49,13 +50,36 @@ _SESSION_GATE_TEXTS = frozenset({
 })
 _ERROR_BODY_CAP = 64 * 1024
 
+# Methods that change nothing on the server. A transient fault (no connection,
+# HTTP 408, 429, or 5xx except 501) sends them again after each delay, within
+# the time limit of the call. tools/call is never sent twice. Idea from
+# opencode (MIT); code ours.
+_RESENDABLE = frozenset({"initialize", "tools/list"})
+_RESEND_DELAYS = (0.25, 1.0)
 
-def _session_gate_400(body: bytes) -> bool:
+
+def _transient(exc: McpError) -> McpError:
+    exc.transient = True
+    return exc
+
+
+# A server can answer a method it does not have with an HTTP 4xx and a JSON-RPC
+# -32601 body. That is not a lost session (idea from opencode, MIT).
+_METHOD_NOT_FOUND = -32601
+
+
+def _body_error(body: bytes) -> Optional[dict]:
+    """The JSON-RPC ``error`` object of an HTTP error body, else None."""
     try:
         error = json.loads(body.decode("utf-8", "replace")).get("error")
     except (ValueError, AttributeError, RecursionError):
-        return False
-    if not isinstance(error, dict) or error.get("code") != _SESSION_GATE_CODE:
+        return None
+    return error if isinstance(error, dict) else None
+
+
+def _session_gate_400(body: bytes) -> bool:
+    error = _body_error(body)
+    if error is None or error.get("code") != _SESSION_GATE_CODE:
         return False
     message = error.get("message")
     return isinstance(message, str) and message.strip().lower() in _SESSION_GATE_TEXTS
@@ -413,23 +437,29 @@ class HttpMcpClient:
                 err_body = e.read(_ERROR_BODY_CAP)
             except Exception:
                 err_body = b""
+            error = _body_error(err_body)
+            if 400 <= e.code < 500 and error is not None and error.get("code") == _METHOD_NOT_FOUND:
+                raise remote_error(str(payload.get("method") or ""), error)
             if sent_session and (e.code == 404 or (e.code == 400 and _session_gate_400(err_body))):
                 raise _SessionExpired(
                     f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)
             if 400 <= e.code < 500:
-                raise McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
-            raise McpError(f"MCP server '{self.name}' HTTP {e.code}")
+                err: McpError = McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
+                raise _transient(err) if e.code in (408, 429) else err
+            err = McpError(f"MCP server '{self.name}' HTTP {e.code}")
+            # A 3xx here is a refused or unfollowed redirect: it fails the same way again.
+            raise _transient(err) if e.code >= 500 and e.code != 501 else err
         except urllib.error.URLError as e:
             # Transport failure → not alive (do not keep sticky init).
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except (TimeoutError, OSError, socket.timeout) as e:
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except http.client.HTTPException as e:
             # A body cut short (IncompleteRead) is a transport failure too.
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e!r}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e!r}"))
         if not raw.strip():
             return None  # notification -> empty 202
         # Media types are case-insensitive.
@@ -468,6 +498,20 @@ class HttpMcpClient:
         self._post({"jsonrpc": "2.0", "method": method, "params": params}, self.timeout)
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
+        deadline = time.monotonic() + timeout
+        delays = list(_RESEND_DELAYS) if method in _RESENDABLE else []
+        while True:
+            try:
+                return self._request_once(method, params, deadline - time.monotonic())
+            except McpError as exc:
+                if not (getattr(exc, "transient", False) and delays):
+                    raise
+                delay = delays.pop(0)
+                if time.monotonic() + delay >= deadline:
+                    raise
+                time.sleep(delay)
+
+    def _request_once(self, method: str, params: dict, timeout: float) -> dict:
         try:
             msg = self._post(self._call(method, params), timeout)
         except _SessionExpired as exc:

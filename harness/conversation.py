@@ -780,6 +780,17 @@ def _tag_pilot_for_metering(driver: Any, session: "ConversationalSession") -> No
         pass
 
 
+# llama.cpp router and some OpenAI-compatible servers: "model 'Foo-Q4_K_M' not
+# found" (idea from Hermes Agent, MIT, Nous Research). "tool 'x' not found" is
+# not a missing model.
+_QUOTED_MISSING_MODEL = re.compile(
+    r"\bmodel\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?not\s+found"
+)
+_MISSING_TOOL = re.compile(
+    r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
+)
+
+
 class ConversationalSession(
     PromptQueueMixin,
     SteerMixin,
@@ -4037,14 +4048,27 @@ class ConversationalSession(
         # first because the classifier lumps it under FATAL/404 but it deserves
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
-                         "not permitted", "invalid model", "does not have access",
+                         "not permitted", "does not have access",
                          "model not found", "unknown model")
-        # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
-        transient = "temporar" in low or (isinstance(status, int) and status >= 500)
-        # A 429 is a rate limit: the classifier names it below.
-        if status != 429 and not transient and ("model" in low and (any(sig in low for sig in model_signals)
-                                                                    or "unavailable" in low)) or \
-           (status == 404 and "model" in low):
+        # "invalid model parameter temperature" names a parameter, not the model.
+        invalid_model = _re.search(r"\binvalid model\b(?!\s+param)", low)
+        # "temporarily unavailable", "try again later" or a 5xx is a transient
+        # fault, not a plan gap.
+        transient = (
+            any(word in low for word in ("temporar", "try again", "retry later"))
+            or (isinstance(status, int) and status >= 500)
+        )
+        names_model = "model" in low and (
+            any(sig in low for sig in model_signals)
+            or invalid_model
+            or "unavailable" in low
+            or _QUOTED_MISSING_MODEL.search(low)
+            or status == 404
+        )
+        # A 429 is a rate limit and used-up credit is a quota: the classifier
+        # names them below. A missing tool is not a missing model.
+        if (names_model and status != 429 and not transient
+                and getattr(cls, "name", "") != "QUOTA" and not _MISSING_TOOL.search(low)):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
                     f"API key or plan. Switch to a model your key includes (model "
@@ -4109,8 +4133,9 @@ class ConversationalSession(
                         "It usually clears on a retry -- send again in a moment." + tail)
 
         # Credit/quota exhaustion is a frequent, confusing FATAL case.
-        if any(k in low for k in ("insufficient", "quota", "billing", "credit",
-                                  "payment", "exceeded your current")):
+        # Whole words: a field name such as credit_card is not a billing error.
+        if ("exceeded your current" in low
+                or _re.search(r"\b(?:insufficient|quota|billing|credits?|payment)\b", low)):
             return ("pilot: the provider reports insufficient credit/quota on this "
                     "key. Top up or switch to a provider/model with available "
                     "budget." + tail)
@@ -4164,17 +4189,19 @@ class ConversationalSession(
 
         # A provider JSON body: show its message, never the body.
         message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
+        text = ""
         if message:
-            status_txt = f" HTTP {status}" if status else " an error"
             try:
-                text = json.loads('"' + message.group(1) + '"')
+                text = str(json.loads('"' + message.group(1) + '"')).strip()
             except ValueError:
-                text = message.group(1)
-            return f"pilot: the provider returned{status_txt}: {str(text)[:300]}"
+                text = message.group(1).strip()
+        if text:
+            status_txt = f" HTTP {status}" if status else " an error"
+            return f"pilot: the provider returned{status_txt}: {' '.join(text.split())[:300]}"
         if s.lstrip().startswith(("{", "[")) or '":' in s:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt} with no message." + tail
-        return f"pilot: {s[:300]}"
+        return f"pilot: {' '.join(s.split())[:300]}"
 
     def _accumulate_session_meters(
         self,
