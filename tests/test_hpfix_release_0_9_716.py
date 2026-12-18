@@ -194,3 +194,14 @@ def test_round_four_redirections_do_not_split_a_command(command):
 @pytest.mark.parametrize("command", ["ag -f / src", "tree -aL 2 /", "rg -Hd1 pattern /"])
 def test_round_four_scoped_commands_are_not_scans(command):
     assert unbounded_scan_reason(command) is None
+
+
+def test_round_five_an_attached_value_is_not_a_depth_bound():
+    assert unbounded_scan_reason("rg -tdocs foo /")
+
+
+@pytest.mark.parametrize(
+    "command", ["grep -r --binary-files text ~ notes.txt", "rg --maxdepth 2 foo /"],
+)
+def test_round_five_scoped_commands_are_not_scans(command):
+    assert unbounded_scan_reason(command) is None

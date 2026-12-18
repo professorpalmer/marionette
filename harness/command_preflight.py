@@ -263,12 +263,17 @@ _WRAPPERS = {
 # Options of a search program that take the next word as a value.
 _GREP_VALUE_OPTS = frozenset({"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D",
                               "--regexp", "--file", "--max-count", "--include",
-                              "--exclude", "--exclude-dir", "--context",
-                              "--after-context", "--before-context"})
+                              "--exclude", "--exclude-dir", "--exclude-from", "--context",
+                              "--after-context", "--before-context", "--binary-files",
+                              "--directories", "--devices", "--label", "--group-separator"})
 _RG_VALUE_OPTS = _GREP_VALUE_OPTS | frozenset({"-g", "-t", "-T", "-j", "-M", "-E", "-r",
                                                "--glob", "--iglob", "--type", "--type-not",
                                                "--threads", "--max-columns", "--encoding",
-                                               "--replace", "--max-depth", "--max-filesize"})
+                                               "--replace", "--max-depth", "--maxdepth",
+                                               "--max-filesize", "--pre", "--pre-glob",
+                                               "--ignore-file", "--path-separator", "--sort",
+                                               "--sortr", "--type-add", "--colors",
+                                               "--context-separator", "--field-match-separator"})
 # ag and ack: -r means recurse and -f follows links or lists files; no value.
 _AG_VALUE_OPTS = (_GREP_VALUE_OPTS - {"-f"}) | frozenset({"-g", "-G", "--ignore", "--ignore-dir",
                                                "--file-search-regex", "--type"})
@@ -442,15 +447,31 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
             for a in args
         )
     if program == "tree":
-        return any(_short_has(a, "L") for a in args)  # -L 2, -L2, -aL 2
+        return any(_short_has(a, "L", program) for a in args)  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
-        return any(_short_has(a, "d") or a.startswith("--max-depth") for a in args)
+        return any(
+            _short_has(a, "d", program) or a.startswith(("--max-depth", "--maxdepth"))
+            for a in args
+        )
     return False
 
 
-def _short_has(arg: str, letter: str) -> bool:
-    """A short option word (-d2, -Hd1) has the option `letter`."""
-    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
+# Short options that take a value: the rest of a cluster after one is its value.
+_SHORT_VALUE_LETTERS = {"rg": "efgtTjMErmABC", "fd": "etExXjSoc", "tree": "PIoHT"}
+
+
+def _short_has(arg: str, letter: str, program: str) -> bool:
+    """A short option word (-d2, -Hd1) has the option `letter`. In -tdocs the
+    "d" is the value of -t, not an option."""
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    takes_value = _SHORT_VALUE_LETTERS.get(program, "")
+    for c in arg[1:]:
+        if c == letter:
+            return True
+        if c in takes_value:
+            return False
+    return False
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
