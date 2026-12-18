@@ -447,7 +447,8 @@ class HttpMcpClient:
                 err: McpError = McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
                 raise _transient(err) if e.code in (408, 429) else err
             err = McpError(f"MCP server '{self.name}' HTTP {e.code}")
-            raise err if e.code == 501 else _transient(err)
+            # A 3xx here is a refused or unfollowed redirect: it fails the same way again.
+            raise _transient(err) if e.code >= 500 and e.code != 501 else err
         except urllib.error.URLError as e:
             # Transport failure → not alive (do not keep sticky init).
             self._initialized = False

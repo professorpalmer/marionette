@@ -310,3 +310,10 @@ def test_no_resend_after_the_time_limit(flaky, monkeypatch):
     with pytest.raises(Exception, match="503"):
         client.start()
     assert [m for m, _ in _Flaky.seen].count("initialize") == 1
+
+
+def test_a_redirect_that_is_not_followed_is_not_sent_again(flaky):
+    _Flaky.fail, _Flaky.status = 1, 302
+    with pytest.raises(Exception, match="302"):
+        HttpMcpClient("hosted", flaky).start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
