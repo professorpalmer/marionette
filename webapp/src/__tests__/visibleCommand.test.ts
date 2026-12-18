@@ -34,4 +34,15 @@ describe("visibleCommand", () => {
     );
     expect(visibleCommand("a  b\n\nc")).toBe("a  b\n\nc");
   });
+
+  // Idea from OpenClaw 4df2a3c4ecd (MIT); rows ours.
+  it("shows blank-looking letters, a lone surrogate and spaces the shell does not split", () => {
+    expect(visibleCommand("date\u3164")).toBe("date\\u{3164}");
+    expect(visibleCommand("a\uFFA0\u115F\u1160b")).toBe("a\\u{FFA0}\\u{115F}\\u{1160}b");
+    expect(visibleCommand("rm\u00A0-rf /")).toBe("rm\\u{00A0}-rf /");
+    expect(visibleCommand("ls\u202F-la\u3000x")).toBe("ls\\u{202F}-la\\u{3000}x");
+    expect(visibleCommand("x\uD83Dy")).toBe("x\\u{D83D}y");
+    expect(() => encodeURIComponent(visibleCommand("x\uD83Dy"))).not.toThrow();
+    expect(visibleCommand("echo \u{1F600} caf\u00E9")).toBe("echo \u{1F600} caf\u00E9");
+  });
 });

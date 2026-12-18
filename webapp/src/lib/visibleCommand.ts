@@ -21,6 +21,13 @@ function isHidden(cp: number): boolean {
   if (cp >= 0xfff9 && cp <= 0xfffb) return true; // interlinear annotation
   if (cp >= 0xe0000 && cp <= 0xe007f) return true; // tag block
   if (cp >= 0xe0100 && cp <= 0xe01ef) return true; // variation selectors supplement
+  if (cp >= 0xd800 && cp <= 0xdfff) return true; // lone surrogate: renders as nothing
+  // Blank-looking letters: Hangul fillers and the braille blank render as
+  // empty space but are part of a word (idea from OpenClaw 4df2a3c4ecd, MIT).
+  if (cp === 0x115f || cp === 0x1160 || cp === 0x3164 || cp === 0xffa0 || cp === 0x2800) return true;
+  // Spaces that the shell does not split on: "rm\u00A0-rf" is one word.
+  if (cp === 0x00a0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200a)) return true;
+  if (cp === 0x202f || cp === 0x205f || cp === 0x3000) return true;
   return false;
 }
 
