@@ -265,3 +265,23 @@ def test_round_thirteen_keywords_and_glued_redirections_do_not_hide_a_scan(comma
 @pytest.mark.parametrize("command", ["grep -error ~", "ls -IR ~", "rg -e -- -d 2 ~"])
 def test_round_thirteen_an_option_value_is_not_an_option(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find / -name -maxdepth",
+        'grep -r "1">o ~',
+        "sudo -Eu root grep -r foo ~",
+        "ls --color -R /",
+        "grep -d recurse x ~",
+        "grep --directories=recurse x ~",
+    ],
+)
+def test_round_fourteen_scans_are_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ["fd ~", "fd --exact-depth 2 x ~", "find . -name / -print"])
+def test_round_fourteen_scoped_commands_are_not_scans(command):
+    assert unbounded_scan_reason(command) is None

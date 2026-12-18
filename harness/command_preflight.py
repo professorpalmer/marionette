@@ -296,7 +296,7 @@ _OPTION_SPECS = {
                                     "--batch-size"})),
     "tree": ("PIoHTL", frozenset({"--filelimit", "--sort", "--timefmt", "--charset"})),
     "ls": ("IwT", frozenset({"--ignore", "--hide", "--width", "--tabsize", "--format",
-                             "--sort", "--time-style", "--color", "--quoting-style",
+                             "--sort", "--time-style", "--quoting-style",
                              "--indicator-style", "--block-size", "--time"})),
     "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
                               "--time-style", "--files0-from", "--max-depth"})),
@@ -306,7 +306,17 @@ _GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
 _PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
                  "fgrep": _GREP_PATTERN_OPTS, "rg": _GREP_PATTERN_OPTS,
                  "ag": frozenset({"-g", "--file-search-regex"}),
-                 "ack": frozenset({"-g", "-f"})}
+                 "ack": frozenset({"-g", "-f"}),
+                 "fd": frozenset()}  # fd [pattern] [path ...]
+# find: expression words that take one value, and the ones that run to ";" or "+".
+_FIND_VALUE = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+                         "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype", "-perm",
+                         "-size", "-user", "-group", "-uid", "-gid", "-mtime", "-atime",
+                         "-ctime", "-mmin", "-amin", "-cmin", "-newer", "-anewer", "-cnewer",
+                         "-samefile", "-inum", "-links", "-fstype", "-used", "-mindepth",
+                         "-maxdepth", "-printf", "-fprint", "-fprint0", "-fls", "-context",
+                         "-regextype", "-files0-from"})
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 
 
 def _shell_words(command: str) -> Optional[List[Optional[str]]]:
@@ -317,11 +327,12 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
     out: List[Optional[str]] = []
     word: List[str] = []
     has_word = False
+    quoted = False  # the word has a quoted or escaped part
     drop_next = False  # the next word is the target of a redirection
     i, n = 0, len(command)
 
     def flush() -> None:
-        nonlocal has_word, drop_next
+        nonlocal has_word, drop_next, quoted
         if has_word:
             if drop_next:
                 drop_next = False
@@ -329,6 +340,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                 out.append("".join(word))
         word.clear()
         has_word = False
+        quoted = False
 
     while i < n:
         ch = command[i]
@@ -337,7 +349,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             if close < 0:
                 return None
             word.append(command[i + 1:close])
-            has_word = True
+            has_word = quoted = True
             i = close + 1
             continue
         if ch == '"':
@@ -352,13 +364,13 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                 i += 1
             if i >= n:
                 return None
-            has_word = True
+            has_word = quoted = True
             i += 1
             continue
         if ch == "\\":
             if i + 1 < n and command[i + 1] != "\n":
                 word.append(command[i + 1])
-                has_word = True
+                has_word = quoted = True
             i += 2
             continue
         if ch == "#" and not has_word:
@@ -372,7 +384,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             continue
         if ch in "<>" or (ch == "&" and command[i + 1:i + 2] == ">"):
             # A redirection: "2>" drops its descriptor number, "~>out" keeps "~".
-            if has_word and "".join(word).isdigit():
+            if has_word and not quoted and "".join(word).isdigit():
                 word.clear()
                 has_word = False
             flush()
@@ -410,19 +422,35 @@ def _skip_wrappers(segment: List[str], idx: int) -> int:
             return idx
         idx += 1
         while idx < len(segment) and segment[idx].startswith("-") and segment[idx] != "-":
-            idx += 2 if segment[idx] in takes_value else 1
+            idx += 2 if _takes_next(segment[idx], takes_value) else 1
 
 
-def _parse_options(program: str, args: List[str]) -> Tuple[List[str], List[str]]:
-    """The options and the operands of a scan program. A value of an option is in
-    neither list. A short cluster keeps its letters up to its first value letter
-    ("-rnA 3" is "-rnA"; "-tdocs" is "-t"). A real "--" ends the options, also
-    after "-e --". find has no such options: each word is in both lists."""
+def _takes_next(arg: str, takes_value: frozenset) -> bool:
+    """A wrapper option word takes the next word as its value: "-u", "--user",
+    or a cluster that ends in a value letter ("-Eu")."""
+    if arg.startswith("--"):
+        return arg in takes_value
+    for j, c in enumerate(arg[1:], 1):
+        if "-" + c in takes_value:
+            return j == len(arg) - 1
+    return False
+
+
+def _parse_options(
+    program: str, args: List[str]
+) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
+    """The options, the operands and the option values of a scan program.
+
+    A short cluster keeps its letters up to its first value letter ("-rnA 3" is
+    "-rnA"; "-tdocs" is "-t" with the value "docs"). A real "--" ends the
+    options, also after "-e --". find: the operands are the paths before the
+    expression, and each expression word with its value is an option."""
     if program == "find":
-        return list(args), list(args)
+        return _parse_find(args)
     short_values, long_values = _OPTION_SPECS.get(program, ("", frozenset()))
     opts: List[str] = []
     operands: List[str] = []
+    values: List[Tuple[str, str]] = []
     i = 0
     while i < len(args):
         arg = args[i]
@@ -432,7 +460,11 @@ def _parse_options(program: str, args: List[str]) -> Tuple[List[str], List[str]]
             break
         if arg.startswith("--"):
             opts.append(arg)
-            if "=" not in arg and arg in long_values:
+            name, eq, value = arg.partition("=")
+            if eq:
+                values.append((name, value))
+            elif arg in long_values:
+                values.append((arg, args[i] if i < len(args) else ""))
                 i += 1
             continue
         if arg.startswith("-") and arg != "-":
@@ -441,12 +473,39 @@ def _parse_options(program: str, args: List[str]) -> Tuple[List[str], List[str]]
                 letters += c
                 if c in short_values:
                     if j == len(arg) - 1:
+                        values.append(("-" + c, args[i] if i < len(args) else ""))
                         i += 1  # the value is the next word
+                    else:
+                        values.append(("-" + c, arg[j + 1:]))
                     break
             opts.append("-" + letters)
             continue
         operands.append(arg)
-    return opts, operands
+    return opts, operands, values
+
+
+def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
+    """find PATH... EXPRESSION: the paths end at the first "-", "(" or "!" word."""
+    paths: List[str] = []
+    i = 0
+    while i < len(args) and not args[i].startswith(("-", "(", "!")):
+        paths.append(args[i])
+        i += 1
+    opts: List[str] = []
+    values: List[Tuple[str, str]] = []
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word in _FIND_EXEC:
+            while i < len(args) and args[i] not in (";", "+"):
+                i += 1
+            i += 1
+            continue
+        opts.append(word)
+        if word in _FIND_VALUE:
+            values.append((word, args[i] if i < len(args) else ""))
+            i += 1
+    return opts, paths, values
 
 
 def _short_letters(opts: List[str]) -> str:
@@ -455,7 +514,7 @@ def _short_letters(opts: List[str]) -> str:
 
 def _scan_targets(program: str, args: List[str]) -> List[str]:
     """The path words of a scan: for a pattern program, not the pattern."""
-    opts, operands = _parse_options(program, args)
+    opts, operands, _ = _parse_options(program, args)
     pattern_opts = _PATTERN_OPTS.get(program)
     if pattern_opts is None:
         return operands
@@ -492,9 +551,9 @@ def _broad_target(token: str, home: str) -> bool:
 
 
 def _scan_is_bounded(program: str, args: List[str]) -> bool:
+    opts, _, _ = _parse_options(program, args)
     if program == "find":
-        return "-maxdepth" in args
-    opts, _ = _parse_options(program, args)
+        return "-maxdepth" in opts
     letters = _short_letters(opts)
     longs = [o for o in opts if o.startswith("--")]
     if program == "du":
@@ -506,23 +565,27 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
     if program == "tree":
         return "L" in letters  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
-        return "d" in letters or any(o.startswith(("--max-depth", "--maxdepth")) for o in longs)
+        return "d" in letters or any(
+            o.startswith(("--max-depth", "--maxdepth", "--exact-depth")) for o in longs
+        )
     return False
 
 
 def _short_has(arg: str, letter: str, program: str) -> bool:
     """A short option word (-d2, -Hd1) has the option `letter`. In -tdocs the
     "d" is the value of -t, not an option."""
-    opts, _ = _parse_options(program, [arg])
+    opts, _, _ = _parse_options(program, [arg])
     return letter in _short_letters(opts)
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
-    opts, _ = _parse_options(program, args)
+    opts, _, values = _parse_options(program, args)
     if any(o in ("--recursive", "--dereference-recursive") for o in opts):
         return True
+    if any(name in ("-d", "--directories") and value == "recurse" for name, value in values):
+        return True  # grep -d recurse
     letters = _short_letters(opts)
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
     return flag in letters or (program != "ls" and "R" in letters)
