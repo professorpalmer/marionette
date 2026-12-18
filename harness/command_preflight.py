@@ -19,6 +19,7 @@ untouched. The functions never raise.
 """
 from __future__ import annotations
 
+import ntpath
 import os
 import posixpath
 import re
@@ -440,8 +441,10 @@ def _path_key(token: str, home: str) -> str:
             path = home + path[len(word):]
             break
     if re.match(r"^[A-Za-z]:", path):
-        path = path.replace("\\", "/")
-    path = re.sub(r"^/+", "/", posixpath.normpath(path))
+        # ntpath keeps the drive: "C:/.." and "C:\\Users\\..\\.." are "C:\\".
+        path = ntpath.normpath(path).replace("\\", "/").rstrip("/")
+    else:
+        path = re.sub(r"^/+", "/", posixpath.normpath(path))
     return path.casefold()
 
 

@@ -235,3 +235,8 @@ def test_round_ten_root_spellings_are_roots(command):
 
 def test_round_ten_a_folder_below_home_is_not_a_root():
     assert unbounded_scan_reason("grep -r foo ~/src/..//src") is None
+
+
+@pytest.mark.parametrize("command", ["grep -r x 'C:\\..'", "grep -r x C:/Users/../.."])
+def test_round_eleven_dotdot_above_a_drive_root_is_the_root(command):
+    assert unbounded_scan_reason(command)
