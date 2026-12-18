@@ -1326,4 +1326,14 @@ describe("hoist of late reasoning in a stopped turn", () => {
       "msg:user", "msg:assistant", "thinking", "turn_terminal",
     ]);
   });
+
+  it("moves only the native cards of a stopped turn", () => {
+    const items: Item[] = [
+      ...base(),
+      { kind: "card", card: { id: "n1", goal: "Read", cwd: null, kind: "read_file", running: false, open: false, native_tool: true } },
+    ];
+    expect(kinds(hoistCardsBeforeTrailingFinals(items, { stopped: true }))).toEqual([
+      "msg:user", "card", "msg:assistant", "thinking",
+    ]);
+  });
 });

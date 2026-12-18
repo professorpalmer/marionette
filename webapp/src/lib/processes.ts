@@ -64,11 +64,12 @@ export type ProcessActionReply = { ok: boolean; error?: string };
 /**
  * A control is a race with the command: it can end between two polls. The
  * backend then answers 409 (or 404 after a prune). That is a refusal for the
- * pane to show, not a transport failure for the global banner.
+ * pane to show, not a transport failure for the global banner. Any other
+ * status error also stays in the pane, which shows it as an alert.
  */
 async function processAction(path: string, jobId: string): Promise<ProcessActionReply> {
   try {
-    return await postJSON<ProcessActionReply>(path, { job_id: jobId }, { failureKind: "action" });
+    return await postJSON<ProcessActionReply>(path, { job_id: jobId }, { failureKind: "lookup" });
   } catch (err) {
     if (err instanceof Error && "status" in err && (err.status === 409 || err.status === 404)) {
       const body = "body" in err && err.body && typeof err.body === "object" ? err.body : {};

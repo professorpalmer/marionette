@@ -458,10 +458,10 @@ function isSealedFinalAssistant(it: Item): boolean {
  * surfaces are identity-keyed. Call only from end-of-turn / hydrate cleanup
  * that cannot fire while a turn is still streaming.
  *
- * `stopped`: the turn ended by Stop or a failure. Reasoning alone after the
- * message then came after it (a host pilot stopped while it thought), so it
- * stays in stream order. A turn_terminal row after the message means the same
- * on reload. Late native tool cards still move.
+ * `stopped`: the turn ends with a terminal chip (Stop, a failure, a dirty
+ * end). Reasoning after the message then came after it (a host pilot stopped
+ * while it thought), so it stays in stream order. A turn_terminal row after
+ * the message means the same on reload. Late native tool cards still move.
  */
 export function hoistCardsBeforeTrailingFinals(items: Item[], opts?: { stopped?: boolean }): Item[] {
   let turnStart = 0;
@@ -515,7 +515,7 @@ export function hoistCardsBeforeTrailingFinals(items: Item[], opts?: { stopped?:
       tail.push(...items.slice(j));
       break;
     }
-    if (it.kind === "card" || it.kind === "thinking") {
+    if (it.kind === "card" || (it.kind === "thinking" && !stopped)) {
       hoist.push(it);
     } else if (it.kind === "tool_prep") {
       // Keep every trailing tool_prep in relative order (not just the last).

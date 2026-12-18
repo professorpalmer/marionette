@@ -148,7 +148,7 @@ describe("ProcessesPane", () => {
     render(<ProcessesPane sessionId="s1" />);
     const button = await screen.findByRole("button", { name: /Run in background/ });
     fireEvent.click(button);
-    await waitFor(() => expect(transport.postJSON).toHaveBeenCalledWith("/api/processes/background", { job_id: "local-cmd-1" }, { failureKind: "action" }));
+    await waitFor(() => expect(transport.postJSON).toHaveBeenCalledWith("/api/processes/background", { job_id: "local-cmd-1" }, { failureKind: "lookup" }));
   });
 
   it("shows a refused move as a notice, not the raw code", async () => {
@@ -259,5 +259,19 @@ describe("command links", () => {
     const target = getProcessSelection();
     expect(target?.id).not.toBe("call_78");
     expect(target?.output || "").toBe("");
+  });
+});
+
+describe("process list errors", () => {
+  beforeEach(() => { transport.getJSON.mockReset(); selectProcess(null); });
+
+  it("a failed first poll after a switch does not show the rows of the chat before", async () => {
+    transport.getJSON.mockImplementation((path: string) =>
+      path.endsWith("s1") ? Promise.resolve({ processes: [row()] }) : Promise.reject(new Error("backend busy")));
+    const view = render(<ProcessesPane sessionId="s1" />);
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("npm test");
+    view.rerender(<ProcessesPane sessionId="s2" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("backend busy");
+    expect(screen.getByTestId("process-list")).not.toHaveTextContent("npm test");
   });
 });

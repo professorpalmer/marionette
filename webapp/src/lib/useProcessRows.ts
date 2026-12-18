@@ -42,7 +42,14 @@ export function useProcessRows(sessionId: string): { rows: ProcessRow[]; loaded:
         if (fresh()) setState({ rows: reply.processes ?? [], loaded: true, error: "", sid: sessionId });
       },
       (err: unknown) => {
-        if (fresh()) setState((prev) => ({ ...prev, loaded: true, sid: sessionId, error: err instanceof Error ? err.message : "Could not read processes" }));
+        if (fresh()) {
+          setState((prev) => ({
+            rows: prev.sid === sessionId ? prev.rows : [],
+            loaded: true,
+            sid: sessionId,
+            error: err instanceof Error ? err.message : "Could not read processes",
+          }));
+        }
       },
     );
   }, current.rows.some((r) => r.running) ? LIST_POLL_RUNNING_MS : LIST_POLL_IDLE_MS, Boolean(sessionId), sessionId);

@@ -724,7 +724,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
               // events; hoist late cards/thinking under that readout into the fold.
               hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(
                 replacesEof ? dropProviderEofChip(p) : p,
-              )),
+              ), { stopped: Boolean(settle.explanation) }),
               liveIds,
             ),
             liveIds,
@@ -774,7 +774,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: Boolean(settle.explanation) }),
               liveIds,
             ),
             liveIds,
@@ -794,7 +794,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: Boolean(settle.explanation) }),
               liveIds,
             ),
             liveIds,
@@ -819,7 +819,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: Boolean(settle.explanation) }),
               liveIds,
             ),
             liveIds,

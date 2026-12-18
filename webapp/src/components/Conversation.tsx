@@ -3001,17 +3001,18 @@ export default function Conversation({
   const liveNonLocalSwarmJobIds = () =>
     pendingJobIdsRef.current.filter((id) => !id.startsWith("local-swarm-"));
 
-  const sealTurnItems = (items: Item[], liveIds: string[]) =>
+  // `stopped`: the seal adds a terminal chip, so late reasoning keeps its place.
+  const sealTurnItems = (items: Item[], liveIds: string[], stopped = false) =>
     reconcileOrphanInvestigationCards(
       finalizeOrphanSwarmPills(
-        hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(items)),
+        hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(items), { stopped }),
         liveIds,
       ),
       liveIds,
     );
 
   const applyLocalTurnSettle = (settle: TurnSettle, items: Item[], liveIds: string[]) => {
-    const sealed = sealTurnItems(items, liveIds);
+    const sealed = sealTurnItems(items, liveIds, Boolean(settle.explanation));
     if (!settle.explanation) return sealed;
     return appendTurnTerminal(sealed, {
       id: `turn-term-${streamGenRef.current}`,
@@ -3444,7 +3445,7 @@ export default function Conversation({
            setWaitHint(null);
          }
          setItems((p) => {
-           const sealed = sealTurnItems(p, liveIds);
+           const sealed = sealTurnItems(p, liveIds, Boolean(lastSettle?.explanation));
            if (!lastSettle?.explanation) return sealed;
            return appendTurnTerminal(sealed, {
              id: `turn-term-${streamGenRef.current}`,
