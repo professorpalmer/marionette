@@ -786,6 +786,9 @@ def _tag_pilot_for_metering(driver: Any, session: "ConversationalSession") -> No
 _QUOTED_MISSING_MODEL = re.compile(
     r"\bmodel\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?not\s+found"
 )
+_MISSING_TOOL = re.compile(
+    r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
+)
 
 
 class ConversationalSession(
@@ -4049,11 +4052,16 @@ class ConversationalSession(
                          "model not found", "unknown model")
         # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
         transient = "temporar" in low or (isinstance(status, int) and status >= 500)
-        # A 429 is a rate limit: the classifier names it below.
-        if status != 429 and not transient and ("model" in low and (any(sig in low for sig in model_signals)
-                                                                    or "unavailable" in low
-                                                                    or _QUOTED_MISSING_MODEL.search(low))) or \
-           (status == 404 and "model" in low):
+        names_model = "model" in low and (
+            any(sig in low for sig in model_signals)
+            or "unavailable" in low
+            or _QUOTED_MISSING_MODEL.search(low)
+            or status == 404
+        )
+        # A 429 is a rate limit and used-up credit is a quota: the classifier
+        # names them below. A missing tool is not a missing model.
+        if (names_model and status != 429 and not transient
+                and getattr(cls, "name", "") != "QUOTA" and not _MISSING_TOOL.search(low)):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
                     f"API key or plan. Switch to a model your key includes (model "

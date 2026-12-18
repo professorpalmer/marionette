@@ -272,3 +272,13 @@ def test_an_empty_provider_message_says_there_is_no_message():
     out = _s()._humanize_pilot_error('HTTP 400: {"error":{"message":"","type":"x"}}')
     assert "with no message" in out
     assert not out.rstrip().endswith(":")
+
+
+@pytest.mark.parametrize("raw", [
+    "HTTP 404: model temporarily unavailable",
+    "HTTP 400: Invalid request: tool 'x' does not exist for model",
+    "HTTP 402: insufficient credit; model not permitted until you top up",
+])
+def test_a_transient_missing_tool_or_quota_error_is_not_a_model_access_gap(raw):
+    out = _s()._humanize_pilot_error(raw)
+    assert "isn't available on your current" not in out
