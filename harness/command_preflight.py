@@ -303,6 +303,8 @@ _OPTION_SPECS = {
     "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
                               "--time-style", "--files0-from", "--max-depth"})),
 }
+# Programs that read a unique prefix of a long option as the option (GNU).
+_GNU_GETOPT = frozenset({"grep", "egrep", "fgrep"})
 # Options whose value is a whole command up to ";" or the end ("fd . -x ls -d").
 _COMMAND_OPTS = {"fd": frozenset({"-x", "-X", "--exec", "--exec-batch"})}
 # Option values that are scan paths ("fd foo --search-path /").
@@ -311,7 +313,7 @@ _PATH_OPTS = {"fd": frozenset({"--search-path", "--base-directory"})}
 _GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
 _PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
                  "fgrep": _GREP_PATTERN_OPTS, "rg": _GREP_PATTERN_OPTS,
-                 "ag": frozenset({"-g", "--file-search-regex"}),
+                 "ag": frozenset({"-g"}),  # -G and --file-search-regex only filter names
                  "ack": frozenset({"-g", "-f"}),
                  "fd": frozenset()}  # fd [pattern] [path ...]
 # find: expression words that take one value, and the ones that run to ";" or "+".
@@ -484,8 +486,14 @@ def _parse_options(
             i = _skip_command(args, i)
             continue
         if arg.startswith("--"):
-            opts.append(arg)
             name, eq, value = arg.partition("=")
+            if program in _GNU_GETOPT and name not in long_values:
+                # getopt_long takes a unique prefix: "--dir recurse" is --directories.
+                full = [v for v in long_values if v.startswith(name)]
+                if len(full) == 1 and len(name) > 3:
+                    name = full[0]
+                    arg = name + eq + value
+            opts.append(arg)
             if eq:
                 values.append((name, value, len(opts) - 1))
             elif arg in long_values:
@@ -665,11 +673,11 @@ def _is_recursive(program: str, args: List[str]) -> bool:
     longs = _RECURSIVE_LONG.get(program, ())
     if program in ("grep", "egrep", "fgrep"):
         return _grep_recurses(opts, values, longs)
-    if any(_long_prefix(o, name, least) for o in opts for name, least in longs):
-        return True
     letters = _short_letters(opts)
     if program == "ls" and ("d" in letters or any(_long_prefix(o, "--directory", 5) for o in opts)):
         return False  # ls -Rd lists the folder itself
+    if any(_long_prefix(o, name, least) for o in opts for name, least in longs):
+        return True
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
     return flag in letters or (program != "ls" and "R" in letters)
 

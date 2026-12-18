@@ -332,3 +332,12 @@ def test_round_seventeen_scoped_commands_are_not_refused(command):
 
 def test_round_seventeen_a_later_r_still_recurses():
     assert unbounded_scan_reason("grep -d skip -r x ~")
+
+
+@pytest.mark.parametrize("command", ["ag --file-search-regex py ~", "ls --recursive -d ~"])
+def test_round_eighteen_scoped_commands_are_not_refused(command):
+    assert unbounded_scan_reason(command) is None
+
+
+def test_round_eighteen_grep_reads_an_abbreviated_long_option_value():
+    assert unbounded_scan_reason("grep --dir recurse x ~")
