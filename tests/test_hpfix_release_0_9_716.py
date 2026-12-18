@@ -219,3 +219,8 @@ def test_round_seven_an_operand_after_double_dash_is_not_an_option():
 @pytest.mark.parametrize("command", ["find /Volumes/ -name x", "grep -r foo /System/"])
 def test_round_eight_a_root_with_a_trailing_slash_is_a_root(command):
     assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ["grep -r foo ~//", "grep -r foo $HOME//"])
+def test_round_nine_home_with_extra_slashes_is_home(command):
+    assert unbounded_scan_reason(command)

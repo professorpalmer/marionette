@@ -434,11 +434,11 @@ def _root_key(path: str) -> str:
     return path.rstrip("/\\") or path[:1]
 
 
-_SYSTEM_ROOT_KEYS = frozenset(_root_key(r) for r in _SYSTEM_ROOTS)
+_BROAD_KEYS = frozenset(_root_key(r) for r in _SYSTEM_ROOTS | _HOME_SPELLINGS)
 
 
 def _broad_target(token: str, home: str) -> bool:
-    if token in _HOME_SPELLINGS or _root_key(token) in _SYSTEM_ROOT_KEYS:
+    if _root_key(token) in _BROAD_KEYS:
         return True
     if home and token.rstrip("/\\") == home.rstrip("/\\"):
         return True
