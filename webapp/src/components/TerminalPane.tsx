@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Terminal, type ITerminalInitOnlyOptions, type ITerminalOptions } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCw } from "lucide-react";
 import { postJSON, stream } from "../lib/transport";
 import { isExternalUrl, looksLikeFilePath, openAgentFile, openAgentUrl } from "../lib/agentLinks";
-import {
-  registerAgentTerminalWriter,
-  seedAgentTerminalCommand,
-  syncAgentTerminalSnapshot,
-} from "../lib/agentTerminalStream";
 import { registerTerminalPathLinks } from "../lib/terminalPathLinks";
 import {
   addToChatShortcutHint,
@@ -47,43 +42,15 @@ function attachTerminalLinkHandlers(term: Terminal): void {
   registerTerminalPathLinks(term);
 }
 
-type AgentView = { id: string; command: string };
-
-/**
- * Read-only agent mirror. Command output comes from a pipe, not a PTY, so
- * its lines end in a bare LF. Without convertEol each line starts at the
- * column where the previous line ended.
- */
-export const AGENT_TERMINAL_OPTIONS: ITerminalOptions & ITerminalInitOnlyOptions = {
-  fontFamily: MONO_STACK,
-  fontSize: 12,
-  theme: {
-    background: "#0a0a0c",
-    foreground: "#d4d4d8",
-    cursor: "#7c8cff",
-    selectionBackground: "#2a2a3a",
-  },
-  cursorBlink: false,
-  disableStdin: true,
-  convertEol: true,
-  scrollback: 5000,
-  cols: 80,
-  rows: 24,
-};
 
 // Built-in terminal: xterm.js front-end over the harness PTY backend.
 // create -> SSE stream output (base64 frames) -> POST keystrokes -> resize -> kill.
 // A restart counter lets the user relaunch a dead/stuck shell without reloading
 // the app (the previous session is killed cleanly first).
-// Agent-mirror mode overlays a read-only xterm for a captured run_command
-// session without destroying the interactive ConPTY underneath.
+// Pilot commands are not shown here: they open in the Processes pane.
 export default function TerminalPane() {
   const hostRef = useRef<HTMLDivElement>(null);
-  const agentHostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
-  const agentTermRef = useRef<Terminal | null>(null);
-  const agentFitRef = useRef<FitAddon | null>(null);
-  const agentUnregisterRef = useRef<null | (() => void)>(null);
   const idRef = useRef<string>("");
   const cancelRef = useRef<null | (() => void)>(null);
   // Only a confirmed missing session permits automatic replacement.
@@ -117,9 +84,8 @@ export default function TerminalPane() {
       window.clearTimeout(timeout);
     }
   };
-  const [agentView, setAgentView] = useState<AgentView | null>(null);
   useEffect(() => {
-    if (agentView || observation.state === "exited" || observation.state === "stale") return;
+    if (observation.state === "exited" || observation.state === "stale") return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       clearTimeout(timer);
@@ -138,11 +104,9 @@ export default function TerminalPane() {
       resize.disconnect();
       document.removeEventListener("visibilitychange", schedule);
     };
-  }, [agentView, observation]);
+  }, [observation]);
   const [selection, setSelection] = useState("");
   const [selectionStyle, setSelectionStyle] = useState<{ left: number; top: number } | null>(null);
-  const agentViewRef = useRef<AgentView | null>(null);
-  agentViewRef.current = agentView;
 
   const clearSelectionUi = () => {
     setSelection("");
@@ -170,17 +134,12 @@ export default function TerminalPane() {
     setRestartNonce((n) => n + 1);
   };
 
-  const showInteractiveShell = () => {
-    setAgentView(null);
-  };
 
   // ActionCard "Run" injects a command into the live PTY.
   useEffect(() => {
     const onRun = (e: Event) => {
       const cmd = String((e as CustomEvent<{ command?: string }>).detail?.command || "").trim();
       if (!cmd) return;
-      // Running into the user shell implies leaving the agent mirror.
-      setAgentView(null);
       const id = idRef.current;
       if (!id) {
         try {
@@ -197,105 +156,7 @@ export default function TerminalPane() {
     return () => window.removeEventListener("harness-run-command", onRun as EventListener);
   }, []);
 
-  // Reveal a read-only agent command session (Hermes openAgentTerminal pattern).
-  useEffect(() => {
-    const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: string; command?: string; output?: string }>).detail || {};
-      const id = String(detail.id || "").trim();
-      const command = String(detail.command || "").trim();
-      const output = String(detail.output || "");
-      if (!id || !command) return;
-      seedAgentTerminalCommand(id, command);
-      if (output) syncAgentTerminalSnapshot(id, output);
-      setAgentView({ id, command });
-    };
-    const onSync = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: string; output?: string }>).detail || {};
-      const id = String(detail.id || "").trim();
-      const output = String(detail.output || "");
-      if (id && output) syncAgentTerminalSnapshot(id, output);
-    };
-    window.addEventListener("harness-open-agent-terminal", onOpen as EventListener);
-    window.addEventListener("harness-sync-agent-terminal", onSync as EventListener);
-    return () => {
-      window.removeEventListener("harness-open-agent-terminal", onOpen as EventListener);
-      window.removeEventListener("harness-sync-agent-terminal", onSync as EventListener);
-    };
-  }, []);
 
-  // Mount / swap the read-only agent xterm when agentView changes.
-  useEffect(() => {
-    if (!agentView) {
-      agentUnregisterRef.current?.();
-      agentUnregisterRef.current = null;
-      return;
-    }
-    clearSelectionUi();
-    const host = agentHostRef.current;
-    if (!host) return;
-
-    let term = agentTermRef.current;
-    let fit = agentFitRef.current;
-    if (!term) {
-      term = new Terminal(AGENT_TERMINAL_OPTIONS);
-      fit = new FitAddon();
-      term.loadAddon(fit);
-      attachTerminalLinkHandlers(term);
-      term.open(host);
-      agentTermRef.current = term;
-      agentFitRef.current = fit;
-    }
-
-    try {
-      fit?.fit();
-    } catch { /* ignore */ }
-
-    agentUnregisterRef.current?.();
-    try {
-      term.reset();
-    } catch { /* ignore */ }
-    agentUnregisterRef.current = registerAgentTerminalWriter(agentView.id, (chunk) => {
-      try {
-        term!.write(chunk);
-      } catch { /* ignore */ }
-    });
-
-    const syncSelection = () => {
-      const text = readLiveTerminalSelection(term);
-      setSelection(text);
-      setSelectionStyle(text.trim() ? terminalSelectionAnchor(host) : null);
-    };
-    const selectionSub = term.onSelectionChange(syncSelection);
-
-    const ro = new ResizeObserver(() => {
-      try {
-        fit?.fit();
-      } catch { /* ignore */ }
-    });
-    ro.observe(host);
-
-    return () => {
-      try { selectionSub.dispose(); } catch { /* ignore */ }
-      ro.disconnect();
-      agentUnregisterRef.current?.();
-      agentUnregisterRef.current = null;
-      clearSelectionUi();
-    };
-  }, [agentView]);
-
-  // Dispose the agent xterm only when the pane unmounts (ConPTY stays warm across
-  // tab swaps; agent backlog survives returning to the interactive shell).
-  useEffect(() => {
-    return () => {
-      agentUnregisterRef.current?.();
-      agentUnregisterRef.current = null;
-      try {
-        agentTermRef.current?.dispose();
-      } catch { /* ignore */ }
-      agentTermRef.current = null;
-      agentFitRef.current = null;
-    };
-  }, []);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -324,7 +185,6 @@ export default function TerminalPane() {
     term.open(host);
     termRef.current = term;
     const selectionSub = term.onSelectionChange(() => {
-      if (agentViewRef.current) return;
       const text = readLiveTerminalSelection(term);
       setSelection(text);
       setSelectionStyle(text.trim() ? terminalSelectionAnchor(host) : null);
@@ -505,45 +365,21 @@ export default function TerminalPane() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isAddSelectionShortcut(e, isMacNavigator())) return;
-      const agent = agentViewRef.current;
-      const term = agent ? agentTermRef.current : termRef.current;
+      const term = termRef.current;
       if (!readLiveTerminalSelection(term).trim()) return;
       e.preventDefault();
       e.stopPropagation();
-      addSelectionToChat(term, agent ? "agent" : "term");
+      addSelectionToChat(term, "term");
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
-  const agentLabel = agentView
-    ? (agentView.command.length > 64
-      ? `${agentView.command.slice(0, 61)}...`
-      : agentView.command)
-    : "";
 
   return (
     <div className="h-full flex flex-col bg-transparent">
       <div className="px-3 py-2 border-b border-edge flex items-center justify-between shrink-0 gap-2">
-        {agentView ? (
-          <>
-            <span
-              className="text-ui-10 text-faint font-medium truncate min-w-0 font-mono"
-              title={agentView.command}
-            >
-              {agentLabel}
-            </span>
-            <button
-              type="button"
-              onClick={showInteractiveShell}
-              title="Return to the interactive shell (keeps this command history)"
-              className="shrink-0 text-ui-10 px-1.5 py-0.5 rounded border text-faint border-edge2 hover:text-muted hover:bg-panel2/60 transition-colors"
-            >
-              Interactive shell
-            </button>
-          </>
-        ) : (
-          <>
+        <>
             <span className="text-ui-10 uppercase tracking-wider text-faint font-medium">
               Terminal -- {terminalObservationLabel(observation.state, observation.at, now)}
               {submission && <span
@@ -563,19 +399,11 @@ export default function TerminalPane() {
               <RotateCw size={11} /> Restart
             </button>
           </>
-        )}
       </div>
       <div className="relative flex-1 min-h-0" data-terminal="">
         <div
           ref={hostRef}
-          className={`absolute inset-0 p-1.5 overflow-hidden ${agentView ? "invisible pointer-events-none" : ""}`}
-          aria-hidden={Boolean(agentView)}
-        />
-        <div
-          ref={agentHostRef}
-          className={`absolute inset-0 p-1.5 overflow-hidden ${agentView ? "" : "invisible pointer-events-none"}`}
-          aria-hidden={!agentView}
-          data-testid="agent-terminal-mirror"
+          className="absolute inset-0 p-1.5 overflow-hidden"
         />
         {selection.trim() ? (
           <button
@@ -587,10 +415,7 @@ export default function TerminalPane() {
             onMouseDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              addSelectionToChat(
-                agentView ? agentTermRef.current : termRef.current,
-                agentView ? "agent" : "term",
-              );
+              addSelectionToChat(termRef.current, "term");
             }}
           >
             Add to chat

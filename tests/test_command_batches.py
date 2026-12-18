@@ -119,7 +119,7 @@ def test_six_command_validation_batch_mixed_terminals(session):
     sess, state_dir, repo = session
     commands = [f"echo cmd-{i}" for i in range(6)]
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         # Fail the third command; succeed the rest.
         if "cmd-2" in command:
             return ("boom\n", 1, "error")
@@ -155,7 +155,7 @@ def test_partial_batch_failure_preserves_sibling_receipts(session):
     sess, state_dir, repo = session
     commands = ["echo ok-a", "echo fail-b", "echo ok-c"]
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         if "fail-b" in command:
             return ("fail\n", 2, "error")
         return ("ok\n", 0, "ok")
@@ -184,7 +184,7 @@ def test_parent_cancel_preserves_completed_siblings(session):
     started = threading.Event()
     release = threading.Event()
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         if "slow" in command:
             started.set()
             # Cooperative cancel poll.
@@ -240,7 +240,7 @@ def test_duplicate_replay_reuses_completed_children(session):
     sess, state_dir, repo = session
     calls = []
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         calls.append(command)
         if "fail-once" in command and calls.count(command) == 1:
             return ("fail\n", 1, "error")
@@ -287,7 +287,7 @@ def test_bounded_concurrency_respects_max_workers(session):
     peak = 0
     lock = threading.Lock()
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         nonlocal active, peak
         with lock:
             active += 1
@@ -319,7 +319,7 @@ def test_stop_before_start_leaves_honest_terminal_states(session):
     sess, state_dir, repo = session
     gate = threading.Event()
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         gate.wait(timeout=2.0)
         if cancel_event is not None and cancel_event.is_set():
             return ("", -1, "cancelled")
@@ -362,7 +362,7 @@ def test_checkpointed_batch_child_cancel_keeps_partial_output(session):
     release = threading.Event()
     partial = "batch-partial\n"
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         if "hold" in command:
             started.set()
             deadline = time.time() + 3.0
@@ -477,7 +477,7 @@ def test_dispatch_returns_pending_batch_receipt(session):
     )
     release = threading.Event()
 
-    def _gated_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _gated_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         assert release.wait(timeout=4.0), "test gate never released"
         return ("ok\n", 0, "ok")
 

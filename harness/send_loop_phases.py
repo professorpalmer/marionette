@@ -4151,16 +4151,26 @@ def dispatch_local_action(
             return
         command_may_have_run = False
         command_context_recorded = False
+        backgrounded = False
         try:
             command_may_have_run = True
-            ok, status, val = session._do_run_command(act)
+            ok, status, val = session._do_run_command(act, job_id=job_id)
             command_may_have_run = status not in {"blocked", "repo_not_open"}
             if command_may_have_run:
                 guard_state = getattr(session, "_turn_guard_state", None)
                 if guard_state is not None:
                     record_run_command_completion(guard_state, act)
                     command_context_recorded = True
-            published = finish_foreground_command_job(session, job_id, ok, status, val)
+            if status == "backgrounded":
+                # The runner thread owns the row now: it settles the receipt
+                # and releases the launch claim when the process ends.
+                backgrounded = True
+                mark_running = getattr(session, "_mark_command_job_running", None)
+                if callable(mark_running):
+                    mark_running(job_id)
+                published = True
+            else:
+                published = finish_foreground_command_job(session, job_id, ok, status, val)
         except Exception:
             # The executor may have produced effects before losing its result.
             if command_may_have_run and not command_context_recorded:
@@ -4169,7 +4179,26 @@ def dispatch_local_action(
                     record_run_command_completion(guard_state, act)
             published = False
         finally:
-            release_command_job_launch(session, job_id)
+            if not backgrounded:
+                release_command_job_launch(session, job_id)
+        if backgrounded:
+            receipt = val if isinstance(val, dict) else {}
+            yield ConvEvent("action_result", {
+                **receipt,
+                "id": aid,
+                "kind": "run_command",
+                "status": "running",
+                "job_id": job_id,
+                "mode": "background",
+                "goal": receipt.get("command_preview") or "",
+                "artifacts": [{
+                    "type": "command",
+                    "headline": f"moved to background · job {job_id}",
+                }],
+            })
+            session._append_action_result(act, aid, json.dumps(receipt), is_native)
+            _note_turn_command(session)
+            return
         if not published:
             receipt = build_pending_receipt(lookup_command_job(session, job_id) or {})
             yield ConvEvent("action_result", {**receipt, "id": aid, "kind": "run_command"})

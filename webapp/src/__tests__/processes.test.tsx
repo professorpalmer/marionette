@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+
+const transport = vi.hoisted(() => ({
+  getJSON: vi.fn(),
+  getJSONSoft: vi.fn(),
+  postJSON: vi.fn(),
+}));
+
+vi.mock("../lib/transport", async () => {
+  const actual = await vi.importActual<typeof import("../lib/transport")>("../lib/transport");
+  return { ...actual, ...transport };
+});
+
+import ProcessesPane from "../components/ProcessesPane";
+import ProcessesChip from "../components/conversation/ProcessesChip";
+import {
+  formatElapsed,
+  getProcessSelection,
+  joinOutput,
+  matchProcess,
+  openProcess,
+  plainOutput,
+  processStatus,
+  selectProcess,
+  type ProcessRow,
+} from "../lib/processes";
+
+function row(over: Partial<ProcessRow> = {}): ProcessRow {
+  return {
+    job_id: "local-cmd-1",
+    session_id: "s1",
+    action_id: "call_1",
+    command: "npm test",
+    cwd: "/repo",
+    mode: "foreground",
+    state: "running",
+    running: true,
+    exit_code: null,
+    started_at: Date.now() / 1000 - 5,
+    finished_at: null,
+    elapsed_s: 5,
+    can_background: true,
+    can_stop: false,
+    ...over,
+  };
+}
+
+describe("process helpers", () => {
+  it("matches a job id, a card action id and a scoped positional id", () => {
+    const rows = [row(), row({ job_id: "local-cmd-2", action_id: "s1/u3/run_command:4" })];
+    expect(matchProcess(rows, "local-cmd-1")?.job_id).toBe("local-cmd-1");
+    expect(matchProcess(rows, "call_1")?.job_id).toBe("local-cmd-1");
+    expect(matchProcess(rows, "run_command:4")?.job_id).toBe("local-cmd-2");
+    expect(matchProcess(rows, "nope")).toBeNull();
+  });
+
+  it("formats elapsed time", () => {
+    expect(formatElapsed(4.9)).toBe("4s");
+    expect(formatElapsed(125)).toBe("2m 05s");
+    expect(formatElapsed(3720)).toBe("1h 02m");
+  });
+
+  it("gives each state a label, not color alone", () => {
+    expect(processStatus(row())).toEqual({ label: "Running", tone: "running" });
+    expect(processStatus(row({ mode: "background" })).label).toBe("Running in background");
+    expect(processStatus(row({ state: "completed", exit_code: 0 }))).toEqual({ label: "Exit 0", tone: "good" });
+    expect(processStatus(row({ state: "failed", exit_code: 2 })).label).toBe("Failed · exit 2");
+    expect(processStatus(row({ state: "cancelled" })).label).toBe("Stopped");
+  });
+
+  it("strips color codes and keeps the last carriage-return write", () => {
+    expect(plainOutput("\x1b[32mok\x1b[0m\r\n")).toBe("ok\n");
+    expect(plainOutput("10%\r50%\r100%\ndone")).toBe("100%\ndone");
+  });
+
+  it("appends reads and restarts on a gap", () => {
+    expect(joinOutput("a\n", { text: "b\n", gap: false })).toBe("a\nb\n");
+    expect(joinOutput("a\n", { text: "tail\n", gap: true })).toBe("tail\n");
+  });
+});
+
+describe("ProcessesPane", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    transport.getJSON.mockReset();
+    transport.getJSONSoft.mockReset();
+    transport.postJSON.mockReset();
+    selectProcess(null);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    selectProcess(null);
+  });
+
+  it("lists running and recent commands with state and elapsed time", async () => {
+    transport.getJSON.mockResolvedValue({
+      processes: [
+        row(),
+        row({ job_id: "local-cmd-0", action_id: "call_0", command: "ls", state: "completed", running: false, exit_code: 0, elapsed_s: 0.2, can_background: false }),
+      ],
+    });
+    render(<ProcessesPane sessionId="s1" />);
+    const items = await screen.findAllByTestId("process-row");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("npm test");
+    expect(items[0]).toHaveTextContent("Running");
+    expect(items[1]).toHaveTextContent("Exit 0");
+    expect(transport.getJSON).toHaveBeenCalledWith("/api/processes?session_id=s1");
+  });
+
+  it("opens a card click on the live output, never a blank pane", async () => {
+    // Regression: a click on a running command opened an empty xterm.
+    transport.getJSON.mockResolvedValue({ processes: [row()] });
+    transport.getJSONSoft
+      .mockResolvedValueOnce({ ...row(), text: "building...\n", offset: 0, next: 12, gap: false })
+      .mockResolvedValue({ ...row(), text: "step 2\n", offset: 12, next: 19, gap: false });
+    act(() => openProcess({ id: "call_1", command: "npm test" }));
+    render(<ProcessesPane sessionId="s1" />);
+    const out = await screen.findByTestId("process-output");
+    await waitFor(() => expect(out).toHaveTextContent("building..."));
+    expect(screen.getByTestId("process-status")).toHaveTextContent("Running");
+    expect(screen.getByTestId("process-elapsed")).toHaveTextContent(/\ds/);
+    // The live tail asks only for text after what it holds.
+    await act(async () => { vi.advanceTimersByTime(600); });
+    await waitFor(() => expect(out).toHaveTextContent("step 2"));
+    expect(transport.getJSONSoft).toHaveBeenCalledWith("/api/processes/output?job_id=local-cmd-1&since=12");
+  });
+
+  it("shows exit code and stops polling when the command ends", async () => {
+    const done = row({ state: "failed", running: false, exit_code: 3, finished_at: Date.now() / 1000, can_background: false });
+    transport.getJSON.mockResolvedValue({ processes: [done] });
+    transport.getJSONSoft.mockResolvedValue({ ...done, text: "boom\n", offset: 0, next: 5, gap: false });
+    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
+    render(<ProcessesPane sessionId="s1" />);
+    await waitFor(() => expect(screen.getByTestId("process-status")).toHaveTextContent("Failed · exit 3"));
+    const calls = transport.getJSONSoft.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(transport.getJSONSoft.mock.calls.length).toBe(calls);
+    expect(screen.queryByRole("button", { name: /Run in background/ })).toBeNull();
+  });
+
+  it("moves a running foreground command to the background", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [row()] });
+    transport.getJSONSoft.mockResolvedValue({ ...row(), text: "x\n", offset: 0, next: 2, gap: false });
+    transport.postJSON.mockResolvedValue({ ok: true });
+    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
+    render(<ProcessesPane sessionId="s1" />);
+    const button = await screen.findByRole("button", { name: /Run in background/ });
+    fireEvent.click(button);
+    await waitFor(() => expect(transport.postJSON).toHaveBeenCalledWith("/api/processes/background", { job_id: "local-cmd-1" }));
+  });
+
+  it("falls back to the transcript output when the backend has no record", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [] });
+    act(() => openProcess({ id: "card-old", command: "git pull", output: "Already up to date.\n" }));
+    render(<ProcessesPane sessionId="s1" />);
+    await waitFor(() => expect(screen.getByTestId("process-output")).toHaveTextContent("Already up to date."));
+    expect(screen.getByTestId("process-facts")).toHaveTextContent("No live record");
+    expect(transport.getJSONSoft).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the list", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [row()] });
+    transport.getJSONSoft.mockResolvedValue({ ...row(), text: "", offset: 0, next: 0, gap: false });
+    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
+    render(<ProcessesPane sessionId="s1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /All processes/ }));
+    expect(getProcessSelection()).toBeNull();
+    expect(await screen.findByTestId("process-list")).toBeInTheDocument();
+  });
+});
+
+describe("ProcessesChip", () => {
+  beforeEach(() => {
+    transport.getJSON.mockReset();
+    selectProcess(null);
+  });
+
+  it("stays hidden until the chat ran a command", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [] });
+    const { container } = render(<ProcessesChip sessionId="s1" />);
+    await waitFor(() => expect(transport.getJSON).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("counts running commands and opens the list", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [row(), row({ job_id: "b", running: true })] });
+    const spy = vi.spyOn(window, "dispatchEvent");
+    render(<ProcessesChip sessionId="s1" />);
+    const chip = await screen.findByTestId("composer-processes-chip");
+    expect(within(chip).getByText("2 running")).toBeInTheDocument();
+    fireEvent.click(chip);
+    const focus = spy.mock.calls.map((c) => c[0] as CustomEvent).find((e) => e.type === "harness-focus-tab");
+    expect(focus?.detail).toBe("processes");
+    expect(getProcessSelection()).toBeNull();
+    spy.mockRestore();
+  });
+});
