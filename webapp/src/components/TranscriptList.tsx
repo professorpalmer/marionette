@@ -76,6 +76,7 @@ import {
   toolVerb,
   isRedundantToolGoal,
   workFoldLabel,
+  workedForLabel,
   resolveSealedWorkMs,
   turnSpanMs,
   maxKnown,
@@ -413,10 +414,14 @@ export type Item =
   | { kind: "verification"; passed: boolean; output?: string; cmd?: string }
   | { kind: "turn_terminal"; id?: string; cause: string; state: string; text: string };
 
+/** How long a finished turn worked. `id` is its first tool call or Thought row. */
+export type TurnDurationItem = { kind: "turn_duration"; id: string | null; ms: number };
+
 export type GroupedItem =
   | { kind: "msg"; msg: Msg }
   | ModelSwitchItem
   | TurnChangesItem
+  | TurnDurationItem
   | { kind: "thinking"; text: string; streaming?: boolean; id?: string; stream_id?: string; duration_ms?: number | null; started_at_ms?: number }
   | SwarmPendingItem
   | SwarmResultItem
@@ -837,13 +842,53 @@ export function turnChanges(span: GroupedItem[]): TurnChangesItem | null {
   return { kind: "turn_changes", files: [...files.values()], checkpointId, canUndo: false };
 }
 
+/** Identity of a turn's work: its first tool call or Thought row. */
+export function turnWorkId(span: GroupedItem[]): string | null {
+  for (const row of span) {
+    if (row.kind !== "activity_group") continue;
+    for (const it of row.items) {
+      if (it.kind === "card" && it.card.id) return it.card.id;
+      if (it.kind === "thinking" && it.id) return it.id;
+    }
+  }
+  return null;
+}
+
 /**
- * Close each finished turn that wrote files with its changed-files footer.
- * A finished turn keeps the stream order of the live turn: message, tool
- * group, message, tool group, final answer. Only the newest footer offers
- * Undo, and only while no turn is open.
+ * The duration line of a finished turn that did work (a tool call or a
+ * Thought row). The time is the longer of the saved span (user message to
+ * the last saved row) and the busy clock that the live turn left. Null when
+ * the turn did no work or neither time is known.
  */
-export function closeSealedTurns(grouped: GroupedItem[], liveTurnOpen: boolean): GroupedItem[] {
+function turnDuration(
+  span: GroupedItem[],
+  rememberedMs: ((turnId: string) => number | null) | undefined,
+): TurnDurationItem | null {
+  const work = span.flatMap((row) => (row.kind === "activity_group" ? row.items : []));
+  if (work.length === 0) return null;
+  let endTs: number | undefined;
+  for (const row of span) {
+    if (row.kind === "msg" && row.msg.role === "assistant" && row.msg.ts != null) {
+      endTs = Math.max(endTs ?? row.msg.ts, row.msg.ts);
+    }
+  }
+  const id = turnWorkId(span);
+  const ms = maxKnown(turnSpanMs(work, endTs), id && rememberedMs ? rememberedMs(id) : null);
+  return ms != null && ms > 0 ? { kind: "turn_duration", id, ms } : null;
+}
+
+/**
+ * Close each finished turn with its duration line and, when it wrote files,
+ * its changed-files footer. A finished turn keeps the stream order of the
+ * live turn: message, tool group, message, tool group, final answer. Only
+ * the newest footer offers Undo, and only while no turn is open.
+ */
+export function closeSealedTurns(
+  grouped: GroupedItem[],
+  liveTurnOpen: boolean,
+  /** Busy clock that a live turn left, by `turnWorkId`. */
+  rememberedMs?: (turnId: string) => number | null,
+): GroupedItem[] {
   const out: GroupedItem[] = [];
   let lastChanges = -1;
   let i = 0;
@@ -858,6 +903,8 @@ export function closeSealedTurns(grouped: GroupedItem[], liveTurnOpen: boolean):
     const span = grouped.slice(i, j);
     out.push(...span);
     if (j < grouped.length || !liveTurnOpen) {
+      const duration = turnDuration(span, rememberedMs);
+      if (duration) out.push(duration);
       const changes = turnChanges(span);
       if (changes) {
         lastChanges = out.length;
@@ -982,9 +1029,15 @@ function objKey(obj: object): string {
 // Session-prefixed keys (`sessionId::groupId`) so keep-alive panes do not
 // share open/closed prefs. clearActivityFoldPrefs() remains for tests.
 const __activityOpen = new Map<string, boolean>();
-// Last live Worked for wall-clock, keyed by groupId. Prior folds must not
-// inherit the next turn's busy timer or fall back to a 1s thinking slice.
+// Last live Worked for wall-clock, keyed by groupId (or by turnClockKey for
+// a whole turn). Prior folds must not inherit the next turn's busy timer or
+// fall back to a 1s thinking slice.
 const __sealedWorkMs = new Map<string, number>();
+
+/** Memory key for the busy clock of a turn. */
+function turnClockKey(sessionId: string | undefined, turnId: string): string {
+  return sessionFoldPrefKey(sessionId, `turn:${turnId}`);
+}
 // Reasoning expand preference (user click) survives remounts / live→idle flips.
 const __thinkingExpanded = new Map<string, boolean>();
 const __swarmDoneFoldOpen = new Map<string, boolean>();
@@ -1199,6 +1252,8 @@ export function stableItemKey(it: GroupedItem, i: number): string {
       return `model-switch-${i}-${it.to}`;
     case "turn_changes":
       return `turn-changes-${it.checkpointId || i}`;
+    case "turn_duration":
+      return `turn-duration-${it.id || i}`;
     case "turn_terminal":
       return it.id ? `turn-term-${it.id}` : `turn-term-${i}-${it.cause}-${it.state}`;
     case "quality_gate":
@@ -1625,9 +1680,28 @@ export const TranscriptList = memo(function TranscriptList({
   // Derived from items alone: status flips and busy-clock ticks re-render this
   // (uncompiled) component without changing the transcript.
   const grouped = useMemo(
-    () => insertModelSwitches(closeSealedTurns(groupAgentActivity(items), agentLoopOpen)),
-    [items, agentLoopOpen],
+    () => insertModelSwitches(closeSealedTurns(
+      groupAgentActivity(items),
+      agentLoopOpen,
+      (turnId) => __sealedWorkMs.get(turnClockKey(sessionId, turnId)) ?? null,
+    )),
+    [items, agentLoopOpen, sessionId],
   );
+  // The busy clock of the open turn is its duration line when it ends.
+  const openTurnClockKey = useMemo(() => {
+    if (!agentLoopOpen) return null;
+    let start = 0;
+    for (let k = grouped.length - 1; k >= 0; k--) {
+      if (isTurnStartRow(grouped[k])) { start = k + 1; break; }
+    }
+    const id = turnWorkId(grouped.slice(start));
+    return id ? turnClockKey(sessionId, id) : null;
+  }, [grouped, agentLoopOpen, sessionId]);
+  useEffect(() => {
+    if (openTurnClockKey && busyElapsedMs != null && busyElapsedMs > 0) {
+      __sealedWorkMs.set(openTurnClockKey, Math.max(__sealedWorkMs.get(openTurnClockKey) ?? 0, busyElapsedMs));
+    }
+  }, [openTurnClockKey, busyElapsedMs]);
   const viewportKeys = useMemo(() => transcriptViewportKeys(grouped), [grouped]);
   const rowKeys = useMemo(() => transcriptRowKeys(grouped), [grouped]);
   const rawIndexByMsg = useMemo(() => {
@@ -2129,6 +2203,12 @@ export const TranscriptList = memo(function TranscriptList({
       return <SteerNote key={key} item={it} onImageClick={onImageClick} />;
     } else if (it.kind === "turn_changes") {
       return <TurnChangesFooter key={key} item={it} />;
+    } else if (it.kind === "turn_duration") {
+      return (
+        <div key={key} data-testid="turn-duration" className="pt-0.5 text-ui-11 font-sans text-faint select-none">
+          {workedForLabel(it.ms)}
+        </div>
+      );
     } else if (it.kind === "model_switch") {
       return (
         <SystemEventRow
