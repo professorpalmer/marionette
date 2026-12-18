@@ -27,7 +27,7 @@ _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
-    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:&|\s|$))"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )

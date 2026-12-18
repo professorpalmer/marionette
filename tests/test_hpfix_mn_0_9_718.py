@@ -31,6 +31,7 @@ class QuotedSecretTests(unittest.TestCase):
 
     def test_query_parameters_after_a_redacted_token_stay(self):
         self.assertEqual(redact_secret_text("GET /x?token=abc&page=2 failed"), "GET /x?token=REDACTED&page=2 failed")
+        self.assertEqual(redact_secret_text("https://x/?token=abc#frag"), "https://x/?token=REDACTED#frag")
 
     def test_a_quoted_token_after_a_scheme_is_redacted(self):
         self.assertNotIn("abc", redact_secret_text('Authorization: Bearer "abc def"'))
