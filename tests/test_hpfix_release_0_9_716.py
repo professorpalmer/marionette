@@ -160,3 +160,27 @@ def test_quotes_subshells_and_wrapper_forms_do_not_hide_a_scan(command):
 @pytest.mark.parametrize("command", ['grep -rn "/Users" src', "grep -r / src", 'rg "~" src'])
 def test_a_search_pattern_is_not_a_scan_target(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ack -r foo ~",
+        "ag -r foo ~",
+        'grep -r x "\\\n~"',
+        'echo ">"& grep -r x ~',
+        "sudo -R /jail grep -r x /",
+        "env -P /usr/bin grep -r x /",
+        "rg --files ~",
+    ],
+)
+def test_round_three_scans_are_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep -rnA 3 / src", "true # ; grep -r x ~", "tree -L2 ~", "rg -d2 foo ~"],
+)
+def test_round_three_scoped_commands_are_not_scans(command):
+    assert unbounded_scan_reason(command) is None

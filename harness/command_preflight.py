@@ -252,8 +252,9 @@ _SEP = None
 _WRAPPERS = {
     "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T",
                        "--user", "--group", "--close-from", "--chdir", "--host",
-                       "--prompt", "--role", "--type", "--other-user", "--command-timeout"}),
-    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"}),
+                       "--prompt", "--role", "--type", "--other-user", "--command-timeout",
+                       "-R", "--chroot"}),
+    "env": frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
     "nohup": frozenset(),
@@ -268,9 +269,15 @@ _RG_VALUE_OPTS = _GREP_VALUE_OPTS | frozenset({"-g", "-t", "-T", "-j", "-M", "-E
                                                "--glob", "--iglob", "--type", "--type-not",
                                                "--threads", "--max-columns", "--encoding",
                                                "--replace", "--max-depth", "--max-filesize"})
+# ag and ack: -r means recurse and -f follows links or lists files; no value.
+_AG_VALUE_OPTS = (_GREP_VALUE_OPTS - {"-f"}) | frozenset({"-g", "-G", "--ignore", "--ignore-dir",
+                                               "--file-search-regex", "--type"})
 _PATTERN_PROGRAMS = {"grep": _GREP_VALUE_OPTS, "egrep": _GREP_VALUE_OPTS,
                      "fgrep": _GREP_VALUE_OPTS, "rg": _RG_VALUE_OPTS,
-                     "ag": _RG_VALUE_OPTS, "ack": _RG_VALUE_OPTS}
+                     "ag": _AG_VALUE_OPTS, "ack": _AG_VALUE_OPTS}
+# Options that give the pattern, so no word is the pattern ("rg --files ~").
+_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
+_PATTERN_OPTS_BY_PROGRAM = {"ag": frozenset({"-g"}), "ack": frozenset({"-g", "-f"})}
 
 
 def _shell_words(command: str) -> Optional[List[Optional[str]]]:
@@ -280,6 +287,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
     out: List[Optional[str]] = []
     word: List[str] = []
     has_word = False
+    redir = False  # the last char of the word is an unquoted < or >
     i, n = 0, len(command)
 
     def flush() -> None:
@@ -297,15 +305,20 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                 return None
             word.append(command[i + 1:close])
             has_word = True
+            redir = False
             i = close + 1
             continue
         if ch == '"':
             i += 1
             while i < n and command[i] != '"':
-                if command[i] == "\\" and i + 1 < n and command[i + 1] in '"\\$`\n':
+                if command[i] == "\\" and i + 1 < n and command[i + 1] == "\n":
+                    i += 2  # a line continuation goes
+                    continue
+                if command[i] == "\\" and i + 1 < n and command[i + 1] in '"\\$`':
                     i += 1
                 word.append(command[i])
                 i += 1
+            redir = False
             if i >= n:
                 return None
             has_word = True
@@ -315,14 +328,23 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             if i + 1 < n and command[i + 1] != "\n":
                 word.append(command[i + 1])
                 has_word = True
+                redir = False
             i += 2
+            continue
+        if ch == "#" and not has_word:
+            # A comment runs to the end of the line.
+            end = command.find("\n", i)
+            i = n if end < 0 else end
             continue
         if ch in " \t\r":
             flush()
+            redir = False
             i += 1
             continue
-        if ch == "&" and word and word[-1] and word[-1][-1] in "<>":
+        if ch == "&" and redir:
             word.append(ch)  # a redirection such as 2>&1
+            has_word = True
+            redir = False
             i += 1
             continue
         if ch in _OPERATOR_CHARS:
@@ -333,6 +355,7 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             continue
         word.append(ch)
         has_word = True
+        redir = ch in "<>"
         i += 1
     flush()
     return out
@@ -357,6 +380,7 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
     value_opts = _PATTERN_PROGRAMS.get(program)
     if value_opts is None:
         return args
+    pattern_opts = _PATTERN_OPTS | _PATTERN_OPTS_BY_PROGRAM.get(program, frozenset())
     out: List[str] = []
     pattern_given = False
     skip = False
@@ -367,10 +391,21 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
         if arg == "--":
             rest = args[i + 1:]
             return out + (rest if pattern_given else rest[1:])
+        if arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            pattern_given = pattern_given or name in pattern_opts
+            skip = "=" not in arg and arg in value_opts
+            continue
         if arg.startswith("-") and arg != "-":
-            if arg in ("-e", "-f", "--regexp", "--file") or arg.startswith(("--regexp=", "--file=")):
-                pattern_given = True
-            skip = arg in value_opts
+            # A short cluster such as -rnA 3: the first value option takes the
+            # rest of the cluster, or the next word when it ends the cluster.
+            for j, c in enumerate(arg[1:], 1):
+                opt = "-" + c
+                if opt in pattern_opts:
+                    pattern_given = True
+                if opt in value_opts:
+                    skip = j == len(arg) - 1
+                    break
             continue
         if not pattern_given:
             pattern_given = True  # the first word is the pattern
@@ -397,9 +432,12 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
             for a in args
         )
     if program == "tree":
-        return "-L" in args
+        return any(a.startswith("-L") for a in args)  # -L 2 or -L2
     if program in ("rg", "fd"):
-        return any(a in ("--max-depth", "-d") or a.startswith("--max-depth=") for a in args)
+        return any(
+            a.startswith(("--max-depth", "-d")) and not a.startswith("--") or a.startswith("--max-depth")
+            for a in args
+        )
     return False
 
 
