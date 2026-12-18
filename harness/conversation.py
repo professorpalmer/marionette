@@ -4173,13 +4173,15 @@ class ConversationalSession(
 
         # A provider JSON body: show its message, never the body.
         message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
+        text = ""
         if message:
-            status_txt = f" HTTP {status}" if status else " an error"
             try:
-                text = json.loads('"' + message.group(1) + '"')
+                text = str(json.loads('"' + message.group(1) + '"')).strip()
             except ValueError:
-                text = message.group(1)
-            return f"pilot: the provider returned{status_txt}: {str(text)[:300]}"
+                text = message.group(1).strip()
+        if text:
+            status_txt = f" HTTP {status}" if status else " an error"
+            return f"pilot: the provider returned{status_txt}: {text[:300]}"
         if s.lstrip().startswith(("{", "[")) or '":' in s:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt} with no message." + tail

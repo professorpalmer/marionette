@@ -266,3 +266,9 @@ def test_a_quoted_tool_that_is_not_found_is_not_a_missing_model():
     s = _s()
     out = s._humanize_pilot_error("HTTP 400: {\"error\":{\"message\":\"tool 'x' not found\"}}")
     assert "isn't available on your current" not in out
+
+
+def test_an_empty_provider_message_says_there_is_no_message():
+    out = _s()._humanize_pilot_error('HTTP 400: {"error":{"message":"","type":"x"}}')
+    assert "with no message" in out
+    assert not out.rstrip().endswith(":")
