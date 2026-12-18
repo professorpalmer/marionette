@@ -184,3 +184,13 @@ def test_round_three_scans_are_seen(command):
 )
 def test_round_three_scoped_commands_are_not_scans(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize("command", ["grep &>/dev/null -r x ~", "grep >|out -r x ~"])
+def test_round_four_redirections_do_not_split_a_command(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ["ag -f / src", "tree -aL 2 /", "rg -Hd1 pattern /"])
+def test_round_four_scoped_commands_are_not_scans(command):
+    assert unbounded_scan_reason(command) is None

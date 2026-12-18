@@ -276,8 +276,11 @@ _PATTERN_PROGRAMS = {"grep": _GREP_VALUE_OPTS, "egrep": _GREP_VALUE_OPTS,
                      "fgrep": _GREP_VALUE_OPTS, "rg": _RG_VALUE_OPTS,
                      "ag": _AG_VALUE_OPTS, "ack": _AG_VALUE_OPTS}
 # Options that give the pattern, so no word is the pattern ("rg --files ~").
-_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
-_PATTERN_OPTS_BY_PROGRAM = {"ag": frozenset({"-g"}), "ack": frozenset({"-g", "-f"})}
+_GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
+_PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
+                 "fgrep": _GREP_PATTERN_OPTS, "rg": _GREP_PATTERN_OPTS,
+                 "ag": frozenset({"-g", "--file-search-regex"}),
+                 "ack": frozenset({"-g", "-f"})}
 
 
 def _shell_words(command: str) -> Optional[List[Optional[str]]]:
@@ -341,6 +344,13 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             redir = False
             i += 1
             continue
+        if (ch == "&" and command[i + 1:i + 2] == ">") or (ch == "|" and redir):
+            # "&>" sends both streams to a file; ">|" writes over a file.
+            word.append(ch)
+            has_word = True
+            redir = ch == "&"
+            i += 1
+            continue
         if ch == "&" and redir:
             word.append(ch)  # a redirection such as 2>&1
             has_word = True
@@ -380,7 +390,7 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
     value_opts = _PATTERN_PROGRAMS.get(program)
     if value_opts is None:
         return args
-    pattern_opts = _PATTERN_OPTS | _PATTERN_OPTS_BY_PROGRAM.get(program, frozenset())
+    pattern_opts = _PATTERN_OPTS[program]
     out: List[str] = []
     pattern_given = False
     skip = False
@@ -432,13 +442,15 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
             for a in args
         )
     if program == "tree":
-        return any(a.startswith("-L") for a in args)  # -L 2 or -L2
+        return any(_short_has(a, "L") for a in args)  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
-        return any(
-            a.startswith(("--max-depth", "-d")) and not a.startswith("--") or a.startswith("--max-depth")
-            for a in args
-        )
+        return any(_short_has(a, "d") or a.startswith("--max-depth") for a in args)
     return False
+
+
+def _short_has(arg: str, letter: str) -> bool:
+    """A short option word (-d2, -Hd1) has the option `letter`."""
+    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
