@@ -23,11 +23,15 @@ def _stamp(row: Any, ts: int | None = None) -> Any:
     return row
 
 
-def assistant_message_row(text: str) -> dict:
+def assistant_message_row(text: str, channel: str = "") -> dict:
     """An assistant prose row stamped now. Its ``message`` event carries the
-    same ``ts``: the UI ends a turn's Worked for at the final answer, the live
-    bubble from the event and a reload from the row."""
-    return {"type": "message", "role": "assistant", "text": text, "ts": now_ms()}
+    same ``ts``, the live bubble from the event and a reload from the row.
+    ``channel`` is ``progress`` for commentary that streamed before a tool
+    call; an answer row has none."""
+    row = {"type": "message", "role": "assistant", "text": text, "ts": now_ms()}
+    if channel:
+        row["channel"] = channel
+    return row
 
 
 class DisplayRows(list):

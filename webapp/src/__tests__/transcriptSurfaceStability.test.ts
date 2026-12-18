@@ -16,7 +16,7 @@ import {
   upsertToolPrep,
 } from "../components/Conversation";
 import {
-  collectIntermediateAssistantItems,
+  groupAgentActivity,
   type Item,
 } from "../components/TranscriptList";
 import { createApplyStreamEvent } from "../components/conversation/streamEventHandler";
@@ -119,6 +119,16 @@ function makeApplyDeps(opts: {
       return pendingJobIds;
     },
   };
+}
+
+/** The assistant messages that sit inside a tool group, not at the top level. */
+function messagesInToolGroups(items: Item[]): { has(item: Item): boolean } {
+  const inside = new Set(
+    groupAgentActivity(items).flatMap((row) =>
+      row.kind === "activity_group" ? row.items.flatMap((it) => (it.kind === "msg" ? [it.msg] : [])) : [],
+    ),
+  );
+  return { has: (item) => item.kind === "msg" && inside.has(item.msg) };
 }
 
 describe("transcript surface stability (no mid-turn reclassification)", () => {
@@ -259,18 +269,13 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       postTool,
     ];
 
-    const whileOpen = collectIntermediateAssistantItems(items, true);
-    // Untyped prose painted as a Bubble stays one, whatever follows it.
-    expect(whileOpen.has(preTool)).toBe(false);
-    expect(whileOpen.has(postTool)).toBe(false);
-
-    const whenDone = collectIntermediateAssistantItems(items, false);
-    expect(whenDone.has(preTool)).toBe(false);
-    // Trailing answer with no card after it stands alone once the loop closes.
-    expect(whenDone.has(postTool)).toBe(false);
+    const inside = messagesInToolGroups(items);
+    // Prose painted as a Bubble stays one, whatever follows it.
+    expect(inside.has(preTool)).toBe(false);
+    expect(inside.has(postTool)).toBe(false);
   });
 
-  it("sealed isPlan / progress pre-tool narration folds when investigation follows", () => {
+  it("sealed isPlan / progress pre-tool narration stays top-level when tools follow", () => {
     const planMsg: Item = {
       kind: "msg",
       msg: { role: "assistant", text: "Planning next steps…", isPlan: true },
@@ -310,9 +315,9 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       },
       finale,
     ];
-    const whenDone = collectIntermediateAssistantItems(items, false);
-    expect(whenDone.has(planMsg)).toBe(true);
-    expect(whenDone.has(progressMsg)).toBe(true);
+    const whenDone = messagesInToolGroups(items);
+    expect(whenDone.has(planMsg)).toBe(false);
+    expect(whenDone.has(progressMsg)).toBe(false);
     expect(whenDone.has(finale)).toBe(false);
   });
 
@@ -355,8 +360,8 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       thought,
       finale,
     ];
-    const whenDone = collectIntermediateAssistantItems(items, false);
-    // Unmarked spoken prose is not foldable — only workerStream / isPlan / progress.
+    const whenDone = messagesInToolGroups(items);
+    // Pilot prose is never a group member. Only a worker's stream is.
     expect(whenDone.has(planning)).toBe(false);
     expect(whenDone.has(finale)).toBe(false);
   });
@@ -408,10 +413,8 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       spoken,
       laterSwarm,
     ];
-    for (const open of [true, false]) {
-      expect(collectIntermediateAssistantItems(withCard, open).has(spoken)).toBe(false);
-      expect(collectIntermediateAssistantItems(withSwarm, open).has(spoken)).toBe(false);
-    }
+    expect(messagesInToolGroups(withCard).has(spoken)).toBe(false);
+    expect(messagesInToolGroups(withSwarm).has(spoken)).toBe(false);
 
     const planMsg: Item = {
       kind: "msg",
@@ -433,9 +436,9 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       worker,
       laterCard,
     ];
-    const folded = collectIntermediateAssistantItems(foldables, false);
-    expect(folded.has(planMsg)).toBe(true);
-    expect(folded.has(progressMsg)).toBe(true);
+    const folded = messagesInToolGroups(foldables);
+    expect(folded.has(planMsg)).toBe(false);
+    expect(folded.has(progressMsg)).toBe(false);
     expect(folded.has(worker)).toBe(true);
   });
 
@@ -467,7 +470,7 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       finale,
       lateThink,
     ];
-    const whenDone = collectIntermediateAssistantItems(items, false);
+    const whenDone = messagesInToolGroups(items);
     expect(whenDone.has(finale)).toBe(false);
   });
 
@@ -503,17 +506,11 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       liveStream,
     ];
 
-    const whileOpen = collectIntermediateAssistantItems(items, true);
-    // Prior finale must stay OUTSIDE the fold while a later turn is live —
-    // absorbing it shrinks the render window and makes Explored/swarm-done
-    // rows vanish when the loop seals and finales peel back out.
-    expect(whileOpen.has(priorFinale)).toBe(false);
-    // Tool-free live answer stays outside the collapsed ActivityGroup.
-    expect(whileOpen.has(liveStream)).toBe(false);
-
-    const whenDone = collectIntermediateAssistantItems(items, false);
-    expect(whenDone.has(priorFinale)).toBe(false);
-    expect(whenDone.has(liveStream)).toBe(false);
+    const inside = messagesInToolGroups(items);
+    // A prior finale stays outside the tool groups while a later turn is live.
+    expect(inside.has(priorFinale)).toBe(false);
+    // A tool-free live answer stays outside too.
+    expect(inside.has(liveStream)).toBe(false);
   });
 
   it("absorbs workerStream msgs into Investigating (Bubble ticker when fold open)", () => {
@@ -546,7 +543,7 @@ describe("transcript surface stability (no mid-turn reclassification)", () => {
       narration,
       worker,
     ];
-    const absorbed = collectIntermediateAssistantItems(items, true);
+    const absorbed = messagesInToolGroups(items);
     expect(absorbed.has(narration)).toBe(false);
     // Absorbed into the fold; ActivityGroup renders via Bubble, not muted <pre>.
     expect(absorbed.has(worker)).toBe(true);

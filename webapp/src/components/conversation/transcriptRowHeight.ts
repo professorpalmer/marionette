@@ -30,8 +30,8 @@ export const TRANSCRIPT_QUOTE_CLAMP_PX = 120;
 
 /** Fallback when Pretext or extraction cannot run (jsdom without canvas). */
 export const TRANSCRIPT_ROW_FALLBACK_PX = 72;
-/** A folded Worked for row: one fold header line (measured 30 px in the app). */
-export const TRANSCRIPT_FOLDED_WORK_PX = 30;
+/** A closed tool group: one fold header line (measured 30 px in the app). */
+export const TRANSCRIPT_FOLDED_GROUP_PX = 30;
 
 const FEED_COLUMN_MAX_PX = 768;
 const FEED_HORIZONTAL_PADDING_PX = 48;
@@ -154,10 +154,6 @@ export function assistantTextForMeasure(raw: string): string {
   return result;
 }
 
-function isPlanOrProgressAssistant(msg: Msg): boolean {
-  return Boolean(msg.isPlan) || msg.channel === "progress";
-}
-
 /**
  * Rows Pretext cannot fully model — these get measureElement after mount settle.
  */
@@ -180,7 +176,6 @@ export function rowNeedsDomMeasure(item: GroupedItem): boolean {
     case "steer":
       return Boolean(item.images?.length || item.documents?.length) || startsWithQuote(item.text);
     case "activity_group":
-    case "turn_work":
     case "turn_changes":
       return true;
     case "command_approval":
@@ -224,7 +219,7 @@ export function rowPretextSpec(
         };
       }
       const text = assistantTextForMeasure(msg.text);
-      if (isPlanOrProgressAssistant(msg)) {
+      if (msg.isPlan) {
         return {
           text,
           font: TRANSCRIPT_ASSISTANT_FONT,
@@ -380,9 +375,9 @@ export function createTranscriptRowHeightCache(): TranscriptRowHeightCache {
     if (measured && measured.width === feedInnerWidth && measured.content === rowContentSignature(item)) {
       return measured.height;
     }
-    // A reload paints every sealed turn folded. The DOM-measure fallback
-    // (144 px) left a gap under each fold until the first measure.
-    if (item.kind === "turn_work" && opts?.folded) return TRANSCRIPT_FOLDED_WORK_PX;
+    // A reload paints every tool group closed. The DOM-measure fallback
+    // (144 px) left a gap under each group until the first measure.
+    if (item.kind === "activity_group" && opts?.folded) return TRANSCRIPT_FOLDED_GROUP_PX;
     const fixed = FIXED_ROW_HEIGHT_PX[item.kind];
     if (fixed != null) return fixed;
 
@@ -418,8 +413,6 @@ function rowContentSignature(item: GroupedItem): string {
       return `think:${item.text.length}`;
     case "activity_group":
       return `fold:${item.items.length}`;
-    case "turn_work":
-      return `work:${item.rows.length}`;
     default:
       return item.kind;
   }
@@ -434,8 +427,6 @@ export function rowMeasureSignal(item: GroupedItem): string {
       return `think:${item.streaming ? 1 : 0}:${item.text.length}:${item.text.slice(-32)}`;
     case "activity_group":
       return `fold:${item.items.length}`;
-    case "turn_work":
-      return `work:${item.rows.length}`;
     default:
       return item.kind;
   }
@@ -443,7 +434,7 @@ export function rowMeasureSignal(item: GroupedItem): string {
 
 /** Immediate attach — skip the 2-rAF settle so tokens / folds remasure this frame. */
 export function shouldRemeasureImmediately(item: GroupedItem): boolean {
-  if (item.kind === "activity_group" || item.kind === "turn_work" || item.kind === "thinking") return true;
+  if (item.kind === "activity_group" || item.kind === "thinking") return true;
   if (item.kind === "msg" && (item.msg.streaming || item.msg.workerStream)) return true;
   return false;
 }

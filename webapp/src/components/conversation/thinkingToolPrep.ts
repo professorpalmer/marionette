@@ -447,9 +447,11 @@ function isSealedFinalAssistant(it: Item): boolean {
 }
 
 /**
- * Hydrate/replay cleanup only: move investigation rows (tool cards, reasoning,
- * tool_prep chrome) that landed after a trailing sealed final-looking
- * assistant to just before that assistant — preserving their relative order.
+ * Hydrate/replay cleanup only: move investigation rows (Cursor-native tool
+ * cards, reasoning, tool_prep chrome) that landed after a trailing sealed
+ * final-looking assistant to just before that assistant — preserving their
+ * relative order. A turn with a host tool call below that assistant keeps
+ * its order.
  *
  * Must NOT run on the live streaming path. Mid-turn application is strictly
  * append-only; reordering already-rendered items causes visible jumps once
@@ -486,10 +488,10 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
   for (let j = finalIdx + 1; j < items.length; j++) {
     const later = items[j];
     if (later.kind === "msg" && later.msg.role === "user") break;
-    if (later.kind === "card" || later.kind === "thinking") {
-      investigationAfter = true;
-      break;
-    }
+    // A host tool call below a message ran after that message: the turn
+    // stopped (Stop, failure, step limit) before a later message came.
+    if (later.kind === "card" && !later.card.native_tool) return items;
+    if (later.kind === "card" || later.kind === "thinking") investigationAfter = true;
   }
   if (!investigationAfter) return items;
 
@@ -526,12 +528,16 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
 /**
  * Insert index for a new tool/prep card.
  *
- * Default is append (chronological). Cursor CLI/ACP often flushes a sealed
- * final-looking answer before buffered tool_call events — slot the new card
- * immediately before that trailing finale (scanning past already-late
- * cards/thinking) so Explored does not render under the summary.
+ * Default is append (chronological): a host tool hint (no lifecycle status)
+ * comes in stream order, so a message that announces a step stays above the
+ * tools of that step. Cursor CLI/ACP often flushes a sealed final-looking
+ * answer before its buffered tool_call events, and each of those events has
+ * a lifecycle status — slot such a card immediately before that trailing
+ * finale (scanning past already-late cards/thinking) so Explored does not
+ * render under the summary.
  */
-function toolPrepInsertIndex(items: Item[], turnStart: number): number {
+function toolPrepInsertIndex(items: Item[], turnStart: number, lateLifecycle: boolean): number {
+  if (!lateLifecycle) return items.length;
   for (let i = items.length - 1; i >= turnStart; i--) {
     const it = items[i];
     if (it.kind === "msg" && it.msg.role === "user") break;
@@ -644,6 +650,7 @@ export function upsertToolPrep(
     // Stamp stable call identity on create so late completed/failed prep and
     // action_result can patch this row (or its promoted durable successor).
     ...(callId ? { call_id: callId } : {}),
+    ...(status ? { native_tool: true as const } : {}),
     running: !done,
     open: false,
     ...(status === "failed" ? { result: { error: "failed" } } : {}),
@@ -678,7 +685,7 @@ export function upsertToolPrep(
     }
     return withToolPrepChrome(
       next,
-      toolPrepInsertIndex(next, turnStart),
+      toolPrepInsertIndex(next, turnStart, status !== ""),
       { kind: "card" as const, card },
       kind,
     );
@@ -719,7 +726,7 @@ export function upsertToolPrep(
   }
   return withToolPrepChrome(
     next,
-    toolPrepInsertIndex(next, turnStart),
+    toolPrepInsertIndex(next, turnStart, status !== ""),
     { kind: "card" as const, card: legacyCard },
     kind,
   );

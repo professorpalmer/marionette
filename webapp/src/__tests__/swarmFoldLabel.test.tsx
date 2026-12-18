@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  clearActivityFoldPrefs, collectIntermediateAssistantItems, foldSwarmSteps, groupAgentActivity, TranscriptList,
+  clearActivityFoldPrefs, foldSwarmSteps, groupAgentActivity, TranscriptList,
   type Item, type SwarmPendingItem,
 } from "../components/TranscriptList";
 import { applySwarmResultToItems, dropSwarmToolPrep } from "../components/conversation/streamApply";
@@ -60,7 +60,7 @@ describe("live swarm with a steer", () => {
     ];
     items = applySwarmResultToItems(items, { job_id: "job_8f7a28ad721d", objective: "audit calc", summary: "2 findings" });
     items = [...items, { kind: "thinking", text: "read the files" } as Item];
-    const groups = groupAgentActivity(items, collectIntermediateAssistantItems(items, false));
+    const groups = groupAgentActivity(items);
     const swarms = groups.flatMap((g) => (g.kind === "activity_group" ? foldSwarmSteps(g.items) : []));
     expect(swarms).toHaveLength(1);
   });
@@ -93,11 +93,10 @@ describe("swarm fold label", () => {
     expect(screen.getByRole("button", { name: /Ran 1 swarm/ })).toBeInTheDocument();
   });
 
-  it("a steer sent during a swarm keeps the swarm and the turn time after a reload", () => {
+  it("a steer sent during a swarm keeps the swarm row after a reload", () => {
     // Display rows of the rig session e7227eb49abc (text cut short): the
     // swarm ran, the user steered, and the pilot worked on. Before the fix
-    // the turn read "Worked for 7s" (timed from the steer), and the swarm
-    // card hid in a fold named "Thought".
+    // the swarm card hid in a fold named "Thought".
     const display = [
       { type: "message", role: "user", text: "Use run_swarm with exactly 2 workers to review src/calc.py", ts: 1794599065212 },
       { type: "thinking", text: "User asked for run_swarm with exactly 2 workers.", duration_ms: 440, ts: 1794599067545 },
@@ -110,9 +109,6 @@ describe("swarm fold label", () => {
       { type: "message", role: "assistant", text: "Two workers reviewed against the live tree.", ts: 1794599084979 },
     ];
     renderList(transcriptResponseToItems({ display }, "s1"));
-    const turn = screen.getByTestId("turn-work-fold");
-    expect(turn.textContent).toContain("Worked for 19s");
-    fireEvent.click(within(turn).getAllByRole("button")[0]);
     const swarmFold = screen.getByRole("button", { name: /Ran 1 swarm/ });
     fireEvent.click(swarmFold);
     expect(screen.getByTestId("swarm-result-card")).toBeInTheDocument();

@@ -593,6 +593,7 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
           kind: "read_file",
           running: false,
           open: false,
+          native_tool: true,
         },
       },
     ];
@@ -608,6 +609,23 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
       "card",
       "msg:assistant",
     ]);
+  });
+
+  it("keeps a host tool call below the long message that announced it", () => {
+    // Stop, a failure or a step limit ends a turn after a tool step. The
+    // tool ran after the message, so it stays below it.
+    const said =
+      "Validated.\n\n| Gap | Evidence |\n|---|---|\n| Lease | heartbeat |\n\nNext I read the manager.";
+    const items: Item[] = [
+      msg("user", "validate"),
+      { kind: "msg", msg: { role: "assistant", text: said } },
+      {
+        kind: "card",
+        card: { id: "a1", goal: "mcp_manager.py", cwd: null, kind: "read_file", running: false, open: false },
+      },
+      { kind: "thinking", text: "The manager holds the lease.", id: "th-next" },
+    ];
+    expect(hoistCardsBeforeTrailingFinals(items)).toBe(items);
   });
 
   it("hoists late Cursor CLI reasoning under a sealed finale into the fold", () => {
@@ -664,6 +682,7 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
           kind: "read_file",
           running: false,
           open: false,
+          native_tool: true,
         },
       },
       { kind: "tool_prep", name: "Read" },

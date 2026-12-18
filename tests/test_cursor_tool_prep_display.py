@@ -67,6 +67,29 @@ def test_persist_cursor_tool_prep_inserts_before_trailing_assistant():
     assert session._display_transcript[2]["text"] == "Done."
 
 
+def test_host_tool_hint_stays_below_the_message_that_announced_it():
+    """A host hint (call id, no lifecycle status) comes in stream order."""
+    cfg = HarnessConfig()
+    session = ConversationalSession(cfg)
+    session._display_transcript = [
+        {"type": "message", "role": "user", "text": "go"},
+        {"type": "message", "role": "assistant", "channel": "progress",
+         "text": "I read both files. Next I run the tests."},
+    ]
+    session._persist_cursor_tool_prep({
+        "name": "run_command",
+        "goal": "python3 -m pytest -q",
+        "id": "call_host_1",
+    })
+    assert [r.get("type") for r in session._display_transcript] == [
+        "message", "message", "card",
+    ]
+    assert session._display_transcript[2]["call_id"] == "call_host_1"
+    # Only a Cursor-native tool event can come late. The transcript view
+    # reads this mark before it moves a card above a final answer.
+    assert "native_tool" not in session._display_transcript[2]
+
+
 def test_persist_cursor_tool_prep_in_progress_also_slots_before_finale():
     """Started (not only completed) late tools must not append under the answer."""
     cfg = HarnessConfig()
@@ -85,6 +108,7 @@ def test_persist_cursor_tool_prep_in_progress_also_slots_before_finale():
         "message", "card", "message",
     ]
     assert session._display_transcript[1]["call_id"] == "call-started"
+    assert session._display_transcript[1]["native_tool"] is True
     assert session._display_transcript[1]["result"] is None
     assert session._display_transcript[2]["text"] == "Ship-ready summary."
 

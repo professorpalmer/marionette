@@ -1,12 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TranscriptList,
   clearActivityFoldPrefs,
-  collectIntermediateAssistantItems,
   groupAgentActivity,
   transcriptViewportKeys,
-  wrapSealedTurns,
+  closeSealedTurns,
   type GroupedItem,
   type Item,
 } from "../components/TranscriptList";
@@ -100,52 +99,46 @@ function hydrateAndGroup(display = bonsaiShapeDisplay()): {
   grouped: GroupedItem[];
 } {
   const items = transcriptResponseToItems({ display });
-  const intermediate = collectIntermediateAssistantItems(items, false);
-  return { items, grouped: groupAgentActivity(items, intermediate) };
+  return { items, grouped: groupAgentActivity(items) };
 }
 
-describe("native untyped progress: stream order live, one Worked for fold at seal", () => {
+describe("native untyped progress: stream order, live and after the turn ends", () => {
   // A local model that narrates every step (Bonsai shape: 20 status lines,
-  // each followed by one tool). Status prose paints as a Bubble while it
-  // streams, and each tool lands in its own fold below it. When the turn
-  // ends, the statuses and their folds go under one Worked for fold, and the
-  // final answer paints below it.
-  it("seals each turn into one Worked for fold with its final answer below", () => {
+  // each followed by one tool). Each status is a message at its place and
+  // each tool is its own row below it. The turn keeps that order when it
+  // ends: no fold takes the statuses.
+  it("keeps each status above its tool after the turn ends", () => {
     const { grouped } = hydrateAndGroup();
-    const sealed = wrapSealedTurns(grouped, false);
-    const works = sealed.filter(
-      (row): row is Extract<GroupedItem, { kind: "turn_work" }> => row.kind === "turn_work",
-    );
-    expect(works).toHaveLength(2);
-    const firstGroups = works[0].rows.filter((row) => row.kind === "activity_group");
-    expect(firstGroups).toHaveLength(21);
-    expect(works[0].rows.filter((row) => row.kind === "msg").map((row) => row.kind === "msg" && row.msg.text))
-      .toEqual([...NATIVE_STATUSES]);
-    expect(works[1].rows.map((row) => row.kind)).toEqual(["activity_group", "msg", "activity_group"]);
-
+    const sealed = closeSealedTurns(grouped, false);
     const flat = sealed.map((row) => (row.kind === "msg" ? row.msg.text : row.kind));
     const build = flat.indexOf("Build and verify the CLI");
     expect(flat.slice(build + 1)).toEqual([
-      "turn_work",
+      "activity_group",
+      ...NATIVE_STATUSES.flatMap((text) => [text, "activity_group"]),
       "The CLI is complete and verified.",
       "Check one more thing",
       "This explicit answer must stay visible.",
-      "turn_work",
+      "activity_group",
+      "Second-turn native status",
+      "activity_group",
       "Second turn complete.",
     ]);
   });
 
-  it("keeps statuses behind Worked for and tool evidence behind its own fold", () => {
+  it("shows every status and each tool as one row, with no fold to open", () => {
     const { items } = hydrateAndGroup();
     render(<TranscriptList {...listProps(items)} />);
-    expect(screen.getByText("The CLI is complete and verified.")).toBeVisible();
-    expect(screen.getByText("This explicit answer must stay visible.")).toBeVisible();
-    expect(screen.queryByText(NATIVE_STATUSES[0])).toBeNull();
-    fireEvent.click(screen.getAllByTestId("turn-work-fold")[0].querySelector("button")!);
-    for (const status of [NATIVE_STATUSES[0], NATIVE_STATUSES[19]]) {
-      expect(screen.getByText(status)).toBeVisible();
+    for (const text of [
+      NATIVE_STATUSES[0], NATIVE_STATUSES[19], "The CLI is complete and verified.",
+      "This explicit answer must stay visible.", "Second-turn native status",
+    ]) {
+      expect(screen.getByText(text)).toBeVisible();
     }
+    expect(screen.queryByText(/Worked for/)).toBeNull();
+    // A group of one tool call is that call's row.
+    expect(screen.getAllByTestId("activity-fold")).toHaveLength(23);
     expect(screen.queryByTestId("activity-rows")).toBeNull();
+    expect(screen.getAllByText(/command tool-1$/).length).toBeGreaterThan(0);
   });
 
   it("keeps earlier rows and their keys while native progress grows", () => {
@@ -172,7 +165,7 @@ describe("native untyped progress: stream order live, one Worked for fold at sea
     expect(screen.getByText(NATIVE_STATUSES[0])).toBeVisible();
   });
 
-  it("never treats untyped prose as progress, whatever follows it", () => {
+  it("keeps untyped prose top-level, whatever follows it", () => {
     const untyped: Item = {
       kind: "msg",
       msg: { role: "assistant", text: "Ordinary untyped answer" },
@@ -181,8 +174,6 @@ describe("native untyped progress: stream order live, one Worked for fold at sea
       kind: "card",
       card: { id: "late-tool", goal: "late tool", running: false, open: false },
     };
-    for (const open of [true, false]) {
-      expect(collectIntermediateAssistantItems([untyped, card], open).has(untyped)).toBe(false);
-    }
+    expect(groupAgentActivity([untyped, card]).map((row) => row.kind)).toEqual(["msg", "activity_group"]);
   });
 });

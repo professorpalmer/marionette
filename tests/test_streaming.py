@@ -372,6 +372,18 @@ def test_conversational_loop_streaming():
     msg_events = [e for e in events if e.kind == "message"]
     assert [event.data["text"] for event in msg_events] == ["Done."]
     assert s.pilot.calls == 2
+    # The stored rows keep the commentary at its place, above the tool call
+    # of its step, so a reload shows it where it streamed.
+    stored = [
+        (row.get("type"), row.get("channel") or row.get("kind") or "", row.get("text") or "")
+        for row in s.export_display_transcript()
+        if row.get("type") in ("message", "card") and row.get("role") != "user"
+    ]
+    assert stored == [
+        ("message", "progress", "Reading..."),
+        ("card", "read_file", ""),
+        ("message", "", "Done."),
+    ]
     assert not any(
         event.kind == "notice" and event.data.get("kind") == "tool_failure_receipt"
         for event in events
