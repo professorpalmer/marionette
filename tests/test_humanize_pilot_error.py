@@ -278,7 +278,14 @@ def test_an_empty_provider_message_says_there_is_no_message():
     "HTTP 404: model temporarily unavailable",
     "HTTP 400: Invalid request: tool 'x' does not exist for model",
     "HTTP 402: insufficient credit; model not permitted until you top up",
+    "HTTP 400: Invalid model parameter temperature",
+    "The model is currently unavailable, please try again later",
 ])
 def test_a_transient_missing_tool_or_quota_error_is_not_a_model_access_gap(raw):
     out = _s()._humanize_pilot_error(raw)
     assert "isn't available on your current" not in out
+
+
+def test_an_invalid_model_id_is_still_a_model_access_gap():
+    out = _s()._humanize_pilot_error("HTTP 400: invalid model: claude-9")
+    assert "isn't available on your current" in out

@@ -4048,12 +4048,19 @@ class ConversationalSession(
         # first because the classifier lumps it under FATAL/404 but it deserves
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
-                         "not permitted", "invalid model", "does not have access",
+                         "not permitted", "does not have access",
                          "model not found", "unknown model")
-        # "temporarily unavailable" or a 5xx is a transient fault, not a plan gap.
-        transient = "temporar" in low or (isinstance(status, int) and status >= 500)
+        # "invalid model parameter temperature" names a parameter, not the model.
+        invalid_model = _re.search(r"\binvalid model\b(?!\s+param)", low)
+        # "temporarily unavailable", "try again later" or a 5xx is a transient
+        # fault, not a plan gap.
+        transient = (
+            any(word in low for word in ("temporar", "try again", "retry later"))
+            or (isinstance(status, int) and status >= 500)
+        )
         names_model = "model" in low and (
             any(sig in low for sig in model_signals)
+            or invalid_model
             or "unavailable" in low
             or _QUOTED_MISSING_MODEL.search(low)
             or status == 404
