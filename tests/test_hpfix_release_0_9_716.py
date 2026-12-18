@@ -214,3 +214,8 @@ def test_round_six_ag_depth_is_a_bound(command):
 
 def test_round_seven_an_operand_after_double_dash_is_not_an_option():
     assert unbounded_scan_reason("rg -- -debug ~")
+
+
+@pytest.mark.parametrize("command", ["find /Volumes/ -name x", "grep -r foo /System/"])
+def test_round_eight_a_root_with_a_trailing_slash_is_a_root(command):
+    assert unbounded_scan_reason(command)

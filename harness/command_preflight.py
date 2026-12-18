@@ -429,8 +429,16 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
     return out
 
 
+def _root_key(path: str) -> str:
+    """A path without its trailing slashes: "/Volumes/" is "/Volumes", "/" stays."""
+    return path.rstrip("/\\") or path[:1]
+
+
+_SYSTEM_ROOT_KEYS = frozenset(_root_key(r) for r in _SYSTEM_ROOTS)
+
+
 def _broad_target(token: str, home: str) -> bool:
-    if token in _HOME_SPELLINGS or token in _SYSTEM_ROOTS:
+    if token in _HOME_SPELLINGS or _root_key(token) in _SYSTEM_ROOT_KEYS:
         return True
     if home and token.rstrip("/\\") == home.rstrip("/\\"):
         return True
