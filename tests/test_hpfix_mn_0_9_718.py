@@ -40,6 +40,31 @@ class QuotedSecretTests(unittest.TestCase):
         self.assertEqual(redact_secret_text("max_tokens=5"), "max_tokens=5")
 
 
+class RedactionPropertyTests(unittest.TestCase):
+    """Generated values: the secret text never survives, the neighbours do."""
+
+    PIECES = ["SECRETab", "SECRET", 'SE"CRET', "SE'CRET", 'SE\\"CRET', "SE\\'CRET", "SE@CRET", "SE&CRET", "SE,CRET"]
+    WRAPS = ["{}", '"{}"', "'{}'", '"{}', "'{}", '"{}"x', "x'{}'", 'a"{}"b']
+    KEYS = ["password=", "password: ", 'token="', '"password": ', "api_key=", "Authorization: Bearer "]
+
+    def test_no_secret_text_survives_and_the_next_line_stays(self):
+        import itertools
+
+        for key, wrap, piece in itertools.product(self.KEYS, self.WRAPS, self.PIECES):
+            value = wrap.format(piece)
+            line = key + value
+            with self.subTest(line=line):
+                out = redact_secret_text(line + "\nuser=bob tail")
+                head, _, rest = out.partition("\n")
+                self.assertNotIn("SECRET", head.replace("REDACTED", ""))
+                self.assertNotIn("CRET", head.replace("REDACTED", ""))
+                self.assertEqual(rest, "user=bob tail")
+
+    def test_a_json_neighbour_key_stays(self):
+        out = redact_secret_text('{"password": "SECRET", "user": "bob"}')
+        self.assertEqual(out, '{"password": "REDACTED", "user": "bob"}')
+
+
 def _client_with_body(body: bytes, content_type: str) -> HttpMcpClient:
     class Resp:
         def __init__(self):
