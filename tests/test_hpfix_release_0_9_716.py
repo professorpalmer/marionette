@@ -247,3 +247,21 @@ def test_round_eleven_the_bound_check_reads_no_operand_as_an_option():
 
     assert _scan_is_bounded("rg", ["--", "-debug", "~"]) is False
     assert _is_recursive("grep", ["--", "-r", "x"]) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if true; then grep -r x ~; fi",
+        "for d in a; do grep -r x /; done",
+        "{ grep -r x ~; }",
+        "grep -r foo ~>out.txt",
+    ],
+)
+def test_round_thirteen_keywords_and_glued_redirections_do_not_hide_a_scan(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize("command", ["grep -error ~", "ls -IR ~", "rg -e -- -d 2 ~"])
+def test_round_thirteen_an_option_value_is_not_an_option(command):
+    assert unbounded_scan_reason(command) is None

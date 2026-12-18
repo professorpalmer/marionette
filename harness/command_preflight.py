@@ -25,7 +25,7 @@ import posixpath
 import re
 import shlex
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Error headers appear early; scanning further only adds false positives.
 _OUTPUT_SCAN_CHARS = 4000
@@ -250,7 +250,8 @@ _SYSTEM_ROOTS = frozenset({"/", "/Users", "/Users/", "/home", "/home/", "/Volume
 _OPERATOR_CHARS = frozenset(";&|()\n")
 # A separator of segments in the word list of `_shell_words`.
 _SEP = None
-# Wrapper programs and their options that take a value ("sudo -u root grep ...").
+# Words before the real program: wrappers with their options that take a value
+# ("sudo -u root grep ..."), and shell keywords ("if grep ...", "then", "{").
 _WRAPPERS = {
     "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T",
                        "--user", "--group", "--close-from", "--chdir", "--host",
@@ -259,30 +260,48 @@ _WRAPPERS = {
     "env": frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "exec": frozenset({"-a"}),
     "nohup": frozenset(),
     "command": frozenset(),
+    **{kw: frozenset() for kw in ("if", "then", "else", "elif", "do", "while", "until", "{", "!")},
 }
-# Options of a search program that take the next word as a value.
-_GREP_VALUE_OPTS = frozenset({"-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D",
-                              "--regexp", "--file", "--max-count", "--include",
-                              "--exclude", "--exclude-dir", "--exclude-from", "--context",
-                              "--after-context", "--before-context", "--binary-files",
-                              "--directories", "--devices", "--label", "--group-separator"})
-_RG_VALUE_OPTS = _GREP_VALUE_OPTS | frozenset({"-g", "-t", "-T", "-j", "-M", "-E", "-r",
-                                               "--glob", "--iglob", "--type", "--type-not",
-                                               "--threads", "--max-columns", "--encoding",
-                                               "--replace", "--max-depth", "--maxdepth",
-                                               "--max-filesize", "--pre", "--pre-glob",
-                                               "--ignore-file", "--path-separator", "--sort",
-                                               "--sortr", "--type-add", "--colors",
-                                               "--context-separator", "--field-match-separator"})
-# ag and ack: -r means recurse and -f follows links or lists files; no value.
-_AG_VALUE_OPTS = (_GREP_VALUE_OPTS - {"-f"}) | frozenset({"--depth", "-g", "-G", "--ignore", "--ignore-dir",
-                                               "--file-search-regex", "--type"})
-_PATTERN_PROGRAMS = {"grep": _GREP_VALUE_OPTS, "egrep": _GREP_VALUE_OPTS,
-                     "fgrep": _GREP_VALUE_OPTS, "rg": _RG_VALUE_OPTS,
-                     "ag": _AG_VALUE_OPTS, "ack": _AG_VALUE_OPTS}
-# Options that give the pattern, so no word is the pattern ("rg --files ~").
+
+# Options of each scan program that take a value: short letters, long names.
+# A short cluster ends at its first value letter ("-tdocs" is -t docs).
+_GREP_LONG = frozenset({"--regexp", "--file", "--max-count", "--include", "--exclude",
+                        "--exclude-dir", "--exclude-from", "--context", "--after-context",
+                        "--before-context", "--binary-files", "--directories", "--devices",
+                        "--label", "--group-separator"})
+_RG_LONG = _GREP_LONG | frozenset({"--glob", "--iglob", "--type", "--type-not", "--threads",
+                                   "--max-columns", "--encoding", "--replace", "--max-depth",
+                                   "--maxdepth", "--max-filesize", "--pre", "--pre-glob",
+                                   "--ignore-file", "--path-separator", "--sort", "--sortr",
+                                   "--type-add", "--colors", "--context-separator",
+                                   "--field-match-separator"})
+_AG_LONG = _GREP_LONG | frozenset({"--depth", "--ignore", "--ignore-dir",
+                                   "--file-search-regex", "--type"})
+_OPTION_SPECS = {
+    "grep": ("efmABCdD", _GREP_LONG),
+    "egrep": ("efmABCdD", _GREP_LONG),
+    "fgrep": ("efmABCdD", _GREP_LONG),
+    "rg": ("efgtTjMErmABCd", _RG_LONG),  # rg -r is --replace
+    "ag": ("GgmABC", _AG_LONG),  # ag and ack: -r recurses, -f follows links
+    "ack": ("gmABC", _AG_LONG),
+    "fd": ("etExXjSocd", frozenset({"--type", "--extension", "--exclude", "--exec",
+                                    "--exec-batch", "--size", "--changed-within",
+                                    "--changed-before", "--owner", "--base-directory",
+                                    "--search-path", "--threads", "--max-results", "--color",
+                                    "--format", "--path-separator", "--ignore-file",
+                                    "--max-depth", "--min-depth", "--exact-depth",
+                                    "--batch-size"})),
+    "tree": ("PIoHTL", frozenset({"--filelimit", "--sort", "--timefmt", "--charset"})),
+    "ls": ("IwT", frozenset({"--ignore", "--hide", "--width", "--tabsize", "--format",
+                             "--sort", "--time-style", "--color", "--quoting-style",
+                             "--indicator-style", "--block-size", "--time"})),
+    "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
+                              "--time-style", "--files0-from", "--max-depth"})),
+}
+# Options that give the pattern, so no operand is the pattern ("rg --files ~").
 _GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
 _PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
                  "fgrep": _GREP_PATTERN_OPTS, "rg": _GREP_PATTERN_OPTS,
@@ -293,17 +312,21 @@ _PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
 def _shell_words(command: str) -> Optional[List[Optional[str]]]:
     """The words of a shell line, with `_SEP` where an unquoted operator ends a
     command. Quotes and backslashes are removed as the shell removes them, so a
-    quoted ";" is a word. None for an unclosed quote."""
+    quoted ";" is a word. A redirection and its target are not words
+    ("2>&1", "~>out", "&> log"). None for an unclosed quote."""
     out: List[Optional[str]] = []
     word: List[str] = []
     has_word = False
-    redir = False  # the last char of the word is an unquoted < or >
+    drop_next = False  # the next word is the target of a redirection
     i, n = 0, len(command)
 
     def flush() -> None:
-        nonlocal has_word
+        nonlocal has_word, drop_next
         if has_word:
-            out.append("".join(word))
+            if drop_next:
+                drop_next = False
+            else:
+                out.append("".join(word))
         word.clear()
         has_word = False
 
@@ -315,7 +338,6 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                 return None
             word.append(command[i + 1:close])
             has_word = True
-            redir = False
             i = close + 1
             continue
         if ch == '"':
@@ -328,7 +350,6 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                     i += 1
                 word.append(command[i])
                 i += 1
-            redir = False
             if i >= n:
                 return None
             has_word = True
@@ -338,7 +359,6 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             if i + 1 < n and command[i + 1] != "\n":
                 word.append(command[i + 1])
                 has_word = True
-                redir = False
             i += 2
             continue
         if ch == "#" and not has_word:
@@ -348,38 +368,39 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             continue
         if ch in " \t\r":
             flush()
-            redir = False
             i += 1
             continue
-        if (ch == "&" and command[i + 1:i + 2] == ">") or (ch == "|" and redir):
-            # "&>" sends both streams to a file; ">|" writes over a file.
-            word.append(ch)
-            has_word = True
-            redir = ch == "&"
-            i += 1
-            continue
-        if ch == "&" and redir:
-            word.append(ch)  # a redirection such as 2>&1
-            has_word = True
-            redir = False
-            i += 1
+        if ch in "<>" or (ch == "&" and command[i + 1:i + 2] == ">"):
+            # A redirection: "2>" drops its descriptor number, "~>out" keeps "~".
+            if has_word and "".join(word).isdigit():
+                word.clear()
+                has_word = False
+            flush()
+            j = i + 1 if ch == "&" else i
+            while j < n and command[j] in "<>":
+                j += 1
+            if j < n and command[j] in "&|":
+                j += 1  # >& <& >|
+            drop_next = True
+            i = j
             continue
         if ch in _OPERATOR_CHARS:
             flush()
+            drop_next = False
             if not out or out[-1] is not _SEP:
                 out.append(_SEP)
             i += 1
             continue
         word.append(ch)
         has_word = True
-        redir = ch in "<>"
         i += 1
     flush()
     return out
 
 
 def _skip_wrappers(segment: List[str], idx: int) -> int:
-    """Index of the real program after env assignments, wrappers and their options."""
+    """Index of the real program after env assignments, wrappers, their options
+    and shell keywords."""
     while True:
         idx = idx + _skip_env_assignments(segment[idx:])
         if idx >= len(segment):
@@ -392,43 +413,55 @@ def _skip_wrappers(segment: List[str], idx: int) -> int:
             idx += 2 if segment[idx] in takes_value else 1
 
 
-def _scan_targets(program: str, args: List[str]) -> List[str]:
-    """The path words of a scan: for a pattern program, not the pattern."""
-    value_opts = _PATTERN_PROGRAMS.get(program)
-    if value_opts is None:
-        return args
-    pattern_opts = _PATTERN_OPTS[program]
-    out: List[str] = []
-    pattern_given = False
-    skip = False
-    for i, arg in enumerate(args):
-        if skip:
-            skip = False
-            continue
+def _parse_options(program: str, args: List[str]) -> Tuple[List[str], List[str]]:
+    """The options and the operands of a scan program. A value of an option is in
+    neither list. A short cluster keeps its letters up to its first value letter
+    ("-rnA 3" is "-rnA"; "-tdocs" is "-t"). A real "--" ends the options, also
+    after "-e --". find has no such options: each word is in both lists."""
+    if program == "find":
+        return list(args), list(args)
+    short_values, long_values = _OPTION_SPECS.get(program, ("", frozenset()))
+    opts: List[str] = []
+    operands: List[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
         if arg == "--":
-            rest = args[i + 1:]
-            return out + (rest if pattern_given else rest[1:])
+            operands.extend(args[i:])
+            break
         if arg.startswith("--"):
-            name = arg.split("=", 1)[0]
-            pattern_given = pattern_given or name in pattern_opts
-            skip = "=" not in arg and arg in value_opts
+            opts.append(arg)
+            if "=" not in arg and arg in long_values:
+                i += 1
             continue
         if arg.startswith("-") and arg != "-":
-            # A short cluster such as -rnA 3: the first value option takes the
-            # rest of the cluster, or the next word when it ends the cluster.
+            letters = ""
             for j, c in enumerate(arg[1:], 1):
-                opt = "-" + c
-                if opt in pattern_opts:
-                    pattern_given = True
-                if opt in value_opts:
-                    skip = j == len(arg) - 1
+                letters += c
+                if c in short_values:
+                    if j == len(arg) - 1:
+                        i += 1  # the value is the next word
                     break
+            opts.append("-" + letters)
             continue
-        if not pattern_given:
-            pattern_given = True  # the first word is the pattern
-            continue
-        out.append(arg)
-    return out
+        operands.append(arg)
+    return opts, operands
+
+
+def _short_letters(opts: List[str]) -> str:
+    return "".join(o[1:] for o in opts if o.startswith("-") and not o.startswith("--"))
+
+
+def _scan_targets(program: str, args: List[str]) -> List[str]:
+    """The path words of a scan: for a pattern program, not the pattern."""
+    opts, operands = _parse_options(program, args)
+    pattern_opts = _PATTERN_OPTS.get(program)
+    if pattern_opts is None:
+        return operands
+    names = {o.split("=", 1)[0] for o in opts if o.startswith("--")}
+    names |= {"-" + c for c in _short_letters(opts)}
+    return operands if names & pattern_opts else operands[1:]
 
 
 def _path_key(token: str, home: str) -> str:
@@ -458,64 +491,41 @@ def _broad_target(token: str, home: str) -> bool:
     return key in roots
 
 
-def _options(args: List[str]) -> List[str]:
-    """The words before "--": after it come operands, not options ("rg -- -debug ~")."""
-    return args[:args.index("--")] if "--" in args else args
-
-
 def _scan_is_bounded(program: str, args: List[str]) -> bool:
-    args = _options(args)
     if program == "find":
         return "-maxdepth" in args
+    opts, _ = _parse_options(program, args)
+    letters = _short_letters(opts)
+    longs = [o for o in opts if o.startswith("--")]
     if program == "du":
-        return any(
-            a in ("--summarize", "--max-depth") or a.startswith("--max-depth=")
-            or (a.startswith("-") and not a.startswith("--") and ("s" in a or "d" in a))
-            for a in args
+        return "s" in letters or "d" in letters or any(
+            o.startswith(("--summarize", "--max-depth")) for o in longs
         )
     if program == "ag":
-        return any(a.startswith("--depth") for a in args)  # --depth 2 or --depth=2
+        return any(o.startswith("--depth") for o in longs)  # --depth 2 or --depth=2
     if program == "tree":
-        return any(_short_has(a, "L", program) for a in args)  # -L 2, -L2, -aL 2
+        return "L" in letters  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
-        return any(
-            _short_has(a, "d", program) or a.startswith(("--max-depth", "--maxdepth"))
-            for a in args
-        )
+        return "d" in letters or any(o.startswith(("--max-depth", "--maxdepth")) for o in longs)
     return False
-
-
-# Short options that take a value: the rest of a cluster after one is its value.
-_SHORT_VALUE_LETTERS = {"rg": "efgtTjMErmABC", "fd": "etExXjSoc", "tree": "PIoHT"}
 
 
 def _short_has(arg: str, letter: str, program: str) -> bool:
     """A short option word (-d2, -Hd1) has the option `letter`. In -tdocs the
     "d" is the value of -t, not an option."""
-    if not arg.startswith("-") or arg.startswith("--"):
-        return False
-    takes_value = _SHORT_VALUE_LETTERS.get(program, "")
-    for c in arg[1:]:
-        if c == letter:
-            return True
-        if c in takes_value:
-            return False
-    return False
+    opts, _ = _parse_options(program, [arg])
+    return letter in _short_letters(opts)
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
-    args = _options(args)
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
+    opts, _ = _parse_options(program, args)
+    if any(o in ("--recursive", "--dereference-recursive") for o in opts):
+        return True
+    letters = _short_letters(opts)
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
-    for a in args:
-        if a in ("--recursive", "--dereference-recursive"):
-            return True
-        if a.startswith("-") and not a.startswith("--") and (
-            flag in a[1:] or (program != "ls" and "R" in a[1:])
-        ):
-            return True
-    return False
+    return flag in letters or (program != "ls" and "R" in letters)
 
 
 def unbounded_scan_reason(command: str) -> Optional[str]:
