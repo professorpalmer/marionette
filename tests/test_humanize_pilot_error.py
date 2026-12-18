@@ -247,3 +247,22 @@ def test_account_ids_never_reach_the_error_line():
     s = _s()
     out = s._humanize_pilot_error("upstream said no; organization_id=org-ZZ9 account_id: acct_ZZ9")
     assert "org-ZZ9" not in out and "acct_ZZ9" not in out
+
+
+@pytest.mark.parametrize("raw", [
+    "HTTP 400: {\"error\":{\"message\":\"model 'Foo-Q4_K_M' not found\"}}",
+    'HTTP 400: model "qwen3-coder:30b" not found',
+    "HTTP 400: model `gemma-5` was not found",
+])
+def test_a_quoted_model_id_that_is_not_found_names_the_model(raw):
+    s = _s()
+    s.config.driver = "local:Foo-Q4_K_M"
+    out = s._humanize_pilot_error(raw)
+    assert "isn't available on your current" in out
+    assert "Switch to a model" in out
+
+
+def test_a_quoted_tool_that_is_not_found_is_not_a_missing_model():
+    s = _s()
+    out = s._humanize_pilot_error("HTTP 400: {\"error\":{\"message\":\"tool 'x' not found\"}}")
+    assert "isn't available on your current" not in out

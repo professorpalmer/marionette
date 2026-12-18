@@ -780,6 +780,14 @@ def _tag_pilot_for_metering(driver: Any, session: "ConversationalSession") -> No
         pass
 
 
+# llama.cpp router and some OpenAI-compatible servers: "model 'Foo-Q4_K_M' not
+# found" (idea from Hermes Agent, MIT, Nous Research). "tool 'x' not found" is
+# not a missing model.
+_QUOTED_MISSING_MODEL = re.compile(
+    r"\bmodel\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?not\s+found"
+)
+
+
 class ConversationalSession(
     PromptQueueMixin,
     SteerMixin,
@@ -4043,7 +4051,8 @@ class ConversationalSession(
         transient = "temporar" in low or (isinstance(status, int) and status >= 500)
         # A 429 is a rate limit: the classifier names it below.
         if status != 429 and not transient and ("model" in low and (any(sig in low for sig in model_signals)
-                                                                    or "unavailable" in low)) or \
+                                                                    or "unavailable" in low
+                                                                    or _QUOTED_MISSING_MODEL.search(low))) or \
            (status == 404 and "model" in low):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
