@@ -210,3 +210,7 @@ def test_round_five_scoped_commands_are_not_scans(command):
 @pytest.mark.parametrize("command", ["ag --depth 2 pattern ~", "ag --depth=2 pattern ~"])
 def test_round_six_ag_depth_is_a_bound(command):
     assert unbounded_scan_reason(command) is None
+
+
+def test_round_seven_an_operand_after_double_dash_is_not_an_option():
+    assert unbounded_scan_reason("rg -- -debug ~")

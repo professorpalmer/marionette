@@ -512,10 +512,12 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
         if idx < len(segment):
             program = _program_name(segment[idx])
             args = segment[idx + 1:]
+            # Words after "--" are operands, not options ("rg -- -debug ~").
+            opts = args[:args.index("--")] if "--" in args else args
             if (
                 program in _SCAN_PROGRAMS
-                and _is_recursive(program, args)
-                and not _scan_is_bounded(program, args)
+                and _is_recursive(program, opts)
+                and not _scan_is_bounded(program, opts)
             ):
                 target = next((a for a in _scan_targets(program, args) if _broad_target(a, home)), None)
                 if target is not None:
