@@ -240,3 +240,10 @@ def test_round_ten_a_folder_below_home_is_not_a_root():
 @pytest.mark.parametrize("command", ["grep -r x 'C:\\..'", "grep -r x C:/Users/../.."])
 def test_round_eleven_dotdot_above_a_drive_root_is_the_root(command):
     assert unbounded_scan_reason(command)
+
+
+def test_round_eleven_the_bound_check_reads_no_operand_as_an_option():
+    from harness.command_preflight import _is_recursive, _scan_is_bounded
+
+    assert _scan_is_bounded("rg", ["--", "-debug", "~"]) is False
+    assert _is_recursive("grep", ["--", "-r", "x"]) is False

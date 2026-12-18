@@ -458,7 +458,13 @@ def _broad_target(token: str, home: str) -> bool:
     return key in roots
 
 
+def _options(args: List[str]) -> List[str]:
+    """The words before "--": after it come operands, not options ("rg -- -debug ~")."""
+    return args[:args.index("--")] if "--" in args else args
+
+
 def _scan_is_bounded(program: str, args: List[str]) -> bool:
+    args = _options(args)
     if program == "find":
         return "-maxdepth" in args
     if program == "du":
@@ -498,6 +504,7 @@ def _short_has(arg: str, letter: str, program: str) -> bool:
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
+    args = _options(args)
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
@@ -533,12 +540,10 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
         if idx < len(segment):
             program = _program_name(segment[idx])
             args = segment[idx + 1:]
-            # Words after "--" are operands, not options ("rg -- -debug ~").
-            opts = args[:args.index("--")] if "--" in args else args
             if (
                 program in _SCAN_PROGRAMS
-                and _is_recursive(program, opts)
-                and not _scan_is_bounded(program, opts)
+                and _is_recursive(program, args)
+                and not _scan_is_bounded(program, args)
             ):
                 target = next((a for a in _scan_targets(program, args) if _broad_target(a, home)), None)
                 if target is not None:
