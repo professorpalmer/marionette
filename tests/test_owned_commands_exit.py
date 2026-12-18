@@ -30,12 +30,22 @@ def _alive(pid: int) -> bool:
     return bool(state.strip()) and not state.strip().startswith("Z")
 
 
-def test_background_command_tree_ends_at_interpreter_exit(tmp_path):
+@pytest.mark.parametrize("slow_register", [False, True])
+def test_background_command_tree_ends_at_interpreter_exit(tmp_path, slow_register):
+    """slow_register: the shell writes its pid before Python registers the
+    process, and the interpreter exits in that window (CI macOS, v0.9.719 PR)."""
     pid_file = tmp_path / "pid"
     child = textwrap.dedent(
         """
         import sys, threading, time
+        from harness import command_policy
         from harness.command_policy import run_cancellable
+        if sys.argv[2] == "1":
+            real = command_policy.register_owned_command_proc
+            def slow(owner, proc):
+                time.sleep(0.5)
+                real(owner, proc)
+            command_policy.register_owned_command_proc = slow
         pid_file = sys.argv[1]
         cancel = threading.Event()
         threading.Thread(
@@ -55,7 +65,8 @@ def test_background_command_tree_ends_at_interpreter_exit(tmp_path):
         """
     )
     env = dict(os.environ, PYTHONPATH=str(REPO))
-    subprocess.run([sys.executable, "-c", child, str(pid_file)], cwd=str(tmp_path), env=env, timeout=60, check=True)
+    subprocess.run([sys.executable, "-c", child, str(pid_file), "1" if slow_register else "0"],
+                   cwd=str(tmp_path), env=env, timeout=60, check=True)
     pid = int(pid_file.read_text().strip())
     try:
         for _ in range(50):
