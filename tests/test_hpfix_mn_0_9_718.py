@@ -17,6 +17,14 @@ class QuotedSecretTests(unittest.TestCase):
         self.assertEqual(redact_secret_text('{"password": "x y", "user": "a"}'),
                          '{"password": "REDACTED", "user": "a"}')
 
+    def test_an_escaped_quote_does_not_end_the_secret(self):
+        self.assertEqual(redact_secret_text('{"password": "ab\\"cdSECRET", "u": "a"}'),
+                         '{"password": "REDACTED", "u": "a"}')
+
+    def test_a_url_password_with_an_at_sign_is_redacted_whole(self):
+        self.assertEqual(redact_secret_text("http://user:p@ss1234@host/x?e=a@b"),
+                         "http://user:REDACTED@host/x?e=a@b")
+
     def test_plain_values_and_counts_keep_their_old_result(self):
         self.assertEqual(redact_secret_text("api_key=abc123 next"), "api_key=REDACTED next")
         self.assertEqual(redact_secret_text("max_tokens=5"), "max_tokens=5")
@@ -53,6 +61,13 @@ class NestedBodyTests(unittest.TestCase):
         c = _client_with_body(b"[" * 200000, "application/json")
         with self.assertRaisesRegex(McpError, "non-JSON response"):
             c._post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 5.0)
+
+
+class SseBomTests(unittest.TestCase):
+    def test_a_leading_byte_order_mark_does_not_drop_the_first_event(self):
+        from harness.mcp_http_client import _sse_json_objects
+
+        self.assertEqual(_sse_json_objects('\ufeffdata: {"id": 1}\n\n'), [{"id": 1}])
 
 
 class ClassifierTests(unittest.TestCase):

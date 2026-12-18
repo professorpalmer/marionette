@@ -124,6 +124,8 @@ def _sse_json_objects(raw: str) -> List[dict]:
         if isinstance(parsed, dict):
             objects.append(parsed)
 
+    if raw.startswith("\ufeff"):  # The SSE spec drops one leading byte order mark.
+        raw = raw[1:]
     # SSE ends a line only at CR, LF or CRLF. str.splitlines also cuts at
     # U+2028, FF and others that JSON strings can hold raw.
     for line in re.split(r"\r\n|\r|\n", raw):

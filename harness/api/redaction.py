@@ -14,10 +14,11 @@ _MAX_SUMMARY = 240
 _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "access_token", "refresh_token", "client_secret", "api_key", "password", "secret", "token"}
 # The value can start with an auth scheme ("Authorization: Bearer <token>"): the scheme and the token go.
 # The key can close its own quote (JSON "password": "x"); a quoted value is
-# redacted inside its quotes (password="hunter2", token='abc').
+# redacted inside its quotes (password="hunter2", token='abc'), escaped quotes
+# included.
 _SECRET_KV_RE = re.compile(
     r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)[\"']?\s*[=:]\s*)"
-    r"(\"(?:(?:bearer|basic|token)\s+)?[^\"\n]+\"|'(?:(?:bearer|basic|token)\s+)?[^'\n]+'"
+    r"(\"(?:(?:bearer|basic|token)\s+)?(?:\\.|[^\"\\\n])+\"|'(?:(?:bearer|basic|token)\s+)?(?:\\.|[^'\\\n])+'"
     r"|(?:(?:bearer|basic|token)\s+)?[^\s\"']+)"
 )
 
@@ -38,7 +39,8 @@ _SECRET_ENV_ASSIGN_RE = re.compile(
     r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)")
 _SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)\s+)([^\s-][^\s]*)")
 _CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)\s+[^\s:]+:)(\S+)")
-_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
+# The last "@" of the authority ends the password ("p@ss" is one password).
+_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s?#]+)(@)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")
 _HTTP_AUTH_STATUS_RE = re.compile(
     r"(?ix)(?:\bHTTP\s+|\bstatus\s*[:=]\s*)(?P<status>401|403)\b"
