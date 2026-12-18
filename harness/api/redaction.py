@@ -15,11 +15,12 @@ _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "acce
 # The value can start with an auth scheme ("Authorization: Bearer <token>"): the scheme and the token go.
 # The key can close its own quote (JSON "password": "x"); a quoted value is
 # redacted inside its quotes (password="hunter2", token='abc'), escaped quotes
-# included.
+# included. Neither the separator nor a scheme word crosses a line end, and a
+# value that the URL pass already redacted is left alone (its &page=2 stays).
 _SECRET_KV_RE = re.compile(
-    r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)[\"']?\s*[=:]\s*)"
-    r"(\"(?:(?:bearer|basic|token)\s+)?(?:\\.|[^\"\\\n])+\"|'(?:(?:bearer|basic|token)\s+)?(?:\\.|[^'\\\n])+'"
-    r"|(?:(?:bearer|basic|token)\s+)?[^\s\"']+)"
+    r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
+    r"((?:(?:bearer|basic|token)[ \t]+)?"
+    r"(?:\"(?:\\.|[^\"\\\n])+\"|'(?:\\.|[^'\\\n])+'|(?!REDACTED(?:&|\s|$))[^\s\"']+))"
 )
 
 

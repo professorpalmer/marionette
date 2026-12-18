@@ -25,6 +25,16 @@ class QuotedSecretTests(unittest.TestCase):
         self.assertEqual(redact_secret_text("http://user:p@ss1234@host/x?e=a@b"),
                          "http://user:REDACTED@host/x?e=a@b")
 
+    def test_a_redaction_stays_on_its_own_line(self):
+        self.assertEqual(redact_secret_text("password=\nuser=bob"), "password=\nuser=bob")
+        self.assertEqual(redact_secret_text("password: token\nHost: x"), "password: REDACTED\nHost: x")
+
+    def test_query_parameters_after_a_redacted_token_stay(self):
+        self.assertEqual(redact_secret_text("GET /x?token=abc&page=2 failed"), "GET /x?token=REDACTED&page=2 failed")
+
+    def test_a_quoted_token_after_a_scheme_is_redacted(self):
+        self.assertNotIn("abc", redact_secret_text('Authorization: Bearer "abc def"'))
+
     def test_plain_values_and_counts_keep_their_old_result(self):
         self.assertEqual(redact_secret_text("api_key=abc123 next"), "api_key=REDACTED next")
         self.assertEqual(redact_secret_text("max_tokens=5"), "max_tokens=5")
