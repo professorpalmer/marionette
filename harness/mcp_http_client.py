@@ -50,12 +50,23 @@ _SESSION_GATE_TEXTS = frozenset({
 _ERROR_BODY_CAP = 64 * 1024
 
 
-def _session_gate_400(body: bytes) -> bool:
+# A server can answer a method it does not have with an HTTP 4xx and a JSON-RPC
+# -32601 body. That is not a lost session (idea from opencode, MIT).
+_METHOD_NOT_FOUND = -32601
+
+
+def _body_error(body: bytes) -> Optional[dict]:
+    """The JSON-RPC ``error`` object of an HTTP error body, else None."""
     try:
         error = json.loads(body.decode("utf-8", "replace")).get("error")
     except (ValueError, AttributeError, RecursionError):
-        return False
-    if not isinstance(error, dict) or error.get("code") != _SESSION_GATE_CODE:
+        return None
+    return error if isinstance(error, dict) else None
+
+
+def _session_gate_400(body: bytes) -> bool:
+    error = _body_error(body)
+    if error is None or error.get("code") != _SESSION_GATE_CODE:
         return False
     message = error.get("message")
     return isinstance(message, str) and message.strip().lower() in _SESSION_GATE_TEXTS
@@ -413,6 +424,9 @@ class HttpMcpClient:
                 err_body = e.read(_ERROR_BODY_CAP)
             except Exception:
                 err_body = b""
+            error = _body_error(err_body)
+            if 400 <= e.code < 500 and error is not None and error.get("code") == _METHOD_NOT_FOUND:
+                raise remote_error(str(payload.get("method") or ""), error)
             if sent_session and (e.code == 404 or (e.code == 400 and _session_gate_400(err_body))):
                 raise _SessionExpired(
                     f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)

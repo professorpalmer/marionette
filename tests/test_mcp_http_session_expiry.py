@@ -188,3 +188,37 @@ def test_other_400_is_a_request_error(server, reply):
     with pytest.raises(McpRemoteError, match="HTTP 400"):
         client.call_tool("echo", {})
     assert [m for m, _ in _Server.seen].count("initialize") == 1
+
+
+_METHOD_NOT_FOUND = (404, {"jsonrpc": "2.0", "id": 1,
+                           "error": {"code": -32601, "message": "Method not found"}})
+
+
+def test_a_404_with_a_method_not_found_body_is_not_a_lost_session(server):
+    client = HttpMcpClient("hosted", server)
+    client.start()
+    _Server.always_expire, _Server.expired_reply = True, _METHOD_NOT_FOUND
+    with pytest.raises(McpRemoteError) as caught:
+        client.call_tool("echo", {})
+    assert caught.value.code == -32601
+    assert [m for m, _ in _Server.seen].count("initialize") == 1
+
+
+def test_a_server_with_no_tools_that_answers_404_method_not_found_lists_no_tools(server):
+    client = HttpMcpClient("hosted", server)
+    client.start()
+    client.capabilities = {}  # the server declared no tools capability
+    _Server.always_expire, _Server.expired_reply = True, _METHOD_NOT_FOUND
+    assert client.list_tools() == []
+    assert [m for m, _ in _Server.seen].count("initialize") == 1
+
+
+def test_a_404_with_another_json_rpc_error_still_renews_the_session(server):
+    client = HttpMcpClient("hosted", server)
+    client.start()
+    _Server.always_expire = True
+    _Server.expired_reply = (404, {"jsonrpc": "2.0", "id": 1,
+                                   "error": {"code": -32001, "message": "Session not found"}})
+    with pytest.raises(McpRemoteError, match="session expired"):
+        client.call_tool("echo", {})
+    assert [m for m, _ in _Server.seen].count("initialize") == 2
