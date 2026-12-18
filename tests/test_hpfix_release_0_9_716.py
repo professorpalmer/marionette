@@ -341,3 +341,7 @@ def test_round_eighteen_scoped_commands_are_not_refused(command):
 
 def test_round_eighteen_grep_reads_an_abbreviated_long_option_value():
     assert unbounded_scan_reason("grep --dir recurse x ~")
+
+
+def test_round_nineteen_grep_binary_is_not_binary_files():
+    assert unbounded_scan_reason("grep -r --binary pat /")

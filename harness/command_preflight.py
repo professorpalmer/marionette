@@ -303,8 +303,17 @@ _OPTION_SPECS = {
     "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
                               "--time-style", "--files0-from", "--max-depth"})),
 }
-# Programs that read a unique prefix of a long option as the option (GNU).
-_GNU_GETOPT = frozenset({"grep", "egrep", "fgrep"})
+# Every long option of GNU grep: getopt_long reads a prefix that is unique in
+# this list as the option ("--dir" is --directories; "--binary" is itself).
+_GREP_ALL_LONG = _GREP_LONG | frozenset({
+    "--basic-regexp", "--binary", "--byte-offset", "--color", "--colour", "--count",
+    "--dereference-recursive", "--extended-regexp", "--files-with-matches",
+    "--files-without-match", "--fixed-strings", "--help", "--ignore-case", "--initial-tab",
+    "--invert-match", "--line-buffered", "--line-number", "--line-regexp", "--no-filename",
+    "--no-group-separator", "--no-ignore-case", "--no-messages", "--null", "--null-data",
+    "--only-matching", "--perl-regexp", "--quiet", "--recursive", "--silent", "--text",
+    "--version", "--with-filename", "--word-regexp"})
+_GNU_GETOPT = {"grep": _GREP_ALL_LONG, "egrep": _GREP_ALL_LONG, "fgrep": _GREP_ALL_LONG}
 # Options whose value is a whole command up to ";" or the end ("fd . -x ls -d").
 _COMMAND_OPTS = {"fd": frozenset({"-x", "-X", "--exec", "--exec-batch"})}
 # Option values that are scan paths ("fd foo --search-path /").
@@ -487,10 +496,11 @@ def _parse_options(
             continue
         if arg.startswith("--"):
             name, eq, value = arg.partition("=")
-            if program in _GNU_GETOPT and name not in long_values:
+            all_long = _GNU_GETOPT.get(program, frozenset())
+            if name not in all_long:
                 # getopt_long takes a unique prefix: "--dir recurse" is --directories.
-                full = [v for v in long_values if v.startswith(name)]
-                if len(full) == 1 and len(name) > 3:
+                full = [v for v in all_long if v.startswith(name)]
+                if len(full) == 1:
                     name = full[0]
                     arg = name + eq + value
             opts.append(arg)
