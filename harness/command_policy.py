@@ -791,13 +791,17 @@ def _run_cancellable_wait(
     import time as _time
 
     first_cancel = cancel_event
+    # A flag set before launch is stale only on the first owner, and only
+    # until a poll sees it clear: a set after that is a real Stop.
+    stale = [stale_cancel]
 
     def _cancel_requested() -> bool:
         ev = live.cancel_event() if live is not None else cancel_event
         if ev is None or not ev.is_set():
+            if ev is first_cancel:
+                stale[0] = False
             return False
-        # A flag set before launch is stale only on the first owner.
-        return not (stale_cancel and ev is first_cancel)
+        return not (stale[0] and ev is first_cancel)
 
     def _current_timeout():
         return live.timeout() if live is not None else timeout
