@@ -128,3 +128,15 @@ def test_a_scan_after_a_glued_separator_is_seen(command):
 @pytest.mark.parametrize("command", ["grep -rn foo src", 'echo "a;b"', "find . -name '*.py' | head"])
 def test_a_scoped_command_is_not_a_scan(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd x\ngrep -r y ~", "sudo -n grep -r x /", "sudo -u root grep -r x /", "nice -n 5 find /"],
+)
+def test_a_scan_after_a_newline_or_wrapper_options_is_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+def test_a_quoted_newline_is_not_a_separator():
+    assert unbounded_scan_reason('echo "a\nb" && ls') is None

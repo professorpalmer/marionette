@@ -244,6 +244,31 @@ _RECURSIVE_BY_DEFAULT = frozenset({"rg", "ag", "ack", "find", "fd", "du"})
 _HOME_SPELLINGS = frozenset({"~", "~/", "$HOME", "$HOME/", "${HOME}", "${HOME}/"})
 _SYSTEM_ROOTS = frozenset({"/", "/Users", "/Users/", "/home", "/home/", "/Volumes", "/System", "C:\\", "C:/", "C:"})
 _SEGMENT_SPLIT = frozenset({"&&", "||", "|", ";", "&"})
+# A token of only these characters ends a command: ";", "&&", "|", a newline.
+_SEPARATOR_CHARS = frozenset(";&|\n")
+# Wrapper programs and their options that take a value ("sudo -u root grep ...").
+_WRAPPERS = {
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"}),
+    "nice": frozenset({"-n"}),
+    "time": frozenset({"-f", "-o"}),
+    "command": frozenset(),
+}
+
+
+def _is_separator(token: str) -> bool:
+    return bool(token) and (token in _SEGMENT_SPLIT or set(token) <= _SEPARATOR_CHARS)
+
+
+def _skip_wrappers(segment: List[str], idx: int) -> int:
+    """Index of the real program after wrappers and their options."""
+    while idx < len(segment):
+        takes_value = _WRAPPERS.get(_program_name(segment[idx]))
+        if takes_value is None:
+            return idx
+        idx += 1
+        while idx < len(segment) and segment[idx].startswith("-"):
+            idx += 2 if segment[idx] in takes_value else 1
+    return idx
 
 
 def _broad_target(token: str, home: str) -> bool:
@@ -295,7 +320,8 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     """
     try:
         # punctuation_chars splits a separator glued to a word: "cd x;grep -r y ~".
-        lexer = shlex.shlex(command or "", posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(command or "", posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"  # a newline is a separator, not a space
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
@@ -303,15 +329,12 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     home = os.path.expanduser("~")
     segment: List[str] = []
     for token in tokens + [";"]:
-        if token not in _SEGMENT_SPLIT:
+        if not _is_separator(token):
             segment.append(token)
             continue
-        idx = _skip_env_assignments(segment)
+        idx = _skip_wrappers(segment, _skip_env_assignments(segment))
         if idx < len(segment):
             program = _program_name(segment[idx])
-            if program in ("sudo", "nice", "time", "command") and idx + 1 < len(segment):
-                idx += 1
-                program = _program_name(segment[idx])
             args = segment[idx + 1:]
             if (
                 program in _SCAN_PROGRAMS
