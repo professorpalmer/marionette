@@ -1,3 +1,4 @@
+import { moveProcessToBackground } from "../lib/processes";
 import { SwarmLinkSessionContext, useOpenSwarmJob } from '../lib/useOpenSwarmJob';
 import { captureSessionViewport, sessionViewportOffset, type TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore, useMemo, memo, forwardRef, type ReactNode } from "react";
@@ -28,7 +29,6 @@ import {
   openAgentImage,
   openAgentWorkspace,
   openAgentSpill,
-  syncAgentCommandOutput,
   isExternalUrl,
   looksLikeJobId,
   looksLikeSpillUri,
@@ -2952,6 +2952,11 @@ function ActivityGroup({
       run: false,
     })
     : undefined;
+  // A running command can leave the turn and keep running (Claude Code's
+  // "run in background"). The backend resolves the card id to the job.
+  const liveLineBackground = liveLineTarget && liveLineCard?.running
+    ? () => moveProcessToBackground(liveLineTarget.id)
+    : undefined;
   const isLiveLineCard = (card: Card) =>
     liveLineCard != null && (card === liveLineCard || (Boolean(card.id) && card.id === liveLineCard.id));
 
@@ -3287,7 +3292,7 @@ function ActivityGroup({
         </div>
       )}
       {liveLineShown ? (
-        <LiveActivityLine text={liveLine.text} timed={liveLine.modelWait} onOpen={liveLineOpen} />
+        <LiveActivityLine text={liveLine.text} timed={liveLine.modelWait} onOpen={liveLineOpen} onBackground={liveLineBackground} />
       ) : null}
       {/* A closed live fold still shows the workers of its running swarm. */}
       {investigating && !open
@@ -3351,7 +3356,13 @@ function FoldHeader({
  * below while the old one rolls up and out (the wheel), and the live text
  * shimmers. Reduced motion shows the swap without movement (index.css).
  */
-function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed?: boolean; onOpen?: () => void }) {
+function LiveActivityLine({ text, timed = false, onOpen, onBackground }: {
+  text: string;
+  timed?: boolean;
+  onOpen?: () => void;
+  onBackground?: () => Promise<unknown>;
+}) {
+  const [moving, setMoving] = useState(false);
   const [lines, setLines] = useState<{ current: string; previous: string | null; turn: number; swapping: boolean; since: number }>(
     () => ({ current: text, previous: null, turn: 0, swapping: false, since: Date.now() }),
   );
@@ -3372,8 +3383,8 @@ function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed
     }, WHEEL_SWAP_MS);
     return () => window.clearTimeout(id);
   }, [lines.turn, lines.swapping]);
-  return (
-    <div className="live-wheel text-ui-12 font-sans" data-testid="live-activity-line" role="status" aria-live="polite">
+  const wheel = (
+    <div className={`live-wheel text-ui-12 font-sans${onBackground ? " flex-1 min-w-0" : ""}`} data-testid="live-activity-line" role="status" aria-live="polite">
       {lines.previous != null ? (
         <span key={`out-${lines.turn}`} className="live-wheel-out text-faint/70" aria-hidden>
           {lines.previous}
@@ -3396,6 +3407,27 @@ function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed
         ) : lines.current}
         {elapsed ? <span className="tabular-nums" data-testid="live-activity-elapsed"> · {elapsed}</span> : null}
       </span>
+    </div>
+  );
+  if (!onBackground) return wheel;
+  return (
+    <div className="flex items-center">
+      {wheel}
+      <button
+        type="button"
+        disabled={moving}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMoving(true);
+          onBackground().catch(() => undefined).finally(() => setMoving(false));
+        }}
+        title="Keep this command running and let the pilot continue"
+        className="ml-2 shrink-0 bg-transparent border-0 p-0 text-ui-10.5 text-faint underline-offset-2 hover:text-muted hover:underline disabled:opacity-40 disabled:cursor-default focus:outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+        data-testid="live-activity-background"
+      >
+        {moving ? "Moving..." : "Run in background"}
+      </button>
     </div>
   );
 }
@@ -4530,7 +4562,7 @@ function ActionCard({
   const commandRevealOutput = String(card.result?.output || "");
 
   // Bind this card's process id the way Hermes keys background terminals
-  // by procId, then keep an open mirror in sync as output grows.
+  // by procId, so command links in chat and the Processes pane find it.
   useEffect(() => {
     if (linkKind !== "command" || !commandRevealId || !goalValue) return;
     if (commandJobId && commandCardId && commandJobId !== commandCardId) {
@@ -4542,7 +4574,6 @@ function ActionCard({
       output: commandRevealOutput,
       state: isErr ? "failed" : effectivelyRunning ? "running" : "done",
     });
-    if (commandRevealOutput) syncAgentCommandOutput(commandRevealId, commandRevealOutput);
   }, [commandCardId, commandJobId, commandRevealId, commandRevealOutput, effectivelyRunning, goalValue, isErr, linkKind]);
 
   const openCommandReveal = (command: string) => {

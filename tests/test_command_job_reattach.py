@@ -299,7 +299,7 @@ def test_live_recoverable_running_before_restart(session):
     act = PilotAction(kind="run_command", command="echo live", background=True)
     gate = threading.Event()
 
-    def _blocked_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _blocked_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         gate.wait(timeout=2.0)
         return ("live\n", 0, "ok")
 

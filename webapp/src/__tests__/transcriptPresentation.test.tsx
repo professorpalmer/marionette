@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { getProcessSelection, selectProcess } from "../lib/processes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TranscriptList,
@@ -1117,10 +1118,7 @@ describe("live command token clicks", () => {
     expect(token).toHaveAttribute("title", "Reveal running command");
     fireEvent.click(token);
 
-    const opened = spy.mock.calls
-      .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(opened?.detail).toEqual({
+    expect(getProcessSelection()).toEqual({
       id: "card-git-pull",
       command: "git pull",
       output: "Already up to date.\n",
@@ -1276,9 +1274,7 @@ describe("live command token clicks", () => {
     // The newest step shows only as the live line, so the line itself must
     // open the command's terminal view, like a row click does.
     _resetAgentCommandIndexForTests();
-    const opened: Array<{ id?: string; command?: string }> = [];
-    const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
-    window.addEventListener("harness-open-agent-terminal", onOpen);
+    selectProcess(null);
     try {
       const user: Item = { kind: "msg", msg: { role: "user", text: "check git" } };
       const read: Item = {
@@ -1294,12 +1290,32 @@ describe("live command token clicks", () => {
       render(<TranscriptList {...listProps([user, read, run])} status="executing" turnOpen />);
       const line = screen.getByTestId("live-activity-line");
       fireEvent.click(within(line).getByRole("button", { name: /git status --short/ }));
-      expect(opened).toHaveLength(1);
-      expect(opened[0].id).toBe("c1");
-      expect(opened[0].command).toBe("cd ~/Projects/marionette && git status --short");
+      expect(getProcessSelection()?.id).toBe("c1");
+      expect(getProcessSelection()?.command).toBe("cd ~/Projects/marionette && git status --short");
     } finally {
-      window.removeEventListener("harness-open-agent-terminal", onOpen);
+      selectProcess(null);
     }
+  });
+
+  it("offers Run in background only for a running command on the live line", () => {
+    _resetAgentCommandIndexForTests();
+    const user: Item = { kind: "msg", msg: { role: "user", text: "test it" } };
+    const read: Item = {
+      kind: "card",
+      card: { id: "r1", goal: "a.ts", cwd: null, kind: "read_file", running: false, open: false, result: { status: "ok" } },
+    };
+    const run: Item = {
+      kind: "card",
+      card: { id: "c9", goal: "npm test", cwd: null, kind: "run_command", running: true, open: false },
+    };
+    const { rerender } = render(<TranscriptList {...listProps([user, read, run])} status="executing" turnOpen />);
+    expect(screen.getByTestId("live-activity-background")).toHaveTextContent("Run in background");
+    const reading: Item = {
+      kind: "card",
+      card: { id: "r2", goal: "b.ts", cwd: null, kind: "read_file", running: true, open: false },
+    };
+    rerender(<TranscriptList {...listProps([user, read, reading])} status="executing" turnOpen />);
+    expect(screen.queryByTestId("live-activity-background")).toBeNull();
   });
 
   it("swaps the live line without motion while the window is unfocused", () => {

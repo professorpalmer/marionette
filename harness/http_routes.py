@@ -128,6 +128,7 @@ def build_post_json_routes(svc: Any) -> dict[str, PostHandler]:
     from .api import settings as _settings_api
     from .api import skills as _skills_api
     from .api import terminals as _term_api
+    from .api import processes as _proc_api
     from .api import usage as _usage_api
     from .api import voice as _voice_api
     from .api import wiki as _wiki_api
@@ -358,6 +359,8 @@ def build_post_json_routes(svc: Any) -> dict[str, PostHandler]:
             _term_api.post_terminal_resize, services=svc.terminal_services),
         "/api/terminal/kill": post_json(
             _term_api.post_terminal_kill, services=svc.terminal_services),
+        "/api/processes/background": post_json(_proc_api.post_process_background),
+        "/api/processes/stop": post_json(_proc_api.post_process_stop),
         "/api/wiki/config": post_json(_wiki_api.post_wiki_config),
         "/api/wiki/disconnect": post_json(
             _wiki_api.post_wiki_disconnect, needs_body=False),
@@ -588,6 +591,7 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
     from .api import settings as _settings_api
     from .api import skills as _skills_api
     from .api import sse as _sse_api
+    from .api import processes as _proc_api
     from .api import usage as _usage_api
     from .api import voice as _voice_api
     from .api import wiki as _wiki_api
@@ -983,6 +987,9 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
         "/api/chat": _get_chat,
         "/api/chat/events": _get_chat_events,
         "/api/terminal/stream": _get_terminal_stream,
+        "/api/processes": get_json(_proc_api.get_processes, qs_arg="session_id"),
+        "/api/processes/output": get_json(
+            _proc_api.get_process_output, qs_args=("job_id", "since")),
         "/api/pilot": _get_pilot,
         "/api/context/usage": get_json(
             lambda session_id, usage: _usage_api.get_context_usage(usage, session_id),

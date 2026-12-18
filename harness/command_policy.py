@@ -634,6 +634,7 @@ def run_cancellable(
     timeout: int | None = None,
     cancel_event=None,
     poll_interval: float = 0.1,
+    live=None,
 ):
     """Run a shell command that can be KILLED mid-flight by a cancel event.
 
@@ -665,6 +666,11 @@ def run_cancellable(
     A runaway command's output is capped at MAX_CAPTURED_OUTPUT bytes to avoid
     exhausting memory. When the cap is hit, the process group is killed and the
     output is marked as truncated.
+
+    ``live`` (a ``harness.command_live.LiveCommand``) gets each output chunk
+    as it is read. With ``live`` the Stop owner and the time limit come from
+    it on each poll, so a move to the background can change both while the
+    process runs.
 
     Returns (output: str, exit_code: int, status: str) where status is one of
     "ok" | "cancelled" | "timeout" | "truncated" | "error". Never raises.
@@ -728,7 +734,10 @@ def run_cancellable(
 
     # Ownership key is the cancel Event (session._cancel or per-job Event).
     # Interrupt looks up the same tokens — never invents ownership by cwd.
-    register_owned_command_proc(cancel_event, proc)
+    if live is not None:
+        live.attach_proc(proc)
+    else:
+        register_owned_command_proc(cancel_event, proc)
 
     try:
         return _run_cancellable_wait(
@@ -739,9 +748,13 @@ def run_cancellable(
             poll_interval=poll_interval,
             start=start,
             fcntl=fcntl,
+            live=live,
         )
     finally:
-        unregister_owned_command_proc(cancel_event, proc)
+        if live is not None:
+            live.detach_proc(proc)
+        else:
+            unregister_owned_command_proc(cancel_event, proc)
         if sandbox_cleanup is not None:
             sandbox_cleanup()
 
@@ -755,9 +768,27 @@ def _run_cancellable_wait(
     poll_interval: float,
     start: float,
     fcntl,
+    live=None,
 ):
     """Poll/capture loop for an already-spawned owned command process."""
     import time as _time
+
+    first_cancel = cancel_event
+
+    def _cancel_requested() -> bool:
+        ev = live.cancel_event() if live is not None else cancel_event
+        if ev is None or not ev.is_set():
+            return False
+        # A flag set before launch is stale only on the first owner.
+        return not (stale_cancel and ev is first_cancel)
+
+    def _current_timeout():
+        return live.timeout() if live is not None else timeout
+
+    def _keep(chunk) -> None:
+        output_chunks.append(chunk)
+        if live is not None:
+            live.append(chunk)
 
     # Set the pipe to non-blocking so we can read from it without stalling.
     nonblocking = False
@@ -817,13 +848,13 @@ def _run_cancellable_wait(
                     chunk = _threaded_chunks.get_nowait()
                 except queue.Empty:
                     break
-                output_chunks.append(chunk)
+                _keep(chunk)
                 total_read += len(chunk)
         elif proc.stdout:
             try:
                 chunk = proc.stdout.read(65536)
                 if chunk:
-                    output_chunks.append(chunk)
+                    _keep(chunk)
                     total_read += len(chunk)
             except (IOError, TypeError):
                 # IOError/TypeError on read from a closed/non-blocking pipe is fine.
@@ -834,15 +865,16 @@ def _run_cancellable_wait(
             status = "truncated"
             break
 
-        if cancel_event is not None and cancel_event.is_set() and not stale_cancel:
+        if _cancel_requested():
             _kill_group()
             status = "cancelled"
             break
-        if timeout is not None and (_time.monotonic() - start) >= timeout:
+        limit = _current_timeout()
+        if limit is not None and (_time.monotonic() - start) >= limit:
             _kill_group()
             status = "timeout"
             break
-        remaining = timeout - (_time.monotonic() - start) if timeout is not None else poll_interval
+        remaining = limit - (_time.monotonic() - start) if limit is not None else poll_interval
         _time.sleep(max(0, min(poll_interval, remaining)))
 
     # One final read to drain the pipe after the process has exited.
@@ -854,7 +886,7 @@ def _run_cancellable_wait(
                 chunk = _threaded_chunks.get_nowait()
             except queue.Empty:
                 break
-            output_chunks.append(chunk)
+            _keep(chunk)
             total_read += len(chunk)
     elif proc.stdout:
         try:
@@ -863,7 +895,7 @@ def _run_cancellable_wait(
                 chunk = proc.stdout.read(min(65536, MAX_CAPTURED_OUTPUT + 1 - total_read))
                 if not chunk:
                     break
-                output_chunks.append(chunk)
+                _keep(chunk)
                 total_read += len(chunk)
         except (IOError, TypeError):
             pass
@@ -873,12 +905,7 @@ def _run_cancellable_wait(
     # External Stop may have group-killed us while we slept in poll_interval.
     # Honor a clear->set cancel that outlived the child even if the loop
     # exited via poll() rather than the cancel branch.
-    if (
-        status == "ok"
-        and cancel_event is not None
-        and cancel_event.is_set()
-        and not stale_cancel
-    ):
+    if status == "ok" and _cancel_requested():
         status = "cancelled"
 
     output = "".join(output_chunks)
@@ -895,7 +922,7 @@ def _run_cancellable_wait(
         output += "\n\n[interrupted by user; external effects unknown, do not retry automatically]"
         exit_code = 130
     elif status == "timeout":
-        output += f"\n\n[TimeoutExpired after {timeout} seconds; external effects unknown, do not retry automatically]"
+        output += f"\n\n[TimeoutExpired after {_current_timeout()} seconds; external effects unknown, do not retry automatically]"
         exit_code = -1
 
     return (output, exit_code, status)

@@ -2782,8 +2782,13 @@ class ToolDispatchMixin:
         except Exception as e:
             return False, "exception", str(e)
 
-    def _do_run_command(self, act: PilotAction) -> tuple[bool, str, Any]:
+    def _do_run_command(self, act: PilotAction, job_id: str = "") -> tuple[bool, str, Any]:
         """Screen (full-auto) and execute a run_command action.
+
+        With ``job_id`` (the durable foreground row) the command runs through
+        ``run_live_foreground``: the UI can read its output while it runs and
+        move it to the background. A move returns
+        ``(True, "backgrounded", receipt)`` and the turn continues.
 
         Still synchronous (foreground). ``run_cancellable`` status is preserved:
 
@@ -2939,27 +2944,55 @@ class ToolDispatchMixin:
 
         cmd_timeout = foreground_command_timeout(act.timeout_s)
         from .command_jobs import reap_tmp_marionette_worktrees
-        try:
-            if in_task_container:
-                output, exit_code, run_status = task_container.mirror().run(
-                    effective_command, effective_cwd, cmd_timeout,
-                    cancel_event=getattr(self, "_cancel", None),
-                )
-            else:
-                output, exit_code, run_status = run_cancellable(
-                    effective_command,
-                    cwd=effective_cwd,
-                    timeout=cmd_timeout,
-                    cancel_event=getattr(self, "_cancel", None),
-                )
-        finally:
+        if job_id and not in_task_container:
+            from .command_jobs import backgrounded_receipt, run_live_foreground
+
+            reap = tuple(dict.fromkeys(c for c in (effective_command, act.command or "") if c))
+            result, live = run_live_foreground(
+                self,
+                job_id,
+                command=effective_command,
+                cwd=effective_cwd,
+                timeout=cmd_timeout,
+                cancel_event=getattr(self, "_cancel", None),
+                reap_commands=reap,
+            )
+            if result is None:
+                receipt = backgrounded_receipt(self, job_id)
+                so_far = live.read(0)
+                inline_output, recovery = _recoverable_command_output(self, so_far["text"])
+                receipt["output"] = inline_output
+                receipt.update(recovery)
+                receipt["cwd"] = effective_cwd
+                return True, "backgrounded", receipt
+            output, exit_code, run_status = result
+            for cmd in reap:
+                try:
+                    reap_tmp_marionette_worktrees(cmd)
+                except Exception:
+                    pass
+        else:
             try:
-                reap_tmp_marionette_worktrees(effective_command)
-                original = act.command or ""
-                if original and original != effective_command:
-                    reap_tmp_marionette_worktrees(original)
-            except Exception:
-                pass
+                if in_task_container:
+                    output, exit_code, run_status = task_container.mirror().run(
+                        effective_command, effective_cwd, cmd_timeout,
+                        cancel_event=getattr(self, "_cancel", None),
+                    )
+                else:
+                    output, exit_code, run_status = run_cancellable(
+                        effective_command,
+                        cwd=effective_cwd,
+                        timeout=cmd_timeout,
+                        cancel_event=getattr(self, "_cancel", None),
+                    )
+            finally:
+                try:
+                    reap_tmp_marionette_worktrees(effective_command)
+                    original = act.command or ""
+                    if original and original != effective_command:
+                        reap_tmp_marionette_worktrees(original)
+                except Exception:
+                    pass
         # Normalize legacy aliases used by older mocks / callers.
         if run_status in ("success", None, ""):
             run_status = "ok"

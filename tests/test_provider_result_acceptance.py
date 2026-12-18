@@ -149,7 +149,7 @@ def test_foreground_command_call_sites_preserve_outcome(tmp_path, monkeypatch, e
     from harness.pilot import PilotAction
     from harness.send_loop_phases import dispatch_local_action
     session = ConversationalSession(HarnessConfig(driver='stub-oracle-v2', repo=str(tmp_path), state_dir=str(tmp_path)))
-    monkeypatch.setattr(session, '_do_run_command', lambda act: execution)
+    monkeypatch.setattr(session, '_do_run_command', lambda act, job_id='': execution)
     action = PilotAction(kind='run_command', command='echo done', tool_call_id='foreground-call')
     list(dispatch_local_action(session, action, 'foreground-call', True, []))
     receipt = session._history[-1]

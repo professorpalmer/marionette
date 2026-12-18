@@ -55,7 +55,7 @@ def test_background_job_runs_with_the_background_limit(tmp_path, monkeypatch):
     sess = _JobSession(str(tmp_path), str(repo))
     seen = []
 
-    def fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         seen.append(timeout)
         return ("done\n", 0, "ok")
 

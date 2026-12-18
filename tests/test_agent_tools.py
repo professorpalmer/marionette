@@ -339,7 +339,7 @@ def test_approval_blocked_command_does_not_invalidate_prior_command_cache(
     session = ConversationalSession(HarnessConfig(repo=str(tmp_path), swarm_adapter="demo"))
     session.pilot = BlockedPilot()
 
-    def fake_run_command(act):
+    def fake_run_command(act, job_id=""):
         if act.command == blocked:
             return False, "blocked", {
                 "message": "approval required",
