@@ -233,6 +233,13 @@ _BODY_BYTES_LIMIT = re.compile(
 )
 
 
+# A cap on the response, not on the request: a smaller history cannot fix it.
+# A tool or function response is part of the request, so it keeps its match.
+# Idea from Hermes Agent (MIT, Nous Research).
+_RESPONSE_SUBJECT = re.compile(
+    r"(?<!tool )(?<![/._])\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:body|payload|content[- ]length)\b")
+
+
 def media_or_size_limit(message: Optional[str]) -> bool:
     """True when the error names a cap on images or on request bytes.
 
@@ -241,7 +248,7 @@ def media_or_size_limit(message: Optional[str]) -> bool:
     msg = _norm(message)
     if "token" in msg:
         return False
-    return bool(_MEDIA_COUNT_LIMIT.search(msg) or _BODY_BYTES_LIMIT.search(msg))
+    return bool(_MEDIA_COUNT_LIMIT.search(msg) or _BODY_BYTES_LIMIT.search(_RESPONSE_SUBJECT.sub(" ", msg)))
 
 # A throttle that names tokens, such as the Bedrock "ThrottlingException: Too
 # many tokens, please wait before trying again." The prompt fits the window.
@@ -506,7 +513,49 @@ def parse_retry_after(message: Optional[str]) -> Optional[float]:
         if m.group(1):
             return _wait_run_seconds(m.group(1))
         return float(m.group(2))
+    return _body_reset_seconds(msg)
+
+
+# Reset fields of a usage-limit body. ChatGPT (Codex sign-in) sends
+# {"type": "usage_limit_reached", "resets_at": <epoch s>}, some relays add
+# "resets_in_seconds". Idea from Hermes Agent (MIT, Nous Research).
+_RESETS_IN_FIELD = re.compile(r'"resets_in_seconds"\s*:\s*"?(-?\d+(?:\.\d+)?)"?')
+_RESETS_AT_FIELD = re.compile(r'"resets?_at"\s*:\s*(?:(\d+(?:\.\d+)?)|"([^"]{1,64})")')
+
+
+def _body_reset_seconds(msg: str, now: Optional[float] = None) -> Optional[float]:
+    """Seconds until the reset that a JSON body field names, or None.
+
+    A field that is not a time in the future is skipped, so it cannot hide
+    a usable field after it.
+    """
+    base = time.time() if now is None else now
+    for m in _RESETS_IN_FIELD.finditer(msg):
+        seconds = float(m.group(1))
+        if 0 < seconds < math.inf:
+            return seconds
+    for m in _RESETS_AT_FIELD.finditer(msg):
+        when = _instant(m.group(1) or m.group(2))
+        if when is not None and when > base:
+            return when - base
     return None
+
+
+def _instant(text: str) -> Optional[float]:
+    """Epoch seconds from epoch seconds, epoch milliseconds or an ISO time."""
+    text = text.strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        value = float(text)
+        if not value < math.inf:
+            return None
+        return value / 1000.0 if value > 1e11 else value
+    try:
+        when = datetime.datetime.fromisoformat(text.upper().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    return when.timestamp()
 
 
 def retry_at_text(message: Optional[str], now: Optional[float] = None) -> str:
