@@ -20,6 +20,7 @@ untouched. The functions never raise.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -429,20 +430,29 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
     return out
 
 
-def _root_key(path: str) -> str:
-    """A path without its trailing slashes: "/Volumes/" is "/Volumes", "/" stays."""
-    return path.rstrip("/\\") or path[:1]
-
-
-_BROAD_KEYS = frozenset(_root_key(r) for r in _SYSTEM_ROOTS | _HOME_SPELLINGS)
+def _path_key(token: str, home: str) -> str:
+    """One spelling of a path for the root check: home words expand, "." and
+    ".." and extra slashes go, a drive path uses "/", and case folds (macOS and
+    Windows paths ignore case). "~/.", "$HOME//" and "c:\\" match "~", "$HOME", "C:/"."""
+    path = token
+    for word in ("${HOME}", "$HOME", "~"):
+        if home and (path == word or path.startswith(word + "/")):
+            path = home + path[len(word):]
+            break
+    if re.match(r"^[A-Za-z]:", path):
+        path = path.replace("\\", "/")
+    path = re.sub(r"^/+", "/", posixpath.normpath(path))
+    return path.casefold()
 
 
 def _broad_target(token: str, home: str) -> bool:
-    if _root_key(token) in _BROAD_KEYS:
-        return True
-    if home and token.rstrip("/\\") == home.rstrip("/\\"):
-        return True
-    return False
+    key = _path_key(token, home)
+    roots = {_path_key(r, home) for r in _SYSTEM_ROOTS}
+    if home:
+        roots.add(_path_key(home, home))
+    else:
+        roots.update(_path_key(h, "") for h in _HOME_SPELLINGS)  # no home: the words
+    return key in roots
 
 
 def _scan_is_bounded(program: str, args: List[str]) -> bool:

@@ -224,3 +224,14 @@ def test_round_eight_a_root_with_a_trailing_slash_is_a_root(command):
 @pytest.mark.parametrize("command", ["grep -r foo ~//", "grep -r foo $HOME//"])
 def test_round_nine_home_with_extra_slashes_is_home(command):
     assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command", ["find c:\\\\ -name x", "find c:/ -name x", "grep -r foo ~/.", "grep -r foo ~/.."],
+)
+def test_round_ten_root_spellings_are_roots(command):
+    assert unbounded_scan_reason(command)
+
+
+def test_round_ten_a_folder_below_home_is_not_a_root():
+    assert unbounded_scan_reason("grep -r foo ~/src/..//src") is None
