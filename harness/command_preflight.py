@@ -332,19 +332,22 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
     word: List[str] = []
     has_word = False
     quoted = False  # the word has a quoted or escaped part
+    literal_home = False  # the word starts with a quoted "~" or a quoted "$"
     drop_next = False  # the next word is the target of a redirection
     i, n = 0, len(command)
 
     def flush() -> None:
-        nonlocal has_word, drop_next, quoted
+        nonlocal has_word, drop_next, quoted, literal_home
         if has_word:
             if drop_next:
                 drop_next = False
             else:
-                out.append("".join(word))
+                # A quoted "~" is a folder named "~" here, not home.
+                out.append(("./" if literal_home else "") + "".join(word))
         word.clear()
         has_word = False
         quoted = False
+        literal_home = False
 
     while i < n:
         ch = command[i]
@@ -352,11 +355,16 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             close = command.find("'", i + 1)
             if close < 0:
                 return None
-            word.append(command[i + 1:close])
+            text = command[i + 1:close]
+            if not word and text[:1] in ("~", "$"):
+                literal_home = True
+            word.append(text)
             has_word = quoted = True
             i = close + 1
             continue
         if ch == '"':
+            if not word and command[i + 1:i + 2] == "~":
+                literal_home = True  # "$HOME" expands in double quotes, "~" does not
             i += 1
             while i < n and command[i] != '"':
                 if command[i] == "\\" and i + 1 < n and command[i + 1] == "\n":
@@ -373,6 +381,8 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
             continue
         if ch == "\\":
             if i + 1 < n and command[i + 1] != "\n":
+                if not word and command[i + 1] in "~$":
+                    literal_home = True
                 word.append(command[i + 1])
                 has_word = quoted = True
             i += 2
@@ -463,13 +473,8 @@ def _parse_options(
         if arg == "--":
             operands.extend(args[i:])
             break
-        if arg in command_opts or (
-            not arg.startswith("--") and arg[:1] == "-" and "-" + arg[-1:] in command_opts
-        ):
-            # The rest up to ";" is the command of the option, not ours.
-            while i < len(args) and args[i] != ";":
-                i += 1
-            i += 1
+        if arg in command_opts:
+            i = _skip_command(args, i)
             continue
         if arg.startswith("--"):
             opts.append(arg)
@@ -483,6 +488,9 @@ def _parse_options(
         if arg.startswith("-") and arg != "-":
             letters = ""
             for j, c in enumerate(arg[1:], 1):
+                if "-" + c in command_opts:
+                    i = _skip_command(args, i)  # "fd -Hx cmd ;": the rest is its command
+                    break
                 letters += c
                 if c in short_values:
                     if j == len(arg) - 1:
@@ -495,6 +503,13 @@ def _parse_options(
             continue
         operands.append(arg)
     return opts, operands, values
+
+
+def _skip_command(args: List[str], i: int) -> int:
+    """The index after the command of an option such as fd -x: it runs to ";"."""
+    while i < len(args) and args[i] != ";":
+        i += 1
+    return i + 1
 
 
 def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
@@ -597,6 +612,16 @@ def _short_has(arg: str, letter: str, program: str) -> bool:
     return letter in _short_letters(opts)
 
 
+# Long options that recurse, with the shortest prefix that getopt_long reads
+# as each (no other option of the program shares it).
+_RECURSIVE_LONG = {
+    "grep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "egrep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "fgrep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "ls": (("--recursive", 5),),
+}
+
+
 def _long_prefix(opt: str, name: str, least: int) -> bool:
     """getopt_long takes a unique prefix of a long option: "--recursiv" is
     "--recursive". `least` is the shortest prefix that no other option shares."""
@@ -608,12 +633,17 @@ def _is_recursive(program: str, args: List[str]) -> bool:
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
     opts, _, values = _parse_options(program, args)
-    if any(_long_prefix(o, "--recursive", 5) or _long_prefix(o, "--dereference-recursive", 5)
-           for o in opts):
+    longs = _RECURSIVE_LONG.get(program, ())
+    if any(_long_prefix(o, name, least) for o in opts for name, least in longs):
         return True
-    if any(name in ("-d", "--directories") and value == "recurse" for name, value in values):
-        return True  # grep -d recurse
+    if program in ("grep", "egrep", "fgrep") and any(
+        (name == "-d" or _long_prefix(name, "--directories", 4)) and value == "recurse"
+        for name, value in values
+    ):
+        return True  # grep -d recurse, --dir=recurse
     letters = _short_letters(opts)
+    if program == "ls" and ("d" in letters or any(_long_prefix(o, "--directory", 5) for o in opts)):
+        return False  # ls -Rd lists the folder itself
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
     return flag in letters or (program != "ls" and "R" in letters)
 

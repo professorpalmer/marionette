@@ -303,3 +303,15 @@ def test_round_fifteen_scans_are_seen(command):
 
 def test_round_fifteen_find_global_options_keep_a_scoped_path():
     assert unbounded_scan_reason("find -L . -name x") is None
+
+
+@pytest.mark.parametrize("command", ["fd -tx . /", "grep --dir=recurse x ~"])
+def test_round_sixteen_scans_are_seen(command):
+    assert unbounded_scan_reason(command)
+
+
+@pytest.mark.parametrize(
+    "command", ["grep -r foo '~'", "grep -r foo \\~", "ls -Rd ~", "ls --dereference ~"],
+)
+def test_round_sixteen_scoped_commands_are_not_refused(command):
+    assert unbounded_scan_reason(command) is None
