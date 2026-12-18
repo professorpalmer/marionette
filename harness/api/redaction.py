@@ -20,10 +20,10 @@ _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "acce
 # space outside quotes. Neither the separator nor a scheme word crosses a
 # line end, and a value that the URL pass already redacted is left alone.
 # A backslash escapes the next character; a lone one at the line end is kept.
-_KV_ESC = r"\\(?:[^\n]|(?=\n)|$)"
-_KV_DQ = r'"(?:' + _KV_ESC + r'|[^"\\\n])*(?:"|(?=\n)|$)'
-_KV_SQ = r"'(?:" + _KV_ESC + r"|[^'\\\n])*(?:'|(?=\n)|$)"
-_KV_CLOSED = re.compile(r'"(?:\\[^\n]|[^"\\\n])*"|\'(?:\\[^\n]|[^\'\\\n])*\'')
+_KV_ESC = r"\\(?:[^\r\n]|(?=[\r\n])|$)"
+_KV_DQ = r'"(?:' + _KV_ESC + r'|[^"\\\r\n])*(?:"|(?=[\r\n])|$)'
+_KV_SQ = r"'(?:" + _KV_ESC + r"|[^'\\\r\n])*(?:'|(?=[\r\n])|$)"
+_KV_CLOSED = re.compile(r'"(?:\\[^\r\n]|[^"\\\r\n])*"|\'(?:\\[^\r\n]|[^\'\\\r\n])*\'')
 _KV_PART = r"(?:" + _KV_DQ + "|" + _KV_SQ + r"|[^\s\"'])"
 # The value grammar of every secret pattern below: one shell-like word.
 _KV_WORD = _KV_PART + "+"

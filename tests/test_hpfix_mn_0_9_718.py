@@ -76,6 +76,9 @@ class RedactionPropertyTests(unittest.TestCase):
                     self.assertFalse([t for t in ("SE", "C", "RET") if t in rest.replace(key, "")], out)
                     self.assertTrue(out.endswith(" next"), out)
 
+    def test_a_crlf_line_end_stays(self):
+        self.assertEqual(redact_secret_text('password="abc\r\nnext'), "password=REDACTED\r\nnext")
+
     def test_counts_and_ordinary_names_stay(self):
         for text in ["max_tokens=5", "prompt_tokens: 10", "token_count=3", "secretary=bob", "token budget: 3"]:
             with self.subTest(text=text):
