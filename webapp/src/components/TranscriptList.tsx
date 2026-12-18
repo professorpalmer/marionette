@@ -1,3 +1,4 @@
+import { moveProcessToBackground } from "../lib/processes";
 import { SwarmLinkSessionContext, useOpenSwarmJob } from '../lib/useOpenSwarmJob';
 import { captureSessionViewport, sessionViewportOffset, type TranscriptViewportHandle } from "./conversation/sessionViewport";
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useSyncExternalStore, useMemo, memo, forwardRef, type ReactNode } from "react";
@@ -28,7 +29,6 @@ import {
   openAgentImage,
   openAgentWorkspace,
   openAgentSpill,
-  syncAgentCommandOutput,
   isExternalUrl,
   looksLikeJobId,
   looksLikeSpillUri,
@@ -76,7 +76,6 @@ import {
   toolVerb,
   isRedundantToolGoal,
   workFoldLabel,
-  workedForLabel,
   resolveSealedWorkMs,
   turnSpanMs,
   maxKnown,
@@ -204,6 +203,12 @@ export type Card = {
   kind?: string;
   /** Stable provider tool call id (tool_prep promotion / reload). */
   call_id?: string;
+  /**
+   * Tool event of a Cursor-native transport (a hint with a lifecycle status,
+   * no action_start). Such an event can come after the final answer it
+   * belongs above. A host tool call never has this mark.
+   */
+  native_tool?: true;
   /** run_parallel parent goals (hydrated from display / action_start). */
   goals?: string[];
   /** Nested sanitized worker actions (never stdout/args). */
@@ -446,13 +451,7 @@ export type GroupedItem =
     }
   | { kind: "verification"; passed: boolean; output?: string; cmd?: string }
   | { kind: "turn_terminal"; id?: string; cause: string; state: string; text: string }
-  | { kind: "activity_group"; items: ActivityItem[] }
-  | { kind: "turn_work"; rows: TurnWorkRow[]; endTs?: number };
-
-/** One row inside a sealed turn's Worked for fold: a tool group or said prose. */
-type TurnWorkRow =
-  | { kind: "activity_group"; items: ActivityItem[] }
-  | { kind: "msg"; msg: Msg };
+  | { kind: "activity_group"; items: ActivityItem[] };
 
 type ActivityItem =
   | { kind: "card"; card: Card }
@@ -602,165 +601,25 @@ function VaultCiteChip({
 }
 
 
-/**
- * Assistants that belong inside the investigation fold for this turn.
- *
- * Fold workerStream / isPlan / channel=progress plus legacy native updates
- * with structural tool provenance. Spoken assistant prose (the white streamed
- * answer) stays a top-level Bubble after seal — never reparented merely because
- * a later card or swarm exists.
- *
- * Open-loop absorption applies ONLY to the current turn — the span after
- * the last user message. Prior turns use the sealed rule for foldable
- * narration that still has later investigation activity. Without that
- * scope, a live turn would re-fold every historical finale into its
- * Explored group, then peel those finales back out on seal.
- */
-function isPlanOrProgressAssistant(msg: Msg): boolean {
-  return Boolean(msg.isPlan) || msg.channel === "progress";
-}
-
-/** Activity-strip narration only — never spoken assistant prose. */
-function isFoldableAssistantNarration(msg: Msg): boolean {
-  return Boolean(msg.workerStream) || isPlanOrProgressAssistant(msg);
-}
-
-function isOperatorProgressBoundary(item: Item): boolean {
-  return (
-    (item.kind === "msg" && item.msg.role === "user")
-    || item.kind === "command_approval"
-    || item.kind === "secret_request"
-    || item.kind === "auth_failure"
-    || item.kind === "pending_review"
-    || item.kind === "session_note"
-    || item.kind === "steer"
-    || item.kind === "turn_terminal"
-  );
-}
-
 /** Live/final answer stays a top-level Bubble — never absorbed into ActivityGroup. */
 export function isLiveAnswerAssistant(msg: Msg): boolean {
-  if (isFoldableAssistantNarration(msg)) return false;
+  if (msg.workerStream) return false;
   if (msg.channel === "answer") return true;
   return msg.streaming === true;
 }
 
-type LaterActivity = {
-  laterCardOrSwarm: boolean;
-  laterThinking: boolean;
-  laterAssistant: boolean;
-};
-
-/**
- * One reverse pass: for each index, the activity after it up to the next
- * operator boundary (`later`), and whether any investigation activity
- * follows it anywhere (`activityFrom`). Grouping runs on every streamed
- * token, so per-message forward scans made it quadratic in transcript length.
- */
-function investigationTables(items: Item[]): { later: LaterActivity[]; activityFrom: boolean[] } {
-  const n = items.length;
-  const later: LaterActivity[] = new Array(n);
-  const activityFrom: boolean[] = new Array(n + 1);
-  activityFrom[n] = false;
-  let acc: LaterActivity = { laterCardOrSwarm: false, laterThinking: false, laterAssistant: false };
-  for (let j = n - 1; j >= 0; j--) {
-    later[j] = acc;
-    const row = items[j];
-    const investigation = row.kind === "card" || row.kind === "thinking"
-      || row.kind === "swarm_result" || row.kind === "swarm_pending";
-    activityFrom[j] = investigation || activityFrom[j + 1];
-    if (isOperatorProgressBoundary(row)) {
-      acc = { laterCardOrSwarm: false, laterThinking: false, laterAssistant: false };
-    } else {
-      acc = {
-        laterCardOrSwarm: acc.laterCardOrSwarm || row.kind === "card" || row.kind === "swarm_result" || row.kind === "swarm_pending",
-        laterThinking: acc.laterThinking || row.kind === "thinking",
-        laterAssistant: acc.laterAssistant || (row.kind === "msg" && row.msg.role === "assistant"),
-      };
-    }
-  }
-  return { later, activityFrom };
+/** Tool work in a group: reasoning does not share a group with it. */
+function isToolWork(item: ActivityItem): boolean {
+  return item.kind === "card" || item.kind === "swarm_result" || item.kind === "swarm_pending" || item.kind === "msg";
 }
 
-export function collectIntermediateAssistantItems(
-  items: Item[],
-  agentLoopOpen: boolean,
-): Set<Item> {
-  const intermediateItems = new Set<Item>();
-  let lastUserIdx = -1;
-  for (let i = 0; i < items.length; i++) {
-    const row = items[i];
-    if (row.kind === "msg" && row.msg.role === "user") lastUserIdx = i;
-  }
-  const currentTurnStart = lastUserIdx >= 0 ? lastUserIdx + 1 : 0;
-
-  const { later: laterByIndex, activityFrom } = investigationTables(items);
-  let turnStart = 0;
-  let seenCardInTurn = false;
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (item.kind === "msg" && item.msg.role === "user") {
-      turnStart = i + 1;
-      seenCardInTurn = false;
-      continue;
-    }
-    // Card-before-this-row within the turn; read before counting row i.
-    const seenCardBefore = seenCardInTurn;
-    if (item.kind === "card") seenCardInTurn = true;
-    if (item.kind !== "msg" || item.msg.role !== "assistant") continue;
-
-    // Only narration tagged as plan/progress (or a worker stream) folds; it
-    // is foldable from its first paint. Plain prose is never re-filed into a
-    // fold after it painted as a Bubble, even when a tool card follows it:
-    // that read as an answer flashing and then vanishing into the collapse.
-    if (!isFoldableAssistantNarration(item.msg)) continue;
-
-    // workerStream always belongs in the activity strip (open or sealed).
-    // ActivityGroup renders them via Bubble's capped ticker (not muted
-    // <pre>) when the fold is open — never force-open for them.
-    if (item.msg.workerStream) {
-      intermediateItems.add(item);
-      continue;
-    }
-
-    const foldActivity = activityFrom[turnStart];
-
-    // Open-loop absorption is current-turn only (see docstring).
-    const openAbsorb = agentLoopOpen && i >= currentTurnStart;
-    if (openAbsorb && (foldActivity || item.msg.streaming === true)) {
-      intermediateItems.add(item);
-      continue;
-    }
-
-    const later = laterByIndex[i];
-
-    if (!seenCardBefore) {
-      // Sealed pre-tool sticky outside — except explicit plan/progress
-      // narration, which folds into the investigation when tools/swarm/
-      // thinking follow (Cursor-like chrome; final answers stay standalone).
-      if (later.laterCardOrSwarm || later.laterThinking) {
-        intermediateItems.add(item);
-      }
-      continue;
-    }
-    // Sealed / prior turns: fold plan/progress when investigation still
-    // continues after it. A later tool/swarm_result always counts. Later
-    // thinking alone is not enough (Cursor late-reasoning after a true finale
-    // must not bury the answer inside Explored) — but thinking PLUS a later
-    // assistant means planning→Thought→answer, so the planning line folds.
-    if (later.laterCardOrSwarm || (later.laterThinking && later.laterAssistant)) {
-      intermediateItems.add(item);
-    }
-  }
-  return intermediateItems;
-}
-
-export function groupAgentActivity(items: Item[], intermediateItems: Set<Item>): GroupedItem[] {
+export function groupAgentActivity(items: Item[]): GroupedItem[] {
   // The feed is a conversation, not an event log. Top-level painted rows are
-  // msg / question (command_approval, secret_request) / file (pending_review) /
-  // activity strip. Thinking, tools, swarm, checkpoint, verify, compaction,
-  // gates, and auto receipts fold into that strip. Surfaces do not reclassify
-  // after first paint.
+  // each message of the pilot / question (command_approval, secret_request) /
+  // file (pending_review) / reasoning / tool group, in stream order. Tools,
+  // swarm, checkpoint, verify, gates, and auto receipts between two messages
+  // are one tool group. Reasoning is its own row at its place. Surfaces do
+  // not reclassify after first paint, and a sealed turn keeps the live order.
   const grouped: GroupedItem[] = [];
   let currentGroup: ActivityItem[] = [];
   let terminalSwarmItems: ActivityItem[] = [];
@@ -782,6 +641,24 @@ export function groupAgentActivity(items: Item[], intermediateItems: Set<Item>):
   };
 
   const pushActivity = (item: ActivityItem) => {
+    if (item.kind === "thinking") {
+      // Reasoning after tool work starts a new row below the tool group.
+      if (currentGroup.some(isToolWork) || terminalSwarmItems.length > 0) flush();
+    } else if (isToolWork(item)) {
+      // Tool work after reasoning: the reasoning row ends at its last
+      // thought. Chips after it (restore point, CodeGraph) go with the tools.
+      let lastThought = -1;
+      for (let k = currentGroup.length - 1; k >= 0; k--) {
+        if (currentGroup[k].kind === "thinking") {
+          lastThought = k;
+          break;
+        }
+      }
+      if (lastThought >= 0) {
+        grouped.push({ kind: "activity_group", items: currentGroup.slice(0, lastThought + 1) });
+        currentGroup = currentGroup.slice(lastThought + 1);
+      }
+    }
     currentGroup.push(item);
   };
 
@@ -821,9 +698,10 @@ export function groupAgentActivity(items: Item[], intermediateItems: Set<Item>):
         pushActivity(item);
         continue;
       }
-      // Explicit plan/progress and structurally proven legacy native updates
-      // fold into the investigation box. Ordinary/final prose stays standalone.
-      if (item.msg.role === "assistant" && intermediateItems.has(item)) {
+      // A worker's stream preview is the only assistant row of the tool
+      // group. Each message of the pilot (answer, progress, plan) stays a
+      // top-level row at its place.
+      if (item.msg.role === "assistant" && item.msg.workerStream) {
         pushActivity(item);
       } else {
         flush();
@@ -886,7 +764,6 @@ export function groupAgentActivity(items: Item[], intermediateItems: Set<Item>):
       flush();
       grouped.push(item);
     } else if (item.kind === "card" || item.kind === "thinking" || item.kind === "codegraph_context" || item.kind === "vault_cite") {
-      // Cards, reasoning, codegraph/vault chips: all collect into the one box.
       pushActivity(item);
     }
   }
@@ -899,75 +776,6 @@ export function groupAgentActivity(items: Item[], intermediateItems: Set<Item>):
  *  (the parent's wake turn answers it). */
 function isTurnStartRow(row: GroupedItem): boolean {
   return (row.kind === "msg" && row.msg.role === "user") || row.kind === "session_note";
-}
-
-/**
- * One finished turn: everything but the final answer goes under one Worked
- * for fold (Cursor). The final answer is the last assistant message of the
- * turn and paints below the fold. An explicit `channel: "answer"` message
- * and operator rows (questions, steers, reviews, terminal chips) stay top
- * level and split the fold. A lone tool group is its own Worked for fold.
- */
-function wrapTurnSpan(span: GroupedItem[]): GroupedItem[] {
-  // A terminal row (Stop, interrupt, failure) means the turn has no single
-  // answer: its last prose is often a "let me also..." line, so no prose folds
-  // and rows keep stream order.
-  const unfinished = span.some((row) => row.kind === "turn_terminal");
-  let finalIdx = -1;
-  for (let k = span.length - 1; k >= 0 && !unfinished; k--) {
-    const row = span[k];
-    if (row.kind === "msg" && row.msg.role === "assistant") {
-      finalIdx = k;
-      break;
-    }
-  }
-  const out: GroupedItem[] = [];
-  let run: TurnWorkRow[] = [];
-  let heldFinal: GroupedItem | null = null;
-  // A steer (a user message sent while the turn worked) and a compaction
-  // divider must not split the turn's one Worked for fold, and must stay
-  // visible, so they paint after the fold and before the final answer.
-  let heldEvents: GroupedItem[] = [];
-  const closeRun = () => {
-    const groups = run.filter((row) => row.kind === "activity_group").length;
-    if (groups > 0 && run.length >= 2) {
-      // The busy clock runs until the final answer, so the saved time of
-      // that answer ends the turn's work after a reload.
-      const endTs = heldFinal?.kind === "msg" ? heldFinal.msg.ts : undefined;
-      out.push({ kind: "turn_work", rows: run, ...(endTs != null ? { endTs } : {}) });
-    } else {
-      out.push(...run);
-    }
-    run = [];
-    out.push(...heldEvents);
-    heldEvents = [];
-    if (heldFinal) {
-      out.push(heldFinal);
-      heldFinal = null;
-    }
-  };
-  span.forEach((row, k) => {
-    if (k === finalIdx) {
-      heldFinal = row;
-      return;
-    }
-    if (row.kind === "activity_group") {
-      run.push(row);
-      return;
-    }
-    if (row.kind === "msg" && row.msg.role === "assistant" && row.msg.channel !== "answer" && !unfinished) {
-      run.push({ kind: "msg", msg: row.msg });
-      return;
-    }
-    if ((row.kind === "steer" || row.kind === "compaction") && !unfinished) {
-      heldEvents.push(row);
-      return;
-    }
-    closeRun();
-    out.push(row);
-  });
-  closeRun();
-  return out;
 }
 
 /**
@@ -1030,13 +838,12 @@ export function turnChanges(span: GroupedItem[]): TurnChangesItem | null {
 }
 
 /**
- * Wrap each finished turn in its Worked for fold, and close a turn that
- * wrote files with its changed-files footer. The live turn (the span after
- * the last user message while the agent loop is open) stays in stream
- * order: prose, Explored group, prose, Exploring group. Only the newest
- * footer offers Undo, and only while no turn is open.
+ * Close each finished turn that wrote files with its changed-files footer.
+ * A finished turn keeps the stream order of the live turn: message, tool
+ * group, message, tool group, final answer. Only the newest footer offers
+ * Undo, and only while no turn is open.
  */
-export function wrapSealedTurns(grouped: GroupedItem[], liveTurnOpen: boolean): GroupedItem[] {
+export function closeSealedTurns(grouped: GroupedItem[], liveTurnOpen: boolean): GroupedItem[] {
   const out: GroupedItem[] = [];
   let lastChanges = -1;
   let i = 0;
@@ -1049,9 +856,8 @@ export function wrapSealedTurns(grouped: GroupedItem[], liveTurnOpen: boolean): 
     let j = i;
     while (j < grouped.length && !isTurnStartRow(grouped[j])) j += 1;
     const span = grouped.slice(i, j);
-    if (j === grouped.length && liveTurnOpen) out.push(...span);
-    else {
-      out.push(...wrapTurnSpan(span));
+    out.push(...span);
+    if (j < grouped.length || !liveTurnOpen) {
       const changes = turnChanges(span);
       if (changes) {
         lastChanges = out.length;
@@ -1077,7 +883,6 @@ function msgItemPaints(msg: Msg): boolean {
 function groupedItemPaints(it: GroupedItem): boolean {
   if (it.kind === "msg") return msgItemPaints(it.msg);
   if (it.kind === "activity_group") return it.items.length > 0;
-  if (it.kind === "turn_work") return it.rows.length > 0;
   return true;
 }
 
@@ -1090,8 +895,7 @@ const paintableCountCache = new WeakMap<readonly Item[], number>();
 export function countPaintableTranscriptItems(items: Item[]): number {
   const cached = paintableCountCache.get(items);
   if (cached !== undefined) return cached;
-  const intermediateItems = collectIntermediateAssistantItems(items, false);
-  const grouped = groupAgentActivity(items, intermediateItems);
+  const grouped = groupAgentActivity(items);
   let count = 0;
   for (const row of grouped) {
     if (groupedItemPaints(row)) count += 1;
@@ -1178,15 +982,9 @@ function objKey(obj: object): string {
 // Session-prefixed keys (`sessionId::groupId`) so keep-alive panes do not
 // share open/closed prefs. clearActivityFoldPrefs() remains for tests.
 const __activityOpen = new Map<string, boolean>();
-// Last live Worked for wall-clock, keyed by groupId (or by turnWorkMemoryKey
-// for a whole turn). Prior folds must not inherit the next turn's busy timer
-// or fall back to a 1s thinking slice.
+// Last live Worked for wall-clock, keyed by groupId. Prior folds must not
+// inherit the next turn's busy timer or fall back to a 1s thinking slice.
 const __sealedWorkMs = new Map<string, number>();
-
-/** Memory key for a turn's busy clock: the turn's first tool group. */
-function turnWorkMemoryKey(sessionId: string | undefined, firstGroupCanon: string): string {
-  return sessionFoldPrefKey(sessionId, `turn:${firstGroupCanon}`);
-}
 // Reasoning expand preference (user click) survives remounts / live→idle flips.
 const __thinkingExpanded = new Map<string, boolean>();
 const __swarmDoneFoldOpen = new Map<string, boolean>();
@@ -1286,14 +1084,6 @@ export function activityFoldInvestigating(opts: {
   );
 }
 
-/** Stable id for a sealed turn's Worked for fold: its first tool group. */
-function turnWorkStableId(rows: TurnWorkRow[], fallbackIndex: number): string {
-  const first = rows.find((row) => row.kind === "activity_group");
-  return first && first.kind === "activity_group"
-    ? activityGroupStableId(first.items, fallbackIndex)
-    : `turn-${fallbackIndex}`;
-}
-
 /** Stable React key for one investigation fold. Exported for unit tests. */
 export function activityGroupStableId(items: ActivityItem[], fallbackIndex: number): string {
   // Collect durable members (thinking ids first so a live reasoning stream that
@@ -1377,8 +1167,6 @@ export function stableItemKey(it: GroupedItem, i: number): string {
       // React key keeps the index so duplicate-card corruption cannot collide;
       // ActivityGroup's groupId (open map) stays on the canon alone.
       return `${activityGroupStableId(it.items, i)}#${i}`;
-    case "turn_work":
-      return `work-${turnWorkStableId(it.rows, i)}`;
     case "swarm_result":
       return `swres-${it.job_id}`;
     case "swarm_pending":
@@ -1482,7 +1270,7 @@ const VirtualTranscriptRow = memo(
   const attachDom = shouldAttachDomMeasure(item, feedSettled);
   const remasureNow = paintedLive || shouldRemeasureImmediately(item);
   const measureSignal = rowMeasureSignal(item);
-  const keepMeasure = attachDom || remasureNow || item.kind === "activity_group" || item.kind === "turn_work";
+  const keepMeasure = attachDom || remasureNow || item.kind === "activity_group";
 
   useLayoutEffect(() => {
     if (!keepMeasure) {
@@ -1836,13 +1624,10 @@ export const TranscriptList = memo(function TranscriptList({
 
   // Derived from items alone: status flips and busy-clock ticks re-render this
   // (uncompiled) component without changing the transcript.
-  const { intermediateItems, grouped } = useMemo(() => {
-    const intermediate = collectIntermediateAssistantItems(items, agentLoopOpen);
-    return {
-      intermediateItems: intermediate,
-      grouped: insertModelSwitches(wrapSealedTurns(groupAgentActivity(items, intermediate), agentLoopOpen)),
-    };
-  }, [items, agentLoopOpen]);
+  const grouped = useMemo(
+    () => insertModelSwitches(closeSealedTurns(groupAgentActivity(items), agentLoopOpen)),
+    [items, agentLoopOpen],
+  );
   const viewportKeys = useMemo(() => transcriptViewportKeys(grouped), [grouped]);
   const rowKeys = useMemo(() => transcriptRowKeys(grouped), [grouped]);
   const rawIndexByMsg = useMemo(() => {
@@ -1857,35 +1642,6 @@ export const TranscriptList = memo(function TranscriptList({
     && !grouped.slice(lastActivityGroupIdx + 1).some((row) => row.kind === "msg")
     ? lastActivityGroupIdx
     : -1;
-  const liveTurnStart = (() => {
-    for (let k = grouped.length - 1; k >= 0; k--) if (isTurnStartRow(grouped[k])) return k + 1;
-    return 0;
-  })();
-  // The current turn's busy clock is its Worked for (live, and sealed until
-  // the next prompt). Remember it so the fold keeps it after the next prompt.
-  const currentTurnWorkKey = (() => {
-    for (const row of grouped.slice(liveTurnStart)) {
-      if (row.kind === "activity_group") {
-        return turnWorkMemoryKey(sessionId, activityGroupStableId(row.items, liveTurnStart));
-      }
-      if (row.kind === "turn_work") {
-        return turnWorkMemoryKey(sessionId, turnWorkStableId(row.rows, liveTurnStart));
-      }
-    }
-    return null;
-  })();
-  useEffect(() => {
-    if (currentTurnWorkKey && busyElapsedMs != null && busyElapsedMs > 0) {
-      __sealedWorkMs.set(currentTurnWorkKey, Math.max(__sealedWorkMs.get(currentTurnWorkKey) ?? 0, busyElapsedMs));
-    }
-  }, [currentTurnWorkKey, busyElapsedMs]);
-  const rememberedTurnMs = (firstGroupCanon: string): number | null => {
-    const key = turnWorkMemoryKey(sessionId, firstGroupCanon);
-    return maxKnown(
-      __sealedWorkMs.get(key) ?? null,
-      key === currentTurnWorkKey && busyElapsedMs != null && busyElapsedMs > 0 ? busyElapsedMs : null,
-    );
-  };
   const { head: virtualGrouped, tail: liveTailGrouped, tailStartIndex } =
     partitionTranscriptLiveTail(grouped, {
       lastLiveActivityIdx: lastActivityGroupIdx,
@@ -1947,8 +1703,8 @@ export const TranscriptList = memo(function TranscriptList({
       const item = virtualGrouped[index];
       if (!item) return TRANSCRIPT_ROW_FALLBACK_PX;
       const rowId = rowKeys[index] ?? stableItemKey(item, index);
-      const folded = item.kind === "turn_work"
-        && !resolveActivityGroupOpen(sessionFoldPrefKey(sessionId, `work:${turnWorkStableId(item.rows, index)}`));
+      const folded = item.kind === "activity_group"
+        && !resolveActivityGroupOpen(sessionFoldPrefKey(sessionId, activityGroupStableId(item.items, index)));
       return rowHeightCache.estimateRowHeight(item, rowId, feedInnerWidth, { folded });
     },
     overscan: FEED_VIRTUAL_OVERSCAN,
@@ -2076,7 +1832,6 @@ export const TranscriptList = memo(function TranscriptList({
         }
       }
       const isFirstInRun = !prevMsg || prevMsg.role !== "assistant";
-      const isIntermediate = intermediateItems.has(it as Item);
 
       const onEdit = it.msg.role === "user" ? () => onEditMessage(rawIdx, it.msg.text, it.msg.id) : undefined;
       const isEditing = editingIndex === rawIdx;
@@ -2092,7 +1847,6 @@ export const TranscriptList = memo(function TranscriptList({
           key={key}
           msg={it.msg}
           showLabel={it.msg.role === "assistant" ? isFirstInRun : false}
-          isIntermediate={isIntermediate}
           onExecutePlan={(planText) => onExecutePlan(planText)}
           onEdit={onEdit}
           isEditing={isEditing}
@@ -2184,7 +1938,7 @@ export const TranscriptList = memo(function TranscriptList({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openAgentCommand(it.command, { id: it.command, run: false });
+                  openAgentCommand(it.command, { id: it.command, run: false, notRun: true });
                 }}
                 title="Reveal command"
                 className="block mt-0.5 max-w-full text-left text-ui-10 text-accent/80 hover:underline underline-offset-2 font-mono truncate bg-transparent border-0 p-0 cursor-pointer"
@@ -2227,7 +1981,7 @@ export const TranscriptList = memo(function TranscriptList({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openAgentCommand(it.command, { id: it.command, run: false });
+                  openAgentCommand(it.command, { id: it.command, run: false, notRun: true });
                 }}
                 title="Reveal command"
                 className="mt-2 block w-full max-h-28 overflow-auto rounded border border-edge bg-panel/60 p-2 font-mono text-ui-10.5 text-accent/85 hover:underline underline-offset-2 whitespace-pre-wrap break-all select-text text-left cursor-pointer"
@@ -2477,54 +2231,17 @@ export const TranscriptList = memo(function TranscriptList({
         </div>
       );
     } else if (it.kind === "activity_group") {
-      const canon = activityGroupStableId(it.items, i);
-      const inLiveTurn = agentLoopOpen && i >= liveTurnStart;
       return (
         <ActivityGroup
           key={key}
-          groupId={sessionFoldPrefKey(sessionId, canon)}
+          groupId={sessionFoldPrefKey(sessionId, activityGroupStableId(it.items, i))}
           items={it.items}
           isLiveFold={i === liveFoldIdx}
           loopOpen={i === liveFoldIdx}
           pausePoint={pausePoint && i === liveFoldIdx}
           busyElapsedMs={i === liveFoldIdx ? busyElapsedMs : null}
-          sealedTitle={inLiveTurn ? "explored" : "worked"}
-          rememberedTurnMs={rememberedTurnMs(canon)}
           modelLabel={i === liveFoldIdx ? modelLabel : null}
           onToggleCard={(card) => onSetCard(card.id, { open: !card.open })}
-        />
-      );
-    } else if (it.kind === "turn_work") {
-      const canon = turnWorkStableId(it.rows, i);
-      return (
-        <TurnWorkFold
-          key={key}
-          foldId={sessionFoldPrefKey(sessionId, `work:${canon}`)}
-          rows={it.rows}
-          endTs={it.endTs}
-          rememberedMs={rememberedTurnMs(canon)}
-          renderRow={(row, k) => {
-            if (row.kind === "msg") {
-              return (
-                <Bubble
-                  key={row.msg.id || objKey(row.msg)}
-                  msg={row.msg}
-                  showLabel={false}
-                  onImageClick={(url) => onImageClick(url)}
-                />
-              );
-            }
-            const rowCanon = activityGroupStableId(row.items, k);
-            return (
-              <ActivityGroup
-                key={rowCanon}
-                groupId={sessionFoldPrefKey(sessionId, rowCanon)}
-                items={row.items}
-                sealedTitle="explored"
-                onToggleCard={(card) => onSetCard(card.id, { open: !card.open })}
-              />
-            );
-          }}
         />
       );
     }
@@ -2787,8 +2504,6 @@ function ActivityGroup({
   pausePoint: pausePointProp,
   isLiveFold: isLiveFoldProp,
   busyElapsedMs: busyElapsedMsProp,
-  sealedTitle: sealedTitleProp,
-  rememberedTurnMs: rememberedTurnMsProp,
   modelLabel: modelLabelProp,
 }: {
   items: ActivityItem[];
@@ -2805,20 +2520,10 @@ function ActivityGroup({
   isLiveFold?: boolean;
   /** Wall-clock ms for the live busy turn — seeds Worked for when sealing. */
   busyElapsedMs?: number | null;
-  /**
-   * Sealed headline: "worked" (Worked for {duration}) when this group is the
-   * whole turn; "explored" (Explored {counts}) when prose or other groups of
-   * the same turn sit beside it.
-   */
-  sealedTitle?: "worked" | "explored";
-  /** The turn's remembered busy clock, for a group that is the whole turn. */
-  rememberedTurnMs?: number | null;
   /** Pilot model the live line names while the turn waits on it. */
   modelLabel?: string | null;
 }) {
   const modelLabel = modelLabelProp ?? "";
-  const sealedTitle = sealedTitleProp ?? "worked";
-  const rememberedTurnMs = rememberedTurnMsProp ?? null;
   const loopOpen = loopOpenProp ?? false;
   const pausePoint = pausePointProp ?? false;
   const isLiveFold = isLiveFoldProp ?? false;
@@ -2951,6 +2656,11 @@ function ActivityGroup({
       output: String(liveLineCard?.result?.output || ""),
       run: false,
     })
+    : undefined;
+  // A running command can leave the turn and keep running (Claude Code's
+  // "run in background"). The backend resolves the card id to the job.
+  const liveLineBackground = liveLineTarget && liveLineCard?.running
+    ? () => moveProcessToBackground(liveLineTarget.id)
     : undefined;
   const isLiveLineCard = (card: Card) =>
     liveLineCard != null && (card === liveLineCard || (Boolean(card.id) && card.id === liveLineCard.id));
@@ -3127,7 +2837,7 @@ function ActivityGroup({
       fromItems: maxKnown(activityWorkDurationMs(items), turnSpanMs(items)),
       busyElapsedMs,
       isLiveFold,
-      rememberedMs: maxKnown(__sealedWorkMs.get(groupId) ?? null, rememberedTurnMs),
+      rememberedMs: __sealedWorkMs.get(groupId) ?? null,
       hasVisibleWork: actionCount > 0 || thinkingItems.length > 0,
     });
     if (rememberMs != null) __sealedWorkMs.set(groupId, rememberMs);
@@ -3140,15 +2850,10 @@ function ActivityGroup({
       return workFoldLabel({ live: true, headline: stepHeadline });
     }
     if (!isLiveFold && durableJobRunning) return "job still running";
-    if (sealedTitle === "explored" && (stepCount > 0 || thinkingItems.length > 0)) {
-      // A sealed fold whose swarm still runs keeps the live verb for it.
-      return stepCount > 0 ? activityHeadline(headlineSteps, swarmPendingRunning) : thoughtFoldLabel({ durationMs: activityWorkDurationMs(items) });
-    }
-    // Sealed turn: Cursor-style Worked for {duration} — not Explored counts.
-    if (actionCount > 0 || thinkingItems.length > 0 || swarmResults.length > 0 || swarmPendingItems.length > 0) {
-      if (actionCount === 0 && thinkingItems.length === 0 && swarmSteps.length > 0) {
-        return activityHeadline(swarmSteps, swarmPendingRunning);
-      }
+    // A sealed fold whose swarm still runs keeps the live verb for it.
+    if (stepCount > 0) return activityHeadline(headlineSteps, swarmPendingRunning);
+    if (thinkingItems.length > 0) return thoughtFoldLabel({ durationMs: activityWorkDurationMs(items) });
+    if (swarmResults.length > 0 || swarmPendingItems.length > 0) {
       return workFoldLabel({ live: false, durationMs: sealedWorkMs });
     }
     if (telemetryItems.length > 0 && actionCount === 0 && thinkingItems.length === 0) {
@@ -3194,11 +2899,9 @@ function ActivityGroup({
     return null;
   }
 
-  // A sealed reasoning-only group beside prose would read "Thought" over a
-  // "Thought" row. The row alone is the group. A whole-turn group keeps its
-  // Worked for clock, and a live group keeps its node as cards append.
+  // A sealed reasoning-only group would read "Thought" over a "Thought" row.
+  // The row alone is the group.
   const reasoningOnly = !investigating
-    && sealedTitle === "explored"
     && thinkingItems.length > 0
     && actionCount === 0
     && narrationMsgs.length === 0
@@ -3223,8 +2926,22 @@ function ActivityGroup({
     );
   }
 
+  // A sealed group of one tool call is the row of that call: "Ran pytest -q"
+  // says more than "Ran 1 command" in the same space. A worker card keeps
+  // its fold: the fold opens the worker's own tool rows.
+  const loneCard = !investigating && !durableJobRunning && items.length === 1 && items[0].kind === "card"
+    ? items[0].card
+    : null;
+  if (loneCard && nestedRows.length === 0) {
+    return (
+      <div className="my-0.5 w-full" ref={foldRootRef} data-testid="activity-fold">
+        <ActionCard card={loneCard} onToggle={() => onToggleCard(loneCard)} />
+      </div>
+    );
+  }
+
   return (
-    <div className="my-0.5 w-full" ref={foldRootRef} data-testid="activity-fold" data-worked-for={!investigating ? "1" : undefined}>
+    <div className="my-0.5 w-full" ref={foldRootRef} data-testid="activity-fold">
       <FoldHeader
         label={quietSummary}
         title={foldTitle}
@@ -3287,7 +3004,7 @@ function ActivityGroup({
         </div>
       )}
       {liveLineShown ? (
-        <LiveActivityLine text={liveLine.text} timed={liveLine.modelWait} onOpen={liveLineOpen} />
+        <LiveActivityLine text={liveLine.text} timed={liveLine.modelWait} onOpen={liveLineOpen} onBackground={liveLineBackground} />
       ) : null}
       {/* A closed live fold still shows the workers of its running swarm. */}
       {investigating && !open
@@ -3351,7 +3068,13 @@ function FoldHeader({
  * below while the old one rolls up and out (the wheel), and the live text
  * shimmers. Reduced motion shows the swap without movement (index.css).
  */
-function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed?: boolean; onOpen?: () => void }) {
+function LiveActivityLine({ text, timed = false, onOpen, onBackground }: {
+  text: string;
+  timed?: boolean;
+  onOpen?: () => void;
+  onBackground?: () => Promise<unknown>;
+}) {
+  const [moving, setMoving] = useState(false);
   const [lines, setLines] = useState<{ current: string; previous: string | null; turn: number; swapping: boolean; since: number }>(
     () => ({ current: text, previous: null, turn: 0, swapping: false, since: Date.now() }),
   );
@@ -3372,8 +3095,8 @@ function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed
     }, WHEEL_SWAP_MS);
     return () => window.clearTimeout(id);
   }, [lines.turn, lines.swapping]);
-  return (
-    <div className="live-wheel text-ui-12 font-sans" data-testid="live-activity-line" role="status" aria-live="polite">
+  const wheel = (
+    <div className={`live-wheel text-ui-12 font-sans${onBackground ? " flex-1 min-w-0" : ""}`} data-testid="live-activity-line" role="status" aria-live="polite">
       {lines.previous != null ? (
         <span key={`out-${lines.turn}`} className="live-wheel-out text-faint/70" aria-hidden>
           {lines.previous}
@@ -3396,6 +3119,27 @@ function LiveActivityLine({ text, timed = false, onOpen }: { text: string; timed
         ) : lines.current}
         {elapsed ? <span className="tabular-nums" data-testid="live-activity-elapsed"> · {elapsed}</span> : null}
       </span>
+    </div>
+  );
+  if (!onBackground) return wheel;
+  return (
+    <div className="flex items-center">
+      {wheel}
+      <button
+        type="button"
+        disabled={moving}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setMoving(true);
+          onBackground().catch(() => undefined).finally(() => setMoving(false));
+        }}
+        title="Keep this command running and let the pilot continue"
+        className="ml-2 shrink-0 bg-transparent border-0 p-0 text-ui-10.5 text-faint underline-offset-2 hover:text-muted hover:underline disabled:opacity-40 disabled:cursor-default focus:outline-none focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent"
+        data-testid="live-activity-background"
+      >
+        {moving ? "Moving..." : "Run in background"}
+      </button>
     </div>
   );
 }
@@ -3422,55 +3166,6 @@ const RUN_CONFIRM_MS = 4000;
 
 /** Drop the outgoing line just after the 200ms base swap in index.css ends. */
 const WHEEL_SWAP_MS = 220;
-
-/**
- * A finished turn's Worked for fold. Everything the turn did except its final
- * answer sits here in stream order: said prose and Explored groups.
- */
-function TurnWorkFold({
-  foldId,
-  rows,
-  endTs,
-  rememberedMs,
-  renderRow,
-}: {
-  foldId: string;
-  rows: TurnWorkRow[];
-  endTs?: number;
-  rememberedMs: number | null;
-  renderRow: (row: TurnWorkRow, index: number) => ReactNode;
-}) {
-  const [open, setOpen] = useState(() => resolveActivityGroupOpen(foldId));
-  const rootRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    requestFeedRowRemeasure(rootRef.current);
-  }, [open]);
-  const items = rows.flatMap((row) => (row.kind === "activity_group" ? row.items : []));
-  const fromItems = maxKnown(activityWorkDurationMs(items), turnSpanMs(items, endTs));
-  const durationMs = maxKnown(fromItems, rememberedMs) ?? 1000;
-  return (
-    <div className="my-0.5 w-full" ref={rootRef} data-testid="turn-work-fold" data-worked-for="1">
-      <FoldHeader
-        label={workedForLabel(durationMs)}
-        open={open}
-        live={false}
-        onToggle={() => {
-          setOpen((v) => {
-            const next = !v;
-            __activityOpen.set(foldId, next);
-            return next;
-          });
-        }}
-      />
-      {open && (
-        <div className="flex flex-col gap-1 mt-1 w-full">
-          {rows.map((row, k) => renderRow(row, k))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 
 /** Collapsed swarm-lifecycle receipts. Expand shows one SwarmPendingPill per job. */
 function SwarmDoneFold({
@@ -4394,10 +4089,10 @@ function Bubble({
         <span className="text-ui-10 uppercase tracking-wider text-faint px-0.5 select-none font-semibold mt-1">pilot</span>
       )}
       <div className={`transcript-msg-body select-text font-normal text-[0.8125rem] leading-[1.7] break-words min-w-0 max-w-[95%] py-0.5 w-full relative pr-14 ${isIntermediate ? "text-txt/75" : "text-txt/95"}`}>
-        {/* Plan/progress stays ordinary text; final answers keep Markdown
-            so code fences / lists render for the user-facing reply.
+        {/* A plan stays ordinary text. Answers and progress messages keep
+            Markdown so code spans, fences and lists render.
             Explicit font-normal: spoken body must not inherit semibold from chrome. */}
-        {isPlanOrProgressAssistant(msg) ? (
+        {msg.isPlan ? (
           <pre className="whitespace-pre-wrap font-sans font-normal text-[0.8125rem] leading-[1.7] m-0">
             {normalizePlainTextNarration(displayedText)}
           </pre>
@@ -4530,7 +4225,7 @@ function ActionCard({
   const commandRevealOutput = String(card.result?.output || "");
 
   // Bind this card's process id the way Hermes keys background terminals
-  // by procId, then keep an open mirror in sync as output grows.
+  // by procId, so command links in chat and the Processes pane find it.
   useEffect(() => {
     if (linkKind !== "command" || !commandRevealId || !goalValue) return;
     if (commandJobId && commandCardId && commandJobId !== commandCardId) {
@@ -4542,7 +4237,6 @@ function ActionCard({
       output: commandRevealOutput,
       state: isErr ? "failed" : effectivelyRunning ? "running" : "done",
     });
-    if (commandRevealOutput) syncAgentCommandOutput(commandRevealId, commandRevealOutput);
   }, [commandCardId, commandJobId, commandRevealId, commandRevealOutput, effectivelyRunning, goalValue, isErr, linkKind]);
 
   const openCommandReveal = (command: string) => {

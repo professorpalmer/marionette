@@ -8,6 +8,7 @@ export type RightPaneTabId =
   | "git"
   | "worktrees"
   | "terminal"
+  | "processes"
   | "browser"
   | "settings"
   | "checkpoints"
@@ -32,6 +33,7 @@ export const DEFAULT_RIGHT_PANE_TAB_VISIBILITY: RightPaneTabVisibility = {
   git: true,
   worktrees: false,
   terminal: true,
+  processes: true,
   browser: true,
   settings: true,
   checkpoints: false,

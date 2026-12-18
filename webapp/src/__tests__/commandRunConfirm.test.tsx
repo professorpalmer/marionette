@@ -36,7 +36,6 @@ function renderCommand(command: string) {
       onExecutePlan={vi.fn()}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: /Worked for/ }));
   return screen.getByTestId("command-run");
 }
 

@@ -660,8 +660,14 @@ def _run_registered_command_job(
             )
         return
 
+    from harness import command_live
     from harness.command_policy import background_command_timeout, run_cancellable
 
+    timeout = background_command_timeout()
+    live = command_live.register(_new_live_command(
+        session, job_id, command, cwd,
+        mode=command_live.BACKGROUND, cancel_event=cancel_event, timeout=timeout,
+    ))
     output = ""
     exit_code = -1
     run_status = "error"
@@ -670,10 +676,12 @@ def _run_registered_command_job(
             output, exit_code, run_status = run_cancellable(
                 command,
                 cwd=cwd,
-                timeout=background_command_timeout(),
+                timeout=timeout,
                 cancel_event=cancel_event,
+                live=live,
             )
         except Exception as exc:
+            live.finish("failed", -1)
             finish = getattr(session, "_finish_command_job", None)
             if callable(finish):
                 finish(
@@ -684,47 +692,186 @@ def _run_registered_command_job(
                     output="",
                 )
             return
-
-        if run_status in ("success", None, ""):
-            run_status = "ok"
-        # Map run_cancellable status onto durable job states.
-        if run_status == "ok":
-            terminal = "completed" if exit_code == 0 else "failed"
-        elif run_status in COMMAND_TERMINAL_STATES:
-            terminal = run_status
-        elif run_status == "error":
-            terminal = "failed"
-        else:
-            terminal = "failed"
-
-        # Cooperative cancel may have already terminalized the row.
-        if getattr(session, "_local_job_cancelled", lambda _jid: False)(job_id):
-            terminal = "cancelled"
-
-        bounded_output, spill_meta = _bound_or_spill_output(
-            session,
-            job_id,
-            output if isinstance(output, str) else str(output or ""),
-        )
-        finish = getattr(session, "_finish_command_job", None)
-        if callable(finish):
-            finish(
-                job_id,
-                status=terminal,
-                summary=_terminal_summary(terminal, exit_code, bounded_output),
-                exit_code=int(exit_code) if exit_code is not None else -1,
-                output=bounded_output,
-                spill_uri=spill_meta.get("spill_uri") or "",
-                spill_path=spill_meta.get("spill_path") or "",
-                output_chars=int(spill_meta.get("output_chars") or len(bounded_output)),
-                output_preview=spill_meta.get("output_preview") or "",
-                run_status=run_status,
-            )
+        live.finish(_live_state(run_status, exit_code), exit_code)
+        _settle_background_run(session, job_id, output, exit_code, run_status)
     finally:
         try:
             reap_tmp_marionette_worktrees(command)
         except Exception:
             pass
+
+
+def _live_state(run_status: str, exit_code: Any) -> str:
+    """The state word the process list shows for a finished run."""
+    if run_status in ("ok", "success", None, ""):
+        return "completed" if exit_code == 0 else "failed"
+    if run_status in COMMAND_TERMINAL_STATES:
+        return str(run_status)
+    return "failed"
+
+
+def _new_live_command(
+    session: Any,
+    job_id: str,
+    command: str,
+    cwd: str,
+    *,
+    mode: str,
+    cancel_event: Any,
+    timeout: Any,
+    background_owner: Any = None,
+    background_timeout: Any = None,
+) -> Any:
+    from harness.command_live import LiveCommand
+
+    row = lookup_command_job(session, job_id) or {}
+    return LiveCommand(
+        job_id,
+        session_id=str(row.get("session_id") or getattr(session, "harness_session_id", "") or ""),
+        action_id=str(row.get("action_id") or ""),
+        command_preview=str(row.get("command_preview") or secret_free_command_preview(command)),
+        cwd=cwd,
+        mode=mode,
+        cancel_event=cancel_event,
+        timeout=timeout,
+        background_owner=background_owner,
+        background_timeout=background_timeout,
+    )
+
+
+def _settle_background_run(
+    session: Any,
+    job_id: str,
+    output: Any,
+    exit_code: Any,
+    run_status: Any,
+) -> None:
+    """Persist the one terminal receipt of a run that ended in the background."""
+    if run_status in ("success", None, ""):
+        run_status = "ok"
+    terminal = _live_state(run_status, exit_code)
+    # Cooperative cancel may have already terminalized the row.
+    if getattr(session, "_local_job_cancelled", lambda _jid: False)(job_id):
+        terminal = "cancelled"
+
+    bounded_output, spill_meta = _bound_or_spill_output(
+        session,
+        job_id,
+        output if isinstance(output, str) else str(output or ""),
+    )
+    finish = getattr(session, "_finish_command_job", None)
+    if callable(finish):
+        finish(
+            job_id,
+            status=terminal,
+            summary=_terminal_summary(terminal, exit_code, bounded_output),
+            exit_code=int(exit_code) if exit_code is not None else -1,
+            output=bounded_output,
+            spill_uri=spill_meta.get("spill_uri") or "",
+            spill_path=spill_meta.get("spill_path") or "",
+            output_chars=int(spill_meta.get("output_chars") or len(bounded_output)),
+            output_preview=spill_meta.get("output_preview") or "",
+            run_status=run_status,
+        )
+
+
+def run_live_foreground(
+    session: Any,
+    job_id: str,
+    *,
+    command: str,
+    cwd: str,
+    timeout: Any,
+    cancel_event: Any,
+    reap_commands: tuple = (),
+) -> tuple:
+    """Run a foreground command that the user can move to the background.
+
+    The process runs on its own thread and writes to a ``LiveCommand``. This
+    thread waits. Returns ``(result, live)``: ``result`` is the
+    ``run_cancellable`` tuple, or None when the command moved to the
+    background. After a move the runner thread owns the rest: it persists the
+    terminal receipt, releases the launch claim and reaps temp worktrees.
+    """
+    from harness import command_live
+    from harness.command_policy import background_command_timeout, run_cancellable
+
+    cancels = getattr(session, "_local_job_cancels", None)
+    job_cancel = cancels.get(job_id) if isinstance(cancels, dict) else None
+    live = command_live.register(_new_live_command(
+        session, job_id, command, cwd,
+        mode=command_live.FOREGROUND,
+        cancel_event=cancel_event,
+        timeout=timeout,
+        background_owner=job_cancel,
+        background_timeout=background_command_timeout(),
+    ))
+    box: Dict[str, Any] = {}
+
+    def body() -> None:
+        try:
+            box["result"] = run_cancellable(
+                command, cwd=cwd, timeout=timeout, cancel_event=cancel_event, live=live,
+            )
+        except Exception as exc:
+            box["result"] = (f"Failed to execute command: {exc}", -1, "error")
+        output, exit_code, run_status = box["result"]
+        mode = live.finish(_live_state(run_status, exit_code), exit_code)
+        if mode != command_live.BACKGROUND:
+            return
+        try:
+            _settle_background_run(session, job_id, output, exit_code, run_status)
+        finally:
+            release_command_job_launch(session, job_id)
+            for cmd in reap_commands:
+                try:
+                    reap_tmp_marionette_worktrees(cmd)
+                except Exception:
+                    pass
+
+    short = str(job_id or "").rsplit("-", 1)[-1] or "cmd"
+    threading.Thread(target=body, daemon=True, name=f"pmh-fg-{short}").start()
+    while True:
+        live.changed.wait()
+        live.changed.clear()
+        if live.mode == command_live.BACKGROUND:
+            return None, live
+        if live.state != command_live.RUNNING:
+            return box["result"], live
+
+
+def move_command_to_background(job_id: str) -> Dict[str, Any]:
+    """Ask a running foreground command to continue as a background job.
+
+    ``job_id`` can also be the action id of the command card.
+    """
+    from harness import command_live
+
+    live = command_live.find(job_id)
+    if live is None:
+        return {"ok": False, "error": "not_found"}
+    if not live.request_background():
+        return {"ok": False, "error": "not_movable", **live.summary()}
+    return {"ok": True, **live.summary()}
+
+
+def backgrounded_receipt(session: Any, job_id: str) -> Dict[str, Any]:
+    """The tool result the pilot gets when the user moved its command away."""
+    receipt = build_pending_receipt(lookup_command_job(session, job_id) or {"id": job_id})
+    if receipt.get("status") in COMMAND_TERMINAL_STATES:
+        # The job ended before this receipt: the row has the real end.
+        receipt["moved_to_background"] = True
+        return receipt
+    receipt["status"] = "running"
+    receipt["mode"] = "background"
+    receipt["moved_to_background"] = True
+    receipt["message"] = (
+        f"The user moved this command to the background. It still runs as "
+        f"job {job_id}. Its output so far is in 'output'. You get the final "
+        f"result when the job ends: call wait, or read the job with "
+        f"search_state. Do not run the command again."
+    )
+    return receipt
 
 
 def _terminal_summary(status: str, exit_code: int, output: str) -> str:

@@ -107,17 +107,14 @@ it('accepts explicit cursor resets and reconnects without replaying already deli
   expect(harness.output).toHaveBeenCalledWith(expect.stringContaining('cursor reset'));
 });
 
-it('uses observation deadlines without a polling interval and pauses them for agent mirrors', async () => {
+it('uses observation deadlines without a polling interval', async () => {
   const interval = vi.spyOn(window, 'setInterval');
   await act(async () => { render(<TerminalPane />); });
   act(() => { harness.streams[0].data({kind:'data', id:'pty1', b64:'eA==', offset:1}); });
   expect(screen.getByText(/active output/)).toBeInTheDocument();
   act(() => { vi.advanceTimersByTime(1000); });
   expect(screen.getByText(/Terminal -- unknown/)).toBeInTheDocument();
-  act(() => { window.dispatchEvent(new CustomEvent('harness-open-agent-terminal', {detail:{id:'agent1', command:'echo test'}})); });
-  const timers = vi.getTimerCount();
   act(() => { vi.advanceTimersByTime(10000); });
-  expect(vi.getTimerCount()).toBe(timers);
   expect(interval).not.toHaveBeenCalled();
   interval.mockRestore();
 });

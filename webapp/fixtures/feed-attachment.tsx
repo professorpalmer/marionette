@@ -51,6 +51,7 @@ window.fetch = withEndpointDiscovery(async input => {
     : path === '/api/commands' ? { commands: [] }
     : path === '/api/sessions' ? []
     : path === '/api/swarm/live' ? []
+    : path === '/api/processes' ? { processes: [] }
     : path === '/api/workspace/files' ? { files: [], folders: [] }
     : path === '/api/pilots' ? { pilots: [] }
     : path === '/api/workspace' ? { root: '', files: [], folders: [] }

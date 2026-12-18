@@ -19,11 +19,13 @@ untouched. The functions never raise.
 """
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 import re
 import shlex
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Error headers appear early; scanning further only adds false positives.
 _OUTPUT_SCAN_CHARS = 4000
@@ -243,45 +245,455 @@ _SCAN_PROGRAMS = frozenset({"grep", "egrep", "fgrep", "rg", "ag", "ack", "find",
 _RECURSIVE_BY_DEFAULT = frozenset({"rg", "ag", "ack", "find", "fd", "du"})
 _HOME_SPELLINGS = frozenset({"~", "~/", "$HOME", "$HOME/", "${HOME}", "${HOME}/"})
 _SYSTEM_ROOTS = frozenset({"/", "/Users", "/Users/", "/home", "/home/", "/Volumes", "/System", "C:\\", "C:/", "C:"})
-_SEGMENT_SPLIT = frozenset({"&&", "||", "|", ";", "&"})
+# Unquoted characters that end a simple command: ";", "&&", "|", a newline,
+# and the parentheses of a subshell or of "$(...)".
+_OPERATOR_CHARS = frozenset(";&|()\n")
+# A separator of segments in the word list of `_shell_words`.
+_SEP = None
+# Words before the real program: wrappers with their options that take a value
+# ("sudo -u root grep ..."), and shell keywords ("if grep ...", "then", "{").
+_WRAPPERS = {
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T",
+                       "--user", "--group", "--close-from", "--chdir", "--host",
+                       "--prompt", "--role", "--type", "--other-user", "--command-timeout",
+                       "-R", "--chroot"}),
+    "env": frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "time": frozenset({"-f", "-o", "--format", "--output"}),
+    "exec": frozenset({"-a"}),
+    "nohup": frozenset(),
+    "command": frozenset(),
+    **{kw: frozenset() for kw in ("if", "then", "else", "elif", "do", "while", "until", "{", "!")},
+}
+
+# Options of each scan program that take a value: short letters, long names.
+# A short cluster ends at its first value letter ("-tdocs" is -t docs).
+_GREP_LONG = frozenset({"--regexp", "--file", "--max-count", "--include", "--exclude",
+                        "--exclude-dir", "--exclude-from", "--context", "--after-context",
+                        "--before-context", "--binary-files", "--directories", "--devices",
+                        "--label", "--group-separator"})
+_RG_LONG = _GREP_LONG | frozenset({"--glob", "--iglob", "--type", "--type-not", "--threads",
+                                   "--max-columns", "--encoding", "--replace", "--max-depth",
+                                   "--maxdepth", "--max-filesize", "--pre", "--pre-glob",
+                                   "--ignore-file", "--path-separator", "--sort", "--sortr",
+                                   "--type-add", "--colors", "--context-separator",
+                                   "--field-match-separator", "--engine", "--type-clear",
+                                   "--dfa-size-limit", "--regex-size-limit",
+                                   "--hyperlink-format", "--hostname-bin"})
+_AG_LONG = _GREP_LONG | frozenset({"--depth", "--ignore", "--ignore-dir",
+                                   "--file-search-regex", "--type"})
+_OPTION_SPECS = {
+    "grep": ("efmABCdD", _GREP_LONG),
+    "egrep": ("efmABCdD", _GREP_LONG),
+    "fgrep": ("efmABCdD", _GREP_LONG),
+    "rg": ("efgtTjMErmABCd", _RG_LONG),  # rg -r is --replace
+    "ag": ("GgmABC", _AG_LONG),  # ag and ack: -r recurses, -f follows links
+    "ack": ("gmABC", _AG_LONG),
+    "fd": ("etExXjSocd", frozenset({"--type", "--extension", "--exclude", "--exec",
+                                    "--exec-batch", "--size", "--changed-within",
+                                    "--changed-before", "--owner", "--base-directory",
+                                    "--search-path", "--threads", "--max-results", "--color",
+                                    "--format", "--path-separator", "--ignore-file",
+                                    "--max-depth", "--min-depth", "--exact-depth",
+                                    "--batch-size"})),
+    "tree": ("PIoHTL", frozenset({"--filelimit", "--sort", "--timefmt", "--charset"})),
+    "ls": ("IwT", frozenset({"--ignore", "--hide", "--width", "--tabsize", "--format",
+                             "--sort", "--time-style", "--quoting-style",
+                             "--indicator-style", "--block-size", "--time"})),
+    "du": ("BtXd", frozenset({"--block-size", "--threshold", "--exclude-from", "--exclude",
+                              "--time-style", "--files0-from", "--max-depth"})),
+}
+# Every long option of GNU grep: getopt_long reads a prefix that is unique in
+# this list as the option ("--dir" is --directories; "--binary" is itself).
+_GREP_ALL_LONG = _GREP_LONG | frozenset({
+    "--basic-regexp", "--binary", "--byte-offset", "--color", "--colour", "--count",
+    "--dereference-recursive", "--extended-regexp", "--files-with-matches",
+    "--files-without-match", "--fixed-strings", "--help", "--ignore-case", "--initial-tab",
+    "--invert-match", "--line-buffered", "--line-number", "--line-regexp", "--no-filename",
+    "--no-group-separator", "--no-ignore-case", "--no-messages", "--null", "--null-data",
+    "--only-matching", "--perl-regexp", "--quiet", "--recursive", "--silent", "--text",
+    "--version", "--with-filename", "--word-regexp"})
+_GNU_GETOPT = {"grep": _GREP_ALL_LONG, "egrep": _GREP_ALL_LONG, "fgrep": _GREP_ALL_LONG}
+# Options whose value is a whole command up to ";" or the end ("fd . -x ls -d").
+_COMMAND_OPTS = {"fd": frozenset({"-x", "-X", "--exec", "--exec-batch"})}
+# Option values that are scan paths ("fd foo --search-path /").
+_PATH_OPTS = {"fd": frozenset({"--search-path", "--base-directory"})}
+# Options that give the pattern, so no operand is the pattern ("rg --files ~").
+_GREP_PATTERN_OPTS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
+_PATTERN_OPTS = {"grep": _GREP_PATTERN_OPTS, "egrep": _GREP_PATTERN_OPTS,
+                 "fgrep": _GREP_PATTERN_OPTS, "rg": _GREP_PATTERN_OPTS,
+                 "ag": frozenset({"-g"}),  # -G and --file-search-regex only filter names
+                 "ack": frozenset({"-g", "-f"}),
+                 "fd": frozenset()}  # fd [pattern] [path ...]
+# find: expression words that take one value, and the ones that run to ";" or "+".
+_FIND_VALUE = frozenset({"-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+                         "-regex", "-iregex", "-lname", "-ilname", "-type", "-xtype", "-perm",
+                         "-size", "-user", "-group", "-uid", "-gid", "-mtime", "-atime",
+                         "-ctime", "-mmin", "-amin", "-cmin", "-newer", "-anewer", "-cnewer",
+                         "-samefile", "-inum", "-links", "-fstype", "-used", "-mindepth",
+                         "-maxdepth", "-printf", "-fprint", "-fprint0", "-fls", "-context",
+                         "-regextype", "-files0-from"})
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _shell_words(command: str) -> Optional[List[Optional[str]]]:
+    """The words of a shell line, with `_SEP` where an unquoted operator ends a
+    command. Quotes and backslashes are removed as the shell removes them, so a
+    quoted ";" is a word. A redirection and its target are not words
+    ("2>&1", "~>out", "&> log"). None for an unclosed quote."""
+    out: List[Optional[str]] = []
+    word: List[str] = []
+    has_word = False
+    quoted = False  # the word has a quoted or escaped part
+    literal_home = False  # the word starts with a quoted "~" or a quoted "$"
+    drop_next = False  # the next word is the target of a redirection
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        nonlocal has_word, drop_next, quoted, literal_home
+        if has_word:
+            if drop_next:
+                drop_next = False
+            else:
+                # A quoted "~" is a folder named "~" here, not home.
+                out.append(("./" if literal_home else "") + "".join(word))
+        word.clear()
+        has_word = False
+        quoted = False
+        literal_home = False
+
+    while i < n:
+        ch = command[i]
+        if ch == "'":
+            close = command.find("'", i + 1)
+            if close < 0:
+                return None
+            text = command[i + 1:close]
+            if not word and text[:1] in ("~", "$"):
+                literal_home = True
+            word.append(text)
+            has_word = quoted = True
+            i = close + 1
+            continue
+        if ch == '"':
+            if not word and command[i + 1:i + 2] == "~":
+                literal_home = True  # "$HOME" expands in double quotes, "~" does not
+            i += 1
+            while i < n and command[i] != '"':
+                if command[i] == "\\" and i + 1 < n and command[i + 1] == "\n":
+                    i += 2  # a line continuation goes
+                    continue
+                if command[i] == "\\" and i + 1 < n and command[i + 1] in '"\\$`':
+                    i += 1
+                    if not word and command[i] == "$":
+                        literal_home = True  # "\$HOME" is a folder named $HOME
+                word.append(command[i])
+                i += 1
+            if i >= n:
+                return None
+            has_word = quoted = True
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n and command[i + 1] != "\n":
+                if not word and command[i + 1] in "~$":
+                    literal_home = True
+                word.append(command[i + 1])
+                has_word = quoted = True
+            i += 2
+            continue
+        if ch == "#" and not has_word:
+            # A comment runs to the end of the line.
+            end = command.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if ch in " \t\r":
+            flush()
+            i += 1
+            continue
+        if ch in "<>" or (ch == "&" and command[i + 1:i + 2] == ">"):
+            # A redirection: "2>" drops its descriptor number, "~>out" keeps "~".
+            if ch != "&" and has_word and not quoted and "".join(word).isdigit():
+                word.clear()
+                has_word = False
+            flush()
+            j = i + 1 if ch == "&" else i
+            while j < n and command[j] in "<>":
+                j += 1
+            if j < n and command[j] in "&|":
+                j += 1  # >& <& >|
+            drop_next = True
+            i = j
+            continue
+        if ch in _OPERATOR_CHARS:
+            flush()
+            drop_next = False
+            if not out or out[-1] is not _SEP:
+                out.append(_SEP)
+            i += 1
+            continue
+        if ch == "~" and has_word and not word:
+            literal_home = True  # ""~ is not at the start of a bare word
+        word.append(ch)
+        has_word = True
+        i += 1
+    flush()
+    return out
+
+
+def _skip_wrappers(segment: List[str], idx: int) -> int:
+    """Index of the real program after env assignments, wrappers, their options
+    and shell keywords."""
+    while True:
+        idx = idx + _skip_env_assignments(segment[idx:])
+        if idx >= len(segment):
+            return idx
+        takes_value = _WRAPPERS.get(_program_name(segment[idx]))
+        if takes_value is None:
+            return idx
+        idx += 1
+        while idx < len(segment) and segment[idx].startswith("-") and segment[idx] != "-":
+            idx += 2 if _takes_next(segment[idx], takes_value) else 1
+
+
+def _takes_next(arg: str, takes_value: frozenset) -> bool:
+    """A wrapper option word takes the next word as its value: "-u", "--user",
+    or a cluster that ends in a value letter ("-Eu")."""
+    if arg.startswith("--"):
+        return arg in takes_value
+    for j, c in enumerate(arg[1:], 1):
+        if "-" + c in takes_value:
+            return j == len(arg) - 1
+    return False
+
+
+def _parse_options(
+    program: str, args: List[str]
+) -> Tuple[List[str], List[str], List[Tuple[str, str, int]]]:
+    """The options, the operands and the option values of a scan program. Each
+    value has its name and the index of its option word in the options.
+
+    A short cluster keeps its letters up to its first value letter ("-rnA 3" is
+    "-rnA"; "-tdocs" is "-t" with the value "docs"). A real "--" ends the
+    options, also after "-e --". find: the operands are the paths before the
+    expression, and each expression word with its value is an option."""
+    if program == "find":
+        return _parse_find(args)
+    short_values, long_values = _OPTION_SPECS.get(program, ("", frozenset()))
+    command_opts = _COMMAND_OPTS.get(program, frozenset())
+    opts: List[str] = []
+    operands: List[str] = []
+    values: List[Tuple[str, str, int]] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            operands.extend(args[i:])
+            break
+        if arg in command_opts:
+            i = _skip_command(args, i)
+            continue
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            all_long = _GNU_GETOPT.get(program, frozenset())
+            if name not in all_long:
+                # getopt_long takes a unique prefix: "--dir recurse" is --directories.
+                full = [v for v in all_long if v.startswith(name)]
+                if len(full) == 1:
+                    name = full[0]
+                    arg = name + eq + value
+            opts.append(arg)
+            if eq:
+                values.append((name, value, len(opts) - 1))
+            elif arg in long_values:
+                values.append((arg, args[i] if i < len(args) else "", len(opts) - 1))
+                i += 1
+            continue
+        if arg.startswith("-") and arg != "-":
+            letters = ""
+            for j, c in enumerate(arg[1:], 1):
+                if "-" + c in command_opts:
+                    i = _skip_command(args, i)  # "fd -Hx cmd ;": the rest is its command
+                    break
+                letters += c
+                if c in short_values:
+                    if j == len(arg) - 1:
+                        values.append(("-" + c, args[i] if i < len(args) else "", len(opts)))
+                        i += 1  # the value is the next word
+                    else:
+                        values.append(("-" + c, arg[j + 1:], len(opts)))
+                    break
+            opts.append("-" + letters)
+            continue
+        operands.append(arg)
+    return opts, operands, values
+
+
+def _skip_command(args: List[str], i: int) -> int:
+    """The index after the command of an option such as fd -x: it runs to ";"."""
+    while i < len(args) and args[i] != ";":
+        i += 1
+    return i + 1
+
+
+def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str, int]]]:
+    """find [-H|-L|-P|-D x|-O n] PATH... EXPRESSION: the paths end at the first
+    "-", "(" or "!" word."""
+    opts: List[str] = []
+    paths: List[str] = []
+    i = 0
+    while i < len(args) and (args[i] in ("-H", "-L", "-P", "-D") or args[i].startswith("-O")):
+        opts.append(args[i])
+        i += 2 if args[i] == "-D" else 1
+    while i < len(args) and not args[i].startswith(("-", "(", "!")):
+        paths.append(args[i])
+        i += 1
+    values: List[Tuple[str, str, int]] = []
+    while i < len(args):
+        word = args[i]
+        i += 1
+        if word in _FIND_EXEC:
+            while i < len(args) and args[i] not in (";", "+"):
+                i += 1
+            i += 1
+            continue
+        opts.append(word)
+        if word in _FIND_VALUE:
+            values.append((word, args[i] if i < len(args) else "", len(opts) - 1))
+            i += 1
+    return opts, paths, values
+
+
+def _short_letters(opts: List[str]) -> str:
+    return "".join(o[1:] for o in opts if o.startswith("-") and not o.startswith("--"))
+
+
+def _scan_targets(program: str, args: List[str]) -> List[str]:
+    """The path words of a scan: for a pattern program, not the pattern."""
+    opts, operands, values = _parse_options(program, args)
+    path_opts = _PATH_OPTS.get(program, frozenset())
+    extra = [v for name, v, _ in values if name in path_opts]
+    pattern_opts = _PATTERN_OPTS.get(program)
+    if pattern_opts is None:
+        return operands + extra
+    names = {o.split("=", 1)[0] for o in opts if o.startswith("--")}
+    names |= {"-" + c for c in _short_letters(opts)}
+    return (operands if names & pattern_opts else operands[1:]) + extra
+
+
+def _path_key(token: str, home: str) -> str:
+    """One spelling of a path for the root check: home words expand, "." and
+    ".." and extra slashes go, a drive path uses "/", and case folds (macOS and
+    Windows paths ignore case). "~/.", "$HOME//" and "c:\\" match "~", "$HOME", "C:/"."""
+    path = token
+    for word in ("${HOME}", "$HOME", "~"):
+        if home and (path == word or path.startswith(word + "/")):
+            path = home + path[len(word):]
+            break
+    if re.match(r"^[A-Za-z]:", path):
+        # ntpath keeps the drive: "C:/.." and "C:\\Users\\..\\.." are "C:\\".
+        path = ntpath.normpath(path).replace("\\", "/").rstrip("/")
+    else:
+        path = re.sub(r"^/+", "/", posixpath.normpath(path))
+    return path.casefold()
 
 
 def _broad_target(token: str, home: str) -> bool:
-    if token in _HOME_SPELLINGS or token in _SYSTEM_ROOTS:
-        return True
-    if home and token.rstrip("/\\") == home.rstrip("/\\"):
-        return True
-    return False
+    key = _path_key(token, home)
+    roots = {_path_key(r, home) for r in _SYSTEM_ROOTS}
+    if home:
+        roots.add(_path_key(home, home))
+        # The folder of all homes: /Users, /home, C:\Users ("~/..").
+        roots.add(_path_key(home + "/..", home))
+    else:
+        roots.update(_path_key(h, "") for h in _HOME_SPELLINGS)  # no home: the words
+    return key in roots
 
 
 def _scan_is_bounded(program: str, args: List[str]) -> bool:
+    opts, _, _ = _parse_options(program, args)
     if program == "find":
-        return "-maxdepth" in args
+        return "-maxdepth" in opts
+    letters = _short_letters(opts)
+    longs = [o for o in opts if o.startswith("--")]
     if program == "du":
-        return any(
-            a in ("--summarize", "--max-depth") or a.startswith("--max-depth=")
-            or (a.startswith("-") and not a.startswith("--") and ("s" in a or "d" in a))
-            for a in args
+        return "s" in letters or "d" in letters or any(
+            o.startswith(("--summarize", "--max-depth")) for o in longs
         )
+    if program == "ag":
+        return any(o.startswith("--depth") for o in longs)  # --depth 2 or --depth=2
     if program == "tree":
-        return "-L" in args
+        return "L" in letters  # -L 2, -L2, -aL 2
     if program in ("rg", "fd"):
-        return any(a in ("--max-depth", "-d") or a.startswith("--max-depth=") for a in args)
+        return "d" in letters or any(
+            o.startswith(("--max-depth", "--maxdepth", "--exact-depth")) for o in longs
+        )
     return False
+
+
+# Long options that recurse, with the shortest prefix that getopt_long reads
+# as each (no other option of the program shares it).
+_RECURSIVE_LONG = {
+    "grep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "egrep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "fgrep": (("--recursive", 5), ("--dereference-recursive", 5)),
+    "ls": (("--recursive", 5),),
+}
+
+
+# Long options that are options of their own and a prefix of another
+# ("ls --dereference" is not "--dereference-recursive").
+_OWN_LONG = _GREP_ALL_LONG | frozenset({"--dereference", "--dereference-command-line",
+                                        "--directory", "--dired"})
+
+
+def _long_prefix(opt: str, name: str, least: int) -> bool:
+    """getopt_long takes a unique prefix of a long option: "--recursiv" is
+    "--recursive". `least` is the shortest prefix that no other option shares.
+    An exact option name of its own is that option, not a prefix."""
+    word = opt.split("=", 1)[0]
+    if word != name and word in _OWN_LONG:
+        return False
+    return len(word) >= least and name.startswith(word)
+
+
+def _grep_recurses(
+    opts: List[str], values: List[Tuple[str, str, int]], longs: tuple
+) -> bool:
+    """grep: -r is "-d recurse", so the last directories action wins
+    ("grep -r -d skip" does not recurse)."""
+    value_at = {pos: value for _, value, pos in values}
+    recurse = False
+    for pos, opt in enumerate(opts):
+        if opt.startswith("--"):
+            if any(_long_prefix(opt, name, least) for name, least in longs):
+                recurse = True
+            elif _long_prefix(opt, "--directories", 4):
+                recurse = value_at.get(pos) == "recurse"
+            continue
+        for c in opt[1:]:
+            if c in "rR":
+                recurse = True
+            elif c == "d":
+                recurse = value_at.get(pos) == "recurse"
+    return recurse
 
 
 def _is_recursive(program: str, args: List[str]) -> bool:
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
+    opts, _, values = _parse_options(program, args)
+    longs = _RECURSIVE_LONG.get(program, ())
+    if program in ("grep", "egrep", "fgrep"):
+        return _grep_recurses(opts, values, longs)
+    letters = _short_letters(opts)
+    if program == "ls" and ("d" in letters or any(_long_prefix(o, "--directory", 5) for o in opts)):
+        return False  # ls -Rd lists the folder itself
+    if any(_long_prefix(o, name, least) for o in opts for name, least in longs):
+        return True
     flag = "r" if program in ("grep", "egrep", "fgrep") else "R"
-    for a in args:
-        if a in ("--recursive", "--dereference-recursive"):
-            return True
-        if a.startswith("-") and not a.startswith("--") and (
-            flag in a[1:] or (program != "ls" and "R" in a[1:])
-        ):
-            return True
-    return False
+    return flag in letters or (program != "ls" and "R" in letters)
 
 
 def unbounded_scan_reason(command: str) -> Optional[str]:
@@ -292,30 +704,31 @@ def unbounded_scan_reason(command: str) -> Optional[str]:
     output, and hits from other projects. A recursive scan program aimed at a
     home or system root, with no depth bound, is never the scoped search a
     workspace task needs. Never raises.
+
+    Contract: a speed guard that fails open, not a security boundary. It reads
+    the shell forms and the options of the scan programs that the tables above
+    name. A form that it does not model gives None, and the command runs under
+    its normal time limit. It must not refuse a scoped command.
     """
-    try:
-        tokens = shlex.split(command or "", posix=True)
-    except ValueError:
+    words = _shell_words(command or "")
+    if words is None:
         return None
     home = os.path.expanduser("~")
     segment: List[str] = []
-    for token in tokens + [";"]:
-        if token not in _SEGMENT_SPLIT:
-            segment.append(token)
+    for word in words + [_SEP]:
+        if word is not _SEP:
+            segment.append(word)
             continue
-        idx = _skip_env_assignments(segment)
+        idx = _skip_wrappers(segment, 0)
         if idx < len(segment):
             program = _program_name(segment[idx])
-            if program in ("sudo", "nice", "time", "command") and idx + 1 < len(segment):
-                idx += 1
-                program = _program_name(segment[idx])
             args = segment[idx + 1:]
             if (
                 program in _SCAN_PROGRAMS
                 and _is_recursive(program, args)
                 and not _scan_is_bounded(program, args)
             ):
-                target = next((a for a in args if _broad_target(a, home)), None)
+                target = next((a for a in _scan_targets(program, args) if _broad_target(a, home)), None)
                 if target is not None:
                     return f"{program} recursively over {target}"
         segment = []

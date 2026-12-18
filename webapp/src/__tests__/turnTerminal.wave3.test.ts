@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "../components/TranscriptList";
 import {
-  collectIntermediateAssistantItems,
+  groupAgentActivity,
   isLiveAnswerAssistant,
   stableItemKey,
 } from "../components/TranscriptList";
@@ -307,7 +307,10 @@ describe("Wave 3: session switch onto running B never flashes Send", () => {
   });
 });
 
-describe("Wave 3: live answer stays outside the investigation fold", () => {
+describe("Wave 3: live answer stays outside the tool groups", () => {
+  const topLevel = (items: Item[], item: Item) =>
+    groupAgentActivity(items).some((row) => row.kind === "msg" && item.kind === "msg" && row.msg === item.msg);
+
   it("does not absorb a tool-free streaming answer", () => {
     const live: Item = {
       kind: "msg",
@@ -315,9 +318,7 @@ describe("Wave 3: live answer stays outside the investigation fold", () => {
     };
     const items: Item[] = [msg("user", "do it"), live];
     expect(isLiveAnswerAssistant(live.msg)).toBe(true);
-    const absorbed = collectIntermediateAssistantItems(items, true);
-    expect(absorbed.has(live)).toBe(false);
-    expect(collectIntermediateAssistantItems(items, false).has(live)).toBe(false);
+    expect(topLevel(items, live)).toBe(true);
   });
 
   it("does not remount a live answer when the turn settles", () => {
@@ -346,13 +347,13 @@ describe("Wave 3: live answer stays outside the investigation fold", () => {
       },
       answer,
     ];
-    expect(collectIntermediateAssistantItems(items, true).has(answer)).toBe(false);
+    expect(topLevel(items, answer)).toBe(true);
     const sealed: Item = {
       kind: "msg",
       msg: { ...answer.msg, streaming: false },
     };
     const after: Item[] = [...items.slice(0, -1), sealed];
-    expect(collectIntermediateAssistantItems(after, false).has(sealed)).toBe(false);
+    expect(topLevel(after, sealed)).toBe(true);
   });
 
   it("keeps sealed untyped prose standalone when a later native card follows", () => {
@@ -389,8 +390,7 @@ describe("Wave 3: live answer stays outside the investigation fold", () => {
       },
     ];
     expect(isLiveAnswerAssistant(spoken.msg)).toBe(false);
-    expect(collectIntermediateAssistantItems(items, true).has(spoken)).toBe(false);
-    expect(collectIntermediateAssistantItems(items, false).has(spoken)).toBe(false);
+    expect(topLevel(items, spoken)).toBe(true);
   });
 });
 

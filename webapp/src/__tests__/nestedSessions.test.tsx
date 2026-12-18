@@ -14,9 +14,8 @@ import { parseSessionNote, plainReport, SessionNoteRow } from "../components/con
 import { appendSessionNote } from "../components/conversation/streamApply";
 import { SWITCH_SESSION_EVENT } from "../lib/sessionNav";
 import {
-  collectIntermediateAssistantItems,
   groupAgentActivity,
-  wrapSealedTurns,
+  closeSealedTurns,
   type GroupedItem,
   type Item,
 } from "../components/TranscriptList";
@@ -181,8 +180,7 @@ describe("the parent's wake turn", () => {
       card("b"),
       { kind: "msg", msg: { role: "assistant", text: "Checked the branch." } },
     ];
-    const grouped = groupAgentActivity(items, collectIntermediateAssistantItems(items, false));
-    expect(wrapSealedTurns(grouped, false).map(label)).toEqual([
+    expect(closeSealedTurns(groupAgentActivity(items), false).map(label)).toEqual([
       "user:start two children", "activity_group", "assistant:Both started.",
       "session_note", "activity_group", "assistant:Checked the branch.",
     ].map((x) => (x === "activity_group" ? "fold[1]" : x)));

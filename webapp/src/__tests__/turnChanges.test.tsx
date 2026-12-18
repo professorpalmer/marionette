@@ -66,7 +66,7 @@ beforeEach(() => restoreCheckpoint.mockReset());
 describe("edit row diff", () => {
   it("shows the line counts on the row and the patch when open", () => {
     renderItems(turn("fix it", "cp1", [editCard("e1", "src/calc.py", 3, 1, true)]));
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edited 1 file/ }));
     const counts = screen.getAllByTestId("edit-diff-counts")[0];
     expect(counts.textContent).toBe("+3-1");
     const patch = screen.getByTestId("edit-diff-patch");
@@ -91,7 +91,7 @@ describe("edit row body", () => {
       artifacts: [{ type: "file", headline: "edited src/calc.py: replaced 16 chars -> 16 chars" }],
     };
     renderItems(turn("fix it", "cp1", [card]));
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edited 1 file/ }));
     const body = screen.getByTestId("edit-diff-patch").parentElement!;
     expect(body.textContent).toContain("+new line");
     expect(body.textContent).not.toContain("/work/proj");

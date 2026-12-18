@@ -77,7 +77,7 @@ describe("columnRowKind presentation union (v0.9.319)", () => {
 });
 
 describe("groupAgentActivity union collapse (v0.9.319)", () => {
-  it("folds thinking, cards, checkpoint, verify, and swarm into activity strips", () => {
+  it("puts cards, checkpoint, verify, and swarm into tool groups and reasoning in its own row", () => {
     const items: Item[] = [
       card,
       { kind: "checkpoint", id: "ck1", label: "before tools", trigger: "manual" },
@@ -102,19 +102,13 @@ describe("groupAgentActivity union collapse (v0.9.319)", () => {
       },
     ];
 
-    const grouped = groupAgentActivity(items, new Set());
-    expect(grouped).toHaveLength(1);
-    expect(grouped[0].kind).toBe("activity_group");
-    expect(columnRowKind(grouped[0]!)).toBe("activity");
-    expect(activityInnerKinds(grouped[0]!)).toEqual([
-      "card",
-      "checkpoint",
-      "thinking",
-      "quality_gate",
-      "verifying",
-      "verification",
-      "swarm_pending",
-      "swarm_result",
+    const grouped = groupAgentActivity(items);
+    // Reasoning is its own row between the tool runs on both sides of it.
+    expect(grouped.map((row) => columnRowKind(row))).toEqual(["activity", "activity", "activity"]);
+    expect(grouped.map((row) => activityInnerKinds(row))).toEqual([
+      ["card", "checkpoint"],
+      ["thinking"],
+      ["quality_gate", "verifying", "verification", "swarm_pending", "swarm_result"],
     ]);
     expect(grouped.some((row) => row.kind === "swarm_result")).toBe(false);
   });
@@ -125,7 +119,7 @@ describe("groupAgentActivity union collapse (v0.9.319)", () => {
       card,
       { kind: "msg", msg: { role: "assistant", text: "Updated the path." } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(columnRowKinds(grouped)).toEqual(["msg", "activity", "msg"]);
   });
 
@@ -155,7 +149,7 @@ describe("groupAgentActivity union collapse (v0.9.319)", () => {
         status: "pending",
       },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(columnRowKinds(grouped)).toEqual(["activity", "question", "question"]);
   });
 
@@ -164,7 +158,7 @@ describe("groupAgentActivity union collapse (v0.9.319)", () => {
       card,
       { kind: "pending_review", id: "rev-1", summary: "2 files held" },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(columnRowKinds(grouped)).toEqual(["activity", "file"]);
   });
 
@@ -185,7 +179,7 @@ describe("groupAgentActivity union collapse (v0.9.319)", () => {
       },
       { kind: "msg", msg: { role: "assistant", text: "Found the regression." } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(columnRowKinds(grouped)).toEqual(["msg", "activity", "msg"]);
     if (grouped[1]?.kind !== "activity_group") return;
     expect(grouped[1].items.map((item) => item.kind)).toEqual([

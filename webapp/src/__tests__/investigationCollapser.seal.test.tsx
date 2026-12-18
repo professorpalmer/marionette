@@ -70,9 +70,9 @@ describe("prior investigation fold stays sealed on new prompt", () => {
       <TranscriptList {...listProps(turn1, { turnOpen: false, status: "idle" })} />,
     );
 
-    expect(screen.getByText(/Worked for/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/Investigating/i)).toBeNull();
-    // Sealed fold starts collapsed — inner thinking is not mounted.
+    // The Thought row starts collapsed — its text is not mounted.
     expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
 
     const afterNewPrompt: Item[] = [
@@ -85,8 +85,8 @@ describe("prior investigation fold stays sealed on new prompt", () => {
       />,
     );
 
-    // Prior fold must stay Worked for / collapsed while busy with no turn-2 tools.
-    expect(screen.getByText(/Worked for/i)).toBeTruthy();
+    // The prior group stays Explored / collapsed while busy with no turn-2 tools.
+    expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/Investigating/i)).toBeNull();
     expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
 
@@ -112,43 +112,12 @@ describe("prior investigation fold stays sealed on new prompt", () => {
     );
 
     expect(screen.getByText(/Exploring/i)).toBeTruthy();
-    expect(screen.getByText(/Worked for/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
     // Prior fold still sealed (collapsed); only the live fold is active.
     expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
   });
 
-  it("keeps Worked for wall-clock on a prior fold when the next prompt starts", () => {
-    const turn1: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "Hello, Bonsai!" } },
-      { kind: "thinking", text: "greeting", id: "th-bonsai-1" },
-      { kind: "msg", msg: { role: "assistant", text: "Hey! Bonsai here." } },
-    ];
-    const wall = 6 * 60_000 + 22_000;
-
-    const { rerender } = render(
-      <TranscriptList
-        {...listProps(turn1, {
-          turnOpen: false,
-          status: "idle",
-          busyElapsedMs: wall,
-        })}
-      />,
-    );
-    expect(screen.getByRole("button", { name: /Worked for 6m 22s/i })).toBeTruthy();
-
-    rerender(
-      <TranscriptList
-        {...listProps(
-          [...turn1, { kind: "msg", msg: { role: "user", text: "What is a hashmap?" } }],
-          { turnOpen: true, status: "thinking", busyElapsedMs: 1000 },
-        )}
-      />,
-    );
-    expect(screen.getByRole("button", { name: /Worked for 6m 22s/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Worked for 1s/i })).toBeNull();
-  });
-
-  it("does not let an early thinking slice replace the remembered wall-clock", () => {
+  it("keeps the reasoning time on a prior Thought row when the next prompt starts", () => {
     const turn1: Item[] = [
       { kind: "msg", msg: { role: "user", text: "What is a hashmap?" } },
       { kind: "thinking", text: "hashmap plan", id: "th-bonsai-2", duration_ms: 1000 },
@@ -165,7 +134,9 @@ describe("prior investigation fold stays sealed on new prompt", () => {
         })}
       />,
     );
-    expect(screen.getByRole("button", { name: /Worked for 6m 22s/i })).toBeTruthy();
+    // The row shows the time of the reasoning, not the busy clock of the turn.
+    expect(screen.getByRole("button", { name: /^Thought 1s$/i })).toBeTruthy();
+    expect(screen.queryByText(/Worked for/i)).toBeNull();
 
     rerender(
       <TranscriptList
@@ -175,8 +146,8 @@ describe("prior investigation fold stays sealed on new prompt", () => {
         )}
       />,
     );
-    expect(screen.getByRole("button", { name: /Worked for 6m 22s/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Worked for 1s/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Thought 1s$/i })).toBeTruthy();
+    expect(screen.queryByText(/Worked for/i)).toBeNull();
   });
 });
 
@@ -209,8 +180,8 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
       />,
     );
 
-    // Pause-point: the turn is not finished, so its tool group reads Explored
-    // (Worked for comes at seal) and the footer owns Still working.
+    // Pause-point: the tool group reads Explored and the footer owns Still
+    // working.
     expect(screen.getByText(/Explored/i)).toBeTruthy();
     expect(screen.queryByText(/Exploring/i)).toBeNull();
     expect(screen.queryByText(/Worked for/i)).toBeNull();
@@ -240,17 +211,18 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
         })}
       />,
     );
-    // Stream order: the tool group, the spoken prose, then the live swarm
-    // fold below it. The live fold's own chrome is the busy cue.
+    // Stream order: the Thought row, the tool group, the spoken prose, then
+    // the live swarm fold below it. The live fold's own chrome is the busy cue.
     const folds = screen.getAllByTestId("activity-fold");
-    expect(folds).toHaveLength(2);
-    expect(folds[1].textContent).toMatch(/Running 1 swarm/);
+    expect(folds.map((fold) => fold.textContent)).toEqual([
+      expect.stringMatching(/^Thought/), expect.stringMatching(/Explored 2 files/), expect.stringMatching(/Running 1 swarm/),
+    ]);
     const prose = screen.getByText(/Workers flying — validating when they land/i);
-    expect(folds[0].compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(prose.compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(folds[1].compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(prose.compareDocumentPosition(folds[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("keeps Worked for on the same busy clock as Still working while a swarm holds", () => {
+  it("names the tools and the swarm of the group after a swarm hold ends", () => {
     const shortSlice: Item[] = [
       { kind: "msg", msg: { role: "user", text: "can u pick back up? use astra workers" } },
       {
@@ -291,8 +263,7 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
       />,
     );
     expect(screen.getByText(/Still working/i)).toBeTruthy();
-    // The swarm lands and the turn seals: Worked for is the busy clock, not
-    // the 7s of recorded slices.
+    // The swarm lands and the turn ends: the rows keep their place.
     rerender(
       <TranscriptList
         {...listProps(shortSlice, {
@@ -302,11 +273,12 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
         })}
       />,
     );
-    expect(screen.getByRole("button", { name: /Worked for 11m 22s/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Worked for 7s/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Thought 2s$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Ran 1 command, 1 swarm/i })).toBeTruthy();
+    expect(screen.queryByText(/Worked for/i)).toBeNull();
   });
 
-  it("holdSwarmAwait with active pilot turn keeps mid-turn Investigating, not sealed Worked for", () => {
+  it("holdSwarmAwait with active pilot turn keeps mid-turn Investigating, not a sealed group", () => {
     const midTurnItems: Item[] = [
       { kind: "msg", msg: { role: "user", text: "check auth while workers run" } },
       { kind: "thinking", text: "reading auth handlers", id: "th-mid" },
@@ -406,7 +378,7 @@ describe("prior fold does not stay Exploring after steer flush", () => {
     };
   }
 
-  it("stale running / swarm_pending in the prior fold stay Worked for while the live fold investigates", () => {
+  it("stale running / swarm_pending in the prior fold stay sealed while the live fold investigates", () => {
     const items: Item[] = [
       { kind: "msg", msg: { role: "user", text: "do the work" } },
       runningCard("stale-card", "auth.ts"),
@@ -543,7 +515,6 @@ describe("prior fold does not stay Exploring after steer flush", () => {
     render(
       <TranscriptList {...listProps(items, { turnOpen: false, status: "idle" })} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
     fireEvent.click(screen.getByRole("button", { name: /Thought/i }));
     expect(screen.getAllByText(phrase)).toHaveLength(1);
   });

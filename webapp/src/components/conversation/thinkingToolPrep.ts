@@ -447,16 +447,23 @@ function isSealedFinalAssistant(it: Item): boolean {
 }
 
 /**
- * Hydrate/replay cleanup only: move investigation rows (tool cards, reasoning,
- * tool_prep chrome) that landed after a trailing sealed final-looking
- * assistant to just before that assistant — preserving their relative order.
+ * Hydrate/replay cleanup only: move investigation rows (Cursor-native tool
+ * cards, reasoning, tool_prep chrome) that landed after a trailing sealed
+ * final-looking assistant to just before that assistant — preserving their
+ * relative order. A turn with a host tool call below that assistant keeps
+ * its order.
  *
  * Must NOT run on the live streaming path. Mid-turn application is strictly
  * append-only; reordering already-rendered items causes visible jumps once
  * surfaces are identity-keyed. Call only from end-of-turn / hydrate cleanup
  * that cannot fire while a turn is still streaming.
+ *
+ * `stopped`: the turn ends with a terminal chip (Stop, a failure, a dirty
+ * end). Reasoning after the message then came after it (a host pilot stopped
+ * while it thought), so it stays in stream order. A turn_terminal row after
+ * the message means the same on reload. Late native tool cards still move.
  */
-export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
+export function hoistCardsBeforeTrailingFinals(items: Item[], opts?: { stopped?: boolean }): Item[] {
   let turnStart = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
@@ -482,16 +489,20 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
   if (finalIdx < 0) return items;
   if (!isSealedFinalAssistant(items[finalIdx])) return items;
 
-  let investigationAfter = false;
+  let nativeAfter = false;
+  let thinkingAfter = false;
+  let stopped = Boolean(opts?.stopped);
   for (let j = finalIdx + 1; j < items.length; j++) {
     const later = items[j];
     if (later.kind === "msg" && later.msg.role === "user") break;
-    if (later.kind === "card" || later.kind === "thinking") {
-      investigationAfter = true;
-      break;
-    }
+    // A host tool call below a message ran after that message: the turn
+    // stopped (Stop, failure, step limit) before a later message came.
+    if (later.kind === "card" && !later.card.native_tool) return items;
+    if (later.kind === "card") nativeAfter = true;
+    if (later.kind === "thinking") thinkingAfter = true;
+    if (later.kind === "turn_terminal") stopped = true;
   }
-  if (!investigationAfter) return items;
+  if (!nativeAfter && (stopped || !thinkingAfter)) return items;
 
   const head = items.slice(0, finalIdx);
   const finalItem = items[finalIdx];
@@ -504,7 +515,7 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
       tail.push(...items.slice(j));
       break;
     }
-    if (it.kind === "card" || it.kind === "thinking") {
+    if (it.kind === "card" || (it.kind === "thinking" && !stopped)) {
       hoist.push(it);
     } else if (it.kind === "tool_prep") {
       // Keep every trailing tool_prep in relative order (not just the last).
@@ -526,12 +537,16 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
 /**
  * Insert index for a new tool/prep card.
  *
- * Default is append (chronological). Cursor CLI/ACP often flushes a sealed
- * final-looking answer before buffered tool_call events — slot the new card
- * immediately before that trailing finale (scanning past already-late
- * cards/thinking) so Explored does not render under the summary.
+ * Default is append (chronological): a host tool hint (no lifecycle status)
+ * comes in stream order, so a message that announces a step stays above the
+ * tools of that step. Cursor CLI/ACP often flushes a sealed final-looking
+ * answer before its buffered tool_call events, and each of those events has
+ * a lifecycle status — slot such a card immediately before that trailing
+ * finale (scanning past already-late cards/thinking) so Explored does not
+ * render under the summary.
  */
-function toolPrepInsertIndex(items: Item[], turnStart: number): number {
+function toolPrepInsertIndex(items: Item[], turnStart: number, lateLifecycle: boolean): number {
+  if (!lateLifecycle) return items.length;
   for (let i = items.length - 1; i >= turnStart; i--) {
     const it = items[i];
     if (it.kind === "msg" && it.msg.role === "user") break;
@@ -644,6 +659,7 @@ export function upsertToolPrep(
     // Stamp stable call identity on create so late completed/failed prep and
     // action_result can patch this row (or its promoted durable successor).
     ...(callId ? { call_id: callId } : {}),
+    ...(status ? { native_tool: true as const } : {}),
     running: !done,
     open: false,
     ...(status === "failed" ? { result: { error: "failed" } } : {}),
@@ -678,7 +694,7 @@ export function upsertToolPrep(
     }
     return withToolPrepChrome(
       next,
-      toolPrepInsertIndex(next, turnStart),
+      toolPrepInsertIndex(next, turnStart, status !== ""),
       { kind: "card" as const, card },
       kind,
     );
@@ -719,7 +735,7 @@ export function upsertToolPrep(
   }
   return withToolPrepChrome(
     next,
-    toolPrepInsertIndex(next, turnStart),
+    toolPrepInsertIndex(next, turnStart, status !== ""),
     { kind: "card" as const, card: legacyCard },
     kind,
   );

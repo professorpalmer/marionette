@@ -73,6 +73,7 @@ from .send_loop_phases import (
     finalize_assistant_turn,
     native_tools_blocked,
     record_provider_dispatch_error_receipt,
+    place_step_prose,
     record_step_reasoning,
     iter_stream_fault_retry,
     resolve_emit_say_texts,
@@ -501,14 +502,19 @@ class SendLoopMixin:
                 }
             else:
                 card["result"] = {"status": "complete"}
+        if status:
+            card["native_tool"] = True
 
-        # Late first card (started or completed): slot immediately before the
-        # rightmost assistant of this turn. Cursor CLI often flushes final prose
-        # before buffered tool_call events — appending after that readout puts
-        # Explored under the summary. Multiple late call_ids stack in arrival
-        # order before that final message; pre-tool narration stays above.
+        # A hint with a lifecycle status is a Cursor-native tool event. Cursor
+        # CLI often flushes final prose before its buffered tool_call events,
+        # so a late first card (started or completed) goes immediately before
+        # the rightmost assistant of this turn — appending after that readout
+        # puts Explored under the summary. Multiple late call_ids stack in
+        # arrival order before that final message.
+        # A host hint (call id, no status) comes in stream order: its card
+        # goes at the end, below the message that announced the step.
         insert_at = len(display)
-        for i in range(len(display) - 1, turn_start - 1, -1):
+        for i in range(len(display) - 1, turn_start - 1, -1) if status else ():
             row = display[i]
             if not isinstance(row, dict):
                 continue
@@ -1846,7 +1852,6 @@ class SendLoopMixin:
             # Exception: Cursor CLI/ACP (Grok) often ends the step with the
             # real readout only on the thought channel. Promote that into a
             # message so the turn gets a finished summary bubble.
-
             cleaned_say_text, _extracted_secret = peel_secret_request_message(
                 clean_say(turn.say) if turn.say else "")
             cleaned_say_text, commentary_history_text, _promoted_say = (
@@ -1854,6 +1859,7 @@ class SendLoopMixin:
                     cleaned_say_text=cleaned_say_text,
                     resp=resp,
                     turn_thinking=turn.thinking or "",
+                    display=self._display_transcript, step_display_start=step_display_start,
                 )
             )
             if cleaned_say_text:
@@ -1865,7 +1871,7 @@ class SendLoopMixin:
                 _say_row = assistant_message_row(cleaned_say_text)
                 yield ConvEvent("message", {"role": "assistant", "text": cleaned_say_text, "streamed": _already_streamed, "ts": _say_row["ts"]})
                 turn_prose.append(cleaned_say_text)
-                self._display_transcript.append(_say_row)
+                place_step_prose(self._display_transcript, _say_row, step_display_start, resp)
             if _promoted_say and _promoted_say.strip() != (cleaned_say_text or "").strip():
                 step_emitted_user_prose = True
                 _promoted_row = assistant_message_row(_promoted_say)

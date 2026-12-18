@@ -13,7 +13,7 @@ import {
   activityGroupStableId,
   clearActivityFoldPrefs,
   groupAgentActivity,
-  wrapSealedTurns,
+  closeSealedTurns,
   liveActivityGroupIndex,
   resolveActivityGroupOpen,
   resolveThinkingExpanded,
@@ -218,8 +218,11 @@ describe("upsertStreamingThinking preserves durable id", () => {
   });
 });
 
-describe("swarm terminal rows stay inside the activity strip", () => {
-  it("folds the durable receipt into the investigation and suppresses a duplicate terminal pill", () => {
+describe("swarm rows stay inside the tool groups", () => {
+  const kindsOf = (row: GroupedItem) =>
+    row.kind === "activity_group" ? row.items.map((item) => item.kind).join(" ") : row.kind;
+
+  it("keeps the durable receipt in its tool group and suppresses a duplicate terminal pill", () => {
     const items: Item[] = [
       {
         kind: "card",
@@ -246,20 +249,11 @@ describe("swarm terminal rows stay inside the activity strip", () => {
       },
     ];
 
-    const grouped = groupAgentActivity(items, new Set());
-
-    expect(grouped.map((row) => row.kind)).toEqual(["activity_group"]);
-    expect(grouped[0].kind).toBe("activity_group");
-    if (grouped[0].kind !== "activity_group") return;
-    expect(grouped[0].items.map((item) => item.kind)).toEqual([
-      "card",
-      "swarm_result",
-      "thinking",
-      "card",
-    ]);
+    // The reasoning between the two tool runs is its own row.
+    expect(groupAgentActivity(items).map(kindsOf)).toEqual(["card swarm_result", "thinking", "card"]);
   });
 
-  it("keeps a live swarm pill inside the active investigation fold", () => {
+  it("keeps a live swarm pill in the tool group that started it", () => {
     const items: Item[] = [
       {
         kind: "card",
@@ -274,19 +268,10 @@ describe("swarm terminal rows stay inside the activity strip", () => {
       { kind: "thinking", id: "after-dispatch", text: "Waiting for the workers." },
     ];
 
-    const grouped = groupAgentActivity(items, new Set());
-
-    expect(grouped).toHaveLength(1);
-    expect(grouped[0].kind).toBe("activity_group");
-    if (grouped[0].kind !== "activity_group") return;
-    expect(grouped[0].items.map((item) => item.kind)).toEqual([
-      "card",
-      "swarm_pending",
-      "thinking",
-    ]);
+    expect(groupAgentActivity(items).map(kindsOf)).toEqual(["card swarm_pending", "thinking"]);
   });
 
-  it("one Worked-for fold holds the tools on both sides of spoken prose", () => {
+  it("keeps stream order on both sides of spoken prose, live and after the turn ends", () => {
     const items: Item[] = [
       { kind: "thinking", id: "th-1", text: "Inspecting the repo." },
       {
@@ -309,15 +294,10 @@ describe("swarm terminal rows stay inside the activity strip", () => {
         error: null,
       },
     ];
-    const grouped = groupAgentActivity(items, new Set());
-    // Stream order: tools, the spoken prose, then the swarm receipt below it.
-    expect(grouped.map((row) => row.kind)).toEqual(["activity_group", "msg", "activity_group"]);
-    // Sealed: one Worked for fold holds both groups; the prose is the answer.
-    const sealed = wrapSealedTurns(grouped, false);
-    expect(sealed.map((row) => row.kind)).toEqual(["turn_work", "msg"]);
-    if (sealed[0].kind !== "turn_work") return;
-    expect(sealed[0].rows.flatMap((row) => (row.kind === "activity_group" ? row.items.map((it) => it.kind) : [row.kind])))
-      .toEqual(["thinking", "card", "swarm_result"]);
+    const grouped = groupAgentActivity(items);
+    const rows = ["thinking", "card", "msg", "swarm_result"];
+    expect(grouped.map(kindsOf)).toEqual(rows);
+    expect(closeSealedTurns(grouped, false).map(kindsOf)).toEqual(rows);
   });
 });
 
@@ -335,7 +315,7 @@ describe("feed collapse: telemetry joins the activity strip", () => {
       { kind: "verification", passed: true, cmd: "pytest", output: "ok" },
       { kind: "msg", msg: { role: "assistant", text: "The import path was wrong." } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped.map((row) => row.kind)).toEqual(["activity_group", "compaction", "activity_group", "msg"]);
     if (grouped[2].kind !== "activity_group") return;
     expect(grouped[2].items.map((item) => item.kind)).toEqual(["quality_gate", "verification"]);
@@ -359,7 +339,7 @@ describe("feed collapse: telemetry joins the activity strip", () => {
       { kind: "auth_failure", message: "OPENAI_API_KEY rejected", id: "auth-1" },
       { kind: "steer", text: "try the other file", mode: "steer" },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped.map((row) => row.kind)).toEqual([
       "activity_group",
       "command_approval",
@@ -379,7 +359,7 @@ describe("feed collapse: telemetry joins the activity strip", () => {
         query: "what token",
       },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped).toHaveLength(1);
     if (grouped[0].kind !== "activity_group") return;
     expect(grouped[0].items.map((item) => item.kind)).toEqual([
@@ -394,7 +374,7 @@ describe("feed collapse: telemetry joins the activity strip", () => {
       { kind: "msg", msg: { role: "assistant", text: "Done." } },
       { kind: "compaction", before_tokens: 8000, after_tokens: 3000 },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped.map((row) => row.kind)).toEqual(["msg", "compaction"]);
   });
 });
@@ -1337,7 +1317,7 @@ describe("activityFoldInvestigating fences prior folds", () => {
       { kind: "steer", text: "also check billing" },
       liveCard,
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     const liveIdx = liveActivityGroupIndex(grouped);
     const chrome = grouped.flatMap((g, idx) => {
       if (g.kind !== "activity_group") return [];
@@ -2063,7 +2043,7 @@ describe("353 feed extras", () => {
       { kind: "msg", msg: { role: "user", text: "audit" } },
       { kind: "msg", msg: { role: "assistant", text: "[swarm FAILED for: audit the router] worker failed" } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped.map((row) => row.kind)).toEqual(["msg", "activity_group"]);
     if (grouped[1].kind !== "activity_group") return;
     expect(grouped[1].items.some((item) => item.kind === "msg")).toBe(true);
@@ -2076,7 +2056,7 @@ describe("353 feed extras", () => {
       { kind: "msg", msg: { role: "assistant", text: "***" } },
       { kind: "msg", msg: { role: "assistant", text: "Done." } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     const msgs = grouped.filter((row) => row.kind === "msg");
     expect(msgs).toHaveLength(2);
     if (msgs[1].kind !== "msg") return;
@@ -2093,7 +2073,7 @@ describe("353 feed extras", () => {
       },
       { kind: "msg", msg: { role: "user", text: "new turn" } },
     ];
-    const grouped = groupAgentActivity(items, new Set());
+    const grouped = groupAgentActivity(items);
     expect(grouped.map((row) => row.kind)).toEqual(["msg"]);
   });
 });

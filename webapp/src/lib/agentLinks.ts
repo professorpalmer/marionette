@@ -10,11 +10,7 @@ import {
   lookupAgentCommandSessionById,
   registerAgentCommandSession,
 } from "./agentCommandIndex";
-import {
-  hasAgentTerminalMirror,
-  seedAgentTerminalCommand,
-  syncAgentTerminalSnapshot,
-} from "./agentTerminalStream";
+import { openProcess } from "./processes";
 import { queuePendingSwarmNavigation, swarmNavigationTarget } from "./pendingSwarmOpenJob";
 import type { SwarmNavigationTarget } from "./pendingSwarmOpenJob";
 
@@ -545,69 +541,50 @@ export function openAgentSpill(uri: string): void {
 }
 
 export type OpenAgentCommandOpts = {
-  /** When true, inject into the interactive user PTY. Default reveals the agent mirror. */
+  /** When true, inject into the interactive user PTY. Default opens the Processes pane. */
   run?: boolean;
-  /** Stable process/card id for the agent mirror (defaults to hash of command). */
+  /** Job id or card (action) id of the command (defaults to hash of command). */
   id?: string;
-  /** Captured stdout/stderr snapshot to seed/sync into the mirror. */
+  /** Captured stdout/stderr snapshot, shown when the backend has no live record. */
   output?: string;
+  /** The command did not run (a blocked row): do not show an earlier run of the same text. */
+  notRun?: boolean;
 };
 
 /**
- * Focus the Terminal tab. Default click reveals a read-only agent command
- * session (`$ cmd` + output). `run: true` injects into the interactive ConPTY.
+ * Default click shows the command in the Processes pane: live output, state,
+ * elapsed time and exit code. `run: true` injects into the interactive ConPTY.
  */
 export function openAgentCommand(command: string, opts?: OpenAgentCommandOpts): void {
   const cmd = (command || "").trim();
   if (!cmd) return;
   const byId = opts?.id ? lookupAgentCommandSessionById(opts.id) : null;
-  const byCmd = lookupAgentCommandSession(cmd);
+  const byCmd = opts?.notRun ? null : lookupAgentCommandSession(cmd);
   const live = byId || byCmd;
   const id = String(live?.id || "").trim();
   const output = String(opts?.output || live?.output || "");
   // Speculative transcript clicks used to mint a blank agent-terminal
   // mirror. Fail closed unless this is an interactive inject or a real
   // registered / tool-card reveal (Hermes openAgentTerminal(procId)).
-  if (!opts?.run && !id && !output) return;
+  if (!opts?.run && !id && !output && !opts?.notRun) return;
   try {
-    window.dispatchEvent(new CustomEvent("harness-focus-tab", { detail: "terminal" }));
     if (opts?.run) {
+      window.dispatchEvent(new CustomEvent("harness-focus-tab", { detail: "terminal" }));
       window.dispatchEvent(
         new CustomEvent("harness-run-command", { detail: { command: cmd } })
       );
       return;
     }
-    const revealId = id || (output ? (String(opts?.id || "").trim() || stableCommandId(cmd)) : "");
+    const named = String(opts?.id || "").trim();
+    // A prose or worker link names the command by its text: then the card id
+    // of the registered run is the id that matches a live row.
+    const namedId = named && named !== cmd ? named : "";
+    const revealId = id || ((output || opts?.notRun) ? (namedId || stableCommandId(cmd)) : "");
     if (!revealId) return;
-    registerAgentCommandSession({ id: revealId, command: cmd, output });
-    seedAgentTerminalCommand(revealId, cmd);
-    if (output) syncAgentTerminalSnapshot(revealId, output);
-    window.dispatchEvent(
-      new CustomEvent("harness-open-agent-terminal", {
-        detail: { id: revealId, command: cmd, output },
-      })
-    );
-  } catch {
-    /* ignore */
-  }
-}
-
-/** Best-effort live sync for an open agent mirror while a card's output grows. */
-export function syncAgentCommandOutput(id: string, output: string): void {
-  const procId = String(id || "").trim();
-  const snap = String(output || "");
-  if (!procId || !snap) return;
-  const known = lookupAgentCommandSessionById(procId);
-  if (known) {
-    registerAgentCommandSession({ id: procId, command: known.command, output: snap });
-  }
-  try {
-    if (hasAgentTerminalMirror(procId)) syncAgentTerminalSnapshot(procId, snap);
-    window.dispatchEvent(
-      new CustomEvent("harness-sync-agent-terminal", {
-        detail: { id: procId, output: snap },
-      })
-    );
+    if (!opts?.notRun) registerAgentCommandSession({ id: revealId, command: cmd, output });
+    // The card id can differ from the backend job id: pass the id the
+    // caller named, so the pane can match the job by its action id.
+    openProcess({ id: namedId || revealId, command: cmd, output });
   } catch {
     /* ignore */
   }

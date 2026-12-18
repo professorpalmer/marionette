@@ -39,6 +39,7 @@ import { openOnboarding } from "../../lib/sessionNav";
 import SwarmReasoningPicker from "../SwarmReasoningPicker";
 import ComposerContextMenu from "./ComposerContextMenu";
 import ComposerActivityRail from "./ComposerActivityRail";
+import ProcessesChip from "./ProcessesChip";
 import { formatMentionListingCapMessage, slashMenu, type MentionListingCap, type SlashCommand } from "./slashCommands";
 import { setSlashExpertMode, useSlashMenuPrefs } from "./slashMenuPrefs";
 import { ContextRing, contextRingFacts } from "./ContextRing";
@@ -1115,6 +1116,7 @@ export default function ComposerDock({
             </div>
             <SwarmReasoningPicker key={sessionId} sessionId={sessionId} config={pickerConfig(config, sessionId)} />
             </>)}
+            <ProcessesChip sessionId={sessionId} />
             <button
               ref={contextRingRef}
               type="button"

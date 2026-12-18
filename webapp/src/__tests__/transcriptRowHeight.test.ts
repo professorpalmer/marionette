@@ -276,22 +276,25 @@ describe("transcriptRowHeight", () => {
   });
 });
 
-describe("folded Worked for estimate", () => {
-  // Measured in the rig: on reload every sealed turn paints folded (30 px),
-  // but the estimate was the DOM-measure fallback (144 px), so the final
-  // answer painted about 114 px low and jumped up on the first measure.
-  const work = {
-    kind: "turn_work",
-    rows: [{ kind: "activity_group", items: [{ kind: "card", card: { id: "a", kind: "read_file" } }] }],
+describe("closed tool group estimate", () => {
+  // Measured in the rig: on reload every tool group of a finished turn paints
+  // closed (30 px), but the estimate was the DOM-measure fallback, so the rows
+  // below painted low and jumped up on the first measure.
+  const group = {
+    kind: "activity_group",
+    items: [
+      { kind: "card", card: { id: "a", kind: "read_file" } },
+      { kind: "card", card: { id: "b", kind: "read_file" } },
+    ],
   } as unknown as GroupedItem;
 
-  it("is one fold header line while the fold is closed", () => {
+  it("is one fold header line while the group is closed", () => {
     const cache = createTranscriptRowHeightCache();
-    expect(cache.estimateRowHeight(work, "w", 600, { folded: true })).toBe(30);
+    expect(cache.estimateRowHeight(group, "g", 600, { folded: true })).toBe(30);
   });
 
-  it("keeps the DOM-measure fallback for an open fold", () => {
+  it("keeps the DOM-measure fallback for an open group", () => {
     const cache = createTranscriptRowHeightCache();
-    expect(cache.estimateRowHeight(work, "w", 600, { folded: false })).toBe(TRANSCRIPT_ROW_FALLBACK_PX * 2);
+    expect(cache.estimateRowHeight(group, "g", 600, { folded: false })).toBe(TRANSCRIPT_ROW_FALLBACK_PX * 2);
   });
 });

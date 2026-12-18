@@ -593,6 +593,7 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
           kind: "read_file",
           running: false,
           open: false,
+          native_tool: true,
         },
       },
     ];
@@ -608,6 +609,23 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
       "card",
       "msg:assistant",
     ]);
+  });
+
+  it("keeps a host tool call below the long message that announced it", () => {
+    // Stop, a failure or a step limit ends a turn after a tool step. The
+    // tool ran after the message, so it stays below it.
+    const said =
+      "Validated.\n\n| Gap | Evidence |\n|---|---|\n| Lease | heartbeat |\n\nNext I read the manager.";
+    const items: Item[] = [
+      msg("user", "validate"),
+      { kind: "msg", msg: { role: "assistant", text: said } },
+      {
+        kind: "card",
+        card: { id: "a1", goal: "mcp_manager.py", cwd: null, kind: "read_file", running: false, open: false },
+      },
+      { kind: "thinking", text: "The manager holds the lease.", id: "th-next" },
+    ];
+    expect(hoistCardsBeforeTrailingFinals(items)).toBe(items);
   });
 
   it("hoists late Cursor CLI reasoning under a sealed finale into the fold", () => {
@@ -664,6 +682,7 @@ describe("looksLikeFinalAnswer / late Cursor tool insert", () => {
           kind: "read_file",
           running: false,
           open: false,
+          native_tool: true,
         },
       },
       { kind: "tool_prep", name: "Read" },
@@ -1282,5 +1301,39 @@ describe("foldWorkDurationMs", () => {
       busyElapsedMs: null,
       isLiveFold: true,
     })).toBe(7_000);
+  });
+});
+
+describe("hoist of late reasoning in a stopped turn", () => {
+  const finalText = "Here is what I found so far.\n\nThe parser reads each option.\n\nNext I check the tests.";
+  const base = (): Item[] => [
+    { kind: "msg", msg: { role: "user", text: "check it" } },
+    { kind: "msg", msg: { role: "assistant", text: finalText } },
+    { kind: "thinking", text: "Now the tests.", id: "th-after" },
+  ];
+  const kinds = (items: Item[]) => items.map((it) => (it.kind === "msg" ? `msg:${it.msg.role}` : it.kind));
+
+  it("keeps stream order when the turn was stopped", () => {
+    // Regression: Stop moved the Thought row above the message the user saw first.
+    expect(kinds(hoistCardsBeforeTrailingFinals(base(), { stopped: true }))).toEqual([
+      "msg:user", "msg:assistant", "thinking",
+    ]);
+  });
+
+  it("keeps stream order on reload of a stopped turn", () => {
+    const items: Item[] = [...base(), { kind: "turn_terminal", cause: "user_stop", state: "stopped", text: "Stopped." }];
+    expect(kinds(hoistCardsBeforeTrailingFinals(items))).toEqual([
+      "msg:user", "msg:assistant", "thinking", "turn_terminal",
+    ]);
+  });
+
+  it("moves only the native cards of a stopped turn", () => {
+    const items: Item[] = [
+      ...base(),
+      { kind: "card", card: { id: "n1", goal: "Read", cwd: null, kind: "read_file", running: false, open: false, native_tool: true } },
+    ];
+    expect(kinds(hoistCardsBeforeTrailingFinals(items, { stopped: true }))).toEqual([
+      "msg:user", "card", "msg:assistant", "thinking",
+    ]);
   });
 });

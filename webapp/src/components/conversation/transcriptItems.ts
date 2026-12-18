@@ -467,6 +467,7 @@ export function transcriptResponseToItems(res: {
             cwd: m.cwd || null,
             kind: m.kind,
             call_id: m.call_id ? String(m.call_id) : undefined,
+            ...(m.native_tool === true ? { native_tool: true as const } : {}),
             goals,
             actions,
             worker_id: m.worker_id ? String(m.worker_id) : undefined,

@@ -1,11 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { getProcessSelection, selectProcess } from "../lib/processes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TranscriptList,
   activityGroupStableId,
   clearActivityFoldPrefs,
+  groupAgentActivity,
   collapseDuplicateFailedRoutingItems,
-  collectIntermediateAssistantItems,
   normalizePlainTextNarration,
   normalizeReasoningPreview,
   resolveActivityGroupOpen,
@@ -150,9 +151,7 @@ describe("transcript presentation contract", () => {
       />,
     );
 
-    // Reasoning-only turns seal as Worked for; open it to assert the inner
-    // Thought row presentation contract.
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    // A reasoning-only group is one flat Thought row.
     const thought = screen.getByRole("button", { name: /Thought/i });
     const classes = thought.className;
     expect(classes).not.toMatch(/uppercase/);
@@ -211,7 +210,7 @@ describe("transcript presentation contract", () => {
       />,
     );
 
-    const summary = screen.getByRole("button", { name: /Worked for/i });
+    const summary = screen.getByRole("button", { name: /Explored 2 files/i });
     expect(summary.className).not.toMatch(/rounded-lg/);
     expect(summary.className).not.toMatch(/border-edge/);
     expect(summary.className).not.toMatch(/bg-panel2/);
@@ -245,7 +244,8 @@ describe("transcript presentation contract", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    // A group of one tool call is that call's row: nothing to open first.
+    expect(screen.queryByTestId("activity-rows")).toBeNull();
     // Exactly one keyboard disclosure control per closed tool row.
     const toolDisclosures = screen
       .getAllByRole("button", { expanded: false })
@@ -289,7 +289,10 @@ describe("transcript presentation contract", () => {
 
     const text = container.textContent || "";
     const userAt = text.indexOf("check billing");
-    const exploredAt = text.search(/Worked for/i);
+    const thoughtAt = text.indexOf("Thought");
+    const exploredAt = text.indexOf("billing.ts");
+    expect(thoughtAt).toBeGreaterThan(userAt);
+    expect(exploredAt).toBeGreaterThan(thoughtAt);
     const answerAt = text.indexOf("Billing looks fine.");
     expect(userAt).toBeGreaterThanOrEqual(0);
     expect(exploredAt).toBeGreaterThan(userAt);
@@ -310,7 +313,6 @@ describe("transcript presentation contract", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
     const thought = screen.getByRole("button", { name: /Thought/i });
     fireEvent.click(thought);
 
@@ -325,7 +327,7 @@ describe("transcript presentation contract", () => {
     expect(body?.textContent || "").not.toMatch(/\*\*/);
   });
 
-  it("folded isPlan narration is regular text inside the investigation group", () => {
+  it("isPlan narration is a top-level plain-text row above the tools of its step", () => {
     const planMsg: Item = {
       kind: "msg",
       msg: {
@@ -361,41 +363,13 @@ describe("transcript presentation contract", () => {
       />,
     );
 
-    // Sealed isPlan with later tools must fold (not stand alone as Markdown).
-    const intermediate = collectIntermediateAssistantItems(
-      [
-        { kind: "msg", msg: { role: "user", text: "fix swarm" } },
-        planMsg,
-        {
-          kind: "thinking",
-          text: "checking registry aliases",
-          id: "th-plan-fold",
-        },
-        {
-          kind: "card",
-          card: {
-            id: "card-plan-fold",
-            goal: "marionette_registry.py",
-            cwd: null,
-            kind: "read_file",
-            running: false,
-            open: false,
-            result: { status: "ok" },
-          },
-        },
-        { kind: "msg", msg: { role: "assistant", text: "Routing is fixed." } },
-      ],
-      false,
-    );
-    expect(intermediate.has(planMsg)).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    // The plan line shows with nothing to open, as plain text (not Markdown).
     expect(document.querySelector("strong")).toBeNull();
-    const folded = screen.getByText(/Plan: retry routing after vision fix/i);
-    expect(folded.tagName.toLowerCase()).toBe("pre");
-    expect(folded.className).toMatch(/font-normal/);
-    expect(folded.textContent || "").not.toMatch(/\*\*/);
-    // Final answer remains Markdown-capable outside the fold.
+    const plan = screen.getByText(/Plan: retry routing after vision fix/i);
+    expect(plan.tagName.toLowerCase()).toBe("pre");
+    expect(plan.textContent || "").not.toMatch(/\*\*/);
+    const tool = screen.getByText("marionette_registry.py");
+    expect(plan.compareDocumentPosition(tool) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/Routing is fixed/i)).toBeTruthy();
   });
 
@@ -712,11 +686,9 @@ describe("investigation UX residual debts (nested / fold prefs / workerStream)",
     ];
 
     render(<TranscriptList {...listProps(items)} />);
-    // Sealed chrome is Worked for, not Explored kind-buckets. Nested worker
-    // rows stay unmounted until Worked for is opened.
-    const foldBtn = screen.getByRole("button", { name: /Worked for/i });
-    expect(foldBtn.textContent || "").toMatch(/Worked for/i);
-    expect(foldBtn.textContent || "").not.toMatch(/Explored/i);
+    // A worker card keeps its fold. Nested worker rows stay unmounted until
+    // the fold is opened.
+    const foldBtn = screen.getByRole("button", { name: /Edited 1 file, ran 1 swarm, explored 1 file/i });
     expect(screen.queryAllByTestId("nested-worker-action")).toHaveLength(0);
 
     fireEvent.click(foldBtn);
@@ -755,7 +727,7 @@ describe("investigation UX residual debts (nested / fold prefs / workerStream)",
     ];
 
     render(<TranscriptList {...listProps(items)} />);
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    fireEvent.click(within(screen.getByTestId("activity-fold")).getAllByRole("button")[0]);
     expect(screen.getAllByLabelText("failed").length).toBeGreaterThan(0);
     expect(screen.getAllByText("failed", { selector: ".sr-only" }).length).toBeGreaterThan(0);
   });
@@ -773,14 +745,19 @@ describe("investigation UX residual debts (nested / fold prefs / workerStream)",
         result: { status: "ok" },
       },
     };
+    const second: Extract<Item, { kind: "card" }> = {
+      kind: "card",
+      card: { ...card.card, id: "fold-pref-card-2", goal: "session.ts" },
+    };
     const items: Item[] = [
       { kind: "msg", msg: { role: "user", text: "check auth" } },
       card,
+      second,
     ];
-    const groupId = activityGroupStableId([card], 0);
+    const groupId = activityGroupStableId([card, second], 0);
 
     render(<TranscriptList {...listProps(items)} />);
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Explored 2 files/i }));
     expect(resolveActivityGroupOpen(groupId)).toBe(true);
 
     clearActivityFoldPrefs();
@@ -812,10 +789,10 @@ describe("investigation UX residual debts (nested / fold prefs / workerStream)",
       },
     ];
 
-    const absorbed = collectIntermediateAssistantItems(items, true);
     expect(
-      [...absorbed].some(
-        (it) => it.kind === "msg" && it.msg.workerStream === true,
+      groupAgentActivity(items).some(
+        (row) => row.kind === "activity_group"
+          && row.items.some((it) => it.kind === "msg" && it.msg.workerStream === true),
       ),
     ).toBe(true);
 
@@ -910,7 +887,6 @@ describe("job_id → Jobs deep-link chrome", () => {
         ])}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
     const cta = screen.getByTestId("spill-output-peek");
     expect(cta).toHaveTextContent(/Full output \(9,?000 chars\)/);
     fireEvent.click(cta);
@@ -954,7 +930,7 @@ describe("job_id → Jobs deep-link chrome", () => {
         ])}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    fireEvent.click(within(screen.getByTestId("activity-fold")).getAllByRole("button")[0]);
 
     const kvLink = screen.getByTestId("job-id-link");
     expect(kvLink).toHaveTextContent("job_abcdef012345");
@@ -1113,14 +1089,11 @@ describe("live command token clicks", () => {
       />,
     );
 
-    const token = screen.getByRole("button", { name: "git pull" });
-    expect(token).toHaveAttribute("title", "Reveal running command");
+    const token = screen.getByTitle("Reveal running command");
+    expect(token).toHaveTextContent("git pull");
     fireEvent.click(token);
 
-    const opened = spy.mock.calls
-      .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(opened?.detail).toEqual({
+    expect(getProcessSelection()).toEqual({
       id: "card-git-pull",
       command: "git pull",
       output: "Already up to date.\n",
@@ -1153,7 +1126,7 @@ describe("live command token clicks", () => {
       { kind: "msg", msg: { role: "user", text: "fix auth" } },
       live,
     ];
-    expect(collectIntermediateAssistantItems(items, true).has(live)).toBe(false);
+    expect(groupAgentActivity(items).map((row) => row.kind)).toEqual(["msg", "msg"]);
     render(
       <TranscriptList
         {...listProps(items)}
@@ -1162,10 +1135,10 @@ describe("live command token clicks", () => {
       />,
     );
     expect(screen.getByText(/I will patch auth next/i)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Investigating|Worked for/i })).toBeNull();
+    expect(screen.queryByTestId("activity-fold")).toBeNull();
   });
 
-  it("keeps mid-turn narration between its tool folds while live, and the answer below Worked for at seal", () => {
+  it("keeps mid-turn narration between its tool rows, live and after the turn ends", () => {
     const spoken: Item = {
       kind: "msg",
       msg: { role: "assistant", text: "I will patch auth next." },
@@ -1180,22 +1153,26 @@ describe("live command token clicks", () => {
       spoken,
       card("c-post", "apply patch", "edit_file"),
     ];
-    expect(collectIntermediateAssistantItems(items, false).has(spoken)).toBe(false);
-
     const { rerender } = render(<TranscriptList {...listProps(items)} status="executing" turnOpen />);
     const prose = () => screen.getByText(/I will patch auth next/i);
     expect(prose()).toBeVisible();
-    const folds = screen.getAllByTestId("activity-fold");
-    expect(folds).toHaveLength(2);
-    expect(folds[0].compareDocumentPosition(prose()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(prose().compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const inOrder = () => {
+      const folds = screen.getAllByTestId("activity-fold");
+      expect(folds).toHaveLength(2);
+      expect(folds[0].compareDocumentPosition(prose()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(prose().compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      return folds;
+    };
+    inOrder();
 
     rerender(<TranscriptList {...listProps(items)} />);
-    // Sealed: both tool folds sit under one Worked for; the last prose stays out.
-    expect(screen.queryAllByTestId("activity-fold")).toHaveLength(0);
-    const work = screen.getByTestId("turn-work-fold");
+    // After the turn ends the rows keep their place, and each group of one
+    // tool call is the row of that call.
+    const sealed = inOrder();
     expect(prose()).toBeVisible();
-    expect(work.compareDocumentPosition(prose()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(sealed[0].textContent).toContain("auth.ts");
+    expect(sealed[1].textContent).toContain("apply patch");
+    expect(screen.queryByText(/Worked for/i)).toBeNull();
   });
 
   it("paints each tool of an open fold as one flat row", () => {
@@ -1214,7 +1191,7 @@ describe("live command token clicks", () => {
         ])}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Explored 1 file, 1 search/i }));
     const rows = screen.getByTestId("activity-rows");
     expect(within(rows).getByText("Read")).toBeTruthy();
     expect(within(rows).getByText("auth.ts")).toBeTruthy();
@@ -1276,9 +1253,7 @@ describe("live command token clicks", () => {
     // The newest step shows only as the live line, so the line itself must
     // open the command's terminal view, like a row click does.
     _resetAgentCommandIndexForTests();
-    const opened: Array<{ id?: string; command?: string }> = [];
-    const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
-    window.addEventListener("harness-open-agent-terminal", onOpen);
+    selectProcess(null);
     try {
       const user: Item = { kind: "msg", msg: { role: "user", text: "check git" } };
       const read: Item = {
@@ -1294,12 +1269,32 @@ describe("live command token clicks", () => {
       render(<TranscriptList {...listProps([user, read, run])} status="executing" turnOpen />);
       const line = screen.getByTestId("live-activity-line");
       fireEvent.click(within(line).getByRole("button", { name: /git status --short/ }));
-      expect(opened).toHaveLength(1);
-      expect(opened[0].id).toBe("c1");
-      expect(opened[0].command).toBe("cd ~/Projects/marionette && git status --short");
+      expect(getProcessSelection()?.id).toBe("c1");
+      expect(getProcessSelection()?.command).toBe("cd ~/Projects/marionette && git status --short");
     } finally {
-      window.removeEventListener("harness-open-agent-terminal", onOpen);
+      selectProcess(null);
     }
+  });
+
+  it("offers Run in background only for a running command on the live line", () => {
+    _resetAgentCommandIndexForTests();
+    const user: Item = { kind: "msg", msg: { role: "user", text: "test it" } };
+    const read: Item = {
+      kind: "card",
+      card: { id: "r1", goal: "a.ts", cwd: null, kind: "read_file", running: false, open: false, result: { status: "ok" } },
+    };
+    const run: Item = {
+      kind: "card",
+      card: { id: "c9", goal: "npm test", cwd: null, kind: "run_command", running: true, open: false },
+    };
+    const { rerender } = render(<TranscriptList {...listProps([user, read, run])} status="executing" turnOpen />);
+    expect(screen.getByTestId("live-activity-background")).toHaveTextContent("Run in background");
+    const reading: Item = {
+      kind: "card",
+      card: { id: "r2", goal: "b.ts", cwd: null, kind: "read_file", running: true, open: false },
+    };
+    rerender(<TranscriptList {...listProps([user, read, reading])} status="executing" turnOpen />);
+    expect(screen.queryByTestId("live-activity-background")).toBeNull();
   });
 
   it("swaps the live line without motion while the window is unfocused", () => {

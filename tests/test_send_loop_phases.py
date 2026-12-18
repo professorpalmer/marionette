@@ -32,6 +32,7 @@ from harness.send_loop_phases import (
     StreamIdleStuckError,
     meter_pilot_step,
     promote_trailing_reasoning_to_say,
+    place_step_prose,
     resolve_emit_say_texts,
     read_stdout_thread,
     run_auto_verify,
@@ -2081,3 +2082,36 @@ def test_run_auto_verify_retries_on_failure(monkeypatch):
     assert events[1].data["passed"] is False
     assert session._history[-1]["role"] == "user"
     assert "[auto-verify]" in session._history[-1]["content"]
+
+
+def test_step_prose_row_goes_ahead_of_host_tool_cards_stored_mid_stream():
+    """Live order is reasoning, prose, tool hint. The stored rows keep it."""
+    user = {"type": "message", "role": "user", "text": "go"}
+    thought = {"type": "thinking", "text": "Plan the run."}
+    card = {"type": "card", "id": "call_1", "call_id": "call_1", "kind": "run_command", "result": None}
+    prose = {"type": "message", "role": "assistant", "text": "Next I run the tests."}
+
+    display = [user, thought, card]
+    place_step_prose(display, prose, 1, SimpleNamespace(meta={}))
+    assert display == [user, thought, prose, card]
+
+    display = [user, card]
+    place_step_prose(display, prose, 1, SimpleNamespace(meta={}))
+    assert display == [user, prose, card]
+
+    # Cursor-native tools ran before the prose streamed.
+    display = [user, card]
+    place_step_prose(display, prose, 1, SimpleNamespace(meta={"cursor_cli": True}))
+    assert display == [user, card, prose]
+
+
+def test_commentary_goes_to_display_as_a_progress_row():
+    resp = SimpleNamespace(assistant_phase="commentary", meta={"tool_calls": [{"id": "call_1"}]})
+    display = [{"type": "message", "role": "user", "text": "go"}]
+    cleaned, commentary, promoted = resolve_emit_say_texts(
+        cleaned_say_text="Reading the files.", resp=resp, display=display, step_display_start=1,
+    )
+    assert (cleaned, commentary, promoted) == ("", "Reading the files.", "")
+    assert [(r["type"], r.get("channel"), r["text"]) for r in display[1:]] == [
+        ("message", "progress", "Reading the files."),
+    ]

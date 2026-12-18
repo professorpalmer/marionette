@@ -10,6 +10,7 @@ import SourceControl from "./SourceControl";
 import WorktreesPane from "./WorktreesPane";
 import SettingsShell from "./SettingsShell";
 import TerminalPane from "./TerminalPane";
+import ProcessesPane from "./ProcessesPane";
 import CheckpointsPane from "./CheckpointsPane";
 import DiffReviewPane from "./DiffReviewPane";
 import SwarmPane from "./SwarmPane";
@@ -125,7 +126,7 @@ function startPointerResize(
   return finish;
 }
 
-type Tab = "state" | "files" | "git" | "worktrees" | "terminal" | "browser" | "settings" | "checkpoints" | "review" | "swarm" | "economics";
+type Tab = "state" | "files" | "git" | "worktrees" | "terminal" | "processes" | "browser" | "settings" | "checkpoints" | "review" | "swarm" | "economics";
 
 const SHELL_RESIZE_SETTLE_MS = 250;
 
@@ -135,6 +136,7 @@ const TAB_CONFIG: Record<Tab, { label: string }> = {
   git: { label: "Git" },
   worktrees: { label: "Worktrees" },
   terminal: { label: "Terminal" },
+  processes: { label: "Processes" },
   browser: { label: "Browser" },
   settings: { label: "Settings" },
   checkpoints: { label: "History" },
@@ -144,7 +146,7 @@ const TAB_CONFIG: Record<Tab, { label: string }> = {
 };
 
 const TAB_GROUPS: { group: string; tabs: Tab[] }[] = [
-  { group: "workspace", tabs: ["state", "swarm", "economics", "files", "git", "worktrees", "terminal"] },
+  { group: "workspace", tabs: ["state", "swarm", "economics", "files", "git", "worktrees", "terminal", "processes"] },
   { group: "changes", tabs: ["review", "checkpoints"] },
   { group: "tools", tabs: ["browser"] },
 ];
@@ -776,7 +778,7 @@ export default function RightPane({ visible, sessionId = "", artifacts, onOpenWi
           return;
         }
         const targetTab = e.detail as Tab;
-        const validTabs: Tab[] = ["state", "files", "git", "worktrees", "terminal", "browser", "settings", "swarm", "economics", "checkpoints", "review"];
+        const validTabs: Tab[] = ["state", "files", "git", "worktrees", "terminal", "processes", "browser", "settings", "swarm", "economics", "checkpoints", "review"];
         if (validTabs.includes(targetTab)) {
           if (targetTab === "settings") {
             openSettings();
@@ -806,6 +808,8 @@ export default function RightPane({ visible, sessionId = "", artifacts, onOpenWi
         return <SourceControl />;
       case "terminal":
         return <PaneSlot {...terminalSlot} />;
+      case "processes":
+        return <ProcessesPane sessionId={sessionId} />;
       case "state":
         return <PaneSlot {...stateSlot} />;
       case "worktrees":

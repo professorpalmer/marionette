@@ -323,13 +323,13 @@ def test_independent_launch_ownership(tmp_path, same_cwd, failure):
         assert broken._checkpoint_command_job_launch(jid)
     entered, release = threading.Event(), threading.Event()
     original = held._do_run_command
-    def held_executor(act):
-        result = original(act)
+    def held_executor(act, job_id=''):
+        result = original(act, job_id=job_id)
         entered.set()
         assert release.wait(5)
         return result
-    def abrupt(act):
-        broken_original(act)
+    def abrupt(act, job_id=''):
+        broken_original(act, job_id=job_id)
         raise (KeyboardInterrupt() if failure == 'base_exception' else RuntimeError('lost executor'))
     broken_original = broken._do_run_command
     with patch.object(held, '_do_run_command', side_effect=held_executor), ThreadPoolExecutor() as pool:

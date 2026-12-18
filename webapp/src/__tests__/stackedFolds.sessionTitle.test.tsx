@@ -211,7 +211,9 @@ describe("live fold (Exploring + live line + flat rows)", () => {
     // One flat row per step: no Ran N sub-fold.
     expect(screen.queryByTestId("ran-commands-fold")).toBeNull();
     const rows = screen.getByTestId("activity-rows");
-    expect(within(rows).getByTestId("thought-fold").textContent).toMatch(/Thinking/);
+    // Reasoning is its own row above the tool group, not a row inside it.
+    expect(within(rows).queryByTestId("thought-fold")).toBeNull();
+    expect(screen.getByTestId("thought-fold").textContent).toBe("Thought");
     // The live line already names rg ActionForm; its row waits for the next step.
     expect(within(rows).getAllByText("Running")).toHaveLength(1);
     expect(within(rows).getByText("git status")).toBeTruthy();
@@ -219,8 +221,8 @@ describe("live fold (Exploring + live line + flat rows)", () => {
   });
 });
 
-describe("sealed fold (Worked for + flat Thought / Ran rows)", () => {
-  it("shows Worked for + finale Bubble; rows are flat; finale never inside fold", () => {
+describe("sealed turn (Thought rows and tool rows in stream order)", () => {
+  it("shows each Thought and each tool as its own row, with the finale below", () => {
     const items: Item[] = [
       { kind: "msg", msg: { role: "user", text: "fix the redirect bug" } },
       {
@@ -248,24 +250,26 @@ describe("sealed fold (Worked for + flat Thought / Ran rows)", () => {
 
     render(<TranscriptList {...listProps(items)} />);
 
-    expect(screen.getByText(/Worked for/i)).toBeTruthy();
-    expect(screen.queryByText(/Explored/i)).toBeNull();
+    expect(screen.queryByText(/Worked for/i)).toBeNull();
     expect(screen.queryByText(/Exploring/i)).toBeNull();
 
-    // Finale stays a top-level Bubble — visible without expanding Worked for.
     const finale = screen.getByText(/The redirect was missing a return/i);
     expect(finale.closest(".transcript-msg-body")?.className).toMatch(/font-normal/);
 
-    expect(screen.queryByTestId("thought-fold")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/i }));
-    const rows = screen.getByTestId("activity-rows");
-    expect(within(rows).getAllByTestId("thought-fold")).toHaveLength(2);
-    expect(within(rows).getByText("Thought 8s")).toBeTruthy();
-    expect(within(rows).getByText("Thought 2s")).toBeTruthy();
-    expect(within(rows).getAllByText("Ran")).toHaveLength(2);
-    expect(within(rows).getByText("git status")).toBeTruthy();
-    expect(rows.contains(finale)).toBe(false);
+    // Nothing to open: the rows read top to bottom as the pilot worked.
+    const order = [
+      screen.getByText("Thought 8s"),
+      screen.getByText("git status"),
+      screen.getByText("Thought 2s"),
+      screen.getByText("rg ActionForm"),
+      finale,
+    ];
+    for (let i = 1; i < order.length; i++) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getAllByTestId("thought-fold")).toHaveLength(2);
+    expect(screen.getAllByText("Ran")).toHaveLength(2);
+    expect(screen.queryByTestId("activity-rows")).toBeNull();
   });
 });
 
@@ -345,8 +349,6 @@ describe("reasoning-only group beside prose", () => {
 
     render(<TranscriptList {...listProps(items)} />);
 
-    // The turn seals as one Worked for fold; the reasoning group sits at its top.
-    fireEvent.click(screen.getByRole("button", { name: /Worked for/ }));
     const thoughts = screen.getAllByText("Thought 3s");
     expect(thoughts).toHaveLength(1);
     expect(thoughts[0].closest("[data-testid='thought-fold']")).toBeTruthy();

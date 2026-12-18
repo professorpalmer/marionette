@@ -390,7 +390,7 @@ def test_background_cancel_preserves_partial_output(session):
     release = threading.Event()
     partial = "partial-stdout-line\n"
 
-    def _fake_run(command, cwd=None, timeout=None, cancel_event=None):
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
         started.set()
         deadline = time.time() + 3.0
         while time.time() < deadline:

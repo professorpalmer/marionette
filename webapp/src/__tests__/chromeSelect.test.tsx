@@ -101,7 +101,7 @@ describe("feed selection chrome", () => {
     expect(strong!.className).toMatch(/font-semibold/);
   });
 
-  it("fold chrome stays regular weight (no bold Investigating / Worked for)", () => {
+  it("fold chrome stays regular weight (no bold Investigating / Explored)", () => {
     render(
       <TranscriptList
         {...listProps([
@@ -111,6 +111,18 @@ describe("feed selection chrome", () => {
             card: {
               id: "c1",
               goal: "a.ts",
+              cwd: null,
+              kind: "read_file",
+              running: false,
+              open: false,
+              result: { status: "ok", duration_ms: 2000 },
+            },
+          },
+          {
+            kind: "card",
+            card: {
+              id: "c2",
+              goal: "b.ts",
               cwd: null,
               kind: "read_file",
               running: false,

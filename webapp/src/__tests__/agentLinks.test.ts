@@ -21,7 +21,7 @@ import {
   openAgentSwarmJob,
   openAgentSpill,
 } from "../lib/agentLinks";
-import { _resetAgentTerminalStreamForTests } from "../lib/agentTerminalStream";
+import { getProcessSelection, selectProcess } from "../lib/processes";
 import {
   registerAgentCommandSession,
   _resetAgentCommandIndexForTests,
@@ -316,12 +316,12 @@ describe("classifyTranscriptHref", () => {
 describe("openAgentLink events", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    _resetAgentTerminalStreamForTests();
+    selectProcess(null);
     _resetAgentCommandIndexForTests();
   });
 
   afterEach(() => {
-    _resetAgentTerminalStreamForTests();
+    selectProcess(null);
     _resetAgentCommandIndexForTests();
   });
 
@@ -349,20 +349,19 @@ describe("openAgentLink events", () => {
     const kinds = spy.mock.calls.map((c) => (c[0] as CustomEvent).type);
     expect(kinds).toContain("harness-focus-tab");
     expect(kinds).toContain("harness-run-command");
-    expect(kinds).not.toContain("harness-open-agent-terminal");
+    expect(getProcessSelection()).toBeNull();
   });
 
-  it("reveals agent terminal on default command click", () => {
+  it("opens the Processes pane on default command click", () => {
     const spy = vi.spyOn(window, "dispatchEvent");
     openAgentCommand("pytest -q", { id: "card-1", output: "ok\n", run: false });
-    const kinds = spy.mock.calls.map((c) => (c[0] as CustomEvent).type);
-    expect(kinds).toContain("harness-focus-tab");
-    expect(kinds).toContain("harness-open-agent-terminal");
-    expect(kinds).not.toContain("harness-run-command");
-    const ev = spy.mock.calls
+    const focus = spy.mock.calls
       .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(ev?.detail).toEqual({
+      .filter((e) => e.type === "harness-focus-tab")
+      .map((e) => e.detail);
+    expect(focus).toEqual(["processes"]);
+    expect(spy.mock.calls.map((c) => (c[0] as CustomEvent).type)).not.toContain("harness-run-command");
+    expect(getProcessSelection()).toEqual({
       id: "card-1",
       command: "pytest -q",
       output: "ok\n",
@@ -374,29 +373,22 @@ describe("openAgentLink events", () => {
     openAgentCommand("echo hi");
     openAgentCommand("Starting the job", { run: false });
     const kinds = spy.mock.calls.map((c) => (c[0] as CustomEvent).type);
-    expect(kinds).not.toContain("harness-open-agent-terminal");
+    expect(getProcessSelection()).toBeNull();
     expect(kinds).not.toContain("harness-focus-tab");
   });
 
-  it("prefers the live session over an unregistered job id", () => {
+  it("keeps the named job id and takes the live session output", () => {
     registerAgentCommandSession({ id: "pty-live", command: "pytest -q", output: "....\\n" });
-    const spy = vi.spyOn(window, "dispatchEvent");
-    openAgentCommand("pytest -q", { id: "local-cmd-dead", output: "" });
-    const ev = spy.mock.calls
-      .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(ev?.detail?.id).toBe("pty-live");
-    expect(ev?.detail?.id).not.toBe("local-cmd-dead");
+    openAgentCommand("pytest -q", { id: "local-cmd-x", output: "" });
+    // The pane matches the backend job by the id the caller named, and
+    // shows the transcript output when the backend has no live record.
+    expect(getProcessSelection()).toEqual({ id: "local-cmd-x", command: "pytest -q", output: "....\\n" });
   });
 
   it("opens the registered live session for a later chat command click", () => {
     registerAgentCommandSession({ id: "card-live", command: "git pull", output: "Already up to date.\n" });
-    const spy = vi.spyOn(window, "dispatchEvent");
     openAgentCommand("git pull");
-    const ev = spy.mock.calls
-      .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(ev?.detail).toEqual({
+    expect(getProcessSelection()).toEqual({
       id: "card-live",
       command: "git pull",
       output: "Already up to date.\n",
@@ -409,10 +401,7 @@ describe("openAgentLink events", () => {
     const prevent = vi.fn();
     openAgentLink("git pull", { preventDefault: prevent });
     expect(prevent).toHaveBeenCalled();
-    const ev = spy.mock.calls
-      .map((c) => c[0] as CustomEvent)
-      .find((e) => e.type === "harness-open-agent-terminal");
-    expect(ev?.detail?.id).toBe("card-live");
+    expect(getProcessSelection()?.id).toBe("card-live");
     expect(spy.mock.calls.map((c) => (c[0] as CustomEvent).type)).not.toContain(
       "harness-run-command",
     );
@@ -430,7 +419,7 @@ describe("openAgentLink events", () => {
     const types = spy.mock.calls.map((c) => (c[0] as CustomEvent).type);
     expect(types).toContain("harness-open-url");
     expect(types).toContain("harness-open-file");
-    expect(types).not.toContain("harness-open-agent-terminal");
+    expect(getProcessSelection()).toBeNull();
     expect(types).not.toContain("harness-run-command");
   });
 

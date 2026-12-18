@@ -823,6 +823,7 @@ describe("thinkingToolPrep module", () => {
           kind: "read_file",
           running: false,
           open: false,
+          native_tool: true,
         },
       },
       { kind: "tool_prep", name: "Read" },

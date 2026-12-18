@@ -30,6 +30,7 @@ from typing import Any, Dict, Iterator, Optional
 from pmharness.bridge import execute_intent
 from pmharness.drivers.base import TOOL_ARGUMENT_RUNAWAY_ERROR, known_assistant_phase
 
+from .display_rows import assistant_message_row
 from .edit_diff import edit_diff, read_text_for_diff
 from .goal_mode import reset_turn_goal_state
 from .repeat_tool_reminder import reset_repeat_chain
@@ -1694,6 +1695,24 @@ def record_step_reasoning(session: Any, resp: Any, step_display_start: int) -> N
     display.insert(min(max(step_display_start, 0), len(display)), row)
 
 
+def place_step_prose(display: list, row: dict, step_display_start: int, resp: Any) -> None:
+    """Store a step's prose row where it streamed.
+
+    A host tool hint with a call id stores its card while the step still
+    streams, and that tool runs after the prose. So the row goes ahead of
+    those cards: at the step start, after the step's Thought row. Cursor-native
+    tools ran before the prose streamed, so there the row goes at the end.
+    """
+    meta = getattr(resp, "meta", None)
+    if isinstance(meta, dict) and (meta.get("cursor_cli") is True or meta.get("cursor_acp") is True):
+        display.append(row)
+        return
+    at = min(max(step_display_start, 0), len(display))
+    if at < len(display) and isinstance(display[at], dict) and display[at].get("type") == "thinking":
+        at += 1
+    display.insert(at, row)
+
+
 def promote_trailing_reasoning_to_say(
     *,
     say_text: str,
@@ -1741,15 +1760,19 @@ def resolve_emit_say_texts(
     cleaned_say_text: str,
     resp: Any,
     turn_thinking: str = "",
+    display: Optional[list] = None,
+    step_display_start: int = 0,
 ) -> tuple[str, str, str]:
     """Apply commentary fail-close and optional reasoning promotion.
 
     Returns ``(cleaned_say_text, commentary_history_text, promoted_say)``.
 
-    When ``assistant_phase`` is commentary, keep text on history only (not
-    rendered as a completed assistant message) and never promote trailing
-    reasoning into a say bubble. Empty final_answer still wins upstream;
-    analysis is never promoted by ``promote_trailing_reasoning_to_say``.
+    When ``assistant_phase`` is commentary, the text gets no ``message``
+    event (it streamed live as a progress message) and trailing reasoning is
+    never promoted into a say bubble. The text goes to history and, as a
+    ``progress`` row, to ``display``, so a reload shows it where it streamed.
+    Empty final_answer still wins upstream; analysis is never promoted by
+    ``promote_trailing_reasoning_to_say``.
     """
     commentary_history_text = ""
     resp_phase = known_assistant_phase(
@@ -1757,6 +1780,9 @@ def resolve_emit_say_texts(
     )
     if resp_phase == "commentary":
         commentary_history_text, cleaned_say_text = cleaned_say_text, ""
+        if commentary_history_text and display is not None:
+            row = assistant_message_row(commentary_history_text, channel="progress")
+            place_step_prose(display, row, step_display_start, resp)
     resp_meta = getattr(resp, "meta", None) or {}
     if not isinstance(resp_meta, dict):
         resp_meta = {}
@@ -4125,16 +4151,26 @@ def dispatch_local_action(
             return
         command_may_have_run = False
         command_context_recorded = False
+        backgrounded = False
         try:
             command_may_have_run = True
-            ok, status, val = session._do_run_command(act)
+            ok, status, val = session._do_run_command(act, job_id=job_id)
             command_may_have_run = status not in {"blocked", "repo_not_open"}
             if command_may_have_run:
                 guard_state = getattr(session, "_turn_guard_state", None)
                 if guard_state is not None:
                     record_run_command_completion(guard_state, act)
                     command_context_recorded = True
-            published = finish_foreground_command_job(session, job_id, ok, status, val)
+            if status == "backgrounded":
+                # The runner thread owns the row now: it settles the receipt
+                # and releases the launch claim when the process ends.
+                backgrounded = True
+                mark_running = getattr(session, "_mark_command_job_running", None)
+                if callable(mark_running):
+                    mark_running(job_id)
+                published = True
+            else:
+                published = finish_foreground_command_job(session, job_id, ok, status, val)
         except Exception:
             # The executor may have produced effects before losing its result.
             if command_may_have_run and not command_context_recorded:
@@ -4143,7 +4179,26 @@ def dispatch_local_action(
                     record_run_command_completion(guard_state, act)
             published = False
         finally:
-            release_command_job_launch(session, job_id)
+            if not backgrounded:
+                release_command_job_launch(session, job_id)
+        if backgrounded:
+            receipt = val if isinstance(val, dict) else {}
+            yield ConvEvent("action_result", {
+                **receipt,
+                "id": aid,
+                "kind": "run_command",
+                "status": "running",
+                "job_id": job_id,
+                "mode": "background",
+                "goal": receipt.get("command_preview") or "",
+                "artifacts": [{
+                    "type": "command",
+                    "headline": f"moved to background · job {job_id}",
+                }],
+            })
+            session._append_action_result(act, aid, json.dumps(receipt), is_native)
+            _note_turn_command(session)
+            return
         if not published:
             receipt = build_pending_receipt(lookup_command_job(session, job_id) or {})
             yield ConvEvent("action_result", {**receipt, "id": aid, "kind": "run_command"})
