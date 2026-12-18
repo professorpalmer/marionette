@@ -72,6 +72,23 @@ def test_stale_preset_cancel_does_not_kill_fresh_command():
     assert "interrupted by user" not in out
 
 
+def test_a_stop_after_a_stale_flag_clears_still_stops():
+    ev = threading.Event()
+    ev.set()  # stale at launch
+
+    def stop_later():
+        time.sleep(0.4)
+        ev.clear()  # the next turn clears the flag
+        time.sleep(0.4)
+        ev.set()  # a real Stop
+
+    threading.Thread(target=stop_later, daemon=True).start()
+    started = time.monotonic()
+    _out, _code, status = run_cancellable(_sleep_cmd(10, then_echo="alive"), timeout=30, cancel_event=ev)
+    assert status == "cancelled"
+    assert time.monotonic() - started < 5
+
+
 def test_timeout_kills():
     t0 = time.time()
     out, code, status = run_cancellable(_sleep_cmd(30), timeout=0.2)

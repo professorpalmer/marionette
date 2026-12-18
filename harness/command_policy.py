@@ -48,6 +48,11 @@ EXEC_MODEL_TIMEOUT_MAX = 86400
 # Stop/interrupt reaps only these handles so user terminals and foreign
 # Puppetmaster dashboard processes stay untouched.
 _owned_command_lock = threading.Lock()
+# Held from Popen until the process is in the registry, and by the exit sweep:
+# a command that starts while the interpreter exits is registered before the
+# sweep reads the registry, or it does not start.
+_spawn_gate = threading.Lock()
+_exiting = False
 _owned_command_procs: dict[int, dict[int, Any]] = {}
 
 
@@ -242,8 +247,11 @@ def kill_all_owned_command_procs() -> dict[str, Any]:
     Without this, the tree outlives a ``harness exec`` run or a backend that
     shuts down.
     """
-    with _owned_command_lock:
-        tokens = list(_owned_command_procs)
+    global _exiting
+    with _spawn_gate:
+        _exiting = True
+        with _owned_command_lock:
+            tokens = list(_owned_command_procs)
     return _kill_owned_tokens(tokens)
 
 
@@ -715,29 +723,31 @@ def run_cancellable(
             if os.name == "posix"
             else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         )
-        proc = subprocess.Popen(
-            spawn_command,
-            shell=True,
-            cwd=cwd,
-            env=spawn_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **group_kwargs,
-        )
+        with _spawn_gate:
+            if _exiting:
+                raise RuntimeError("the process is exiting")
+            proc = subprocess.Popen(
+                spawn_command,
+                shell=True,
+                cwd=cwd,
+                env=spawn_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **group_kwargs,
+            )
+            # Ownership key is the cancel Event (session._cancel or per-job Event).
+            # Interrupt looks up the same tokens — never invents ownership by cwd.
+            if live is not None:
+                live.attach_proc(proc)
+            else:
+                register_owned_command_proc(cancel_event, proc)
     except Exception as e:
         if sandbox_cleanup is not None:
             sandbox_cleanup()
         return (f"Failed to execute command: {e}", -1, "error")
-
-    # Ownership key is the cancel Event (session._cancel or per-job Event).
-    # Interrupt looks up the same tokens — never invents ownership by cwd.
-    if live is not None:
-        live.attach_proc(proc)
-    else:
-        register_owned_command_proc(cancel_event, proc)
 
     try:
         return _run_cancellable_wait(
@@ -781,13 +791,17 @@ def _run_cancellable_wait(
     import time as _time
 
     first_cancel = cancel_event
+    # A flag set before launch is stale only on the first owner, and only
+    # until a poll sees it clear: a set after that is a real Stop.
+    stale = [stale_cancel]
 
     def _cancel_requested() -> bool:
         ev = live.cancel_event() if live is not None else cancel_event
         if ev is None or not ev.is_set():
+            if ev is first_cancel:
+                stale[0] = False
             return False
-        # A flag set before launch is stale only on the first owner.
-        return not (stale_cancel and ev is first_cancel)
+        return not (stale[0] and ev is first_cancel)
 
     def _current_timeout():
         return live.timeout() if live is not None else timeout
