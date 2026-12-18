@@ -185,3 +185,30 @@ def test_two_timeouts_in_a_row_restart_the_server(stuck_mgr):
     second = _stuck_pid(mgr)
     assert second != first
     assert not old_client.alive
+
+
+def _rate_limited():
+    exc = McpRemoteError("MCP server 'srv' HTTP 429 (server asked to wait 30 s)")
+    exc.transient = True
+    return exc
+
+
+def test_a_rate_limited_tools_call_counts_toward_the_breaker(setup):
+    # A 429 answer is not a working server (idea from OpenClaw, MIT).
+    mgr, client, clock = setup
+    for _ in range(3):
+        client.results.append(_rate_limited())
+        with pytest.raises(McpRemoteError, match="429"):
+            mgr.call("srv.t", {})
+    with pytest.raises(McpError, match="failed 3 times in a row"):
+        mgr.call("srv.t", {})
+    assert client.calls == 3
+
+
+def test_a_remote_tool_error_still_clears_the_breaker(setup):
+    mgr, client, clock = setup
+    _fail(mgr, client, 2)
+    client.results.append(McpRemoteError("bad arguments", code=-32602))
+    with pytest.raises(McpRemoteError):
+        mgr.call("srv.t", {})
+    assert "srv" not in mgr._breakers

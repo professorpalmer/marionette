@@ -58,6 +58,15 @@ _RESENDABLE = frozenset({"initialize", "tools/list"})
 _RESEND_DELAYS = (0.25, 1.0)
 
 
+def _header_wait(e: urllib.error.HTTPError) -> Optional[float]:
+    from pmharness.drivers.error_classifier import retry_after_header_seconds
+
+    try:
+        return retry_after_header_seconds(e.headers)
+    except Exception:
+        return None
+
+
 def _transient(exc: McpError) -> McpError:
     exc.transient = True
     return exc
@@ -110,11 +119,13 @@ def _sse_json_objects(raw: str) -> List[dict]:
         del data_parts[:]
         try:
             parsed = json.loads(blob)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # RecursionError: a deeply nested frame.
             return
         if isinstance(parsed, dict):
             objects.append(parsed)
 
+    if raw.startswith("\ufeff"):  # The SSE spec drops one leading byte order mark.
+        raw = raw[1:]
     # SSE ends a line only at CR, LF or CRLF. str.splitlines also cuts at
     # U+2028, FF and others that JSON strings can hold raw.
     for line in re.split(r"\r\n|\r|\n", raw):
@@ -443,10 +454,14 @@ class HttpMcpClient:
             if sent_session and (e.code == 404 or (e.code == 400 and _session_gate_400(err_body))):
                 raise _SessionExpired(
                     f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)
+            wait = _header_wait(e)
+            stated = f" (server asked to wait {wait:.0f} s)" if wait is not None else ""
             if 400 <= e.code < 500:
-                err: McpError = McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
+                err: McpError = McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}{stated}")
+                err.retry_after = wait
                 raise _transient(err) if e.code in (408, 429) else err
-            err = McpError(f"MCP server '{self.name}' HTTP {e.code}")
+            err = McpError(f"MCP server '{self.name}' HTTP {e.code}{stated}")
+            err.retry_after = wait
             # A 3xx here is a refused or unfollowed redirect: it fails the same way again.
             raise _transient(err) if e.code >= 500 and e.code != 501 else err
         except urllib.error.URLError as e:
@@ -471,7 +486,7 @@ class HttpMcpClient:
             return _sse_rpc_message(raw)
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # RecursionError: a deeply nested body.
             raise McpError(f"MCP server '{self.name}': non-JSON response")
         # Callers read the reply as one JSON-RPC object; a batch array is not one.
         if not isinstance(msg, dict):
@@ -506,7 +521,9 @@ class HttpMcpClient:
             except McpError as exc:
                 if not (getattr(exc, "transient", False) and delays):
                     raise
-                delay = delays.pop(0)
+                # The server's Retry-After is the shortest wait. When it does
+                # not fit in the time limit, the call fails now.
+                delay = max(delays.pop(0), getattr(exc, "retry_after", None) or 0.0)
                 if time.monotonic() + delay >= deadline:
                     raise
                 time.sleep(delay)

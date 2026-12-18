@@ -801,8 +801,13 @@ class McpManager:
             )
             try:
                 out = client.call_tool(tool_name, send_args)
-            except McpRemoteError:
-                self._breaker_success(server)
+            except McpRemoteError as exc:
+                # A 408 or 429 answer is not a working server: it counts
+                # toward the breaker, so a rate-limited server opens it.
+                if getattr(exc, "transient", False):
+                    self._breaker_failure(server)
+                else:
+                    self._breaker_success(server)
                 raise
             except McpTimeoutError as exc:
                 self._breaker_failure(server)

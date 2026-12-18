@@ -9,7 +9,14 @@
 const SPACE_RUN = 8;
 const BLANK_LINE_RUN = 3;
 
+// Each code point that Unicode marks to render as nothing (Mongolian free
+// variation selectors U+180B..U+180F, Khmer inherent vowels U+17B4..U+17B5,
+// shorthand format controls...). The list below adds the visible-but-wrong ones.
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
 function isHidden(cp: number): boolean {
+  if (cp >= 0xd800 && cp <= 0xdfff) return true; // lone surrogate: renders as nothing
+  if (DEFAULT_IGNORABLE.test(String.fromCodePoint(cp))) return true;
   if (cp < 0x20) return cp !== 0x0a && cp !== 0x09; // C0 except LF and TAB (CR, ESC shown)
   if (cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) return true; // DEL, C1
   if (cp === 0x00ad || cp === 0x034f || cp === 0x061c || cp === 0x180e) return true;
@@ -21,6 +28,13 @@ function isHidden(cp: number): boolean {
   if (cp >= 0xfff9 && cp <= 0xfffb) return true; // interlinear annotation
   if (cp >= 0xe0000 && cp <= 0xe007f) return true; // tag block
   if (cp >= 0xe0100 && cp <= 0xe01ef) return true; // variation selectors supplement
+  if (cp >= 0xd800 && cp <= 0xdfff) return true; // lone surrogate: renders as nothing
+  // Blank-looking letters: Hangul fillers and the braille blank render as
+  // empty space but are part of a word (idea from OpenClaw 4df2a3c4ecd, MIT).
+  if (cp === 0x115f || cp === 0x1160 || cp === 0x3164 || cp === 0xffa0 || cp === 0x2800) return true;
+  // Spaces that the shell does not split on: "rm\u00A0-rf" is one word.
+  if (cp === 0x00a0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200a)) return true;
+  if (cp === 0x202f || cp === 0x205f || cp === 0x3000) return true;
   return false;
 }
 

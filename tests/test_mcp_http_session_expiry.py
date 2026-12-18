@@ -229,6 +229,7 @@ class _Flaky(_Server):
     fail = 0
     status = 503
     failed: dict = {}
+    retry_after = None
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -239,7 +240,11 @@ class _Flaky(_Server):
         method = msg.get("method")
         if "id" in msg and cls.failed.get(method, 0) < cls.fail:
             cls.failed[method] = cls.failed.get(method, 0) + 1
-            self._reply(cls.status)
+            self.send_response(cls.status)
+            self.send_header("Content-Length", "0")
+            if cls.retry_after is not None:
+                self.send_header("Retry-After", cls.retry_after)
+            self.end_headers()
             return
         if method == "initialize":
             self._reply(200, {"jsonrpc": "2.0", "id": msg["id"],
@@ -260,6 +265,7 @@ def flaky(monkeypatch):
     monkeypatch.setenv("HARNESS_ALLOW_PRIVATE_URLS", "1")
     monkeypatch.setattr(mod, "_RESEND_DELAYS", (0.0, 0.0), raising=False)
     _Flaky.seen, _Flaky.failed, _Flaky.fail, _Flaky.status = [], {}, 0, 503
+    _Flaky.retry_after = None
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Flaky)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
@@ -317,3 +323,35 @@ def test_a_redirect_that_is_not_followed_is_not_sent_again(flaky):
     with pytest.raises(Exception, match="302"):
         HttpMcpClient("hosted", flaky).start()
     assert [m for m, _ in _Flaky.seen].count("initialize") == 1
+
+
+def test_a_retry_after_longer_than_the_time_limit_is_not_sent_again(flaky):
+    # Idea from OpenClaw 20d5dacb397 (MIT): honor the server's wait.
+    _Flaky.fail, _Flaky.status, _Flaky.retry_after = 1, 429, "30"
+    client = HttpMcpClient("hosted", flaky)
+    client.timeout = 5.0
+    with pytest.raises(Exception, match=r"HTTP 429 \(server asked to wait 30 s\)"):
+        client.start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
+
+
+def test_a_short_retry_after_is_waited_before_the_resend(flaky, monkeypatch):
+    import harness.mcp_http_client as mod
+
+    slept = []
+    monkeypatch.setattr(mod.time, "sleep", slept.append)
+    _Flaky.fail, _Flaky.status, _Flaky.retry_after = 1, 503, "2"
+    client = HttpMcpClient("hosted", flaky)
+    client.start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 2
+    assert slept == [2.0]
+
+
+def test_a_rate_limited_tools_call_names_the_wait(flaky):
+    client = HttpMcpClient("hosted", flaky)
+    client.start()
+    _Flaky.fail, _Flaky.failed, _Flaky.status, _Flaky.retry_after = 1, {}, 429, "20"
+    with pytest.raises(Exception, match="asked to wait 20 s") as caught:
+        client.call_tool("echo", {})
+    assert getattr(caught.value, "transient", False) is True
+    assert [m for m, _ in _Flaky.seen].count("tools/call") == 1
