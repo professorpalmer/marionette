@@ -630,13 +630,6 @@ def _scan_is_bounded(program: str, args: List[str]) -> bool:
     return False
 
 
-def _short_has(arg: str, letter: str, program: str) -> bool:
-    """A short option word (-d2, -Hd1) has the option `letter`. In -tdocs the
-    "d" is the value of -t, not an option."""
-    opts, _, _ = _parse_options(program, [arg])
-    return letter in _short_letters(opts)
-
-
 # Long options that recurse, with the shortest prefix that getopt_long reads
 # as each (no other option of the program shares it).
 _RECURSIVE_LONG = {
@@ -647,10 +640,19 @@ _RECURSIVE_LONG = {
 }
 
 
+# Long options that are options of their own and a prefix of another
+# ("ls --dereference" is not "--dereference-recursive").
+_OWN_LONG = _GREP_ALL_LONG | frozenset({"--dereference", "--dereference-command-line",
+                                        "--directory", "--dired"})
+
+
 def _long_prefix(opt: str, name: str, least: int) -> bool:
     """getopt_long takes a unique prefix of a long option: "--recursiv" is
-    "--recursive". `least` is the shortest prefix that no other option shares."""
+    "--recursive". `least` is the shortest prefix that no other option shares.
+    An exact option name of its own is that option, not a prefix."""
     word = opt.split("=", 1)[0]
+    if word != name and word in _OWN_LONG:
+        return False
     return len(word) >= least and name.startswith(word)
 
 

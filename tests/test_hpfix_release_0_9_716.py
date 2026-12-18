@@ -345,3 +345,10 @@ def test_round_eighteen_grep_reads_an_abbreviated_long_option_value():
 
 def test_round_nineteen_grep_binary_is_not_binary_files():
     assert unbounded_scan_reason("grep -r --binary pat /")
+
+
+def test_round_twenty_an_exact_long_option_is_not_a_prefix():
+    from harness.command_preflight import _long_prefix
+
+    assert not _long_prefix("--dereference", "--dereference-recursive", 5)
+    assert _long_prefix("--derefer", "--dereference-recursive", 5)
