@@ -588,6 +588,7 @@ def test_a_running_parent_takes_the_report_at_its_next_step(tmp_path):
     rows = h.sup.take_into_turn(pid, parent)
 
     assert [r["type"] for r in rows] == ["session_note"] and rows[0]["name"] == "kid"
+    assert rows[0]["in_turn"] is True  # the transcript does not start a turn here
     assert parent._display_transcript == rows
     assert parent._history[-1]["role"] == "user"
     assert "Bag fix done" in parent._history[-1]["content"]

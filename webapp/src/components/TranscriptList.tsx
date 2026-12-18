@@ -778,9 +778,17 @@ export function groupAgentActivity(items: Item[]): GroupedItem[] {
 }
 
 /** A row that starts a turn: a user message, or a nested-session report
- *  (the parent's wake turn answers it). */
+ *  (the parent's wake turn answers it). A report that joined a running turn
+ *  does not start one. */
 function isTurnStartRow(row: GroupedItem): boolean {
-  return (row.kind === "msg" && row.msg.role === "user") || row.kind === "session_note";
+  return (row.kind === "msg" && row.msg.role === "user")
+    || (row.kind === "session_note" && row.in_turn !== true);
+}
+
+/** Saved time of a turn-start row. */
+function turnStartTs(row: GroupedItem): number | undefined {
+  const ts = row.kind === "msg" ? row.msg.ts : row.kind === "session_note" ? row.ts : undefined;
+  return typeof ts === "number" && Number.isFinite(ts) && ts > 0 ? ts : undefined;
 }
 
 /**
@@ -863,6 +871,7 @@ export function turnWorkId(span: GroupedItem[]): string | null {
 function turnDuration(
   span: GroupedItem[],
   rememberedMs: ((turnId: string) => number | null) | undefined,
+  startTs?: number,
 ): TurnDurationItem | null {
   const work = span.flatMap((row) => (row.kind === "activity_group" ? row.items : []));
   if (work.length === 0) return null;
@@ -873,7 +882,7 @@ function turnDuration(
     }
   }
   const id = turnWorkId(span);
-  const ms = maxKnown(turnSpanMs(work, endTs), id && rememberedMs ? rememberedMs(id) : null);
+  const ms = maxKnown(turnSpanMs(work, endTs, startTs), id && rememberedMs ? rememberedMs(id) : null);
   return ms != null && ms > 0 ? { kind: "turn_duration", id, ms } : null;
 }
 
@@ -891,9 +900,11 @@ export function closeSealedTurns(
 ): GroupedItem[] {
   const out: GroupedItem[] = [];
   let lastChanges = -1;
+  let startTs: number | undefined;
   let i = 0;
   while (i < grouped.length) {
     if (isTurnStartRow(grouped[i])) {
+      startTs = turnStartTs(grouped[i]);
       out.push(grouped[i]);
       i += 1;
       continue;
@@ -903,7 +914,7 @@ export function closeSealedTurns(
     const span = grouped.slice(i, j);
     out.push(...span);
     if (j < grouped.length || !liveTurnOpen) {
-      const duration = turnDuration(span, rememberedMs);
+      const duration = turnDuration(span, rememberedMs, startTs);
       if (duration) out.push(duration);
       const changes = turnChanges(span);
       if (changes) {

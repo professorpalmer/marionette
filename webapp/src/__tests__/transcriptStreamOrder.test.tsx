@@ -325,6 +325,32 @@ describe("the duration line of a finished turn", () => {
     expect(screen.getByTestId("turn-duration").textContent).toBe("Worked for 2m 5s");
   });
 
+  it("is kept after a reload for a turn whose only work is a Thought row", () => {
+    const stored = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "Explain the cache.", ts: 1_000 },
+        { type: "thinking", text: "The cache keys on the prefix.", duration_ms: 4_000 },
+        { type: "message", role: "assistant", text: "It keys on the prefix.", ts: 9_000 },
+      ] as never[],
+    });
+    expect(durations(stored)).toEqual([expect.objectContaining({ ms: 8_000 })]);
+  });
+
+  it("does not split a running turn at a child report that joined it", () => {
+    const display = [
+      { type: "message", role: "user", text: "Start the child and keep going.", ts: 1_000 },
+      { type: "card", id: "c1", kind: "read_file", goal: "a.py", ts: 2_000, turn_ts: 1_000, result: { ok: true } },
+      { type: "session_note", child_id: "k1", name: "child", status: "done", report: "Done.", ts: 3_000, in_turn: true },
+      { type: "card", id: "c2", kind: "read_file", goal: "b.py", ts: 4_000, turn_ts: 1_000, result: { ok: true } },
+    ];
+    const live = transcriptResponseToItems({ display: display as never[] });
+    expect(durations(live, true)).toEqual([]);
+    const done = transcriptResponseToItems({
+      display: [...display, { type: "message", role: "assistant", text: "Both read.", ts: 6_000 }] as never[],
+    });
+    expect(durations(done)).toEqual([expect.objectContaining({ ms: 5_000 })]);
+  });
+
   it("is not on a turn that still runs", () => {
     const cut = claude.events.findIndex((event) => event.kind === "action_result");
     const live = replayStream(claude.events.slice(0, cut + 1), seed);
