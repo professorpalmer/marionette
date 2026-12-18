@@ -295,8 +295,12 @@ def _lingering_children() -> list:
     try:
         if os.name == "nt":
             out = _sp.run(
+                # Windows keeps a parent id after that parent exits: a process
+                # older than this one (winlogon.exe on CI) can name a reused pid.
                 ["powershell", "-NoProfile", "-Command",
+                 f"$me = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; "
                  f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | "
+                 "Where-Object { $_.CreationDate -ge $me.CreationDate } | "
                  "ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"],
                 capture_output=True, text=True, timeout=20,
             ).stdout
