@@ -12,6 +12,7 @@ import errno
 import socket
 import socketserver
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -38,6 +39,26 @@ _FULL_AUTO_SAFETY_MODULES = frozenset({
 })
 
 os.environ["PMHARNESS_MCP_ALLOW_PRIVATE"] = "1"
+
+# Host secrets (PYPI_API_TOKEN, GH_TOKEN, provider keys ...) must not reach the
+# suite: a failed assert on a mocked launch prints the whole child env into the
+# test log. Tests that need a key set their own fake one.
+_SECRET_NAME = re.compile(
+    r"(?:^|_)(?:TOKEN|SECRET|SECRETS|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?)(?:_|$)"
+    r"|API_?KEY|PRIVATE_KEY|ACCESS_KEY|_KEY(?:_\d+)?$",
+    re.IGNORECASE,
+)
+
+
+def scrub_secret_env(env) -> list:
+    """Remove each secret-named variable from ``env``; return the names."""
+    removed = [name for name in env if _SECRET_NAME.search(name)]
+    for name in removed:
+        env.pop(name)
+    return removed
+
+
+scrub_secret_env(os.environ)
 
 # shutdown() waits up to one serve_forever poll (default 0.5 s). About 76 test
 # files start a server thread with the default, so each teardown cost 0.5 s.
