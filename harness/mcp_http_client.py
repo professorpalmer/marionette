@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -48,6 +49,18 @@ _SESSION_GATE_TEXTS = frozenset({
     "bad request: server not initialized",
 })
 _ERROR_BODY_CAP = 64 * 1024
+
+# Methods that change nothing on the server. A transient fault (no connection,
+# HTTP 408, 429, or 5xx except 501) sends them again after each delay, within
+# the time limit of the call. tools/call is never sent twice. Idea from
+# opencode (MIT); code ours.
+_RESENDABLE = frozenset({"initialize", "tools/list"})
+_RESEND_DELAYS = (0.25, 1.0)
+
+
+def _transient(exc: McpError) -> McpError:
+    exc.transient = True
+    return exc
 
 
 # A server can answer a method it does not have with an HTTP 4xx and a JSON-RPC
@@ -431,19 +444,21 @@ class HttpMcpClient:
                 raise _SessionExpired(
                     f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)
             if 400 <= e.code < 500:
-                raise McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
-            raise McpError(f"MCP server '{self.name}' HTTP {e.code}")
+                err: McpError = McpRemoteError(f"MCP server '{self.name}' HTTP {e.code}")
+                raise _transient(err) if e.code in (408, 429) else err
+            err = McpError(f"MCP server '{self.name}' HTTP {e.code}")
+            raise err if e.code == 501 else _transient(err)
         except urllib.error.URLError as e:
             # Transport failure → not alive (do not keep sticky init).
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except (TimeoutError, OSError, socket.timeout) as e:
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except http.client.HTTPException as e:
             # A body cut short (IncompleteRead) is a transport failure too.
             self._initialized = False
-            raise McpError(f"MCP server '{self.name}' unreachable: {e!r}")
+            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e!r}"))
         if not raw.strip():
             return None  # notification -> empty 202
         # Media types are case-insensitive.
@@ -482,6 +497,20 @@ class HttpMcpClient:
         self._post({"jsonrpc": "2.0", "method": method, "params": params}, self.timeout)
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
+        deadline = time.monotonic() + timeout
+        delays = list(_RESEND_DELAYS) if method in _RESENDABLE else []
+        while True:
+            try:
+                return self._request_once(method, params, deadline - time.monotonic())
+            except McpError as exc:
+                if not (getattr(exc, "transient", False) and delays):
+                    raise
+                delay = delays.pop(0)
+                if time.monotonic() + delay >= deadline:
+                    raise
+                time.sleep(delay)
+
+    def _request_once(self, method: str, params: dict, timeout: float) -> dict:
         try:
             msg = self._post(self._call(method, params), timeout)
         except _SessionExpired as exc:

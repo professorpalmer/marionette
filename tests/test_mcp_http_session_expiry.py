@@ -222,3 +222,91 @@ def test_a_404_with_another_json_rpc_error_still_renews_the_session(server):
     with pytest.raises(McpRemoteError, match="session expired"):
         client.call_tool("echo", {})
     assert [m for m, _ in _Server.seen].count("initialize") == 2
+
+
+class _Flaky(_Server):
+    """Answers the first ``fail`` requests of each method with ``status``."""
+    fail = 0
+    status = 503
+    failed: dict = {}
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length)
+        msg = json.loads(raw)
+        cls = type(self)
+        cls.seen.append((msg.get("method"), self.headers.get("Mcp-Session-Id")))
+        method = msg.get("method")
+        if "id" in msg and cls.failed.get(method, 0) < cls.fail:
+            cls.failed[method] = cls.failed.get(method, 0) + 1
+            self._reply(cls.status)
+            return
+        if method == "initialize":
+            self._reply(200, {"jsonrpc": "2.0", "id": msg["id"],
+                              "result": {"serverInfo": {}, "capabilities": {"tools": {}}}}, "s1")
+        elif "id" not in msg:
+            self._reply(202)
+        elif method == "tools/list":
+            self._reply(200, {"jsonrpc": "2.0", "id": msg["id"],
+                              "result": {"tools": [{"name": "echo", "inputSchema": {}}]}})
+        else:
+            self._reply(200, {"jsonrpc": "2.0", "id": msg["id"], "result": {"content": []}})
+
+
+@pytest.fixture
+def flaky(monkeypatch):
+    import harness.mcp_http_client as mod
+
+    monkeypatch.setenv("HARNESS_ALLOW_PRIVATE_URLS", "1")
+    monkeypatch.setattr(mod, "_RESEND_DELAYS", (0.0, 0.0), raising=False)
+    _Flaky.seen, _Flaky.failed, _Flaky.fail, _Flaky.status = [], {}, 0, 503
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Flaky)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        yield "http://127.0.0.1:%d/mcp" % srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.parametrize("status", [503, 502, 429, 408])
+def test_a_transient_fault_on_start_and_tools_list_is_sent_again(flaky, status):
+    _Flaky.fail, _Flaky.status = 2, status
+    client = HttpMcpClient("hosted", flaky)
+    client.start()
+    assert [t.name for t in client.list_tools()] == ["echo"]
+    methods = [m for m, _ in _Flaky.seen]
+    assert methods.count("initialize") == 3
+    assert methods.count("tools/list") == 3
+
+
+def test_tools_call_is_never_sent_twice(flaky):
+    client = HttpMcpClient("hosted", flaky)
+    client.start()
+    _Flaky.fail, _Flaky.failed = 1, {}
+    with pytest.raises(Exception, match="503"):
+        client.call_tool("echo", {})
+    assert [m for m, _ in _Flaky.seen].count("tools/call") == 1
+
+
+def test_a_501_or_a_third_fault_is_not_sent_again(flaky):
+    _Flaky.fail, _Flaky.status = 1, 501
+    with pytest.raises(Exception, match="501"):
+        HttpMcpClient("hosted", flaky).start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
+    _Flaky.seen, _Flaky.failed, _Flaky.fail, _Flaky.status = [], {}, 3, 503
+    with pytest.raises(Exception, match="503"):
+        HttpMcpClient("hosted", flaky).start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 3
+
+
+def test_no_resend_after_the_time_limit(flaky, monkeypatch):
+    import harness.mcp_http_client as mod
+
+    monkeypatch.setattr(mod, "_RESEND_DELAYS", (30.0, 30.0), raising=False)
+    _Flaky.fail = 1
+    client = HttpMcpClient("hosted", flaky)
+    client.timeout = 5.0
+    with pytest.raises(Exception, match="503"):
+        client.start()
+    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
