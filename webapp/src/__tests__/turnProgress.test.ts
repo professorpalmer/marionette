@@ -1303,3 +1303,27 @@ describe("foldWorkDurationMs", () => {
     })).toBe(7_000);
   });
 });
+
+describe("hoist of late reasoning in a stopped turn", () => {
+  const finalText = "Here is what I found so far.\n\nThe parser reads each option.\n\nNext I check the tests.";
+  const base = (): Item[] => [
+    { kind: "msg", msg: { role: "user", text: "check it" } },
+    { kind: "msg", msg: { role: "assistant", text: finalText } },
+    { kind: "thinking", text: "Now the tests.", id: "th-after" },
+  ];
+  const kinds = (items: Item[]) => items.map((it) => (it.kind === "msg" ? `msg:${it.msg.role}` : it.kind));
+
+  it("keeps stream order when the turn was stopped", () => {
+    // Regression: Stop moved the Thought row above the message the user saw first.
+    expect(kinds(hoistCardsBeforeTrailingFinals(base(), { stopped: true }))).toEqual([
+      "msg:user", "msg:assistant", "thinking",
+    ]);
+  });
+
+  it("keeps stream order on reload of a stopped turn", () => {
+    const items: Item[] = [...base(), { kind: "turn_terminal", cause: "user_stop", state: "stopped", text: "Stopped." }];
+    expect(kinds(hoistCardsBeforeTrailingFinals(items))).toEqual([
+      "msg:user", "msg:assistant", "thinking", "turn_terminal",
+    ]);
+  });
+});

@@ -148,7 +148,47 @@ describe("ProcessesPane", () => {
     render(<ProcessesPane sessionId="s1" />);
     const button = await screen.findByRole("button", { name: /Run in background/ });
     fireEvent.click(button);
-    await waitFor(() => expect(transport.postJSON).toHaveBeenCalledWith("/api/processes/background", { job_id: "local-cmd-1" }));
+    await waitFor(() => expect(transport.postJSON).toHaveBeenCalledWith("/api/processes/background", { job_id: "local-cmd-1" }, { failureKind: "action" }));
+  });
+
+  it("shows a refused move as a notice, not the raw code", async () => {
+    // Regression: the command ended between two polls; the 409 showed "not_movable".
+    transport.getJSON.mockResolvedValue({ processes: [row()] });
+    transport.getJSONSoft.mockResolvedValue({ ...row(), text: "x\n", offset: 0, next: 2, gap: false });
+    transport.postJSON.mockRejectedValue(Object.assign(new Error("not_movable"), { status: 409, body: { error: "not_movable" } }));
+    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
+    render(<ProcessesPane sessionId="s1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Run in background/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("no longer a running foreground command");
+  });
+
+  it("does not show the command of another chat after a chat switch", async () => {
+    // Regression: the selection was global, so chat B showed chat A's command.
+    transport.getJSON.mockImplementation((path: string) =>
+      Promise.resolve({ processes: path.endsWith("s1") ? [row()] : [row({ job_id: "local-cmd-9", session_id: "s2", action_id: "call_9", command: "ls -la" })] }));
+    transport.getJSONSoft.mockResolvedValue({ ...row(), text: "x\n", offset: 0, next: 2, gap: false });
+    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
+    const view = render(<ProcessesPane sessionId="s1" />);
+    expect(await screen.findByTestId("process-detail")).toBeInTheDocument();
+    view.rerender(<ProcessesPane sessionId="s2" />);
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("ls -la");
+    expect(screen.queryByTestId("process-detail")).toBeNull();
+    view.rerender(<ProcessesPane sessionId="s1" />);
+    expect(await screen.findByTestId("process-detail")).toBeInTheDocument();
+  });
+
+  it("drops a late list reply of the chat before a switch", async () => {
+    let lateResolve: (v: unknown) => void = () => {};
+    transport.getJSON.mockImplementation((path: string) =>
+      path.endsWith("s1")
+        ? new Promise((resolve) => { lateResolve = resolve; })
+        : Promise.resolve({ processes: [row({ job_id: "local-cmd-9", session_id: "s2", command: "ls -la" })] }));
+    const view = render(<ProcessesPane sessionId="s1" />);
+    view.rerender(<ProcessesPane sessionId="s2" />);
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("ls -la");
+    await act(async () => { lateResolve({ processes: [row()] }); });
+    expect(screen.getByTestId("process-list")).toHaveTextContent("ls -la");
+    expect(screen.getByTestId("process-list")).not.toHaveTextContent("npm test");
   });
 
   it("falls back to the transcript output when the backend has no record", async () => {
@@ -195,5 +235,29 @@ describe("ProcessesChip", () => {
     expect(focus?.detail).toBe("processes");
     expect(getProcessSelection()).toBeNull();
     spy.mockRestore();
+  });
+});
+
+describe("command links", () => {
+  beforeEach(() => selectProcess(null));
+  afterEach(() => selectProcess(null));
+
+  it("a link that names the command by its text opens the registered run", async () => {
+    // Regression: the text was passed as the id, so no live row matched.
+    const { openAgentCommand } = await import("../lib/agentLinks");
+    const { registerAgentCommandSession } = await import("../lib/agentCommandIndex");
+    registerAgentCommandSession({ id: "call_77", command: "npm run build", output: "", state: "running" });
+    openAgentCommand("npm run build", { id: "npm run build", run: false });
+    expect(getProcessSelection()?.id).toBe("call_77");
+  });
+
+  it("a blocked command does not show an earlier run of the same text", async () => {
+    const { openAgentCommand } = await import("../lib/agentLinks");
+    const { registerAgentCommandSession } = await import("../lib/agentCommandIndex");
+    registerAgentCommandSession({ id: "call_78", command: "rm -rf build", output: "old run\n", state: "done" });
+    openAgentCommand("rm -rf build", { id: "rm -rf build", run: false, notRun: true });
+    const target = getProcessSelection();
+    expect(target?.id).not.toBe("call_78");
+    expect(target?.output || "").toBe("");
   });
 });

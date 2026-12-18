@@ -774,7 +774,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p)),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
               liveIds,
             ),
             liveIds,
@@ -794,7 +794,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p)),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
               liveIds,
             ),
             liveIds,
@@ -819,7 +819,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         withTerminalChip(
           reconcileOrphanInvestigationCards(
             finalizeOrphanSwarmPills(
-              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p)),
+              hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p), { stopped: true }),
               liveIds,
             ),
             liveIds,

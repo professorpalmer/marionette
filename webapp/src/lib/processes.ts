@@ -59,12 +59,31 @@ export async function readProcessOutput(jobId: string, since: number): Promise<P
   return reply;
 }
 
-export function moveProcessToBackground(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  return postJSON("/api/processes/background", { job_id: jobId });
+export type ProcessActionReply = { ok: boolean; error?: string };
+
+/**
+ * A control is a race with the command: it can end between two polls. The
+ * backend then answers 409 (or 404 after a prune). That is a refusal for the
+ * pane to show, not a transport failure for the global banner.
+ */
+async function processAction(path: string, jobId: string): Promise<ProcessActionReply> {
+  try {
+    return await postJSON<ProcessActionReply>(path, { job_id: jobId }, { failureKind: "action" });
+  } catch (err) {
+    if (err instanceof Error && "status" in err && (err.status === 409 || err.status === 404)) {
+      const body = "body" in err && err.body && typeof err.body === "object" ? err.body : {};
+      return { ok: false, error: "error" in body && typeof body.error === "string" ? body.error : "refused" };
+    }
+    throw err;
+  }
 }
 
-export function stopProcess(jobId: string): Promise<{ ok: boolean; error?: string }> {
-  return postJSON("/api/processes/stop", { job_id: jobId });
+export function moveProcessToBackground(jobId: string): Promise<ProcessActionReply> {
+  return processAction("/api/processes/background", jobId);
+}
+
+export function stopProcess(jobId: string): Promise<ProcessActionReply> {
+  return processAction("/api/processes/stop", jobId);
 }
 
 /**
@@ -145,6 +164,8 @@ export function joinOutput(held: string, read: Pick<ProcessOutput, "text" | "gap
 // ---- the open request ------------------------------------------------------
 
 let selected: ProcessTarget | null = null;
+/** The chat that first showed `selected`; null until the pane shows it. */
+let selectedFor: string | null = null;
 let selectedVersion = 0;
 const listeners = new Set<() => void>();
 
@@ -161,8 +182,20 @@ export function getProcessSelectionVersion(): number {
   return selectedVersion;
 }
 
+/**
+ * The selection for the pane of `sessionId`. A click opens the pane in the
+ * chat where it happened, so the first chat that reads a new selection owns
+ * it. Another chat sees its own list; a return to the owner shows it again.
+ */
+export function processSelectionFor(sessionId: string): ProcessTarget | null {
+  if (!selected) return null;
+  if (selectedFor === null) selectedFor = sessionId;
+  return selectedFor === sessionId ? selected : null;
+}
+
 export function selectProcess(target: ProcessTarget | null): void {
   selected = target;
+  selectedFor = null;
   selectedVersion += 1;
   listeners.forEach((fn) => fn());
 }

@@ -547,6 +547,8 @@ export type OpenAgentCommandOpts = {
   id?: string;
   /** Captured stdout/stderr snapshot, shown when the backend has no live record. */
   output?: string;
+  /** The command did not run (a blocked row): do not show an earlier run of the same text. */
+  notRun?: boolean;
 };
 
 /**
@@ -557,14 +559,14 @@ export function openAgentCommand(command: string, opts?: OpenAgentCommandOpts): 
   const cmd = (command || "").trim();
   if (!cmd) return;
   const byId = opts?.id ? lookupAgentCommandSessionById(opts.id) : null;
-  const byCmd = lookupAgentCommandSession(cmd);
+  const byCmd = opts?.notRun ? null : lookupAgentCommandSession(cmd);
   const live = byId || byCmd;
   const id = String(live?.id || "").trim();
   const output = String(opts?.output || live?.output || "");
   // Speculative transcript clicks used to mint a blank agent-terminal
   // mirror. Fail closed unless this is an interactive inject or a real
   // registered / tool-card reveal (Hermes openAgentTerminal(procId)).
-  if (!opts?.run && !id && !output) return;
+  if (!opts?.run && !id && !output && !opts?.notRun) return;
   try {
     if (opts?.run) {
       window.dispatchEvent(new CustomEvent("harness-focus-tab", { detail: "terminal" }));
@@ -573,12 +575,16 @@ export function openAgentCommand(command: string, opts?: OpenAgentCommandOpts): 
       );
       return;
     }
-    const revealId = id || (output ? (String(opts?.id || "").trim() || stableCommandId(cmd)) : "");
+    const named = String(opts?.id || "").trim();
+    // A prose or worker link names the command by its text: then the card id
+    // of the registered run is the id that matches a live row.
+    const namedId = named && named !== cmd ? named : "";
+    const revealId = id || ((output || opts?.notRun) ? (namedId || stableCommandId(cmd)) : "");
     if (!revealId) return;
-    registerAgentCommandSession({ id: revealId, command: cmd, output });
+    if (!opts?.notRun) registerAgentCommandSession({ id: revealId, command: cmd, output });
     // The card id can differ from the backend job id: pass the id the
     // caller named, so the pane can match the job by its action id.
-    openProcess({ id: String(opts?.id || "").trim() || revealId, command: cmd, output });
+    openProcess({ id: namedId || revealId, command: cmd, output });
   } catch {
     /* ignore */
   }

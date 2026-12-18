@@ -457,8 +457,13 @@ function isSealedFinalAssistant(it: Item): boolean {
  * append-only; reordering already-rendered items causes visible jumps once
  * surfaces are identity-keyed. Call only from end-of-turn / hydrate cleanup
  * that cannot fire while a turn is still streaming.
+ *
+ * `stopped`: the turn ended by Stop or a failure. Reasoning alone after the
+ * message then came after it (a host pilot stopped while it thought), so it
+ * stays in stream order. A turn_terminal row after the message means the same
+ * on reload. Late native tool cards still move.
  */
-export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
+export function hoistCardsBeforeTrailingFinals(items: Item[], opts?: { stopped?: boolean }): Item[] {
   let turnStart = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
@@ -484,16 +489,20 @@ export function hoistCardsBeforeTrailingFinals(items: Item[]): Item[] {
   if (finalIdx < 0) return items;
   if (!isSealedFinalAssistant(items[finalIdx])) return items;
 
-  let investigationAfter = false;
+  let nativeAfter = false;
+  let thinkingAfter = false;
+  let stopped = Boolean(opts?.stopped);
   for (let j = finalIdx + 1; j < items.length; j++) {
     const later = items[j];
     if (later.kind === "msg" && later.msg.role === "user") break;
     // A host tool call below a message ran after that message: the turn
     // stopped (Stop, failure, step limit) before a later message came.
     if (later.kind === "card" && !later.card.native_tool) return items;
-    if (later.kind === "card" || later.kind === "thinking") investigationAfter = true;
+    if (later.kind === "card") nativeAfter = true;
+    if (later.kind === "thinking") thinkingAfter = true;
+    if (later.kind === "turn_terminal") stopped = true;
   }
-  if (!investigationAfter) return items;
+  if (!nativeAfter && (stopped || !thinkingAfter)) return items;
 
   const head = items.slice(0, finalIdx);
   const finalItem = items[finalIdx];

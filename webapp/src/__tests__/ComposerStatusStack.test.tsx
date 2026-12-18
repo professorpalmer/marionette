@@ -50,11 +50,11 @@ describe("ComposerStatusStack", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /Open terminal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show in Processes/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Open terminal/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Open terminal/ }).className).not.toMatch(/border-edge/);
+    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show in Processes/ }).className).not.toMatch(/border-edge/);
     expect(screen.queryByRole("button", { name: "Stop command" })).not.toBeInTheDocument();
   });
 
@@ -65,7 +65,7 @@ describe("ComposerStatusStack", () => {
       />,
     );
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Open terminal/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop command" }));
     expect(dismissAgentCommandSession).toHaveBeenCalledWith("local-cmd-live");
     expect(api.swarmCancel).toHaveBeenCalledWith("local-cmd-live");
@@ -83,7 +83,7 @@ describe("ComposerStatusStack", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /Open terminal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show in Processes/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop all commands" }));
     expect(dismissAgentCommandSession).toHaveBeenCalledWith("local-cmd-a");
     expect(dismissAgentCommandSession).toHaveBeenCalledWith("local-cmd-b");
@@ -122,9 +122,9 @@ describe("ComposerStatusStack", () => {
     expect(screen.queryByRole("button", { name: "Puppetmaster" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.getByRole("button", { name: "Stop all commands" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Open terminal/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show in Processes/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
     expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Open terminal/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
   });
 });

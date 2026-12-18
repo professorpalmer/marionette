@@ -106,7 +106,7 @@ function StatusStackGroup({
         <div className="space-y-0.5 px-2 pb-1.5">
           {rows.map((row) => {
             const stopping = cancelling.has(row.id);
-            const openLabel = row.kind === "swarm" ? "Open swarm" : "Open terminal";
+            const openLabel = row.kind === "swarm" ? "Open swarm" : "Show in Processes";
             const onOpen = () => {
               if (row.kind === "swarm") {
                 openSwarmJob(row.id);

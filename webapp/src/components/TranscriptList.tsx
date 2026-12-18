@@ -1938,7 +1938,7 @@ export const TranscriptList = memo(function TranscriptList({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openAgentCommand(it.command, { id: it.command, run: false });
+                  openAgentCommand(it.command, { id: it.command, run: false, notRun: true });
                 }}
                 title="Reveal command"
                 className="block mt-0.5 max-w-full text-left text-ui-10 text-accent/80 hover:underline underline-offset-2 font-mono truncate bg-transparent border-0 p-0 cursor-pointer"
@@ -1981,7 +1981,7 @@ export const TranscriptList = memo(function TranscriptList({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openAgentCommand(it.command, { id: it.command, run: false });
+                  openAgentCommand(it.command, { id: it.command, run: false, notRun: true });
                 }}
                 title="Reveal command"
                 className="mt-2 block w-full max-h-28 overflow-auto rounded border border-edge bg-panel/60 p-2 font-mono text-ui-10.5 text-accent/85 hover:underline underline-offset-2 whitespace-pre-wrap break-all select-text text-left cursor-pointer"

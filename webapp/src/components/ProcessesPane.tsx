@@ -2,12 +2,12 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Square, TerminalSquare, XCircle } from "lucide-react";
 import {
   formatElapsed,
-  getProcessSelection,
   getProcessSelectionVersion,
   joinOutput,
   matchProcess,
   moveProcessToBackground,
   plainOutput,
+  processSelectionFor,
   processStatus,
   readProcessOutput,
   selectProcess,
@@ -214,7 +214,7 @@ function ProcessDetail({
 
 export default function ProcessesPane({ sessionId }: { sessionId: string }) {
   useSyncExternalStore(subscribeProcessSelection, getProcessSelectionVersion, getProcessSelectionVersion);
-  const target = getProcessSelection();
+  const target = processSelectionFor(sessionId);
   const { rows, loaded, error } = useProcessRows(sessionId);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const anyRunning = rows.some((r) => r.running);
@@ -223,7 +223,7 @@ export default function ProcessesPane({ sessionId }: { sessionId: string }) {
   if (target) {
     return (
       <ProcessDetail
-        key={target.id}
+        key={`${sessionId}\u0000${target.id}`}
         target={target}
         row={matchProcess(rows, target.id)}
         listLoaded={loaded}
