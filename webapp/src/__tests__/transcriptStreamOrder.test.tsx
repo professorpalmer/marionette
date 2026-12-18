@@ -351,6 +351,19 @@ describe("the duration line of a finished turn", () => {
     expect(durations(done)).toEqual([expect.objectContaining({ ms: 5_000 })]);
   });
 
+  it("does not start the live turn at the older time of a report that waited", () => {
+    const live = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "Go on." },
+        { type: "session_note", child_id: "k1", name: "child", status: "done", report: "Done.", ts: 1_000 },
+        // A live card has no saved times yet; the answer has a server time.
+        { type: "card", id: "c1", kind: "read_file", goal: "a.py", result: { ok: true } },
+        { type: "message", role: "assistant", text: "Read it.", ts: 7_210_000 },
+      ] as never[],
+    });
+    expect(durations(live).map((row) => row.kind === "turn_duration" && row.ms)).not.toContain(7_209_000);
+  });
+
   it("is not on a turn that still runs", () => {
     const cut = claude.events.findIndex((event) => event.kind === "action_result");
     const live = replayStream(claude.events.slice(0, cut + 1), seed);

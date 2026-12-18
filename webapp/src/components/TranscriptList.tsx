@@ -904,7 +904,10 @@ export function closeSealedTurns(
   let i = 0;
   while (i < grouped.length) {
     if (isTurnStartRow(grouped[i])) {
-      startTs = turnStartTs(grouped[i]);
+      // Of start rows in a row, the first one starts the turn: a report that
+      // waited for an idle parent streams after the next user message with
+      // its older delivery time.
+      if (i === 0 || !isTurnStartRow(grouped[i - 1])) startTs = turnStartTs(grouped[i]);
       out.push(grouped[i]);
       i += 1;
       continue;
