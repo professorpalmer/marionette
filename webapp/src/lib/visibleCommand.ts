@@ -9,7 +9,14 @@
 const SPACE_RUN = 8;
 const BLANK_LINE_RUN = 3;
 
+// Each code point that Unicode marks to render as nothing (Mongolian free
+// variation selectors U+180B..U+180F, Khmer inherent vowels U+17B4..U+17B5,
+// shorthand format controls...). The list below adds the visible-but-wrong ones.
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
 function isHidden(cp: number): boolean {
+  if (cp >= 0xd800 && cp <= 0xdfff) return true; // lone surrogate: renders as nothing
+  if (DEFAULT_IGNORABLE.test(String.fromCodePoint(cp))) return true;
   if (cp < 0x20) return cp !== 0x0a && cp !== 0x09; // C0 except LF and TAB (CR, ESC shown)
   if (cp === 0x7f || (cp >= 0x80 && cp <= 0x9f)) return true; // DEL, C1
   if (cp === 0x00ad || cp === 0x034f || cp === 0x061c || cp === 0x180e) return true;

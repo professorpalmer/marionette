@@ -237,7 +237,7 @@ _BODY_BYTES_LIMIT = re.compile(
 # A tool or function response is part of the request, so it keeps its match.
 # Idea from Hermes Agent (MIT, Nous Research).
 _RESPONSE_SUBJECT = re.compile(
-    r"(?<!tool )(?<![/._])\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:body|payload|content[- ]length)\b")
+    r"(?<!tool )(?<!function )(?<![/._])\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:body|payload|content[- ]length)\b")
 
 
 def media_or_size_limit(message: Optional[str]) -> bool:
@@ -477,7 +477,7 @@ _WAIT_RUN = r"((?:\d+(?:\.\d+)?\s*(?:%s)(?![a-z])[\s,]*(?:and\s+)?)+)" % _WAIT_U
 # and no word or digit group after it ("retry after 3 requests" and
 # "retry-after: 1,000" are not waits).
 _BODY_WAITS = [re.compile(p) for p in (
-    r"retry[- ]after[:\s]+(?:" + _WAIT_RUN + r"|(\d+(?:\.\d+)?)(?!\.?\d|,\d|\s*[a-z]))",
+    r"retry[- ]after[:\s]+(?:" + _WAIT_RUN + r"|(\d+(?:\.\d+)?)(?!\.?\d|,\d|[ \t]*[a-z]))",
     r"try again in\s+" + _WAIT_RUN,
     # Gemini: "Please retry in 34.07s." and RetryInfo "retryDelay": "34s".
     r"retry in\s+" + _WAIT_RUN,
@@ -519,7 +519,7 @@ def parse_retry_after(message: Optional[str]) -> Optional[float]:
 # Reset fields of a usage-limit body. ChatGPT (Codex sign-in) sends
 # {"type": "usage_limit_reached", "resets_at": <epoch s>}, some relays add
 # "resets_in_seconds". Idea from Hermes Agent (MIT, Nous Research).
-_RESETS_IN_FIELD = re.compile(r'"resets_in_seconds"\s*:\s*"?(-?\d+(?:\.\d+)?)"?')
+_RESETS_IN_FIELD = re.compile(r'"resets_in_seconds"\s*:\s*"?(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)"?')
 _RESETS_AT_FIELD = re.compile(r'"resets?_at"\s*:\s*(?:(\d+(?:\.\d+)?)|"([^"]{1,64})")')
 
 

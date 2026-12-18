@@ -1,0 +1,72 @@
+"""Release audit fixes for v0.9.718 (hpf audit of v0.9.717..08aa0d4b)."""
+from __future__ import annotations
+
+import email.message
+import io
+import unittest
+
+from harness.api.redaction import redact_secret_text
+from harness.mcp_http_client import HttpMcpClient, McpError
+from pmharness.drivers.error_classifier import _body_reset_seconds, media_or_size_limit, parse_retry_after
+
+
+class QuotedSecretTests(unittest.TestCase):
+    def test_a_quoted_secret_value_is_redacted_inside_its_quotes(self):
+        self.assertEqual(redact_secret_text('password="hunter2"'), 'password="REDACTED"')
+        self.assertEqual(redact_secret_text("token='abc'"), "token='REDACTED'")
+        self.assertEqual(redact_secret_text('{"password": "x y", "user": "a"}'),
+                         '{"password": "REDACTED", "user": "a"}')
+
+    def test_plain_values_and_counts_keep_their_old_result(self):
+        self.assertEqual(redact_secret_text("api_key=abc123 next"), "api_key=REDACTED next")
+        self.assertEqual(redact_secret_text("max_tokens=5"), "max_tokens=5")
+
+
+def _client_with_body(body: bytes, content_type: str) -> HttpMcpClient:
+    class Resp:
+        def __init__(self):
+            self.headers = email.message.Message()
+            self.headers["Content-Type"] = content_type
+            self._b = io.BytesIO(body)
+
+        def read(self, n=-1):
+            return self._b.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Opener:
+        def open(self, req, timeout=None):
+            return Resp()
+
+    c = HttpMcpClient.__new__(HttpMcpClient)
+    c.name, c.url, c.headers = "x", "http://127.0.0.1/rpc", {}
+    c._session_id, c._initialized, c._opener = None, True, Opener()
+    return c
+
+
+class NestedBodyTests(unittest.TestCase):
+    def test_a_deeply_nested_json_body_is_a_non_json_response(self):
+        c = _client_with_body(b"[" * 200000, "application/json")
+        with self.assertRaisesRegex(McpError, "non-JSON response"):
+            c._post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, 5.0)
+
+
+class ClassifierTests(unittest.TestCase):
+    def test_a_function_response_is_part_of_the_request(self):
+        self.assertTrue(media_or_size_limit("function response payload too large"))
+        self.assertFalse(media_or_size_limit("response body too large"))
+
+    def test_a_unitless_retry_after_before_the_next_header_is_seconds(self):
+        self.assertEqual(parse_retry_after("HTTP 429\nretry-after: 7\ncontent-type: json"), 7.0)
+        self.assertIsNone(parse_retry_after("retry-after: 3 requests"))
+
+    def test_a_reset_in_exponent_form_keeps_its_exponent(self):
+        self.assertEqual(_body_reset_seconds('{"resets_in_seconds": 1e3}', now=0.0), 1000.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

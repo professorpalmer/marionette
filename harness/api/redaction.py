@@ -13,7 +13,19 @@ _MAX_LABEL = 40
 _MAX_SUMMARY = 240
 _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "access_token", "refresh_token", "client_secret", "api_key", "password", "secret", "token"}
 # The value can start with an auth scheme ("Authorization: Bearer <token>"): the scheme and the token go.
-_SECRET_KV_RE = re.compile(r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)\s*[=:]\s*)((?:(?:bearer|basic|token)\s+)?[^\s\"']+)")
+# The key can close its own quote (JSON "password": "x"); a quoted value is
+# redacted inside its quotes (password="hunter2", token='abc').
+_SECRET_KV_RE = re.compile(
+    r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)[\"']?\s*[=:]\s*)"
+    r"(\"(?:(?:bearer|basic|token)\s+)?[^\"\n]+\"|'(?:(?:bearer|basic|token)\s+)?[^'\n]+'"
+    r"|(?:(?:bearer|basic|token)\s+)?[^\s\"']+)"
+)
+
+
+def _redact_kv(match: "re.Match[str]") -> str:
+    value = match.group(2)
+    quote = value[0] if value[0] in "\"'" else ""
+    return match.group(1) + quote + _REDACTED + quote
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
@@ -49,7 +61,7 @@ def _redact_string(text: str) -> str:
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
     out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
-    out = _SECRET_KV_RE.sub(rf"\1{_REDACTED}", out)
+    out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
     out = _CURL_USER_RE.sub(rf"\1{_REDACTED}", out)
     out = _VENDOR_KEY_RE.sub(_REDACTED, out)

@@ -45,4 +45,11 @@ describe("visibleCommand", () => {
     expect(() => encodeURIComponent(visibleCommand("x\uD83Dy"))).not.toThrow();
     expect(visibleCommand("echo \u{1F600} caf\u00E9")).toBe("echo \u{1F600} caf\u00E9");
   });
+
+  it("shows each code point that Unicode marks to render as nothing", () => {
+    expect(visibleCommand("rm\u180B-rf")).toBe("rm\\u{180B}-rf");
+    expect(visibleCommand("a\u180C\u180D\u180Fb")).toBe("a\\u{180C}\\u{180D}\\u{180F}b");
+    expect(visibleCommand("ls\u17B4\u17B5 /")).toBe("ls\\u{17B4}\\u{17B5} /");
+    expect(visibleCommand("x\u{1BCA0}y")).toBe("x\\u{1BCA0}y");
+  });
 });

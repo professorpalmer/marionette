@@ -119,7 +119,7 @@ def _sse_json_objects(raw: str) -> List[dict]:
         del data_parts[:]
         try:
             parsed = json.loads(blob)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # RecursionError: a deeply nested frame.
             return
         if isinstance(parsed, dict):
             objects.append(parsed)
@@ -484,7 +484,7 @@ class HttpMcpClient:
             return _sse_rpc_message(raw)
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # RecursionError: a deeply nested body.
             raise McpError(f"MCP server '{self.name}': non-JSON response")
         # Callers read the reply as one JSON-RPC object; a batch array is not one.
         if not isinstance(msg, dict):
