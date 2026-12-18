@@ -277,7 +277,9 @@ _RG_LONG = _GREP_LONG | frozenset({"--glob", "--iglob", "--type", "--type-not", 
                                    "--maxdepth", "--max-filesize", "--pre", "--pre-glob",
                                    "--ignore-file", "--path-separator", "--sort", "--sortr",
                                    "--type-add", "--colors", "--context-separator",
-                                   "--field-match-separator"})
+                                   "--field-match-separator", "--engine", "--type-clear",
+                                   "--dfa-size-limit", "--regex-size-limit",
+                                   "--hyperlink-format", "--hostname-bin"})
 _AG_LONG = _GREP_LONG | frozenset({"--depth", "--ignore", "--ignore-dir",
                                    "--file-search-regex", "--type"})
 _OPTION_SPECS = {
@@ -372,6 +374,8 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                     continue
                 if command[i] == "\\" and i + 1 < n and command[i + 1] in '"\\$`':
                     i += 1
+                    if not word and command[i] == "$":
+                        literal_home = True  # "\$HOME" is a folder named $HOME
                 word.append(command[i])
                 i += 1
             if i >= n:
@@ -417,6 +421,8 @@ def _shell_words(command: str) -> Optional[List[Optional[str]]]:
                 out.append(_SEP)
             i += 1
             continue
+        if ch == "~" and has_word and not word:
+            literal_home = True  # ""~ is not at the start of a bare word
         word.append(ch)
         has_word = True
         i += 1
@@ -452,8 +458,9 @@ def _takes_next(arg: str, takes_value: frozenset) -> bool:
 
 def _parse_options(
     program: str, args: List[str]
-) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
-    """The options, the operands and the option values of a scan program.
+) -> Tuple[List[str], List[str], List[Tuple[str, str, int]]]:
+    """The options, the operands and the option values of a scan program. Each
+    value has its name and the index of its option word in the options.
 
     A short cluster keeps its letters up to its first value letter ("-rnA 3" is
     "-rnA"; "-tdocs" is "-t" with the value "docs"). A real "--" ends the
@@ -465,7 +472,7 @@ def _parse_options(
     command_opts = _COMMAND_OPTS.get(program, frozenset())
     opts: List[str] = []
     operands: List[str] = []
-    values: List[Tuple[str, str]] = []
+    values: List[Tuple[str, str, int]] = []
     i = 0
     while i < len(args):
         arg = args[i]
@@ -480,9 +487,9 @@ def _parse_options(
             opts.append(arg)
             name, eq, value = arg.partition("=")
             if eq:
-                values.append((name, value))
+                values.append((name, value, len(opts) - 1))
             elif arg in long_values:
-                values.append((arg, args[i] if i < len(args) else ""))
+                values.append((arg, args[i] if i < len(args) else "", len(opts) - 1))
                 i += 1
             continue
         if arg.startswith("-") and arg != "-":
@@ -494,10 +501,10 @@ def _parse_options(
                 letters += c
                 if c in short_values:
                     if j == len(arg) - 1:
-                        values.append(("-" + c, args[i] if i < len(args) else ""))
+                        values.append(("-" + c, args[i] if i < len(args) else "", len(opts)))
                         i += 1  # the value is the next word
                     else:
-                        values.append(("-" + c, arg[j + 1:]))
+                        values.append(("-" + c, arg[j + 1:], len(opts)))
                     break
             opts.append("-" + letters)
             continue
@@ -512,7 +519,7 @@ def _skip_command(args: List[str], i: int) -> int:
     return i + 1
 
 
-def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str]]]:
+def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, str, int]]]:
     """find [-H|-L|-P|-D x|-O n] PATH... EXPRESSION: the paths end at the first
     "-", "(" or "!" word."""
     opts: List[str] = []
@@ -524,7 +531,7 @@ def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, 
     while i < len(args) and not args[i].startswith(("-", "(", "!")):
         paths.append(args[i])
         i += 1
-    values: List[Tuple[str, str]] = []
+    values: List[Tuple[str, str, int]] = []
     while i < len(args):
         word = args[i]
         i += 1
@@ -535,7 +542,7 @@ def _parse_find(args: List[str]) -> Tuple[List[str], List[str], List[Tuple[str, 
             continue
         opts.append(word)
         if word in _FIND_VALUE:
-            values.append((word, args[i] if i < len(args) else ""))
+            values.append((word, args[i] if i < len(args) else "", len(opts) - 1))
             i += 1
     return opts, paths, values
 
@@ -548,7 +555,7 @@ def _scan_targets(program: str, args: List[str]) -> List[str]:
     """The path words of a scan: for a pattern program, not the pattern."""
     opts, operands, values = _parse_options(program, args)
     path_opts = _PATH_OPTS.get(program, frozenset())
-    extra = [v for name, v in values if name in path_opts]
+    extra = [v for name, v, _ in values if name in path_opts]
     pattern_opts = _PATTERN_OPTS.get(program)
     if pattern_opts is None:
         return operands + extra
@@ -629,18 +636,37 @@ def _long_prefix(opt: str, name: str, least: int) -> bool:
     return len(word) >= least and name.startswith(word)
 
 
+def _grep_recurses(
+    opts: List[str], values: List[Tuple[str, str, int]], longs: tuple
+) -> bool:
+    """grep: -r is "-d recurse", so the last directories action wins
+    ("grep -r -d skip" does not recurse)."""
+    value_at = {pos: value for _, value, pos in values}
+    recurse = False
+    for pos, opt in enumerate(opts):
+        if opt.startswith("--"):
+            if any(_long_prefix(opt, name, least) for name, least in longs):
+                recurse = True
+            elif _long_prefix(opt, "--directories", 4):
+                recurse = value_at.get(pos) == "recurse"
+            continue
+        for c in opt[1:]:
+            if c in "rR":
+                recurse = True
+            elif c == "d":
+                recurse = value_at.get(pos) == "recurse"
+    return recurse
+
+
 def _is_recursive(program: str, args: List[str]) -> bool:
     if program in _RECURSIVE_BY_DEFAULT or program == "tree":
         return True
     opts, _, values = _parse_options(program, args)
     longs = _RECURSIVE_LONG.get(program, ())
+    if program in ("grep", "egrep", "fgrep"):
+        return _grep_recurses(opts, values, longs)
     if any(_long_prefix(o, name, least) for o in opts for name, least in longs):
         return True
-    if program in ("grep", "egrep", "fgrep") and any(
-        (name == "-d" or _long_prefix(name, "--directories", 4)) and value == "recurse"
-        for name, value in values
-    ):
-        return True  # grep -d recurse, --dir=recurse
     letters = _short_letters(opts)
     if program == "ls" and ("d" in letters or any(_long_prefix(o, "--directory", 5) for o in opts)):
         return False  # ls -Rd lists the folder itself

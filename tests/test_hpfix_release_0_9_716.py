@@ -315,3 +315,20 @@ def test_round_sixteen_scans_are_seen(command):
 )
 def test_round_sixteen_scoped_commands_are_not_refused(command):
     assert unbounded_scan_reason(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'grep -r x "\\$HOME"',
+        'grep -r x ""~',
+        "rg --engine pcre2 ~",
+        "grep -r -d skip x ~",
+    ],
+)
+def test_round_seventeen_scoped_commands_are_not_refused(command):
+    assert unbounded_scan_reason(command) is None
+
+
+def test_round_seventeen_a_later_r_still_recurses():
+    assert unbounded_scan_reason("grep -d skip -r x ~")
