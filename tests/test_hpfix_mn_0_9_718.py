@@ -45,7 +45,8 @@ class RedactionPropertyTests(unittest.TestCase):
 
     PIECES = ["SECRETab", "SECRET", 'SE"CRET', "SE'CRET", 'SE\\"CRET', "SE\\'CRET", "SE@CRET", "SE&CRET", "SE,CRET"]
     WRAPS = ["{}", '"{}"', "'{}'", '"{}', "'{}", '"{}"x', "x'{}'", 'a"{}"b']
-    KEYS = ["password=", "password: ", 'token="', '"password": ', "api_key=", "Authorization: Bearer "]
+    KEYS = ["password=", "password: ", 'token="', '"password": ', "api_key=", "Authorization: Bearer ",
+            "aws_secret_access_key = ", '"secret_key": ', "db.password=", "GH_TOKEN="]
 
     def test_no_secret_text_survives_and_the_next_line_stays(self):
         import itertools
@@ -59,6 +60,16 @@ class RedactionPropertyTests(unittest.TestCase):
                 self.assertNotIn("SECRET", head.replace("REDACTED", ""))
                 self.assertNotIn("CRET", head.replace("REDACTED", ""))
                 self.assertEqual(rest, "user=bob tail")
+
+    def test_counts_and_ordinary_names_stay(self):
+        for text in ["max_tokens=5", "prompt_tokens: 10", "token_count=3", "secretary=bob", "token budget: 3"]:
+            with self.subTest(text=text):
+                self.assertEqual(redact_secret_text(text), text)
+
+    def test_only_a_cleanly_closed_quoted_value_keeps_its_quotes(self):
+        self.assertEqual(redact_secret_text('password="ab""cd"'), "password=REDACTED")
+        self.assertEqual(redact_secret_text('password="abc\\"'), "password=REDACTED")
+        self.assertNotIn("REDACTED REDACTED", redact_secret_text("Authorization: Bearer REDACTED"))
 
     def test_a_json_neighbour_key_stays(self):
         out = redact_secret_text('{"password": "SECRET", "user": "bob"}')

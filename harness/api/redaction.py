@@ -21,20 +21,22 @@ _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "acce
 # line end, and a value that the URL pass already redacted is left alone.
 _KV_DQ = r'"(?:\\.|[^"\\\n])*(?:"|(?=\n)|$)'
 _KV_SQ = r"'(?:\\.|[^'\\\n])*(?:'|(?=\n)|$)"
+_KV_CLOSED = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
 _KV_PART = r"(?:" + _KV_DQ + "|" + _KV_SQ + r"|[^\s\"'])"
 _SECRET_KV_RE = re.compile(
-    r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
+    # A name that ends in a secret word (aws_secret_access_key, "secret_key").
+    r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
+    r"|secret|password|passwd|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:&|\s|$))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
-    r"(?!REDACTED(?:&|\s|$))"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
 
 
 def _redact_kv(match: "re.Match[str]") -> str:
     value = match.group(2)
-    quote = value[0]
-    closed = quote in "\"'" and len(value) > 1 and value[-1] == quote
-    return match.group(1) + (quote + _REDACTED + quote if closed else _REDACTED)
+    closed = _KV_CLOSED.fullmatch(value)
+    return match.group(1) + (value[0] + _REDACTED + value[0] if closed else _REDACTED)
 
 
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
