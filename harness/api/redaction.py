@@ -15,7 +15,18 @@ _SECRET_KEYS = {"env", "headers", "authorization", "cookie", "set-cookie", "acce
 # The value can start with an auth scheme ("Authorization: Bearer <token>"): the scheme and the token go.
 _SECRET_KV_RE = re.compile(r"(?i)((?:api[_-]?key|secret|password|token|bearer|authorization)\s*[=:]\s*)((?:(?:bearer|basic|token)\s+)?[^\s\"']+)")
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
-_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
+_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
+# Case-sensitive vendor key shapes: AWS access key id, Google API key.
+_VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
+# Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
+# that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with
+# its value after a space, curl -u user:pass, and URL user:password@.
+_SECRET_ENV_ASSIGN_RE = re.compile(
+    r"\b([A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)=)"
+    r"(\"[^\"]*\"|'[^']*'|[^\s\"']+)")
+_SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)\s+)([^\s-][^\s]*)")
+_CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)\s+[^\s:]+:)(\S+)")
+_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")
 _HTTP_AUTH_STATUS_RE = re.compile(
     r"(?ix)(?:\bHTTP\s+|\bstatus\s*[:=]\s*)(?P<status>401|403)\b"
@@ -36,7 +47,12 @@ def _redact_string(text: str) -> str:
     if not text:
         return text
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
+    out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
+    out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
     out = _SECRET_KV_RE.sub(rf"\1{_REDACTED}", out)
+    out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
+    out = _CURL_USER_RE.sub(rf"\1{_REDACTED}", out)
+    out = _VENDOR_KEY_RE.sub(_REDACTED, out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))
 
 
