@@ -309,6 +309,8 @@ _MEDIA_OR_SIZE_LIMITS = [
     "request body too large, must be less than 20MB",
     "Request size exceeds the limit of 32MB",
     "decoded body exceeds 50331648 bytes",
+    "The message size (31457999 bytes) exceeds 30.000MB limit.",
+    "Request rejected: make sure your payload is below 4194304 bytes",
 ]
 
 
@@ -323,6 +325,8 @@ def test_a_cap_on_images_or_request_bytes_is_a_context_overflow(text):
     (400, "response size exceeds the limit", ErrorClass.FATAL),
     (400, "tools[0].description content length exceeds maximum allowed", ErrorClass.FATAL),
     (400, "request size parameter page_size exceeds the maximum of 100", ErrorClass.FATAL),
+    (400, "the message size limit is not a byte cap", ErrorClass.FATAL),
+    (400, "payload below the minimum of 3 items", ErrorClass.FATAL),
     (401, "Too many images in request: 35 > 30", ErrorClass.AUTH),
 ])
 def test_a_text_that_is_not_a_media_or_byte_cap_keeps_its_class(status, text, expected):

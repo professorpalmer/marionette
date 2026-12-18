@@ -225,6 +225,11 @@ _BODY_BYTES_LIMIT = re.compile(
     r"|\bpayload (?:is )?too large"
     # OpenCode Go 400: "decoded body exceeds 50331648 bytes".
     r"|\b(?:decoded|request) body exceeds \d+ bytes"
+    # Hosted 400 "The message size (N bytes) exceeds 30.000MB limit." and
+    # NVIDIA NIM "make sure your payload is below N bytes" (idea from Hermes
+    # Agent, MIT, Nous Research).
+    r"|\bmessage size \(\d+ bytes\) exceeds"
+    r"|\bpayload (?:is |must be )?below \d+ bytes"
 )
 
 
