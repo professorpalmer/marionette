@@ -518,7 +518,10 @@ async function cloneOrUpdate(dest, target, onProgress) {
 async function provisionPython(dest, onProgress) {
   await reportProgress(onProgress, "Provisioning Python via uv...", 45);
   await runAsync("uv", ["python", "install"], { cwd: dest });
-  if (!fs.existsSync(path.join(dest, ".venv"))) {
+  // A .venv without its interpreter (an interrupted install) is made again: uv pip
+  // install --python .venv fails on it, and so does each later retry.
+  if (!fs.existsSync(venvPython(dest))) {
+    fs.rmSync(path.join(dest, ".venv"), { recursive: true, force: true });
     await runAsync("uv", ["venv", ".venv"], { cwd: dest });
   }
   await reportProgress(onProgress, "Installing Marionette + Puppetmaster...", 55);
