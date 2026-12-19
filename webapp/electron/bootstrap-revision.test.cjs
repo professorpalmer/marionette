@@ -260,3 +260,25 @@ test('packaged release leftover tracked edits are preserved then the pin checkou
   assert.equal(preserved, 'leftover product dirt\n');
   assert.match(status, /package-lock\.json/);
 });
+
+test("a .venv without its interpreter is made again", async t => {
+  const dest = fs.mkdtempSync(path.join(os.tmpdir(), "bootstrap-venv-"));
+  t.after(() => fs.rmSync(dest, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dest, ".venv", "lib"), { recursive: true });
+  fs.writeFileSync(path.join(dest, ".venv", "lib", "partial"), "x");
+  const calls = [];
+  const context = { require, module: { exports: {} }, __dirname, process, setImmediate, setTimeout, console,
+    run: async (cmd, args) => { calls.push([cmd, ...args].join(" ")); } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "bootstrap.cjs"), "utf8") +
+    "\nrunAsync = run; module.exports.provisionPython = provisionPython;", context);
+  await context.module.exports.provisionPython(dest, () => {});
+  assert.ok(calls.includes("uv venv .venv"), calls.join("; "));
+  assert.equal(fs.existsSync(path.join(dest, ".venv", "lib", "partial")), false);
+  // A .venv with its interpreter is kept.
+  const py = process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python";
+  fs.mkdirSync(path.dirname(path.join(dest, py)), { recursive: true }); fs.writeFileSync(path.join(dest, py), "python");
+  calls.length = 0;
+  await context.module.exports.provisionPython(dest, () => {});
+  assert.equal(calls.includes("uv venv .venv"), false, calls.join("; "));
+  assert.equal(fs.existsSync(path.join(dest, py)), true);
+});
