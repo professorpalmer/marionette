@@ -37,6 +37,11 @@ _GIT_EXTRA_ARGS = (
     # A repository log.showSignature runs the gpg.program it names.
     "-c",
     "log.showSignature=false",
+    # Git finds a bare repository by walking up from the cwd, and a cloned
+    # tree can hold one (a folder with its own config). Only a --git-dir or
+    # GIT_DIR names a bare repository (idea from OpenClaw 45775e0675c, MIT).
+    "-c",
+    "safe.bareRepository=explicit",
 ) + tuple(arg for event in _HOOK_EVENTS for arg in ("-c", f"hook.{event}.enabled=false"))
 
 
@@ -55,5 +60,5 @@ def git_spawn_env(base: Optional[Mapping[str, str]] = None) -> dict:
 
 
 def git_extra_args() -> Tuple[str, ...]:
-    """``git -c`` flags that disable hooks, fsmonitor, signature checks, and ``alias.help``."""
+    """``git -c`` flags that disable hooks, fsmonitor, signature checks, ``alias.help`` and bare discovery."""
     return _GIT_EXTRA_ARGS
