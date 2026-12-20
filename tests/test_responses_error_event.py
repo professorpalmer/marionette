@@ -49,5 +49,15 @@ def test_type_and_param_are_kept():
 
 def test_an_error_with_no_message_gives_a_bounded_json_snippet():
     err = _error_of({"type": "error", "error": {"code": "server_busy", "blob": "x" * 5000}})
-    assert err.startswith("server_busy: {") and '"blob"' in err
-    assert len(err) <= 800
+    assert err == '{"code": "server_busy", "type": "error"} (fields left out: blob)'
+    assert "xxxx" not in err and len(err) <= 800
+
+
+def test_an_error_with_no_message_does_not_echo_unknown_values():
+    # Idea from Prime Agent 0142feb9d (MIT).
+    err = _error_of({"type": "error", "sequence_number": 4, "upstream": {
+        "request": {"headers": {"x-api-key": "sk-proj-abcdefghijklmnopqrstuvwx",
+                                "cookie": "session=zzz"}},
+        "body": "user prompt text here"}})
+    assert "sk-proj" not in err and "session=zzz" not in err and "prompt text" not in err
+    assert '"sequence_number": 4' in err and "fields left out: upstream" in err

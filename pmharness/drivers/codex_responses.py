@@ -68,13 +68,29 @@ def _http_status(code_text: str) -> Optional[int]:
     return None
 
 
+# Fields of an error object with no message that can stand in for it. Other
+# fields can carry an echo of the request (headers, keys, prompt text), so
+# only their names are kept (idea from Prime Agent 0142feb9d, MIT).
+_SNIPPET_FIELDS = ("type", "code", "param", "status", "event_id", "sequence_number")
+
+
+def _redacted_snippet(err: dict) -> str:
+    kept = {k: err[k] for k in _SNIPPET_FIELDS
+            if isinstance(err.get(k), (str, int, float, bool))}
+    text = json.dumps(kept, sort_keys=True)[:400]
+    left_out = sorted(str(k)[:40] for k in err if k not in kept and k != "error")
+    if left_out:
+        text += " (fields left out: %s)" % ", ".join(left_out[:8])
+    return text
+
+
 def responses_error_text(err: Any) -> str:
     """Text of a Responses ``error`` event or ``response.failed`` error object.
 
     Keeps the code, message, type and param, at the top level or in a nested
     ``error``. A code in 100-599 at either level gives an ``HTTP <code>:``
-    prefix, so the retry classifier reads the status. With no message, a
-    bounded JSON snippet of the object stands in for it.
+    prefix, so the retry classifier reads the status. With no message, the
+    known scalar fields stand in for it, and the other fields are named only.
     """
     codes = []
     if isinstance(err, dict):
@@ -92,7 +108,7 @@ def responses_error_text(err: Any) -> str:
     message = next((str(v).strip() for v in (err.get("message"), err.get("detail"))
                     if v is not None and str(v).strip()), "")
     if not message:
-        message = json.dumps(err, default=str, sort_keys=True)[:400]
+        message = _redacted_snippet(err)
     extra = []
     kind = err.get("type")
     if isinstance(kind, str) and kind and kind != "error" and not kind.startswith("response.") \
