@@ -78,7 +78,9 @@ def _redacted_snippet(err: dict) -> str:
     kept = {k: err[k] for k in _SNIPPET_FIELDS
             if isinstance(err.get(k), (str, int, float, bool))}
     text = json.dumps(kept, sort_keys=True)[:400]
-    left_out = sorted(str(k)[:40] for k in err if k not in kept and k != "error")
+    # A nested error object is already merged into err; any other form is not.
+    left_out = sorted(str(k)[:40] for k in err
+                      if k not in kept and not (k == "error" and isinstance(err[k], dict)))
     if left_out:
         text += " (fields left out: %s)" % ", ".join(left_out[:8])
     return text
@@ -112,22 +114,26 @@ def responses_error_text(err: Any) -> str:
     extra = []
     kind = err.get("type")
     if isinstance(kind, str) and kind and kind != "error" and not kind.startswith("response.") \
-            and kind not in message:
-        extra.append(f"type: {kind}")
+            and not _mentions(message, kind):
+        extra.append(f"type: {kind[:120]}")
     param = err.get("param")
-    if isinstance(param, str) and param and param not in message:
-        extra.append(f"param: {param}")
-    if extra:
-        message = f"{message} ({', '.join(extra)})"
+    if isinstance(param, str) and param and not _mentions(message, param):
+        extra.append(f"param: {param[:120]}")
+    suffix = f" ({', '.join(extra)})" if extra else ""
     texts = [t for t in (_code_text(c) for c in codes) if t]
     status = next((s for s in map(_http_status, texts) if s is not None), None)
+    prefix = ""
     if status is not None:
-        if re.match(r"HTTP\s+%d\b" % status, message, re.I):
-            return message[:800]
-        return f"HTTP {status}: {message}"[:800]
-    if texts and not re.search(r"(?<!\w)%s(?!\w)" % re.escape(texts[0]), message):
-        return f"{texts[0]}: {message}"[:800]
-    return message[:800]
+        if not re.match(r"HTTP\s+%d\b" % status, message, re.I):
+            prefix = f"HTTP {status}: "
+    elif texts and not _mentions(message, texts[0]):
+        prefix = f"{texts[0]}: "
+    # The message is cut, not the type and param after it.
+    return f"{prefix}{message[:max(0, 800 - len(prefix) - len(suffix))]}{suffix}"[:800]
+
+
+def _mentions(text: str, word: str) -> bool:
+    return re.search(r"(?<!\w)%s(?!\w)" % re.escape(word), text) is not None
 
 
 def responses_stream_error(

@@ -460,6 +460,8 @@ class StdioMcpClient:
                     # equal one of ours. It is never the reply to our request.
                     self._answer_server_request(mid, msg.get("method"))
                     continue
+                if not isinstance(mid, (int, float, str)):
+                    continue  # JSON-RPC ids are numbers or strings, never ours
                 with self._lock:
                     q = self._pending.get(mid)
                 if q is not None:
