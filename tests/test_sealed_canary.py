@@ -289,8 +289,35 @@ def _worker_scenario(backend: Backend, tag: str) -> str:
     deadline = time.time() + 240
     while time.time() < deadline and not all(p.exists() for p in edits):
         time.sleep(0.1)
-    assert all(p.read_text().strip() == c("edit") for p in edits), backend.log_tail()
+    contents = [p.read_text().strip() if p.exists() else None for p in edits]
+    assert contents == [c("edit")] * 3, _job_report(backend, sid)
     return sid
+
+
+def _job_report(backend: Backend, sid: str) -> str:
+    """Worker job rows of the transcript and the backend log, for a failure."""
+    code, body = backend.status(f"/api/sessions/transcript?session={sid}")
+    keys = ("type", "job_id", "status", "message", "error", "summary", "apply_msg", "text")
+    try:
+        rows = [{k: str(r[k])[:400] for k in keys if r.get(k)}
+                for r in json.loads(body).get("display", []) if r.get("type") != "message"]
+    except (ValueError, AttributeError):
+        rows = [body[-3000:]]
+    jobs = "\n".join(json.dumps(r) for r in rows)[-8000:]
+    try:
+        local = json.loads((backend.state / "swarm_local_jobs.json").read_text()).get("jobs", [])
+    except (OSError, ValueError):
+        local = []
+    local_keys = ("job_id", "id", "status", "error", "applied", "files", "apply_msg", "started_at", "finished_at")
+    local_rows = "\n".join(json.dumps({k: str(j.get(k))[:300] for k in local_keys if j.get(k) not in (None, "")})
+                            for j in local if isinstance(j, dict))
+    try:
+        diag = (backend.state / "diagnostics.log").read_text(errors="replace")
+    except OSError:
+        diag = ""
+    diag = "\n".join(ln for ln in diag.splitlines() if "server.access" not in ln)[-6000:]
+    return (f"transcript {code} job rows:\n{jobs}\nlocal jobs:\n{local_rows}\n"
+            f"diagnostics:\n{diag}\nbackend log:\n{backend.log_tail()}")
 
 
 def _wait_for_empty_job_stores(backend: Backend, sid: str) -> None:
