@@ -83,3 +83,22 @@ def test_a_bare_repository_in_the_tree_is_not_found_by_a_walk_up(tmp_path):
     from pathlib import Path
 
     assert Path(run(ws).stdout.strip()).resolve() == ws.resolve()
+
+
+def test_the_electron_git_bridge_uses_the_same_git_flags():
+    # The source-control pane commits through webapp/electron/git-bridge.cjs.
+    # Its flag list missed the config-defined hook guard once.
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    bridge = Path(__file__).resolve().parents[1] / "webapp" / "electron" / "git-bridge.cjs"
+    script = "process.stdout.write(JSON.stringify(require(%s).GIT_EXTRA_ARGS))" % json.dumps(str(bridge))
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == list(git_extra_args())

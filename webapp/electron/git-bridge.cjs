@@ -11,11 +11,28 @@ const {
   loadWorkspaceAllowedRoots,
 } = require("./path-confine.cjs");
 
+// git 2.54+ also runs hooks that repo config defines (hook.<name>.command),
+// whatever core.hooksPath says. Keep this list equal to _GIT_EXTRA_ARGS in
+// harness/git_spawn.py (tests/test_git_spawn.py compares them).
+const HOOK_EVENTS = [
+  "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
+  "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+  "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive",
+  "update", "proc-receive", "post-receive", "post-update",
+  "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite",
+  "sendemail-validate", "fsmonitor-watchman", "p4-changelist",
+  "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit",
+  "post-index-change",
+];
+
 const GIT_EXTRA_ARGS = [
   "-c", "core.hooksPath=",
   "-c", "core.fsmonitor=",
   "-c", "core.fsmonitorHook=",
   "-c", "alias.help=help",
+  "-c", "log.showSignature=false",
+  "-c", "safe.bareRepository=explicit",
+  ...HOOK_EVENTS.flatMap((event) => ["-c", `hook.${event}.enabled=false`]),
 ];
 
 // Content diffs ignore a configured external diff and textconv drivers: both
@@ -152,4 +169,4 @@ function registerGitBridge(ipcMain, opts = {}) {
   });
 }
 
-module.exports = { registerGitBridge };
+module.exports = { registerGitBridge, GIT_EXTRA_ARGS };
