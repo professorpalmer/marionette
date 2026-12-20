@@ -847,6 +847,26 @@ def emit_stagnation_halt(
     )
 
 
+# The last step under the step cap asks for a closing account, so the turn
+# does not end on a bare limit line (idea from Hermes Agent 89e2ffee50, MIT).
+# The tools stay in the request (one cache-matched call) and any tool call in
+# the reply is dropped.
+STEP_LIMIT_SUMMARY_NUDGE = (
+    "(system) This is the last step for this message: the step limit is reached. "
+    "Do not call tools. Tell the user in plain text what you found and changed, "
+    "what is not done or not checked, and the next step. The user can say "
+    "continue to give you more steps."
+)
+
+
+def begin_step_limit_close(session: Any, step: int, max_steps: int, synthesis_active: bool) -> bool:
+    """True on the last step under a step cap. It then puts the nudge into history."""
+    if not 0 < step == max_steps - 1 or synthesis_active:
+        return False
+    session._history.append({"role": "user", "content": STEP_LIMIT_SUMMARY_NUDGE})
+    return True
+
+
 def emit_loop_exit_close(
     session: Any,
     *,

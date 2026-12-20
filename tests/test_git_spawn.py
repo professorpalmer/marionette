@@ -61,3 +61,44 @@ def test_workspaces_git_passes_hooks_path_neutralize():
     env = mocked.call_args.kwargs.get("env") or {}
     assert env.get("GIT_CONFIG_NOSYSTEM") != "1"
     assert env.get("GIT_CONFIG_GLOBAL") not in {"/dev/null", "NUL", "nul"}
+
+
+def test_a_bare_repository_in_the_tree_is_not_found_by_a_walk_up(tmp_path):
+    # Idea from OpenClaw 45775e0675c (MIT): a cloned tree can hold a bare
+    # repository, and its config must not apply to a git call in that folder.
+    import subprocess
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+    planted = ws / "planted.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(planted)], check=True)
+
+    def run(cwd):
+        return subprocess.run(["git", *git_extra_args(), "rev-parse", "--show-toplevel"],
+                              cwd=str(cwd), capture_output=True, text=True)
+
+    inside = run(planted)
+    assert inside.returncode != 0 and "safe.bareRepository" in inside.stderr
+    from pathlib import Path
+
+    assert Path(run(ws).stdout.strip()).resolve() == ws.resolve()
+
+
+def test_the_electron_git_bridge_uses_the_same_git_flags():
+    # The source-control pane commits through webapp/electron/git-bridge.cjs.
+    # Its flag list missed the config-defined hook guard once.
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    bridge = Path(__file__).resolve().parents[1] / "webapp" / "electron" / "git-bridge.cjs"
+    script = "process.stdout.write(JSON.stringify(require(%s).GIT_EXTRA_ARGS))" % json.dumps(str(bridge))
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == list(git_extra_args())
