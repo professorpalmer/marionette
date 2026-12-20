@@ -68,6 +68,7 @@ from .send_loop_phases import (
     dispatch_pilot_provider_call,
     drain_idle_turn,
     settle_provider_step_terminal,
+    begin_step_limit_close,
     emit_loop_exit_close,
     emit_stagnation_halt,
     finalize_assistant_turn,
@@ -1562,8 +1563,8 @@ class SendLoopMixin:
 
             # 1. Ask the pilot for its next conversational turn.
             step_emitted_user_prose = False
-            synthesis_nudge_active = post_swarm_nudge_active
-            post_swarm_nudge_active = False
+            synthesis_nudge_active, post_swarm_nudge_active = post_swarm_nudge_active, False
+            step_limit_close = begin_step_limit_close(self, step, max_steps, synthesis_nudge_active)
             from .conversation import SESSION_CONTEXT_MARKER, static_system_base
 
             base_sys = static_system_base(self._history[0]["content"])
@@ -1839,9 +1840,7 @@ class SendLoopMixin:
                         continue
                 envelope_retried = False
 
-            turn, tool_calls = _synthesis_only_turn(
-                synthesis_nudge_active, turn, tool_calls,
-            )
+            turn, tool_calls = _synthesis_only_turn(synthesis_nudge_active or step_limit_close, turn, tool_calls)
             apply_invalid_only_streak(self, turn)
 
             # 2. Emit the pilot's prose to the user.
@@ -1928,6 +1927,8 @@ class SendLoopMixin:
                 )
                 return
 
+            if step_limit_close:
+                break  # emit_loop_exit_close ends the turn as the step cap.
             productive = (
                 len(turn.actions) > 0
                 or (cleaned_say_text and len(cleaned_say_text.strip()) > 0)

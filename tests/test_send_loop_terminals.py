@@ -351,6 +351,48 @@ def test_true_step_cap_is_not_empty_loop(tmp_path, monkeypatch):
     assert done.data.get("stop_cause") == "step_cap"
 
 
+def test_the_last_step_under_the_cap_gives_a_closing_account(tmp_path, monkeypatch):
+    # Idea from Hermes Agent 89e2ffee50 (MIT): the turn ends on a model-written
+    # account, not only on the limit line, and the last step runs no tool.
+    monkeypatch.setenv("HARNESS_MAX_PILOT_STEPS", "1")
+
+    def reply(say, command):
+        return DriverResponse(
+            text=json.dumps({"say": say, "actions": [
+                {"kind": "run_command", "command": command}]}),
+            tokens_out=4, latency_ms=1.0, meta={"finish_reason": "stop"},
+        )
+
+    class _Recording(_Scripted):
+        seen = []
+
+        def chat(self, messages, tools=None, system=None):
+            self.seen.append([m.get("content") for m in messages])
+            return super().chat(messages, tools=tools, system=system)
+
+    pilot = _Recording([reply("first", "echo one > one.txt"),
+                        reply("found X, Y is not done", "echo two > two.txt")])
+    session = _session(tmp_path, monkeypatch, pilot)
+    events = list(session.send("keep going"))
+    messages = [e.data.get("text") for e in events
+                if e.kind == "message" and e.data.get("role") == "assistant"]
+    assert messages[-2:] == ["found X, Y is not done",
+                             "(Reached the investigation step limit for this message.)"]
+    assert (tmp_path / "one.txt").exists() and not (tmp_path / "two.txt").exists()
+    assert "step limit is reached" in str(pilot.seen[-1][-1])
+    assert not any("step limit is reached" in str(c) for c in pilot.seen[0])
+    done = next(e for e in events if e.kind == "assistant_done")
+    assert done.data.get("stop_cause") == "step_cap"
+
+
+def test_an_unlimited_step_cap_sends_no_closing_nudge(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_MAX_PILOT_STEPS", "0")
+    session = _session(tmp_path, monkeypatch, _Scripted([_done()]))
+    list(session.send("hi"))
+    assert not any("step limit is reached" in str(m.get("content"))
+                   for m in session._history)
+
+
 def test_empty_after_successful_tools_retries_once(tmp_path, monkeypatch):
     from harness.terminal_empty_recovery import note_tool_batch
 
