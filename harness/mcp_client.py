@@ -196,6 +196,20 @@ class McpTimeoutError(McpError):
     """A stdio server did not answer in time. Its process is still running."""
 
 
+def _scrub_stderr(text: str, env: Dict[str, str]) -> str:
+    """Stderr of a dead server with its configured env values and secrets out.
+
+    The text goes to the pilot, the provider and the transcript, and a server
+    can print its own token when it fails (idea from OpenCode, MIT).
+    """
+    from harness.api.redaction import redact_secret_text
+
+    for value in sorted((str(v) for v in env.values()), key=len, reverse=True):
+        if len(value) >= 6:
+            text = text.replace(value, "REDACTED")
+    return redact_secret_text(text)
+
+
 class StdioMcpClient:
     """One spawned MCP server, spoken to over stdio JSON-RPC."""
 
@@ -458,7 +472,7 @@ class StdioMcpClient:
                 McpError(f"MCP server '{self.name}' read failed: {e}")
             )
             return
-        err = "".join(getattr(self, "_stderr_tail", []))
+        err = _scrub_stderr("".join(getattr(self, "_stderr_tail", [])), self.env)
         self._fail_pending(
             McpError(
                 f"MCP server '{self.name}' closed the connection. {err[-400:]}"
