@@ -23,6 +23,27 @@ _managed_lock = threading.Lock()
 _managed_processes: dict[str, dict[int, tuple[str, Optional[str]]]] = {}
 
 
+# Managed branches whose worktree a live worker of this process uses. The
+# automatic cleanups (boot reaper, count limit, orphan branch prune) skip
+# them: a clean tree with no registered child can still be in use.
+_held_branches: set[str] = set()
+
+
+def hold_branch(branch: str) -> None:
+    with _managed_lock:
+        _held_branches.add(branch)
+
+
+def release_branch(branch: str) -> None:
+    with _managed_lock:
+        _held_branches.discard(branch)
+
+
+def _branch_held(branch: str) -> bool:
+    with _managed_lock:
+        return bool(branch) and branch in _held_branches
+
+
 def _normalize_worktree_path(path: str) -> str:
     try:
         return os.path.realpath(path)
@@ -406,6 +427,8 @@ def _remove_automatic_worktree(repo: str, wt: dict) -> str:
     path = wt["path"]
     if wt.get("is_main"):
         return "Active or main checkout"
+    if _branch_held((wt.get("branch") or "").strip()):
+        return "In use by a live worker"
     if wt.get("locked"):
         return "Locked worktree"
     if not _is_confined(path, _get_managed_dir(repo)):
@@ -692,7 +715,7 @@ def prune_orphan_edit_branches(repo: str) -> dict:
     for branch in candidates:
         if branch in _PROTECTED_BRANCHES:
             continue
-        if branch == current:
+        if branch == current or _branch_held(branch):
             continue
         target = _retained_merge_target(repo, branch, durable)
         if not target:
