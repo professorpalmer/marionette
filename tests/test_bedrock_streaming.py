@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
 
 from pmharness.drivers.bedrock import (
     BedrockDriver,
@@ -383,3 +386,20 @@ def test_pm_stream_routes_kind_and_preserves_cache(monkeypatch):
     assert resp.meta["cache_read_tokens"] == 40
     assert resp.meta["cache_write_tokens"] == 5
     assert resp.tokens_in == 50
+
+
+def test_a_corrupt_prelude_fails_before_the_reader_waits_for_its_length():
+    # Idea from Prime Agent 2608595ca (MIT): a bad length must not make the
+    # reader buffer the whole stream before the CRC check.
+    prelude = struct.pack(">II", 1 << 30, 0) + b"\x00\x00\x00\x00"  # wrong CRC
+
+    class Stream:
+        reads = 0
+
+        def read(self, n):
+            Stream.reads += 1
+            return prelude if Stream.reads == 1 else (b"x" * n if Stream.reads < 500 else b"")
+
+    with pytest.raises(ValueError, match="prelude CRC mismatch"):
+        list(iter_eventstream_messages(Stream()))
+    assert Stream.reads == 1

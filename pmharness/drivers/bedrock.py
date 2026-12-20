@@ -94,16 +94,18 @@ def _take_eventstream_message(
     if len(buffer) < 12:
         return None, buffer
     total_len, headers_len = struct.unpack_from(">II", buffer, 0)
-    if total_len < 16 or headers_len < 0 or headers_len > total_len - 16:
+    # Check the prelude before the wait for total_len bytes: a corrupt length
+    # made the reader buffer the stream until it ended (idea from Prime
+    # Agent 2608595ca, MIT).
+    (prelude_crc,) = struct.unpack_from(">I", buffer, 8)
+    if _crc32(buffer[:8]) != prelude_crc:
+        raise ValueError("eventstream prelude CRC mismatch")
+    if total_len < 16 or headers_len > total_len - 16:
         raise ValueError("invalid eventstream prelude")
     if len(buffer) < total_len:
         return None, buffer
     message = buffer[:total_len]
     remainder = buffer[total_len:]
-    prelude = message[:8]
-    (prelude_crc,) = struct.unpack_from(">I", message, 8)
-    if _crc32(prelude) != prelude_crc:
-        raise ValueError("eventstream prelude CRC mismatch")
     (message_crc,) = struct.unpack_from(">I", message, total_len - 4)
     if _crc32(message[:-4]) != message_crc:
         raise ValueError("eventstream message CRC mismatch")
