@@ -649,12 +649,15 @@ def managed_worktree(
         _safe_branch_name,
         add_worktree,
         delete_branch,
+        hold_branch,
+        release_branch,
         remove_worktree,
     )
 
     branch_name = _safe_branch_name(f"pmedit-{uuid.uuid4().hex[:8]}")
     wt_path = ""
     bag = cleanup_errors if cleanup_errors is not None else []
+    hold_branch(branch_name)
     try:
         wt_info = add_worktree(repo, branch=branch_name, base=base)
         wt_path = wt_info["path"]
@@ -677,6 +680,7 @@ def managed_worktree(
             _record_cleanup_error(bag, "branch_delete", exc)
             if cleanup_errors is None:
                 _diag("edit_engines.managed_worktree.branch", exc)
+        release_branch(branch_name)
 
 
 @contextlib.contextmanager

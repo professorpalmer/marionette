@@ -219,3 +219,28 @@ def test_current_prunable_branch_is_not_durable_retention(repo):
     result = worktrees.prune_orphan_edit_branches(repo)
     assert result['count'] == 0
     assert git(repo, 'rev-parse', 'pmedit-orphan') == tip
+
+
+@pytest.mark.parametrize('mode', ['limit', 'boot'])
+def test_automatic_cleanup_keeps_a_live_worker_tree(repo, mode):
+    # A worker that runs in this process registers no child pid, and its tree
+    # is clean until it writes. A late boot reaper deleted such trees.
+    from harness.edit_engines import managed_worktree
+
+    with managed_worktree(repo) as path:
+        result = run_cleanup(repo, mode)
+        assert Path(path).is_dir()
+        assert result['count'] == 0
+    assert not Path(path).exists()
+    assert run_cleanup(repo, mode)['count'] == 0
+
+
+def test_branch_prune_keeps_a_held_branch_without_a_tree(repo):
+    # The branch exists a moment before `git worktree add` attaches it.
+    git(repo, 'branch', 'pmedit-held')
+    worktrees.hold_branch('pmedit-held')
+    try:
+        assert 'pmedit-held' not in worktrees.prune_orphan_edit_branches(repo)['deleted']
+    finally:
+        worktrees.release_branch('pmedit-held')
+    assert 'pmedit-held' in worktrees.prune_orphan_edit_branches(repo)['deleted']

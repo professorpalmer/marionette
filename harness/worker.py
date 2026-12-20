@@ -53,7 +53,9 @@ from harness.worktrees import (
     remove_worktree,
     _safe_branch_name,
     _git,
-    delete_branch
+    delete_branch,
+    hold_branch,
+    release_branch,
 )
 
 if TYPE_CHECKING:
@@ -906,7 +908,7 @@ class ProviderWorker:
         wt_path = ""
         success = False
         events: list[ConvEvent] = []
-        
+        hold_branch(branch_name)
         try:
             # 1. Create worktree
             wt_info = add_worktree(self.repo, branch=branch_name, base=self.base)
@@ -1330,3 +1332,4 @@ class ProviderWorker:
                 delete_branch(self.repo, branch_name)
             except Exception as exc:
                 logger.warning("failed to delete branch %s: %s", branch_name, exc)
+            release_branch(branch_name)
