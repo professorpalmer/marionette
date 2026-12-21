@@ -18,6 +18,7 @@ import threading
 from typing import Optional
 
 from .local_models import picker_display_name
+from .secure_files import keep_unreadable
 
 _LOCK = threading.Lock()
 
@@ -157,6 +158,7 @@ def _load() -> dict:
 
 def _save(data: dict) -> None:
     os.makedirs(os.path.dirname(_store_path()), exist_ok=True)
+    keep_unreadable(_store_path())
     tmp = _store_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2)

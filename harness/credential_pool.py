@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional
 from pmharness.drivers.error_classifier import is_quota_message, quota_reset_seconds
 
 from .diag import note as _diag
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 
 AUTH_TYPE_OAUTH = "oauth"
 AUTH_TYPE_API_KEY = "api_key"
@@ -387,6 +387,7 @@ def _persist_all() -> None:
         }
         strategies.update(_strategies)
         payload = {"version": 1, "pools": pools, "strategies": strategies}
+        keep_unreadable(path)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, indent=2)

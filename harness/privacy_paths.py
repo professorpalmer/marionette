@@ -9,7 +9,7 @@ import posixpath
 import re
 from typing import Iterable, List, Optional, Sequence
 
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 
 FORBIDDEN_ENV = "MARIONETTE_FORBIDDEN_PATTERNS"
 _CONFIG_NAME = "privacy.json"
@@ -103,6 +103,7 @@ def save_forbidden_patterns(patterns: Sequence[object], state_dir: Optional[str]
     path = privacy_config_path(state_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     payload = json.dumps({"forbidden_patterns": cleaned}, indent=2) + "\n"
+    keep_unreadable(path, (dict, list))
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(payload)
     restrict_to_owner(path)

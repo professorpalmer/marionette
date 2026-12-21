@@ -19,7 +19,7 @@ from typing import Callable, Dict, List, Optional
 
 from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError
 from .mcp_http_client import HttpMcpClient
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 
 
@@ -212,13 +212,19 @@ class McpManager:
     # ---- config -------------------------------------------------------------
     def load_config(self) -> Dict[str, dict]:
         """Native ``mcp.json`` servers only (never includes portable plugins)."""
-        if not self.config_path.exists():
-            return {}
+        servers = self._read_config().get("mcpServers")
+        return servers if isinstance(servers, dict) else {}
+
+    def _read_config(self) -> dict:
+        """The whole ``mcp.json`` document; {} when absent or not readable."""
         try:
-            data = json.loads(self.config_path.read_text())
-        except Exception:
+            data = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
             return {}
-        return data.get("mcpServers", {}) or {}
+        except Exception as exc:
+            _diag("mcp.config_unreadable", exc, msg=str(self.config_path))
+            return {}
+        return data if isinstance(data, dict) else {}
 
     def _portable_plugin_servers(self) -> Dict[str, dict]:
         """Enabled Agent Plugins v1 stdio servers (best-effort; never raises)."""
@@ -248,6 +254,7 @@ class McpManager:
         path = str(self.config_path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         import tempfile
+        keep_unreadable(path)
         tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="mcp_")
         try:
             with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
@@ -264,12 +271,12 @@ class McpManager:
             raise
 
     def save_server(self, name: str, server: dict) -> None:
-        data = {"mcpServers": self.load_config()}
+        data = {**self._read_config(), "mcpServers": self.load_config()}
         data["mcpServers"][name] = server
         self._write_config(data)
 
     def remove_server(self, name: str) -> None:
-        data = {"mcpServers": self.load_config()}
+        data = {**self._read_config(), "mcpServers": self.load_config()}
         if name in data["mcpServers"]:
             del data["mcpServers"][name]
             self._write_config(data)

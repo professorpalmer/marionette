@@ -13,6 +13,8 @@ write into a failure, matching how callers already treated os.chmod errors.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 
@@ -87,6 +89,37 @@ def restrict_to_owner(path: str) -> bool:
         except OSError:
             return False
     return _icacls_owner_only(path, inheritable=False)
+
+
+def keep_unreadable(path: str, kind=dict) -> str:
+    """Copy the store at `path` aside when it does not parse as `kind`.
+
+    Call it directly before a whole-file rewrite. The readers of these stores
+    give an empty value for a damaged file (a trailing comma, a cut write), so
+    the next save would replace everything the user had with one new entry.
+    The copy is `<path>.unreadable-<digest>`: the same damage makes one copy.
+    Returns the path of the copy, or "" when no copy was necessary.
+    """
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except FileNotFoundError:
+        return ""
+    if not raw.strip():
+        return ""
+    try:
+        if isinstance(json.loads(raw.decode("utf-8")), kind):
+            return ""
+    except ValueError:
+        pass
+    copy = f"{path}.unreadable-{hashlib.sha256(raw).hexdigest()[:8]}"
+    with open(copy, "wb") as fh:
+        fh.write(raw)
+    restrict_to_owner(copy)
+    from .diag import note
+
+    note("secure_files.unreadable_store", msg=f"kept the unreadable file as {copy}")
+    return copy
 
 
 def _icacls_owner_only(path: str, *, inheritable: bool) -> bool:

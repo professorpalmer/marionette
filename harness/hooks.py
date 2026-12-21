@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 from .api.redaction import redact_api_secrets
 from .workspace_hook_trust import TRUSTED, evaluate_hook_trust, remember_hooks
@@ -86,6 +86,7 @@ def save_hooks(hooks: list[dict]) -> None:
     hooks = _migrate_string_commands(hooks)
     os.makedirs(os.path.dirname(_HOOKS_JSON), exist_ok=True)
     try:
+        keep_unreadable(_HOOKS_JSON)
         temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(_HOOKS_JSON))
         with os.fdopen(temp_fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"hooks": hooks}, f)
