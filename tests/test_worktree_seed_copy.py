@@ -535,3 +535,16 @@ def test_dirty_path_keeps_a_carriage_return(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "Icon\r").write_bytes(b"x")
     assert _list_git_status_porcelain_paths(str(tmp_path)) == ["Icon\r"]
+
+
+def test_dirty_paths_are_relative_to_a_folder_inside_the_work_tree(tmp_path):
+    from harness.worktree_seed import _list_git_status_porcelain_paths, _list_live_dirty_paths
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "a.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "top.txt").write_text("x", encoding="utf-8")
+    assert _list_git_status_porcelain_paths(str(sub)) == ["a.txt"]
+    assert _list_live_dirty_paths(str(sub)) == ["a.txt"]
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == ["sub/a.txt", "top.txt"]

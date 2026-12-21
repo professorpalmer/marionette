@@ -381,27 +381,30 @@ def _path_matches_tokens(rel: str, tokens: set[str]) -> bool:
 
 
 def _list_git_status_porcelain_paths(repo: str) -> list[str]:
-    """Every path from git status --porcelain, including deletes and renames."""
+    """Every changed path in ``repo``, relative to it, with deletes and renames."""
     if not repo or not os.path.isdir(repo):
         return []
+
+    def git(*args: str) -> Optional[str]:
+        # Bytes: text mode turns a carriage return in a name into a newline.
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=30)
+        return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
     try:
-        p = subprocess.run(
-            [
-                "git", "-C", repo, "status", "--porcelain", "-z", "-uall",
-                "--ignore-submodules=all",
-            ],
-            # Bytes: text mode turns a carriage return in a name into a newline.
-            capture_output=True, timeout=30,
+        status = git(
+            "status", "--porcelain", "-z", "-uall", "--ignore-submodules=all", "--", ".",
         )
+        # Git names each path from the top of the work tree. ``repo`` can be a
+        # folder inside it.
+        prefix = ""
+        if status and not os.path.exists(os.path.join(repo, ".git")):
+            prefix = (git("rev-parse", "--show-prefix") or "").rstrip("\n")
     except Exception:
         return []
-    if p.returncode != 0:
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
+    out: set[str] = set()
     # -z gives raw names: no quotes and no escapes. A rename or copy has its
     # old name in the next field.
-    fields = iter(p.stdout.decode("utf-8", "replace").split("\0"))
+    fields = iter((status or "").split("\0"))
     for entry in fields:
         if len(entry) < 4:
             continue
@@ -409,10 +412,11 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
         if "R" in entry[:2] or "C" in entry[:2]:
             paths.append(next(fields, ""))
         for path in paths:
-            if not path or path.endswith("/") or path in seen or _is_seed_noise_path(path):
+            if not path.startswith(prefix):
                 continue
-            seen.add(path)
-            out.append(path)
+            path = path[len(prefix):]
+            if path and not path.endswith("/") and not _is_seed_noise_path(path):
+                out.add(path)
     return sorted(out)
 
 
