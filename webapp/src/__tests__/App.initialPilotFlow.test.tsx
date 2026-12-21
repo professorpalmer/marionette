@@ -51,7 +51,6 @@ vi.mock("../components/RegistryWizard", () => ({ default: () => null }));
 vi.mock("../components/OnboardingOverlay", () => ({ default: () => null }));
 vi.mock("../components/CommandPalette", () => ({ default: () => null }));
 vi.mock("../components/Resizer", () => ({ default: () => null }));
-vi.mock("../components/SwarmReasoningPicker", () => ({ default: () => null }));
 vi.mock("../components/conversation/WorkspaceChip", () => ({ default: () => null }));
 vi.mock("../components/SettingsShell", () => ({ focusSettingsPage: vi.fn() }));
 

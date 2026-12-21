@@ -32,7 +32,7 @@ const sample: Settings = {
   maxOutputTokens: "unlimited",
   autoMaxTokens: "500000",
   workerTokenBudget: "250000",
-  swarm_reasoning_effort: "medium",
+  swarm_reasoning_effort: "auto",
 };
 
 async function mount() {
@@ -67,7 +67,7 @@ describe("Safety settings page", () => {
     expect(screen.getByRole("textbox", { name: "Reply length limit" })).toHaveValue("unlimited");
     expect(screen.getByRole("textbox", { name: "Full-auto token limit" })).toHaveValue("500000");
     expect(screen.getByRole("textbox", { name: "Worker token limit" })).toHaveValue("250000");
-    expect(screen.getByRole("combobox", { name: "Worker reasoning" })).toHaveValue("medium");
+    expect(screen.getByRole("combobox", { name: "Worker reasoning" })).toHaveValue("auto");
     expect(screen.getByText("encrypted sessions group")).toBeInTheDocument();
     expect(screen.getByText("device access group")).toBeInTheDocument();
   });
@@ -127,7 +127,9 @@ describe("Safety settings page", () => {
 
   it("writes worker reasoning from the select", async () => {
     await mount();
-    fireEvent.change(screen.getByRole("combobox", { name: "Worker reasoning" }), { target: { value: "high" } });
+    const select = screen.getByRole("combobox", { name: "Worker reasoning" });
+    expect(select).toHaveDisplayValue("Auto");
+    fireEvent.change(select, { target: { value: "high" } });
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ swarm_reasoning_effort: "high" }));
   });
 

@@ -19,6 +19,8 @@ REASONING_EFFORT_LEVELS: Tuple[str, ...] = (
 
 DEFAULT_CODEX_REASONING_EFFORT = "low"
 DEFAULT_SWARM_REASONING_EFFORT = "medium"
+# Settings value that leaves the worker effort to the pilot, dispatch by dispatch.
+AUTO_WORKER_EFFORT = "auto"
 SWARM_REASONING_EFFORT_ENV = "HARNESS_SWARM_REASONING_EFFORT"
 # Set by `harness exec --reasoning-effort`. An OpenAI-compatible endpoint pilot
 # (local:<id>/<model>) then sends reasoning_effort on every call. Unset, it
@@ -30,7 +32,7 @@ def endpoint_reasoning_effort() -> Optional[str]:
     """The effort an endpoint pilot sends, or None to send no field."""
     raw = os.environ.get(ENDPOINT_REASONING_EFFORT_ENV, "").strip()
     return normalize_reasoning_effort(raw) if raw else None
-_turn_efforts: ContextVar[Optional[Tuple[str, str]]] = ContextVar("turn_efforts", default=None)
+_turn_effort: ContextVar[Optional[str]] = ContextVar("turn_effort", default=None)
 
 
 def session_reasoning(fn):
@@ -42,25 +44,24 @@ def session_reasoning(fn):
         sid = getattr(self, "harness_session_id", None)
         if store is not None and sid:
             prefs = store.pilot_preferences(sid)
-        efforts = (prefs.get("reasoning_effort", current_reasoning_effort()),
-                   prefs.get("swarm_reasoning_effort", current_swarm_reasoning_effort()))
+        effort = prefs.get("reasoning_effort", current_reasoning_effort())
         iterator = fn(self, *args, **kwargs)
         try:
             while True:
-                token = _turn_efforts.set(efforts)
+                token = _turn_effort.set(effort)
                 try:
                     event = next(iterator)
                 except StopIteration:
                     return
                 finally:
-                    _turn_efforts.reset(token)
+                    _turn_effort.reset(token)
                 yield event
         finally:
-            token = _turn_efforts.set(efforts)
+            token = _turn_effort.set(effort)
             try:
                 iterator.close()
             finally:
-                _turn_efforts.reset(token)
+                _turn_effort.reset(token)
     return scoped
 
 # Aliases users or older builds might send.
@@ -164,23 +165,23 @@ def weaker_listed_level(sent: object, listed: Tuple[str, ...]) -> Optional[str]:
 
 
 def current_reasoning_effort() -> str:
-    scoped = _turn_efforts.get()
+    scoped = _turn_effort.get()
     if scoped is not None:
-        return scoped[0]
+        return scoped
     return normalize_reasoning_effort(
         os.environ.get("HARNESS_CODEX_REASONING_EFFORT"),
         default=DEFAULT_CODEX_REASONING_EFFORT,
     )
 
 
-def current_swarm_reasoning_effort() -> str:
-    scoped = _turn_efforts.get()
-    if scoped is not None:
-        return scoped[1]
-    return normalize_reasoning_effort(
-        os.environ.get(SWARM_REASONING_EFFORT_ENV),
-        default=DEFAULT_SWARM_REASONING_EFFORT,
-    )
+def worker_effort_setting() -> str:
+    """The worker effort the user set, or "" for Auto.
+
+    On Auto the pilot picks the effort of each dispatch. A dispatch with no
+    effort gets the Puppetmaster worker default.
+    """
+    raw = os.environ.get(SWARM_REASONING_EFFORT_ENV, "").strip()
+    return normalize_reasoning_effort(raw, default="") if raw else ""
 
 
 def codex_api_effort(ui_effort: str) -> Optional[str]:

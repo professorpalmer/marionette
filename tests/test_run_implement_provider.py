@@ -193,3 +193,54 @@ def test_run_implement_explicit_external_adapter_is_rejected(
     assert not any(e.kind == "swarm_pending" for e in events)
     assert not pm_cmd_called
     assert not any("cursor" in c for c in pm_cmd_called)
+
+
+@pytest.mark.parametrize("action", [
+    {"kind": "run_implement", "goal": "Add world to test.txt"},
+    {"kind": "run_parallel", "goals": ["Add world to test.txt", "Add a second file"]},
+    {"kind": "run_parallel", "goals": ["Audit test.txt", "Audit the repo"], "mode": "analysis"},
+])
+def test_pilot_effort_reaches_the_worker(monkeypatch, git_repo, action):
+    session = _session(git_repo)
+    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
+    monkeypatch.setattr("harness.edit_engines.agentic_platform_enabled", lambda: True)
+    efforts = []
+
+    def worker(config, goal, **kwargs):
+        efforts.append(kwargs.get("reasoning_effort"))
+        return WorkerResult(ok=True, patch="", summary="done")
+
+    monkeypatch.setattr("harness.edit_engines.run_agentic_edit", worker)
+    session.pilot = _pilot_with_actions("Running", [{**action, "reasoning_effort": "high"}])
+    list(session.send("start"))
+    _wait_swarm_futures(session)
+    assert efforts and set(efforts) == {"high"}
+
+
+@pytest.mark.parametrize("chosen, expected", [("", "max"), ("low", "low")])
+def test_effort_named_by_the_model_pin_reaches_the_worker(monkeypatch, git_repo, chosen, expected):
+    from harness.swarm_model_pin import AgenticModelPin
+
+    session = _session(git_repo)
+    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
+    monkeypatch.setattr("harness.edit_engines.agentic_platform_enabled", lambda: True)
+    pin = AgenticModelPin(
+        requested="GPT Luna Max", provider="openai", model="gpt-5.6-luna",
+        router_model_id="agentic/gpt-5.6-luna", reasoning_effort="max",
+    )
+    monkeypatch.setattr(
+        "harness.swarm_model_pin.resolve_agentic_model_pin", lambda _model: (pin, ""))
+    efforts = []
+
+    def worker(config, goal, **kwargs):
+        efforts.append(kwargs.get("reasoning_effort"))
+        return WorkerResult(ok=True, patch="", summary="done")
+
+    monkeypatch.setattr("harness.edit_engines.run_agentic_edit", worker)
+    session.pilot = _pilot_with_actions("Running", [{
+        "kind": "run_implement", "goal": "Add world to test.txt",
+        "model": "GPT Luna Max", "reasoning_effort": chosen,
+    }])
+    list(session.send("start"))
+    _wait_swarm_futures(session)
+    assert efforts == [expected]

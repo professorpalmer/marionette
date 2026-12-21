@@ -981,6 +981,7 @@ def run_edit_worker(
     expects_diff: bool = True,
     agentic_pin: Optional["AgenticModelPin"] = None,
     strict_adapter: bool = False,
+    reasoning_effort: str = "",
     on_event=None,
 ) -> "WorkerResult":
     """Run the selected in-process edit engine and return a normalized result.
@@ -1010,6 +1011,7 @@ def run_edit_worker(
         return run_agentic_edit(
             config, goal, session_id=session_id, cwd=cwd or config.repo,
             expects_diff=expects_diff, job_id=job_id, agentic_pin=agentic_pin,
+            reasoning_effort=reasoning_effort,
         )
     strict_agentic = bool(
         strict_adapter or agentic_pin is not None or requested == "agentic"
@@ -1063,7 +1065,7 @@ def run_edit_worker(
         result = run_agentic_edit(
             config, goal, session_id=session_id, cwd=target_cwd,
             expects_diff=expects_diff, job_id=job_id,
-            agentic_pin=agentic_pin,
+            agentic_pin=agentic_pin, reasoning_effort=reasoning_effort,
         )
         if strict_agentic:
             return result
@@ -1284,12 +1286,15 @@ def run_agentic_edit(
     config: "HarnessConfig", goal: str, *, session_id: str = "", cwd: str = "",
     expects_diff: bool = True, job_id: str = "",
     agentic_pin: Optional["AgenticModelPin"] = None,
+    reasoning_effort: str = "",
 ) -> "WorkerResult":
     """Puppetmaster agentic adapter in a managed worktree.
 
     ``expects_diff=True`` (default): implement mode + patch capture.
     ``expects_diff=False``: read-only analyze mode (submit_findings contract),
     matching bridge agentic swarms — never ``mode=implement``.
+    ``reasoning_effort``: the pilot's choice for this dispatch. Empty means the
+    Settings level, or on Auto the Puppetmaster worker default.
 
     Never raises for a run failure -- it returns a WorkerResult whose ``error`` is
     one of the ``AGENTIC_*`` reasons so the dispatcher can fall back to native.
@@ -1379,6 +1384,10 @@ def run_agentic_edit(
         else (os.environ.get("HARNESS_IMPLEMENT_MODEL", "") or "").strip()
     )
 
+    from harness.reasoning_effort import worker_effort_setting
+    effort = reasoning_effort or worker_effort_setting()
+    effort_fields = {"reasoning_effort": effort} if effort else {}
+
     worktree_entered = False
     try:
         repo_root = cwd or config.repo
@@ -1414,6 +1423,7 @@ def run_agentic_edit(
                     "token_budget": worker_token_budget(),
                     "routing_policy": "balanced",
                     **_analysis_capability_payload(),
+                    **effort_fields,
                 }
                 if agentic_pin is not None:
                     base_payload.update(agentic_pin.payload_fields())
@@ -1442,6 +1452,7 @@ def run_agentic_edit(
                     "auto_route": not (provider and model),
                     "allowed_adapters": ["agentic"],
                     "token_budget": worker_token_budget(),
+                    **effort_fields,
                 }, session_id=session_id, cwd=wt_path)
                 if not (provider and model):
                     # Cost guardrail (mirrors the analysis-swarm cap in bridge.py):

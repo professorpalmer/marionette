@@ -758,6 +758,8 @@ class ConversationJobsMixin:
         self, job_id: str, objective: str, requested_adapter: str = "",
         target_repo: str = "", expects_diff: bool = True,
         agentic_pin=None, strict_adapter: bool = False,
+        reasoning_effort: str = "",
+        claimed_objective: str = "",
     ) -> None:
         try:
             mark = getattr(self, "_mark_local_job_started", None)
@@ -817,6 +819,7 @@ class ConversationJobsMixin:
                 on_event=_on_worker_event,
                 agentic_pin=agentic_pin,
                 strict_adapter=strict_adapter,
+                reasoning_effort=reasoning_effort,
                 lifecycle_budget=lifecycle_budget,
                 deadline_seconds=deadline_s if deadline_s > 0 else None,
             )
@@ -906,6 +909,7 @@ class ConversationJobsMixin:
                             on_event=_on_worker_event,
                             agentic_pin=agentic_pin,
                             strict_adapter=strict_adapter,
+                            reasoning_effort=reasoning_effort,
                             lifecycle_budget=lifecycle_budget,
                             deadline_seconds=remaining,
                         )
@@ -1384,7 +1388,7 @@ class ConversationJobsMixin:
             # disable the only drain poll while this result is not yet visible.
             self._finish_local_job(
                 job_id,
-                ok=not res_dict.get("error"),
+                ok=bool(res.ok) and not res_dict.get("error"),
                 summary=res_dict.get("summary", ""),
                 files=res_dict.get("files") or [],
                 tokens=(
@@ -1482,7 +1486,7 @@ class ConversationJobsMixin:
         finally:
             # Free the objective for legitimate future dispatch regardless of
             # how this worker settled (applied, failed, or crashed).
-            self._release_objective(objective)
+            self._release_objective(claimed_objective or objective)
 
     def _try_recover_busy_for_swarm_drain(self) -> bool:
         """Force-release a stale/abandoned ``_busy`` so queued swarm results can drain.

@@ -24,11 +24,10 @@ describe("configForActiveSession", () => {
   });
 
   it("clears session-owned fields instead of relabeling the previous session's driver", () => {
-    const received = { ...cfg("sess-running"), reasoning_effort: "high" as const, swarm_reasoning_effort: "max" as const };
+    const received = { ...cfg("sess-running"), reasoning_effort: "high" as const };
     const visible = configForActiveSession(received, "sess-home-new");
     expect(visible?.driver).toBe("");
     expect(visible?.reasoning_effort).toBeUndefined();
-    expect(visible?.swarm_reasoning_effort).toBeUndefined();
     expect(visible?.session_id).not.toBe("sess-home-new");
     expect(visible?.session_id).not.toBe("sess-running");
   });

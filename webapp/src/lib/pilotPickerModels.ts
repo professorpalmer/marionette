@@ -27,6 +27,16 @@ const PROVIDER_LABELS: Record<string, string> = {
   "claude-max": "Claude Code",
   "cursor": "Cursor",
   local: "Local",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  nous: "Nous Portal",
+  gemini: "Google Gemini",
+  deepseek: "DeepSeek",
+  zai: "Z.AI",
+  minimax: "MiniMax",
+  xai: "xAI",
+  nvidia: "NVIDIA NIM",
+  bedrock: "AWS Bedrock",
 };
 
 /** Sentence-case product name for a provider slug. */
@@ -35,7 +45,7 @@ export function providerLabelOf(provider: string): string {
   if (!key) return "Other";
   const known = PROVIDER_LABELS[key];
   if (known) return known;
-  return key.replace(/-/g, " ");
+  return key.charAt(0).toUpperCase() + key.slice(1).replace(/-/g, " ");
 }
 
 /** Match model id, provider prefix, and/or friendly display name. */

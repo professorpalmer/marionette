@@ -6,7 +6,6 @@ import { api } from '../lib/api';
 import { withEndpointDiscovery } from './endpointFixture';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 

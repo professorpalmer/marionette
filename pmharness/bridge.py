@@ -1393,14 +1393,15 @@ def _resolve_prewalk_implement_adapter(requested: str = "") -> str:
 
 
 def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent) -> dict:
-    """Stamp worker reasoning: explicit intent pin, else Settings blanket."""
+    """Stamp the pilot's effort, else the Settings one. On Auto with neither,
+    Puppetmaster applies its own worker default."""
     out = dict(payload or {})
     pin = getattr(intent, "reasoning_effort", None)
     try:
         from harness.reasoning_effort import (
             DEFAULT_SWARM_REASONING_EFFORT,
-            current_swarm_reasoning_effort,
             normalize_reasoning_effort,
+            worker_effort_setting,
         )
     except Exception:
         if pin:
@@ -1410,8 +1411,8 @@ def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent) -> dict:
         out["reasoning_effort"] = normalize_reasoning_effort(
             pin, default=DEFAULT_SWARM_REASONING_EFFORT,
         )
-    else:
-        out.setdefault("reasoning_effort", current_swarm_reasoning_effort())
+    elif worker_effort_setting():
+        out.setdefault("reasoning_effort", worker_effort_setting())
     if out.get("pinned_adapter") == "codex":
         from harness.swarm_model_pin import codex_worker_payload
         out = codex_worker_payload(out, expects_diff=False)

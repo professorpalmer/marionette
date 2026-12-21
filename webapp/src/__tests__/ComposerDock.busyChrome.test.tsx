@@ -174,14 +174,16 @@ describe("ComposerDock picker layout and accessibility", () => {
     }
   });
 
-  it("mounts the real model, pilot effort and separate Workers pickers", () => {
+  it("shows the pilot effort as its level only, with no worker control", () => {
     renderBusyDock("");
     fireEvent.click(screen.getByRole("button", { name: /GPT-6 Astra Long Model Name/ }));
     expect(screen.getByRole("dialog", { name: "Pilot model picker" })).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    fireEvent.click(screen.getByRole("button", { name: "Pilot reasoning: High" }));
+    const effort = screen.getByRole("button", { name: "Pilot reasoning: High" });
+    expect(effort.textContent).toBe("High");
+    fireEvent.click(effort);
     expect(screen.getByRole("menu", { name: "Reasoning effort picker" })).toBeInTheDocument();
-    expect(screen.getByTestId("swarm-reasoning-picker")).toHaveTextContent("Workers");
+    expect(screen.queryByText("Workers")).toBeNull();
   });
 
   it("keeps the picker content-sized so Queue/Interrupt/Steer stay on one row", () => {

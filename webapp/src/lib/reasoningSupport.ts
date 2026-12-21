@@ -15,6 +15,9 @@ export const REASONING_LEVELS: ReasoningEffortLevel[] = [
   { value: "max", label: "Max" },
 ];
 
+/** Settings choices for workers. On Auto the pilot picks the effort. */
+export const WORKER_EFFORT_CHOICES = [{ value: "auto", label: "Auto" }, ...REASONING_LEVELS] as const;
+
 export function labelForEffort(value: string): string {
   return REASONING_LEVELS.find((l) => l.value === value)?.label || "Low";
 }

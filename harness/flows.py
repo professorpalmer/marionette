@@ -143,6 +143,7 @@ def prepare_graph(
     from pmharness.bridge import worker_token_budget
 
     from .job_scoping import stamp_task_payload
+    from .reasoning_effort import worker_effort_setting
     from .paths import is_safe_path
     from .swarm_worker_route import resolve_product_worker_adapter
 
@@ -211,6 +212,8 @@ def prepare_graph(
             "routing_policy": "balanced",
             "token_budget": worker_token_budget(),
         }
+        if worker_effort_setting():
+            payload["reasoning_effort"] = worker_effort_setting()
         adapter = primary
         pinned = None
         if "model" in defaults:

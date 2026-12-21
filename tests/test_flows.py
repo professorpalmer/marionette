@@ -130,6 +130,13 @@ def test_pilot_adapter_and_payload_are_rejected_everywhere(tmp_path, routing):
     assert "graph node 'one' sets 'payload'" in problems
 
 
+@pytest.mark.parametrize(("setting", "expected"), [("auto", None), ("low", "low")])
+def test_flow_workers_get_the_settings_effort(tmp_path, routing, monkeypatch, setting, expected):
+    monkeypatch.setenv("HARNESS_SWARM_REASONING_EFFORT", setting)
+    out = _prepare(tmp_path, _graph())
+    assert out["defaults"]["payload"].get("reasoning_effort") == expected
+
+
 def test_defaults_carry_marionette_routing_and_session_stamp(tmp_path, routing):
     graph = _prepare(tmp_path, _graph())
     defaults = graph["defaults"]

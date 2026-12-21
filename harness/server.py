@@ -3395,10 +3395,10 @@ class Handler(BaseHTTPRequestHandler):
             payload["session_id"] = sid
             if sid and view_id and sid != view_id:
                 # Switch in flight: the live pilot still belongs to the outgoing
-                # view, so its driver and efforts are not this session's. Report
+                # view, so its driver and effort are not this session's. Report
                 # only what the target session stored; the client retries once
                 # the view attaches.
-                for key in ("driver", "reasoning_effort", "swarm_reasoning_effort"):
+                for key in ("driver", "reasoning_effort"):
                     payload.pop(key, None)
                 payload["driver"] = ""
                 payload.update(_sessions.pilot_preferences(sid))
@@ -3411,19 +3411,24 @@ class Handler(BaseHTTPRequestHandler):
                     ) or ""
             elif sid:
                 payload.update(_sessions.pilot_preferences(sid, seed_driver=_cfg.driver))
+            support = payload.get("reasoning_support")
+            if isinstance(support, dict) and payload.get("driver") not in (None, "", *support):
+                # The session's own driver can be absent from the model list.
+                from .model_visibility import compute_reasoning_support
+                support.update(compute_reasoning_support([payload["driver"]]))
         return self._send(status, json.dumps(payload))
 
     def _set_pilot_preferences(self, body: dict):
         from .reasoning_effort import REASONING_EFFORT_LEVELS
         sid = body.get("session_id")
-        updates = {k: body[k] for k in ("reasoning_effort", "swarm_reasoning_effort") if k in body}
-        if not updates or any(v not in REASONING_EFFORT_LEVELS for v in updates.values()):
+        effort = body.get("reasoning_effort")
+        if effort not in REASONING_EFFORT_LEVELS:
             return self._send(400, json.dumps({"error": "valid reasoning effort required"}))
         with _pilot_swap_lock:
             if (not sid or sid != _sessions.active or sid != _runners.active_view_id
                     or _runners.get(sid) is not _pilot):
                 return self._send(409, json.dumps({"error": "session changed or missing"}))
-            prefs = _sessions.pilot_preferences(sid, updates=updates)
+            prefs = _sessions.pilot_preferences(sid, updates={"reasoning_effort": effort})
         return self._send(200, json.dumps({"ok": True, "session_id": sid, **prefs}))
 
     def _swap_pilot(self, model: str, session_id: Optional[str] = None):
@@ -3682,8 +3687,9 @@ def _get_settings_dict():
     from harness.browser_real_profile import real_profile_enabled
     from harness.hash_edit import hash_edit_enabled
     from harness.reasoning_effort import (
+        AUTO_WORKER_EFFORT,
         current_reasoning_effort,
-        current_swarm_reasoning_effort,
+        worker_effort_setting,
     )
     from harness.autobudget import format_token_ceiling, parse_auto_token_ceiling
     from harness.session_trace import session_trace_export_enabled
@@ -3700,6 +3706,7 @@ def _get_settings_dict():
     except Exception:
         model_labels = {}
         reasoning_support = {}
+    max_output = os.environ.get("HARNESS_MAX_TOKENS", "").strip().lower()
     return {
         "driver": _cfg.driver,
         "reach": reach,
@@ -3719,7 +3726,7 @@ def _get_settings_dict():
         "session_trace_export": session_trace_export_enabled(),
         "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
         "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
-        "maxOutputTokens": (os.environ.get("HARNESS_MAX_TOKENS", "").strip() or "unlimited"),
+        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") else "unlimited",
         "pilotToolBudget": (
             os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
         ),
@@ -3731,7 +3738,7 @@ def _get_settings_dict():
         ),
         "workerTokenBudget": format_token_ceiling(worker_token_budget()),
         "reasoning_effort": current_reasoning_effort(),
-        "swarm_reasoning_effort": current_swarm_reasoning_effort(),
+        "swarm_reasoning_effort": worker_effort_setting() or AUTO_WORKER_EFFORT,
         "reasoning_support": reasoning_support,
         "compactionResidual": _settings_compaction_residual(),
         "outputStyle": _settings_output_style(),

@@ -9,7 +9,6 @@ import { withEndpointDiscovery } from './endpointFixture';
 import { getActiveDiagnostic, resetDiagnosticBus } from '../lib/operationalDiagnosticBus';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 
 afterEach(() => {

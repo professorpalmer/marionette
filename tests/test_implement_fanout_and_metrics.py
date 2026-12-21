@@ -29,6 +29,13 @@ def test_extract_goal_paths_finds_rel_and_basename():
     assert "helper.lua" in paths
 
 
+def test_extract_goal_paths_keeps_the_whole_extension():
+    assert extract_goal_paths("rewrite big.css, data.json. then app.jsx") == [
+        "big.css", "data.json", "app.jsx",
+    ]
+    assert extract_goal_paths("explain main.goal and the v1.cross plan") == []
+
+
 def test_oversized_rewrite_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_IMPLEMENT_MAX_FILE_LINES", "50")
     monkeypatch.setenv("HARNESS_IMPLEMENT_FANOUT_GUARD", "1")

@@ -106,6 +106,7 @@ def test_config_during_switch_does_not_leak_outgoing_driver(owned_server, monkey
     srv._sessions.pilot_preferences(b, updates={"driver": "stub:session-b-model"})
     srv.Handler._get_config(h, b)
     assert h.body["driver"] == "stub:session-b-model"
+    assert "stub:session-b-model" in h.body["reasoning_support"]
 
 
 
@@ -238,24 +239,22 @@ def test_concurrent_turn_reasoning_reaches_streaming_provider_body(owned_server,
     import threading
     from pmharness.drivers.codex_responses import CodexResponsesDriver
     from pmharness.drivers.base import DriverResponse
-    from harness.reasoning_effort import current_swarm_reasoning_effort
     srv = owned_server
     a_id, a = srv._sessions.active, srv._pilot
     b_id = srv._sessions.create()["id"]
     b = srv._attach_view(b_id, load_transcript_on_create=False)
-    srv._sessions.pilot_preferences(a_id, updates={"reasoning_effort": "high", "swarm_reasoning_effort": "max"})
-    srv._sessions.pilot_preferences(b_id, updates={"reasoning_effort": "low", "swarm_reasoning_effort": "medium"})
+    srv._sessions.pilot_preferences(a_id, updates={"reasoning_effort": "high"})
+    srv._sessions.pilot_preferences(b_id, updates={"reasoning_effort": "low"})
     barrier = threading.Barrier(2)
-    bodies, workers, errors = {}, {}, []
+    bodies, errors = {}, []
     class RecordingDriver(CodexResponsesDriver):
         def chat(self, *args, **kwargs):
             raise AssertionError("streaming expected")
         def chat_stream(self, messages, **kwargs):
             barrier.wait(timeout=5)
             if self.name == a_id:
-                srv._sessions.pilot_preferences(a_id, updates={"reasoning_effort": "none", "swarm_reasoning_effort": "low"})
+                srv._sessions.pilot_preferences(a_id, updates={"reasoning_effort": "none"})
             bodies[self.name] = self._build_body(messages)
-            workers[self.name] = current_swarm_reasoning_effort()
             return DriverResponse(text="Already complete.", meta={"finish_reason": "completed"})
     for sid, runner in ((a_id, a), (b_id, b)):
         runner.pilot = RecordingDriver(sid, "gpt-test")
@@ -274,23 +273,22 @@ def test_concurrent_turn_reasoning_reaches_streaming_provider_body(owned_server,
     assert not errors
     assert bodies[a_id]["reasoning"]["effort"] == "high"
     assert bodies[b_id]["reasoning"]["effort"] == "low"
-    assert workers == {a_id: "max", b_id: "medium"}
     assert srv._sessions.pilot_preferences(a_id)["reasoning_effort"] == "none"
 
 
 def test_swarm_submission_preserves_turn_reasoning_context(owned_server, monkeypatch):
     import queue
-    from harness.reasoning_effort import _turn_efforts, current_swarm_reasoning_effort
+    from harness.reasoning_effort import _turn_effort, current_reasoning_effort
 
     session = owned_server._pilot
     monkeypatch.setattr(session, "_resource_pressure_admit", lambda **_: True)
     monkeypatch.setattr(session, "_swarm_at_capacity", lambda: False)
     result = queue.Queue()
-    token = _turn_efforts.set(("high", "max"))
+    token = _turn_effort.set("max")
     try:
-        assert session._submit_swarm(lambda: result.put(current_swarm_reasoning_effort()))
+        assert session._submit_swarm(lambda: result.put(current_reasoning_effort()))
     finally:
-        _turn_efforts.reset(token)
+        _turn_effort.reset(token)
     assert result.get(timeout=5) == "max"
 
 

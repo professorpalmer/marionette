@@ -491,13 +491,18 @@ def test_dispatch_from_wire_copies_reasoning_effort():
     assert _intent_worker_kwargs(omitted) == {}
 
 
-def test_dispatch_schema_includes_worker_reasoning_effort():
+@pytest.mark.parametrize(("setting", "says"), [
+    ("auto", "You choose it for each dispatch"),
+    ("low", "The user set worker reasoning effort to low"),
+])
+def test_dispatch_schema_includes_worker_reasoning_effort(monkeypatch, setting, says):
+    monkeypatch.setenv("HARNESS_SWARM_REASONING_EFFORT", setting)
     schema = build_tools_schema(no_delegation=False)
     for name in ("run_swarm", "run_implement", "run_parallel"):
         tool = next(t for t in schema if (t.get("function") or {}).get("name") == name)
         effort = tool["function"]["parameters"]["properties"]["reasoning_effort"]
         assert effort["enum"] == ["none", "low", "medium", "high", "xhigh", "max"]
-        assert "Settings" in effort["description"]
+        assert says in effort["description"]
 
 
 def test_run_parallel_schema_states_goals_array_contract():

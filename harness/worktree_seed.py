@@ -380,48 +380,43 @@ def _path_matches_tokens(rel: str, tokens: set[str]) -> bool:
     return bool(candidates & tokens)
 
 
-def _parse_porcelain_path_field(path_field: str) -> list[str]:
-    """Normalize one porcelain path field into relative repo paths."""
-    path_field = path_field.strip().strip('"').replace("\\", "/")
-    if not path_field or path_field.endswith("/"):
-        return []
-    if " -> " in path_field:
-        old_path, new_path = path_field.split(" -> ", 1)
-        out: list[str] = []
-        for part in (old_path.strip(), new_path.strip()):
-            if part and not part.endswith("/"):
-                out.append(part)
-        return out
-    return [path_field]
-
-
 def _list_git_status_porcelain_paths(repo: str) -> list[str]:
-    """Every path from git status --porcelain, including deletes and renames."""
+    """Every changed path in ``repo``, relative to it, with deletes and renames."""
     if not repo or not os.path.isdir(repo):
         return []
+
+    def git(*args: str) -> Optional[str]:
+        # Bytes: text mode turns a carriage return in a name into a newline.
+        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=30)
+        return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
+
     try:
-        p = subprocess.run(
-            [
-                "git", "-C", repo, "status", "--porcelain", "-uall",
-                "--ignore-submodules=all",
-            ],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=30,
+        status = git(
+            "status", "--porcelain", "-z", "-uall", "--ignore-submodules=all", "--", ".",
         )
+        # Git names each path from the top of the work tree. ``repo`` can be a
+        # folder inside it.
+        prefix = ""
+        if status and not os.path.exists(os.path.join(repo, ".git")):
+            prefix = (git("rev-parse", "--show-prefix") or "").rstrip("\n")
     except Exception:
         return []
-    if p.returncode != 0:
-        return []
-    out: list[str] = []
-    seen: set[str] = set()
-    for line in p.stdout.splitlines():
-        if len(line) < 4:
+    out: set[str] = set()
+    # -z gives raw names: no quotes and no escapes. A rename or copy has its
+    # old name in the next field.
+    fields = iter((status or "").split("\0"))
+    for entry in fields:
+        if len(entry) < 4:
             continue
-        for path_part in _parse_porcelain_path_field(line[3:]):
-            if path_part in seen or _is_seed_noise_path(path_part):
+        paths = [entry[3:]]
+        if "R" in entry[:2] or "C" in entry[:2]:
+            paths.append(next(fields, ""))
+        for path in paths:
+            if not path.startswith(prefix):
                 continue
-            seen.add(path_part)
-            out.append(path_part)
+            path = path[len(prefix):]
+            if path and not path.endswith("/") and not _is_seed_noise_path(path):
+                out.add(path)
     return sorted(out)
 
 

@@ -9,7 +9,6 @@ import { clearTranscriptCache } from '../components/conversation/transcriptCache
 import { clearComposerDraftCache } from '../components/conversation/composerDraftCache';
 import { withEndpointDiscovery } from './endpointFixture';
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 vi.mock('../components/FileEditorPane', () => ({ default: ({ path, line, col }: { path: string; line?: number; col?: number }) => <div data-testid="editor">{path}:{line}:{col}</div> }));
 afterEach(() => {

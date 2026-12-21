@@ -823,6 +823,33 @@ def test_agentic_payload_capability_key_and_default_cap(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
+@pytest.mark.parametrize("expects_diff", [True, False])
+@pytest.mark.parametrize(("chosen", "setting", "expected"), [
+    ("high", "auto", "high"),
+    ("high", "low", "high"),
+    ("", "low", "low"),
+    ("", "auto", None),
+])
+def test_worker_effort_reaches_the_agentic_payload(
+    monkeypatch, expects_diff, chosen, setting, expected,
+):
+    repo_dir = create_temp_git_repo()
+    try:
+        captured: list[dict] = []
+        _install_agentic_mocks(monkeypatch, capture_payload=captured)
+        monkeypatch.setenv("HARNESS_SWARM_REASONING_EFFORT", setting)
+        monkeypatch.setattr(
+            "harness.edit_engines.finalize_worktree_patch",
+            lambda _wt, _base: ("diff content", ["test.txt"]),
+        )
+        run_agentic_edit(
+            _cfg(repo_dir), "make a change", expects_diff=expects_diff, reasoning_effort=chosen,
+        )
+        assert captured[0].get("reasoning_effort") == expected
+    finally:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+
+
 def test_agentic_payload_stamps_settings_allowlist_not_glm(monkeypatch):
     """Implement auto-route must fail closed to Models toggles, not glm-5.2."""
     repo_dir = create_temp_git_repo()

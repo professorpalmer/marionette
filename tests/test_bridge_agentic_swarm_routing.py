@@ -212,7 +212,8 @@ def test_agentic_swarm_token_budget(monkeypatch, tmp_path, env_budget, expected)
 @pytest.mark.parametrize(
     ("intent_effort", "env_effort", "expected"),
     [
-        pytest.param(None, None, "medium", id="stamps_medium_reasoning_when_unset"),
+        pytest.param(None, None, None, id="auto_leaves_the_default_to_puppetmaster"),
+        pytest.param("high", "auto", "high", id="pilot_choice_on_auto"),
         pytest.param("high", "low", "high", id="intent_pin_wins_over_settings"),
         pytest.param(None, "low", "low", id="settings_low_stamps_low"),
     ],

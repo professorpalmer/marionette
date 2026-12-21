@@ -9,7 +9,6 @@ import { clearComposerDraftCache } from '../components/conversation/composerDraf
 import { clearTerminalSelectionCache } from '../components/conversation/terminalSelectionCache';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 afterEach(() => {
   cleanup(); clearTerminalSelectionCache(); vi.restoreAllMocks(); vi.unstubAllGlobals();

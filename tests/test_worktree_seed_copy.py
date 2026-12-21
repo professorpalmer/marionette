@@ -505,3 +505,46 @@ def test_seed_skips_codegraph_index_noise(tmp_path, monkeypatch):
     assert "playbooks.md" in result.paths
     assert not any(p.replace("\\", "/").startswith(".codegraph/") for p in result.paths)
     assert not (wt / ".codegraph").exists()
+
+
+def test_dirty_paths_are_the_real_names(tmp_path):
+    from harness.worktree_seed import _list_git_status_porcelain_paths
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "-c", "user.name=a", "-c", "user.email=a@b", *args],
+            check=True, capture_output=True,
+        )
+
+    git("init", "-q")
+    (tmp_path / "old name.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    git("mv", "old name.txt", "new name.txt")
+    (tmp_path / "caf\u00e9.txt").write_text("x", encoding="utf-8")
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == [
+        "caf\u00e9.txt", "new name.txt", "old name.txt",
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses this name")
+def test_dirty_path_keeps_a_carriage_return(tmp_path):
+    """Finder names its custom icon file "Icon" plus a carriage return."""
+    from harness.worktree_seed import _list_git_status_porcelain_paths
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "Icon\r").write_bytes(b"x")
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == ["Icon\r"]
+
+
+def test_dirty_paths_are_relative_to_a_folder_inside_the_work_tree(tmp_path):
+    from harness.worktree_seed import _list_git_status_porcelain_paths, _list_live_dirty_paths
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "a.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "top.txt").write_text("x", encoding="utf-8")
+    assert _list_git_status_porcelain_paths(str(sub)) == ["a.txt"]
+    assert _list_live_dirty_paths(str(sub)) == ["a.txt"]
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == ["sub/a.txt", "top.txt"]

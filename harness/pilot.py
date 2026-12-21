@@ -597,13 +597,20 @@ def _coerce_worker_reasoning_effort(raw: Optional[dict], arguments: Optional[dic
 
 
 def _worker_reasoning_effort_schema() -> dict:
+    from harness.reasoning_effort import REASONING_EFFORT_LEVELS, worker_effort_setting
+
+    fixed = worker_effort_setting()
     return {
         "type": "string",
-        "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+        "enum": list(REASONING_EFFORT_LEVELS),
         "description": (
-            "Optional per-dispatch worker reasoning override. Omit to use the "
-            "Settings swarm/worker effort (factory medium). This is not the "
-            "chat-pilot picker."
+            f"The user set worker reasoning effort to {fixed}. Omit this field to "
+            "use it. Pass a level only when the user asks for one in this chat."
+        ) if fixed else (
+            "Worker reasoning effort. You choose it for each dispatch from the "
+            "work: low for lookups, file reads and mechanical edits; medium for "
+            "normal work; high or more for hard debugging, design and risky "
+            "changes. Omit for medium. It does not change your own effort."
         ),
     }
 
@@ -1978,13 +1985,14 @@ def build_tools_schema(
                     "checks, reviews and repair loops, or for one task over many items via map. "
                     "The run goes to the background and ends this turn; you are woken when it is "
                     "done, failed, stuck, stopped, interrupted or waiting at a gate. Node kinds: "
-                    "agent (task, role code|explore, files, model), judge (task; ends with a "
+                    "agent (task, role code|explore, files, model, effort), judge (task, effort; ends with a "
                     "PASS/FAIL verdict), parallel (branches: ids of agent/judge nodes), map (items + "
                     "node or graph), shell (command), gate (question, options), set (values), end "
                     "(status pass|fail, summary). "
                     "Edges: {from, to, when: always|ok|fail|PASS|FAIL|PARTIAL|answer=X, max}. "
                     "Marionette sets worker routing: never pass adapter or payload; pass model "
-                    "only for an exact worker pin. Minimal example: {\"id\": \"fix-and-review\", "
+                    "only for an exact worker pin. effort is low|medium|high|xhigh: choose it for each "
+                    "node from the work. Minimal example: {\"id\": \"fix-and-review\", "
                     "\"entry\": \"fix\", \"nodes\": [{\"id\": \"fix\", \"kind\": \"agent\", "
                     "\"task\": \"{{input}}\"}, {\"id\": \"review\", \"kind\": \"judge\", "
                     "\"task\": \"Review the fix for: {{input}}\"}], \"edges\": [{\"from\": \"fix\", "

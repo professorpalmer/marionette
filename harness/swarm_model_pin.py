@@ -462,6 +462,11 @@ def _apply_exact_registry_pin(row: dict) -> dict[str, Any]:
     stamped = apply_model_pin({}, spec.id, adapter="agentic", registry=[spec])
     if stamped.get("pinned_model") != spec.id:
         raise ValueError(f"Could not stamp selected worker model {spec.id!r}")
+    # Puppetmaster also stamps its own default effort. That is not a choice of
+    # this pin: kept, it wins over the pilot's effort and the Settings level.
+    # Puppetmaster stamps it again at launch when nobody chose one.
+    for key in ("reasoning_effort", "requested_reasoning_effort", "reasoning_effort_source"):
+        stamped.pop(key, None)
     return stamped
 
 
@@ -630,6 +635,7 @@ def resolve_agentic_model_pin(pin: str) -> tuple[Optional[AgenticModelPin], str]
                 model=model,
                 router_model_id=router_model_id,
                 reason=str(resolved.get("reason") or "exact"),
+                reasoning_effort=str(fields.get("reasoning_effort") or ""),
             ), ""
 
     available = list_available_agentic_worker_models(limit=8)
@@ -657,10 +663,11 @@ def resolve_worker_model_pin(pin: str, reasoning_effort: str = "") -> tuple[Opti
 
 def codex_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     """Constrain the official CLI and translate effort to its config key."""
-    from .reasoning_effort import current_swarm_reasoning_effort
+    from .reasoning_effort import DEFAULT_SWARM_REASONING_EFFORT, worker_effort_setting
     out = dict(payload)
     out.pop("provider", None)
-    effort = str(out.get("reasoning_effort") or current_swarm_reasoning_effort())
+    effort = str(out.get("reasoning_effort") or worker_effort_setting()
+                 or DEFAULT_SWARM_REASONING_EFFORT)
     out.update(sandbox="workspace-write" if expects_diff else "read-only",
                approval_policy="never", auto_route=False,
                allowed_adapters=["codex"], reasoning_effort=effort,
