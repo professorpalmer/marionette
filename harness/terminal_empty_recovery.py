@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""One-shot recovery after a successful tool batch returns an empty assistant."""
+"""Recovery when a model step returns no visible reply and no tool call."""
 
 import re
 from typing import Any, Optional
@@ -9,6 +9,14 @@ RETRY_PROMPT = (
     "The tools completed, but your response was empty. Provide a concise "
     "final response summarizing the result for the user."
 )
+# A clean finish with no text and no tool call, and no successful tool batch
+# before it: the turn would end with nothing on screen. Idea from OpenCode
+# 398c960b27 (MIT).
+EMPTY_STEP_PROMPT = (
+    "Your last reply had no visible text and no tool call. Make the next tool "
+    "call, or write the answer for the user."
+)
+EMPTY_STEP_LIMIT = 2
 
 
 # A turn that ends on an announced next action and no tool call is a stall.
@@ -61,6 +69,7 @@ def reset_terminal_empty_recovery(session: Any) -> None:
         session._last_tool_batch = "none"
         session._empty_after_tools_retried = False
         session._stall_nudges = 0
+        session._empty_step_nudges = 0
     except Exception:
         pass
 
@@ -92,11 +101,21 @@ def empty_after_tools_decision(session: Any, productive: bool) -> str:
     return "retry"
 
 
-def step_recovery(session: Any, productive: bool, turn: Any, say: str, promoted: str) -> str:
+def step_recovery(
+    session: Any, productive: bool, turn: Any, say: str, promoted: str,
+    reply_due: bool = False,
+) -> str:
     """ok, fail, count, or retry. On retry a prompt is already in history."""
     decision = empty_after_tools_decision(session, productive)
     if decision == "retry":
         inject_empty_retry(session)
+    elif decision == "count" and reply_due and not turn.has_actions:
+        used = int(getattr(session, "_empty_step_nudges", 0) or 0)
+        if used >= EMPTY_STEP_LIMIT:
+            return "fail"
+        session._empty_step_nudges = used + 1
+        inject_empty_retry(session, EMPTY_STEP_PROMPT)
+        return "retry"
     elif decision == "ok" and not turn.actions and stall_nudge_due(
         session, say=say or "", promoted=promoted or "",
     ):
@@ -104,10 +123,10 @@ def step_recovery(session: Any, productive: bool, turn: Any, say: str, promoted:
     return decision
 
 
-def inject_empty_retry(session: Any) -> Optional[str]:
+def inject_empty_retry(session: Any, prompt: str = RETRY_PROMPT) -> Optional[str]:
     try:
-        session._history.append({"role": "user", "content": RETRY_PROMPT})
-        return RETRY_PROMPT
+        session._history.append({"role": "user", "content": prompt})
+        return prompt
     except Exception:
         return None
 
