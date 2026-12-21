@@ -22,6 +22,8 @@ and never tries to "sanitize" or rewrite a command -- it only labels it.
 from __future__ import annotations
 
 import atexit
+import codecs
+import io
 import os
 import re
 import subprocess
@@ -769,6 +771,34 @@ def run_cancellable(
             sandbox_cleanup()
 
 
+class _OutputPipe:
+    """Decodes a command's output as its bytes arrive.
+
+    ``TextIOWrapper.read(n)`` does not fit a live pipe. On a blocking pipe it
+    waits for n characters or the end, so a background child that keeps the
+    pipe open hides everything already printed. On a non-blocking pipe it takes
+    "no data yet" for the end and breaks a character that arrives in two writes.
+    """
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._raw = getattr(stream, "buffer", None)
+        self._decoder = io.IncrementalNewlineDecoder(
+            codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+
+    def read(self):
+        """The next text ("" for a part of a character), or None when nothing
+        is there: the end of a blocking pipe, or no data yet."""
+        if self._raw is None:
+            return self._stream.read(65536) or None
+        data = self._raw.read1(65536)
+        return self._decoder.decode(data) if data else None
+
+    def finish(self) -> str:
+        """The rest of a character that the command never completed."""
+        return "" if self._raw is None else self._decoder.decode(b"", final=True)
+
+
 def _nbytes(chunk) -> int:
     """UTF-8 size of a pipe chunk: the output cap counts bytes."""
     if isinstance(chunk, (bytes, bytearray)):
@@ -807,6 +837,8 @@ def _run_cancellable_wait(
         return live.timeout() if live is not None else timeout
 
     def _keep(chunk) -> None:
+        if not chunk:
+            return
         output_chunks.append(chunk)
         if live is not None:
             live.append(chunk)
@@ -822,37 +854,64 @@ def _run_cancellable_wait(
         except Exception:
             pass
 
+    pipe = _OutputPipe(proc.stdout) if proc.stdout else None
+
     # Without a non-blocking pipe (Windows has no fcntl), an inline read()
-    # blocks until the child exits -- which would starve the cancel/timeout
+    # blocks until the child writes -- which would starve the cancel/timeout
     # polling below and make Stop a no-op. Drain the pipe from a daemon
     # thread instead so the poll loop stays responsive.
     import queue
 
-    _threaded_chunks = queue.Queue(maxsize=32)
+    _threaded_chunks = queue.Queue()
     _drain_stop = threading.Event()
     _drain_thread = None
-    if proc.stdout and not nonblocking:
+    if pipe is not None and not nonblocking:
         def _drain_pipe():
+            seen = 0
             try:
-                while not _drain_stop.is_set():
-                    chunk = proc.stdout.read(65536)
-                    if not chunk:
+                # Past the cap the poll loop kills the command: read no more.
+                while seen <= MAX_CAPTURED_OUTPUT and not _drain_stop.is_set():
+                    chunk = pipe.read()
+                    if chunk is None:
+                        _threaded_chunks.put(pipe.finish())
                         break
-                    while not _drain_stop.is_set():
-                        try:
-                            _threaded_chunks.put(chunk, timeout=0.05)
-                            break
-                        except queue.Full:
-                            pass
+                    seen += _nbytes(chunk)
+                    _threaded_chunks.put(chunk)
             except Exception:
                 pass
             finally:
                 # Only the reader closes this stream: closing it from the
-                # polling thread can block on TextIOWrapper's read lock.
+                # polling thread can block on the buffer's read lock.
                 proc.stdout.close()
 
         _drain_thread = threading.Thread(target=_drain_pipe, daemon=True)
         _drain_thread.start()
+
+    def _harvest() -> int:
+        """Keep everything the reader thread collected; returns its size."""
+        size = 0
+        while True:
+            try:
+                chunk = _threaded_chunks.get_nowait()
+            except queue.Empty:
+                return size
+            _keep(chunk)
+            size += _nbytes(chunk)
+
+    def _read_ready(limit: int, until: float) -> int:
+        """Keep what a non-blocking pipe has now; returns its size."""
+        size = 0
+        try:
+            while size < limit and _time.monotonic() < until:
+                chunk = pipe.read()
+                if chunk is None:
+                    break
+                _keep(chunk)
+                size += _nbytes(chunk)
+        except (OSError, TypeError):
+            # A read from a closed or non-blocking pipe is fine.
+            pass
+        return size
 
     def _kill_group():
         kill_process_group(proc)
@@ -864,22 +923,9 @@ def _run_cancellable_wait(
     while proc.poll() is None:
         if _drain_thread is not None:
             # Reader thread owns the pipe; harvest what it has collected so far.
-            for _ in range(32):
-                try:
-                    chunk = _threaded_chunks.get_nowait()
-                except queue.Empty:
-                    break
-                _keep(chunk)
-                total_read += _nbytes(chunk)
-        elif proc.stdout:
-            try:
-                chunk = proc.stdout.read(65536)
-                if chunk:
-                    _keep(chunk)
-                    total_read += _nbytes(chunk)
-            except (IOError, TypeError):
-                # IOError/TypeError on read from a closed/non-blocking pipe is fine.
-                pass
+            total_read += _harvest()
+        elif pipe is not None:
+            total_read += _read_ready(65536, _time.monotonic() + poll_interval)
 
         if total_read > MAX_CAPTURED_OUTPUT:
             _kill_group()
@@ -902,26 +948,12 @@ def _run_cancellable_wait(
     if _drain_thread is not None:
         _drain_thread.join(timeout=2)
         _drain_stop.set()
-        for _ in range(32):
-            try:
-                chunk = _threaded_chunks.get_nowait()
-            except queue.Empty:
-                break
-            _keep(chunk)
-            total_read += _nbytes(chunk)
-    elif proc.stdout:
-        try:
-            drain_until = _time.monotonic() + 0.1
-            while total_read <= MAX_CAPTURED_OUTPUT and _time.monotonic() < drain_until:
-                chunk = proc.stdout.read(min(65536, MAX_CAPTURED_OUTPUT + 1 - total_read))
-                if not chunk:
-                    break
-                _keep(chunk)
-                total_read += _nbytes(chunk)
-        except (IOError, TypeError):
-            pass
-        finally:
-            proc.stdout.close()
+        total_read += _harvest()
+    elif pipe is not None:
+        total_read += _read_ready(
+            MAX_CAPTURED_OUTPUT + 1 - total_read, _time.monotonic() + 0.1)
+        _keep(pipe.finish())
+        proc.stdout.close()
 
     # External Stop may have group-killed us while we slept in poll_interval.
     # Honor a clear->set cancel that outlived the child even if the loop
