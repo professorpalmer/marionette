@@ -64,7 +64,9 @@ def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
         items = []
     out: List[str] = []
     seen = set()
-    for item in items[:_MAX_PATTERNS]:
+    for item in items:
+        if len(out) >= _MAX_PATTERNS:
+            break
         try:
             pattern = normalize_pattern(item)
         except ValueError:

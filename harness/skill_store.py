@@ -42,7 +42,7 @@ SLUG_MAX = 48
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
 
 
 def _ascii_words(name: str) -> str:
@@ -54,7 +54,8 @@ def _words(name: str) -> str:
     every system reads the same way, so a digest of the name stands in for them."""
     text = unicodedata.normalize("NFC", name.strip())
     words = _ascii_words(text)
-    if text and (not words or any(c.isalnum() and not c.isascii() for c in text)):
+    lost = any(not c.isascii() and (c.isalnum() or unicodedata.combining(c)) for c in text)
+    if text and (lost or not words):
         return "-".join(filter(None, (words, _digest(text.lower()))))
     return words
 
@@ -107,10 +108,10 @@ class Skill:
     def to_markdown(self) -> str:
         fm = [
             "---",
-            f"name: {_one_line(self.name)}",
-            f"description: {_one_line(self.description)}",
+            f"name: {self.name}",
+            f"description: {self.description}",
             f"state: {self.state}",
-            f"source: {_one_line(self.source)}",
+            f"source: {self.source}",
             f"created_at: {self.created_at:.0f}",
             f"used_count: {self.used_count}",
             f"last_used: {self.last_used:.0f}",
@@ -128,7 +129,7 @@ class Skill:
         if getattr(self, "provenance_job", ""):
             fm.append(f"provenance_job: {self.provenance_job}")
         if getattr(self, "cue", ""):
-            fm.append(f"cue: {_one_line(self.cue)}")
+            fm.append(f"cue: {self.cue}")
         if getattr(self, "evidence", None):
             # JSON keeps the list on one frontmatter line.
             fm.append("evidence: " + json.dumps([_one_line(e) for e in self.evidence]))
@@ -136,7 +137,8 @@ class Skill:
             "---",
             "",
         ])
-        return "\n".join(fm) + self.body.strip() + "\n"
+        # One line per key: a line break in a value must not start a new key.
+        return "\n".join(map(_one_line, fm)) + self.body.strip() + "\n"
 
 
 def _one_line(text: str) -> str:

@@ -28,7 +28,7 @@ def get_hooks() -> list[dict]:
             with open(_HOOKS_JSON, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             hooks = data.get("hooks", []) if isinstance(data, dict) else []
-            return hooks if isinstance(hooks, list) else []
+            return [h for h in hooks if isinstance(h, dict)] if isinstance(hooks, list) else []
         except Exception:
             return []
     return []
