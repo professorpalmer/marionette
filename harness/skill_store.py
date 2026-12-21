@@ -14,6 +14,7 @@ States (lifted from Hermes's curator pattern, but with a hard human-in-loop gate
 Frontmatter is parsed without PyYAML (stdlib only): simple key: value lines.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -36,10 +37,24 @@ _WIN_RESERVED = frozenset(
 )
 
 
+SLUG_MAX = 48
+
+
+def _words(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+
+
+def _fit(words: str, room: int) -> str:
+    """Cut to ``room`` characters. A cut slug ends in a digest of the whole, so
+    two long names with the same start keep two slugs."""
+    if len(words) <= room:
+        return words
+    digest = hashlib.sha256(words.encode("utf-8")).hexdigest()[:8]
+    return words[:room - 9].rstrip("-") + "-" + digest
+
+
 def _slug(name: str, *, fallback: str = "skill") -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
-    # The cut can end on a separator; strip it so _slug is idempotent.
-    s = (s[:48].rstrip("-") or fallback).rstrip(". ")
+    s = _fit(_words(name), SLUG_MAX) or fallback
     stem = s.split(".", 1)[0].upper()
     if stem in _WIN_RESERVED:
         s = f"{s}-item" if s else fallback
@@ -70,10 +85,9 @@ class Skill:
     @property
     def slug(self) -> str:
         if getattr(self, "supersedes", ""):
-            # Keep the -patch suffix inside the 48-char filename cap: a long
-            # base slug + "-patch" re-truncated by _slug loses the suffix and
-            # COLLIDES with the base skill's file (overwriting it on save).
-            return _slug(self.supersedes)[:42].rstrip("-") + "-patch"
+            # Keep the -patch suffix inside the filename cap: without it the
+            # patch has the slug of the base skill and replaces its file.
+            return _fit(_words(self.supersedes) or "skill", SLUG_MAX - 6) + "-patch"
         return _slug(self.name)
 
     def to_markdown(self) -> str:
@@ -207,6 +221,7 @@ class SkillStore:
             for f in d.glob("*.md"):
                 if _slug(f.stem) == safe:
                     return f
+        cut = []
         for st in STATES:
             d = self.root / st
             if not d.exists():
@@ -218,10 +233,21 @@ class SkillStore:
                     continue
                 if parsed.slug == slug:
                     return f
-        return None
+                # Before the digest, a long name was only cut. A pending patch
+                # can still name its skill that way.
+                if not parsed.supersedes and _words(parsed.name)[:SLUG_MAX].rstrip("-") == slug:
+                    cut.append(f)
+        return cut[0] if len(cut) == 1 else None
 
     def _versions_dir(self, slug: str) -> Path:
-        return self.root / VERSIONS_DIRNAME / _slug(slug)
+        """The version history. It moves here from the older file name of a skill."""
+        dest = self.root / VERSIONS_DIRNAME / _slug(slug)
+        if not dest.exists():
+            current = self._find(slug)
+            old = dest.with_name(current.stem) if current else dest
+            if old != dest and old.is_dir():
+                os.replace(old, dest)
+        return dest
 
     def snapshot_version(self, skill: Skill) -> Optional[Path]:
         """Append-only version snapshot before mutating an active skill."""
@@ -336,6 +362,7 @@ class SkillStore:
             # canonical slug path (found via the _find fallback scan).
             existing = self._find(skill.slug)
             if existing:
+                self._versions_dir(skill.slug)
                 try:
                     prior = _parse(existing.read_text(encoding="utf-8", errors="replace"))
                     body_changed = (
