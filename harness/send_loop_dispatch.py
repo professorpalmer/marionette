@@ -2416,6 +2416,10 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                         + ', '.join(deferred_goals)
                     )
                 yield ConvEvent('notice', {'message': cap_msg})
+            if not job_ids_collected and deferred_goals:
+                yield ConvEvent('action_result', {'id': aid, 'status': 'deferred', 'message': cap_msg})
+                session._append_action_result(act, aid, f'(run_parallel {aid} deferred: {cap_msg})', is_native)
+                return None
             if not job_ids_collected:
                 skip_msg = 'All parallel objectives are already running in background workers -- nothing new dispatched. Wait for the in-flight workers rather than re-issuing them.'
                 yield ConvEvent('action_result', {'id': aid, 'status': 'skipped', 'message': skip_msg})

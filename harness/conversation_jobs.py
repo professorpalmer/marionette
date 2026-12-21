@@ -1388,7 +1388,7 @@ class ConversationJobsMixin:
             # disable the only drain poll while this result is not yet visible.
             self._finish_local_job(
                 job_id,
-                ok=not res_dict.get("error"),
+                ok=bool(res.ok) and not res_dict.get("error"),
                 summary=res_dict.get("summary", ""),
                 files=res_dict.get("files") or [],
                 tokens=(

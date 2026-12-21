@@ -462,6 +462,11 @@ def _apply_exact_registry_pin(row: dict) -> dict[str, Any]:
     stamped = apply_model_pin({}, spec.id, adapter="agentic", registry=[spec])
     if stamped.get("pinned_model") != spec.id:
         raise ValueError(f"Could not stamp selected worker model {spec.id!r}")
+    # Puppetmaster also stamps its own default effort. That is not a choice of
+    # this pin: kept, it wins over the pilot's effort and the Settings level.
+    # Puppetmaster stamps it again at launch when nobody chose one.
+    for key in ("reasoning_effort", "requested_reasoning_effort", "reasoning_effort_source"):
+        stamped.pop(key, None)
     return stamped
 
 

@@ -383,7 +383,5 @@ def test_run_parallel_implement_empty_diff_not_applied(monkeypatch, git_repo):
 
     with session._local_jobs_lock:
         job = session._local_jobs.get(job_id)
-        assert job["status"] == "completed" or job["status"] == "failed"
-        # _finish_local_job uses ok=not error; empty-diff failure has error
-        # from apply_msg path -- either failed or completed depending on
-        # whether error key is set. applied=False is the badge contract.
+        # The worker gives no error text here, only ok=False.
+        assert job["status"] == "failed"

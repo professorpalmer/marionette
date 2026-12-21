@@ -1172,6 +1172,28 @@ def test_parallel_goal_can_run_again_after_it_settles(monkeypatch, outcome, subm
     assert claims == set()
 
 
+def test_parallel_goals_that_all_wait_for_capacity_are_not_called_running(monkeypatch):
+    session = _session_with_jobs([], cwd="/repo")
+    session._submit_swarm = MagicMock(return_value=False)
+    import harness.send_loop_dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "_non_git_workspace_error", lambda *_a, **_k: None)
+    monkeypatch.setattr(dispatch, "_puppetmaster_available", lambda: False)
+    monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *_a, **_k: "native")
+    monkeypatch.setattr("harness.conversation._prewarm_worker_imports", lambda: None)
+    monkeypatch.setattr("harness.repo_resolve.resolve_effective_repo", lambda p: p)
+    monkeypatch.setattr("harness.implement_guards.check_implement_workspace", lambda *_a, **_k: None)
+    act = PilotAction(kind="run_parallel", goals=["add a", "add b"], mode="implement")
+    events = list(dispatch_parallel_action(
+        session, act, "p1", True, turn_actions=[act],
+        action_idx=0, action_seq=1, step=0, swarms=0,
+    ))
+    result = [e.data for e in events if e.kind == "action_result"]
+    assert [r["status"] for r in result] == ["deferred"]
+    assert "deferred 2 of 2" in result[0]["message"]
+    assert "already" not in session._append_action_result.call_args.args[2]
+
+
 def test_search_codegraph_affected_routing(monkeypatch):
     from harness.tool_dispatch import ToolDispatchMixin
 
