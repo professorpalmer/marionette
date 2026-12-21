@@ -413,7 +413,7 @@ def _read_keys_file(path: str) -> dict:
     if not path or not os.path.exists(path):
         return {}
     try:
-        with open(path, 'r', encoding="utf-8", errors="replace") as f:
+        with open(path, 'r', encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
     except Exception as exc:
         # A corrupted keys file must not crash callers, but silently treating

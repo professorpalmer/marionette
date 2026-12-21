@@ -20,6 +20,7 @@ import os
 import re
 import time
 import threading
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -40,8 +41,22 @@ _WIN_RESERVED = frozenset(
 SLUG_MAX = 48
 
 
-def _words(name: str) -> str:
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def _ascii_words(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
+
+
+def _words(name: str) -> str:
+    """The ASCII words of a name. Other letters cannot stay in a file name that
+    every system reads the same way, so a digest of the name stands in for them."""
+    text = unicodedata.normalize("NFC", name.strip())
+    words = _ascii_words(text)
+    if text and (not words or any(c.isalnum() and not c.isascii() for c in text)):
+        return "-".join(filter(None, (words, _digest(text.lower()))))
+    return words
 
 
 def _fit(words: str, room: int) -> str:
@@ -49,15 +64,14 @@ def _fit(words: str, room: int) -> str:
     two long names with the same start keep two slugs."""
     if len(words) <= room:
         return words
-    digest = hashlib.sha256(words.encode("utf-8")).hexdigest()[:8]
-    return words[:room - 9].rstrip("-") + "-" + digest
+    return words[:room - 9].rstrip("-") + "-" + _digest(words)
 
 
 def _slug(name: str, *, fallback: str = "skill") -> str:
     s = _fit(_words(name), SLUG_MAX) or fallback
     stem = s.split(".", 1)[0].upper()
     if stem in _WIN_RESERVED:
-        s = f"{s}-item" if s else fallback
+        s = f"{s}-item-{_digest(s)}"
     return s or fallback
 
 
@@ -93,10 +107,10 @@ class Skill:
     def to_markdown(self) -> str:
         fm = [
             "---",
-            f"name: {self.name}",
-            f"description: {self.description}",
+            f"name: {_one_line(self.name)}",
+            f"description: {_one_line(self.description)}",
             f"state: {self.state}",
-            f"source: {self.source}",
+            f"source: {_one_line(self.source)}",
             f"created_at: {self.created_at:.0f}",
             f"used_count: {self.used_count}",
             f"last_used: {self.last_used:.0f}",
@@ -233,21 +247,41 @@ class SkillStore:
                     continue
                 if parsed.slug == slug:
                     return f
-                # Before the digest, a long name was only cut. A pending patch
-                # can still name its skill that way.
-                if not parsed.supersedes and _words(parsed.name)[:SLUG_MAX].rstrip("-") == slug:
+                # Older slugs had no digest. A pending patch can still name its
+                # skill that way.
+                if not parsed.supersedes and _ascii_words(parsed.name)[:SLUG_MAX].rstrip("-") == slug:
                     cut.append(f)
         return cut[0] if len(cut) == 1 else None
 
     def _versions_dir(self, slug: str) -> Path:
         """The version history. It moves here from the older file name of a skill."""
-        dest = self.root / VERSIONS_DIRNAME / _slug(slug)
-        if not dest.exists():
-            current = self._find(slug)
-            old = dest.with_name(current.stem) if current else dest
-            if old != dest and old.is_dir():
-                os.replace(old, dest)
+        versions = self.root / VERSIONS_DIRNAME
+        current = self._find(slug)
+        if current is None:
+            return versions / _slug(slug)
+        dest = versions / _parse(current.read_text(encoding="utf-8", errors="replace")).slug
+        old = versions / current.stem
+        if old.is_dir() and not dest.exists():
+            os.replace(old, dest)
         return dest
+
+    def _own_file(self, slug: str) -> Optional[Path]:
+        """The file whose skill has ``slug``.
+
+        An older slug could be the same for two names, so another skill can sit
+        in this place. Its file then moves to its own name first."""
+        current = self._find(slug)
+        if current is None:
+            return None
+        own = _parse(current.read_text(encoding="utf-8", errors="replace")).slug
+        if own == slug:
+            return current
+        dest = current.with_name(f"{own}.md")
+        if dest.exists():
+            return None
+        self._versions_dir(slug)
+        os.replace(current, dest)
+        return self._own_file(slug)
 
     def snapshot_version(self, skill: Skill) -> Optional[Path]:
         """Append-only version snapshot before mutating an active skill."""
@@ -360,15 +394,16 @@ class SkillStore:
             # ensure a skill lives in exactly one file: state moves change the
             # dir, and legacy un-truncated filenames get renormalized to the
             # canonical slug path (found via the _find fallback scan).
-            existing = self._find(skill.slug)
+            existing = self._own_file(skill.slug)
             if existing:
                 self._versions_dir(skill.slug)
                 try:
                     prior = _parse(existing.read_text(encoding="utf-8", errors="replace"))
+                    saved = _parse(skill.to_markdown())
                     body_changed = (
-                        prior.body != skill.body
-                        or prior.name != skill.name
-                        or prior.description != skill.description
+                        prior.body != saved.body
+                        or prior.name != saved.name
+                        or prior.description != saved.description
                     )
                     if body_changed and prior.state == "active" and skill.state == "active":
                         self.snapshot_version(prior)

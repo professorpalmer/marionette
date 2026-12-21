@@ -282,6 +282,8 @@ class McpManager:
             self._write_config(data)
         self.stop_server(name)
         with self._lock:
+            # A server added later with this name is a new one, not a stopped one.
+            self._operator_stopped.discard(name)
             if name in self._last_invocations:
                 del self._last_invocations[name]
                 self._persist_invocations_unlocked()

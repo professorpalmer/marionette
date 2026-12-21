@@ -25,7 +25,7 @@ _SECRET_ENV_NAMES = {"password", "secret", "token", "api_key", "access_token", "
 def get_hooks() -> list[dict]:
     if os.path.exists(_HOOKS_JSON):
         try:
-            with open(_HOOKS_JSON, "r", encoding="utf-8") as f:
+            with open(_HOOKS_JSON, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             hooks = data.get("hooks", []) if isinstance(data, dict) else []
             return hooks if isinstance(hooks, list) else []

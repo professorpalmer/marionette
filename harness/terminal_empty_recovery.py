@@ -30,7 +30,7 @@ _STALL_REPLY_MAX_CHARS = 400
 _SAY_ANNOUNCES = re.compile(
     r"(?:\blet me now\b|\bi(?:'|\u2019)?ll now\b|\bi will now\b"
     r"|\bnow i(?:'|\u2019)?ll\b|\bnow i will\b|\bnext[,:] i\b)"
-    r"[^.!?\n]{0,100}[.:\u2026]?\s*$",
+    r"[^.!?\n]{0,100}[.:\u2026]*\s*$",
     re.IGNORECASE,
 )
 # Promoted reasoning: any first-person plan as the last sentence.

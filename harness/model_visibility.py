@@ -147,7 +147,7 @@ def _store_path() -> str:
 
 def _load() -> dict:
     try:
-        with open(_store_path(), encoding="utf-8", errors="replace") as f:
+        with open(_store_path(), encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
         if isinstance(data, dict):
             return data

@@ -69,7 +69,7 @@ class MemoryStore:
         if not self.path.exists():
             return []
         try:
-            val = json.loads(self.path.read_text())
+            val = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(val, list):
                 return val
             return []

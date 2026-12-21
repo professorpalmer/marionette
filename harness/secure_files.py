@@ -108,9 +108,9 @@ def keep_unreadable(path: str, kind=dict) -> str:
     if not raw.strip():
         return ""
     try:
-        if isinstance(json.loads(raw.decode("utf-8")), kind):
+        if isinstance(json.loads(raw.decode("utf-8-sig")), kind):
             return ""
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
     copy = f"{path}.unreadable-{hashlib.sha256(raw).hexdigest()[:8]}"
     with open(copy, "wb") as fh:

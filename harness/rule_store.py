@@ -52,7 +52,7 @@ class RuleStore:
         if not self.path.exists():
             return []
         try:
-            return json.loads(self.path.read_text(encoding="utf-8")) or []
+            return json.loads(self.path.read_text(encoding="utf-8-sig")) or []
         except Exception:
             return []
 

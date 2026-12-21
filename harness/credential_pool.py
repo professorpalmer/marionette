@@ -341,7 +341,7 @@ def _load_store() -> Dict[str, Any]:
     if not os.path.isfile(path):
         return {"version": 1, "pools": {}, "strategies": {}}
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             data = json.load(f)
         if isinstance(data, dict):
             return data
@@ -366,9 +366,10 @@ def _merge_disk_entries(pool: CredentialPool, stored: List[Any]) -> None:
         known.add(entry_id)
 
 
-def _persist_all() -> None:
+def _persist_all(strategy_for: str = "") -> None:
     """Write every pool. Each process writes the whole file, so pools this
-    process did not load and entries another process added are kept."""
+    process did not load and entries another process added are kept. So is each
+    saved strategy, except the one of ``strategy_for``, which this call sets."""
     path = _pool_path()
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -381,11 +382,11 @@ def _persist_all() -> None:
         for prov, pool in _pools.items():
             _merge_disk_entries(pool, pools.get(prov) or [])
             pools[prov] = [e.to_store_dict() for e in pool.entries()]
-        strategies = {
+        strategies = dict(_strategies)
+        strategies.update({
             k: v for k, v in (disk.get("strategies") or {}).items()
-            if v in SUPPORTED_STRATEGIES
-        }
-        strategies.update(_strategies)
+            if v in SUPPORTED_STRATEGIES and k != strategy_for
+        })
         payload = {"version": 1, "pools": pools, "strategies": strategies}
         keep_unreadable(path)
         tmp = path + ".tmp"
@@ -431,7 +432,7 @@ def set_strategy(provider: str, strategy: str) -> None:
         raise ValueError(f"unsupported strategy: {strategy}")
     with _lock:
         _strategies[provider] = strategy
-        _persist_all()
+        _persist_all(strategy_for=provider)
 
 
 def get_strategy(provider: str) -> str:

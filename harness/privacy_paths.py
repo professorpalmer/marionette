@@ -56,7 +56,7 @@ def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
     # A state folder with no readable privacy.json (a fork runtime, a
     # changed state_dir) still gets the patterns handed over in the env.
     try:
-        raw = json.loads(open(path, encoding="utf-8").read())
+        raw = json.loads(open(path, encoding="utf-8-sig").read())
     except (OSError, ValueError, TypeError):
         raw = []
     items = raw.get("forbidden_patterns") if isinstance(raw, dict) else raw
