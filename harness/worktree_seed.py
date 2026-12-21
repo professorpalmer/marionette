@@ -380,21 +380,6 @@ def _path_matches_tokens(rel: str, tokens: set[str]) -> bool:
     return bool(candidates & tokens)
 
 
-def _parse_porcelain_path_field(path_field: str) -> list[str]:
-    """Normalize one porcelain path field into relative repo paths."""
-    path_field = path_field.strip().strip('"').replace("\\", "/")
-    if not path_field or path_field.endswith("/"):
-        return []
-    if " -> " in path_field:
-        old_path, new_path = path_field.split(" -> ", 1)
-        out: list[str] = []
-        for part in (old_path.strip(), new_path.strip()):
-            if part and not part.endswith("/"):
-                out.append(part)
-        return out
-    return [path_field]
-
-
 def _list_git_status_porcelain_paths(repo: str) -> list[str]:
     """Every path from git status --porcelain, including deletes and renames."""
     if not repo or not os.path.isdir(repo):
@@ -402,7 +387,7 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
     try:
         p = subprocess.run(
             [
-                "git", "-C", repo, "status", "--porcelain", "-uall",
+                "git", "-C", repo, "status", "--porcelain", "-z", "-uall",
                 "--ignore-submodules=all",
             ],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -414,14 +399,20 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
         return []
     out: list[str] = []
     seen: set[str] = set()
-    for line in p.stdout.splitlines():
-        if len(line) < 4:
+    # -z gives raw names: no quotes and no escapes. A rename or copy has its
+    # old name in the next field.
+    fields = iter(p.stdout.split("\0"))
+    for entry in fields:
+        if len(entry) < 4:
             continue
-        for path_part in _parse_porcelain_path_field(line[3:]):
-            if path_part in seen or _is_seed_noise_path(path_part):
+        paths = [entry[3:]]
+        if "R" in entry[:2] or "C" in entry[:2]:
+            paths.append(next(fields, ""))
+        for path in paths:
+            if not path or path.endswith("/") or path in seen or _is_seed_noise_path(path):
                 continue
-            seen.add(path_part)
-            out.append(path_part)
+            seen.add(path)
+            out.append(path)
     return sorted(out)
 
 

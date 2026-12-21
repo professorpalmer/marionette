@@ -22,7 +22,7 @@ _REWRITE_RE = re.compile(
 )
 
 # Path-like tokens: posix or windows, with a common source / asset extension.
-# Longer extensions MUST precede shorter prefixes (html before h, mm before m).
+# The lookahead stops a short extension inside a longer one (cs in css).
 _PATH_RE = re.compile(
     r"(?:"
     r"[A-Za-z]:[\\/][^\s'\"`|;<>]+"  # Windows abs
@@ -31,7 +31,7 @@ _PATH_RE = re.compile(
     r"|"
     r"[A-Za-z0-9_.-]+\.(?:tsx|ts|jsx|js|py|go|rs|java|rb|php|lua|cpp|cs|swift|kt|"
     r"html?|css|scss|less|md|json|toml|ya?ml|vue|svelte|txt|sql|ps1|bat|xml|svg|"
-    r"mm|m|c|h)"
+    r"mm|m|c|h)(?![A-Za-z0-9_])"
     r")"
 )
 

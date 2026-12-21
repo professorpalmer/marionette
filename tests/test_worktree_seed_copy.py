@@ -505,3 +505,23 @@ def test_seed_skips_codegraph_index_noise(tmp_path, monkeypatch):
     assert "playbooks.md" in result.paths
     assert not any(p.replace("\\", "/").startswith(".codegraph/") for p in result.paths)
     assert not (wt / ".codegraph").exists()
+
+
+def test_dirty_paths_are_the_real_names(tmp_path):
+    from harness.worktree_seed import _list_git_status_porcelain_paths
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), "-c", "user.name=a", "-c", "user.email=a@b", *args],
+            check=True, capture_output=True,
+        )
+
+    git("init", "-q")
+    (tmp_path / "old name.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-q", "-m", "x")
+    git("mv", "old name.txt", "new name.txt")
+    (tmp_path / "caf\u00e9.txt").write_text("x", encoding="utf-8")
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == [
+        "caf\u00e9.txt", "new name.txt", "old name.txt",
+    ]
