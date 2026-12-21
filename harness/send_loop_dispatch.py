@@ -363,7 +363,7 @@ def _looks_like_home_workspace(path: str) -> bool:
 
 
 def _home_workspace_swarm_error(repo: str) -> Optional[str]:
-    """Refuse run_swarm when the session is still on the durable Home root.
+    """Refuse worker dispatch when the session is still on the durable Home root.
 
     Home (``~/.pmharness/home`` or ``{HARNESS_STATE_DIR}/home``) is a notes
     surface, not a git checkout. Workers must target a real project — nudge
@@ -388,10 +388,10 @@ def _home_workspace_swarm_error(repo: str) -> Optional[str]:
     except Exception:
         pass
     return (
-        "run_swarm refused: session is on Marionette Home "
+        "Workers cannot start: session is on Marionette Home "
         f"({abs_path}), which is not a project git checkout. "
         "Open a real repo from Projects (or pass repo=<absolute git path>) "
-        "before launching swarm workers."
+        "before launching workers."
     )
 
 
@@ -441,7 +441,7 @@ def _non_git_workspace_error(repo: str) -> Optional[str]:
         pass
     if _looks_like_home_workspace(abs_path):
         return (
-            "run_swarm refused: Marionette Home "
+            "Workers cannot start: Marionette Home "
             f"({abs_path}) is not a git repository. "
             "Open a real project checkout from Projects, or nest a "
             "marionette git child under Home."
@@ -542,9 +542,11 @@ def _sealed_adapter_refusal(session, act, agentic_pin) -> Optional[str]:
     return sealed_workers.adapter_refused(named) if named not in ('', 'agentic') else ''
 
 
-def _worker_effort(act) -> str:
-    """The worker effort the pilot chose for this dispatch, or ""."""
-    return str(getattr(act, "reasoning_effort", "") or "").strip().lower()
+def _worker_effort(act, pin=None) -> str:
+    """The worker effort the pilot chose for this dispatch, else the one its
+    model pin names (GPT Luna Max), or ""."""
+    chosen = str(getattr(act, "reasoning_effort", "") or "").strip().lower()
+    return chosen or str(getattr(pin, "reasoning_effort", "") or "")
 
 
 def _intent_worker_kwargs(act) -> dict:
@@ -1685,7 +1687,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 expects_diff,
                 agentic_pin,
                 strict_adapter,
-                _worker_effort(act),
+                _worker_effort(act, agentic_pin),
             ):
                 cap_msg = session._swarm_submit_reject_message()
                 session._release_objective(act.goal)
@@ -2216,7 +2218,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                 expects_diff,
                                 agentic_pin,
                                 strict_adapter,
-                                _worker_effort(act),
+                                _worker_effort(act, agentic_pin),
                                 admission_group=_parallel_admission,
                                 admission_size=len(goals),
                             )
@@ -2315,7 +2317,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                 expects_diff,
                                 agentic_pin,
                                 strict_adapter,
-                                _worker_effort(act),
+                                _worker_effort(act, agentic_pin),
                                 admission_group=_parallel_admission,
                                 admission_size=len(goals),
                             )
@@ -2384,7 +2386,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                         expects_diff,
                         agentic_pin,
                         strict_adapter,
-                        _worker_effort(act),
+                        _worker_effort(act, agentic_pin),
                         admission_group=_parallel_admission,
                         admission_size=len(goals),
                     )

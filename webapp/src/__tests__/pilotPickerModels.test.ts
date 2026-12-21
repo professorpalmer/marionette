@@ -31,6 +31,12 @@ describe("providerLabelOf", () => {
     expect(providerLabelOf("openai-codex")).toBe("Codex");
     expect(providerLabelOf("openrouter")).toBe("OpenRouter");
     expect(providerLabelOf("local")).toBe("Local");
+    expect(providerLabelOf("deepseek")).toBe("DeepSeek");
+    expect(providerLabelOf("bedrock")).toBe("AWS Bedrock");
+  });
+
+  it("starts an unknown slug with a capital letter", () => {
+    expect(providerLabelOf("new-provider")).toBe("New provider");
   });
 });
 

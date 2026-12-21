@@ -866,22 +866,24 @@ def _seed_from_env_and_keys(pool: CredentialPool) -> None:
         "deepseek": "DEEPSEEK_API_KEY",
         "mistral": "MISTRAL_API_KEY",
     }
+    from .keys import get_keys_file_path, is_placeholder_credential
     env_name = env_map.get(provider)
     token = ""
     source = ""
     if env_name:
         token = (os.environ.get(env_name) or "").strip()
+        if is_placeholder_credential(token):
+            token = ""
         if token:
             source = f"env:{env_name}"
     if not token:
         try:
-            from .keys import get_keys_file_path
             path = get_keys_file_path()
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as f:
                     keys = json.load(f)
                 raw = keys.get(provider)
-                if isinstance(raw, str) and raw.strip():
+                if isinstance(raw, str) and raw.strip() and not is_placeholder_credential(raw):
                     token = raw.strip()
                     source = "keys.json"
         except Exception as e:

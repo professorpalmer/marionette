@@ -630,6 +630,7 @@ def resolve_agentic_model_pin(pin: str) -> tuple[Optional[AgenticModelPin], str]
                 model=model,
                 router_model_id=router_model_id,
                 reason=str(resolved.get("reason") or "exact"),
+                reasoning_effort=str(fields.get("reasoning_effort") or ""),
             ), ""
 
     available = list_available_agentic_worker_models(limit=8)

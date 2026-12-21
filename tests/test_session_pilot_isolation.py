@@ -106,6 +106,7 @@ def test_config_during_switch_does_not_leak_outgoing_driver(owned_server, monkey
     srv._sessions.pilot_preferences(b, updates={"driver": "stub:session-b-model"})
     srv.Handler._get_config(h, b)
     assert h.body["driver"] == "stub:session-b-model"
+    assert "stub:session-b-model" in h.body["reasoning_support"]
 
 
 

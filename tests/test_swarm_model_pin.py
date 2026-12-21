@@ -662,7 +662,7 @@ def test_resolve_luna_max_pin_stamps_reasoning_effort_max(monkeypatch, tmp_path)
         },
     )
 
-    from harness.swarm_model_pin import resolve_swarm_model_pin
+    from harness.swarm_model_pin import resolve_agentic_model_pin, resolve_swarm_model_pin
 
     out = resolve_swarm_model_pin("GPT Luna Max")
     assert out["demoted"] is False
@@ -670,6 +670,9 @@ def test_resolve_luna_max_pin_stamps_reasoning_effort_max(monkeypatch, tmp_path)
     assert out["pin_fields"].get("model") == "gpt-5.6-luna"
     assert "luna-pro" not in str(out["pin_fields"]).lower()
     assert out["pin_fields"].get("reasoning_effort") == "max"
+    pin, error = resolve_agentic_model_pin("GPT Luna Max")
+    assert error == ""
+    assert pin.reasoning_effort == "max"
 
 
 def test_openai_codex_pilot_models_drop_pro_slugs():

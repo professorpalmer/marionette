@@ -3411,6 +3411,11 @@ class Handler(BaseHTTPRequestHandler):
                     ) or ""
             elif sid:
                 payload.update(_sessions.pilot_preferences(sid, seed_driver=_cfg.driver))
+            support = payload.get("reasoning_support")
+            if isinstance(support, dict) and payload.get("driver") not in (None, "", *support):
+                # The session's own driver can be absent from the model list.
+                from .model_visibility import compute_reasoning_support
+                support.update(compute_reasoning_support([payload["driver"]]))
         return self._send(status, json.dumps(payload))
 
     def _set_pilot_preferences(self, body: dict):
@@ -3701,6 +3706,7 @@ def _get_settings_dict():
     except Exception:
         model_labels = {}
         reasoning_support = {}
+    max_output = os.environ.get("HARNESS_MAX_TOKENS", "").strip().lower()
     return {
         "driver": _cfg.driver,
         "reach": reach,
@@ -3720,7 +3726,7 @@ def _get_settings_dict():
         "session_trace_export": session_trace_export_enabled(),
         "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
         "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
-        "maxOutputTokens": (os.environ.get("HARNESS_MAX_TOKENS", "").strip() or "unlimited"),
+        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") else "unlimited",
         "pilotToolBudget": (
             os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
         ),
