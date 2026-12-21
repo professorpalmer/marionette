@@ -390,8 +390,8 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
                 "git", "-C", repo, "status", "--porcelain", "-z", "-uall",
                 "--ignore-submodules=all",
             ],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=30,
+            # Bytes: text mode turns a carriage return in a name into a newline.
+            capture_output=True, timeout=30,
         )
     except Exception:
         return []
@@ -401,7 +401,7 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
     seen: set[str] = set()
     # -z gives raw names: no quotes and no escapes. A rename or copy has its
     # old name in the next field.
-    fields = iter(p.stdout.split("\0"))
+    fields = iter(p.stdout.decode("utf-8", "replace").split("\0"))
     for entry in fields:
         if len(entry) < 4:
             continue

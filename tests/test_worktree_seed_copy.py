@@ -525,3 +525,13 @@ def test_dirty_paths_are_the_real_names(tmp_path):
     assert _list_git_status_porcelain_paths(str(tmp_path)) == [
         "caf\u00e9.txt", "new name.txt", "old name.txt",
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses this name")
+def test_dirty_path_keeps_a_carriage_return(tmp_path):
+    """Finder names its custom icon file "Icon" plus a carriage return."""
+    from harness.worktree_seed import _list_git_status_porcelain_paths
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "Icon\r").write_bytes(b"x")
+    assert _list_git_status_porcelain_paths(str(tmp_path)) == ["Icon\r"]
