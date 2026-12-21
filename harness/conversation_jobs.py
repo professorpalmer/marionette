@@ -759,6 +759,7 @@ class ConversationJobsMixin:
         target_repo: str = "", expects_diff: bool = True,
         agentic_pin=None, strict_adapter: bool = False,
         reasoning_effort: str = "",
+        claimed_objective: str = "",
     ) -> None:
         try:
             mark = getattr(self, "_mark_local_job_started", None)
@@ -1485,7 +1486,7 @@ class ConversationJobsMixin:
         finally:
             # Free the objective for legitimate future dispatch regardless of
             # how this worker settled (applied, failed, or crashed).
-            self._release_objective(objective)
+            self._release_objective(claimed_objective or objective)
 
     def _try_recover_busy_for_swarm_drain(self) -> bool:
         """Force-release a stale/abandoned ``_busy`` so queued swarm results can drain.

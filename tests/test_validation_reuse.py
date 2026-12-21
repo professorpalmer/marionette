@@ -1123,6 +1123,55 @@ def test_dispatch_parallel_narrow_verify_submits_verifier_roles(monkeypatch):
     assert any(e.kind == "swarm_pending" for e in events)
 
 
+@pytest.mark.parametrize("outcome, submitted", [
+    ("narrow_verify", True), ("narrow_verify", False), ("reuse", True),
+])
+def test_parallel_goal_can_run_again_after_it_settles(monkeypatch, outcome, submitted):
+    """The claim is the pilot's goal, but the worker text can be longer."""
+    from harness.conversation_jobs import ConversationJobsMixin
+
+    goal = "review auth.py CSRF"
+    job = _green_job(goal=goal, role="analysis")
+    session = _session_with_jobs([job], cwd="/repo")
+    claims = set()
+    session._claim_objective = lambda g: g not in claims and not claims.add(g)
+    session._release_objective = claims.discard
+
+    def submit(fn, *args, **_kw):
+        if submitted:
+            # Run the real worker body. It fails at once on this stub, and its
+            # last step releases the claim.
+            ConversationJobsMixin._run_provider_worker_background(session, *args)
+        return submitted
+
+    session._submit_swarm = submit
+    session._swarm_results = MagicMock()
+    import harness.send_loop_dispatch as dispatch
+
+    monkeypatch.setattr(dispatch, "_non_git_workspace_error", lambda *_a, **_k: None)
+    monkeypatch.setattr(dispatch, "_puppetmaster_available", lambda: False)
+    monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *_a, **_k: "native")
+    monkeypatch.setattr("harness.conversation._prewarm_worker_imports", lambda: None)
+    monkeypatch.setattr("harness.repo_resolve.resolve_effective_repo", lambda p: p)
+    monkeypatch.setattr("harness.implement_guards.check_implement_workspace", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "harness.validation_reuse.evaluate_reuse_gate",
+        lambda *a, **k: SimpleNamespace(
+            outcome=outcome, reason="r", source_job_id=job["id"],
+            validation_fingerprint="abc123fingerprint", invalidated_paths=[],
+            reuse_status="partial", digest_text="", compact_artifacts=[],
+            narrow_goal_suffix="Re-verify only harness/auth.py",
+            narrow_roles=NARROW_VERIFY_ROLES, as_provenance=lambda: {},
+        ),
+    )
+    act = PilotAction(kind="run_parallel", goals=[goal], mode="analysis")
+    list(dispatch_parallel_action(
+        session, act, "p2", True, turn_actions=[act],
+        action_idx=0, action_seq=1, step=0, swarms=0,
+    ))
+    assert claims == set()
+
+
 def test_search_codegraph_affected_routing(monkeypatch):
     from harness.tool_dispatch import ToolDispatchMixin
 
