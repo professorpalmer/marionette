@@ -5,7 +5,7 @@ import json
 import tempfile
 from typing import Optional
 
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 
 # Non-fatal key-bootstrap failures (server keeps running). Cleared at the
@@ -393,6 +393,7 @@ def _write_keys(keys: dict):
 
 def _write_keys_file(path: str, keys: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    keep_unreadable(path)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="keys_")
     try:
         with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
@@ -412,7 +413,7 @@ def _read_keys_file(path: str) -> dict:
     if not path or not os.path.exists(path):
         return {}
     try:
-        with open(path, 'r', encoding="utf-8", errors="replace") as f:
+        with open(path, 'r', encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
     except Exception as exc:
         # A corrupted keys file must not crash callers, but silently treating

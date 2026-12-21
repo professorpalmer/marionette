@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 from .api.redaction import redact_api_secrets
 from .workspace_hook_trust import TRUSTED, evaluate_hook_trust, remember_hooks
@@ -25,10 +25,10 @@ _SECRET_ENV_NAMES = {"password", "secret", "token", "api_key", "access_token", "
 def get_hooks() -> list[dict]:
     if os.path.exists(_HOOKS_JSON):
         try:
-            with open(_HOOKS_JSON, "r", encoding="utf-8") as f:
+            with open(_HOOKS_JSON, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             hooks = data.get("hooks", []) if isinstance(data, dict) else []
-            return hooks if isinstance(hooks, list) else []
+            return [h for h in hooks if isinstance(h, dict)] if isinstance(hooks, list) else []
         except Exception:
             return []
     return []
@@ -86,6 +86,7 @@ def save_hooks(hooks: list[dict]) -> None:
     hooks = _migrate_string_commands(hooks)
     os.makedirs(os.path.dirname(_HOOKS_JSON), exist_ok=True)
     try:
+        keep_unreadable(_HOOKS_JSON)
         temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(_HOOKS_JSON))
         with os.fdopen(temp_fd, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"hooks": hooks}, f)

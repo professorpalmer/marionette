@@ -18,6 +18,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import List, Optional
 
+from .secure_files import keep_unreadable
 from .skill_store import _slug as _filename_slug
 
 RULES_PATH = Path(os.path.expanduser("~/.pmharness/rules.json"))
@@ -51,13 +52,14 @@ class RuleStore:
         if not self.path.exists():
             return []
         try:
-            return json.loads(self.path.read_text(encoding="utf-8")) or []
+            return json.loads(self.path.read_text(encoding="utf-8-sig")) or []
         except Exception:
             return []
 
     def _save(self, rules: List[dict]) -> None:
         # atomic: temp + os.replace so a concurrent reader never sees a truncated
         # file (which _load would swallow and return [], dropping all rules).
+        keep_unreadable(str(self.path), list)
         tmp = self.path.with_suffix(".json.tmp")
         # open() rather than Path.write_text: newline= lands there in 3.10+,
         # and we still support the 3.9 floor.

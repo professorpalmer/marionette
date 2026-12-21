@@ -10,6 +10,7 @@ const KEY_TOKEN = [
   String.raw`(?<![a-z0-9])AIza[0-9A-Za-z_\-]{30,}`,
   String.raw`(?<![a-z0-9])ghp_[A-Za-z0-9]{20,}`,
   String.raw`(?<![a-z0-9])github_pat_[A-Za-z0-9_]{20,}`,
+  String.raw`(?<![a-z0-9])(?:xoxe\.)?xox[a-z]-(?=[a-z0-9%+\/=_-]*\d)[a-z0-9%+\/=_-]{16,}`,
   String.raw`(?<![a-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`,
   String.raw`bearer\s+(?=[a-z0-9._\-+=\/]*\d)[a-z0-9._\-+=\/]{20,}`,
   String.raw`(?:api[_-]?key|x-harness-token|authorization)\s*[:=]\s*["']?(?=[^\s"']*\d)[^\s"']{16,}`,

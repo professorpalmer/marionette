@@ -156,6 +156,19 @@ def post_swarm_synthesis_decision(
     return "fallback" if nudge_sent else "nudge"
 
 
+def _reply_due(classified: Any, user_message: str, resume: bool, synchronous_swarms: int) -> bool:
+    """Whether a person waits for text after a clean finish.
+
+    A job notice or a goal continuation can end without a reply, and a turn
+    with a synchronous swarm has its own synthesis nudge."""
+    return (
+        finalize_stop_cause(classified) == TERMINAL_NATURAL
+        and not resume
+        and not synchronous_swarms
+        and not (user_message or "").startswith(CONTINUATION_HEAD)
+    )
+
+
 def _synthesis_only_turn(
     active: bool, turn: Any, tool_calls: list,
 ) -> tuple[Any, list]:
@@ -1934,7 +1947,7 @@ class SendLoopMixin:
                 or (cleaned_say_text and len(cleaned_say_text.strip()) > 0)
                 or (_promoted_say and len(_promoted_say.strip()) > 0)
             )
-            empty_decision = step_recovery(self, productive, turn, cleaned_say_text, _promoted_say)
+            empty_decision = step_recovery(self, productive, turn, cleaned_say_text, _promoted_say, _reply_due(last_classified, user_message, resume, synchronous_swarms))
             if empty_decision == "ok":
                 consecutive_non_productive = 0
             elif empty_decision == "retry":

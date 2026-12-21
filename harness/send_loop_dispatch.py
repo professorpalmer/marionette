@@ -18,6 +18,7 @@ from typing import Any, Iterator, Optional
 from pmharness.intent import DriverIntent
 
 from ._exec import _puppetmaster_available, _puppetmaster_cmd
+from .egress_redact import SLACK_TOKEN
 from .repo_resolve import resolve_effective_repo
 from .send_loop_phases import read_stdout_thread, stream_swarm
 from .swarm_run_facts import (
@@ -456,7 +457,7 @@ _MEMORY_SECRET_RE = re.compile(
     r"(?:api[_-]?key|secret|password|token)\s*=\s*\S+"
     r"|sk-[A-Za-z0-9_-]{8,}"
     r"|ghp_[A-Za-z0-9]{20,}"
-    r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|" + SLACK_TOKEN +
     r")",
     re.IGNORECASE,
 )

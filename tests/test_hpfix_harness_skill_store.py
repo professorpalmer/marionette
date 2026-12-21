@@ -13,13 +13,13 @@ def _rows(store):
 
 def test_slug_cut_on_separator_has_no_trailing_dash():
     name = "a" * 47 + " b"
-    assert Skill(name=name).slug == "a" * 47
+    assert not Skill(name=name).slug.endswith("-")
     assert _slug(_slug(name)) == _slug(name)
 
 
-def test_slug_cut_on_letter_keeps_old_result():
+def test_slug_cut_on_letter_ends_in_a_digest():
     name = "a" * 46 + " bc"
-    assert Skill(name=name).slug == "a" * 46 + "-b"
+    assert Skill(name=name).slug == "a" * 39 + "-f7412d88"
 
 
 def test_cut_slug_save_round_trips_through_api_slug(tmp_path):

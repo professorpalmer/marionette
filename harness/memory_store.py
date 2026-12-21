@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from .secure_files import keep_unreadable
+
 MEMORY_PATH = Path(os.path.expanduser("~/.pmharness/memory.json"))
 MEMORY_CHAR_LIMIT = 4000
 MEMORY_ORIGINS = frozenset({"user", "agent", "tool", "compact"})
@@ -67,7 +69,7 @@ class MemoryStore:
         if not self.path.exists():
             return []
         try:
-            val = json.loads(self.path.read_text())
+            val = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(val, list):
                 return val
             return []
@@ -75,6 +77,7 @@ class MemoryStore:
             return []
 
     def _save(self, entries: List[dict]) -> None:
+        keep_unreadable(str(self.path), list)
         tmp = self.path.with_suffix(".json.tmp")
         # Python 3.9 floor: Path.write_text has no newline=; open() enforces UTF-8 + LF.
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
