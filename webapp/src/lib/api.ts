@@ -79,8 +79,6 @@ export type Config = {
   /** Any keyed harness provider, including Pilot-only cursor-cli. */
   pilot_ready?: boolean;
   reasoning_effort?: ReasoningEffort;
-  /** Settings blanket for swarm/implement/parallel workers (factory medium). */
-  swarm_reasoning_effort?: ReasoningEffort;
   /** Per-model-spec reasoning-effort support map (keyed by "provider:model"). */
   reasoning_support?: Record<string, boolean>;
   /** Silent key-bootstrap failures from startup (server kept running). */
@@ -116,7 +114,8 @@ export type Settings = {
   autoMaxTokens?: string;
   workerTokenBudget?: string;
   reasoning_effort?: ReasoningEffort;
-  swarm_reasoning_effort?: ReasoningEffort;
+  /** Worker effort. "auto": the pilot picks it for each dispatch. */
+  swarm_reasoning_effort?: ReasoningEffort | "auto";
   compactionResidual?: "summary" | "hybrid" | "catalog";
   outputStyle?: "off" | "ste";
   wiki_auto?: boolean;
@@ -656,7 +655,7 @@ export type NestStatus = "working" | "done" | "failed" | "stopped";
 export type SessionNest = { parent_id: string; name: string; todo?: string; status?: NestStatus; report?: string; branch?: string; worktree?: string; updated?: number };
 /** A child of the asked-about session, with live status. */
 export type NestedChild = { id: string; title: string; name: string; status: NestStatus; report: string; todo: string; branch: string; worktree: string; updated: number };
-export type Session = { sealed?: boolean; nest?: SessionNest; forked_from?: { parent_id: string; at_event_id: number; revision?: string }; id: string; title: string; title_user?: boolean; created: number; active?: boolean; archived?: boolean; repo?: string; branch?: string; workspace_root?: string; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; estimated_cost_usd?: number; preview?: string; updated?: number; pilot_preferences?: { driver?: string; reasoning_effort?: ReasoningEffort; swarm_reasoning_effort?: ReasoningEffort } };
+export type Session = { sealed?: boolean; nest?: SessionNest; forked_from?: { parent_id: string; at_event_id: number; revision?: string }; id: string; title: string; title_user?: boolean; created: number; active?: boolean; archived?: boolean; repo?: string; branch?: string; workspace_root?: string; input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; estimated_cost_usd?: number; preview?: string; updated?: number; pilot_preferences?: { driver?: string; reasoning_effort?: ReasoningEffort } };
 
 export type AdviceReceipt = {
   session_id: string;
@@ -2172,7 +2171,7 @@ export const api = {
   }>("/api/archive/prune", {}),
   renameSession: (id: string, title: string) => postJSON<{ ok: boolean }>("/api/sessions/rename", { session: id, title }),
   swapPilot: (model: string, sessionId: string) => getJSON(withToken(`/api/pilot?model=${encodeURIComponent(model)}&session_id=${encodeURIComponent(sessionId)}`)),
-  setPilotPreferences: (sessionId: string, preferences: Partial<Pick<Config, "reasoning_effort" | "swarm_reasoning_effort">>) =>
+  setPilotPreferences: (sessionId: string, preferences: Pick<Config, "reasoning_effort">) =>
     postJSON<{ ok: boolean; session_id: string }>("/api/session/pilot-preferences", { session_id: sessionId, ...preferences }),
   uploadImage: async (file: File | Blob): Promise<{ path: string; name: string }> => {
     let fileObj: File;

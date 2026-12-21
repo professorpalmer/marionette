@@ -7,7 +7,6 @@ import { clearComposerDraftCache, forgetComposerDraftMemory } from "../component
 import { withEndpointDiscovery } from "./endpointFixture";
 
 vi.mock("../components/PilotPicker", () => ({ default: () => null }));
-vi.mock("../components/SwarmReasoningPicker", () => ({ default: () => null }));
 vi.mock("../components/conversation/WorkspaceChip", () => ({ default: () => null }));
 
 const STORE_KEY = "marionette.composerDrafts.v1";

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Settings } from "../lib/api";
-import { REASONING_LEVELS } from "../lib/reasoningSupport";
+import { WORKER_EFFORT_CHOICES } from "../lib/reasoningSupport";
 import { readSettingsSnapshot, writeSettingsSnapshot } from "./settingsSnapshot";
 import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsLayout";
 import Switch from "./SettingsSwitch";
@@ -171,7 +171,7 @@ export default function SafetySettingsPage() {
 
   const guardOn = settings.autoCommandGuard ?? true;
   const chromeOn = settings.browserRealProfile ?? false;
-  const workerEffort = settings.swarm_reasoning_effort || "medium";
+  const workerEffort = settings.swarm_reasoning_effort || "auto";
 
   return (
     <SettingsPage
@@ -207,7 +207,7 @@ export default function SafetySettingsPage() {
         {limitRow(WORKER_LIMIT)}
         <SettingsRow
           label="Worker reasoning"
-          description="The default reasoning effort for swarm and implement workers. The Workers chip in the composer changes it for one session."
+          description="Auto lets the pilot pick the effort for each job. A level here is the default for all workers."
           state={savedState("swarm_reasoning_effort")}
           testId="safety-swarm_reasoning_effort"
           control={(
@@ -216,12 +216,12 @@ export default function SafetySettingsPage() {
               value={workerEffort}
               disabled={saving}
               onChange={(e) => {
-                const next = REASONING_LEVELS.find((level) => level.value === e.target.value)?.value;
+                const next = WORKER_EFFORT_CHOICES.find((level) => level.value === e.target.value)?.value;
                 if (next && next !== workerEffort) void save("swarm_reasoning_effort", { swarm_reasoning_effort: next });
               }}
               className="bg-panel border border-edge rounded px-1.5 py-0.5 text-ui-11 text-txt focus:outline-none focus:border-accent disabled:opacity-50"
             >
-              {REASONING_LEVELS.map((level) => (
+              {WORKER_EFFORT_CHOICES.map((level) => (
                 <option key={level.value} value={level.value}>{level.label}</option>
               ))}
             </select>

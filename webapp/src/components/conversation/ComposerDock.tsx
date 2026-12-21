@@ -36,7 +36,6 @@ import { forgetResolvedMemoryProposal, rememberResolvedMemoryProposal } from "..
 import PilotPicker from "../PilotPicker";
 import { emptySessionContext } from "./TranscriptEmptyState";
 import { openOnboarding } from "../../lib/sessionNav";
-import SwarmReasoningPicker from "../SwarmReasoningPicker";
 import ComposerContextMenu from "./ComposerContextMenu";
 import ComposerActivityRail from "./ComposerActivityRail";
 import ProcessesChip from "./ProcessesChip";
@@ -1114,7 +1113,6 @@ export default function ComposerDock({
                 onSessionModelChange={onSessionPilotModelChange}
               />
             </div>
-            <SwarmReasoningPicker key={sessionId} sessionId={sessionId} config={pickerConfig(config, sessionId)} />
             </>)}
             <ProcessesChip sessionId={sessionId} />
             <button

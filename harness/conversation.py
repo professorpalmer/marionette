@@ -4813,6 +4813,7 @@ class ConversationalSession(
                                  job_id: str = "", target_repo: str = "",
                                  expects_diff: bool = True, on_event=None,
                                  agentic_pin=None, strict_adapter: bool = False,
+                                 reasoning_effort: str = "",
                                  lifecycle_budget=None,
                                  deadline_seconds: Optional[float] = None):
         """Run the edit worker under a hard wall-clock deadline. The work runs in
@@ -4883,6 +4884,7 @@ class ConversationalSession(
                         expects_diff=expects_diff,
                         agentic_pin=agentic_pin,
                         strict_adapter=strict_adapter,
+                        reasoning_effort=reasoning_effort,
                         on_event=on_event,
                     )
             except Exception as exc:  # surfaced to the caller after join

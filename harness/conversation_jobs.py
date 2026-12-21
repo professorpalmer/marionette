@@ -758,6 +758,7 @@ class ConversationJobsMixin:
         self, job_id: str, objective: str, requested_adapter: str = "",
         target_repo: str = "", expects_diff: bool = True,
         agentic_pin=None, strict_adapter: bool = False,
+        reasoning_effort: str = "",
     ) -> None:
         try:
             mark = getattr(self, "_mark_local_job_started", None)
@@ -817,6 +818,7 @@ class ConversationJobsMixin:
                 on_event=_on_worker_event,
                 agentic_pin=agentic_pin,
                 strict_adapter=strict_adapter,
+                reasoning_effort=reasoning_effort,
                 lifecycle_budget=lifecycle_budget,
                 deadline_seconds=deadline_s if deadline_s > 0 else None,
             )
@@ -906,6 +908,7 @@ class ConversationJobsMixin:
                             on_event=_on_worker_event,
                             agentic_pin=agentic_pin,
                             strict_adapter=strict_adapter,
+                            reasoning_effort=reasoning_effort,
                             lifecycle_budget=lifecycle_budget,
                             deadline_seconds=remaining,
                         )

@@ -11,7 +11,6 @@ import { composeQuotedLiteral, composeQuotedMessage, hasLayoutMarks } from '../l
 import type { PilotSetupGate } from '../components/conversation/composerSend';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 afterEach(() => { cleanup(); clearTerminalSelectionCache(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); clearComposerAttachmentCache(); clearComposerDraftCache(); });
 const original: InputReceipt = {

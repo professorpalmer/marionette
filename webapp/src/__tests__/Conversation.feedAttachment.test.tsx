@@ -8,7 +8,6 @@ import { clearComposerDraftCache } from '../components/conversation/composerDraf
 import { withEndpointDiscovery } from './endpointFixture';
 
 vi.mock('../components/PilotPicker', () => ({ default: () => null }));
-vi.mock('../components/SwarmReasoningPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 
 const observers: FeedObserver[] = [];

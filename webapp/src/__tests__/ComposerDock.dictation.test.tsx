@@ -13,7 +13,6 @@ import { HOLD_TO_TALK_MS } from "../lib/useDictation";
 
 vi.mock("../lib/api", () => ({ api: {} }));
 vi.mock("../components/PilotPicker", () => ({ default: () => <div data-testid="pilot-picker" /> }));
-vi.mock("../components/SwarmReasoningPicker", () => ({ default: () => <div data-testid="swarm-reasoning-picker" /> }));
 vi.mock("../components/conversation/WorkspaceChip", () => ({ default: () => <div data-testid="workspace-chip" /> }));
 
 type Fake = {

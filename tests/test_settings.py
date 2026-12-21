@@ -83,7 +83,7 @@ def test_settings_get_returns_expected_shape(monkeypatch):
         assert "reasoning_effort" in data
         assert data["reasoning_effort"] == "low"
         assert "swarm_reasoning_effort" in data
-        assert data["swarm_reasoning_effort"] == "medium"
+        assert data["swarm_reasoning_effort"] == "auto"
         assert "compactionResidual" in data
         assert data["compactionResidual"] == "catalog"
         assert data["maxOutputTokens"] == "unlimited"
@@ -200,7 +200,7 @@ def test_settings_jev_opt_in_default_off_and_persists(monkeypatch):
             id="reasoning_effort",
         ),
         pytest.param(
-            "swarm_reasoning_effort", "HARNESS_SWARM_REASONING_EFFORT", "medium", "low", "medium",
+            "swarm_reasoning_effort", "HARNESS_SWARM_REASONING_EFFORT", "auto", "low", "auto",
             id="swarm_reasoning_effort",
         ),
     ],
@@ -218,8 +218,9 @@ def test_settings_post_persists_reasoning_effort(
 
         _post_and_check_persisted(port, srv, tmp_path, key, value, env_var, value)
 
-        config = json.loads(_get(port, "/api/config").read().decode())
-        assert config[key] == value
+        if key == "reasoning_effort":
+            config = json.loads(_get(port, "/api/config").read().decode())
+            assert config[key] == value
 
         restore_resp = _post(
             port,

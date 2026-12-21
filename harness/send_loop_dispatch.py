@@ -46,7 +46,7 @@ def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
         if requested_adapter not in ("", "codex"):
             return None, True, "Native Codex model pin conflicts with the requested adapter"
         pin, error = resolve_worker_model_pin(
-            requested_model, str(getattr(act, "reasoning_effort", "") or ""),
+            requested_model, _worker_effort(act),
         )
         return pin, True, error
     if requested_adapter not in ("", "agentic"):
@@ -542,12 +542,17 @@ def _sealed_adapter_refusal(session, act, agentic_pin) -> Optional[str]:
     return sealed_workers.adapter_refused(named) if named not in ('', 'agentic') else ''
 
 
+def _worker_effort(act) -> str:
+    """The worker effort the pilot chose for this dispatch, or ""."""
+    return str(getattr(act, "reasoning_effort", "") or "").strip().lower()
+
+
 def _intent_worker_kwargs(act) -> dict:
     out = {}
     wm = _explicit_swarm_worker_mode(act)
     if wm:
         out["worker_mode"] = wm
-    effort = str(getattr(act, "reasoning_effort", "") or "").strip().lower()
+    effort = _worker_effort(act)
     if effort:
         out["reasoning_effort"] = effort
     return out
@@ -1680,6 +1685,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 expects_diff,
                 agentic_pin,
                 strict_adapter,
+                _worker_effort(act),
             ):
                 cap_msg = session._swarm_submit_reject_message()
                 session._release_objective(act.goal)
@@ -2210,6 +2216,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                 expects_diff,
                                 agentic_pin,
                                 strict_adapter,
+                                _worker_effort(act),
                                 admission_group=_parallel_admission,
                                 admission_size=len(goals),
                             )
@@ -2308,6 +2315,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                 expects_diff,
                                 agentic_pin,
                                 strict_adapter,
+                                _worker_effort(act),
                                 admission_group=_parallel_admission,
                                 admission_size=len(goals),
                             )
@@ -2376,6 +2384,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                         expects_diff,
                         agentic_pin,
                         strict_adapter,
+                        _worker_effort(act),
                         admission_group=_parallel_admission,
                         admission_size=len(goals),
                     )

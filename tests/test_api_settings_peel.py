@@ -86,9 +86,6 @@ def test_get_config_and_settings(_offline_config):
     assert payload["agentic_ready"] is False
     assert isinstance(payload.get("model_labels"), dict)
     assert isinstance(payload.get("key_bootstrap_issues"), list)
-    assert payload.get("swarm_reasoning_effort") in (
-        "none", "low", "medium", "high", "xhigh", "max",
-    )
     assert get_settings(svc)[1]["budget"] == 3
 
 
@@ -238,6 +235,10 @@ def test_post_settings_budget_and_flags():
                      id="compaction_residual_catalog"),
         pytest.param("swarm_reasoning_effort", "high", "HARNESS_SWARM_REASONING_EFFORT", "high",
                      id="swarm_reasoning_effort"),
+        pytest.param("swarm_reasoning_effort", "auto", "HARNESS_SWARM_REASONING_EFFORT", "auto",
+                     id="swarm_reasoning_effort_auto"),
+        pytest.param("swarm_reasoning_effort", "ludicrous", "HARNESS_SWARM_REASONING_EFFORT", "auto",
+                     id="swarm_reasoning_effort_unknown_is_auto"),
     ],
 )
 def test_post_settings_persists_env(key, value, env, expected):

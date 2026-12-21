@@ -16,9 +16,6 @@ vi.mock("../lib/api", () => ({
 vi.mock("../components/PilotPicker", () => ({
   default: () => <div data-testid="pilot-picker" />,
 }));
-vi.mock("../components/SwarmReasoningPicker", () => ({
-  default: () => <div data-testid="swarm-reasoning-picker" />,
-}));
 vi.mock("../components/conversation/WorkspaceChip", () => ({
   default: () => <div data-testid="workspace-chip" />,
 }));
@@ -152,7 +149,6 @@ describe("ComposerDock with no model", () => {
     window.addEventListener(OPEN_ONBOARDING_EVENT, onboarding);
     renderDock(null, noKey);
     expect(screen.queryByTestId("pilot-picker")).toBeNull();
-    expect(screen.queryByTestId("swarm-reasoning-picker")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Connect a model" }));
     expect(onboarding).toHaveBeenCalledTimes(1);
     window.removeEventListener(OPEN_ONBOARDING_EVENT, onboarding);

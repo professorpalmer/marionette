@@ -6,16 +6,15 @@ import pytest
 
 from harness.reasoning_effort import (
     DEFAULT_CODEX_REASONING_EFFORT,
-    DEFAULT_SWARM_REASONING_EFFORT,
     SWARM_REASONING_EFFORT_ENV,
     anthropic_thinking_budget,
     apply_anthropic_thinking,
     codex_api_effort,
     current_reasoning_effort,
-    current_swarm_reasoning_effort,
     is_reasoning_mandatory_error,
     model_supports_anthropic_thinking,
     normalize_reasoning_effort,
+    worker_effort_setting,
 )
 
 
@@ -52,14 +51,14 @@ def test_current_reasoning_effort_reads_env(monkeypatch):
     assert current_reasoning_effort() == "high"
 
 
-def test_current_swarm_reasoning_effort_defaults_medium(monkeypatch):
+@pytest.mark.parametrize(("stored", "expected"), [
+    (None, ""), ("", ""), ("auto", ""), ("ludicrous", ""), ("low", "low"), ("xhigh", "xhigh"),
+])
+def test_worker_effort_setting_is_empty_on_auto(monkeypatch, stored, expected):
     monkeypatch.delenv(SWARM_REASONING_EFFORT_ENV, raising=False)
-    assert current_swarm_reasoning_effort() == DEFAULT_SWARM_REASONING_EFFORT
-    assert DEFAULT_SWARM_REASONING_EFFORT == "medium"
-    monkeypatch.setenv(SWARM_REASONING_EFFORT_ENV, "low")
-    assert current_swarm_reasoning_effort() == "low"
-    monkeypatch.setenv(SWARM_REASONING_EFFORT_ENV, "xhigh")
-    assert current_swarm_reasoning_effort() == "xhigh"
+    if stored is not None:
+        monkeypatch.setenv(SWARM_REASONING_EFFORT_ENV, stored)
+    assert worker_effort_setting() == expected
 
 
 @pytest.mark.parametrize("model,ok", [

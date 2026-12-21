@@ -9,7 +9,7 @@ import type { Config, Session } from "./api";
  * pilot_preferences) are cleared, not relabeled: the previous session's
  * driver must never show as, or be sent as, this session's model.
  */
-export type SessionPilotFields = Pick<Config, "driver" | "reasoning_effort" | "swarm_reasoning_effort">;
+export type SessionPilotFields = Pick<Config, "driver" | "reasoning_effort">;
 
 // Last known pilot fields per session. Config answers and acknowledged swaps
 // win; session-list rows only fill gaps, so a session opened for the first
@@ -31,7 +31,6 @@ export function seedSessionPilots(rows: readonly Pick<Session, "id" | "pilot_pre
     knownPilots.set(row.id, {
       driver: prefs.driver,
       reasoning_effort: prefs.reasoning_effort,
-      swarm_reasoning_effort: prefs.swarm_reasoning_effort,
     });
   }
 }
@@ -42,7 +41,6 @@ export function sessionPilotFields(config: Config | null): SessionPilotFields | 
   return {
     driver: config.driver,
     reasoning_effort: config.reasoning_effort,
-    swarm_reasoning_effort: config.swarm_reasoning_effort,
   };
 }
 
@@ -61,7 +59,6 @@ export function configForActiveSession(
   if (!received.session_id || received.session_id === activeSessionId) return received;
   const workspace: Config = { ...received, session_id: null, driver: "" };
   delete workspace.reasoning_effort;
-  delete workspace.swarm_reasoning_effort;
   if (!known?.driver) return workspace;
   return { ...workspace, ...known, session_id: activeSessionId };
 }

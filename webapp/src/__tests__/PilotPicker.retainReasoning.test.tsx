@@ -1,7 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import PilotPicker from "../components/PilotPicker";
-import SwarmReasoningPicker from "../components/SwarmReasoningPicker";
 import { api } from "../lib/api";
 import { getSessionCache, updateSessionCache, type SessionCache } from "../lib/sessionCache";
 
@@ -197,13 +196,6 @@ describe("Reasoning menus from the keyboard", () => {
     await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "None" })).toHaveFocus());
     fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "None" }), { key: "ArrowUp" });
     await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "Max" })).toHaveFocus());
-  });
-
-  it("gives the worker picker the same keyboard rows", async () => {
-    render(<SwarmReasoningPicker config={{ ...sonnetConfig, swarm_reasoning_effort: "low" }} sessionId="s1" />);
-    fireEvent.click(screen.getByTitle(/Worker reasoning/));
-    const low = screen.getByRole("menuitemradio", { name: "Low" });
-    await waitFor(() => expect(low).toHaveFocus());
   });
 });
 
