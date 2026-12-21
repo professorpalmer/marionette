@@ -6,6 +6,7 @@ import re
 from hashlib import sha256
 from typing import Any, TypedDict
 
+from harness.egress_redact import SLACK_TOKEN
 from pmharness.drivers.base import scrub_account_ids
 
 _REDACTED = "REDACTED"
@@ -44,7 +45,7 @@ def _redact_kv(match: "re.Match[str]") -> str:
 
 
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
-_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
+_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|" + SLACK_TOKEN + r"|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
 _VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name

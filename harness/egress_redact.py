@@ -6,6 +6,12 @@ from typing import Any, Iterable, List, Tuple
 
 REDACTED = "***"
 
+# Bot, user, app, refresh (xoxe-, xoxe.xoxp-), browser client (xoxc-) and
+# browser cookie (xoxd-, often percent-encoded) tokens.
+SLACK_TOKEN = (
+    r"(?:(?:xoxe\.)?xox(?:d-[A-Za-z0-9%+/=_-]{10,}|[a-z]-[A-Za-z0-9-]{10,})"
+    r"|xapp-\d-[A-Za-z0-9-]{10,})"
+)
 # Each kind is a named compiled pattern. A regex error fail-closes the payload.
 _KIND_SPECS: Tuple[Tuple[str, str], ...] = (
     ("jwt", r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
@@ -22,7 +28,7 @@ _KIND_SPECS: Tuple[Tuple[str, str], ...] = (
     ("google_api", r"\bAIza[0-9A-Za-z_-]{20,}\b"),
     ("github_pat", r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
     ("npm", r"\bnpm_[A-Za-z0-9]{20,}\b"),
-    ("slack", r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    ("slack", r"\b" + SLACK_TOKEN + r"\b"),
     ("aws_access", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("aws_secret", r"(?i)(?:aws_secret_access_key|secret[_-]?access[_-]?key)\s*[=:]\s*[A-Za-z0-9/+=]{30,}"),
 )

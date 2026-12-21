@@ -54,6 +54,10 @@ describe("composer draft store", () => {
     expect(stored()).toBe("");
     writeComposerDraft("k", "OPENROUTER key sk-or-v1-0123456789abcdef");
     expect(stored()).toBe("");
+    for (const slack of ["xox" + "b-1234567890-abcdef0123456", "xox" + "d-AbC%2Fd3f%2BGh1jK9%3D"]) {
+      writeComposerDraft("k", `slack ${slack}`);
+      expect(stored()).toBe("");
+    }
     writeComposerDraft("k", "the key is gone now");
     expect(stored()).toContain("the key is gone now");
   });
