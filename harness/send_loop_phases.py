@@ -3695,6 +3695,7 @@ def dispatch_local_action(
                 model=str(args.get("model") or ""),
                 reasoning_effort=str(args.get("reasoning_effort") or ""),
                 context=str(args.get("context") or ""),
+                project=str(args.get("project") or ""),
             )
         elif action == "message":
             res = sup.message(session, str(args.get("name") or args.get("session_id") or ""),

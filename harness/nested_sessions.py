@@ -252,9 +252,72 @@ def fork_prefix(history: Any) -> List[dict]:
     return copy.deepcopy(messages[:bounds[-1]["event_id"]]) if bounds else []
 
 
+def git_projects(known: List[str]) -> List[str]:
+    """The folders in ``known`` that are git repositories now, each one once."""
+    found: Dict[str, str] = {}
+    for path in known:
+        if path and os.path.exists(os.path.join(path, ".git")):
+            found.setdefault(os.path.realpath(path), path)
+    return list(found.values())
+
+
+def _projects_hint(known: List[str]) -> str:
+    projects = git_projects(known)
+    if not projects:
+        return "Open a git project in Marionette first."
+    more = ", ..." if len(projects) > 8 else ""
+    return f"Known git projects: {', '.join(projects[:8])}{more}."
+
+
+def find_project(project: str, base: str, known: List[str]) -> tuple:
+    """``(root, error)`` for the ``project`` of a start.
+
+    ``project`` is a path (absolute, ``~``, or relative to ``base``, the
+    parent workspace), or the folder name of a known project. The project
+    must be one the user opened before, or lie in the parent workspace: a
+    pilot cannot pick a new folder on its own. ``root`` is the git top level.
+    """
+    from .paths import expand_home, path_within
+    from .privacy_paths import refuse_path
+    text = (project or "").strip()
+    path = expand_home(text)
+    if not os.path.isabs(path):
+        inside = os.path.normpath(os.path.join(base, path)) if base else ""
+        named = [p for p in git_projects(known)
+                 if os.path.basename(os.path.normpath(p)).lower() == text.strip("/\\").lower()]
+        if inside and os.path.isdir(inside):
+            path = inside
+        elif len(named) == 1:
+            path = named[0]
+        elif named:
+            return "", f"More than one project is named {text!r}: {', '.join(named)}. Pass the full path."
+        else:
+            return "", f"No project {text!r}. {_projects_hint(known)}"
+    if not os.path.isdir(path):
+        return "", f"The project folder {path} does not exist."
+    refused = refuse_path(path)
+    if refused:
+        return "", refused
+    rc, top, _ = _git_out(path, "rev-parse", "--show-toplevel")
+    if rc != 0 or not top:
+        return "", f"{path} is not a git repository. {_projects_hint(known)}"
+    root = os.path.normpath(top)
+    if not any(path_within(p, k, allow_equal=True) for k in (base, *known) if k for p in (root, path)):
+        return "", (f"The user has not opened {root} in Marionette. Ask the user to open it once, "
+                    f"then start the child again. {_projects_hint(known)}")
+    return root, ""
+
+
+def child_root(row: Optional[dict]) -> str:
+    """The project of a child's worktree: its own project, or the parent's."""
+    nest = (row or {}).get("nest") or {}
+    return str(nest.get("project") or (row or {}).get("workspace_root") or "").strip()
+
+
 def child_preamble(parent_title: str, name: str, branch: str, worktree: str,
-                   forked: bool = False) -> str:
-    where = f"Your git worktree is {worktree} on branch {branch}. " if branch else ""
+                   forked: bool = False, project: str = "") -> str:
+    of = f" of the project {project}" if project else ""
+    where = f"Your git worktree{of} is {worktree} on branch {branch}. " if branch else ""
     context = ("The messages above are copied from the parent session for context. "
                "They are not your task, and their paths are not your worktree. ") if forked else ""
     return (
@@ -276,6 +339,7 @@ def child_payload(row: dict, runner_status: str, in_flight: bool = False) -> dic
         "todo": nest.get("todo", ""),
         "branch": nest.get("branch", ""),
         "worktree": nest.get("worktree", ""),
+        "project": nest.get("project", ""),
         "archived": bool(row.get("archived")),
         "model": (row.get("pilot_preferences") or {}).get("driver", ""),
         "updated": nest.get("updated") or row.get("created") or 0,
@@ -316,6 +380,8 @@ class NestServices:
     # The sessions state dir (transcripts). A fork start writes the child
     # transcript there; ``read`` loads a child with no runner from there.
     state_dir: Optional[Callable[[], str]] = None
+    # The project folders the user opened before (workspace recents).
+    recent_projects: Optional[Callable[[], List[str]]] = None
 
 
 class NestedSupervisor:
@@ -334,7 +400,7 @@ class NestedSupervisor:
 
     def start(self, parent: Any, *, name: str, brief: str, title: str = "",
               todo: str = "", model: str = "", reasoning_effort: str = "",
-              context: str = "") -> dict:
+              context: str = "", project: str = "") -> dict:
         sessions = self.svc.sessions
         parent_id = getattr(parent, "harness_session_id", "") or ""
         if not parent_id:
@@ -362,16 +428,28 @@ class NestedSupervisor:
         parent_row = next((r for r in sessions.rows() if r.get("id") == parent_id), {})
         root = (parent_row.get("workspace_root") or parent_row.get("repo")
                 or getattr(getattr(parent, "config", None), "repo", "") or "").strip()
-        if not root or self.svc.add_worktree is None:
-            return {"ok": False, "error": "Nested sessions need a project folder that is a git repository."}
+        if self.svc.add_worktree is None:
+            return {"ok": False, "error": "Nested sessions need the Marionette app server."}
+        # The child lists under its parent, so its row keeps the parent's
+        # project. ``tree_root`` is the project its worktree comes from.
+        tree_root = root
+        if (project or "").strip():
+            tree_root, error = find_project(project, root, self._known_projects())
+            if error:
+                return {"ok": False, "error": error}
+        if not tree_root:
+            return {"ok": False, "error": "Nested sessions need a project folder that is a git repository. "
+                                          'Pass "project". ' + _projects_hint(self._known_projects())}
         nest = {"name": slug, "todo": (todo or "").strip(), "status": "working",
                 "report": "", "updated": time.time(), "worktree": "", "branch": ""}
+        if tree_root != root:
+            nest["project"] = tree_root
         if history is not None:
             nest.update(context="fork", forked_messages=len(history))
         try:
             row = sessions.create_child(
                 parent_id, title=(title or "").strip() or slug, nest=nest,
-                workspace_root=root, pilot_preferences=prefs,
+                workspace_root=root or tree_root, pilot_preferences=prefs,
                 history=history, state_dir=self.svc.state_dir() if history is not None else "",
             )
         except (ValueError, OSError) as exc:
@@ -380,24 +458,30 @@ class NestedSupervisor:
         # Each child writes only in its own worktree, so two children never
         # write the same files. No worktree means no child.
         try:
-            tree = self.svc.add_worktree(root, branch_name(slug, sid))
+            tree = self.svc.add_worktree(tree_root, branch_name(slug, sid))
             if not tree.get("path"):
                 raise ValueError("no worktree path")
         except Exception as exc:
             sessions.delete(sid)
             reason = " ".join((str(exc).strip() or type(exc).__name__).split())[:300]
+            if _git_out(tree_root, "rev-parse", "--is-inside-work-tree")[0] != 0:
+                reason += (f'. {tree_root} is not a git repository: pass "project" to start the child in '
+                           f"another project. {_projects_hint(self._known_projects())}")
             return {"ok": False, "error": f"Could not make a git worktree for the child: {reason}"}
         sessions.update_nest(sid, worktree=tree["path"], branch=tree.get("branch", ""))
         linked = self._link_todo(parent, todo, sid, slug)
         message = child_preamble(parent_row.get("title") or "parent", slug,
                                  tree.get("branch", ""), tree.get("path", ""),
-                                 forked=history is not None) + brief.strip()
+                                 forked=history is not None,
+                                 project=nest.get("project", "")) + brief.strip()
         self._begin(sid, message, driver="parent")
         bump_rev()
         result = {
             "ok": True, "session_id": sid, "name": slug,
             "branch": tree.get("branch", ""), "worktree": tree["path"],
         }
+        if nest.get("project"):
+            result["project"] = nest["project"]
         if history is not None:
             result["forked_messages"] = len(history)
         chosen = sessions.pilot_preferences(sid)
@@ -407,6 +491,18 @@ class NestedSupervisor:
         if linked is not None:
             result["todos"] = linked
         return result
+
+    def _known_projects(self) -> List[str]:
+        """The projects the user opened: workspace recents, then session roots."""
+        known: List[str] = []
+        if self.svc.recent_projects is not None:
+            try:
+                known.extend(self.svc.recent_projects())
+            except Exception as exc:
+                self.svc.diag("nested.recent_projects", exc)
+        known.extend(str(r.get("workspace_root") or r.get("repo") or "")
+                     for r in self.svc.sessions.rows() if not (r.get("nest") or {}).get("parent_id"))
+        return list(dict.fromkeys(p for p in known if p))
 
     def _pilot_choice(self, model: str, effort: str) -> dict:
         """The child's own pilot preferences, or ``{"error": ...}``.
@@ -507,7 +603,7 @@ class NestedSupervisor:
         result = {"ok": True, "session_id": sid, "name": name, "archived": archived}
         if bool(row.get("archived")) == archived:
             return result
-        root = (row.get("workspace_root") or "").strip()
+        root = child_root(row)
         tree = (nest.get("worktree") or "").strip()
         branch = (nest.get("branch") or "").strip()
         if not archived:

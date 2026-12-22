@@ -1568,6 +1568,11 @@ def _nested_resolve_model(model: str) -> Optional[str]:
     return _picker_spec_for(model, _nested_picker_models())
 
 
+def _nested_recent_projects() -> list:
+    from .operator_read_roots import load_workspace_recents
+    return load_workspace_recents(os.path.dirname(_workspace_json_path()))
+
+
 def _install_nested_supervisor() -> Any:
     from .nested_sessions import NestServices, NestedSupervisor, set_supervisor
     sup = NestedSupervisor(NestServices(
@@ -1584,6 +1589,7 @@ def _install_nested_supervisor() -> Any:
         resolve_model=_nested_resolve_model,
         picker_models=_nested_picker_models,
         state_dir=_sessions_state_dir,
+        recent_projects=_nested_recent_projects,
     ))
     set_supervisor(sup)
     return sup

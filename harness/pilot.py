@@ -1146,8 +1146,8 @@ def build_tools_schema(
                 "A child is a full session with its own transcript, model and git worktree; "
                 "the user can open and steer it. When a child you started ends a turn, its "
                 "short report comes back as a <nested-session-event> note, and you continue "
-                "when no child is still working. Actions: start (name, brief, optional todo, "
-                "model, reasoning_effort, context); message (a busy child gets a steer); read "
+                "when no child is still working. Actions: start (name, brief, optional project, "
+                "todo, model, reasoning_effort, context); message (a busy child gets a steer); read "
                 "(its full last reply and recent transcript); stop; list; archive (not while it "
                 "works; frees its worktree when no work is lost); unarchive. Quick work stays "
                 "in this session."
@@ -1157,9 +1157,10 @@ def build_tools_schema(
                 "properties": {
                     "action": {"type": "string", "enum": ["start", "message", "read", "stop", "list", "archive", "unarchive"]},
                     "name": {"type": "string", "description": "start: short slug such as vehicle-return; other actions: child name or id"},
-                    "title": {"type": "string", "description": "start: optional sidebar title"},
-                    "brief": {"type": "string", "description": "start: the full task; without fork the child sees nothing else"},
-                    "todo": {"type": "string", "description": "start: text of the plan step this child owns"},
+                    "title": {"type": "string", "description": "start: sidebar title"},
+                    "brief": {"type": "string", "description": "start: the full task; without fork it sees nothing else"},
+                    "project": {"type": "string", "description": "start: path or name of another git project; needed when this one is not"},
+                    "todo": {"type": "string", "description": "start: text of the plan step it owns"},
                     "model": {"type": "string", "description": "start: a model-picker id; default is your model"},
                     "reasoning_effort": {"type": "string", "enum": ["none", "low", "medium", "high", "xhigh", "max"]},
                     "context": {"type": "string", "enum": ["fresh", "fork"], "description": "start: fork gives the child this conversation"},
