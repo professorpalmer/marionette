@@ -1,7 +1,7 @@
 /** What a `git` command does. */
 import { known, parse, type Args } from "./options";
 import { pipelines } from "./shell";
-import { any, clip, list, LONG, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, list, LONG, name, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 
 /** `[past, now, object]` of the subcommands that only read. */
 const READS: Record<string, [string, string, string]> = {
@@ -60,15 +60,20 @@ export function git(
   const key = `git ${sub}`;
   const a = parse(key, args);
   // `--abort` and `--dry-run` are not in `options.json`: they change what the words mean.
-  if (known(key) && !a.sure) return [raw("git", all)];
+  if (known(key) ? !a.sure : args.includes("--dry-run")) return [raw("git", all)];
   const word = (none: string) => {
     const w = clip(a.words[0] ?? "", LONG);
     return !w || w.startsWith("$") || w.startsWith("`") ? none : w;
   };
   const g: Git = { sub, args, a, word };
   const step = simpleStep(g, heredoc, searched) ?? branchStep(g) ?? refStep(g) ?? raw("git", all);
-  return [step, ...outputs(args)];
+  return SHOWS.includes(sub) ? [step, ...outputs(args)] : [step];
 }
+
+/** The subcommands with `--output`. */
+const SHOWS = [
+  "diff", "log", "show", "shortlog", "whatchanged", "diff-tree", "diff-index", "diff-files", "range-diff", "stash", "reflog",
+];
 
 /** `git diff --output=x` */
 function outputs(args: readonly string[]): Step[] {
@@ -96,17 +101,19 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
     case "symbolic-ref":
       return plain.length < 2 && !any(args, ["-d", "--delete"]) ? saw("Checked", "Checking", "git") : null;
     case "config": {
-      const reads = args.some((w) => w.startsWith("--get") || w === "-l" || w === "--list") || args[0] === "get" || args[0] === "list";
-      const scopes = ["--global", "--local", "--system", "--worktree"];
-      const one = plain.length === 1 && args.every((w) => !w.startsWith("-") || scopes.includes(w));
+      const reads = a.has("-l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool")
+        || a.words[0] === "get" || a.words[0] === "list";
+      const one = a.words.length === 1 && a.words[0] !== "edit"
+        && !a.has("--add", "--replace-all", "--unset", "--unset-all", "--remove-section", "--rename-section", "--edit");
       return reads || one ? saw("Checked", "Checking", "git settings") : did("Changed", "Changing", "git settings");
     }
     case "add":
       return did("Staged", "Staging", a.words.length === 1 && a.words[0] === "." ? "changes" : names(a.words, "changes"));
     case "commit": return did("Committed", "Committing", message(a, heredoc) ?? "changes");
     case "clone": {
-      const from = names(a.words.slice(0, 1), "a repo");
-      return did("Cloned", "Cloning", withoutEnd(from, ".git"));
+      const url = trimEndOf(a.words[0] ?? "", "/");
+      const from = name(url.endsWith(".git") ? url.slice(0, -".git".length) : url);
+      return did("Cloned", "Cloning", !a.words[0] || from === "a file" ? "a repo" : from);
     }
     case "restore": return did("Restored", "Restoring", names(a.words, "files"));
     case "merge": return did("Merged", "Merging", word("a branch"));
@@ -117,7 +124,7 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
     case "cherry-pick":
       return args.some((w) => w.startsWith("--") && w !== "--no-commit") ? null : did("Copied", "Copying", "a commit");
     case "clean": return gone("files that git does not know");
-    case "rm": return gone(names(plain, "files"));
+    case "rm": return gone(names(a.words, "files"));
     case "submodule":
       return !args.length || args[0] === "status" ? saw("Checked", "Checking", "submodules") : null;
     case "apply":
@@ -129,10 +136,9 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
   }
 }
 
-function withoutEnd(s: string, end: string): string {
-  let out = s;
-  while (out.endsWith(end)) out = out.slice(0, -end.length);
-  return out;
+/** A branch and a tag show with their folder. */
+function allWords(a: Args): string {
+  return list(a.words.map((w) => clip(w, LONG)), "");
 }
 
 /** Steps that move between branches or send them. */
@@ -154,13 +160,15 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       if (made !== undefined) return did("Made", "Making", `branch ${clip(made, LONG)}`);
       if (sub === "switch") return did("Switched to", "Switching to", word("a branch"));
       // `git checkout -- file` puts the file back.
-      const restores = args.includes("--") || a.has("-p") || (a.words.length === 1 && a.words[0] === ".");
+      const files = args.indexOf("--");
+      if (files >= 0) return did("Restored", "Restoring", names(args.slice(files + 1), "files"));
+      const restores = a.has("-p") || (a.words.length === 1 && a.words[0] === ".");
       return restores
         ? did("Restored", "Restoring", names(a.words, "files"))
         : did("Checked out", "Checking out", names(a.words, "files"));
     }
     case "branch":
-      if (a.has("-d", "-D", "--delete")) return gone(trim(`branch ${names(a.words, "")}`));
+      if (a.has("-d", "-D", "--delete")) return gone(trim(`branch ${allWords(a)}`));
       if (a.has("-m", "-M", "-c", "-C", "-u", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description")) {
         return did("Changed", "Changing", "branches");
       }
@@ -180,7 +188,7 @@ function refStep({ sub, a, word }: Git): Step | null {
         ? saw("Checked", "Checking", "git remotes")
         : did("Changed", "Changing", "git remotes");
     case "tag":
-      if (a.has("-d", "--delete")) return gone(trim(`tag ${names(a.words, "")}`));
+      if (a.has("-d", "--delete")) return gone(trim(`tag ${allWords(a)}`));
       return !a.words.length || a.has("-l", "--list", "-v", "--verify", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at")
         ? saw("Checked", "Checking", "tags")
         : did("Made", "Making", trim(`tag ${word("")}`));

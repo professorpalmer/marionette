@@ -277,6 +277,9 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(toolVerb("ShellToolCall", true)).toBe("Running");
     expect(toolVerb("edit_file", true)).toBe("Editing");
     expect(toolVerb("custom_probe", false)).toBe("Custom Probe");
+    expect(toolVerb("constructor", false)).toBe("Constructor");
+    expect(toolVerb("TodoWrite", true)).toBe("Updating the plan");
+    expect(toolVerb("get_mcp_tools", true)).toBe("Listing the MCP tools");
   });
 
   it("maps tool kinds to row labels", () => {

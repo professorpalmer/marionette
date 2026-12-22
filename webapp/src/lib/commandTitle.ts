@@ -63,7 +63,7 @@ export function toolTitle(name: string): ToolTitle | null {
     case "codegraph_search": case "codegraph_context": case "codegraph_affected": case "codegraph":
       return t("Searched", "Searching", "the code graph");
     case "open_project": return t("Opened", "Opening", "a project");
-    case "todo": case "todowrite": return t("Updated", "Updating", "the plan");
+    case "todo": case "todowrite": case "todo_write": return t("Updated", "Updating", "the plan");
     case "run_swarm": return t("Ran", "Running", "a swarm");
     case "run_parallel": return t("Ran", "Running", "workers");
     case "run_implement": return t("Ran", "Running", "a build worker");
@@ -123,8 +123,9 @@ export function commandTitle(command: string, running: boolean): CommandTitle | 
   const hidden = steps.length - shown.length;
   if (hidden === 1) rest += " +1 step";
   else if (hidden > 1) rest += ` +${hidden} steps`;
-  while (rest.startsWith(", ")) rest = rest.slice(2);
-  return { kind: first.kind, verb: word(first), rest: trim(rest) };
+  // "Pushed, checked git status": the first step has no object.
+  const bare = rest.startsWith(", ");
+  return { kind: first.kind, verb: bare ? `${word(first)},` : word(first), rest: trim(bare ? rest.slice(2) : rest) };
 }
 
 function lowerFirst(s: string): string {

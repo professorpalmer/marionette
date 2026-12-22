@@ -28,6 +28,53 @@ describe("commandTitle", () => {
     }
   });
 
+  // A delete is in the title wherever the shell runs it.
+  it("never hides a delete", () => {
+    const places = [
+      "@\nRM",
+      "RM\n@",
+      "@; RM",
+      "if true; then\n@\nRM\nfi",
+      "x=$(\n@\nRM\n)",
+      "(\n@\nRM\n)",
+      "echo \"a $(\n@\nRM\n) b\"",
+      "f() {\n@\nRM\n}",
+      "while read l; do\n@\nRM\ndone < in",
+      "case $x in\na|b)\n@\nRM ;;\nesac",
+      "cat <(\n@\nRM\n)",
+      "time { @\nRM\n}",
+      "ls $(@\nRM\n) > out",
+      "bash <<EOF\n@\nRM\nEOF",
+      "trap 'RM' EXIT; @",
+      "find . -exec RM {} +; @",
+      "ls | xargs sudo -n RM; @",
+    ];
+    const others = [
+      "ls",
+      "cat a | grep b",
+      "echo 'it (is'",
+      "x=$(date)",
+      "for f in a b; do cat $f; done",
+      "case $y in c) ls;; *) pwd;; esac",
+      "[[ a > b && -n $c ]] && ls",
+      "echo $((1 << 2))",
+      "git commit -m \"$(cat <<'E'\nit's (\nE\n)\"",
+      "cat <<'A' > f\nit's \" $( `\nA\n",
+      "list=(a 'b c')",
+      "echo \\\" # it's\n",
+      "cmd 2>&1 >/dev/null",
+      "diff <(ls a) <(ls b)",
+      "sed -n 's/(//p' f",
+    ];
+    for (const place of places) {
+      for (const other of others) {
+        if (place.startsWith("bash <<") && other.includes("<<")) continue;
+        const command = place.replace("@", () => other).replace("RM", "rm -rf zzq");
+        expect(text(command), command).toContain("zzq");
+      }
+    }
+  });
+
   it("gives some title or null for broken input", () => {
     for (const cmd of ["", "   ", "'", "\"", "$(", "`", "<<", "cat <<EOF", "a | | b", "&&", ";;;", "((((", "x=1", "é \"ü", "\\", "for", "done", "git", "rm", "> out", "2>&1", "xargs", "sudo"]) {
       expect(() => text(cmd)).not.toThrow();

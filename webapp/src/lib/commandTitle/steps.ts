@@ -105,7 +105,7 @@ export function digits(s: string): boolean {
 
 /** The words of a text, for a check of what is in it. */
 export function tokens(s: string): string[] {
-  return (s.match(/[A-Za-z0-9_]+/g) ?? []).map((w) => w.toLowerCase());
+  return (s.match(/[\p{Alphabetic}\p{N}_]+/gu) ?? []).map((w) => w.toLowerCase());
 }
 
 /** Is one of `names` an argument? */
@@ -128,13 +128,16 @@ export function name(path: string): string {
     case "/dev/fd": return "some output";
   }
   const last = lastPart(p);
+  const folder = p.slice(0, Math.max(0, p.lastIndexOf("/")));
+  if (last === ".") return name(folder);
+  if (last === "..") return "a folder";
   // A variable or a substitution has no name before the shell runs.
   if (last.includes("$") || p.includes("`") || p.includes("$(")) return "a file";
   if (last.startsWith("*.") && ALPHANUMERIC.test(last.slice(2))) return `${last.slice(1)} files`;
   if (last.startsWith("toolu_") || last.startsWith("call_")) return "a saved result";
   if (last === "*" || last === "**") {
-    const folder = p.slice(0, Math.max(0, p.lastIndexOf("/")));
-    return `everything in ${name(trimEndOf(folder, "*/"))}`;
+    const parent = trimEndOf(folder, "*/");
+    return parent || p.startsWith("/") ? `everything in ${name(parent)}` : "everything here";
   }
   return clip(last, LONG);
 }
@@ -151,5 +154,5 @@ export function names(paths: readonly string[], none: string): string {
   const all = paths.map(name);
   const saved = all.filter((n) => n === "a saved result").length;
   if (saved > 1 && saved === all.length) return `${saved} saved results`;
-  return list(all.filter((n, i) => i === 0 || n !== all[i - 1]), none);
+  return list([...new Set(all)], none);
 }

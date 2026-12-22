@@ -38,6 +38,9 @@ function writesThroughRedirect(cmd: string): boolean {
   return false;
 }
 
+/** The options of `git` before the subcommand that take the next word. */
+const GIT_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+
 function segmentRisk(segment: string): CommandRisk {
   const words = segment.trim().split(/\s+/).filter(Boolean);
   // Skip leading env assignments (FOO=1 cmd).
@@ -46,7 +49,8 @@ function segmentRisk(segment: string): CommandRisk {
   const program = words[0].split("/").pop() || words[0];
   if (WRITE_PROGRAMS.has(program)) return "write";
   if (program === "git") {
-    const sub = words.slice(1).find((w) => !w.startsWith("-"));
+    // `git -C dir push`: the word after `-C` is no subcommand.
+    const sub = words.slice(1).find((w, i) => !w.startsWith("-") && !GIT_VALUE.has(words[i]));
     if (sub && GIT_WRITE.has(sub)) return "write";
   }
   if ((program === "sed" || program === "perl") && words.some((w) => /^-[a-zA-Z]*i/.test(w))) return "write";

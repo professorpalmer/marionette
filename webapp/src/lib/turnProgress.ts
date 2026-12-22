@@ -100,7 +100,7 @@ export function toolRowLabel(kind: string): string {
     delete: "Delete",
     move: "Move",
   };
-  if (known[k]) return known[k];
+  if (Object.hasOwn(known, k)) return known[k];
   if (!k) return "Tool";
   return k
     .replace(/_/g, " ")
@@ -111,9 +111,9 @@ export function toolRowLabel(kind: string): string {
 export function isRedundantToolGoal(kind: string, goal: string): boolean {
   const g = (goal || "").trim().toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
   // Model-junk placeholders sometimes land as the Run goal ("null | tail -40").
-  const firstTok = g.split(/[\s|]+/, 1)[0] || "";
-  if (!g || g === "tool" || g === "function" || g === "unknown"
-    || firstTok === "null" || firstTok === "none" || firstTok === "undefined") {
+  // A search for "null pointer" and the code `null_count = 1` are real goals.
+  const junk = /^\s*(null|none|undefined)\s*($|\|)/i.test(goal || "");
+  if (!g || g === "tool" || g === "function" || g === "unknown" || junk) {
     return true;
   }
   const focus = toolFocusPhrase(kind).toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
@@ -485,7 +485,7 @@ export function toolVerb(kind: string, live: boolean): string {
   const k = normalizeToolKind(kind) || (kind || "").toLowerCase().replace(/-/g, "_").trim();
   const named = toolTitle(k);
   if (named) return `${live ? named.now : named.past} ${named.object}`;
-  const verbs = TOOL_VERBS[k];
+  const verbs = Object.hasOwn(TOOL_VERBS, k) ? TOOL_VERBS[k] : undefined;
   if (verbs) return live ? verbs.live : verbs.past;
   // A run_* tool already names its verb: "run_probe" is Running probe / Ran probe.
   const ran = /^run_(.+)$/.exec(k);

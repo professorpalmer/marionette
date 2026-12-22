@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { commandRisk } from "../lib/commandRisk";
 
 describe("commandRisk", () => {
+  it("reads the subcommand of git after its own options", () => {
+    expect(commandRisk("git -C /tmp/x push")).toBe("write");
+    expect(commandRisk("git -c a.b=c -C x reset --hard")).toBe("write");
+    expect(commandRisk("git -C /tmp/x status")).toBe("read");
+  });
+
   it.each([
     "rm -rf .pytest_cache __pycache__ src/__pycache__ && git status --porcelain",
     "git reset --hard HEAD~1",

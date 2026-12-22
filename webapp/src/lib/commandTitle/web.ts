@@ -1,16 +1,15 @@
 /** What a request does. */
 import { parse, type Args } from "./options";
-import { any, clip, LONG, names, raw, read, tokens, write, type Step } from "./steps";
+import { clip, LONG, names, raw, read, tokens, write, type Step } from "./steps";
 
 /** The host of an address, in words. */
 export function host(url: string): string {
-  const scheme = url.indexOf("://");
-  const address = (scheme < 0 ? url : url.slice(scheme + 3)).split(/[/?#]/, 1)[0];
+  const address = url.replace(/^[A-Za-z0-9+.-]+:\/\//, "").split(/[/?#]/, 1)[0];
   const full = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   // `[::1]:8080` has its colons in brackets.
   const plain = full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0];
   if (!full || /[$`{]/.test(full)) return "a web page";
-  const local = ["localhost", "0.0.0.0", "::1", "::"].includes(plain) || plain.startsWith("127.") || plain.endsWith(".localhost");
+  const local = ["localhost", "0.0.0.0", "::1", "::"].includes(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
   let shown = full;
   while (shown.startsWith("www.")) shown = shown.slice(4);
@@ -39,7 +38,8 @@ export function curl(args: readonly string[], a: Args): Step[] {
 
 export function wget(args: readonly string[], a: Args): Step {
   const to = host(a.words[0] ?? "");
-  if (a.has("--post-data", "--post-file", "--method", "--body-data", "--body-file")) {
+  const reads = ["GET", "HEAD", "OPTIONS"].includes(a.value("--method")?.toUpperCase() ?? "");
+  if (!reads && a.has("--post-data", "--post-file", "--method", "--body-data", "--body-file")) {
     return write("web", "Sent a request to", "Sending a request to", to);
   }
   if (a.has("-i", "--input-file", "-e")) return raw("wget", args);
@@ -102,7 +102,7 @@ export function gh(args: readonly string[], a: Args): Step[] {
   if (verb === "watch") return [read("web", "Watched", "Watching", one)];
   if (verb === "merge") {
     const merged = write("web", "Merged", "Merging", one);
-    const drops = any(a.rest.slice(2), ["-d", "--delete-branch"]);
+    const drops = a.rest.slice(2).some((w) => w === "--delete-branch" || /^-[mrs]*d/.test(w));
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
   for (const key of [`${noun} ${verb}`, `* ${verb}`]) {
@@ -118,14 +118,15 @@ function githubApi(all: readonly string[], args: readonly string[]): Step {
   if (!a.sure) return raw("gh", all);
   const fields = a.values("-f", "-F", "--field", "--raw-field");
   const input = a.has("--input");
-  const method = a.value("-X", "--method")?.toUpperCase();
+  const method = a.values("-X", "--method").pop()?.toUpperCase();
   let changes = method !== undefined || fields.length > 0 || input;
   if (method === "GET" || method === "HEAD") {
     changes = false;
   } else if (a.words[0] === "graphql") {
     // A query in words, not `query=@file`.
-    changes = input || !fields.length
-      || fields.some((f) => tokens(f).includes("mutation") || f.includes("=@") || f.startsWith("query=$"));
+    const queries = fields.filter((f) => f.startsWith("query="));
+    changes = input || !queries.length
+      || queries.some((f) => tokens(f).includes("mutation") || f.startsWith("query=@") || f.startsWith("query=$"));
   }
   return changes ? write("web", "Changed", "Changing", "GitHub") : read("web", "Asked", "Asking", "GitHub");
 }

@@ -31,8 +31,6 @@ type Doc = {
   cmd: Cmd;
 };
 
-const SPACE_ESCAPES = "ntr";
-
 function empty(): Cmd {
   return { words: [], heredoc: null, stdin: null, writesTo: [], subs: [] };
 }
@@ -48,22 +46,26 @@ export function pipelines(text: string): Cmd[][] {
 
 class Shell {
   private readonly s: string[];
-  private readonly lastBreak: number;
+  private readonly lastBreakAt: number;
   private i = 0;
   private readonly lines: Cmd[][] = [];
   private line: Cmd[] = [];
   private cmd = empty();
   private word: string | null = null;
+  /** A part of the word is in quotes. */
+  private quoted = false;
+  /** The last operator is a `|`, so a line break goes on with the pipeline. */
+  private afterPipe = false;
   private target: Target | null = null;
   /** Open `(`. */
   private depth = 0;
-  /** A `case` came: a `)` with no `(` ends a pattern. */
-  private inCase = false;
+  /** Open `case` commands: a `)` with no `(` ends a pattern. */
+  private cases = 0;
   private docs: Doc[] = [];
 
   constructor(text: string) {
     this.s = Array.from(text);
-    this.lastBreak = this.s.lastIndexOf("\n");
+    this.lastBreakAt = lastBreak(this.s);
   }
 
   run(): Cmd[][] {
@@ -79,14 +81,26 @@ class Shell {
     this.word = (this.word ?? "") + text;
   }
 
+  /** Text in quotes. */
+  private pushQuoted(text: string) {
+    this.push(text);
+    this.quoted = true;
+  }
+
   private endWord() {
     const w = this.word;
+    const quoted = this.quoted;
+    this.quoted = false;
     if (w === null) return;
     const target = this.target;
     this.word = null;
     this.target = null;
     if (target === null) {
-      if (w === "case" && !this.cmd.words.length) this.inCase = true;
+      if (!this.cmd.words.length && !quoted) {
+        if (w === "case") this.cases += 1;
+        else if (w === "esac") this.cases = Math.max(0, this.cases - 1);
+      }
+      this.afterPipe = false;
       this.cmd.words.push(w);
     } else if (target === "write") {
       if (!w.startsWith("/dev/")) this.cmd.writesTo.push(w);
@@ -112,8 +126,9 @@ class Shell {
 
   /** Drops the words that are no command (`name()`, a pattern of `case`). Their substitutions stay. */
   private dropWords() {
-    const subs = [...this.cmd.subs, ...this.line.flatMap((c) => c.subs)];
+    const subs = [...this.line, this.cmd].flatMap((c) => c.subs);
     this.word = null;
+    this.quoted = false;
     this.target = null;
     this.line = [];
     this.cmd = { ...empty(), subs };
@@ -129,7 +144,7 @@ class Shell {
         return;
       case "'": {
         const end = indexOf(s, this.i + 1, "'");
-        this.push(s.slice(this.i + 1, end).join(""));
+        this.pushQuoted(s.slice(this.i + 1, end).join(""));
         this.i = end;
         return;
       }
@@ -154,13 +169,14 @@ class Shell {
           this.i += 1;
         } else {
           this.endCmd();
+          this.afterPipe = true;
           if (next === "&") this.i += 1;
         }
         return;
       case "(": return this.open(next);
       case ")":
-        if (this.depth === 0 && this.inCase) return this.dropWords();
-        this.endLine();
+        if (this.depth === 0 && this.cases > 0) return this.dropWords();
+        this.endCmd();
         this.depth = Math.max(0, this.depth - 1);
         return;
       case "<": case ">":
@@ -177,12 +193,13 @@ class Shell {
   /** `$'a\nb'` */
   private ansiQuote() {
     const s = this.s;
-    this.push("");
+    this.pushQuoted("");
     this.i += 2;
     while (this.i < s.length && s[this.i] !== "'") {
       if (s[this.i] === "\\" && this.i + 1 < s.length) {
-        this.i += 1;
-        this.push(SPACE_ESCAPES.includes(s[this.i]) ? " " : s[this.i]);
+        const { char, end } = escapeAt(s, this.i + 1);
+        this.push(char);
+        this.i = end;
       } else {
         this.push(s[this.i]);
       }
@@ -192,13 +209,13 @@ class Shell {
 
   private quote() {
     const s = this.s;
-    this.push("");
+    this.pushQuoted("");
     this.i += 1;
     while (this.i < s.length && s[this.i] !== '"') {
       const c = s[this.i];
       const next = s[this.i + 1];
-      if (c === "\\" && next !== undefined && '"\\$`'.includes(next)) {
-        this.push(next);
+      if (c === "\\" && next !== undefined && '"\\$`\n'.includes(next)) {
+        if (next !== "\n") this.push(next);
         this.i += 1;
       } else if (c === "`" || (c === "$" && next === "(")) {
         this.substitution();
@@ -216,18 +233,19 @@ class Shell {
     if (inner !== null) this.cmd.subs.push(inner);
     // The program sees a device for `<(...)`.
     const device = this.s[from] === "<" || this.s[from] === ">";
-    this.push(device ? "/dev/fd" : this.s.slice(from, end + 1).join(""));
+    this.pushQuoted(device ? "/dev/fd" : this.s.slice(from, end + 1).join(""));
     this.i = end;
   }
 
   private lineBreak() {
-    this.endLine();
+    this.endWord();
+    if (!this.afterPipe || !isEmpty(this.cmd)) this.endLine();
     const docs = this.docs;
     this.docs = [];
     for (const d of docs) {
       const { from, to, end } = skipDoc(this.s, this.i, d.end, d.tabs);
       const body = this.s.slice(from, to);
-      if (!d.plain) d.cmd.subs.push(...substitutionsIn(body));
+      if (!d.plain) d.cmd.subs.push(...substitutionsIn(body, false));
       d.cmd.heredoc = body.join("");
       this.i = end;
     }
@@ -257,8 +275,8 @@ class Shell {
     if (this.word?.endsWith("=")) {
       // `list=(a b)`
       const end = close(s, this.i);
-      this.cmd.subs.push(...substitutionsIn(s.slice(this.i + 1, end)));
-      this.push(s.slice(this.i, end).join(""));
+      this.cmd.subs.push(...substitutionsIn(s.slice(this.i + 1, end), true));
+      this.pushQuoted(s.slice(this.i, end).join(""));
       this.i = end;
       return;
     }
@@ -269,13 +287,17 @@ class Shell {
       this.i = after;
       return this.dropWords();
     }
-    this.endLine();
+    // `case x in (a)`: the `(` of a pattern.
+    if (this.cases > 0 && this.word === null && startsPattern(s, this.i)) return;
+    // `a | (b)` is one pipeline.
+    this.endWord();
+    if (!isEmpty(this.cmd)) this.endLine();
     this.depth += 1;
   }
 
   /** `2>`: the number is not a word. */
   private dropNumber() {
-    if (this.word !== null && /^[0-9]+$/.test(this.word)) this.word = null;
+    if (!this.quoted && this.word !== null && /^[0-9]+$/.test(this.word)) this.word = null;
   }
 
   private hereDocument() {
@@ -291,7 +313,7 @@ class Shell {
     this.cmd.heredoc = "";
     this.i = after - 1;
     if (!end) return;
-    if (this.lastBreak >= after) {
+    if (this.lastBreakAt >= after) {
       this.docs.push({ end, tabs, plain, cmd: this.cmd });
       return;
     }
@@ -299,7 +321,7 @@ class Shell {
     const to = lostEnd(s, after, end);
     const body = s.slice(after, to);
     this.cmd.heredoc = body.join("");
-    if (!plain) this.cmd.subs.push(...substitutionsIn(body));
+    if (!plain) this.cmd.subs.push(...substitutionsIn(body, false));
     this.i = (to === after ? to : Math.min(to + Array.from(end).length, s.length)) - 1;
   }
 
@@ -314,19 +336,22 @@ class Shell {
       this.i += 1;
     } else if (next === "&") {
       this.i += 1;
-      if (c === "<" || /^[0-9-]$/.test(this.s[this.i + 1] ?? "")) target = "number";
+      let to = this.i + 1;
+      while (this.s[to] === " " || this.s[to] === "\t") to += 1;
+      if (c === "<" || /^[0-9-]$/.test(this.s[to] ?? "")) target = "number";
     }
     this.target = target;
   }
 
   private space() {
+    const test = this.word === "[[" && !this.quoted;
     this.endWord();
-    if (this.cmd.words[this.cmd.words.length - 1] !== "[[") return;
+    if (!test) return;
     // `[[ a > b && c ]]` is one test.
     const s = this.s;
     for (let j = this.i; j < s.length - 2 && s[j] !== "\n"; j++) {
       if (isSpace(s[j]) && s[j + 1] === "]" && s[j + 2] === "]") {
-        this.cmd.subs.push(...substitutionsIn(s.slice(this.i, j)));
+        this.cmd.subs.push(...substitutionsIn(s.slice(this.i, j), true));
         this.i = j + 2;
         return;
       }
@@ -340,30 +365,72 @@ function indexOf(s: readonly string[], at: number, c: string): number {
   return found < 0 ? s.length : found;
 }
 
+/** The last line break that has some text after it, or -1. */
+function lastBreak(s: readonly string[]): number {
+  let end = s.length - 1;
+  while (end >= 0 && isSpace(s[end])) end -= 1;
+  return end <= 0 ? -1 : s.lastIndexOf("\n", end - 1);
+}
+
+/** Can a pattern of `case` start at `i`: after `in`, `;;` or `;&`? */
+function startsPattern(s: readonly string[], i: number): boolean {
+  let end = i;
+  while (end > 0 && isSpace(s[end - 1])) end -= 1;
+  const two = s.slice(Math.max(0, end - 2), end).join("");
+  return [";;", ";&", ";|"].includes(two) || (two === "in" && isSpace(s[end - 3]));
+}
+
+/**
+ * The character of the escape in `$'...'` whose letter is at `i`, and the index of its last
+ * character.
+ */
+function escapeAt(s: readonly string[], i: number): { char: string; end: number } {
+  const c = s[i];
+  if (c === "n" || c === "t" || c === "r") return { char: " ", end: i };
+  const [from, most, base] = c === "x" ? [i + 1, 2, 16]
+    : c === "u" ? [i + 1, 4, 16]
+      : c === "U" ? [i + 1, 8, 16]
+        : /^[0-7]$/.test(c) ? [i, 3, 8] : [i, 0, 8];
+  const digit = base === 16 ? /^[0-9A-Fa-f]$/ : /^[0-7]$/;
+  let end = from;
+  while (end < from + most && end < s.length && digit.test(s[end])) end += 1;
+  const code = end > from ? parseInt(s.slice(from, end).join(""), base) : -1;
+  const real = code >= 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+  return real ? { char: String.fromCodePoint(code), end: end - 1 } : { char: c, end: i };
+}
+
 /**
  * The command of the substitution at `i`, and the index of its last character. No command for
  * arithmetic.
  */
 function substitutionAt(s: readonly string[], i: number): { inner: string | null; end: number } {
   if (s[i] === "`") {
+    // A backtick in backticks has a backslash.
     let end = i + 1;
-    while (end < s.length && s[end] !== "`") end += s[end] === "\\" ? 2 : 1;
-    end = Math.min(end, s.length);
-    return { inner: s.slice(i + 1, end).join(""), end };
+    const inner: string[] = [];
+    while (end < s.length && s[end] !== "`") {
+      if (s[end] === "\\" && s[end + 1] !== undefined && "`\\$".includes(s[end + 1])) end += 1;
+      inner.push(s[end]);
+      end += 1;
+    }
+    return { inner: inner.join(""), end };
   }
   const end = close(s, i + 1);
-  const numbers = s[i] === "$" && s[i + 2] === "(" && s[end - 1] === ")";
+  const numbers = s[i] === "$" && s[i + 2] === "(" && end < s.length && close(s, i + 2) === end - 1;
   return { inner: numbers ? null : s.slice(i + 2, end).join(""), end };
 }
 
-/** The commands of the substitutions in a text with no quotes, such as a here-document. */
-function substitutionsIn(s: readonly string[]): string[] {
+/**
+ * The commands of the substitutions in a text such as a here-document. `devices`: the shell also
+ * runs `<(...)` there.
+ */
+function substitutionsIn(s: readonly string[], devices: boolean): string[] {
   const out: string[] = [];
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (c === "\\") {
       i += 1;
-    } else if (c === "`" || ((c === "$" || c === "<" || c === ">") && s[i + 1] === "(")) {
+    } else if (c === "`" || ((c === "$" || (devices && (c === "<" || c === ">"))) && s[i + 1] === "(")) {
       const { inner, end } = substitutionAt(s, i);
       if (inner !== null) out.push(inner);
       i = end;
@@ -377,15 +444,17 @@ function substitutionsIn(s: readonly string[]): string[] {
  * here-documents, and it does not recurse: `$(` can be very deep.
  */
 function close(s: readonly string[], at: number): number {
-  const end = closeWith(s, at, true);
-  // The end: perhaps a word `case` starts no `case` command.
-  return end === s.length ? closeWith(s, at, false) : end;
+  const { end, inCase } = closeWith(s, at, true);
+  // Perhaps the word `case` starts no `case` command.
+  return inCase ? closeWith(s, at, false).end : end;
 }
 
-/** `cases`: a `)` in a `case` command ends a pattern. */
-function closeWith(s: readonly string[], at: number, cases: boolean): number {
+/**
+ * `cases`: a `)` in a `case` command ends a pattern. `inCase`: the text ends in such a command.
+ */
+function closeWith(s: readonly string[], at: number, cases: boolean): { end: number; inCase: boolean } {
   const open: Array<"paren" | "case" | "numbers" | "quote"> = [];
-  const lastBreak = s.lastIndexOf("\n");
+  const lastBreakAt = lastBreak(s);
   let docs: Array<{ end: string; tabs: boolean }> = [];
   for (let i = at; i < s.length; i++) {
     const c = s[i];
@@ -407,9 +476,14 @@ function closeWith(s: readonly string[], at: number, cases: boolean): number {
     } else if (c === ")") {
       if (top === "quote" || top === "case") continue;
       open.pop();
-      if (!open.length) return i;
+      if (!open.length) return { end: i, inCase: false };
     } else if (c === "'" && plain) {
+      const ansi = i > at && s[i - 1] === "$";
       i = indexOf(s, i + 1, "'");
+      // `$'it\'s'`
+      while (ansi && i < s.length && escaped(s, i)) i = indexOf(s, i + 1, "'");
+    } else if (c === "#" && plain && (isSpace(s[i - 1]) || s[i - 1] === ";" || s[i - 1] === "(")) {
+      i = indexOf(s, i, "\n") - 1;
     } else if (c === "<" && s[i + 1] === "<" && plain) {
       if (s[i + 2] === "<") {
         i += 2;
@@ -418,14 +492,21 @@ function closeWith(s: readonly string[], at: number, cases: boolean): number {
       const { end, tabs, after } = endWordAt(s, i + 2);
       i = after - 1;
       if (!end) continue;
-      if (lastBreak >= after) docs.push({ end, tabs });
+      if (lastBreakAt >= after) docs.push({ end, tabs });
       else i = lostEnd(s, after, end) - 1;
     } else if (c === "\n" && top !== "quote") {
       for (const d of docs) i = skipDoc(s, i, d.end, d.tabs).end;
       docs = [];
     }
   }
-  return s.length;
+  return { end: s.length, inCase: open.includes("case") };
+}
+
+/** Does an odd number of backslashes come before `i`? */
+function escaped(s: readonly string[], i: number): boolean {
+  let from = i;
+  while (from > 0 && s[from - 1] === "\\") from -= 1;
+  return (i - from) % 2 === 1;
 }
 
 /** Is the keyword `word` at `i`, where a command can start? */
@@ -438,7 +519,7 @@ function startsCommand(s: readonly string[], i: number, word: string): boolean {
   if (b < 0 || "();|&\n{`".includes(s[b])) return true;
   let from = b;
   while (from > 0 && !isSpace(s[from - 1]) && !";(".includes(s[from - 1])) from -= 1;
-  return b + 1 < i && ["do", "then", "else"].includes(s.slice(from, b + 1).join(""));
+  return b + 1 < i && ["do", "then", "else", "if", "elif", "while", "until", "!", "time"].includes(s.slice(from, b + 1).join(""));
 }
 
 /** The end word of a here-document from `i` on. `after` is the index after it. */
@@ -457,6 +538,8 @@ function endWordAt(s: readonly string[], i: number): { end: string; tabs: boolea
       i = to;
     } else if (c === "\\") {
       plain = true;
+      i += 1;
+      end += s[i] ?? "";
     } else if (isSpace(c) || ";|&()><".includes(c)) {
       break;
     } else {
@@ -476,7 +559,7 @@ function lostEnd(s: readonly string[], at: number, end: string): number {
   for (let i = at + 1; i < s.length; i++) {
     if (!isSpace(s[i - 1]) || s[i] !== word[0]) continue;
     const next = s[i + word.length];
-    if (word.every((c, n) => s[i + n] === c) && (next === undefined || isSpace(next) || ";&|)".includes(next))) return i;
+    if (word.every((c, n) => s[i + n] === c) && (next === undefined || isSpace(next) || ";&|()<>".includes(next))) return i;
   }
   return s.slice(-3).join("") === "..." ? s.length : at;
 }
