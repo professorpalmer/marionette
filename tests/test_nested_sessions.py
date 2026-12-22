@@ -132,6 +132,8 @@ def test_a_turn_with_no_reply_has_no_report():
 
 def test_live_status_prefers_a_running_runner():
     assert ns.live_status("done", "running") == "working"
+    # A runner that is only built for a view runs no turn.
+    assert ns.live_status("done", "attaching") == "done"
     assert ns.live_status("stopped", "idle") == "stopped"
     assert ns.live_status("", "missing") == "done"
     # A started turn counts before its runner exists.
@@ -279,6 +281,16 @@ def test_two_projects_with_one_name_need_a_path(tmp_path):
     parent = h.parent(str(tmp_path / "home"))
     res = h.sup.start(parent, name="kid", brief="b", project="app")
     assert not res["ok"] and "More than one project" in res["error"] and str(b) in res["error"]
+
+
+def test_the_own_project_by_another_spelling_is_no_other_project(tmp_path):
+    h = Harness(tmp_path)
+    proj = _git_project(tmp_path / "code")
+    parent = h.parent(str(proj))
+    for project in (str(proj) + os.sep, "proj", "."):
+        res = h.sup.start(parent, name="kid", brief="b", project=project)
+        assert res["ok"] and "project" not in res, res
+    assert {repo for repo, _ in h.trees} == {str(proj)}
 
 
 def test_a_start_from_home_says_how_to_name_a_project(tmp_path):

@@ -18,7 +18,7 @@ export type Nested = {
 
 export function testFiles(words: readonly string[]): string {
   const files = words
-    .map((w) => w.split("::", 1)[0].replace(/^(\.\/)+/, "").replace(/\/\.$/, ""))
+    .map((w) => w.split("::", 1)[0].replace(/^(\.\/)+/, "").replace(/\/+$/, "").replace(/(\/+\.)+$/, ""))
     .filter((w) => (w.includes(".") || w.includes("/")) && ![".", "tests", "test"].includes(trimEndOf(w, "/")));
   return files.length ? `tests in ${names(files, "")}` : "the tests";
 }
@@ -31,7 +31,8 @@ export function tests(prog: string, args: readonly string[]): Step {
   const a = parse(prog, args);
   // `mocha -u` has a value: it is not an update of snapshots.
   const updates = (a.has("-u") && a.value("-u") === undefined) || a.has("--update", "--update-snapshots", "--updateSnapshot");
-  if (a.has("-h", "--fixtures", "--markers", "--version", "--help", "--clearCache", "--showConfig", "--show-config")) {
+  if (a.has("-h", "--fixtures", "--markers", "--version", "--help", "--clearCache", "--showConfig", "--show-config")
+    || (prog === "vitest" && a.has("-v"))) {
     return raw(prog, args);
   }
   const lists = a.has("--collect-only", "--co", "--listTests", "--list", "--show-only")
@@ -58,16 +59,23 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       const targets = a.words.filter((w) => !w.includes("="));
       return targets.length ? write("build", "Ran", "Running", clip(`make ${targets.join(" ")}`, LONG)) : built("the project");
     }
-    case "cmake": return any(args, ["-E", "-P", "--install", "--open"]) ? raw(prog, args) : built("the project");
+    case "cmake": return any(args, ["-E", "-P", "--install", "--open", "--version", "--help", "--system-information"]) ? raw(prog, args) : built("the project");
     case "swiftc": return built("the app");
-    case "xcodebuild":
-      if (any(args, ["-list", "-showBuildSettings", "-showsdks", "-showdestinations", "-checkFirstLaunchStatus"])) {
+    case "xcodebuild": {
+      // `-scheme test`: the value of an option is no action.
+      const alone = [
+        "-quiet", "-verbose", "-json", "-allowProvisioningUpdates", "-hideShellScriptEnvironment", "-skipMacroValidation",
+        "-skipPackagePluginValidation",
+      ];
+      const actions = args.filter((w, i) => w.startsWith("-") || !args[i - 1]?.startsWith("-") || alone.includes(args[i - 1]));
+      if (any(actions, ["-list", "-showBuildSettings", "-showsdks", "-showdestinations", "-checkFirstLaunchStatus"])) {
         return read("machine", "Checked", "Checking", "the Xcode project");
       }
-      if (any(args, ["clean", "archive", "install", "-exportArchive", "-runFirstLaunch", "-license", "-downloadPlatform", "-downloadComponent"])) {
+      if (any(actions, ["clean", "archive", "install", "-exportArchive", "-runFirstLaunch", "-license", "-downloadPlatform", "-downloadComponent", "-help", "-usage", "-version"])) {
         return raw(prog, args);
       }
-      return any(args, ["test", "test-without-building"]) ? ranTests() : built("the app");
+      return any(actions, ["test", "test-without-building"]) ? ranTests() : built("the app");
+    }
     default: {
       const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
       const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
@@ -88,7 +96,11 @@ export function assigns(w: string): boolean {
 /** The version part of `pkg@latest` says nothing. */
 function packageName(given: string): string {
   // `npx ./tools/@scope/x.js`: a path has no version. But `x@github:a/b` has one.
-  if (/^[^@]*\//.test(given)) return given.slice(given.lastIndexOf("/") + 1);
+  if (/^[^@]*\//.test(given)) {
+    const last = given.slice(given.lastIndexOf("/") + 1);
+    // `git+https://a.com/b/black@23.1`
+    return given.includes("://") ? last.split("@", 1)[0].replace(/(\.git)+$/, "") : last;
+  }
   // `requests==2.31`, `rich[all]>=13`
   const end = given.search(/[=<>~![;]/);
   const p = end > 0 ? given.slice(0, end) : given;
@@ -167,7 +179,7 @@ function packages(prog: string, rest: readonly string[]): string {
   const short = (w: string) =>
     prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0].replace(/\/v[0-9]+$/, "") : w);
   const all = a.words
-    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/") || /^[^/@]+@/.test(w))))
+    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/") || /^[^/@]+@(?![^:]*\.[^:]*:)/.test(w))))
     .map((w) => clip(short(w), LONG))
     .filter((w) => w);
   return list(all, "packages");
@@ -272,6 +284,7 @@ function compiled({ prog, args, sub, rest }: Call): Step[] | null {
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
   }
   if (cargo && sub === "nextest" && rest[0] !== "run") return [raw(prog, args)];
+  if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--list")) return [raw(prog, args)];
   if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--no-run")) return [built("the tests")];
   if (sub === "test" || (cargo && (sub === "nextest" || sub === "t"))) {
     const p = cargo ? valueOf(rest, ["-p", "--package"], "") : "";
@@ -344,6 +357,7 @@ function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[]
     return sub === "run" || sub === "package" ? [raw(prog, args)] : null;
   }
   if (prog !== "deno") return null;
+  if (["test", "check", "lint"].includes(sub) && any(args, ["-h", "--help", "--version"])) return [raw(prog, args)];
   if (sub === "test") {
     return [args.some((w) => w === "-u" || w.startsWith("--update")) ? raw(prog, args) : ranTests()];
   }

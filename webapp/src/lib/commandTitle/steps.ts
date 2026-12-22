@@ -91,7 +91,8 @@ export function clip(text: string, max: number): string {
   if (chars.length <= max) return s;
   // An accent stays with its letter.
   let end = max - 1;
-  while (end > 0 && /^[\u0300-\u036f]$/.test(chars[end])) end -= 1;
+  while (end > 0 && /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]$/.test(chars[end])) end -= 1;
+  if (end === 0) end = max - 1;
   return `${trim(chars.slice(0, end).join(""))}…`;
 }
 
@@ -159,7 +160,7 @@ export function list(given: readonly string[], none: string): string {
 }
 
 export function names(paths: readonly string[], none: string): string {
-  const all = paths.filter((p, i) => p !== paths[i - 1]).map(name);
+  const all = [...new Set(paths)].map(name);
   const saved = all.filter((n) => n === "a saved result").length;
   if (saved > 1 && saved === all.length) return `${saved} saved results`;
   return list(all, none);

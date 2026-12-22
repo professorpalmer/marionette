@@ -51,7 +51,10 @@ const PSQL_READS = /^\\(d[A-Za-z+]*|l\+?|x|q|t|a|z|timing|pset|conninfo)$/;
 function onlyReads(text: string): boolean {
   // Comments, `$$ text $$` and a second backslash command can hide a statement. `\\'` ends no text in
   // one database and ends it in another one.
-  if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
+  if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--|[`[]/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
+  // A function can write: `writefile('x', 'y')`.
+  const calls = text.split("(").slice(0, -1).map((p) => /[\p{Alphabetic}\p{N}_]*$/u.exec(p.replace(/\p{White_Space}+$/u, ""))?.[0] ?? "");
+  if (!calls.every((w) => w === "" || SAFE_CALLS.includes(w.toLowerCase()))) return false;
   // Names and texts in quotes do not count.
   const code = text.replace(/'[^']*('|$)|"[^"]*("|$)/g, " x ");
   const lines = code.split("\n").map(trim);
@@ -62,6 +65,17 @@ function onlyReads(text: string): boolean {
   // `select 1 \\! touch x`: a backslash in a statement starts a command.
   return ownReads && !sql.includes("\\") && sql.split(";").every(statementReads);
 }
+
+/** The words before a `(` that only read: functions, and words of SQL. */
+const SAFE_CALLS = [
+  "count", "sum", "min", "max", "avg", "total", "length", "substr", "substring", "lower", "upper", "trim", "coalesce",
+  "ifnull", "nullif", "round", "abs", "date", "datetime", "time", "strftime", "julianday", "now", "json_extract", "json_each",
+  "json_array_length", "printf", "format", "group_concat", "string_agg", "cast", "typeof", "instr", "replace", "hex",
+  "row_number", "rank", "in", "values", "exists", "over", "distinct", "and", "or", "not", "where", "from", "select", "as",
+  "on", "by", "having", "join", "union", "all", "then", "when", "else", "like", "between", "is", "limit", "table_info",
+  "table_xinfo", "index_list", "index_info", "foreign_key_list", "integrity_check", "quick_check", "table_list", "using",
+  "char_length", "extract",
+];
 
 const CHANGES = ["insert", "update", "delete", "merge", "into", "drop", "create", "alter", "truncate", "call"];
 /** The pragmas that give a value when they stand alone. Others, such as `optimize`, do work. */

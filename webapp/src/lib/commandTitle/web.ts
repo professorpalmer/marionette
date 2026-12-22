@@ -8,7 +8,8 @@ export function host(url: string): string {
   const full = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   // `[::1]:8080` has its colons in brackets.
   const plain = (full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0].replace(/\.+$/, ""))
-    .replace(/^::ffff:/, "");
+    // `::ffff:127.0.0.1` and `::ffff:7f00:1`
+    .replace(/^::ffff:(?=.*\.)/, "").replace(/^::ffff:7f..:.*$/, "::1");
   if (!plain || /[$`{]/.test(full)) return "a web page";
   const local = ["localhost", "0.0.0.0"].includes(plain) || /^(?=.*:)[0:]*1?$/.test(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";

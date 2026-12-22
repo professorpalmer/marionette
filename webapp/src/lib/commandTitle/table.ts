@@ -330,7 +330,7 @@ const readers: Group = (prog, args, a, at) => {
         ? show(args.slice(1).filter((w) => !w.startsWith("-")), "a file")
         : [raw(prog, args)];
     case "pdftotext":
-      return args.length > 1 && args[args.length - 1] === "-" ? show([args[args.length - 2]]) : [raw(prog, args)];
+      return args.length > 1 && args[args.length - 1] === "-" && !args[args.length - 2].startsWith("-") ? show([args[args.length - 2]]) : [raw(prog, args)];
     case "mdfind": case "locate": {
       const text = prog === "locate"
         ? a.words[0]
@@ -426,7 +426,7 @@ const code: Group = (prog, args, a) => {
       const sub = a.words[0];
       if (a.has("--add-noqa") || (sub !== "check" && sub !== "format")) return [raw(prog, args)];
       if (sub === "format") return a.has("--check", "--diff") ? checked() : formatted;
-      return a.has("--fix") && !a.has("--diff") ? fixed : checked();
+      return a.last("--fix", "--no-fix")?.name === "--fix" && !a.has("--diff") ? fixed : checked();
     }
     case "gofmt": return args.includes("-w") ? formatted : checked();
     case "rustfmt":
@@ -552,7 +552,7 @@ function filters(prog: string, args: string[], a: Args, at: At): Step[] {
 function perl(args: string[], a: Args): Step {
   // `perl -pi -e 'code' files`: the files come after the code.
   const inline = a.has("-e", "-E");
-  if (a.has("-i") || (inline && a.rest.some((w) => /^-[0-9nplwa]*i/.test(w)))) {
+  if (a.has("-i") || (inline && a.rest.some((w) => /^-[0-9acfhlnpsSTtuUvwWX]*i/.test(w)))) {
     const after: string[] = [];
     for (let i = a.value("-e", "-E") === undefined ? 1 : 0; i < a.rest.length; i++) {
       // `-e`, `-pe`. But `-Mlocale` is a module.
@@ -711,7 +711,7 @@ function tar(args: string[], a: Args): Step {
   if (old !== null) {
     mode = old;
     const place = Array.from(old).filter((c) => "fCTXbIgHNKLVs".includes(c)).indexOf("f");
-    file = (place < 0 ? undefined : args[place + 1]) ?? a.value("-f", "--file");
+    file = (place < 0 ? undefined : args[place + 1]) ?? a.values("-f", "--file").pop();
   } else {
     mode = TAR_MODES.filter(([s, l]) => a.has(`-${s}`, `--${l}`)).map(([s]) => s).join("");
     file = a.values("-f", "--file").pop();
@@ -795,10 +795,17 @@ function containers(prog: string, args: string[], a: Args): Step {
 }
 
 /** The step of a command that has only helpers: `echo hi`, `date; pwd`. */
-export function onlyHelpers(command: string): Step | null {
+export function onlyHelpers(command: string, deep = 0): Step | null {
   for (const cmd of (pipelines(command) ?? []).flat()) {
     const { prog } = program(cmd.words, 0);
-    if (prog === undefined) continue;
+    if (prog === undefined) {
+      // `x=$(date)`
+      for (const sub of deep < DEEPEST ? cmd.subs : []) {
+        const step = onlyHelpers(sub, deep + 1);
+        if (step) return step;
+      }
+      continue;
+    }
     if (["cd", "pwd", "pushd", "popd"].includes(prog)) return read("read", "Checked", "Checking", "the folder");
     if (prog === "date") return read("machine", "Checked", "Checking", "the time");
     if (["echo", "printf", "cat"].includes(prog)) return read("script", "Printed", "Printing", "some text");

@@ -177,10 +177,10 @@ def live_status(stored: str, runner_status: str, in_flight: bool = False) -> str
     """The status to show. Only a turn that runs now is ``working``.
 
     A running runner, or a turn the supervisor started that has not ended, is
-    ``working``. A stored ``working`` with neither lost its turn (a crash, a
+    ``working``. ``attaching`` only builds a runner, so it says nothing. A stored ``working`` with neither lost its turn (a crash, a
     restart before the boot pass), so it shows ``stopped``, never ``working``.
     """
-    if in_flight or runner_status in ("running", "attaching"):
+    if in_flight or runner_status == "running":
         return "working"
     if stored == "working":
         return "stopped"
@@ -441,6 +441,10 @@ class NestedSupervisor:
             tree_root, error = find_project(project, root, self._known_projects())
             if error:
                 return {"ok": False, "error": error}
+            if root and _git_out(root, "rev-parse", "--show-toplevel")[1] == _git_out(
+                    tree_root, "rev-parse", "--show-toplevel")[1]:
+                # The parent's own project, in another spelling.
+                tree_root = root
         if not tree_root:
             return {"ok": False, "error": "Nested sessions need a project folder that is a git repository. "
                                           'Pass "project". ' + _projects_hint(self._known_projects())}

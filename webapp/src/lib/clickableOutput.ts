@@ -62,7 +62,7 @@ export const PATH_IN_TEXT = new RegExp(
     String.raw`["'](?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?:${PATH_SEG}[\\/])*${PATH_FILE}\.\w{1,8}(?::\d+){0,2}["']`,
     // Unquoted spaced abs/rel: must start at a boundary (not inside https://…)
     // and contain a space; directory separator required.
-    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+${PATH_FILE}\.\w{1,8}(?::\d+){0,2}`,
+    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+${PATH_FILE}\.\w{1,8}(?!\w)(?::\d+){0,2}`,
     // Classic no-space paths / bare basename.ext
     String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.\w{1,12}(?!\w)(?::\d+){0,2}`,
   ].join("|"),
@@ -123,7 +123,7 @@ function collectSpans(line: string): Span[] {
   let m: RegExpExecArray | null;
   while ((m = URL_IN_TEXT.exec(line)) !== null) {
     const text = trimUrl(m[0]);
-    if (!isExternalUrl(text)) continue;
+    if (!isExternalUrl(text) || text.endsWith("//")) continue;
     spans.push({ start: m.index, end: m.index + text.length, kind: "url", text });
   }
   SPILL_IN_TEXT.lastIndex = 0;

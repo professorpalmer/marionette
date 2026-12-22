@@ -81,10 +81,11 @@ function outputs(args: readonly string[]): Step[] {
   const out: Step[] = [];
   for (let i = 0; i < (end < 0 ? args.length : end); i++) {
     if (args[i].startsWith("--output=")) {
-      out.push(wrote(args[i].slice("--output=".length)));
+      const file = args[i].slice("--output=".length);
+      if (!file.startsWith("/dev/")) out.push(wrote(file));
     } else if (args[i] === "--output") {
       i += 1;
-      if (i < (end < 0 ? args.length : end)) out.push(wrote(args[i]));
+      if (i < (end < 0 ? args.length : end) && !args[i].startsWith("/dev/")) out.push(wrote(args[i]));
     }
   }
   return out;
