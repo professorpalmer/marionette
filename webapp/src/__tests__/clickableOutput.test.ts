@@ -26,6 +26,12 @@ describe("tokenizeClickableOutput", () => {
     expect(segs.find((s) => s.kind === "spill")).toMatchObject({ uri: "spill://s1/call_a" });
   });
 
+  it("keeps the parentheses of an address, and an email is no file", () => {
+    const segs = tokenizeClickableOutput("(see https://en.wikipedia.org/wiki/Foo_(bar)). Mail me@example.com");
+    expect(segs.find((s) => s.kind === "url")).toMatchObject({ href: "https://en.wikipedia.org/wiki/Foo_(bar)" });
+    expect(segs.some((s) => s.kind === "file")).toBe(false);
+  });
+
   it("tokenizes spill:// URIs", () => {
     const segs = tokenizeClickableOutput(
       "saved to spill://sess1/call_a — read_file works\n",

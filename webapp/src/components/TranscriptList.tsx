@@ -288,9 +288,12 @@ export function foldSwarmSteps(items: readonly ActivityItem[]): { kind: string; 
   for (const it of items) {
     if (it.kind !== "swarm_pending") continue;
     const ids = [...(it.job_ids || []), ...(it.terminal_job_ids || [])];
-    if (counted(ids)) continue;
+    const running = swarmPendingStatusOf(it) === "running";
+    // One job of the pill can have its result while another one still runs.
+    const open = running && ids.some((id) => !seen.has(id) && !id.startsWith("local-swarm-"));
+    if (counted(ids) && !open) continue;
     ids.forEach((id) => seen.add(id));
-    steps.push({ kind: "run_swarm", target: it.objective || "", running: swarmPendingStatusOf(it) === "running" });
+    steps.push({ kind: "run_swarm", target: it.objective || "", running });
   }
   return steps;
 }

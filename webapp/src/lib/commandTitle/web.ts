@@ -7,7 +7,8 @@ export function host(url: string): string {
   const address = url.replace(/^[A-Za-z0-9+.-]+:\/\//, "").split(/[/?#]/, 1)[0];
   const full = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   // `[::1]:8080` has its colons in brackets.
-  const plain = full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0];
+  const plain = (full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0].replace(/\.+$/, ""))
+    .replace(/^::ffff:/, "");
   if (!plain || /[$`{]/.test(full)) return "a web page";
   const local = ["localhost", "0.0.0.0"].includes(plain) || /^(?=.*:)[0:]*1?$/.test(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
@@ -113,7 +114,8 @@ export function gh(args: readonly string[], a: Args): Step[] {
 
 /** Does a GraphQL text have the keyword `mutation`? A text in quotes does not count. */
 function mutates(query: string): boolean {
-  return query.split('"').some((part, i) => i % 2 === 0 && /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(part));
+  const code = query.replace(/"(?:\\[^]|[^"\\])*("|$)/g, "  ");
+  return /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(code);
 }
 
 function githubApi(all: readonly string[], args: readonly string[]): Step {

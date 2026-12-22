@@ -29,6 +29,9 @@ export function tests(prog: string, args: readonly string[]): Step {
   const a = parse(prog, args);
   // `mocha -u` has a value: it is not an update of snapshots.
   const updates = (a.has("-u") && a.value("-u") === undefined) || args.some((w) => w.startsWith("--update"));
+  const lists = a.has("--collect-only", "--co", "--listTests", "--list", "--show-only")
+    || (prog === "ctest" && a.has("-N")) || (prog === "vitest" && a.words[0] === "list");
+  if (lists) return read("test", "Listed", "Listing", "the tests");
   if (updates || (prog === "playwright" && a.words[0] !== "test")) return raw(prog, args);
   return ranTests(a.sure ? testFiles(a.words) : undefined);
 }
@@ -66,7 +69,7 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
       const all = (starts: string[]) => goals.every((g) => starts.some((s) => g.startsWith(s)));
       if (goals.every((g) => !g.includes(":")) && all(["build", "assemble", "compile", "package", "all"])) return built("the app");
-      return all(["test", "check", "verify"]) ? ranTests() : raw(prog, args);
+      return goals.every((g) => g.startsWith("test") || g === "check" || g === "verify") ? ranTests() : raw(prog, args);
     }
   }
 }
@@ -80,6 +83,8 @@ export function assigns(w: string): boolean {
 
 /** The version part of `pkg@latest` says nothing. */
 function packageName(given: string): string {
+  // `npx ./tools/@scope/x.js`: a path has no version.
+  if (given.includes("/") && !given.startsWith("@")) return given.slice(given.lastIndexOf("/") + 1);
   // `requests==2.31`, `rich[all]>=13`
   const end = given.search(/[=<>~![;]/);
   const p = end > 0 ? given.slice(0, end) : given;
@@ -153,9 +158,13 @@ function packages(prog: string, rest: readonly string[]): string {
   const python = ["pip", "pip3", "uv", "poetry", "pipx"].includes(prog);
   const a = parse(prog === "cargo" ? "cargo install" : python ? "pip install" : "npm install", rest);
   if (!a.sure) return "packages";
+  // `brew install python@3.12` names the formula. `go get a.org/x/tools@v1` has a path.
+  const paths = prog === "go" || prog === "brew";
+  const short = (w: string) =>
+    prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0] : w);
   const all = a.words
-    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && !w.includes("/")))
-    .map((w) => clip(packageName(w), LONG))
+    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/"))))
+    .map((w) => clip(short(w), LONG))
     .filter((w) => w);
   return list(all, "packages");
 }
@@ -229,6 +238,10 @@ function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
 
 /** The value of the first of `names` in `rest`: `-p x`, `-px`, `--package x`, `--package=x`. */
 function valueOf(rest: readonly string[], names: string[], none: string): string {
+  return firstValue(rest, names) || none;
+}
+
+function firstValue(rest: readonly string[], names: string[]): string {
   const end = rest.indexOf("--");
   const upTo = end < 0 ? rest.length : end;
   for (let i = 0; i < upTo; i++) {
@@ -244,7 +257,7 @@ function valueOf(rest: readonly string[], names: string[], none: string): string
       }
     }
   }
-  return none;
+  return "";
 }
 
 /** What cargo, go and rustup have of their own. */
@@ -345,8 +358,8 @@ function pythonModule(prog: string, args: readonly string[], a: Args, nested: Ne
     case "unittest": return [ranTests()];
     case "json.tool": {
       const files = rest.filter((w) => (w === "-" || !w.startsWith("-")) && !digits(w));
-      if (files.length < 3 && files[files.length - 1] === "-") files.pop();
-      return [files.length === 2 ? wrote(files[1]) : read("read", "Read", "Reading", names(files, "JSON"))];
+      if (files.length === 2 && files[1] !== "-") return [wrote(files[1])];
+      return [read("read", "Read", "Reading", names(files.filter((f) => f !== "-"), "JSON"))];
     }
     case "http.server": return [write("web", "Served", "Serving", "a folder")];
     case "venv": case "virtualenv": return [write("package", "Made", "Making", "a Python environment")];

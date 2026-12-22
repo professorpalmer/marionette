@@ -73,11 +73,11 @@ function afterPart(c: readonly string[], from: number, end: string): number {
 export function awkWrites(code: string): boolean {
   // The code with no spaces and with `"` for each text in quotes. A `"` in a regular expression
   // or in a comment starts no text, so then the texts stay.
-  const c = Array.from(code).filter((x) => !isSpace(x));
+  const c = Array.from(code);
   const texts = !c.includes("/") && !c.includes("#");
   let bare = "";
   for (let i = 0; i < c.length; i++) {
-    bare += c[i];
+    if (!isSpace(c[i])) bare += c[i];
     if (!texts || c[i] !== '"') continue;
     i += 1;
     while (i < c.length && c[i] !== '"') i += c[i] === "\\" ? 2 : 1;

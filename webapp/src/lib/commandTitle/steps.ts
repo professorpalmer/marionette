@@ -99,8 +99,9 @@ export function quote(text: string): string | null {
   return s ? `“${s}”` : null;
 }
 
-export function lastPart(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
+/** Is it a Windows path? */
+export function isDrive(path: string): boolean {
+  return /^[^\\/]:\\/.test(path);
 }
 
 export function digits(s: string): boolean {
@@ -121,7 +122,9 @@ export function any(args: readonly string[], names: readonly string[]): boolean 
 
 /** The last part of a path. A saved tool result (`toolu_...txt`) has no useful name. */
 export function name(path: string): string {
-  const p = trimEndOf(path, "/");
+  // `C:\\Users\\me\\notes.txt`
+  const slash = isDrive(path) ? "\\" : "/";
+  const p = trimEndOf(path, slash);
   switch (p) {
     case "": return "/";
     case ".": case "./.": case "$PWD": return "this folder";
@@ -130,8 +133,7 @@ export function name(path: string): string {
     case "{}": return "files that match";
     case "*": case "**": case "./*": case "./**": return "everything here";
   }
-  // `C:\\Users\\me\\notes.txt`
-  const cut = p.lastIndexOf(/^[^\\/]:\\/.test(p) ? "\\" : "/");
+  const cut = p.lastIndexOf(slash);
   const last = p.slice(cut + 1);
   const folder = p.slice(0, Math.max(0, cut));
   if (last === ".") return name(folder);

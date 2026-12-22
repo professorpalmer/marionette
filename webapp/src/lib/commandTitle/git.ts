@@ -61,10 +61,7 @@ export function git(
   const a = parse(key, args);
   // `--abort` and `--dry-run` are not in `options.json`: they change what the words mean.
   if (known(key) && !a.sure) return [raw("git", all)];
-  const word = (none: string) => {
-    const w = clip(a.words[0] ?? "", LONG);
-    return !w || w.startsWith("$") || w.startsWith("`") ? none : w;
-  };
+  const word = (none: string) => named(a.words[0] ?? "") ?? none;
   const g: Git = { sub, args, a, word };
   const step = simpleStep(g, heredoc, searched) ?? branchStep(g) ?? refStep(g) ?? raw("git", all);
   return SHOWS.includes(sub) ? [step, ...outputs(args)] : [step];
@@ -124,7 +121,11 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
     case "cherry-pick":
       return args.some((w) => w.startsWith("--") && w !== "--no-commit") ? null : did("Copied", "Copying", "a commit");
     case "clean": return gone("files that git does not know");
-    case "rm": return gone(names(a.words, "files"));
+    case "rm":
+      // `--cached`: the file stays on the disk.
+      return a.has("--cached")
+        ? did("Untracked", "Untracking", names(a.words, "files"))
+        : gone(names(a.words, "files"));
     case "submodule":
       return !args.length || args[0] === "status" ? saw("Checked", "Checking", "submodules") : null;
     case "apply":
@@ -146,7 +147,7 @@ function refs(words: readonly string[]): string | null {
 /** Null for a variable: it has no name before the shell runs. */
 function named(word: string): string | null {
   const w = clip(word, LONG);
-  return w && !w.includes("$") ? w : null;
+  return w && !word.includes("$") ? w : null;
 }
 
 function goneRef(kind: string, many: string, a: Args): Step {
@@ -163,7 +164,6 @@ function madeRef(kind: string, word: string): Step {
 function branchStep({ sub, args, a, word }: Git): Step | null {
   switch (sub) {
     case "push": {
-      const to = a.words[1] === undefined ? undefined : trimStartOf(a.words[1], "+");
       const sent = a.words.slice(1);
       // `:old` and `+:old` delete the branch `old`.
       const empty = sent.filter((w) => /^\+*:/.test(w)).length;
@@ -172,9 +172,9 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
         return gone(`${old} on the remote`);
       }
       if (empty > 0) return null;
-      const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || a.words[1]?.startsWith("+");
-      const branch = to?.slice(to.lastIndexOf(":") + 1);
-      const object = branch === undefined || branch.includes("$") ? "" : `to ${clip(branch, LONG)}`;
+      const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || sent.some((w) => w.startsWith("+"));
+      const to = refs(sent.map((w) => trimStartOf(w, "+")).map((w) => w.slice(w.lastIndexOf(":") + 1)));
+      const object = to ? `to ${to}` : "";
       return force ? did("Force pushed", "Force pushing", object) : did("Pushed", "Pushing", object);
     }
     case "checkout": case "switch": {
@@ -185,9 +185,11 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       const files = args.indexOf("--");
       if (files >= 0) return did("Restored", "Restoring", names(args.slice(files + 1), "files"));
       const restores = a.has("-p", "--patch") || (a.words.length === 1 && a.words[0] === ".");
-      return restores
-        ? did("Restored", "Restoring", names(a.words, "files"))
-        : did("Checked out", "Checking out", refs(a.words) ?? (a.words.length > 1 ? "files" : "a branch"));
+      if (restores) return did("Restored", "Restoring", names(a.words, "files"));
+      // `git checkout main src/a.rs`
+      return a.words.length > 1
+        ? did("Restored", "Restoring", "files")
+        : did("Checked out", "Checking out", word("a branch"));
     }
     case "branch":
       if (a.has("-d", "-D", "--delete")) return goneRef("branch", "branches", a);

@@ -89,6 +89,8 @@
   "du": {"on": "AaHLPcghkmnrsxlS0b", "val": "BdItX", "long": ["all", "human-readable", "summarize", "total", "apparent-size", "one-file-system", "dereference", "bytes", "si"], "longVal": ["max-depth", "exclude", "threshold", "block-size", "exclude-from", "time"]},
 
   "kill": {"on": "lL", "val": "sn", "longVal": ["signal"]},
+  "psql": {"on": "AbeEHLlnNqStwWxX10z", "val": "cdfFhoPpRTUv", "long": ["echo-all", "echo-errors", "echo-queries", "expanded", "no-align", "html", "no-password", "no-psqlrc", "no-readline", "quiet", "single-transaction", "tuples-only", "csv", "list", "password"], "longVal": ["command", "dbname", "field-separator", "file", "host", "output", "port", "pset", "record-separator", "set", "table-attr", "username", "variable"], "out": ["-o", "--output"]},
+  "mysql": {"on": "ABCGHNEnqrstvw", "val": "DehPSu", "maybe": "p", "long": ["batch", "silent", "raw", "skip-column-names", "table", "vertical", "xml", "html", "quick", "force", "compress", "password", "no-auto-rehash", "verbose"], "longVal": ["database", "execute", "host", "port", "socket", "user", "default-character-set", "protocol", "defaults-file", "defaults-extra-file", "ssl-mode"]},
   "locate": {"on": "iqcr0", "val": "nld", "long": ["ignore-case", "count", "basename", "regex", "existing"], "longVal": ["limit"]},
   "pkill": {"on": "aFfILilnoqvx", "val": "GPUgtu", "long": ["full", "exact", "newest", "oldest", "ignore-case", "echo"], "longVal": ["signal", "parent", "euid", "uid", "terminal", "older"]},
   "killall": {"on": "eIgiqrvwdlmsz", "val": "ucto", "long": ["exact", "ignore-case", "interactive", "quiet", "regexp", "verbose", "wait"], "longVal": ["signal", "user"]},

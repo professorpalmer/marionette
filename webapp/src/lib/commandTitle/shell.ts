@@ -267,7 +267,10 @@ class Shell {
       this.i += 1;
       let to = this.i + 1;
       while (this.s[to] === " " || this.s[to] === "\t") to += 1;
-      if (c === "<" || /^[0-9-]$/.test(this.s[to] ?? "")) target = "number";
+      let word = "";
+      while (to < this.s.length && !isBlank(this.s[to]) && !";|&()<>".includes(this.s[to])) word += this.s[to++];
+      // `>&2`, `>&-` and `>&2-`. But `>&2.log` is a file.
+      if (c === "<" || /^([0-9]+-?|-)$/.test(word)) target = "number";
     }
     this.target = target;
   }

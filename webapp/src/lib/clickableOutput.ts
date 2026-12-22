@@ -17,7 +17,18 @@ export type ClickableSegment =
   | { kind: "spill"; text: string; uri: string }
   | { kind: "file"; text: string; path: string };
 
-const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]]+[^\s<>"'`)\].,;:!?]/g;
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\]]+/g;
+
+/** The address with no period and no `)` of the text around it. `Foo_(bar)` keeps its own `)`. */
+function trimUrl(url: string): string {
+  let end = url.length;
+  for (;;) {
+    const c = url[end - 1];
+    const open = c === ")" && url.slice(0, end).split("(").length < url.slice(0, end).split(")").length;
+    if (!open && !(c && ".,;:!?".includes(c))) return url.slice(0, end);
+    end -= 1;
+  }
+}
 // The period at the end of a sentence is not a part of the address.
 const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g;
 
@@ -101,7 +112,7 @@ function collectSpans(line: string): Span[] {
   URL_IN_TEXT.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = URL_IN_TEXT.exec(line)) !== null) {
-    const text = m[0];
+    const text = trimUrl(m[0]);
     if (!isExternalUrl(text)) continue;
     spans.push({ start: m.index, end: m.index + text.length, kind: "url", text });
   }
@@ -121,6 +132,8 @@ function collectSpans(line: string): Span[] {
   while ((m = PATH_IN_TEXT.exec(line)) !== null) {
     const text = m[0];
     if (!pathCandidateValid(text)) continue;
+    // `me@example.com` is an address, not a file.
+    if (line[m.index - 1] === "@") continue;
     // Skip overlaps with URLs / spills (e.g. example.com/foo.py inside a URL).
     const start = m.index;
     const end = start + text.length;
