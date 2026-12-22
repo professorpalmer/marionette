@@ -27,6 +27,8 @@ export type Step = {
   object: string;
   /** It changes files, processes, packages or a remote. */
   writes: boolean;
+  /** It is the command as it is: the table cannot read it with certainty. */
+  raw?: true;
 };
 
 export function read(kind: CommandKind, past: string, now: string, object: string): Step {
@@ -46,7 +48,7 @@ export function wrote(file: string): Step {
  * that changes something, so it always shows.
  */
 export function raw(prog: string, args: readonly string[]): Step {
-  return write("script", "Ran", "Running", clip([prog, ...args].join(" "), 60));
+  return { ...write("script", "Ran", "Running", clip([prog, ...args].join(" "), 60)), raw: true };
 }
 
 // ---- text ------------------------------------------------------------------
@@ -55,7 +57,7 @@ export function raw(prog: string, args: readonly string[]): Step {
 export const LONG = 34;
 
 // `\s` and `trim()` do not agree with the native client on U+0085 and U+FEFF.
-const SPACE = /\p{White_Space}/u;
+const SPACE = /^\p{White_Space}$/u;
 const NOT_SPACE = /\P{White_Space}+/gu;
 const ALPHANUMERIC = /^[\p{Alphabetic}\p{N}]+$/u;
 
@@ -124,26 +126,26 @@ export function name(path: string): string {
     case "..": return "the folder above";
     case "~": case "$HOME": return "home";
     case "{}": return "files that match";
-    case "*": case "**": case "./*": return "everything here";
-    case "/dev/fd": return "some output";
+    case "*": case "**": case "./*": case "./**": return "everything here";
   }
   const last = lastPart(p);
   const folder = p.slice(0, Math.max(0, p.lastIndexOf("/")));
   if (last === ".") return name(folder);
   if (last === "..") return "a folder";
   // A variable or a substitution has no name before the shell runs.
-  if (last.includes("$") || p.includes("`") || p.includes("$(")) return "a file";
+  if (last.includes("$") || p.includes("$(")) return "a file";
   if (last.startsWith("*.") && ALPHANUMERIC.test(last.slice(2))) return `${last.slice(1)} files`;
-  if (last.startsWith("toolu_") || last.startsWith("call_")) return "a saved result";
+  if (/^(toolu_|call_).*[0-9]/s.test(last)) return "a saved result";
   if (last === "*" || last === "**") {
-    const parent = trimEndOf(folder, "*/");
+    const parent = folder.replace(/(^|\/)\*\*?(\/\*\*?)*$/, "");
     return parent || p.startsWith("/") ? `everything in ${name(parent)}` : "everything here";
   }
-  return clip(last, LONG);
+  return clip(last, LONG) || "a file";
 }
 
 /** "a", "a and b", "a +2 more". `none` when there is nothing. */
-export function list(all: readonly string[], none: string): string {
+export function list(given: readonly string[], none: string): string {
+  const all = [...new Set(given)].filter((w) => w);
   if (all.length === 0) return none;
   if (all.length === 1) return all[0];
   if (all.length === 2) return `${all[0]} and ${all[1]}`;
@@ -154,5 +156,5 @@ export function names(paths: readonly string[], none: string): string {
   const all = paths.map(name);
   const saved = all.filter((n) => n === "a saved result").length;
   if (saved > 1 && saved === all.length) return `${saved} saved results`;
-  return list([...new Set(all)], none);
+  return list(all, none);
 }

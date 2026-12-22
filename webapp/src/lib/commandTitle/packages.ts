@@ -27,15 +27,16 @@ const checkedPackages = (what = "packages") => read("package", "Checked", "Check
 
 export function tests(prog: string, args: readonly string[]): Step {
   const a = parse(prog, args);
-  // `mocha -u` is not an update of snapshots.
-  const updates = args.some((w) => (w === "-u" && prog !== "mocha") || w.startsWith("--update"));
+  // `mocha -u` has a value: it is not an update of snapshots.
+  const updates = (a.has("-u") && a.value("-u") === undefined) || args.some((w) => w.startsWith("--update"));
   if (updates || (prog === "playwright" && a.words[0] !== "test")) return raw(prog, args);
   return ranTests(a.sure ? testFiles(a.words) : undefined);
 }
 
 function bunTests(rest: readonly string[]): Step {
-  if (any(rest, ["-u", "--update-snapshots"])) return raw("bun test", rest);
-  return ranTests(rest.some((w) => w.startsWith("-")) ? undefined : testFiles(rest));
+  const a = parse("bun test", rest);
+  if (a.has("-u") || rest.some((w) => w.startsWith("--update"))) return raw("bun test", rest);
+  return ranTests(a.sure ? testFiles(a.words) : undefined);
 }
 
 // ---- builds ----------------------------------------------------------------
@@ -44,11 +45,9 @@ const built = (what: string) => write("build", "Built", "Building", what);
 
 /** A build tool: the names of what it makes decide. */
 export function build(prog: string, args: readonly string[], a: Args): Step {
-  if (any(args, ["--version", "-version"])) return read("machine", "Checked", "Checking", `the ${prog} version`);
   switch (prog) {
     case "make": case "gmake": {
       const targets = a.words.filter((w) => !w.includes("="));
-      if (a.has("-n", "--dry-run", "--just-print", "--recon")) return raw(prog, args);
       return targets.length ? write("build", "Ran", "Running", clip(`make ${targets.join(" ")}`, LONG)) : built("the project");
     }
     case "cmake": return any(args, ["-E", "-P", "--install", "--open"]) ? raw(prog, args) : built("the project");
@@ -90,7 +89,7 @@ function packageName(given: string): string {
 
 /** A script of `package.json`. */
 function packageScript(script: string, rest: readonly string[]): Step {
-  const plain = !rest.some((w) => w === "-u" || w === "-w" || /^--(fix|write|update)/.test(w));
+  const plain = !rest.some((w) => w === "-u" || /^--(fix|write|update)/.test(w));
   if (script === "build") return built("the app");
   if (plain && ["test", "tests", "test:unit", "test:ci"].includes(script)) return ranTests();
   if (plain && ["lint", "typecheck", "type-check", "check", "tsc", "format:check"].includes(script)) return checkedCode();
@@ -121,11 +120,7 @@ export function tool(prog: string, given: readonly string[], nested: Nested): St
   const sub = a.words[0] ?? "";
   const rest = a.words.length ? a.rest.slice(1) : [];
   const call: Call = { prog, args, a, sub, rest };
-  const version = (a.has("--version", "-V") && !a.words.length)
-    || (sub === "version" && !rest.length)
-    || sub === "--version"
-    || (prog === "pnpm" && !sub && a.has("-v"));
-  if (version) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
+  if (sub === "version" && !rest.length) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
   const own = prog === "cargo" || prog === "go" || prog === "rustup"
     ? compiled(call)
     : runs(call, nested) ?? (NODE.includes(prog) ? node(call, nested) : null) ?? (prog === "uv" ? uv(call, nested) : null);
@@ -135,7 +130,7 @@ export function tool(prog: string, given: readonly string[], nested: Nested): St
 
 /** Steps that all package managers have in common. */
 function manage({ prog, args, sub, rest }: Call): Step {
-  if (any(rest, ["--dry-run"]) || (["brew", "cargo"].includes(prog) && any(rest, ["-n"]))) return raw(prog, args);
+  if (["brew", "cargo"].includes(prog) && rest.includes("-n")) return raw(prog, args);
   const change = (past: string, now: string) => write("package", past, now, packages(prog, rest));
   switch (sub) {
     case "install": case "i": case "add": case "in": case "reinstall": return change("Installed", "Installing");
@@ -219,8 +214,11 @@ function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
       if (rest[0] === "list" || rest[0] === "dir") return [checkedPackages()];
       if (rest[0] === "run") return tool("uvx", rest.slice(1), nested);
       return ["install", "uninstall", "upgrade"].includes(rest[0]) ? tool("pip", rest, nested) : [raw(prog, args)];
-    case "sync": return [write("package", "Installed", "Installing", "packages")];
-    case "lock": return [write("package", "Updated", "Updating", "the lock file")];
+    case "sync": case "lock":
+      if (any(rest, ["--check", "--locked", "--check-exists"])) return [raw(prog, args)];
+      return [sub === "lock"
+        ? write("package", "Updated", "Updating", "the lock file")
+        : write("package", "Installed", "Installing", "packages")];
     case "venv": return [write("package", "Made", "Making", "a Python environment")];
     case "python": return ["list", "find", "dir"].includes(rest[0]) ? [checkedPackages("Python versions")] : null;
     case "build": return [built("the package")];
@@ -237,7 +235,7 @@ function valueOf(rest: readonly string[], names: string[], none: string): string
       if (!rest[i].startsWith(n)) continue;
       const after = rest[i].slice(n.length);
       if (after === "") {
-        if (rest[i + 1] !== undefined) return clip(rest[i + 1], LONG);
+        if (i + 1 < upTo) return clip(rest[i + 1], LONG);
       } else if (!n.startsWith("--")) {
         return clip(trimStartOf(after, "="), LONG);
       } else if (after.startsWith("=")) {
@@ -301,9 +299,10 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
   const own = swiftOrDeno(prog, first, args);
   if (own) return own;
   const a = parse(key, args);
-  if ((known(key) && !a.sure) || (key === "swift" && first.startsWith("-") && first !== "--version")) return [raw(prog, args)];
-  if (!a.words.length && (a.has("--version", "-V") || (prog === "node" && a.has("-v")))) {
-    return [read("machine", "Checked", "Checking", `the ${lang} version`)];
+  if ((known(key) && !a.sure) || (key === "swift" && first.startsWith("-"))) return [raw(prog, args)];
+  if (key === "php" && a.has("-f")) {
+    const file = a.value("-f") ?? a.rest[0];
+    return [file === undefined ? raw(prog, args) : write("script", "Ran", "Running", name(file))];
   }
   if (a.has("--test")) return [ranTests(testFiles(a.words))];
   if (key === "python" && a.has("-m")) return pythonModule(prog, args, a, nested);
@@ -326,6 +325,7 @@ function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[]
   if (sub === "lint" && !args.includes("--fix")) return [checkedCode()];
   if (sub === "run") {
     const r = parse("deno", args.slice(1));
+    if (r.sure && r.words[0] === "-") return [write("script", "Ran", "Running", "some JavaScript")];
     return [r.sure && r.words.length ? write("script", "Ran", "Running", name(r.words[0])) : raw(prog, args)];
   }
   const others = ["fmt", "lint", "task", "install", "add", "compile", "eval", "cache", "bundle", "publish", "upgrade"];
@@ -342,7 +342,7 @@ function pythonModule(prog: string, args: readonly string[], a: Args, nested: Ne
     case "unittest": return [ranTests()];
     case "json.tool": {
       const files = rest.filter((w) => (w === "-" || !w.startsWith("-")) && !digits(w));
-      if (files.length === 1 && files[0] === "-") files.pop();
+      if (files.length < 3 && files[files.length - 1] === "-") files.pop();
       return [files.length === 2 ? wrote(files[1]) : read("read", "Read", "Reading", names(files, "JSON"))];
     }
     case "http.server": return [write("web", "Served", "Serving", "a folder")];

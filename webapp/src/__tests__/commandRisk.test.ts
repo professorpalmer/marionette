@@ -25,6 +25,12 @@ describe("commandRisk", () => {
     "pip install pytest",
     "kill -9 123",
     "sudo ls",
+    "sleep 1 & rm -rf build",
+    "ls | xargs -n 1 rm",
+    "sed --in-place 's/a/b/' x.py",
+    "go env -w GOFLAGS=x",
+    "git bisect reset",
+    "[[ -f a ]] && rm a",
   ])("needs a confirm for %s", (cmd) => {
     expect(commandRisk(cmd)).toBe("write");
   });
@@ -39,6 +45,9 @@ describe("commandRisk", () => {
     "echo \"x > y\"",
     "cat a.txt 2>/dev/null",
     "npm test",
+    "npm run build",
+    "python train.py --epochs 3",
+    "ls > \"/dev/null\"",
     "find . -name '*.py'",
     "",
   ])("runs at once for %s", (cmd) => {

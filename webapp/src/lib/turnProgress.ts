@@ -46,7 +46,7 @@ export function normalizeToolKind(kind: string): string {
   if (!k) return "";
   if (k.endsWith("ToolCall")) k = k.slice(0, -"ToolCall".length);
   k = k
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z])([A-Z][a-z])|([a-z0-9])([A-Z])/g, "$1$3_$2$4")
     .toLowerCase()
     .replace(/-/g, "_")
     .replace(/\s+/g, "_")
@@ -66,7 +66,7 @@ export function normalizeToolKind(kind: string): string {
 
 /** Cursor-style row label for a tool card (Read / Grep / Run / Query wiki). */
 export function toolRowLabel(kind: string): string {
-  const k = normalizeToolKind(kind) || (kind || "").toLowerCase().replace(/-/g, "_").trim();
+  const k = normalizeToolKind(kind);
   const known: Record<string, string> = {
     read_file: "Read",
     read: "Read",
@@ -445,7 +445,6 @@ const TOOL_VERBS: Record<string, ToolVerbs> = {
   run_terminal: { past: "Ran", live: "Running" },
   execute: { past: "Ran", live: "Running" },
   shell: { past: "Ran", live: "Running" },
-  wiki: { past: "Queried wiki", live: "Querying wiki" },
   web_fetch: { past: "Fetched", live: "Fetching" },
   fetch: { past: "Fetched", live: "Fetching" },
   mcp: { past: "Called", live: "Calling" },

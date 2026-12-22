@@ -13,6 +13,7 @@
  * - A program that the table does not know gives "Ran <program>". The title never guesses.
  * - `commandTitle/options.json` lists the options of each program. A step with an option that it
  *   does not list shows as it is: "Ran sort --what x". It counts as a step that changes something.
+ * - A command with rare shell syntax (`case`, `[[`, arrays) shows as it is too.
  *
  * The native client has the same rules, and the same two files: `options.json` and
  * `commandTitle.vectors.json`, which holds the examples. Change the rules and the files in both.
@@ -35,6 +36,8 @@ export type ToolTitle = { past: string; now: string; object: string };
 
 /** How many steps a title names, when no more of them change something. */
 const SHOWN = 2;
+/** A longer text (in UTF-8 bytes) has no title: a script of this size needs more than one line. */
+const LONGEST = 50_000;
 
 /** The whole title on one line. */
 export function commandTitleText(title: CommandTitle): string {
@@ -45,7 +48,7 @@ export function commandTitleText(title: CommandTitle): string {
 export function toolTitle(name: string): ToolTitle | null {
   const t = (past: string, now: string, object: string): ToolTitle => ({ past, now, object });
   switch (name) {
-    case "query_wiki": case "search_wiki": return t("Asked", "Asking", "the wiki");
+    case "query_wiki": case "search_wiki": case "wiki": return t("Asked", "Asking", "the wiki");
     case "search_tools": return t("Looked for", "Looking for", "a tool");
     case "run_ipython": return t("Ran", "Running", "some Python");
     case "view_image": return t("Looked at", "Looking at", "an image");
@@ -61,6 +64,7 @@ export function toolTitle(name: string): ToolTitle | null {
     case "relocate_session": return t("Moved", "Moving", "the session");
     case "memory": return t("Used", "Using", "memory");
     case "codegraph_search": case "codegraph_context": case "codegraph_affected": case "codegraph":
+    case "search_codegraph":
       return t("Searched", "Searching", "the code graph");
     case "open_project": return t("Opened", "Opening", "a project");
     case "todo": case "todowrite": case "todo_write": return t("Updated", "Updating", "the plan");
@@ -83,6 +87,7 @@ export function commandTitle(command: string, running: boolean): CommandTitle | 
   if (whole.startsWith(batch) && whole.endsWith(")")) {
     return { kind: "script", verb: running ? "Running" : "Ran", rest: whole.slice(batch.length, -1) };
   }
+  if (command.length > LONGEST || new TextEncoder().encode(command).length > LONGEST) return null;
   const found: Step[] = [];
   const seen = new Set<string>();
   for (const step of run(command, 0)) {

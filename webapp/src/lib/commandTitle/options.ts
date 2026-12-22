@@ -100,6 +100,13 @@ export function parse(name: string, args: readonly string[]): Args {
       a.rest = args.slice(i);
       break;
     }
+    // `--eval=code`
+    const eq = w.indexOf("=");
+    if (eq > 0 && spec.last?.includes(w.slice(0, eq))) {
+      a.opts.push({ name: w.slice(0, eq), value: w.slice(eq + 1) });
+      a.rest = args.slice(i);
+      break;
+    }
     i = w.startsWith("--") ? long(spec, a, w, args, i) : letters(spec, a, w, args, i);
   }
   a.outs = a.values(...(spec.out ?? [])).filter((v) => v !== "-" && !v.startsWith("/dev/"));

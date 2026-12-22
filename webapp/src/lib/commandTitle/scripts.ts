@@ -2,14 +2,13 @@
 import { isSpace } from "./steps";
 
 const DIGIT = /^[0-9]$/;
-const WORD = /^[A-Za-z0-9_]$/;
 
 /**
  * Can this `sed` text write a file or run a program? It reads the commands one by one, and each
  * thing that it does not know is a yes. So a yes can be wrong, a no cannot.
  */
 export function sedWrites(code: string): boolean {
-  const c = withoutVariables(code);
+  const c = Array.from(code);
   const lineEnd = (from: number) => {
     const end = c.indexOf("\n", from);
     return end < 0 ? c.length : end;
@@ -56,10 +55,11 @@ function address(c: readonly string[], from: number): number {
   while (i < c.length) {
     const x = c[i];
     if (DIGIT.test(x) || isSpace(x) || "$,+~!".includes(x)) i += 1;
-    else if (x === "/") i = afterPart(c, i + 1, "/");
-    else if (x === "\\" && i + 1 < c.length) i = afterPart(c, i + 2, c[i + 1]);
-    else if ((x === "I" || x === "M") && c[i - 1] === "/") i += 1;
-    else break;
+    else if (x === "/" || (x === "\\" && i + 1 < c.length)) {
+      const start = x === "/" ? i : i + 1;
+      i = afterPart(c, start + 1, c[start]);
+      while (c[i] === "I" || c[i] === "M") i += 1;
+    } else break;
   }
   return i;
 }
@@ -71,38 +71,12 @@ function afterPart(c: readonly string[], from: number, end: string): number {
   return Math.min(i + 1, c.length);
 }
 
-/**
- * The text with `1` for `${name}` and `$name`. A name that starts with a letter of a command that
- * writes stays: `$w out` is such a command.
- */
-function withoutVariables(code: string): string[] {
-  const c = Array.from(code);
-  const out: string[] = [];
-  let i = 0;
-  while (i < c.length) {
-    const next = c[i + 1] ?? "";
-    if (c[i] === "$" && next === "{" && c.includes("}", i)) {
-      i = afterPart(c, i, "}");
-      out.push("1");
-    } else if (c[i] === "$" && WORD.test(next) && !"wWse".includes(next) && WORD.test(c[i + 2] ?? "")) {
-      i += 1;
-      while (i < c.length && WORD.test(c[i])) i += 1;
-      out.push("1");
-    } else {
-      out.push(c[i]);
-      i += 1;
-    }
-  }
-  return out;
-}
-
 /** Can this `awk` text write a file or start a program? A yes can be wrong, a no cannot. */
 export function awkWrites(code: string): boolean {
   // The code with no spaces and with `"` for each text in quotes. A `"` in a regular expression
   // starts no text, so then the texts stay.
   const c = Array.from(code).filter((x) => !isSpace(x));
-  const tight = c.join("");
-  const texts = !['/"', '^"', '["', '\\"/', '|"/', '("', '"/'].some((p) => tight.includes(p));
+  const texts = !c.includes("/");
   let bare = "";
   for (let i = 0; i < c.length; i++) {
     bare += c[i];

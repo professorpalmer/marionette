@@ -40,8 +40,6 @@ describe("commandTitle", () => {
       "echo \"a $(\n@\nRM\n) b\"",
       "f() {\n@\nRM\n}",
       "while read l; do\n@\nRM\ndone < in",
-      "case $x in\na|b)\n@\nRM ;;\nesac",
-      "cat <(\n@\nRM\n)",
       "time { @\nRM\n}",
       "ls $(@\nRM\n) > out",
       "bash <<EOF\n@\nRM\nEOF",
@@ -55,15 +53,11 @@ describe("commandTitle", () => {
       "echo 'it (is'",
       "x=$(date)",
       "for f in a b; do cat $f; done",
-      "case $y in c) ls;; *) pwd;; esac",
-      "[[ a > b && -n $c ]] && ls",
-      "echo $((1 << 2))",
+      "echo $((1 + 2))",
       "git commit -m \"$(cat <<'E'\nit's (\nE\n)\"",
       "cat <<'A' > f\nit's \" $( `\nA\n",
-      "list=(a 'b c')",
-      "echo \\\" # it's\n",
+      "echo \\\"",
       "cmd 2>&1 >/dev/null",
-      "diff <(ls a) <(ls b)",
       "sed -n 's/(//p' f",
     ];
     for (const place of places) {
@@ -73,6 +67,22 @@ describe("commandTitle", () => {
         expect(text(command), command).toContain("zzq");
       }
     }
+  });
+
+  // Rare syntax has no reader: the title is the command.
+  it.each([
+    "case $x in a) rm b;; esac",
+    "[[ a > b ]] && rm b",
+    "((a > b)); rm b",
+    "a=(b c); rm b",
+    "echo $'a'; rm b",
+    "echo `rm b`",
+    "diff <(ls a) <(rm b)",
+    "x=$(ls # it's )\nrm b)",
+    "echo ${x:-$(rm b)}",
+    "cat <<$'E'; rm b",
+  ])("shows rare syntax as it is: %s", (command) => {
+    expect(text(command)).toBe(`Ran ${command.replaceAll("\n", " ")}`);
   });
 
   it("gives some title or null for broken input", () => {
@@ -110,7 +120,7 @@ describe("commandTitle", () => {
     ["tar -xzf a.tgz", "Unpacked a.tgz"],
     ["ls 'src/**'", "Listed everything in src"],
     ["npm run", "Listed scripts"],
-    ["node --version", "Checked the JavaScript version"],
+    ["node --version", "Checked the node version"],
     ["git checkout -b topic", "Made branch topic"],
     ["gh api repos/x -X PATCH", "Changed GitHub"],
     ["make constructor", "Ran make constructor"],

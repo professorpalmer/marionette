@@ -11,7 +11,7 @@ export function host(url: string): string {
   if (!full || /[$`{]/.test(full)) return "a web page";
   const local = ["localhost", "0.0.0.0", "::1", "::"].includes(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
-  let shown = full;
+  let shown = plain;
   while (shown.startsWith("www.")) shown = shown.slice(4);
   return clip(shown, LONG);
 }
@@ -21,7 +21,6 @@ const CURL_BODY = ["-d", "--data", "--data-ascii", "--data-raw", "--data-binary"
 export function curl(args: readonly string[], a: Args): Step[] {
   // A file with options, or commands to the server, can do anything.
   if (a.has("-K", "--config", "-Q", "--quote")) return [raw("curl", args)];
-  if (a.has("-V", "--version") && !a.words.length) return [read("machine", "Checked", "Checking", "the curl version")];
   const to = host(a.value("--url") ?? a.words[0] ?? "");
   const method = a.values("-X", "--request").pop();
   const body = a.has(...CURL_BODY) && !a.has("-G", "--get");
@@ -38,12 +37,12 @@ export function curl(args: readonly string[], a: Args): Step[] {
 
 export function wget(args: readonly string[], a: Args): Step {
   const to = host(a.words[0] ?? "");
-  const reads = ["GET", "HEAD", "OPTIONS"].includes(a.value("--method")?.toUpperCase() ?? "");
+  const reads = ["GET", "HEAD", "OPTIONS"].includes(a.values("--method").pop()?.toUpperCase() ?? "");
   if (!reads && a.has("--post-data", "--post-file", "--method", "--body-data", "--body-file")) {
     return write("web", "Sent a request to", "Sending a request to", to);
   }
   if (a.has("-i", "--input-file", "-e")) return raw("wget", args);
-  const out = a.value("-O", "--output-document");
+  const out = a.values("-O", "--output-document").pop();
   const shows = a.has("--spider") || out === "-" || out?.startsWith("/dev/") === true;
   return shows ? read("web", "Fetched", "Fetching", to) : write("web", "Downloaded from", "Downloading from", to);
 }
@@ -92,7 +91,6 @@ const GITHUB_CHANGES = [
 export function gh(args: readonly string[], a: Args): Step[] {
   const noun = a.words[0] ?? "";
   const verb = a.words[1] ?? "";
-  if (a.has("--version") && !a.words.length) return [read("machine", "Checked", "Checking", "the gh version")];
   if (noun === "api") return [githubApi(args, a.rest.slice(1))];
   if (noun === "search" || noun === "status") return [read("web", "Checked", "Checking", "GitHub")];
   if (!Object.hasOwn(GITHUB, noun)) return [raw("gh", args)];

@@ -18,7 +18,8 @@ export type ClickableSegment =
   | { kind: "file"; text: string; path: string };
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]]+[^\s<>"'`)\].,;:!?]/g;
-const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+/g;
+// The period at the end of a sentence is not a part of the address.
+const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g;
 
 /**
  * Path-ish token with optional :line[:col], including stack-frame forms.

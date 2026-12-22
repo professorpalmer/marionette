@@ -60,7 +60,7 @@ export function git(
   const key = `git ${sub}`;
   const a = parse(key, args);
   // `--abort` and `--dry-run` are not in `options.json`: they change what the words mean.
-  if (known(key) ? !a.sure : args.includes("--dry-run")) return [raw("git", all)];
+  if (known(key) && !a.sure) return [raw("git", all)];
   const word = (none: string) => {
     const w = clip(a.words[0] ?? "", LONG);
     return !w || w.startsWith("$") || w.startsWith("`") ? none : w;
@@ -128,6 +128,7 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
     case "submodule":
       return !args.length || args[0] === "status" ? saw("Checked", "Checking", "submodules") : null;
     case "apply":
+      if (args.includes("--apply")) return null;
       return any(args, ["--check", "--stat", "--numstat", "--summary"])
         ? saw("Checked", "Checking", "a patch")
         : did("Applied", "Applying", "a patch");
@@ -137,8 +138,14 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
 }
 
 /** A branch and a tag show with their folder. */
-function allWords(a: Args): string {
-  return list(a.words.map((w) => clip(w, LONG)), "");
+function allWords(a: Args, none: string): string {
+  return list(a.words.map((w) => (/[$`]/.test(w) ? none : clip(w, LONG))), none);
+}
+
+function goneRef(kind: string, a: Args): Step {
+  const none = `a ${kind}`;
+  const all = allWords(a, none);
+  return gone(all === none ? none : `${kind} ${all}`);
 }
 
 /** Steps that move between branches or send them. */
@@ -146,10 +153,13 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
   switch (sub) {
     case "push": {
       const to = a.words[1] === undefined ? undefined : trimStartOf(a.words[1], "+");
-      if (a.has("-d", "--delete") || to?.startsWith(":")) {
-        const branches = a.words.slice(1).map((w) => clip(trimStartOf(w, ":"), LONG));
-        return gone(`${list(branches, "a branch")} on the remote`);
+      const refs = a.words.slice(1);
+      // `:old` and `+:old` delete the branch `old`.
+      const empty = refs.filter((w) => /^\+*:/.test(w)).length;
+      if (a.has("-d", "--delete") || (empty > 0 && empty === refs.length)) {
+        return gone(`${list(refs.map((w) => clip(trimStartOf(w, "+:"), LONG)), "a branch")} on the remote`);
       }
+      if (empty > 0) return null;
       const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || a.words[1]?.startsWith("+");
       const branch = to?.slice(to.lastIndexOf(":") + 1);
       const object = branch === undefined || branch.includes("$") ? "" : `to ${clip(branch, LONG)}`;
@@ -162,13 +172,13 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       // `git checkout -- file` puts the file back.
       const files = args.indexOf("--");
       if (files >= 0) return did("Restored", "Restoring", names(args.slice(files + 1), "files"));
-      const restores = a.has("-p") || (a.words.length === 1 && a.words[0] === ".");
+      const restores = a.has("-p", "--patch") || (a.words.length === 1 && a.words[0] === ".");
       return restores
         ? did("Restored", "Restoring", names(a.words, "files"))
-        : did("Checked out", "Checking out", names(a.words, "files"));
+        : did("Checked out", "Checking out", allWords(a, "a branch"));
     }
     case "branch":
-      if (a.has("-d", "-D", "--delete")) return gone(trim(`branch ${allWords(a)}`));
+      if (a.has("-d", "-D", "--delete")) return goneRef("branch", a);
       if (a.has("-m", "-M", "-c", "-C", "-u", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description")) {
         return did("Changed", "Changing", "branches");
       }
@@ -188,7 +198,7 @@ function refStep({ sub, a, word }: Git): Step | null {
         ? saw("Checked", "Checking", "git remotes")
         : did("Changed", "Changing", "git remotes");
     case "tag":
-      if (a.has("-d", "--delete")) return gone(trim(`tag ${allWords(a)}`));
+      if (a.has("-d", "--delete")) return goneRef("tag", a);
       return !a.words.length || a.has("-l", "--list", "-v", "--verify", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at")
         ? saw("Checked", "Checking", "tags")
         : did("Made", "Making", trim(`tag ${word("")}`));
@@ -210,7 +220,7 @@ function message(a: Args, heredoc: string | null): string | null {
   let text = a.value("-m", "--message") ?? null;
   if (text?.startsWith("$(")) {
     // `-m "$(cat <<'EOF' ...)"`: the first line of the text.
-    text = pipelines(trimEndOf(text.slice(2), ")"))[0]?.[0]?.heredoc ?? null;
+    text = pipelines(trimEndOf(text.slice(2), ")"))?.[0]?.[0]?.heredoc ?? null;
   } else if (text === null && a.value("-F", "--file") === "-") {
     text = heredoc;
   }
