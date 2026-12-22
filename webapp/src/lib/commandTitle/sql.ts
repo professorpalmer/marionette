@@ -49,14 +49,16 @@ const PSQL_READS = /^\\(d[A-Za-z+]*|l\+?|x|q|t|a|z|timing|pset|conninfo)$/;
 
 /** Does each statement of the text only read? A no can be wrong, a yes cannot. */
 function onlyReads(text: string): boolean {
-  // Names and texts in quotes do not count, and neither does a comment.
-  const code = text.replace(/'[^']*('|$)|"[^"]*("|$)|--[^\n]*(\n|$)|\/\*[^]*?(\*\/|$)/g, (m) =>
-    m.startsWith("--") ? "\n" : m.startsWith("/*") ? " " : " x ");
+  // Comments, `$$ text $$` and a second backslash command can hide a statement. `\\'` ends no text in
+  // one database and ends it in another one.
+  if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
+  // Names and texts in quotes do not count.
+  const code = text.replace(/'[^']*('|$)|"[^"]*("|$)/g, " x ");
   const lines = code.split("\n").map(trim);
   // `.tables` and `\d` are statements of one line.
   const own = lines.filter((l) => /^[.\\]/.test(l));
   const sql = lines.filter((l) => !/^[.\\]/.test(l)).join(" ");
-  const ownReads = own.every((l) => OWN_READS.includes(l.split(/\p{White_Space}/u, 1)[0]) || PSQL_READS.test(l.split(/\p{White_Space}/u, 1)[0]));
+  const ownReads = own.every((l) => l.split("\\").length < 3 && (OWN_READS.includes(l.split(/\p{White_Space}/u, 1)[0]) || PSQL_READS.test(l.split(/\p{White_Space}/u, 1)[0])));
   // `select 1 \\! touch x`: a backslash in a statement starts a command.
   return ownReads && !sql.includes("\\") && sql.split(";").every(statementReads);
 }

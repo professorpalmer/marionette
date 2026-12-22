@@ -36,8 +36,8 @@ export function curl(args: readonly string[], a: Args): Step[] {
 
 export function wget(args: readonly string[], a: Args): Step {
   const to = host(a.words[0] ?? "");
-  const reads = ["GET", "HEAD", "OPTIONS"].includes(a.values("--method").pop()?.toUpperCase() ?? "");
-  if (!reads && a.has("--post-data", "--post-file", "--method", "--body-data", "--body-file")) {
+  const reads = ["GET", "HEAD", "OPTIONS"].includes(a.values("--method").pop()?.toUpperCase() ?? "GET");
+  if (!reads || a.has("--post-data", "--post-file", "--body-data", "--body-file")) {
     return write("web", "Sent a request to", "Sending a request to", to);
   }
   if (a.has("-i", "--input-file", "-e")) return raw("wget", args);
@@ -113,7 +113,7 @@ export function gh(args: readonly string[], a: Args): Step[] {
 /** Can a GraphQL text change something? A yes can be wrong, a no cannot. */
 function mutates(query: string): boolean {
   if (query.includes('"""')) return true;
-  const code = query.split("$mutation").join("$").replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n]*/g, "  ");
+  const code = query.split("$mutation").join("$").replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n\r]*/g, "  ");
   return /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(code);
 }
 

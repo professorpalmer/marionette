@@ -118,6 +118,8 @@ export function isRedundantToolGoal(kind: string, goal: string): boolean {
   if (!g || g === "tool" || generic || junk) {
     return true;
   }
+  // A command can have the name of its label: `run`.
+  if (isCommandKind(kind)) return false;
   const focus = toolFocusPhrase(kind).toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
   const label = toolRowLabel(kind).toLowerCase();
   if (g === focus || g === label) return true;

@@ -80,8 +80,12 @@ function outputs(args: readonly string[]): Step[] {
   const end = args.indexOf("--");
   const out: Step[] = [];
   for (let i = 0; i < (end < 0 ? args.length : end); i++) {
-    if (args[i].startsWith("--output=")) out.push(wrote(args[i].slice("--output=".length)));
-    else if (args[i] === "--output" && args[i + 1] !== undefined) out.push(wrote(args[i + 1]));
+    if (args[i].startsWith("--output=")) {
+      out.push(wrote(args[i].slice("--output=".length)));
+    } else if (args[i] === "--output") {
+      i += 1;
+      if (i < (end < 0 ? args.length : end)) out.push(wrote(args[i]));
+    }
   }
   return out;
 }
@@ -190,6 +194,7 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       const files = args.indexOf("--");
       if (files >= 0 && files === args.length - 1) return did("Checked out", "Checking out", word("a branch"));
       if (files >= 0) return did("Restored", "Restoring", names(args.slice(files + 1), "files"));
+      if (a.has("--ours", "--theirs", "-2", "-3")) return did("Restored", "Restoring", names(a.words, "files"));
       const restores = (a.has("-p", "--patch") && a.words.length < 2) || (a.words.length === 1 && a.words[0] === ".");
       if (restores) return did("Restored", "Restoring", names(a.words, "files"));
       // `git checkout main src/a.rs`

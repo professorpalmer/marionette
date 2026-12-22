@@ -10,13 +10,15 @@ export type Nested = {
   words: (words: readonly string[]) => Step[];
   /** The command gets text on its input. */
   input: boolean;
+  /** That text comes from another command or a file, so nobody sees it here. */
+  hidden: boolean;
 };
 
 // ---- tests -----------------------------------------------------------------
 
 export function testFiles(words: readonly string[]): string {
   const files = words
-    .map((w) => w.split("::", 1)[0].replace(/^\.\//, ""))
+    .map((w) => w.split("::", 1)[0].replace(/^(\.\/)+/, "").replace(/\/\.$/, ""))
     .filter((w) => (w.includes(".") || w.includes("/")) && ![".", "tests", "test"].includes(trimEndOf(w, "/")));
   return files.length ? `tests in ${names(files, "")}` : "the tests";
 }
@@ -41,7 +43,7 @@ export function tests(prog: string, args: readonly string[]): Step {
 
 function bunTests(rest: readonly string[]): Step {
   const a = parse("bun test", rest);
-  if (a.has("-u", "--update-snapshots")) return raw("bun test", rest);
+  if (a.has("-u", "--update-snapshots", "-h", "--help", "--version")) return raw("bun test", rest);
   return ranTests(a.sure ? testFiles(a.words) : undefined);
 }
 
@@ -78,7 +80,7 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
 
 /** `NAME=value`, `NAME+=value`, `NAME[0]=value`. */
 export function assigns(w: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(w);
+  return /^[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\+?=/s.test(w);
 }
 
 // ---- packages --------------------------------------------------------------
@@ -213,7 +215,7 @@ function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
   switch (sub) {
     case "run": {
       const r = parse("uv run", rest);
-      if (!r.sure || r.bare) return [raw(prog, args)];
+      if (!r.sure || (!r.rest.length && r.value("-m", "--module") === undefined)) return [raw(prog, args)];
       if (r.has("-m", "--module")) {
         // `uv run -m pytest` and `uv run -mpytest`.
         return script("python", ["-m", ...r.values("-m", "--module").slice(0, 1), ...r.rest], nested);
@@ -224,7 +226,7 @@ function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
     case "pip": return tool("pip", rest, nested);
     case "tool":
       if (rest[0] === "list" || rest[0] === "dir") return [checkedPackages()];
-      if (rest[0] === "run") return tool("uvx", rest.slice(1), nested);
+      if (rest[0] === "run" && rest.length > 1) return tool("uvx", rest.slice(1), nested);
       return ["install", "uninstall", "upgrade"].includes(rest[0]) ? tool("pip", rest, nested) : [raw(prog, args)];
     case "sync": case "lock":
       if (any(rest, ["--check", "--locked", "--check-exists"])) return [raw(prog, args)];
@@ -330,7 +332,8 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
   const file = a.words[0];
   if (file !== undefined && file !== "-" && !inline) return [write("script", "Ran", "Running", name(file))];
   const code = inline || nested.input || a.words.length > 0;
-  return [write("script", "Ran", "Running", code ? `some ${lang}` : lang)];
+  const step = write("script", "Ran", "Running", code ? `some ${lang}` : lang);
+  return [nested.hidden && !inline ? { ...step, raw: true } : step];
 }
 
 function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[] | null {
@@ -366,7 +369,7 @@ function pythonModule(prog: string, args: readonly string[], a: Args, nested: Ne
   const rest = attached === undefined ? a.rest.slice(1) : a.rest;
   switch (module) {
     case "pytest": case "pip": case "mypy": case "ruff": case "black": return nested.simple(module, rest);
-    case "unittest": return [ranTests()];
+    case "unittest": return [any(rest, ["-h", "--help"]) ? raw(prog, args) : ranTests()];
     case "json.tool": {
       const files = rest.filter((w, i) => (w === "-" || !w.startsWith("-")) && rest[i - 1] !== "--indent");
       if (files.length === 2 && files[1] !== "-") return [wrote(files[1])];

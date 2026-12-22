@@ -177,6 +177,7 @@ function inside(at: At): Nested {
     simple: (prog, args) => simple(prog, [...args], { ...at, deep: at.deep + 1 }),
     words: (words) => nested(words, at),
     input: at.cmd.heredoc !== null || at.piped || at.cmd.stdin !== null,
+    hidden: at.cmd.heredoc === null && (at.piped || at.cmd.stdin !== null),
   };
 }
 
@@ -206,11 +207,18 @@ const PACKAGERS = [
 const BUILDERS = ["make", "gmake", "cmake", "ninja", "gradle", "gradlew", "mvn", "xcodebuild", "swiftc"];
 const SHELLS = ["bash", "sh", "zsh", "fish", "dash", "ksh"];
 
-const VERSION_V = ["python", "python3", "curl", "wget", "ssh", "cargo", "rustc", "rustfmt", "pip", "pip3", "uv", "tmux"];
+const VERSION_V = ["python", "python3", "curl", "wget", "ssh", "cargo", "rustc", "rustfmt", "pytest", "pip", "pip3", "uv", "tmux"];
 const VERSION_WORD = ["java", "javac", "ffmpeg", "ffprobe", "xcodebuild", "convert", "magick"];
 const VERSION_SMALL_V = [
   "node", "npm", "pnpm", "yarn", "bun", "ruby", "php", "lua", "perl", "make", "gmake", "mvn", "gradle", "gradlew",
   "tsc",
+];
+
+/** Programs that run another one: `--help` can be for that one. */
+const RUN_OTHERS = [
+  "npx", "bunx", "uvx", "uv", "npm", "pnpm", "yarn", "bun", "poetry", "pipx", "xargs", "find", "fd", "ssh", "docker",
+  "podman", "kubectl", "python", "python3", "node", "deno", "ruby", "perl", "php", "bash", "sh", "zsh", "tsx", "xcrun",
+  "eval", "trap",
 ];
 
 /** Does the command only ask for the version of `prog`? */
@@ -226,9 +234,12 @@ function simple(prog: string, given: string[], at: At): Step[] {
   if (HELPERS.has(prog)) return [];
   if (at.deep > DEEPEST) return [raw(prog, given)];
   if (asksVersion(prog, given)) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
-  if (given.length === 1 && given[0] === "--help") return [read("machine", "Checked", "Checking", `the help of ${prog}`)];
   const end = given.indexOf("--");
-  if ((end < 0 ? given : given.slice(0, end)).includes("--dry-run")) return [raw(prog, given)];
+  const own = end < 0 ? given : given.slice(0, end);
+  if (own.includes("--help") && (given.length === 1 || !RUN_OTHERS.includes(prog))) {
+    return [read("machine", "Checked", "Checking", `the help of ${prog}`)];
+  }
+  if (own.includes("--dry-run")) return [raw(prog, given)];
   // `chmod -x file`: a mode that looks like an option.
   const args = prog === "chmod" ? given.map((w) => (/^-[rwxXst]+$/.test(w) ? `a${w}` : w)) : given;
   const a = parse(prog, args);
@@ -303,7 +314,7 @@ const readers: Group = (prog, args, a, at) => {
       return [read("read", "Listed", "Listing", names(a.words, "this folder"))];
     case "cat": case "bat": case "batcat": case "less": case "more": case "nl": case "strings": case "tail": case "head":
     case "wc": case "cut": case "sort": case "uniq": case "zcat": case "base64": {
-      if (prog === "uniq" && a.words.length > 1) return [second(a.words)];
+      if (prog === "uniq" && a.words.length > 1) return second(a.words);
       const files = a.words.filter((w) => w !== "-");
       if (prog === "base64") files.push(...a.values("-i", "--input").filter((w) => w !== "-"));
       if (!files.length && at.cmd.stdin !== null) files.push(at.cmd.stdin);
@@ -312,7 +323,7 @@ const readers: Group = (prog, args, a, at) => {
     case "sed": case "awk": case "gawk": case "mawk": case "jq": case "yq": return filters(prog, args, a, at);
     case "perl": return [perl(args, a)];
     case "xxd":
-      if (a.words.length > 1) return [second(a.words)];
+      if (a.words.length > 1) return second(a.words);
       return a.words.length && a.words[0] !== "-" ? show(a.words) : [];
     case "plutil":
       return ["-p", "-lint"].includes(args[0]) && args.length > 1
@@ -331,6 +342,7 @@ const readers: Group = (prog, args, a, at) => {
       return [read("read", "Compared", "Comparing", names(a.words.filter((w) => w !== "-"), "files"))];
     case "shasum": case "sha256sum": case "sha1sum": case "sha512sum": case "md5": case "md5sum": case "file": case "stat":
     case "nm": case "otool": case "readelf": {
+      if (prog === "md5" && !a.words.length && a.has("-s")) return [raw(prog, args)];
       if (prog === "otool" && args.includes("-arch")) return [raw(prog, args)];
       const inspected = a.words.filter((w) => w !== "-");
       return !inspected.length && at.piped ? [] : [read("read", "Inspected", "Inspecting", names(inspected, "a file"))];
@@ -345,8 +357,9 @@ const readers: Group = (prog, args, a, at) => {
 };
 
 /** `uniq in out`: the second file is the output. `-` and a device are none. */
-function second([from, to]: readonly string[]): Step {
-  return to === "-" || to.startsWith("/dev/") ? read("read", "Read", "Reading", name(from)) : wrote(to);
+function second([from, to]: readonly string[]): Step[] {
+  if (to !== "-" && !to.startsWith("/dev/")) return [wrote(to)];
+  return from === "-" ? [] : [read("read", "Read", "Reading", name(from))];
 }
 
 /** Programs that change files. */
@@ -416,7 +429,9 @@ const code: Group = (prog, args, a) => {
       return a.has("--fix") && !a.has("--diff") ? fixed : checked();
     }
     case "gofmt": return args.includes("-w") ? formatted : checked();
-    case "rustfmt": return args.includes("--check") ? checked() : formatted;
+    case "rustfmt":
+      if (args.some((w) => w.startsWith("--emit"))) return [raw(prog, args)];
+      return args.includes("--check") ? checked() : formatted;
     default: return null;
   }
 };
@@ -435,7 +450,7 @@ const SETTINGS: Record<string, (args: readonly string[], a: Args) => boolean> = 
   pmset: ([first]) => first === undefined || first === "-g" || first === "-h",
   scutil: ([first, next]) => ["--get", "--dns", "--proxy", "--nwi", "-r"].includes(first)
     || (first === "--nc" && ["list", "status", "show"].includes(next)),
-  "xcode-select": ([first]) => ["-p", "--print-path", "-v", "--version", "-h", "--help"].includes(first),
+  "xcode-select": ([first]) => first === undefined || ["-p", "--print-path", "-v", "--version", "-h", "--help"].includes(first),
 };
 
 const GPU_READS = ["-L", "-q", "-i", "-l", "-a", "-x", "-d"];
@@ -541,7 +556,7 @@ function perl(args: string[], a: Args): Step {
     const after: string[] = [];
     for (let i = a.value("-e", "-E") === undefined ? 1 : 0; i < a.rest.length; i++) {
       // `-e`, `-pe`. But `-Mlocale` is a module.
-      if (/^-(?![MIm]).*[eE]$/s.test(a.rest[i]) || ["-I", "-M", "-m"].includes(a.rest[i])) i += 1;
+      if (/^-(?![MImi]).*[eE]$/s.test(a.rest[i]) || ["-I", "-M", "-m"].includes(a.rest[i])) i += 1;
       else if (!a.rest[i].startsWith("-")) after.push(a.rest[i]);
     }
     return write("edit", "Edited", "Editing", names(inline ? after : a.words.slice(1), "a file"));
@@ -662,7 +677,7 @@ function fd(args: string[], a: Args, at: At): Step[] {
   }
   const ends = a.values("-e", "--extension").map((e) => `.${trimStartOf(e, ".")}`);
   const text = a.words[0] ?? "";
-  const object = text !== "" && text !== "." ? wanted([text], a.words.slice(1))
+  const object = trimEndOf(text, "*") !== "" && text !== "." ? wanted([text], a.words.slice(1))
     : ends.length ? `${list(ends, "")} files` : wanted([], a.words.slice(1));
   return [read("search", "Looked for", "Looking for", object)];
 }
@@ -680,7 +695,8 @@ function moved(a: Args, past: string, now: string): Step {
   // `cp a/x.txt b/x.txt`: the folder says more.
   const path = trimEndOf(slashes(to), "/");
   const slash = path.lastIndexOf("/");
-  return write("edit", past, now, slash < 0 ? what : `${what} to ${name(path.slice(0, slash))}`);
+  const folder = slash < 0 ? what : name(path.slice(0, slash));
+  return write("edit", past, now, folder === what ? what : `${what} to ${folder}`);
 }
 
 const TAR_MODES: Array<[string, string]> = [
@@ -698,7 +714,7 @@ function tar(args: string[], a: Args): Step {
     file = (place < 0 ? undefined : args[place + 1]) ?? a.value("-f", "--file");
   } else {
     mode = TAR_MODES.filter(([s, l]) => a.has(`-${s}`, `--${l}`)).map(([s]) => s).join("");
-    file = a.value("-f", "--file");
+    file = a.values("-f", "--file").pop();
   }
   const what = file === undefined || file === "-" ? "an archive" : name(file);
   if (mode.includes("x") && (old?.includes("O") || a.has("-O", "--to-stdout"))) return read("read", "Read", "Reading", what);

@@ -32,6 +32,14 @@ describe("tokenizeClickableOutput", () => {
     expect(segs.some((s) => s.kind === "file")).toBe(false);
   });
 
+  it("takes a whole path, and never a part of a name", () => {
+    const paths = (line: string) => tokenizeClickableOutput(line).flatMap((s) => (s.kind === "file" ? [s.path] : []));
+    expect(paths("error: /tmp/build/foo.py:12")).toEqual(["/tmp/build/foo.py:12"]);
+    // No link is better than a link to "src/config.properti".
+    expect(paths("see src/config.properties")).toEqual([]);
+    expect(paths("/a/app.ts and more/x.txt")).toEqual(["/a/app.ts", "more/x.txt"]);
+  });
+
   it("tokenizes spill:// URIs", () => {
     const segs = tokenizeClickableOutput(
       "saved to spill://sess1/call_a — read_file works\n",

@@ -65,11 +65,6 @@ export class Args {
   value(...names: string[]): string | undefined {
     return this.values(...names)[0];
   }
-
-  /** Nothing at all. */
-  get bare(): boolean {
-    return this.opts.length === 0 && this.words.length === 0;
-  }
 }
 
 /** Is `name` in the file? */

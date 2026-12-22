@@ -19,12 +19,22 @@ export type ClickableSegment =
 
 const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\]]+/g;
 
+/** Does the `)` at `at` close a `(` of the address? */
+function closes(url: string, at: number): boolean {
+  let depth = 0;
+  for (let i = 0; i < at; i++) {
+    if (url[i] === "(") depth += 1;
+    else if (url[i] === ")") depth = Math.max(0, depth - 1);
+  }
+  return depth > 0;
+}
+
 /** The address with no period and no `)` of the text around it. `Foo_(bar)` keeps its own `)`. */
 function trimUrl(url: string): string {
   let end = url.length;
   for (;;) {
     const c = url[end - 1];
-    const open = c === ")" && url.slice(0, end).split("(").length < url.slice(0, end).split(")").length;
+    const open = c === ")" && !closes(url, end - 1);
     if (!open && !(c && ".,;:!?".includes(c))) return url.slice(0, end);
     end -= 1;
   }
@@ -42,7 +52,7 @@ const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g
  * Continuation words after a space omit `.` so `app.ts and more.txt` cannot
  * glue into one token.
  */
-const PATH_SEG = String.raw`[\w.-]+(?: [\w-]+)*`;
+const PATH_SEG = String.raw`(?:[\w-]+(?: [\w-]+)+|[\w.-]+)`;
 /** Filename body before the final .ext (no dotted intermediate words). */
 const PATH_FILE = String.raw`[\w-]+(?: [\w-]+)*`;
 
@@ -54,7 +64,7 @@ export const PATH_IN_TEXT = new RegExp(
     // and contain a space; directory separator required.
     String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+${PATH_FILE}\.\w{1,8}(?::\d+){0,2}`,
     // Classic no-space paths / bare basename.ext
-    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.\w{1,8}(?::\d+){0,2}`,
+    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.\w{1,12}(?!\w)(?::\d+){0,2}`,
   ].join("|"),
   "g",
 );

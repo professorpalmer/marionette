@@ -88,7 +88,11 @@ export function trimStartOf(s: string, starts: string): string {
 export function clip(text: string, max: number): string {
   const s = (text.match(NOT_SPACE) ?? []).join(" ");
   const chars = Array.from(s);
-  return chars.length <= max ? s : `${trim(chars.slice(0, max - 1).join(""))}…`;
+  if (chars.length <= max) return s;
+  // An accent stays with its letter.
+  let end = max - 1;
+  while (end > 0 && /^[\u0300-\u036f]$/.test(chars[end])) end -= 1;
+  return `${trim(chars.slice(0, end).join(""))}…`;
 }
 
 /** A quoted text. Null when it has no words. */
@@ -155,7 +159,7 @@ export function list(given: readonly string[], none: string): string {
 }
 
 export function names(paths: readonly string[], none: string): string {
-  const all = paths.map(name);
+  const all = paths.filter((p, i) => p !== paths[i - 1]).map(name);
   const saved = all.filter((n) => n === "a saved result").length;
   if (saved > 1 && saved === all.length) return `${saved} saved results`;
   return list(all, none);
