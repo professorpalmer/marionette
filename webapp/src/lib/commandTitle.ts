@@ -68,7 +68,7 @@ const SHOWN = 2;
 /** The longest object that shows in full. */
 const LONG = 34;
 /** `xargs xargs ...` and `uv run uv run ...` stop here. No real command goes this deep. */
-const MAX_WRAPPERS = 64;
+const MAX_WRAPPERS = 8;
 
 /** The whole title on one line. */
 export function commandTitleText(title: CommandTitle): string {
@@ -114,16 +114,19 @@ export function commandTitle(command: string, running: boolean): CommandTitle | 
     return { kind: "script", verb: running ? "Running" : "Ran", rest: whole.slice(batch.length, -1) };
   }
   const lines = pipelines(command);
-  const steps: Step[] = [];
+  const found: Step[] = [];
   const seen = new Set<string>();
   for (const line of lines) {
     for (const step of pipelineSteps(line)) {
       const key = JSON.stringify([step.kind, step.past, step.now, step.object, step.writes]);
       if (seen.has(key)) continue;
       seen.add(key);
-      steps.push(step);
+      found.push(step);
     }
   }
+  // A pause says nothing beside real work.
+  const work = found.filter((s) => s.kind !== "wait");
+  const steps = work.length ? work : found;
   if (!steps.length) {
     const helper = onlyHelpers(lines);
     if (!helper) return null;
@@ -713,17 +716,14 @@ function simple(startProg: string, startArgs: string[], startCmd: Cmd): Step | n
   }
 }
 
-/** "5 s", "2 min". Empty for a time that is no plain number (`$n`, `5m`). */
+/** "5 s", "2 min". Empty for a time that is no plain number (`$n`, `5m`, `infinity`). */
 function waitTime(text: string): string {
-  let n: number;
-  if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) n = Number(text);
-  else if (/^[+-]?(inf|infinity)$/i.test(text)) n = text.startsWith("-") ? -Infinity : Infinity;
-  else return "";
-  const show = (x: number) => {
-    if (!Number.isFinite(x)) return x < 0 ? "-inf" : "inf";
-    // No exponent: 1e-7 is "0.0000001".
-    return String(x).includes("e") ? x.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 100 }) : String(x);
-  };
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return "";
+  const n = Number(text);
+  if (!Number.isFinite(n)) return "";
+  // No exponent: 1e-7 is "0.0000001".
+  const show = (x: number) =>
+    String(x).includes("e") ? x.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 100 }) : String(x);
   return n >= 60 ? `${show(Math.round(n / 60))} min` : `${show(n)} s`;
 }
 
