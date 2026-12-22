@@ -114,7 +114,7 @@ export function quote(text: string): string | null {
 
 /** A Windows path with `/`: `C:\\Users\\me\\notes.txt`. */
 export function slashes(path: string): string {
-  return /^([^\\/]:\\|\\\\)/.test(path) ? path.split("\\").join("/") : path;
+  return /^([^\\/]:[\\/]|\\\\)/.test(path) ? path.split("\\").join("/") : path;
 }
 
 export function digits(s: string): boolean {
@@ -135,19 +135,18 @@ export function any(args: readonly string[], names: readonly string[]): boolean 
 
 /** The last part of a path. A saved tool result (`toolu_...txt`) has no useful name. */
 export function name(path: string): string {
-  const p = trimEndOf(slashes(path), "/");
+  const p = tidy(path);
   switch (p) {
-    case "": return "/";
-    case ".": case "./.": case "$PWD": return "this folder";
+    case "": case "/": return "/";
+    case ".": case "$PWD": return "this folder";
     case "..": return "the folder above";
     case "~": case "$HOME": return "home";
     case "{}": return "files that match";
-    case "*": case "**": case "./*": case "./**": return "everything here";
+    case "*": case "**": return "everything here";
   }
   const cut = p.lastIndexOf("/");
   const last = p.slice(cut + 1);
   const folder = p.slice(0, Math.max(0, cut));
-  if (last === ".") return name(folder);
   if (last === "..") return "a folder";
   // A variable or a substitution has no name before the shell runs.
   if (last.includes("$") || p.includes("$(")) return "a file";
@@ -175,11 +174,24 @@ export function cutList(words: readonly string[]): string {
   return new Set(all).size < all.length ? `${all[0]} +${all.length - 1} more` : list(all, "");
 }
 
+/** Is it a device such as `/dev/null`? `/dev/shm` holds files. */
+export function device(path: string): boolean {
+  return path.startsWith("/dev/") && !path.startsWith("/dev/shm/");
+}
+
+/** The path with no empty part and no `.`: `src/`, `./src` and `src/.` are one folder. */
+function tidy(path: string): string {
+  const p = slashes(path);
+  const parts = p.split("/").filter((s) => s && s !== ".").join("/");
+  return p.startsWith("/") ? `/${parts}` : parts || (p ? "." : "");
+}
+
+export function distinct(paths: readonly string[]): string[] {
+  return [...new Set(paths.map(tidy))];
+}
+
 export function names(paths: readonly string[], none: string): string {
-  // `src`, `src/` and `./src` are one folder.
-  const key = (p: string) => trimEndOf(slashes(p), "/").replace(/^(\.\/)+/, "");
-  const keys = paths.map(key);
-  const all = paths.filter((_, i) => keys.indexOf(keys[i]) === i).map(name);
+  const all = distinct(paths).map(name);
   if (!all.length) return none;
   const [a, b] = all;
   if (all.length === 1) return a;

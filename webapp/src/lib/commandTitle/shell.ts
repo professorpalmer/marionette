@@ -6,7 +6,7 @@
  * `((`, arrays, `$'...'`, backticks, `<(...)`) makes it unsure, and the title is the raw text. In
  * 5,445 real commands, less than 2 of 100 have such a part. Do not add them here.
  */
-import { DOLLAR } from "./steps";
+import { device, DOLLAR } from "./steps";
 
 /** One simple command. */
 export type Cmd = {
@@ -127,7 +127,7 @@ class Shell {
       if (word === "[[" && !quoted) throw new Unsure();
       this.cmd.words.push(word);
     } else if (target === "write") {
-      if (!word.startsWith("/dev/")) this.cmd.writesTo.push(word);
+      if (!device(word)) this.cmd.writesTo.push(word);
     } else if (target === "read") {
       this.cmd.stdin = word;
     } else if (target === "text") {

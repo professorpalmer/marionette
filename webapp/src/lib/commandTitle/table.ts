@@ -3,7 +3,7 @@ import { git } from "./git";
 import { known, parse, type Args } from "./options";
 import { assigns, build, isLanguage, script, tests, tool, type Nested } from "./packages";
 import { KEYWORDS, pipelines, type Cmd } from "./shell";
-import { any, clip, cutList, digits, list, LONG, name, names, plain, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { device, distinct, any, clip, cutList, digits, list, LONG, name, names, plain, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 import { awkWrites, sedWrites } from "./scripts";
 import { database } from "./sql";
 import { curl, gh, wget } from "./web";
@@ -238,7 +238,7 @@ function simple(prog: string, given: string[], at: At): Step[] {
   const own = end < 0 ? given : given.slice(0, end);
   // After another option it can be a value: `git commit -m --help`.
   const asks = own.some((w, i) => w === "--help" && (i === 0 || !own[i - 1].startsWith("-")));
-  if (asks && (given.length === 1 || !RUN_OTHERS.includes(prog))) {
+  if (asks && (given.length === 1 || !RUN_OTHERS.includes(prog) && !prog.startsWith("python3."))) {
     return [read("machine", "Checked", "Checking", `the help of ${clip(prog, LONG)}`)];
   }
   if (own.includes("--dry-run")) return [raw(prog, given)];
@@ -330,7 +330,8 @@ const readers: Group = (prog, args, a, at) => {
     }
     case "xxd":
       if (a.words.length > 1) return second(a.words);
-      return a.words.length && a.words[0] !== "-" ? show(a.words) : [];
+      if (a.words.length && a.words[0] !== "-") return show(a.words);
+      return at.cmd.stdin !== null ? show([at.cmd.stdin]) : [];
     case "plutil":
       return ["-p", "-lint"].includes(args[0]) && args.length > 1
         ? show(args.slice(1).filter((w) => !w.startsWith("-")), "a file")
@@ -364,7 +365,7 @@ const readers: Group = (prog, args, a, at) => {
 
 /** `uniq in out`: the second file is the output. `-` and a device are none. */
 function second([from, to]: readonly string[]): Step[] {
-  if (to !== "-" && !to.startsWith("/dev/")) return [wrote(to)];
+  if (to !== "-" && !device(to)) return [wrote(to)];
   return from === "-" ? [] : [read("read", "Read", "Reading", name(from))];
 }
 
@@ -382,11 +383,11 @@ const files: Group = (prog, args, a) => {
     // `-n` and `--delete` of rsync are not in `options.json`.
     case "cp": case "scp": case "ditto": case "rsync": return [moved(a, "Copied", "Copying")];
     case "ln": return edit("Linked", "Linking", names(one, "a file"));
-    case "mkdir": return edit("Made", "Making", `${new Set(a.words).size > 1 ? "folders" : "folder"} ${names(a.words, "")}`);
+    case "mkdir": return edit("Made", "Making", `${distinct(a.words).length > 1 ? "folders" : "folder"} ${names(a.words, "")}`);
     case "touch": return edit("Made", "Making", names(a.words, "a file"));
     case "truncate": return edit("Changed", "Changing", names(a.words, "a file"));
     case "tee": {
-      const to = a.words.filter((f) => !f.startsWith("/dev/"));
+      const to = a.words.filter((f) => !device(f));
       return to.length ? edit("Wrote", "Writing", names(to, "")) : [];
     }
     case "xattr":
@@ -436,7 +437,7 @@ const code: Group = (prog, args, a) => {
     }
     case "gofmt": return args.includes("-w") ? formatted : checked();
     case "rustfmt":
-      if (args.some((w) => w.startsWith("--emit"))) return [raw(prog, args)];
+      if (args.some((w) => /^(--emit|--print-config|-h$|-V$)/.test(w))) return [raw(prog, args)];
       return args.includes("--check") ? checked() : formatted;
     default: return null;
   }
@@ -472,7 +473,7 @@ const machine: Group = (prog, args, a) => {
     case "ps": case "pgrep": case "top": case "htop": case "jobs":
       return [read("process", "Checked", "Checking", "what is running")];
     case "ss":
-      if (args.some((w) => w.includes("K") || w === "--kill")) return [raw(prog, args)];
+      if (args.some((w) => w === "--kill" || /^-[^-]*K/.test(w))) return [raw(prog, args)];
       return [read("process", "Checked", "Checking", "open ports and files")];
     case "lsof": case "netstat": return [read("process", "Checked", "Checking", "open ports and files")];
     case "sleep": return [read("wait", "Waited", "Waiting", waitTime(first))];
@@ -618,7 +619,7 @@ function find(args: string[], at: At): Step[] {
       done.push(...changes(nested(args.slice(i + 1, next), at)));
       next += 1;
     } else if (["-fprint", "-fprint0", "-fls"].includes(w) && next < args.length) {
-      if (!args[next].startsWith("/dev/")) done.push(wrote(args[next]));
+      if (!device(args[next])) done.push(wrote(args[next]));
       next += 1;
     } else if (!FIND_ALONE.has(w)) {
       return [raw("find", args)];
@@ -786,14 +787,16 @@ const CLUSTER_READS = ["get", "describe", "logs", "version", "explain", "top", "
 function containers(prog: string, args: string[], a: Args): Step {
   const sub = a.words[0] ?? "";
   const rest = a.rest.slice(1);
-  const next = rest[0] ?? "";
+  // `kubectl config --kubeconfig x view`
+  const config = parse("kubectl", rest);
+  const next = (prog === "kubectl" ? config.words : rest)[0] ?? "";
   const checked = (what: string) => read("machine", "Checked", "Checking", what);
   let reads: boolean;
   if (prog === "docker-compose" && sub === "ls") {
     reads = true;
   } else if (prog === "kubectl") {
     reads = CLUSTER_READS.includes(sub)
-      || (sub === "config" && ["view", "current-context", "get-contexts"].includes(next));
+      || (sub === "config" && config.sure && ["view", "current-context", "get-contexts"].includes(next));
   } else if (sub === "compose" && prog !== "docker-compose") {
     const c = parse("docker-compose", rest);
     const what = c.words[0] ?? (c.has("--version") ? "version" : "");

@@ -52,7 +52,9 @@ const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g
  * Continuation words after a space omit `.` so `app.ts and more.txt` cannot
  * glue into one token.
  */
-const PATH_SEG = String.raw`(?:[\w-]+(?: [\w-]+)+|[\w.-]+)`;
+/** A folder can be `@types` or `react@18.2.0`. */
+const PATH_DIR = String.raw`[\w.@-][\w.@+-]*`;
+const PATH_SEG = String.raw`(?:[\w-]+(?: [\w-]+)+|${PATH_DIR})`;
 /** Filename body before the final .ext (no dotted intermediate words). */
 const PATH_FILE = String.raw`[\w-]+(?: [\w-]+)*(?:\.[\w-]+)*`;
 
@@ -62,9 +64,9 @@ export const PATH_IN_TEXT = new RegExp(
     String.raw`["'](?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?:${PATH_SEG}[\\/])*${PATH_FILE}\.\w{1,8}(?::\d+){0,2}["']`,
     // Unquoted spaced abs/rel: must start at a boundary (not inside https://…)
     // and contain a space; directory separator required.
-    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+${PATH_FILE}\.\w{1,8}(?!\w)(?::\d+){0,2}`,
+    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+[\w-]+(?:\.[\w-]+)*\.\w{1,8}(?!\w)(?::\d+){0,2}`,
     // Classic no-space paths / bare basename.ext
-    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.\w{1,12}(?!\w)(?::\d+){0,2}`,
+    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:${PATH_DIR}[\\/])*[\w.-]+\.\w{1,12}(?!\w)(?::\d+){0,2}`,
   ].join("|"),
   "g",
 );
@@ -112,7 +114,7 @@ function inEmail(line: string, start: number, end: number): boolean {
   let to = end;
   while (from > 0 && !/[\s<>()[\]"',;:/\\]/.test(line[from - 1])) from -= 1;
   while (to < line.length && !/[\s<>()[\]"',;:/\\]/.test(line[to])) to += 1;
-  return /^[^@]+@[^@]+$/.test(line.slice(from, to));
+  return /^[^@/\\]+@[^@]+$/.test(line.slice(from, to));
 }
 
 type Span = {

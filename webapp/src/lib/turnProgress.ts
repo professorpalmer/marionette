@@ -866,7 +866,7 @@ const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
 export function shortenGoal(goal: string, max = 42, kind = ""): string {
   const g = (goal || "").trim().replace(/\s+/g, " ");
   if (!g) return "";
-  const file = ["read_file", "write_file", "edit_file", "hash_edit", "view_image"].includes(normalizeToolKind(kind));
+  const file = ["read_file", "write_file", "edit_file", "hash_edit", "view_image", "delete", "move"].includes(normalizeToolKind(kind));
   // An address keeps its host. A file can have a space in its folder.
   const shown = !file && (/\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
     ? g.replace(LEADING_CD, "") || g

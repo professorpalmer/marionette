@@ -55,7 +55,10 @@ function onlyReads(given: string): boolean {
   if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--|[`[#]/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
   // A function can write: `writefile('x', 'y')`.
   // `"lo_unlink"(1)`: a name in quotes is a function too.
-  const calls = text.split("(").slice(0, -1).map((p) => /["']$|[\p{Alphabetic}\p{N}_]*$/u.exec(p.replace(/\p{White_Space}+$/u, ""))?.[0] ?? "");
+  const ahead = text.split("(").slice(0, -1).map((p) => p.replace(/\p{White_Space}+$/u, ""));
+  const calls = ahead.map((p) => /["']$|[\p{Alphabetic}\p{N}_$.@]*$/u.exec(p)?.[0] ?? "");
+  // `app . count(1)` is a function of `app`, and psql puts any text in `:x(1)`. `a::numeric(9, 2)` is a type.
+  if (ahead.some((p, i) => /(\.|(^|[^:]):)$/.test(p.slice(0, p.length - calls[i].length).replace(/\p{White_Space}+$/u, "")))) return false;
   if (!calls.every((w) => w === "" || SAFE_CALLS.includes(w.toLowerCase()))) return false;
   // Names and texts in quotes do not count.
   const code = text.replace(/'[^']*('|$)|"[^"]*("|$)/g, " x ");

@@ -86,7 +86,7 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       return any(actions, ["test", "test-without-building"]) ? ranTests() : built("the app");
     }
     default: {
-      const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
+      const quiet = ["-q", "--quiet", "--info", "--offline", "--no-daemon"];
       const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
       if ((!goals.length && args.length) || args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
       if (goals.every((g) => /^(build|package|all|classes|jar|(assemble|compile)[^:]*)$/.test(g))) return built("the app");
@@ -151,10 +151,10 @@ export function tool(prog: string, given: readonly string[], nested: Nested): St
   // `cargo +nightly test`
   const args = prog === "cargo" && given[0]?.startsWith("+") ? given.slice(1) : given;
   const a = parse(prog, args);
-  if (known(prog) && !a.sure) return [raw(prog, args)];
+  if (known(prog) && !a.sure) return [raw(prog, given)];
   const sub = a.words[0] ?? "";
   const rest = a.words.length ? a.rest.slice(1) : [];
-  const call: Call = { prog, args, a, sub, rest };
+  const call: Call = { prog, args: given, a, sub, rest };
   if (sub === "version" && !rest.length) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
   const own = prog === "cargo" || prog === "go" || prog === "rustup"
     ? compiled(call)
@@ -166,6 +166,8 @@ export function tool(prog: string, given: readonly string[], nested: Nested): St
 /** Steps that all package managers have in common. */
 function manage({ prog, args, sub, rest }: Call): Step {
   if (["brew", "cargo"].includes(prog) && rest.includes("-n")) return raw(prog, args);
+  // `apt install -s`: apt only shows what it would do.
+  if (["apt", "apt-get"].includes(prog) && rest.some((w) => /^(-[A-Za-z]*s[A-Za-z]*|--simulate|--just-print|--no-act|--recon)$/.test(w))) return raw(prog, args);
   const change = (past: string, now: string) => write("package", past, now, packages(prog, rest));
   if (sub === "install" && rest.includes("--list")) return checkedPackages();
   switch (sub) {

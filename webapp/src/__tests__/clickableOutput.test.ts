@@ -40,6 +40,11 @@ describe("tokenizeClickableOutput", () => {
     expect(paths("/a/app.ts and more/x.txt")).toEqual(["/a/app.ts", "more/x.txt"]);
     expect(paths("at /Users/dev/My Projects/app.test.ts:12 now")).toEqual(["/Users/dev/My Projects/app.test.ts:12"]);
     expect(paths("mail john.doe+tag@example.com")).toEqual([]);
+    expect(paths("cd /tmp/work then run app.py")).toEqual(["app.py"]);
+    expect(paths("in node_modules/@types/node/index.d.ts")).toEqual(["node_modules/@types/node/index.d.ts"]);
+    expect(paths("in node_modules/.pnpm/a@1.2.0/b.js")).toEqual(["node_modules/.pnpm/a@1.2.0/b.js"]);
+    expect(paths("@scope/pkg.js and git@github.com/a/b.ts")).toEqual([]);
+    expect(paths("+src/a.ts")).toEqual(["src/a.ts"]);
   });
 
   it("tokenizes spill:// URIs", () => {

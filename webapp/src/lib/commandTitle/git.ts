@@ -1,7 +1,7 @@
 /** What a `git` command does. */
 import { known, parse, type Args } from "./options";
 import { pipelines } from "./shell";
-import { any, clip, cutList, LONG, name, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { device, any, clip, cutList, LONG, name, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 
 /** `[past, now, object]` of the subcommands that only read. */
 const READS: Record<string, [string, string, string]> = {
@@ -82,10 +82,10 @@ function outputs(args: readonly string[]): Step[] {
   for (let i = 0; i < (end < 0 ? args.length : end); i++) {
     if (args[i].startsWith("--output=")) {
       const file = args[i].slice("--output=".length);
-      if (!file.startsWith("/dev/")) out.push(wrote(file));
+      if (!device(file)) out.push(wrote(file));
     } else if (args[i] === "--output") {
       i += 1;
-      if (i < (end < 0 ? args.length : end) && !args[i].startsWith("/dev/")) out.push(wrote(args[i]));
+      if (i < (end < 0 ? args.length : end) && !device(args[i])) out.push(wrote(args[i]));
     }
   }
   return out;
@@ -173,6 +173,8 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       const sent = a.words.slice(1);
       // `:old` and `+:old` delete the branch `old`.
       const empty = sent.filter((w) => /^\+*:/.test(w)).length;
+      // `:` sends each branch that both sides have.
+      if (sent.some((w) => /^\+*:$/.test(w))) return null;
       if (a.has("-d", "--delete") || (empty > 0 && empty === sent.length)) {
         const old = refs(sent.map((w) => trimStartOf(w, "+:"))) ?? (sent.length > 1 ? "branches" : "a branch");
         return gone(`${old} on the remote`);

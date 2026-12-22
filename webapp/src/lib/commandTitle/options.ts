@@ -5,7 +5,7 @@
  * list makes the reading unsure. The caller then shows the raw text of the step.
  */
 import file from "./options.json";
-import { digits } from "./steps";
+import { device, digits } from "./steps";
 
 type Spec = {
   on?: string;
@@ -19,6 +19,8 @@ type Spec = {
   two?: string[];
   last?: string[];
   out?: string[];
+  /** Long options that need no value at the end: `git branch --merged`. */
+  end?: string[];
 };
 
 type Option = { name: string; value: string | null };
@@ -64,7 +66,7 @@ export class Args {
 
   /** The value that counts: a later option wins. */
   value(...names: string[]): string | undefined {
-    return this.values(...names).pop();
+    return this.last(...names)?.value ?? undefined;
   }
 }
 
@@ -110,7 +112,7 @@ export function parse(name: string, args: readonly string[]): Args {
     }
     i = w.startsWith("--") ? long(spec, a, w, args, i) : letters(spec, a, w, args, i);
   }
-  a.outs = a.values(...(spec.out ?? [])).filter((v) => v !== "-" && !v.startsWith("/dev/"));
+  a.outs = a.values(...(spec.out ?? [])).filter((v) => v !== "-" && !device(v));
   return a;
 }
 
@@ -122,7 +124,7 @@ function long(spec: Spec, a: Args, w: string, args: readonly string[], next: num
   const given = eq < 0 ? null : w.slice(eq + 1);
   if (spec.longVal?.includes(key)) {
     const value = given ?? args[next] ?? null;
-    if (value === null) a.sure = false;
+    if (value === null && !spec.end?.includes(key)) a.sure = false;
     a.opts.push({ name, value });
     return given === null ? next + 1 : next;
   }

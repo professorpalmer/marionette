@@ -1,6 +1,6 @@
 /** What a request does. */
 import { parse, type Args } from "./options";
-import { any, clip, LONG, names, plain, raw, read, write, type Step } from "./steps";
+import { device, any, clip, LONG, names, plain, raw, read, write, type Step } from "./steps";
 
 /** The host of an address, in words. */
 export function host(url: string): string {
@@ -9,7 +9,7 @@ export function host(url: string): string {
   // `[::1]:8080` has its colons in brackets.
   const plain = (full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0].replace(/\.+$/, ""))
     // `::ffff:127.0.0.1` and `::ffff:7f00:1`
-    .replace(/^::ffff:(?=.*\.)/, "").replace(/^::ffff:7f..:.*$/, "::1");
+    .replace(/^::ffff:(?=.*\.)/, "").replace(/^::ffff:7f..:.*$/, "::1").replace(/^::ffff:(?=[0:]*:[0:]*$)/, "::");
   if (!plain || /[$`{]/.test(full)) return "a web page";
   const local = ["localhost", "0.0.0.0"].includes(plain) || /^(?=.*:)[0:]*1?$/.test(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
@@ -26,7 +26,7 @@ export function curl(args: readonly string[], a: Args): Step[] {
   const body = a.has(...CURL_BODY) && !a.has("-G", "--get");
   // A body goes out also with `-X GET`.
   const sends = body || a.has("-T", "--upload-file") || (method !== undefined && !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()));
-  const files = a.values("-o", "--output").filter((o) => o !== "-" && !o.startsWith("/dev/"));
+  const files = a.values("-o", "--output").filter((o) => o !== "-" && !device(o));
   const saves = files.length > 0 || a.has("-O", "--remote-name", "--remote-name-all");
   if (sends) {
     const sent = write("web", "Sent a request to", "Sending a request to", to);
@@ -43,7 +43,7 @@ export function wget(args: readonly string[], a: Args): Step {
   }
   if (a.has("-i", "--input-file", "-e")) return raw("wget", args);
   const out = a.values("-O", "--output-document").pop();
-  const shows = a.has("--spider") || out === "-" || out?.startsWith("/dev/") === true;
+  const shows = a.has("--spider") || out === "-" || (out !== undefined && device(out));
   return shows ? read("web", "Fetched", "Fetching", to) : write("web", "Downloaded from", "Downloading from", to);
 }
 
@@ -102,7 +102,8 @@ export function gh(args: readonly string[], a: Args): Step[] {
     const merged = verb === "merge" ? write("web", "Merged", "Merging", one) : write("web", "Closed", "Closing", one);
     const b = parse(`gh pr ${verb}`, a.rest.slice(2));
     if (!b.sure) return [raw("gh", args)];
-    const drops = b.has("-d", "--delete-branch") && !/^(false|f|0)$/i.test(b.value("--delete-branch") ?? "");
+    const drop = b.last("-d", "--delete-branch");
+    const drops = drop !== undefined && !/^(false|f|0)$/i.test(drop.value ?? "");
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
   for (const key of [`${noun} ${verb}`, `* ${verb}`]) {
@@ -128,7 +129,7 @@ function githubApi(all: readonly string[], args: readonly string[]): Step {
   const input = a.has("--input");
   const method = a.values("-X", "--method").pop()?.toUpperCase();
   let changes = method !== undefined || fields.length > 0 || input;
-  if (method === "GET" || method === "HEAD") {
+  if (["GET", "HEAD", "OPTIONS"].includes(method ?? "")) {
     changes = false;
   } else if (a.words[0] === "graphql") {
     // A query in words, not `query=@file`.
