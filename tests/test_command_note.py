@@ -103,6 +103,7 @@ def test_goals_that_differ_in_an_operator_are_two_goals():
 
     assert key("Add the operator --") != key("Add the operator")
     assert key("- Fix auth.") == key("fix auth")
+    assert key("Fix (auth.).") == key("Fix (auth).")
 
 
 def test_only_the_top_level_say_streams():
@@ -130,3 +131,25 @@ def test_a_cookie_is_hidden():
 
     assert redact_secret_text("curl -H 'Cookie: sid=abc; t=1' https://a.com").count("abc") == 0
     assert redact_secret_text("curl -H 'Cookie: sid=abc; t=1' https://a.com").endswith("' https://a.com")
+
+
+def test_a_fenced_envelope_streams_its_say_and_a_code_block_streams_whole():
+    from harness.pilot import StreamingSayExtractor
+
+    def say(raw, cut):
+        got = StreamingSayExtractor()
+        return "".join(got.feed(raw[i:i + cut]) for i in range(0, len(raw), cut))
+
+    for cut in (1, 4, 200):
+        assert say('```json\n{"say": "Hi", "actions": []}\n```', cut) == "Hi"
+        assert say('```js\nlet a = {};\n```', cut) == '```js\nlet a = {};\n```'
+        assert say("`x` is a name", cut) == "`x` is a name"
+
+
+def test_a_cookie_with_quotes_is_hidden():
+    from harness.api.redaction import redact_secret_text as hide
+
+    assert "abc" not in hide('Cookie: a="x"; sid=abc')
+    assert "abc" not in hide('Set-Cookie: "abc"')
+    assert hide('curl -H "Cookie: a=\\"abc\\"; b=abc" https://a.com').endswith('" https://a.com')
+    assert "abc" not in hide('curl -H "Cookie: a=\\"abc\\"; b=abc" https://a.com')

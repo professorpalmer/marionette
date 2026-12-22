@@ -17,25 +17,27 @@ export function newThinkingId(): string {
 export function finalizeStreamingThinking(items: Item[]): Item[] {
   if (!items.some((it) => it.kind === "thinking" && it.streaming)) return items;
   const now = Date.now();
-  return items.map((it) => {
-    if (it.kind !== "thinking" || !it.streaming) return it;
-    const started =
-      typeof it.started_at_ms === "number" && Number.isFinite(it.started_at_ms)
-        ? it.started_at_ms
-        : now;
-    const duration_ms =
-      typeof it.duration_ms === "number" && Number.isFinite(it.duration_ms)
-        ? it.duration_ms
-        : Math.max(0, now - started);
-    return {
-      kind: "thinking" as const,
-      text: it.text,
-      id: it.id || newThinkingId(),
-      ...(it.stream_id ? { stream_id: it.stream_id } : {}),
-      started_at_ms: started,
-      duration_ms,
-    };
-  });
+  return items.map((it) => (it.kind === "thinking" && it.streaming ? sealedThinking(it, now) : it));
+}
+
+/** A finished thought, with the time that it took. */
+function sealedThinking(it: Extract<Item, { kind: "thinking" }>, now: number): Item {
+  const started =
+    typeof it.started_at_ms === "number" && Number.isFinite(it.started_at_ms)
+      ? it.started_at_ms
+      : now;
+  const duration_ms =
+    typeof it.duration_ms === "number" && Number.isFinite(it.duration_ms)
+      ? it.duration_ms
+      : Math.max(0, now - started);
+  return {
+    kind: "thinking" as const,
+    text: it.text,
+    id: it.id || newThinkingId(),
+    ...(it.stream_id ? { stream_id: it.stream_id } : {}),
+    started_at_ms: started,
+    duration_ms,
+  };
 }
 
 /**
@@ -767,12 +769,7 @@ export function sealStreamById(items: Item[], streamId: string): Item[] {
   const next: Item[] = [];
   for (const it of items) {
     if (it.kind === "thinking" && it.stream_id === sid && it.streaming) {
-      next.push({
-        kind: "thinking",
-        text: it.text,
-        id: it.id || newThinkingId(),
-        stream_id: sid,
-      });
+      next.push(sealedThinking(it, Date.now()));
       continue;
     }
     if (

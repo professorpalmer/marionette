@@ -5,6 +5,7 @@ same routing as markdown autolinks — without pulling in react-markdown.
 */
 
 import {
+  SCALED_IMAGE,
   isExternalUrl,
   looksLikeFilePath,
   looksLikeShellCommand,
@@ -58,7 +59,7 @@ const PATH_SEG = String.raw`(?:[\w-]+(?: [\w-]+)+|${PATH_DIR})`;
 /** `logo@2x.png` */
 const SCALE = String.raw`(?:@\dx)?`;
 /** Filename body before the final .ext (no dotted intermediate words). */
-const PATH_FILE = String.raw`[\w-]+(?: [\w-]+)*(?:\.[\w-]+)*${SCALE}`;
+const PATH_FILE = String.raw`[\w-][\w+-]*(?: [\w+-]+)*(?:\.[\w+-]+)*${SCALE}`;
 
 export const PATH_IN_TEXT = new RegExp(
   [
@@ -66,9 +67,9 @@ export const PATH_IN_TEXT = new RegExp(
     String.raw`["'](?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?:${PATH_SEG}[\\/])*${PATH_FILE}\.\w{1,8}(?::\d+){0,2}["']`,
     // Unquoted spaced abs/rel: must start at a boundary (not inside https://…)
     // and contain a space; directory separator required.
-    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+[\w-]+(?:\.[\w-]+)*${SCALE}\.\w{1,8}(?!\w)(?::\d+){0,2}`,
+    String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+[\w-][\w+-]*(?:\.[\w+-]+)*${SCALE}\.\w{1,8}(?!\w)(?::\d+){0,2}`,
     // Classic no-space paths / bare basename.ext
-    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:${PATH_DIR}[\\/])*[\w.-]+${SCALE}\.\w{1,12}(?!\w)(?::\d+){0,2}`,
+    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:${PATH_DIR}[\\/])*[\w.-][\w.+-]*${SCALE}\.\w{1,12}(?!\w)(?::\d+){0,2}`,
   ].join("|"),
   "g",
 );
@@ -116,7 +117,8 @@ function inEmail(line: string, start: number, end: number): boolean {
   let to = end;
   while (from > 0 && !/[\s<>()[\]"',;:/\\]/.test(line[from - 1])) from -= 1;
   while (to < line.length && !/[\s<>()[\]"',;:/\\]/.test(line[to])) to += 1;
-  return /^[^@/\\]+@(?!\dx\.)[^@]+$/.test(line.slice(from, to));
+  const word = line.slice(from, to);
+  return /^[^@/\\]+@[^@]+$/.test(word) && !SCALED_IMAGE.test(word);
 }
 
 type Span = {

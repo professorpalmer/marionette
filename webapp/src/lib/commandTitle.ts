@@ -3,7 +3,7 @@
  *
  * A command shows the note that the model wrote with it ("Run the login tests"), as in Claude Code.
  * The app does not work out what a command does. With no note, the row names the program and the
- * last file: "Ran sed … send_loop.py". The full command is one click away.
+ * last path: "Ran sed … send_loop.py". The full command is one click away.
  *
  * The note is a label only. No check reads it: `commandRisk` reads the command.
  *
@@ -83,12 +83,22 @@ function shortCommand(command: string): string {
   const words = text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+|\S+/g) ?? [text];
   const at = Math.max(0, words.findIndex((w) => !/^\w+=/.test(w)));
   const program = words[at];
-  const file = words.slice(at + 1).reverse().map(lastPart).find((w) => /^[\w.-][\w .-]*\.[A-Za-z]\w{0,7}$/.test(w));
+  const file = words.slice(at + 1).reverse().filter(isPath).map(lastPart)[0];
   return `${cut(lastPart(program))} …${file ? ` ${cut(file)}` : ""}`;
 }
 
+/** A word with a dot or a slash that is no option, number, address, device or shell mark. */
+function isPath(word: string): boolean {
+  const w = bare(word);
+  return /[./]/.test(w) && !/^-|^\/dev\/|:\/\/|[|<>&;$`*{}()\\=]|^[\d.,:]+$|^[./]+$/.test(w);
+}
+
+function bare(word: string): string {
+  return word.replace(/^["'(]+|["');,]+$/g, "");
+}
+
 function lastPart(word: string): string {
-  return word.replace(/^["'(]+|["');,]+$/g, "").split("/").pop() || word;
+  return bare(word).split("/").filter(Boolean).pop() || word;
 }
 
 function cut(word: string): string {

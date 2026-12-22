@@ -3127,7 +3127,10 @@ class StreamingSayExtractor:
             stripped = self._raw.lstrip()
             if not stripped:
                 return ""
-            self._state = "SEEK" if stripped[0] == "{" else "BARE"
+            # An envelope can stand in a ``` or ```json fence.
+            if re.fullmatch(r"`{1,2}|```(?:j|js|jso|json)?\s*", stripped):
+                return ""
+            self._state = "SEEK" if re.match(r"(?:```(?:json)?\s*)?\{", stripped) else "BARE"
 
         if self._state == "BARE":
             out = self._raw[self._bare_emitted:]

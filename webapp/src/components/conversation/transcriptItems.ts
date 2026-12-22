@@ -121,7 +121,7 @@ export function deduplicateParagraphs(text: string): string {
 type SimilaritySig = { norm: string; words: Set<string>; bigrams: Set<string> };
 
 function similaritySig(text: string): SimilaritySig {
-  const norm = text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const norm = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
   const words = new Set(text.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean));
   const bigrams = new Set<string>();
   for (let i = 0; i < norm.length - 1; i++) {
@@ -850,15 +850,7 @@ function insertIndexForRemoteCard(
     }
     break;
   }
-  // Park before trailing post-tool assistant/thinking of this turn.
-  let insertAt = cursor;
-  for (let i = turnEnd - 1; i >= cursor; i--) {
-    const row = local[i];
-    if (row.kind === "tool_prep") continue;
-    if (!isAssistantSurface(row)) break;
-    insertAt = i;
-  }
-  return insertAt;
+  return cursor;
 }
 
 /** Restore client-only terminal chips at their owning user-turn boundary. */

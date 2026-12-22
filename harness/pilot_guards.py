@@ -1024,7 +1024,8 @@ def normalize_objective_key(goal: str) -> str:
     # `!=` is an operator, not decoration: `a != b` and `a = b` are two goals.
     text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;]+|[!?](?!=)", " ", text)
     # A list mark and the end of a sentence are decoration. `--` and `::` are not.
-    text = re.sub(r"^[-*] | ?(?<![.:])[.:]$", "", _norm_whitespace(text))
+    text = re.sub(r"^[-*] ", "", _norm_whitespace(text))
+    text = re.sub(r"(?: ?(?<![.:])[.:])+$", "", text)
     return _norm_whitespace(text)
 
 

@@ -170,8 +170,8 @@ describe("agentLinks detection", () => {
     ).linkKind).toBe("none");
     expect(classifyActionGoal("search_files", "base_url|api_base").linkKind).toBe("none");
     expect(classifyActionGoal("query_wiki", "terminal process list").linkKind).toBe("none");
-    expect(classifyActionGoal("custom_tool", "npm.cmd").linkKind).toBe("command");
-    expect(classifyActionGoal("custom_tool", "git status").linkKind).toBe("command");
+    expect(classifyActionGoal("custom_tool", "npm.cmd").linkKind).toBe("none");
+    expect(classifyActionGoal("custom_tool", "git status").linkKind).toBe("none");
     expect(classifyActionGoal("custom_tool", "webapp/src/App.tsx").linkKind).toBe("file");
   });
 

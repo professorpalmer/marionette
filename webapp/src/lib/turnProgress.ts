@@ -874,7 +874,8 @@ export function shortenGoal(goal: string, max = 42, kind = ""): string {
     ? g.replace(LEADING_CD, "") || g
     : g.split(/[/\\]/).pop() || g;
   if (shown.length <= max) return shown;
-  return shown.slice(0, max - 1) + "…";
+  // Half of an emoji is no character.
+  return `${shown.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…`;
 }
 
 export function formatBusyElapsed(ms: number): string {
