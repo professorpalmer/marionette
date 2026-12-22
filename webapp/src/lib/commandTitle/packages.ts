@@ -1,0 +1,332 @@
+/** What package managers, build tools and test programs do. */
+import { known, parse, type Args } from "./options";
+import { any, clip, digits, LONG, list, name, names, raw, read, trimEndOf, write, wrote, type Step } from "./steps";
+
+/** Runs the table again for a command in a command: `npx tsc`, `poetry run pytest`. */
+export type Nested = {
+  /** `prog` and its arguments. */
+  simple: (prog: string, args: readonly string[]) => Step[];
+  /** Words that can start with `sudo` or `NAME=value`. */
+  words: (words: readonly string[]) => Step[];
+  /** The command gets text on its input. */
+  input: boolean;
+};
+
+// ---- tests -----------------------------------------------------------------
+
+export function testFiles(words: readonly string[]): string {
+  const files = words
+    .map((w) => w.split("::", 1)[0])
+    .filter((w) => (w.includes(".") || w.includes("/")) && ![".", "tests", "test", "./tests"].includes(trimEndOf(w, "/")));
+  return files.length ? `tests in ${names(files, "")}` : "the tests";
+}
+
+const ranTests = (what = "the tests") => read("test", "Ran", "Running", what);
+const checkedCode = (what = "the code") => read("test", "Checked", "Checking", what);
+const checkedPackages = (what = "packages") => read("package", "Checked", "Checking", what);
+
+export function tests(prog: string, args: readonly string[]): Step {
+  const a = parse(prog, args);
+  const updates = args.some((w) => w === "-u" || w.startsWith("--update"));
+  if (updates || (prog === "playwright" && a.words[0] !== "test")) return raw(prog, args);
+  return ranTests(a.sure ? testFiles(a.words) : undefined);
+}
+
+function bunTests(rest: readonly string[]): Step {
+  if (any(rest, ["-u", "--update-snapshots"])) return raw("bun test", rest);
+  return ranTests(rest.some((w) => w.startsWith("-")) ? undefined : testFiles(rest));
+}
+
+// ---- builds ----------------------------------------------------------------
+
+const built = (what: string) => write("build", "Built", "Building", what);
+
+/** A build tool: the names of what it makes decide. */
+export function build(prog: string, args: readonly string[], a: Args): Step {
+  if (any(args, ["--version", "-version"])) return read("machine", "Checked", "Checking", `the ${prog} version`);
+  switch (prog) {
+    case "make": case "gmake": {
+      const targets = a.words.filter((w) => !assigns(w));
+      if (a.has("-n")) return raw(prog, args);
+      return targets.length ? write("build", "Ran", "Running", clip(`make ${targets.join(" ")}`, LONG)) : built("the project");
+    }
+    case "cmake": return any(args, ["-E", "-P", "--install", "--open"]) ? raw(prog, args) : built("the project");
+    case "swiftc": return built("the app");
+    case "xcodebuild":
+      if (any(args, ["-list", "-showBuildSettings", "-showsdks", "-showdestinations", "-checkFirstLaunchStatus"])) {
+        return read("machine", "Checked", "Checking", "the Xcode project");
+      }
+      if (any(args, ["clean", "archive", "install", "-exportArchive", "-runFirstLaunch", "-license", "-downloadPlatform", "-downloadComponent"])) {
+        return raw(prog, args);
+      }
+      return any(args, ["test", "test-without-building"]) ? ranTests() : built("the app");
+    default: {
+      const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
+      if (args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
+      const goals = args.filter((w) => !w.startsWith("-")).map((w) => w.slice(w.lastIndexOf(":") + 1));
+      const all = (starts: string[]) => goals.every((g) => starts.some((s) => g.startsWith(s)));
+      if (all(["build", "assemble", "compile", "package", "all"])) return built("the app");
+      return all(["test", "check", "verify"]) ? ranTests() : raw(prog, args);
+    }
+  }
+}
+
+/** `NAME=value`, `NAME+=value`, `NAME[0]=value`. */
+export function assigns(w: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*(\[[^=]*\])?\+?=/.test(w);
+}
+
+// ---- packages --------------------------------------------------------------
+
+/** The version part of `pkg@latest` says nothing. */
+function packageName(p: string): string {
+  const at = p.indexOf("@", 1);
+  return at < 0 ? p : p.slice(0, at);
+}
+
+/** A script of `package.json`. */
+function packageScript(script: string, rest: readonly string[]): Step {
+  const plain = !any(rest, ["--fix", "--write", "-u", "--update"]);
+  if (script === "build") return built("the app");
+  if (plain && ["test", "tests", "test:unit", "test:ci"].includes(script)) return ranTests();
+  if (plain && ["lint", "typecheck", "type-check", "check", "tsc", "format:check"].includes(script)) return checkedCode();
+  return write("script", "Ran", "Running", clip(script, LONG));
+}
+
+/** One command of a package manager. */
+type Call = {
+  prog: string;
+  /** All arguments, for the raw text. */
+  args: readonly string[];
+  /** The options before the subcommand, and the words. */
+  a: Args;
+  /** "install". */
+  sub: string;
+  /** The arguments after it. */
+  rest: string[];
+};
+
+const NODE = ["npm", "pnpm", "yarn", "bun"];
+
+/** Package managers. */
+export function tool(prog: string, given: readonly string[], nested: Nested): Step[] {
+  // `cargo +nightly test`
+  const args = prog === "cargo" && given[0]?.startsWith("+") ? given.slice(1) : given;
+  const a = parse(prog, args);
+  if (known(prog) && !a.sure) return [raw(prog, args)];
+  const sub = a.words[0] ?? "";
+  const rest = a.words.length ? a.rest.slice(1) : [];
+  const call: Call = { prog, args, a, sub, rest };
+  const version = (a.has("--version", "-V") && !a.words.length)
+    || (sub === "version" && !rest.length)
+    || sub === "--version"
+    || (prog === "pnpm" && !sub && a.has("-v"));
+  if (version) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
+  const own = prog === "cargo" || prog === "go" || prog === "rustup"
+    ? compiled(call)
+    : runs(call, nested) ?? (NODE.includes(prog) ? node(call, nested) : null) ?? (prog === "uv" ? uv(call, nested) : null);
+  if (own) return own;
+  return [manage(call)];
+}
+
+/** Steps that all package managers have in common. */
+function manage({ prog, args, sub, rest }: Call): Step {
+  if (any(rest, ["--dry-run"]) || (["brew", "cargo"].includes(prog) && any(rest, ["-n"]))) return raw(prog, args);
+  const change = (past: string, now: string) => write("package", past, now, packages(prog, rest));
+  switch (sub) {
+    case "install": case "i": case "add": case "in": case "reinstall": return change("Installed", "Installing");
+    case "ci": return NODE.includes(prog) ? write("package", "Installed", "Installing", "packages") : raw(prog, args);
+    case "get": return prog === "go" ? change("Installed", "Installing") : raw(prog, args);
+    case "upgrade": case "update": case "up": return change("Updated", "Updating");
+    case "uninstall": case "remove": case "rm": case "un": return change("Removed", "Removing");
+    case "publish": return write("package", "Published", "Publishing", "the package");
+    case "ls": case "list": case "ll": case "show": case "view": case "info": case "outdated": case "why": case "explain":
+    case "search": case "freeze": case "tree": case "desc": case "deps": case "leaves": case "help": case "":
+      return prog === "cargo" || prog === "go" ? raw(prog, args) : checkedPackages();
+    case "index": case "check": case "inspect": return prog.startsWith("pip") ? checkedPackages() : raw(prog, args);
+    default: return raw(prog, args);
+  }
+}
+
+/** The packages that an install names. */
+function packages(prog: string, rest: readonly string[]): string {
+  const python = ["pip", "pip3", "uv", "poetry", "pipx"].includes(prog);
+  const a = parse(prog === "cargo" ? "cargo install" : python ? "pip install" : "npm install", rest);
+  if (!a.sure) return "packages";
+  const all = a.words
+    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && !w.includes("/")))
+    .map((w) => clip(packageName(w), LONG))
+    .filter((w) => w);
+  return list(all, "packages");
+}
+
+/** `npx tsc`, `pipx run x`, `poetry run x`, `poetry build`. */
+function runs({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
+  if (["npx", "bunx", "uvx"].includes(prog)) return sub ? nested.simple(packageName(sub), rest) : [raw(prog, args)];
+  if ((prog === "pipx" && sub === "run") || (prog === "uv" && sub === "x")) {
+    return rest.length && !rest[0].startsWith("-") ? nested.simple(packageName(rest[0]), rest.slice(1)) : [raw(prog, args)];
+  }
+  if (prog === "poetry" && sub === "run") return nested.words(rest);
+  if (prog === "poetry" && sub === "build") return [built("the package")];
+  return null;
+}
+
+/** What npm, pnpm, yarn and bun have of their own. */
+function node({ prog, args, a, sub, rest }: Call, nested: Nested): Step[] | null {
+  const bun = prog === "bun";
+  if (bun ? sub === "x" : sub === "exec" || sub === "dlx") {
+    const r = parse("npx", rest);
+    return r.sure && r.words.length ? nested.simple(packageName(r.words[0]), r.rest.slice(1)) : [raw(prog, args)];
+  }
+  if (bun && sub === "test") return [bunTests(rest)];
+  if (!bun && (sub === "test" || sub === "t")) return [packageScript("test", rest)];
+  if (sub === "run" || sub === "run-script") {
+    const r = parse(prog, rest);
+    if (!r.sure) return [raw(prog, args)];
+    const script = r.words[0];
+    if (script === undefined) return [read("package", "Listed", "Listing", "scripts")];
+    const file = bun && /[./]/.test(script);
+    return [file ? write("script", "Ran", "Running", name(script)) : packageScript(script, rest)];
+  }
+  if ((prog === "pnpm" || prog === "yarn") && ["build", "lint", "typecheck", "check"].includes(sub)) {
+    return [packageScript(sub, rest)];
+  }
+  if (prog === "yarn" && !sub) return [write("package", "Installed", "Installing", "packages")];
+  if (bun && !sub && !a.has("-e", "-p", "--eval", "--print")) return [raw(prog, args)];
+  if (bun && (!sub || /[./]/.test(sub))) return script(prog, args, nested);
+  return null;
+}
+
+/** What uv has of its own. */
+function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
+  switch (sub) {
+    case "run": {
+      const r = parse("uv run", rest);
+      if (!r.sure || r.bare) return [raw(prog, args)];
+      if (r.has("-m", "--module")) return script("python", ["-m", ...r.rest], nested);
+      if (r.words[0]?.endsWith(".py")) return [write("script", "Ran", "Running", name(r.words[0]))];
+      return nested.words(r.rest);
+    }
+    case "pip": return tool("pip", rest, nested);
+    case "tool":
+      if (rest[0] === "list" || rest[0] === "dir") return [checkedPackages()];
+      if (rest[0] === "run") return tool("uvx", rest.slice(1), nested);
+      return ["install", "uninstall", "upgrade"].includes(rest[0]) ? tool("pip", rest, nested) : [raw(prog, args)];
+    case "sync": return [write("package", "Installed", "Installing", "packages")];
+    case "lock": return [write("package", "Updated", "Updating", "the lock file")];
+    case "venv": return [write("package", "Made", "Making", "a Python environment")];
+    case "python": return ["list", "find", "dir"].includes(rest[0]) ? [checkedPackages("Python versions")] : null;
+    case "build": return [built("the package")];
+    default: return null;
+  }
+}
+
+/** The value of the first of `names` in `rest`, in words. */
+function valueOf(rest: readonly string[], names: string[], none: string): string {
+  const end = rest.indexOf("--");
+  const i = rest.findIndex((w, at) => (end < 0 || at < end) && names.includes(w));
+  return i < 0 || rest[i + 1] === undefined ? none : clip(rest[i + 1], LONG);
+}
+
+/** What cargo, go and rustup have of their own. */
+function compiled({ prog, args, sub, rest }: Call): Step[] | null {
+  const cargo = prog === "cargo";
+  if (prog === "rustup") {
+    const lists = ["toolchain", "target", "component"].includes(sub) && rest[0] === "list";
+    return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
+  }
+  if (sub === "test" || (cargo && (sub === "nextest" || sub === "t"))) {
+    const p = cargo ? valueOf(rest, ["-p", "--package"], "") : "";
+    return [ranTests(p ? `tests of ${p}` : undefined)];
+  }
+  if (sub === "fmt") return [cargo && rest.includes("--check") ? checkedCode() : write("edit", "Formatted", "Formatting", "the code")];
+  if (cargo) {
+    switch (sub) {
+      case "check": case "c": case "clippy":
+        return [rest.includes("--fix") ? write("edit", "Fixed", "Fixing", "the code") : checkedCode()];
+      case "build": case "b": return [built(valueOf(rest, ["-p", "--package", "--bin"], "the app"))];
+      case "run": case "r":
+        return [write("script", "Ran", "Running", valueOf(rest, ["-p", "--package", "--bin", "--example"], "the app"))];
+      case "tree": case "metadata": case "search": case "info": case "pkgid": case "locate-project": case "help":
+        return [checkedPackages()];
+      default: return null;
+    }
+  }
+  switch (sub) {
+    case "vet": return [checkedCode()];
+    case "build": return [built("the app")];
+    case "run": return [write("script", "Ran", "Running", rest.length && !rest[0].startsWith("-") ? name(rest[0]) : "the app")];
+    case "list": case "doc": case "help": return [checkedPackages()];
+    case "env": return any(rest, ["-w", "-u"]) ? null : [checkedPackages()];
+    default: return null;
+  }
+}
+
+// ---- programs in a language ------------------------------------------------
+
+const LANGUAGES: Record<string, string> = {
+  python: "Python", python3: "Python", ipython: "Python",
+  node: "JavaScript", deno: "JavaScript", tsx: "JavaScript", "ts-node": "JavaScript", bun: "JavaScript",
+  ruby: "Ruby", swift: "Swift", osascript: "AppleScript", php: "PHP", lua: "Lua",
+};
+
+/** A language runtime: a script file, a module, or code on the line. */
+export function script(prog: string, args: readonly string[], nested: Nested): Step[] {
+  const lang = Object.hasOwn(LANGUAGES, prog) ? LANGUAGES[prog] : "Python";
+  const key = lang === "Python" ? "python" : prog;
+  const first = args[0] ?? "";
+  const own = swiftOrDeno(prog, first, args, nested);
+  if (own) return own;
+  const a = parse(key, args);
+  if ((known(key) && !a.sure) || (key === "swift" && first.startsWith("-") && first !== "--version")) return [raw(prog, args)];
+  if (!a.words.length && (a.has("--version", "-V") || (prog === "node" && a.has("-v")))) {
+    return [read("machine", "Checked", "Checking", `the ${lang} version`)];
+  }
+  if (a.has("--test")) return [ranTests(testFiles(a.words))];
+  if (key === "python" && a.has("-m")) return pythonModule(prog, args, a, nested);
+  const inline = a.has("-e", "-p", "-pe", "--eval", "--print") || (key !== "node" && a.has("-c", "-r"));
+  const file = a.words[0];
+  if (file !== undefined && file !== "-" && !inline) return [write("script", "Ran", "Running", name(file))];
+  const code = inline || nested.input || a.words.length > 0;
+  return [write("script", "Ran", "Running", code ? `some ${lang}` : lang)];
+}
+
+function swiftOrDeno(prog: string, sub: string, args: readonly string[], nested: Nested): Step[] | null {
+  if (prog === "swift") {
+    if (sub === "build") return [built("the app")];
+    if (sub === "test") return [ranTests()];
+    return sub === "run" || sub === "package" ? [raw(prog, args)] : null;
+  }
+  if (prog !== "deno") return null;
+  if (sub === "test") return [ranTests()];
+  if (sub === "check") return [checkedCode("types")];
+  if (sub === "lint" && !args.includes("--fix")) return [checkedCode()];
+  if (sub === "run") return script("deno", args.slice(1), nested);
+  const others = ["fmt", "lint", "task", "install", "add", "compile", "eval", "cache", "bundle", "publish", "upgrade"];
+  return others.includes(sub) ? [raw(prog, args)] : null;
+}
+
+/** `python -mpytest` and `python -m pytest`. */
+function pythonModule(prog: string, args: readonly string[], a: Args, nested: Nested): Step[] {
+  const attached = a.value("-m");
+  const module = attached ?? a.rest[0] ?? "";
+  const rest = attached === undefined ? a.rest.slice(1) : a.rest;
+  switch (module) {
+    case "pytest": case "pip": case "mypy": case "ruff": case "black": return nested.simple(module, rest);
+    case "unittest": return [ranTests()];
+    case "json.tool": {
+      const files = rest.filter((w) => !w.startsWith("-") && !digits(w));
+      return [files.length === 2 ? wrote(files[1]) : read("read", "Read", "Reading", names(files, "JSON"))];
+    }
+    case "http.server": return [write("web", "Served", "Serving", "a folder")];
+    case "venv": case "virtualenv": return [write("package", "Made", "Making", "a Python environment")];
+    case "py_compile": case "compileall": return [checkedCode("the Python code")];
+    case "": return [raw(prog, args)];
+    default: return [write("script", "Ran", "Running", clip(module, LONG))];
+  }
+}
+
+/** Is it the name of a language runtime? */
+export function isLanguage(prog: string): boolean {
+  return prog !== "bun" && (Object.hasOwn(LANGUAGES, prog) || /^python3\.[0-9]+$/.test(prog));
+}

@@ -61,7 +61,7 @@ describe("commandTitle", () => {
     ["sleep $n", "Waited"],
     ["wget -O a.zip https://www.example.com/a.zip", "Downloaded from example.com"],
     ["tar -xzf a.tgz", "Unpacked a.tgz"],
-    ["ls 'src/**'", "Listed src"],
+    ["ls 'src/**'", "Listed everything in src"],
     ["npm run", "Listed scripts"],
     ["node --version", "Checked the JavaScript version"],
     ["git checkout -b topic", "Made branch topic"],

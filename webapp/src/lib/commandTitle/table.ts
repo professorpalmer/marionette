@@ -1,0 +1,758 @@
+/** What each program does, in words. */
+import { git } from "./git";
+import { known, parse, type Args } from "./options";
+import { assigns, build, isLanguage, script, tests, tool, type Nested } from "./packages";
+import { pipelines, type Cmd } from "./shell";
+import { any, clip, digits, isSpace, lastPart, list, LONG, name, names, quote, raw, read, tokens, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { curl, gh, wget } from "./web";
+
+/** How many wrappers (`xargs`, `uv run`, `bash -c`, `$(...)`) can hold a command. */
+const DEEPEST = 8;
+
+/** Where a command runs. */
+type At = {
+  cmd: Cmd;
+  /** It reads the output of the command before it. */
+  piped: boolean;
+  /** The wrappers around it. */
+  deep: number;
+};
+
+const PROGRAM_NAME = /^[\p{Alphabetic}\p{N}][\p{Alphabetic}\p{N}\-_.+]*$/u;
+
+// ---- a line ----------------------------------------------------------------
+
+/** The steps of a text with commands. */
+export function run(text: string, deep: number): Step[] {
+  if (deep > DEEPEST) return trim(text) ? [raw(text, [])] : [];
+  return pipelines(text).flatMap((p) => pipeline(p, deep));
+}
+
+function changes(steps: Step[]): Step[] {
+  return steps.filter((s) => s.writes);
+}
+
+/**
+ * The steps of one pipeline: the first command that says something, and each one that changes
+ * something. `grep` after it adds what it looks for.
+ */
+function pipeline(cmds: Cmd[], deep: number): Step[] {
+  const out: Step[] = [];
+  cmds.forEach((cmd, i) => {
+    const inner = cmd.subs.flatMap((s) => run(s, deep + 1));
+    const found = program(cmd.words, deep);
+    let steps = found.steps ?? [];
+    if (found.prog !== undefined) {
+      const wanted = out.length ? filter(found.prog, found.args) : undefined;
+      if (wanted === undefined) {
+        steps = simple(found.prog, found.args, { cmd, piped: i > 0, deep });
+      } else if (wanted !== null && !out[0].writes && !out[0].object.includes("“")) {
+        out[0] = { ...out[0], object: trimStartOf(`${out[0].object} for ${wanted}`, " ") };
+      }
+    }
+    const first = out.length === 0;
+    const web = out.every((s) => s.kind === "web");
+    // The commands in `$(...)` say what a helper such as `x=$(...)` does.
+    out.push(...(steps.length === 0 && first ? inner : changes(inner)));
+    out.push(...steps.filter((s) => first || s.writes || (s.kind === "script" && web)));
+    out.push(...cmd.writesTo.map(wrote));
+  });
+  return out;
+}
+
+const GREPS = ["grep", "rg", "egrep", "fgrep", "zgrep", "ag", "ack"];
+
+/**
+ * A `grep` that reads the output of the command before it: what it looks for, or null when that
+ * has no name. Undefined for another command.
+ */
+function filter(prog: string, args: readonly string[]): string | null | undefined {
+  if (!GREPS.includes(prog)) return undefined;
+  const a = parse(prog, args);
+  const { text, at } = looksFor(a);
+  return a.sure && !at.length && !a.has("--files") ? text : undefined;
+}
+
+/** What `grep` looks for, and where. No text for `-v` and for a file with patterns. */
+function looksFor(a: Args): { text: string | null; at: string[] } {
+  const given = a.value("-e", "--regexp");
+  const fromFile = a.has("-f", "--file");
+  const at = given === undefined && !fromFile ? a.words.slice(1) : a.words;
+  const text = given ?? (fromFile ? undefined : a.words[0]);
+  return { text: text === undefined || a.has("-v", "--invert-match") ? null : quote(text), at };
+}
+
+// ---- the program of a command ----------------------------------------------
+
+/** A program and its arguments, or steps that are ready. Neither for a line with no command. */
+type Found = { prog: string; args: string[]; steps?: undefined } | { prog?: undefined; steps: Step[] };
+
+const NOTHING: Found = { steps: [] };
+const KEYWORDS = ["do", "then", "else", "elif", "if", "while", "until", "!", "{", "}"];
+/** `for x in a b c`: the body is the next command. */
+const HEADS = ["for", "case", "select", "done", "fi", "esac", "in"];
+const WRAPPERS = [
+  "sudo", "doas", "env", "timeout", "gtimeout", "nice", "ionice", "stdbuf", "caffeinate", "time", "gtime", "nohup",
+  "setsid", "exec", "command", "builtin", "noglob", "nocorrect", "chronic", "unbuffer", "coproc",
+];
+
+/** The program of a command after assignments, shell keywords and wrappers such as `sudo` and `env`. */
+function program(all: readonly string[], deep: number): Found {
+  let words = all;
+  let at = 0;
+  let wraps = 0;
+  while (at < words.length) {
+    const w = words[at];
+    if (assigns(w) || KEYWORDS.includes(w)) {
+      at += 1;
+      continue;
+    }
+    if (HEADS.includes(w)) return NOTHING;
+    if (w === "function") {
+      const body = words.indexOf("{", at);
+      if (body < 0) return NOTHING;
+      at = body + 1;
+      continue;
+    }
+    // The stored command ends here ("...").
+    if (w.endsWith("...")) return NOTHING;
+    const prog = lastPart(w);
+    const args = words.slice(at + 1);
+    if (!WRAPPERS.includes(prog)) return { prog, args };
+    wraps += 1;
+    const inner = unwrap(prog, args, wraps + deep);
+    if (!Array.isArray(inner)) return inner;
+    words = inner;
+    at = 0;
+  }
+  return NOTHING;
+}
+
+/** The words that a wrapper runs, or steps that are ready. */
+function unwrap(prog: string, args: string[], deep: number): string[] | Found {
+  const a = parse(prog, args);
+  if (!a.sure || deep > DEEPEST) return { steps: [raw(prog, args)] };
+  if (prog === "command" && a.has("-v", "-V")) return { steps: lookedFor(a.words) };
+  const words = prog === "timeout" || prog === "gtimeout" ? a.rest.slice(1) : a.rest;
+  if (prog === "env" && words.every(assigns)) {
+    return { steps: [read("machine", "Checked", "Checking", "the environment")] };
+  }
+  if (prog === "caffeinate" && !words.length) return { steps: [raw(prog, args)] };
+  return words;
+}
+
+/** The steps of a command that is an argument, such as `find -exec`. */
+function nested(words: readonly string[], at: At): Step[] {
+  const found = program(words, at.deep);
+  return found.prog === undefined ? found.steps : simple(found.prog, found.args, { ...at, deep: at.deep + 1 });
+}
+
+function inside(at: At): Nested {
+  return {
+    simple: (prog, args) => simple(prog, [...args], { ...at, deep: at.deep + 1 }),
+    words: (words) => nested(words, at),
+    input: at.cmd.heredoc !== null || at.piped || at.cmd.stdin !== null,
+  };
+}
+
+function lookedFor(words: readonly string[]): Step[] {
+  const all = words.map((w) => clip(w, LONG));
+  return all.length ? [read("machine", "Looked for", "Looking for", list(all, ""))] : [];
+}
+
+// ---- one command -----------------------------------------------------------
+
+/** Programs that only print, move or shape text around the real work. */
+const HELPERS = new Set([
+  "cd", "echo", "printf", "date", "pwd", "set", "unset", "export", "true", "false", ":", "exit", "return", "shift",
+  "local", "declare", "typeset", "alias", "unalias", "shopt", "setopt", "unsetopt", "read", "test", "[", "[[", "break",
+  "continue", "tr", "column", "fold", "paste", "rev", "tac", "seq", "yes", "basename", "dirname", "realpath", "readlink",
+  "wait", "clear", "umask", "ulimit", "pushd", "popd", "fmt", "expand", "od", "hexdump", "let", "getopts", "readonly",
+  "disown", "bg", "fg", "tput", "stty", "mktemp",
+]);
+const DELETERS = ["rm", "rmdir", "unlink", "trash", "shred"];
+const ACCESS = ["chmod", "chown", "chgrp"];
+const KILLERS = ["kill", "pkill", "killall"];
+const TESTERS = ["pytest", "vitest", "jest", "mocha", "playwright", "ctest"];
+const PACKAGERS = [
+  "cargo", "npm", "pnpm", "yarn", "bun", "go", "uv", "pip", "pip3", "poetry", "brew", "npx", "bunx", "uvx", "pipx", "apt",
+  "apt-get", "rustup",
+];
+const BUILDERS = ["make", "gmake", "cmake", "ninja", "gradle", "gradlew", "mvn", "xcodebuild", "swiftc"];
+const SHELLS = ["bash", "sh", "zsh", "fish", "dash", "ksh"];
+
+/** What one command does. Nothing for a helper. */
+function simple(prog: string, args: string[], at: At): Step[] {
+  if (HELPERS.has(prog)) return [];
+  if (at.deep > DEEPEST) return [raw(prog, args)];
+  const a = parse(prog, args);
+  // An option that `options.json` does not list can change what the command does. The signals of
+  // `kill` look like options, and no option of a test program changes that it runs the tests.
+  if (known(prog) && !a.sure && !KILLERS.includes(prog) && !TESTERS.includes(prog)) {
+    if (DELETERS.includes(prog)) return [write("delete", "Deleted", "Deleting", "files")];
+    if (ACCESS.includes(prog)) return [write("edit", "Changed", "Changing", "access of files")];
+    return [raw(prog, args)];
+  }
+  return [...table(prog, args, a, at), ...a.outs.map(wrote)];
+}
+
+/** One group of programs. Null when the program is not in the group. */
+type Group = (prog: string, args: string[], a: Args, at: At) => Step[] | null;
+
+function table(prog: string, args: string[], a: Args, at: At): Step[] {
+  for (const group of GROUPS) {
+    const steps = group(prog, args, a, at);
+    if (steps) return steps;
+  }
+  // A word that is no program name: a variable, or a piece of a script.
+  if (!PROGRAM_NAME.test(prog)) return [];
+  // `print(x)` in a cut here-document: a word with a dot is no program, except a script file.
+  if (prog.includes(".") && ![".sh", ".py", ".js", ".exe"].some((e) => prog.endsWith(e))) return [];
+  return [write("script", "Ran", "Running", clip(prog, LONG))];
+}
+
+/** Programs that run other commands or have rules in a file of their own. */
+const runners: Group = (prog, args, a, at) => {
+  if (GREPS.includes(prog)) {
+    return [a.has("--files") ? read("read", "Listed", "Listing", names(a.words, "the files here")) : search(a, at)];
+  }
+  if (isLanguage(prog)) return script(prog.startsWith("python3.") ? "python3" : prog, args, inside(at));
+  if (SHELLS.includes(prog)) return shell(prog, a, at);
+  if (KILLERS.includes(prog)) return kill(prog, args);
+  if (TESTERS.includes(prog)) return [tests(prog, args)];
+  if (PACKAGERS.includes(prog)) return tool(prog, args, inside(at));
+  if (BUILDERS.includes(prog)) return [build(prog, args, a)];
+  switch (prog) {
+    case "git": return git(args, a, at.cmd.heredoc, (g) => looksFor(g).text);
+    case "gh": return gh(args, a);
+    case "curl": return curl(args, a);
+    case "wget": return [wget(args, a)];
+    case "find": return find(args, at);
+    case "fd": case "fdfind": return fd(args, a, at);
+    case "eval": return run(args.join(" "), at.deep + 1);
+    // The text runs later, but it runs.
+    case "trap": return changes(run(args[0] ?? "", at.deep + 1));
+    case "source": case ".": {
+      const file = a.words[0];
+      return file === undefined || file.endsWith("activate") ? [] : [write("script", "Ran", "Running", name(file))];
+    }
+    case "xargs": {
+      const found = program(a.rest, at.deep);
+      return found.prog === undefined
+        ? found.steps
+        : simple(found.prog, found.args, { ...at, piped: true, deep: at.deep + 1 });
+    }
+    case "xcrun": return xcrun(args, at);
+    case "ssh": {
+      const to = a.words[0];
+      const host = to === undefined ? "a server" : clip(to.slice(to.lastIndexOf("@") + 1), LONG);
+      const there = a.words.length > 1 ? a.words.slice(1).join(" ") : at.cmd.heredoc ?? "";
+      return [write("web", "Connected to", "Connecting to", host), ...run(there, at.deep + 1)];
+    }
+    default: return null;
+  }
+};
+
+/** Programs that show or shape the text of files. */
+const readers: Group = (prog, args, a, at) => {
+  const show = (words: readonly string[], none = "") => [read("read", "Read", "Reading", names(words, none))];
+  switch (prog) {
+    case "ls": case "tree": case "eza": case "exa":
+      return [read("read", "Listed", "Listing", names(a.words, "this folder"))];
+    case "cat": case "bat": case "batcat": case "less": case "more": case "nl": case "strings": case "tail": case "head":
+    case "wc": case "cut": case "sort": case "uniq": case "zcat": case "base64": {
+      if (prog === "uniq" && a.words.length > 1) return [wrote(a.words[1])];
+      const files = a.words.filter((w) => w !== "-");
+      if (!files.length && at.cmd.stdin !== null) files.push(at.cmd.stdin);
+      return files.length ? show(files) : [];
+    }
+    case "sed": case "awk": case "gawk": case "mawk": case "jq": case "yq": return filters(prog, args, a, at);
+    case "perl": return [perl(args, a)];
+    case "xxd":
+      if (a.words.length > 1) return [wrote(a.words[1])];
+      return a.words.length ? show(a.words) : [];
+    case "plutil":
+      return ["-p", "-lint", "-type"].includes(args[0]) && args.length > 1
+        ? show(args.slice(1).filter((w) => !w.startsWith("-")), "a file")
+        : [raw(prog, args)];
+    case "pdftotext":
+      return args.length > 1 && args[args.length - 1] === "-" ? show([args[args.length - 2]]) : [raw(prog, args)];
+    case "mdfind": case "locate": {
+      const last = args[args.length - 1] ?? "-";
+      const q = last.startsWith("-") ? null : quote(last);
+      return [q ? read("search", "Looked for", "Looking for", `files named ${q}`) : raw(prog, args)];
+    }
+    case "diff": case "cmp": case "colordiff": case "comm":
+      return [read("read", "Compared", "Comparing", names(a.words, "files"))];
+    case "shasum": case "sha256sum": case "sha1sum": case "sha512sum": case "md5": case "md5sum": case "file": case "stat":
+    case "nm": case "otool": case "readelf":
+      return !a.words.length && at.piped ? [] : [read("read", "Inspected", "Inspecting", names(a.words, "a file"))];
+    case "lipo":
+      return [any(args, ["-info", "-archs", "-detailed_info"])
+        ? read("read", "Inspected", "Inspecting", names(args.filter((w) => !w.startsWith("-")), "a file"))
+        : raw(prog, args)];
+    case "sqlite3": case "psql": case "mysql": return [database(prog, args, at)];
+    default: return null;
+  }
+};
+
+/** Programs that change files. */
+const files: Group = (prog, args, a) => {
+  const one = a.words.slice(0, 1);
+  const edit = (past: string, now: string, object: string) => [write("edit", past, now, object)];
+  if (DELETERS.includes(prog)) return [write("delete", "Deleted", "Deleting", names(a.words, "files"))];
+  if (ACCESS.includes(prog)) {
+    const after = a.words.slice(a.has("--reference") ? 0 : 1);
+    return edit("Changed", "Changing", `access of ${names(after, "files")}`);
+  }
+  switch (prog) {
+    case "mv": return [moved(a, "Moved", "Moving")];
+    case "cp": case "scp": case "ditto": return [moved(a, "Copied", "Copying")];
+    case "rsync":
+      return [a.has("-n", "--dry-run") ? read("read", "Compared", "Comparing", names(a.words, "files")) : moved(a, "Copied", "Copying")];
+    case "ln": return edit("Linked", "Linking", names(one, "a file"));
+    case "mkdir": return edit("Made", "Making", `${a.words.length > 1 ? "folders" : "folder"} ${names(a.words, "")}`);
+    case "touch": return edit("Made", "Making", names(a.words, "a file"));
+    case "truncate": return edit("Changed", "Changing", names(a.words, "a file"));
+    case "tee": {
+      const to = a.words.filter((f) => !f.startsWith("/dev/"));
+      return to.length ? edit("Wrote", "Writing", names(to, "")) : [];
+    }
+    case "xattr":
+      if (!a.has("-c", "-d", "-w")) {
+        return [read("read", "Inspected", "Inspecting", names(a.words.slice(a.has("-p") ? 1 : 0), "a file"))];
+      }
+      return edit("Changed", "Changing", `access of ${names(a.words.slice(a.has("-w") ? 2 : a.has("-d") ? 1 : 0), "files")}`);
+    case "patch": return args.includes("--dry-run") ? [raw(prog, args)] : edit("Applied", "Applying", "a patch");
+    case "tar": return [tar(args, a)];
+    case "zip": return edit("Packed", "Packing", names(one, "an archive"));
+    case "unzip":
+      return a.has("-l", "-t", "-v", "-Z", "-p", "-c", "-z")
+        ? [read("read", "Read", "Reading", names(one, "an archive"))]
+        : edit("Unpacked", "Unpacking", names(one, "an archive"));
+    case "gzip": case "gunzip": case "bzip2": case "bunzip2": case "xz": case "unxz": case "zstd": case "unzstd": {
+      if (a.has("-l", "-t", "--list", "--test")) return [read("read", "Read", "Reading", names(a.words, "an archive"))];
+      if (!a.words.length) return [];
+      if (a.has("-c", "--stdout", "--to-stdout")) return [read("read", "Read", "Reading", names(a.words, ""))];
+      const open = prog.includes("un") || a.has("-d", "--decompress", "--uncompress");
+      return open ? edit("Unpacked", "Unpacking", names(a.words, "")) : edit("Packed", "Packing", names(a.words, ""));
+    }
+    case "ffprobe": return [read("read", "Inspected", "Inspecting", "media")];
+    case "ffmpeg": case "convert": case "magick": return edit("Processed", "Processing", "media");
+    case "sips":
+      return args[0] === "-g" ? [read("read", "Inspected", "Inspecting", "media")] : edit("Processed", "Processing", "media");
+    case "screencapture": return edit("Took", "Taking", "a screenshot");
+    default: return null;
+  }
+};
+
+/** Programs that check or format code. */
+const code: Group = (prog, args, a) => {
+  const checked = (what = "the code") => [read("test", "Checked", "Checking", what)];
+  const formatted = [write("edit", "Formatted", "Formatting", "the code")];
+  const fixed = [write("edit", "Fixed", "Fixing", "the code")];
+  switch (prog) {
+    case "tsc": return args.includes("--init") ? [raw(prog, args)] : checked("types");
+    case "mypy": case "pyright": case "flake8": case "pylint": case "shellcheck": return checked();
+    case "eslint": return a.has("--fix") ? fixed : checked();
+    case "prettier": return a.has("-w", "--write") ? formatted : checked();
+    case "black": return a.has("--check", "--diff") ? checked() : formatted;
+    case "ruff": {
+      const sub = a.words[0];
+      if (a.has("--add-noqa") || (sub !== "check" && sub !== "format")) return [raw(prog, args)];
+      if (sub === "format") return a.has("--check", "--diff") ? checked() : formatted;
+      return a.has("--fix") && !a.has("--diff") ? fixed : checked();
+    }
+    case "gofmt": return args.includes("-w") ? formatted : checked();
+    case "rustfmt": return args.includes("--check") ? checked() : formatted;
+    default: return null;
+  }
+};
+
+const SETTINGS: Record<string, (args: readonly string[]) => boolean> = {
+  sysctl: (args) => !args.some((w) => w.includes("=") || ["-w", "-p", "-f", "--write", "--load", "--system"].includes(w)),
+  launchctl: ([first]) => ["list", "print", "print-disabled", "blame", "version", "managername", "hostinfo"].includes(first),
+  defaults: ([first]) => ["read", "read-type", "domains", "find"].includes(first),
+  pmset: ([first]) => first === "-g",
+  scutil: ([first]) => ["--get", "--dns", "--proxy", "--nwi"].includes(first),
+  "xcode-select": ([first]) => ["-p", "--print-path", "-v", "--version"].includes(first),
+};
+
+const GPU_READS = ["-L", "-q", "-i", "-l", "-a", "-x", "-d"];
+
+/** Programs that look at the machine and its processes. */
+const machine: Group = (prog, args, a) => {
+  const checked = (what: string) => [read("machine", "Checked", "Checking", what)];
+  const first = args[0] ?? "";
+  if (Object.hasOwn(SETTINGS, prog)) {
+    return SETTINGS[prog](args) ? checked("this machine") : [write("machine", "Changed", "Changing", "system settings")];
+  }
+  switch (prog) {
+    case "ps": case "pgrep": case "top": case "htop": case "jobs":
+      return [read("process", "Checked", "Checking", "what is running")];
+    case "ss":
+      if (args.some((w) => w.includes("K") || w === "--kill")) return [raw(prog, args)];
+      return [read("process", "Checked", "Checking", "open ports and files")];
+    case "lsof": case "netstat": return [read("process", "Checked", "Checking", "open ports and files")];
+    case "sleep": return [read("wait", "Waited", "Waiting", waitTime(first))];
+    case "df": case "du": return checked("disk space");
+    case "uname": case "sw_vers": case "system_profiler": case "uptime": case "vm_stat": case "free": case "ioreg":
+    case "whoami": case "id": case "arch": case "nproc": case "memory_pressure":
+      return checked("this machine");
+    case "hostname": return !args.length || first.startsWith("-") ? checked("this machine") : [raw(prog, args)];
+    case "nvidia-smi": {
+      const reads = args.every((w) => !w.startsWith("-") || GPU_READS.includes(w) || /^--(query|format|id|loop)/.test(w));
+      return reads ? checked("this machine") : [raw(prog, args)];
+    }
+    case "printenv": return checked("the environment");
+    case "which": case "type": case "whereis": case "hash": return lookedFor(a.words);
+    case "open": case "xdg-open":
+      return [write("process", "Opened", "Opening", names(a.words, name(a.value("-a", "-b") ?? "a file")))];
+    case "docker": case "podman": case "docker-compose": case "kubectl": return [containers(prog, args, a)];
+    case "codesign": {
+      const signs = args.some((w) => w.startsWith("--sign") || w === "--remove-signature" || (/^-[^-]/.test(w) && w.includes("s")));
+      const reads = args.some((w) => w === "--verify" || w === "--display" || w === "-v" || w.startsWith("-d"));
+      return reads && !signs ? [read("read", "Checked", "Checking", "the code signature")] : [raw(prog, args)];
+    }
+    case "security":
+      return ["find-", "list-", "show-", "dump-"].some((p) => first.startsWith(p)) ? checked("the keychain") : [raw(prog, args)];
+    case "powershell": case "pwsh": case "cmd": case "cmd.exe": return [raw(prog, args)];
+    default: return null;
+  }
+};
+
+const GROUPS: Group[] = [runners, readers, files, code, machine];
+
+/** "5 s", "2 min". Empty for a time that is no plain number (`$n`, `5m`, `infinity`). */
+function waitTime(text: string): string {
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return "";
+  const n = Number(text);
+  if (!Number.isFinite(n)) return "";
+  // No exponent: 1e-7 is "0.0000001".
+  const show = (x: number) =>
+    String(x).includes("e") ? x.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 100 }) : String(x);
+  return n >= 60 ? `${show(Math.round(n / 60))} min` : `${show(n)} s`;
+}
+
+// ---- read and search -------------------------------------------------------
+
+function search(a: Args, at: At): Step {
+  const { text, at: places } = looksFor(a);
+  const stdin = at.cmd.stdin;
+  const none = at.piped ? "the output" : stdin === null ? "the files here" : name(stdin);
+  const where = names(places, none);
+  return read("search", "Searched", "Searching", text ? `${where} for ${text}` : where);
+}
+
+function filters(prog: string, args: string[], a: Args, at: At): Step[] {
+  const words = a.words.filter((w) => w);
+  const inPlace = prog === "sed" ? a.has("-i", "-I", "--in-place")
+    : prog === "yq" ? a.has("-i", "--inplace")
+      : prog !== "jq" && a.values("-i").includes("inplace");
+  const fromFile = a.has("-f", "--file", "--from-file");
+  const given = prog === "sed" ? a.values("-e", "--expression") : [];
+  // `sed -i .bak 's/a/b/' x` on macOS: the first word is the end of the backup name.
+  if (inPlace && prog === "sed" && !given.length && !fromFile && words.length > 2 && /^[A-Za-z0-9._~]+$/.test(words[0])) {
+    words.shift();
+  }
+  if (prog === "yq" && ["eval", "e", "eval-all", "ea"].includes(words[0])) words.shift();
+  const texts = fromFile ? [] : given.length ? given : words.slice(0, 1);
+  const awk = prog.endsWith("awk");
+  const paths = (fromFile || given.length ? words : words.slice(1)).filter((f) => !/[{$;]/.test(f) && !(awk && assigns(f)));
+  if (inPlace) return [write("edit", "Edited", "Editing", names(paths, "a file"))];
+  // The text of a `sed` or `awk` program can write files and start programs.
+  const writes = prog === "sed" ? sedWrites : awk ? awkWrites : null;
+  if (writes && (fromFile || texts.some(writes))) return [raw(prog, args)];
+  if (!paths.length && at.cmd.stdin !== null) paths.push(at.cmd.stdin);
+  return paths.length ? [read("read", "Read", "Reading", names(paths, ""))] : [];
+}
+
+/** Can this `sed` text have a `w` or an `e` command? A yes can be wrong, a no cannot. */
+function sedWrites(text: string): boolean {
+  const c = Array.from(text);
+  return c.some((x, i) => {
+    if (x !== "w" && x !== "W" && x !== "e") return false;
+    const before = c[i - 1];
+    const next = c[i + 1];
+    if (before !== undefined && /\p{Alphabetic}/u.test(before) && !"gpIiMm".includes(before)) return false;
+    if (x === "e") return next === undefined || isSpace(next) || next === ";" || next === "}";
+    return isSpace(next) || next === "/";
+  });
+}
+
+/** Can this `awk` text write a file or start a program? A yes can be wrong, a no cannot. */
+function awkWrites(text: string): boolean {
+  // The code with no spaces and with `"` for each text in quotes.
+  const c = Array.from(text).filter((x) => !isSpace(x));
+  let bare = "";
+  for (let i = 0; i < c.length; i++) {
+    bare += c[i];
+    if (c[i] !== '"') continue;
+    i += 1;
+    while (i < c.length && c[i] !== '"') i += c[i] === "\\" ? 2 : 1;
+  }
+  const at = bare.indexOf("print");
+  const prints = at < 0 ? "" : bare.slice(at).split("||").join("");
+  return ["system(", '|"', "|&", "|getline"].some((w) => bare.includes(w)) || /[>|]/.test(prints);
+}
+
+function perl(args: string[], a: Args): Step {
+  // `perl -pi -e 'code' files`: the files come after the code.
+  const inline = a.has("-e", "-E");
+  if (a.has("-i")) {
+    const after: string[] = [];
+    for (let i = a.value("-e", "-E") === undefined ? 1 : 0; i < a.rest.length; i++) {
+      if (a.rest[i] === "-e") i += 1;
+      else if (!a.rest[i].startsWith("-")) after.push(a.rest[i]);
+    }
+    return write("edit", "Edited", "Editing", names(inline ? after : [], "a file"));
+  }
+  if (a.has("-v") && !a.words.length) return read("machine", "Checked", "Checking", "the Perl version");
+  if (inline) return write("script", "Ran", "Running", "some Perl");
+  return a.words.length ? write("script", "Ran", "Running", name(a.words[0])) : raw("perl", args);
+}
+
+/** "files named “notes”", ".rs files", "files in src". */
+function wanted(named: readonly string[], folders: readonly string[]): string {
+  const text = named.map((n) => trimStartOf(trimEndOf(n, "*"), "*")).find((n) => n);
+  if (text === undefined) return `files in ${names(folders, "this folder")}`;
+  if (text.startsWith(".") && new TextEncoder().encode(text).length < 7) return `${text} files`;
+  const q = quote(text);
+  return q ? `files named ${q}` : "files";
+}
+
+const FIND_ALONE = new Set([
+  "(", ")", "\\(", "\\)", "!", "-not", "-o", "-or", "-a", "-and", ",", "-prune", "-print", "-print0", "-ls", "-empty",
+  "-quit", "-true", "-false", "-depth", "-mount", "-xdev", "-daystart", "-follow", "-nouser", "-nogroup", "-readable",
+  "-writable", "-executable", "-noleaf", "-ignore_readdir_race",
+]);
+const FIND_NAMES = ["-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename"];
+const FIND_VALUES = new Set([
+  ...FIND_NAMES, "-regex", "-iregex", "-type", "-xtype", "-maxdepth", "-mindepth", "-size", "-mtime", "-mmin", "-ctime",
+  "-cmin", "-atime", "-amin", "-Btime", "-Bmin", "-newer", "-anewer", "-cnewer", "-newermt", "-newerct", "-newerat",
+  "-newerBt", "-perm", "-user", "-group", "-uid", "-gid", "-links", "-inum", "-samefile", "-lname", "-ilname", "-flags",
+  "-fstype", "-regextype", "-printf", "-used", "-context",
+]);
+
+function find(args: string[], at: At): Step[] {
+  let i = 0;
+  while (["-L", "-H", "-P", "-E", "-X", "-x", "-s", "-d"].includes(args[i])) i += 1;
+  const from = i;
+  while (i < args.length && !/^[-(!\\]/.test(args[i])) i += 1;
+  const folders = args.slice(from, i);
+  // Each test with its value.
+  const tested: string[][] = [];
+  const done: Step[] = [];
+  while (i < args.length) {
+    const w = args[i];
+    let next = i + 1;
+    if (FIND_VALUES.has(w)) {
+      next += 1;
+    } else if (w === "-delete") {
+      done.push(write("delete", "Deleted", "Deleting", "files that match"));
+    } else if (["-exec", "-execdir", "-ok", "-okdir"].includes(w)) {
+      while (next < args.length && ![";", "\\;", "+"].includes(args[next])) next += 1;
+      done.push(...changes(nested(args.slice(i + 1, next), at)));
+      next += 1;
+    } else if (["-fprint", "-fprint0", "-fls"].includes(w) && next < args.length) {
+      done.push(wrote(args[next]));
+      next += 1;
+    } else if (!FIND_ALONE.has(w)) {
+      return [raw("find", args)];
+    }
+    tested.push(args.slice(i, next));
+    i = next;
+  }
+  return done.length ? done : [read("search", "Looked for", "Looking for", wanted(foundNames(tested), folders))];
+}
+
+/**
+ * One open group of `find`: the names of the group, of the part since `-o`, and if that part
+ * prunes. `not` turns the next test or group off.
+ */
+type FindGroup = { all: string[]; part: string[]; prunes: boolean; not: boolean };
+
+/** The names that `find` looks for: not the ones it skips (`-prune`) or refuses (`!`). */
+function foundNames(tested: readonly string[][]): string[] {
+  const group = (): FindGroup => ({ all: [], part: [], prunes: false, not: false });
+  const endPart = (g: FindGroup) => {
+    if (!g.prunes) g.all.push(...g.part);
+    g.part = [];
+    g.prunes = false;
+  };
+  const closed: FindGroup[] = [];
+  let g = group();
+  const leave = () => {
+    const inner = g;
+    endPart(inner);
+    g = closed.pop() ?? group();
+    if (!g.not) g.part.push(...inner.all);
+    g.not = false;
+  };
+  for (const [test, value] of tested) {
+    if (test === "(" || test === "\\(") {
+      closed.push(g);
+      g = group();
+    } else if (test === ")" || test === "\\)") {
+      if (closed.length) leave();
+      else g.not = false;
+    } else if (test === "!" || test === "-not") {
+      g.not = !g.not;
+    } else if (test === "-o" || test === "-or" || test === ",") {
+      endPart(g);
+    } else if (test === "-prune") {
+      g.prunes = true;
+    } else {
+      if (FIND_NAMES.includes(test) && !g.not && value !== undefined) g.part.push(value);
+      g.not = false;
+    }
+  }
+  while (closed.length) leave();
+  endPart(g);
+  return g.all;
+}
+
+function fd(args: string[], a: Args, at: At): Step[] {
+  if (a.has("-x", "-X", "--exec", "--exec-batch")) {
+    const done = a.value("-x", "-X") === undefined ? changes(nested(a.rest, at)) : [raw("fd", args)];
+    if (done.length) return done;
+  }
+  const end = a.value("-e", "--extension");
+  const text = a.words[0];
+  const named = text !== undefined && text !== "." && text !== "" ? [text]
+    : end === undefined ? [] : [`.${trimStartOf(end, ".")}`];
+  return [read("search", "Looked for", "Looking for", wanted(named, a.words.slice(1)))];
+}
+
+const SQL_WRITES = [
+  "insert", "update", "delete", "drop", "create", "alter", "replace", "truncate", "vacuum", "attach", "detach", "merge",
+  "grant", "revoke", "reindex", "import", "restore", "load", "read", "save", "backup", "output", "once", "open", "shell",
+  "system", "excel", "call", "do", "copy", "execute", "set", "reset", "source", "begin", "commit", "clone", "init",
+  "archive", "refresh", "analyze", "cluster", "lock", "rename", "optimize", "repair",
+];
+const SQL_READS = [
+  "select", "pragma", "explain", "show", "schema", "tables", "describe", "dump", "indexes", "databases", "values",
+  "dbinfo", "with",
+];
+
+/** A database program: it reads only when the words of the text say so. */
+function database(prog: string, args: string[], at: At): Step {
+  const text = [args.join(" "), at.cmd.heredoc ?? ""].join(" ");
+  const words = tokens(text);
+  const writes = words.some((w) => SQL_WRITES.includes(w)) || (words.includes("pragma") && text.includes("="));
+  const reads = words.some((w) => SQL_READS.includes(w));
+  if (writes || !reads || at.piped || at.cmd.stdin !== null) return raw(prog, args);
+  const file = prog === "sqlite3" ? args.find((w) => !w.startsWith("-") && /[./]/.test(w) && !w.includes(" ")) : undefined;
+  return read("read", "Queried", "Querying", file === undefined ? "a database" : name(file));
+}
+
+// ---- files and processes ---------------------------------------------------
+
+function moved(a: Args, past: string, now: string): Step {
+  const target = a.value("-t", "--target-directory");
+  const from = target === undefined ? a.words.slice(0, -1) : a.words;
+  const to = target ?? a.words[a.words.length - 1];
+  if (!from.length || to === undefined) return write("edit", past, now, "files");
+  const [what, where] = [names(from, "files"), name(to)];
+  return write("edit", past, now, what === where ? what : `${what} to ${where}`);
+}
+
+const TAR_MODES: Array<[string, string]> = [
+  ["x", "extract"], ["x", "get"], ["c", "create"], ["t", "list"], ["r", "append"], ["u", "update"],
+];
+
+function tar(args: string[], a: Args): Step {
+  // `tar xf a.tar`: the letters have no dash, and their values follow in order.
+  const old = args.length && /^[A-Za-z]*$/.test(args[0]) ? args[0] : null;
+  let mode: string;
+  let file: string | undefined;
+  if (old !== null) {
+    mode = old;
+    const place = Array.from(old).filter((c) => "fCTXbIgHNKLVs".includes(c)).indexOf("f");
+    file = place < 0 ? undefined : args[place + 1];
+  } else {
+    mode = TAR_MODES.filter(([s, l]) => a.has(`-${s}`, `--${l}`)).map(([s]) => s).join("");
+    file = a.value("-f", "--file");
+  }
+  const what = file === undefined || file === "-" ? "an archive" : name(file);
+  const kinds = [mode.includes("x"), mode.includes("c"), mode.includes("t"), /[ru]/.test(mode)];
+  if (kinds.filter(Boolean).length !== 1 || kinds[3]) return raw("tar", args);
+  if (kinds[0]) return write("edit", "Unpacked", "Unpacking", what);
+  return kinds[1] ? write("edit", "Packed", "Packing", what) : read("read", "Read", "Reading", what);
+}
+
+function kill(prog: string, args: string[]): Step[] {
+  // `-9` and `-KILL` name the signal.
+  const signal = (w: string) => /^-([0-9]+|[A-Z0-9]{2,})$/.test(w);
+  const a = parse(prog, args.filter((w) => !signal(w)));
+  if (args.includes("-0") || a.value("-s", "--signal") === "0") return [];
+  if (prog === "kill" && a.has("-l", "-L")) return [read("process", "Listed", "Listing", "signals")];
+  const none = a.words.length > 1 ? "processes" : "a process";
+  const who = a.sure && prog !== "kill" ? a.words.find((w) => !/^[$%`]/.test(w) && !digits(w)) : undefined;
+  return [write("process", "Stopped", "Stopping", who === undefined ? none : clip(trimStartOf(trimEndOf(who, '"'), '"'), LONG))];
+}
+
+function shell(prog: string, a: Args, at: At): Step[] {
+  if (prog === "fish" && a.has("-c", "--command")) return run(a.value("-c") ?? a.rest[0] ?? "", at.deep + 1);
+  const first = a.words[0];
+  // `bash -c "cmd"`: the steps of the text.
+  if (first !== undefined && a.has("-c")) return run(first, at.deep + 1);
+  if (first !== undefined && a.has("-n")) return [read("test", "Checked", "Checking", name(first))];
+  if (first !== undefined && !a.has("-s")) return [write("script", "Ran", "Running", name(first))];
+  if (a.has("--version")) return [read("machine", "Checked", "Checking", "the shell version")];
+  const steps = at.cmd.heredoc === null ? [] : run(at.cmd.heredoc, at.deep + 1);
+  return steps.length ? steps : [write("script", "Ran", "Running", "a shell script")];
+}
+
+/** `xcrun` finds a developer tool and runs it. */
+function xcrun(args: string[], at: At): Step[] {
+  const [first, ...rest] = args;
+  if (first === undefined) return [raw("xcrun", args)];
+  if (first.startsWith("--show-") || first === "--version") return [read("machine", "Checked", "Checking", "this machine")];
+  if ((first === "--find" || first === "-f") && args.length === 2) return lookedFor(rest);
+  if ((first === "--sdk" || first === "-sdk") && rest.length) return xcrun(rest.slice(1), { ...at, deep: at.deep + 1 });
+  if (first === "simctl" && rest[0] === "list") return [read("machine", "Checked", "Checking", "the simulators")];
+  if (known(first) || ["swift", "swiftc", "lipo", "codesign"].includes(first)) {
+    return simple(first, rest, { ...at, deep: at.deep + 1 });
+  }
+  return [raw("xcrun", args)];
+}
+
+const COMPOSE_READS = ["ps", "logs", "images", "top", "ls", "version"];
+const CONTAINER_READS = ["ps", "images", "logs", "inspect", "version", "info", "stats", "top", "port", "history", "events"];
+const CLUSTER_READS = ["get", "describe", "logs", "version", "explain", "top", "cluster-info", "api-resources"];
+
+function containers(prog: string, args: string[], a: Args): Step {
+  const sub = a.words[0] ?? "";
+  const rest = a.rest.slice(1);
+  const next = rest[0] ?? "";
+  const checked = (what: string) => read("machine", "Checked", "Checking", what);
+  if (a.has("--version") && !a.words.length) return checked(`the ${prog} version`);
+  let reads: boolean;
+  if (prog === "kubectl") {
+    reads = CLUSTER_READS.includes(sub)
+      || (sub === "config" && ["view", "current-context", "get-contexts"].includes(next));
+  } else if (sub === "compose" && prog !== "docker-compose") {
+    const c = parse("docker-compose", rest);
+    const what = c.words[0] ?? "";
+    return c.sure && COMPOSE_READS.includes(what) ? checked(`${prog} compose ${what}`) : raw(prog, args);
+  } else {
+    const groups = ["image", "container", "volume", "network", "context", "system"];
+    reads = CONTAINER_READS.includes(sub)
+      || (groups.includes(sub) && ["ls", "list", "inspect", "history", "df", "logs", "ps", "show"].includes(next));
+  }
+  return reads ? checked(`${prog} ${sub}`) : raw(prog, args);
+}
+
+/** The step of a command that has only helpers: `echo hi`, `date; pwd`. */
+export function onlyHelpers(command: string): Step | null {
+  for (const cmd of pipelines(command).flat()) {
+    const { prog } = program(cmd.words, 0);
+    if (prog === undefined) continue;
+    if (["cd", "pwd", "pushd", "popd"].includes(prog)) return read("read", "Checked", "Checking", "the folder");
+    if (prog === "date") return read("machine", "Checked", "Checking", "the time");
+    if (["echo", "printf", "cat"].includes(prog)) return read("script", "Printed", "Printing", "some text");
+    return read("script", "Ran", "Running", "a shell command");
+  }
+  return null;
+}

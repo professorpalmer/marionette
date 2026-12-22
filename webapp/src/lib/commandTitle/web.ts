@@ -1,0 +1,131 @@
+/** What a request does. */
+import { parse, type Args } from "./options";
+import { any, clip, LONG, names, raw, read, tokens, write, type Step } from "./steps";
+
+/** The host of an address, in words. */
+export function host(url: string): string {
+  const scheme = url.indexOf("://");
+  const address = (scheme < 0 ? url : url.slice(scheme + 3)).split(/[/?#]/, 1)[0];
+  const full = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
+  // `[::1]:8080` has its colons in brackets.
+  const plain = full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0];
+  if (!full || /[$`{]/.test(full)) return "a web page";
+  const local = ["localhost", "0.0.0.0", "::1", "::"].includes(plain) || plain.startsWith("127.") || plain.endsWith(".localhost");
+  if (local) return "a local server";
+  let shown = full;
+  while (shown.startsWith("www.")) shown = shown.slice(4);
+  return clip(shown, LONG);
+}
+
+const CURL_BODY = ["-d", "--data", "--data-ascii", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "--form-string", "--json"];
+
+export function curl(args: readonly string[], a: Args): Step[] {
+  // A file with options, or commands to the server, can do anything.
+  if (a.has("-K", "--config", "-Q", "--quote")) return [raw("curl", args)];
+  if (a.has("-V", "--version") && !a.words.length) return [read("machine", "Checked", "Checking", "the curl version")];
+  const to = host(a.value("--url") ?? a.words[0] ?? "");
+  const method = a.values("-X", "--request").pop();
+  const body = a.has(...CURL_BODY) && !a.has("-G", "--get");
+  const sends = a.has("-T", "--upload-file")
+    || (method === undefined ? body : !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()));
+  const files = a.values("-o", "--output").filter((o) => o !== "-" && !o.startsWith("/dev/"));
+  const saves = files.length > 0 || a.has("-O", "--remote-name", "--remote-name-all");
+  if (sends) {
+    const sent = write("web", "Sent a request to", "Sending a request to", to);
+    return saves ? [sent, write("edit", "Wrote", "Writing", names(files, "a file"))] : [sent];
+  }
+  return [saves ? write("web", "Downloaded from", "Downloading from", to) : read("web", "Fetched", "Fetching", to)];
+}
+
+export function wget(args: readonly string[], a: Args): Step {
+  const to = host(a.words[0] ?? "");
+  if (a.has("--post-data", "--post-file", "--method", "--body-data", "--body-file")) {
+    return write("web", "Sent a request to", "Sending a request to", to);
+  }
+  if (a.has("-i", "--input-file", "-e")) return raw("wget", args);
+  const out = a.value("-O", "--output-document");
+  const shows = a.has("--spider") || out === "-" || out?.startsWith("/dev/") === true;
+  return shows ? read("web", "Fetched", "Fetching", to) : write("web", "Downloaded from", "Downloading from", to);
+}
+
+/** One of them, and many of them. */
+const GITHUB: Record<string, [string, string]> = {
+  pr: ["a pull request", "pull requests"],
+  issue: ["an issue", "issues"],
+  run: ["CI", "CI"],
+  workflow: ["CI", "CI"],
+  release: ["a release", "releases"],
+  repo: ["a repo", "repos"],
+  gist: ["a gist", "gists"],
+  secret: ["repo settings", "repo settings"],
+  variable: ["repo settings", "repo settings"],
+  auth: ["the GitHub sign-in", "the GitHub sign-in"],
+};
+
+/** The words for `gh <noun> <verb>`. `*` is any noun. */
+const GITHUB_WRITES: Record<string, [string, string]> = {
+  "pr create": ["Opened", "Opening"],
+  "issue create": ["Opened", "Opening"],
+  "release create": ["Made", "Making"],
+  "repo create": ["Made", "Making"],
+  "gist create": ["Made", "Making"],
+  "* comment": ["Commented on", "Commenting on"],
+  "pr review": ["Reviewed", "Reviewing"],
+  "pr checkout": ["Checked out", "Checking out"],
+  "pr close": ["Closed", "Closing"],
+  "issue close": ["Closed", "Closing"],
+  "pr reopen": ["Reopened", "Reopening"],
+  "issue reopen": ["Reopened", "Reopening"],
+  "repo clone": ["Cloned", "Cloning"],
+  "workflow run": ["Started", "Starting"],
+  "run rerun": ["Started", "Starting"],
+  "run cancel": ["Stopped", "Stopping"],
+  "run download": ["Downloaded from", "Downloading from"],
+  "release download": ["Downloaded from", "Downloading from"],
+};
+
+const GITHUB_CHANGES = [
+  "edit", "ready", "lock", "unlock", "pin", "unpin", "set", "sync", "fork", "rename", "archive", "upload", "enable",
+  "disable", "update-branch",
+];
+
+export function gh(args: readonly string[], a: Args): Step[] {
+  const noun = a.words[0] ?? "";
+  const verb = a.words[1] ?? "";
+  if (a.has("--version") && !a.words.length) return [read("machine", "Checked", "Checking", "the gh version")];
+  if (noun === "api") return [githubApi(args, a.rest.slice(1))];
+  if (noun === "search" || noun === "status") return [read("web", "Checked", "Checking", "GitHub")];
+  if (!Object.hasOwn(GITHUB, noun)) return [raw("gh", args)];
+  const [one, many] = GITHUB[noun];
+  if (verb === "list") return [read("web", "Checked", "Checking", many)];
+  if (["view", "status", "diff", "checks", "verify", "token"].includes(verb)) return [read("web", "Checked", "Checking", one)];
+  if (verb === "watch") return [read("web", "Watched", "Watching", one)];
+  if (verb === "merge") {
+    const merged = write("web", "Merged", "Merging", one);
+    const drops = any(a.rest.slice(2), ["-d", "--delete-branch"]);
+    return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
+  }
+  for (const key of [`${noun} ${verb}`, `* ${verb}`]) {
+    if (Object.hasOwn(GITHUB_WRITES, key)) return [write("web", ...GITHUB_WRITES[key], one)];
+  }
+  if (verb === "delete" || verb === "delete-asset") return [write("delete", "Deleted", "Deleting", one)];
+  if (GITHUB_CHANGES.includes(verb)) return [write("web", "Changed", "Changing", one)];
+  return [raw("gh", args)];
+}
+
+function githubApi(all: readonly string[], args: readonly string[]): Step {
+  const a = parse("gh api", args);
+  if (!a.sure) return raw("gh", all);
+  const fields = a.values("-f", "-F", "--field", "--raw-field");
+  const input = a.has("--input");
+  const method = a.value("-X", "--method")?.toUpperCase();
+  let changes = method !== undefined || fields.length > 0 || input;
+  if (method === "GET" || method === "HEAD") {
+    changes = false;
+  } else if (a.words[0] === "graphql") {
+    // A query in words, not `query=@file`.
+    changes = input || !fields.length
+      || fields.some((f) => tokens(f).includes("mutation") || f.includes("=@") || f.startsWith("query=$"));
+  }
+  return changes ? write("web", "Changed", "Changing", "GitHub") : read("web", "Asked", "Asking", "GitHub");
+}

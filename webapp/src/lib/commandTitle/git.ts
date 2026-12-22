@@ -1,0 +1,212 @@
+/** What a `git` command does. */
+import { known, parse, type Args } from "./options";
+import { pipelines } from "./shell";
+import { any, clip, list, LONG, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+
+/** `[past, now, object]` of the subcommands that only read. */
+const READS: Record<string, [string, string, string]> = {
+  status: ["Checked", "Checking", "git status"],
+  diff: ["Compared", "Comparing", "changes"],
+  difftool: ["Compared", "Comparing", "changes"],
+  log: ["Read", "Reading", "git history"],
+  shortlog: ["Read", "Reading", "git history"],
+  whatchanged: ["Read", "Reading", "git history"],
+  show: ["Read", "Reading", "a commit"],
+  "cat-file": ["Read", "Reading", "a commit"],
+  blame: ["Read", "Reading", "who changed the lines"],
+  annotate: ["Read", "Reading", "who changed the lines"],
+  "ls-files": ["Listed", "Listing", "files in git"],
+  "ls-tree": ["Listed", "Listing", "files in git"],
+};
+
+const CHECKS = [
+  "rev-parse", "rev-list", "merge-base", "describe", "for-each-ref", "ls-remote", "check-ignore", "check-attr", "version",
+  "", "name-rev", "show-ref", "count-objects", "var", "diff-tree", "diff-index", "diff-files", "range-diff", "cherry",
+  "show-branch", "check-ref-format", "merge-tree",
+];
+
+/** `[past, now, object]` of the subcommands that change something and need no look at their words. */
+const WRITES: Record<string, [string, string, string]> = {
+  pull: ["Pulled", "Pulling", "changes"],
+  fetch: ["Fetched", "Fetching", "from the remote"],
+  init: ["Made", "Making", "a git repo"],
+};
+
+/** One `git` command, ready to name. */
+type Git = {
+  /** The subcommand: "commit". */
+  sub: string;
+  /** The arguments after it. */
+  args: string[];
+  /** The same arguments, sorted. */
+  a: Args;
+  /** The first word, for a name. `none` when there is no plain one. */
+  word: (none: string) => string;
+};
+
+const did = (past: string, now: string, object: string) => write("git", past, now, object);
+const saw = (past: string, now: string, object: string) => read("git", past, now, object);
+const gone = (object: string) => write("delete", "Deleted", "Deleting", object);
+
+/** `searched` names what `grep` looks for. `heredoc` is the text that the command reads. */
+export function git(
+  all: readonly string[],
+  top: Args,
+  heredoc: string | null,
+  searched: (a: Args) => string | null,
+): Step[] {
+  const sub = top.words[0] ?? "";
+  const args = top.words.length ? top.rest.slice(1) : [];
+  const key = `git ${sub}`;
+  const a = parse(key, args);
+  // `--abort` and `--dry-run` are not in `options.json`: they change what the words mean.
+  if (known(key) && !a.sure) return [raw("git", all)];
+  const word = (none: string) => {
+    const w = clip(a.words[0] ?? "", LONG);
+    return !w || w.startsWith("$") || w.startsWith("`") ? none : w;
+  };
+  const g: Git = { sub, args, a, word };
+  const step = simpleStep(g, heredoc, searched) ?? branchStep(g) ?? refStep(g) ?? raw("git", all);
+  return [step, ...outputs(args)];
+}
+
+/** `git diff --output=x` */
+function outputs(args: readonly string[]): Step[] {
+  const end = args.indexOf("--");
+  const out: Step[] = [];
+  for (let i = 0; i < (end < 0 ? args.length : end); i++) {
+    if (args[i].startsWith("--output=")) out.push(wrote(args[i].slice("--output=".length)));
+    else if (args[i] === "--output" && args[i + 1] !== undefined) out.push(wrote(args[i + 1]));
+  }
+  return out;
+}
+
+function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searched: (a: Args) => string | null): Step | null {
+  if (Object.hasOwn(READS, sub)) return saw(...READS[sub]);
+  if (Object.hasOwn(WRITES, sub)) return did(...WRITES[sub]);
+  if (CHECKS.includes(sub)) return saw("Checked", "Checking", "git");
+  const plain = args.filter((w) => !w.startsWith("-"));
+  switch (sub) {
+    case "reflog":
+      return ["expire", "delete", "drop"].includes(args[0]) ? null : saw("Read", "Reading", "git history");
+    case "grep": {
+      const text = searched(a);
+      return read("search", "Searched", "Searching", text ? `the repo for ${text}` : "the repo");
+    }
+    case "symbolic-ref":
+      return plain.length < 2 && !any(args, ["-d", "--delete"]) ? saw("Checked", "Checking", "git") : null;
+    case "config": {
+      const reads = args.some((w) => w.startsWith("--get") || w === "-l" || w === "--list") || args[0] === "get" || args[0] === "list";
+      const scopes = ["--global", "--local", "--system", "--worktree"];
+      const one = plain.length === 1 && args.every((w) => !w.startsWith("-") || scopes.includes(w));
+      return reads || one ? saw("Checked", "Checking", "git settings") : did("Changed", "Changing", "git settings");
+    }
+    case "add":
+      return did("Staged", "Staging", a.words.length === 1 && a.words[0] === "." ? "changes" : names(a.words, "changes"));
+    case "commit": return did("Committed", "Committing", message(a, heredoc) ?? "changes");
+    case "clone": {
+      const from = names(a.words.slice(0, 1), "a repo");
+      return did("Cloned", "Cloning", withoutEnd(from, ".git"));
+    }
+    case "restore": return did("Restored", "Restoring", names(a.words, "files"));
+    case "merge": return did("Merged", "Merging", word("a branch"));
+    case "rebase": return did("Rebased", "Rebasing", word("the branch"));
+    case "reset":
+      return did("Reset", "Resetting", a.has("--hard") ? "the branch and its files" : names(a.words, "the branch"));
+    case "revert": return did("Reverted", "Reverting", word("a commit"));
+    case "cherry-pick":
+      return args.some((w) => w.startsWith("--") && w !== "--no-commit") ? null : did("Copied", "Copying", "a commit");
+    case "clean": return gone("files that git does not know");
+    case "rm": return gone(names(plain, "files"));
+    case "submodule":
+      return !args.length || args[0] === "status" ? saw("Checked", "Checking", "submodules") : null;
+    case "apply":
+      return any(args, ["--check", "--stat", "--numstat", "--summary"])
+        ? saw("Checked", "Checking", "a patch")
+        : did("Applied", "Applying", "a patch");
+    case "am": return args.some((w) => w.startsWith("--")) ? null : did("Applied", "Applying", "a patch");
+    default: return null;
+  }
+}
+
+function withoutEnd(s: string, end: string): string {
+  let out = s;
+  while (out.endsWith(end)) out = out.slice(0, -end.length);
+  return out;
+}
+
+/** Steps that move between branches or send them. */
+function branchStep({ sub, args, a, word }: Git): Step | null {
+  switch (sub) {
+    case "push": {
+      const to = a.words[1] === undefined ? undefined : trimStartOf(a.words[1], "+");
+      if (a.has("-d", "--delete") || to?.startsWith(":")) {
+        const branches = a.words.slice(1).map((w) => clip(trimStartOf(w, ":"), LONG));
+        return gone(`${list(branches, "a branch")} on the remote`);
+      }
+      const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || a.words[1]?.startsWith("+");
+      const branch = to?.slice(to.lastIndexOf(":") + 1);
+      const object = branch === undefined || branch.includes("$") ? "" : `to ${clip(branch, LONG)}`;
+      return force ? did("Force pushed", "Force pushing", object) : did("Pushed", "Pushing", object);
+    }
+    case "checkout": case "switch": {
+      const made = a.value("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create");
+      if (made !== undefined) return did("Made", "Making", `branch ${clip(made, LONG)}`);
+      if (sub === "switch") return did("Switched to", "Switching to", word("a branch"));
+      // `git checkout -- file` puts the file back.
+      const restores = args.includes("--") || a.has("-p") || (a.words.length === 1 && a.words[0] === ".");
+      return restores
+        ? did("Restored", "Restoring", names(a.words, "files"))
+        : did("Checked out", "Checking out", names(a.words, "files"));
+    }
+    case "branch":
+      if (a.has("-d", "-D", "--delete")) return gone(trim(`branch ${names(a.words, "")}`));
+      if (a.has("-m", "-M", "-c", "-C", "-u", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description")) {
+        return did("Changed", "Changing", "branches");
+      }
+      return !a.words.length || a.has("-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current")
+        ? saw("Checked", "Checking", "branches")
+        : did("Made", "Making", trim(`branch ${word("")}`));
+    default: return null;
+  }
+}
+
+/** Tags, remotes, the stash and worktrees. */
+function refStep({ sub, a, word }: Git): Step | null {
+  const first = a.words[0] ?? "";
+  switch (sub) {
+    case "remote":
+      return ["", "show", "get-url"].includes(first)
+        ? saw("Checked", "Checking", "git remotes")
+        : did("Changed", "Changing", "git remotes");
+    case "tag":
+      if (a.has("-d", "--delete")) return gone(trim(`tag ${names(a.words, "")}`));
+      return !a.words.length || a.has("-l", "--list", "-v", "--verify", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at")
+        ? saw("Checked", "Checking", "tags")
+        : did("Made", "Making", trim(`tag ${word("")}`));
+    case "stash":
+      if (first === "list" || first === "show") return saw("Checked", "Checking", "the stash");
+      if (["", "push", "save"].includes(first)) return did("Stashed", "Stashing", "changes");
+      if (first === "pop" || first === "apply") return did("Restored", "Restoring", "stashed changes");
+      return first === "drop" || first === "clear" ? gone("stashed changes") : null;
+    case "worktree":
+      if (first === "list") return saw("Checked", "Checking", "worktrees");
+      if (first === "add") return did("Made", "Making", "a worktree");
+      return first === "remove" || first === "prune" ? gone("a worktree") : null;
+    default: return null;
+  }
+}
+
+/** The first line of a commit message, in quotes. */
+function message(a: Args, heredoc: string | null): string | null {
+  let text = a.value("-m", "--message") ?? null;
+  if (text?.startsWith("$(")) {
+    // `-m "$(cat <<'EOF' ...)"`: the first line of the text.
+    text = pipelines(trimEndOf(text.slice(2), ")"))[0]?.[0]?.heredoc ?? null;
+  } else if (text === null && a.value("-F", "--file") === "-") {
+    text = heredoc;
+  }
+  if (text === null) return null;
+  const line = trimEndOf(trim(text).split("\n", 1)[0], "\r");
+  return line.includes("$(") ? null : quote(line);
+}
