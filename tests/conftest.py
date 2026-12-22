@@ -435,6 +435,17 @@ os.environ["HARNESS_MCP_SUPERVISOR"] = "0"
 # process that outlives the call it served.
 os.environ.setdefault("PUPPETMASTER_CODEGRAPH_WARM", "0")
 
+# Puppetmaster 1.57 reads models.dev and runs `codex debug models` before an
+# auto-routed job. Tests stay off the network: the switch is off, and the
+# readers return nothing in case a test clears os.environ.
+os.environ["PUPPETMASTER_MODEL_DISCOVERY"] = "0"
+try:
+    from puppetmaster import live_catalog as _pm_live_catalog
+
+    _pm_live_catalog._default_fetchers = lambda: {"models.dev": lambda: None, "codex": lambda: None}
+except ImportError:  # an older Puppetmaster has no live discovery
+    pass
+
 _real_socket = socket.socket
 
 
