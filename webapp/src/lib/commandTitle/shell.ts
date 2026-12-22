@@ -379,7 +379,8 @@ function close(s: readonly string[], at: number): number {
 /** A comment or a `case` at `i`: each one can have a `)` that closes nothing. */
 function startsOther(s: readonly string[], i: number): boolean {
   const before = s[i - 1];
-  if (s[i] === "#") return isBlank(before) || "(;&|".includes(before);
+  // `\\ #` is a part of a word.
+  if (s[i] === "#") return (isBlank(before) && s[i - 2] !== "\\") || "(;&|".includes(before);
   return s[i] === "c" && s.slice(i, i + 4).join("") === "case" && isBlank(s[i + 4]) && (isBlank(before) || "(;&|".includes(before));
 }
 

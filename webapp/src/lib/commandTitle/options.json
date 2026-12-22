@@ -19,7 +19,7 @@
   "sort": {"on": "bCcdfgHhiMmnRrsuVz", "val": "kotST", "long": ["reverse", "unique", "numeric-sort", "human-numeric-sort", "version-sort", "ignore-case", "stable", "check", "general-numeric-sort", "random-sort", "ignore-leading-blanks", "month-sort", "zero-terminated"], "longVal": ["key", "field-separator", "output", "buffer-size", "parallel", "temporary-directory", "sort"], "out": ["-o", "--output"]},
   "uniq": {"on": "cdDiuz", "val": "fsw", "long": ["count", "repeated", "unique", "ignore-case", "all-repeated"], "longVal": ["skip-fields", "skip-chars", "check-chars"]},
 
-  "sed": {"on": "nErsuzla", "val": "ef", "maybe": "iI", "long": ["quiet", "silent", "regexp-extended", "in-place", "separate", "null-data", "unbuffered", "posix", "debug"], "longVal": ["expression", "file", "line-length"]},
+  "sed": {"on": "nErsuza", "val": "ef", "maybe": "iI", "long": ["quiet", "silent", "regexp-extended", "in-place", "separate", "null-data", "unbuffered", "posix", "debug"], "longVal": ["expression", "file", "line-length"]},
   "awk": {"val": "Fvfi", "longVal": ["field-separator", "assign", "file", "include"], "first": true},
   "gawk": "awk",
   "mawk": "awk",
@@ -56,7 +56,7 @@
   "chgrp": "chown",
   "xattr": {"on": "lrsvxcwpd"},
 
-  "tar": {"on": "cxturAzjJZvpkmOPSwahlonUdiBMR", "val": "fCTXbIgHNKLVs", "long": ["create", "extract", "get", "list", "append", "update", "gzip", "gunzip", "bzip2", "xz", "zstd", "verbose", "preserve-permissions", "same-permissions", "keep-old-files", "overwrite", "no-same-owner", "same-owner", "numeric-owner", "to-stdout", "auto-compress", "wildcards", "no-recursion", "no-xattrs", "xattrs", "acls", "exclude-vcs", "exclude-vcs-ignores", "exclude-caches", "dereference", "totals", "no-mac-metadata", "disable-copyfile", "touch", "no-same-permissions", "absolute-names", "ignore-failed-read"], "longVal": ["file", "directory", "exclude", "exclude-from", "files-from", "strip-components", "transform", "owner", "group", "mtime", "mode", "sort", "format", "use-compress-program", "uid", "gid", "uname", "gname", "options", "blocking-factor", "checkpoint", "warning"]},
+  "tar": {"on": "cxturAzjJZvpkmOPSwahlonUdiBMR", "val": "fCTXbIgHNKLVs", "long": ["checkpoint", "create", "extract", "get", "list", "append", "update", "gzip", "gunzip", "bzip2", "xz", "zstd", "verbose", "preserve-permissions", "same-permissions", "keep-old-files", "overwrite", "no-same-owner", "same-owner", "numeric-owner", "to-stdout", "auto-compress", "wildcards", "no-recursion", "no-xattrs", "xattrs", "acls", "exclude-vcs", "exclude-vcs-ignores", "exclude-caches", "dereference", "totals", "no-mac-metadata", "disable-copyfile", "touch", "no-same-permissions", "absolute-names", "ignore-failed-read"], "longVal": ["file", "directory", "exclude", "exclude-from", "files-from", "strip-components", "transform", "owner", "group", "mtime", "mode", "sort", "format", "use-compress-program", "uid", "gid", "uname", "gname", "options", "blocking-factor", "warning"]},
   "zip": {"on": "rjqvyoeX9012345678uflDgT", "val": "PbtnZs", "long": ["recurse-paths", "junk-paths", "quiet", "symlinks", "no-extra", "update", "freshen"], "longVal": ["password", "exclude"], "last": ["-x", "-i"]},
   "unzip": {"on": "ojnqauCLKXVMlvtZpcz1f:", "val": "dP", "last": ["-x"]},
   "gzip": {"on": "cdfhklNnqrtvb123456789", "val": "S", "long": ["best", "fast", "keep", "force", "stdout", "to-stdout", "decompress", "uncompress", "list", "test", "recursive", "quiet", "verbose", "no-name", "name"], "longVal": ["suffix"]},
@@ -89,6 +89,7 @@
   "du": {"on": "AaHLPcghkmnrsxlS0b", "val": "BdItX", "long": ["all", "human-readable", "summarize", "total", "apparent-size", "one-file-system", "dereference", "bytes", "si"], "longVal": ["max-depth", "exclude", "threshold", "block-size", "exclude-from", "time"]},
 
   "kill": {"on": "lL", "val": "sn", "longVal": ["signal"]},
+  "sysctl": {"on": "aAbdehiNnoqxX", "val": "rB", "long": ["all", "names", "values", "binary", "ignore", "quiet", "deprecated"], "longVal": ["pattern"]},
   "psql": {"on": "AbeEHLlnNqStwWxX10z", "val": "cdfFhoPpRTUv", "long": ["echo-all", "echo-errors", "echo-queries", "expanded", "no-align", "html", "no-password", "no-psqlrc", "no-readline", "quiet", "single-transaction", "tuples-only", "csv", "list", "password"], "longVal": ["command", "dbname", "field-separator", "file", "host", "output", "port", "pset", "record-separator", "set", "table-attr", "username", "variable"], "out": ["-o", "--output"]},
   "mysql": {"on": "ABCGHNEnqrstvw", "val": "DehPSu", "maybe": "p", "long": ["batch", "silent", "raw", "skip-column-names", "table", "vertical", "xml", "html", "quick", "force", "compress", "password", "no-auto-rehash", "verbose"], "longVal": ["database", "execute", "host", "port", "socket", "user", "default-character-set", "protocol", "defaults-file", "defaults-extra-file", "ssl-mode"]},
   "locate": {"on": "iqcr0", "val": "nld", "long": ["ignore-case", "count", "basename", "regex", "existing"], "longVal": ["limit"]},

@@ -57,6 +57,11 @@ export class Args {
     return this.opts.flatMap((o) => (names.includes(o.name) && o.value !== null ? [o.value] : []));
   }
 
+  /** The last of `names`: a later option wins. */
+  last(...names: string[]): Option | undefined {
+    return this.opts.filter((o) => names.includes(o.name)).pop();
+  }
+
   value(...names: string[]): string | undefined {
     return this.values(...names)[0];
   }

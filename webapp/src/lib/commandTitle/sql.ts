@@ -44,15 +44,19 @@ const OWN_READS = [
   ".eqp", ".quit", ".exit", ".echo", ".bail",
 ];
 
+/** `\\d` and `\\dt+`. But `\\lo_unlink` deletes. */
+const PSQL_READS = /^\\(d[A-Za-z+]*|l\+?|x|q|t|a|z|timing|pset|conninfo)$/;
+
 /** Does each statement of the text only read? A no can be wrong, a yes cannot. */
 function onlyReads(text: string): boolean {
   // Names and texts in quotes do not count, and neither does a comment.
-  const code = text.replace(/'[^']*('|$)|"[^"]*("|$)|--[^\n]*(\n|$)/g, (m) => (m.startsWith("--") ? "\n" : " x "));
+  const code = text.replace(/'[^']*('|$)|"[^"]*("|$)|--[^\n]*(\n|$)|\/\*[^]*?(\*\/|$)/g, (m) =>
+    m.startsWith("--") ? "\n" : m.startsWith("/*") ? " " : " x ");
   const lines = code.split("\n").map((l) => l.trim());
   // `.tables` and `\d` are statements of one line.
   const own = lines.filter((l) => /^[.\\]/.test(l));
   const sql = lines.filter((l) => !/^[.\\]/.test(l)).join(" ");
-  const ownReads = own.every((l) => OWN_READS.includes(l.split(/\s/, 1)[0]) || /^\\([dlxqtaz]|pset|conninfo)/.test(l));
+  const ownReads = own.every((l) => OWN_READS.includes(l.split(/\s/, 1)[0]) || PSQL_READS.test(l.split(/\s/, 1)[0]));
   return ownReads && sql.split(";").every(statementReads);
 }
 

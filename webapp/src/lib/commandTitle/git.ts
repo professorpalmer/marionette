@@ -57,6 +57,9 @@ export function git(
 ): Step[] {
   const sub = top.words[0] ?? "";
   const args = top.words.length ? top.rest.slice(1) : [];
+  if (top.has("-h", "--help", "--version", "-v", "--html-path", "--man-path", "--info-path")) {
+    return [saw("Checked", "Checking", "the help of git")];
+  }
   const key = `git ${sub}`;
   const a = parse(key, args);
   // `--abort` and `--dry-run` are not in `options.json`: they change what the words mean.
@@ -69,7 +72,7 @@ export function git(
 
 /** The subcommands with `--output`. */
 const SHOWS = [
-  "diff", "log", "show", "shortlog", "whatchanged", "diff-tree", "diff-index", "diff-files", "range-diff", "stash", "reflog",
+  "diff", "log", "show", "shortlog", "whatchanged", "diff-tree", "diff-index", "diff-files", "range-diff", "reflog",
 ];
 
 /** `git diff --output=x` */
@@ -141,7 +144,10 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
 /** A branch and a tag show with their folder. */
 function refs(words: readonly string[]): string | null {
   const all = words.map(named);
-  return all.length && all.every((w) => w !== null) ? list(all, "") : null;
+  if (!all.length || !all.every((w) => w !== null)) return null;
+  // Two long names can look the same after the cut.
+  const same = all.some((w, i) => all.indexOf(w) !== words.indexOf(words[i]));
+  return same ? `${all[0]} +${all.length - 1} more` : list(all, "");
 }
 
 /** Null for a variable: it has no name before the shell runs. */
@@ -183,8 +189,9 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       if (sub === "switch") return did("Switched to", "Switching to", word("a branch"));
       // `git checkout -- file` puts the file back.
       const files = args.indexOf("--");
+      if (files >= 0 && files === args.length - 1) return did("Checked out", "Checking out", word("a branch"));
       if (files >= 0) return did("Restored", "Restoring", names(args.slice(files + 1), "files"));
-      const restores = a.has("-p", "--patch") || (a.words.length === 1 && a.words[0] === ".");
+      const restores = (a.has("-p", "--patch") && a.words.length < 2) || (a.words.length === 1 && a.words[0] === ".");
       if (restores) return did("Restored", "Restoring", names(a.words, "files"));
       // `git checkout main src/a.rs`
       return a.words.length > 1

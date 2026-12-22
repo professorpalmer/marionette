@@ -12,9 +12,7 @@ export function host(url: string): string {
   if (!plain || /[$`{]/.test(full)) return "a web page";
   const local = ["localhost", "0.0.0.0"].includes(plain) || /^(?=.*:)[0:]*1?$/.test(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
-  let shown = plain;
-  while (shown.startsWith("www.")) shown = shown.slice(4);
-  return clip(shown, LONG);
+  return clip(plain.replace(/^www\.(?=.*\.)/, ""), LONG);
 }
 
 const CURL_BODY = ["-d", "--data", "--data-ascii", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "--form-string", "--json"];
@@ -114,7 +112,7 @@ export function gh(args: readonly string[], a: Args): Step[] {
 
 /** Does a GraphQL text have the keyword `mutation`? A text in quotes does not count. */
 function mutates(query: string): boolean {
-  const code = query.replace(/"(?:\\[^]|[^"\\])*("|$)/g, "  ");
+  const code = query.replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n]*/g, "  ");
   return /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(code);
 }
 

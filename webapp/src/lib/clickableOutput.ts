@@ -133,7 +133,7 @@ function collectSpans(line: string): Span[] {
     const text = m[0];
     if (!pathCandidateValid(text)) continue;
     // `me@example.com` is an address, not a file.
-    if (line[m.index - 1] === "@") continue;
+    if (line[m.index - 1] === "@" || line[m.index + text.length] === "@") continue;
     // Skip overlaps with URLs / spills (e.g. example.com/foo.py inside a URL).
     const start = m.index;
     const end = start + text.length;

@@ -1,4 +1,4 @@
-import { run } from "./commandTitle/table";
+import { asksRoot, run } from "./commandTitle/table";
 
 /**
  * Risk of a one-click Run of a transcript command. "write" commands delete,
@@ -10,7 +10,8 @@ import { run } from "./commandTitle/table";
 export type CommandRisk = "read" | "write";
 
 export function commandRisk(command: string): CommandRisk {
-  const steps = run(String(command || ""), 0);
+  const text = String(command || "");
+  const steps = run(text, 0);
   const asks = steps.some((s) => s.raw || s.root || (s.writes && s.kind !== "script" && s.kind !== "build"));
-  return asks ? "write" : "read";
+  return asks || asksRoot(text) ? "write" : "read";
 }

@@ -1,6 +1,6 @@
 /** What package managers, build tools and test programs do. */
 import { known, parse, type Args } from "./options";
-import { any, clip, digits, LONG, list, name, names, raw, read, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, LONG, list, name, names, raw, read, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 
 /** Runs the table again for a command in a command: `npx tsc`, `poetry run pytest`. */
 export type Nested = {
@@ -65,26 +65,26 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       return any(args, ["test", "test-without-building"]) ? ranTests() : built("the app");
     default: {
       const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
-      if (args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
       const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
+      if ((!goals.length && args.length) || args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
       const all = (starts: string[]) => goals.every((g) => starts.some((s) => g.startsWith(s)));
       if (goals.every((g) => !g.includes(":")) && all(["build", "assemble", "compile", "package", "all"])) return built("the app");
-      return goals.every((g) => g.startsWith("test") || g === "check" || g === "verify") ? ranTests() : raw(prog, args);
+      return goals.every((g) => /^(test|check|verify|test.*Test)$/s.test(g)) ? ranTests() : raw(prog, args);
     }
   }
 }
 
 /** `NAME=value`, `NAME+=value`, `NAME[0]=value`. */
 export function assigns(w: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*(\[[^=]*\])?\+?=/.test(w);
+  return /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(w);
 }
 
 // ---- packages --------------------------------------------------------------
 
 /** The version part of `pkg@latest` says nothing. */
 function packageName(given: string): string {
-  // `npx ./tools/@scope/x.js`: a path has no version.
-  if (given.includes("/") && !given.startsWith("@")) return given.slice(given.lastIndexOf("/") + 1);
+  // `npx ./tools/@scope/x.js`: a path has no version. But `x@github:a/b` has one.
+  if (/^[^@]*\//.test(given)) return given.slice(given.lastIndexOf("/") + 1);
   // `requests==2.31`, `rich[all]>=13`
   const end = given.search(/[=<>~![;]/);
   const p = end > 0 ? given.slice(0, end) : given;
@@ -161,7 +161,7 @@ function packages(prog: string, rest: readonly string[]): string {
   // `brew install python@3.12` names the formula. `go get a.org/x/tools@v1` has a path.
   const paths = prog === "go" || prog === "brew";
   const short = (w: string) =>
-    prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0] : w);
+    prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0].replace(/\/v[0-9]+$/, "") : w);
   const all = a.words
     .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/"))))
     .map((w) => clip(short(w), LONG))
@@ -267,6 +267,8 @@ function compiled({ prog, args, sub, rest }: Call): Step[] | null {
     const lists = ["toolchain", "target", "component"].includes(sub) && rest[0] === "list";
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
   }
+  if (cargo && sub === "nextest" && rest[0] !== "run") return [raw(prog, args)];
+  if (cargo && (sub === "test" || sub === "t") && rest.includes("--no-run")) return [built("the tests")];
   if (sub === "test" || (cargo && (sub === "nextest" || sub === "t"))) {
     const p = cargo ? valueOf(rest, ["-p", "--package"], "") : "";
     return [ranTests(p ? `tests of ${p}` : undefined)];
@@ -329,8 +331,9 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
 
 function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[] | null {
   if (prog === "swift") {
-    if (sub === "build") return [built("the app")];
-    if (sub === "test") return [ranTests()];
+    const plain = args.slice(1).every((w) => ["-c", "--configuration", "release", "debug", "-v", "--parallel"].includes(w));
+    if (sub === "build") return [plain ? built("the app") : raw(prog, args)];
+    if (sub === "test") return [plain ? ranTests() : raw(prog, args)];
     return sub === "run" || sub === "package" ? [raw(prog, args)] : null;
   }
   if (prog !== "deno") return null;
@@ -344,7 +347,11 @@ function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[]
     if (r.sure && r.words[0] === "-") return [write("script", "Ran", "Running", "some JavaScript")];
     return [r.sure && r.words.length ? write("script", "Ran", "Running", name(r.words[0])) : raw(prog, args)];
   }
-  const others = ["fmt", "lint", "task", "install", "add", "compile", "eval", "cache", "bundle", "publish", "upgrade"];
+  const others = [
+    "fmt", "lint", "task", "install", "add", "compile", "eval", "cache", "bundle", "publish", "upgrade",
+    "init", "repl", "info", "doc", "bench", "coverage", "types", "jupyter", "serve", "clean", "remove", "uninstall",
+    "outdated", "help", "completions", "lsp", "vendor", "approve-scripts",
+  ];
   return others.includes(sub) ? [raw(prog, args)] : null;
 }
 
@@ -357,7 +364,7 @@ function pythonModule(prog: string, args: readonly string[], a: Args, nested: Ne
     case "pytest": case "pip": case "mypy": case "ruff": case "black": return nested.simple(module, rest);
     case "unittest": return [ranTests()];
     case "json.tool": {
-      const files = rest.filter((w) => (w === "-" || !w.startsWith("-")) && !digits(w));
+      const files = rest.filter((w, i) => (w === "-" || !w.startsWith("-")) && rest[i - 1] !== "--indent");
       if (files.length === 2 && files[1] !== "-") return [wrote(files[1])];
       return [read("read", "Read", "Reading", names(files.filter((f) => f !== "-"), "JSON"))];
     }

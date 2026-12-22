@@ -27,7 +27,7 @@ describe("tokenizeClickableOutput", () => {
   });
 
   it("keeps the parentheses of an address, and an email is no file", () => {
-    const segs = tokenizeClickableOutput("(see https://en.wikipedia.org/wiki/Foo_(bar)). Mail me@example.com");
+    const segs = tokenizeClickableOutput("(see https://en.wikipedia.org/wiki/Foo_(bar)). Mail me@example.com or john.doe@example.com");
     expect(segs.find((s) => s.kind === "url")).toMatchObject({ href: "https://en.wikipedia.org/wiki/Foo_(bar)" });
     expect(segs.some((s) => s.kind === "file")).toBe(false);
   });

@@ -101,7 +101,7 @@ export function quote(text: string): string | null {
 
 /** Is it a Windows path? */
 export function isDrive(path: string): boolean {
-  return /^[^\\/]:\\/.test(path);
+  return /^([^\\/]:\\|\\\\)/.test(path);
 }
 
 export function digits(s: string): boolean {
