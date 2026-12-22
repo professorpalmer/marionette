@@ -121,7 +121,7 @@ def secret_free_command_preview(command: str, *, max_chars: int = _COMMAND_PREVI
 
 
 def command_note(value: Any) -> str:
-    """The model's own words for a command: one short line with no secret text."""
+    """The model's own words for a command: one short line, redacted as a command preview is."""
     if not isinstance(value, str):
         return ""
     return secret_free_command_preview(" ".join(value.split()), max_chars=NOTE_CHARS)

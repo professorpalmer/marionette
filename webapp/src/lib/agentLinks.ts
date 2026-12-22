@@ -129,7 +129,7 @@ function hasFilenameExtension(clean: string): boolean {
  */
 function looksLikePackageSpec(clean: string): boolean {
   // `node_modules/@types/node/index.d.ts` is a path, and `logo@2x.png` is an image.
-  if (/^[^@\\/]+@\d(\.\d+)?x\.[a-z]+$/i.test(clean)) return false;
+  if (/^[^@\\/]+@\dx\.[a-z]+$/i.test(clean)) return false;
   return clean.split(/[\\/]/, 1)[0].includes("@") && !hasFilesystemPrefix(clean);
 }
 
@@ -404,7 +404,9 @@ export function classifyActionGoal(
   }
   // Orchestration cards belong on Puppetmaster / Tasks, not Terminal.
   if (
-    k === "run_implement"
+    // The goal of a batch is a count, not a command.
+    k === "run_command_batch"
+    || k === "run_implement"
     || k === "run_parallel"
     || k === "run_swarm"
     || k === "route_task"

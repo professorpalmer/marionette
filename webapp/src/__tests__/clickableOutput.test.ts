@@ -45,6 +45,7 @@ describe("tokenizeClickableOutput", () => {
     expect(paths("in node_modules/.pnpm/a@1.2.0/b.js")).toEqual(["node_modules/.pnpm/a@1.2.0/b.js"]);
     expect(paths("@scope/pkg.js and git@github.com/a/b.ts")).toEqual([]);
     expect(paths("+src/a.ts")).toEqual(["src/a.ts"]);
+    expect(paths("wrote logo@2x.png and assets/logo@3x.png")).toEqual(["logo@2x.png", "assets/logo@3x.png"]);
     expect(tokenizeClickableOutput("see HTTPS://EXAMPLE.COM/docs").some((x) => x.kind === "url")).toBe(true);
   });
 

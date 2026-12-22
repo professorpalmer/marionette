@@ -41,7 +41,9 @@ function simpleCommands(command: string): string[][] | null {
     } else if (c === ">") {
       const quiet = /^(?:&\d|\s*\/dev\/null)(?![^\s;&|])/.exec(command.slice(i + 1));
       if (!quiet) return null;
-      text = `${text.replace(/[\d&]$/, "")} `;
+      // The number of `2>` is a word of its own. `ls1>` is the program `ls1`.
+      const fd = /(^|[\s;&|])\d$|&$/.test(command.slice(0, i));
+      text = `${fd ? text.slice(0, -1) : text} `;
       i += quiet[0].length;
     } else if (UNREAD.includes(c)) {
       return null;

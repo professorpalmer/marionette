@@ -870,7 +870,7 @@ export function shortenGoal(goal: string, max = 42, kind = ""): string {
   if (!g) return "";
   const file = ["read_file", "write_file", "edit_file", "hash_edit", "view_image", "delete", "move"].includes(normalizeToolKind(kind));
   // An address keeps its host. A file can have a space in its folder.
-  const shown = !file && (/\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
+  const shown = !file && (isCommandKind(kind) || /\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
     ? g.replace(LEADING_CD, "") || g
     : g.split(/[/\\]/).pop() || g;
   if (shown.length <= max) return shown;

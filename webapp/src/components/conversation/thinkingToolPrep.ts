@@ -1,4 +1,4 @@
-import { absorbThoughtSnapshot, normalizeToolKind } from "../../lib/turnProgress";
+import { absorbThoughtSnapshot, isRedundantToolGoal, normalizeToolKind } from "../../lib/turnProgress";
 import type { Item } from "../TranscriptList";
 
 let thinkingIdSeq = 0;
@@ -603,7 +603,8 @@ export function upsertToolPrep(
   const kind = normalizeToolKind(name) || (name || "").trim() || "tool_call";
   // Real path/command/query only — never echo the kind as the goal
   // ("Read" + "read file" / "Tool" + "tool" painted as doubled chrome).
-  const goalRaw = (opts?.goal || "").trim();
+  const given = (opts?.goal || "").trim();
+  const goalRaw = isRedundantToolGoal(kind, given) ? "" : given;
   const prepId = callId ? `tool-prep:${callId}` : `tool-prep:${kind}`;
 
   let lastUser = -1;

@@ -55,6 +55,7 @@ _SECRET_ENV_ASSIGN_RE = re.compile(
     r"\b([A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)=)"
     r"(" + _KV_WORD + ")")
 _SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
+_COOKIE_RE = re.compile(r"(?i)\b((?:set-)?cookie:[ \t]*)[^\s'\"][^'\"\r\n]*")
 _CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)[ \t]+[^\s:]+:)(" + _KV_WORD + ")")
 # The last "@" of the authority ends the password ("p@ss" is one password).
 _URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s?#]+)(@)")
@@ -82,6 +83,7 @@ def _redact_string(text: str) -> str:
     out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
     out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
+    out = _COOKIE_RE.sub(rf"\1{_REDACTED}", out)
     out = _CURL_USER_RE.sub(rf"\1{_REDACTED}", out)
     out = _VENDOR_KEY_RE.sub(_REDACTED, out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))

@@ -423,7 +423,7 @@ export function terminalOutcomeFromJobStatus(
   const s = String(status || "").trim().toLowerCase();
   if (s === "cancelled" || s === "canceled" || s === "interrupted") return "cancelled";
   // A step that still ran when its job ended this way did not finish.
-  if (["failed", "error", "timeout", "timed_out", "stalled", "degraded", "partial"].includes(s)) return "failed";
+  if (["failed", "error", "timeout", "timed_out", "stalled", "degraded", "partial", "truncated"].includes(s)) return "failed";
   return "complete";
 }
 

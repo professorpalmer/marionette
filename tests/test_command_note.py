@@ -103,3 +103,30 @@ def test_goals_that_differ_in_an_operator_are_two_goals():
 
     assert key("Add the operator --") != key("Add the operator")
     assert key("- Fix auth.") == key("fix auth")
+
+
+def test_only_the_top_level_say_streams():
+    from harness.pilot import StreamingSayExtractor
+
+    def say(raw, cut):
+        got = StreamingSayExtractor()
+        return "".join(got.feed(raw[i:i + cut]) for i in range(0, len(raw), cut))
+
+    for cut in (1, 5, 200):
+        assert say('{"actions": [{"kind": "x", "text": "no \\"say\\": "}], "say" : "Yes"}', cut) == "Yes"
+        assert say(r'{"say": "a\u+123b"}', cut) == "ab"
+        assert say('{"say": null, "message": "m"}', cut) == "m"
+
+
+def test_plan_mode_lets_the_plan_and_the_wiki_through():
+    from harness.tool_capabilities import plan_mode_blocks
+
+    assert not plan_mode_blocks("todo") and not plan_mode_blocks("query_wiki")
+    assert plan_mode_blocks("run_command") and plan_mode_blocks("not_a_tool")
+
+
+def test_a_cookie_is_hidden():
+    from harness.api.redaction import redact_secret_text
+
+    assert redact_secret_text("curl -H 'Cookie: sid=abc; t=1' https://a.com").count("abc") == 0
+    assert redact_secret_text("curl -H 'Cookie: sid=abc; t=1' https://a.com").endswith("' https://a.com")

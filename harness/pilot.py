@@ -752,7 +752,7 @@ def from_wire(
         if isinstance(commands_raw, str):
             commands = [commands_raw]
         elif isinstance(commands_raw, (list, tuple)):
-            commands = [str(c) for c in commands_raw]
+            commands = [str(c) for c in commands_raw if c is not None]
         else:
             commands = []
         raw_conc = raw.get("max_concurrency", arguments.get("max_concurrency"))
@@ -3075,7 +3075,37 @@ class StreamingSayExtractor:
         self._uni = None          # str of collected hex digits, or None
         self._high = 0            # first half of a surrogate pair (an emoji)
         self._bare_emitted = 0
-        self._key_search_from = 0  # index to resume key scanning from
+        self._depth = 0           # open braces and brackets before the value
+        self._string = None       # text of the open string while seeking, or None
+        self._last = ""           # the last closed string
+        self._key = ""            # the top-level key whose value comes next
+
+    def _seek(self, ch: str) -> None:
+        """Read JSON up to the value of a top-level key. A nested key is no prose."""
+        if self._string is not None:
+            if self._escape:
+                self._escape = False
+            elif ch == "\\":
+                self._escape = True
+            elif ch == '"':
+                self._last, self._string = self._string, None
+            else:
+                self._string += ch
+        elif ch == '"':
+            if self._depth == 1 and self._key in self._KEYS:
+                self._state = "IN_SAY"
+            else:
+                self._string = ""
+        elif ch in "{[":
+            self._depth += 1
+            self._key = ""
+        elif ch in "}]":
+            self._depth -= 1
+            self._key = ""
+        elif ch == ":":
+            self._key = self._last if self._depth == 1 else ""
+        elif ch == ",":
+            self._key = ""
 
     def _unicode(self, code: int) -> str:
         """The text of one ``\\uXXXX``. JSON writes an emoji as two of them."""
@@ -3108,24 +3138,13 @@ class StreamingSayExtractor:
             return ""
 
         out = []
-        # Process only newly-arrived characters. We track absolute position via
-        # _key_search_from for the SEEK phase, and consume char-by-char in IN_SAY.
+        # Process only newly-arrived characters.
         i = len(self._raw) - len(delta)
         n = len(self._raw)
         while i < n:
             ch = self._raw[i]
             if self._state == "SEEK":
-                # Look for a key followed by ':' then '"'. Cheap check: whenever
-                # we hit a '"', test whether the run ending here matches a key
-                # and is followed (after optional ws + ':') by an opening quote.
-                if ch == '"':
-                    # Find the matching opening quote of this key token.
-                    # Scan backward to the previous unescaped '"'.
-                    seg = self._raw[: i + 1]
-                    m = _re_say_key_open(seg)
-                    if m:
-                        # The opening quote of the value is the LAST char matched.
-                        self._state = "IN_SAY"
+                self._seek(ch)
                 i += 1
                 continue
             if self._state == "IN_SAY":
@@ -3144,10 +3163,8 @@ class StreamingSayExtractor:
                 if self._uni is not None:
                     self._uni += ch
                     if len(self._uni) == 4:
-                        try:
+                        if all(c in "0123456789abcdefABCDEF" for c in self._uni):
                             out.append(self._unicode(int(self._uni, 16)))
-                        except ValueError:
-                            pass
                         self._uni = None
                     i += 1
                     continue
@@ -3165,13 +3182,6 @@ class StreamingSayExtractor:
             break
 
         return "".join(out)
-
-
-def _re_say_key_open(seg: str) -> bool:
-    """True if `seg` ends with a `"say"`/`"message"`/`"text"` key, optional
-    whitespace, a ':', optional whitespace, and the opening '"' of the value."""
-    import re
-    return bool(re.search(r'"(?:say|message|text)"\s*:\s*"$', seg))
 
 
 def parse_pilot_turn(text: str) -> PilotTurn:

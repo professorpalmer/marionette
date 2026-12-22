@@ -79,10 +79,11 @@ function shortCommand(command: string): string {
   if (batch) return batch[1];
   const text = all.replace(LEADING_CD, "") || all;
   if (text.length <= SHORT) return text;
-  const words = text.split(" ");
+  // A quoted name can have a space.
+  const words = text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+|\S+/g) ?? [text];
   const at = Math.max(0, words.findIndex((w) => !/^\w+=/.test(w)));
   const program = words[at];
-  const file = words.slice(at + 1).reverse().map(lastPart).find((w) => /^[\w-][\w.-]*\.[A-Za-z]\w{0,7}$/.test(w));
+  const file = words.slice(at + 1).reverse().map(lastPart).find((w) => /^[\w.-][\w .-]*\.[A-Za-z]\w{0,7}$/.test(w));
   return `${cut(lastPart(program))} …${file ? ` ${cut(file)}` : ""}`;
 }
 

@@ -611,7 +611,7 @@ def _codex_command_note(arguments: Any) -> str:
     """The model's own words for a command, or empty."""
     try:
         args = json.loads(arguments) if isinstance(arguments, str) else arguments
-    except ValueError:
+    except (ValueError, RecursionError):
         return ""
     note = args.get("description") if isinstance(args, dict) else None
     return " ".join(note.split())[:120] if isinstance(note, str) else ""
