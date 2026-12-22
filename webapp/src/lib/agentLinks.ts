@@ -128,7 +128,8 @@ function hasFilenameExtension(clean: string): boolean {
  * `@` without a filesystem prefix is `@scope/pkg`, `tar@6.2.1`, `@/alias`.
  */
 function looksLikePackageSpec(clean: string): boolean {
-  // `node_modules/@types/node/index.d.ts` is a path.
+  // `node_modules/@types/node/index.d.ts` is a path, and `logo@2x.png` is an image.
+  if (/^[^@\\/]+@\d(\.\d+)?x\.[a-z]+$/i.test(clean)) return false;
   return clean.split(/[\\/]/, 1)[0].includes("@") && !hasFilesystemPrefix(clean);
 }
 

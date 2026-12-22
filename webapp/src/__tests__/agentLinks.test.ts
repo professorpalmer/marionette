@@ -32,6 +32,7 @@ describe("agentLinks detection", () => {
     expect(isExternalUrl("https://example.com/a")).toBe(true);
     expect(isExternalUrl("file:///C:/x.ts")).toBe(false);
     expect(looksLikeFilePath("webapp/src/App.tsx")).toBe(true);
+    expect(looksLikeFilePath("logo@2x.png")).toBe(true);
     expect(looksLikeFilePath("C:\\Ashita\\addons\\kotoba\\translator.py")).toBe(true);
     expect(looksLikeFilePath("C:\\a\\b.py")).toBe(true);
     expect(looksLikeFilePath("./foo/bar.py:12")).toBe(true);

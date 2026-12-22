@@ -17,7 +17,7 @@ export type ClickableSegment =
   | { kind: "spill"; text: string; uri: string }
   | { kind: "file"; text: string; path: string };
 
-const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\]]+/g;
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`\]]+/gi;
 
 /** Does the `)` at `at` close a `(` of the address? */
 function closes(url: string, at: number): boolean {

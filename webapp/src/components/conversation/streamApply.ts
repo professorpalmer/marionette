@@ -421,8 +421,9 @@ export function terminalOutcomeFromJobStatus(
   status: string | undefined | null,
 ): TerminalJobOutcome {
   const s = String(status || "").trim().toLowerCase();
-  if (s === "cancelled" || s === "canceled") return "cancelled";
-  if (s === "failed" || s === "error") return "failed";
+  if (s === "cancelled" || s === "canceled" || s === "interrupted") return "cancelled";
+  // A step that still ran when its job ended this way did not finish.
+  if (["failed", "error", "timeout", "timed_out", "stalled", "degraded", "partial"].includes(s)) return "failed";
   return "complete";
 }
 
@@ -829,12 +830,10 @@ export function mergeJobActionsIntoItems(
   for (const [jid, status] of statusByJob) {
     if (!isTerminalJobStatus(status)) continue;
     if (byJob.has(jid) && (byJob.get(jid) || []).length > 0) continue;
-    const reconciled = reconcileTerminalJobCards(
-      next,
-      jid,
-      terminalOutcomeFromJobStatus(status),
-    );
-    if (reconciled !== next) {
+    // The map above settled a card with several jobs: one job that ends does not end the card.
+    const reconciled = reconcileTerminalJobCards(next, jid, terminalOutcomeFromJobStatus(status))
+      .map((it, i) => (it.kind === "card" && String(it.card.result?.job_id || "").includes(",") ? next[i] : it));
+    if (reconciled.some((it, i) => it !== next[i])) {
       changed = true;
       next = reconciled;
     }

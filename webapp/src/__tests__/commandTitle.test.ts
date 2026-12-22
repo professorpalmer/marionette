@@ -18,6 +18,7 @@ describe("commandTitle", () => {
     ["cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed … send_loop.py"],
     ["FOO=1 /usr/bin/python3 'tools/build it.py' --out \"dist/app.json\" --level 3 --quiet", "Ran python3 … app.json"],
     ["curl -s http://127.0.0.1:8000/api/state | jq '.sessions | length' | tr -d ' '", "Ran curl …"],
+    ["AAAAAAAAAA=11111111111 BBBBBBBBBB=2222222222222 ./deploy.sh --now", "Ran deploy.sh …"],
     ["  ls \n  -la ", "Ran ls -la"],
     ["command batch (4 commands)", "Ran 4 commands"],
     ["", "Ran a command"],

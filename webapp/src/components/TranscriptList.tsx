@@ -4476,7 +4476,7 @@ function ActionCard({
                   : "border-edge/35 hover:bg-panel2/40 hover:text-txt"
               }`}
               title={runRisk === "write"
-                ? "This command changes files, git state, or processes. Click, then confirm, to run it in the terminal."
+                ? "This command can change files, git state, or processes. Click, then confirm, to run it in the terminal."
                 : "Run in terminal"}
             >
               {confirmRun ? <AlertTriangle size={9} aria-hidden /> : <Play size={9} aria-hidden />}

@@ -86,3 +86,20 @@ def test_a_worker_row_keeps_the_note():
     ])
     assert rows[0]["note"] == "List the files"
     assert sanitize_actions_list(rows)[0]["note"] == "List the files"
+
+
+def test_a_streamed_emoji_stays_one_character():
+    from harness.pilot import StreamingSayExtractor
+
+    for cut in (3, 7, 100):
+        raw = r'{"say": "Hi \ud83d\ude00 and \ud83d x \ude00\u00e9"}'
+        got = StreamingSayExtractor()
+        text = "".join(got.feed(raw[i:i + cut]) for i in range(0, len(raw), cut))
+        assert text == "Hi \U0001f600 and \ufffd x \ufffd\u00e9"
+
+
+def test_goals_that_differ_in_an_operator_are_two_goals():
+    from harness.pilot_guards import normalize_objective_key as key
+
+    assert key("Add the operator --") != key("Add the operator")
+    assert key("- Fix auth.") == key("fix auth")

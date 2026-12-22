@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { appendActionStartCard } from "../components/conversation/streamApply";
+import type { Item } from "../components/TranscriptList";
+import { appendActionStartCard, mergeJobActionsIntoItems } from "../components/conversation/streamApply";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
 import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
 
@@ -19,4 +20,27 @@ it("keeps the note after a reload", () => {
     display: [{ type: "card", id: "call_1", kind: "run_command", goal: "npm test", note: "Run the tests", result: { status: "ok" } }],
   });
   expect(item.kind === "card" ? item.card.note : null).toBe("Run the tests");
+});
+
+it("reloads a partly finished swarm as finished", () => {
+  const [item] = transcriptResponseToItems({
+    display: [{ type: "swarm_pending", job_ids: ["job_a", "job_b"], status: "partial" }],
+  });
+  expect(item).toMatchObject({ status: "partial", resolved: true });
+});
+
+it("ends a card with two jobs only when both ended", () => {
+  const card = (running: boolean): Item => ({
+    kind: "card",
+    card: {
+      id: "c", kind: "run_parallel", goal: "g", running, open: false, result: { job_id: "j1,j2" },
+      actions: ["j1", "j2"].map((j) => ({ action_id: `${j}:a`, worker_id: j, kind: "run_command", goal: "ls", status: "running" as const })),
+    },
+  });
+  const one = mergeJobActionsIntoItems([card(true)], [{ id: "j1", status: "timeout" }])[0];
+  const rows = one.kind === "card" ? one.card.actions?.map((a) => a.status) : null;
+  expect(one).toMatchObject({ card: { running: true } });
+  expect(rows).toEqual(["failed", "running"]);
+  const both = mergeJobActionsIntoItems([card(true)], [{ id: "j1", status: "timeout" }, { id: "j2", status: "done" }])[0];
+  expect(both).toMatchObject({ card: { running: false } });
 });

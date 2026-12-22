@@ -1023,7 +1023,8 @@ def normalize_objective_key(goal: str) -> str:
     text = _norm_whitespace(goal or "").lower().replace("\\", "/")
     # `!=` is an operator, not decoration: `a != b` and `a = b` are two goals.
     text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;]+|[!?](?!=)", " ", text)
-    text = _norm_whitespace(text).strip(".:_-")
+    # A list mark and the end of a sentence are decoration. `--` and `::` are not.
+    text = re.sub(r"^[-*] | ?(?<![.:])[.:]$", "", _norm_whitespace(text))
     return _norm_whitespace(text)
 
 

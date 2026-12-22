@@ -591,7 +591,8 @@ export function transcriptResponseToItems(res: {
           || rawStatus === "ended"
           || rawStatus === "running"
           || rawStatus === "waiting"
-        ) ? rawStatus as "done" | "failed" | "ended" | "running" | "waiting"
+          || rawStatus === "partial"
+        ) ? rawStatus
           : (m.resolved ? "done" : "running");
         return [{
           kind: "swarm_pending" as const,

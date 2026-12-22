@@ -3073,8 +3073,20 @@ class StreamingSayExtractor:
         self._state = "START"
         self._escape = False
         self._uni = None          # str of collected hex digits, or None
+        self._high = 0            # first half of a surrogate pair (an emoji)
         self._bare_emitted = 0
         self._key_search_from = 0  # index to resume key scanning from
+
+    def _unicode(self, code: int) -> str:
+        """The text of one ``\\uXXXX``. JSON writes an emoji as two of them."""
+        high, self._high = self._high, 0
+        if high and 0xDC00 <= code <= 0xDFFF:
+            return chr(0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00))
+        lost = "\ufffd" if high else ""
+        if 0xD800 <= code <= 0xDBFF:
+            self._high = code
+            return lost
+        return lost + ("\ufffd" if 0xDC00 <= code <= 0xDFFF else chr(code))
 
     def feed(self, delta: str) -> str:
         if not delta:
@@ -3117,6 +3129,9 @@ class StreamingSayExtractor:
                 i += 1
                 continue
             if self._state == "IN_SAY":
+                if self._high and self._uni is None and ch != ("u" if self._escape else "\\"):
+                    out.append("\ufffd")  # half of a pair is no character
+                    self._high = 0
                 if self._escape:
                     self._escape = False
                     if ch == "u":
@@ -3130,8 +3145,8 @@ class StreamingSayExtractor:
                     self._uni += ch
                     if len(self._uni) == 4:
                         try:
-                            out.append(chr(int(self._uni, 16)))
-                        except Exception:
+                            out.append(self._unicode(int(self._uni, 16)))
+                        except ValueError:
                             pass
                         self._uni = None
                     i += 1

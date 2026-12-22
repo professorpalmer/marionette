@@ -80,8 +80,9 @@ function shortCommand(command: string): string {
   const text = all.replace(LEADING_CD, "") || all;
   if (text.length <= SHORT) return text;
   const words = text.split(" ");
-  const program = words.find((w) => !/^\w+=/.test(w)) ?? words[0];
-  const file = words.slice(1).reverse().map(lastPart).find((w) => /^[\w-][\w.-]*\.[A-Za-z]\w{0,7}$/.test(w));
+  const at = Math.max(0, words.findIndex((w) => !/^\w+=/.test(w)));
+  const program = words[at];
+  const file = words.slice(at + 1).reverse().map(lastPart).find((w) => /^[\w-][\w.-]*\.[A-Za-z]\w{0,7}$/.test(w));
   return `${cut(lastPart(program))} …${file ? ` ${cut(file)}` : ""}`;
 }
 
