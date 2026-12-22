@@ -79,9 +79,13 @@ def unique_name(name: str, taken: List[str]) -> str:
     if name not in taken:
         return name
     n = 2
-    while f"{name}-{n}" in taken:
+    while True:
+        # The number fits in the 40 characters of a name.
+        end = f"-{n}"
+        text = name[: 40 - len(end)].rstrip("-") + end
+        if text not in taken:
+            return text
         n += 1
-    return f"{name}-{n}"
 
 
 def branch_name(name: str, sid: str) -> str:

@@ -23,8 +23,8 @@ export function curl(args: readonly string[], a: Args): Step[] {
   const to = host(a.value("--url") ?? a.words[0] ?? "");
   const method = a.values("-X", "--request").pop();
   const body = a.has(...CURL_BODY) && !a.has("-G", "--get");
-  const sends = a.has("-T", "--upload-file")
-    || (method === undefined ? body : !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()));
+  // A body goes out also with `-X GET`.
+  const sends = body || a.has("-T", "--upload-file") || (method !== undefined && !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase()));
   const files = a.values("-o", "--output").filter((o) => o !== "-" && !o.startsWith("/dev/"));
   const saves = files.length > 0 || a.has("-O", "--remote-name", "--remote-name-all");
   if (sends) {
@@ -99,7 +99,7 @@ export function gh(args: readonly string[], a: Args): Step[] {
   if (verb === "merge" && any(a.rest.slice(2), ["--auto", "--disable-auto"])) return [raw("gh", args)];
   if (noun === "pr" && (verb === "merge" || verb === "close")) {
     const merged = verb === "merge" ? write("web", "Merged", "Merging", one) : write("web", "Closed", "Closing", one);
-    const drops = a.rest.slice(2).some((w) => w === "--delete-branch" || /^-[mrs]*d/.test(w));
+    const drops = a.rest.slice(2).some((w) => /^--delete-branch(=true)?$/.test(w) || /^-[mrs]*d/.test(w));
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
   for (const key of [`${noun} ${verb}`, `* ${verb}`]) {
@@ -110,9 +110,10 @@ export function gh(args: readonly string[], a: Args): Step[] {
   return [raw("gh", args)];
 }
 
-/** Does a GraphQL text have the keyword `mutation`? A text in quotes does not count. */
+/** Can a GraphQL text change something? A yes can be wrong, a no cannot. */
 function mutates(query: string): boolean {
-  const code = query.replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n]*/g, "  ");
+  if (query.includes('"""')) return true;
+  const code = query.split("$mutation").join("$").replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n]*/g, "  ");
   return /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(code);
 }
 

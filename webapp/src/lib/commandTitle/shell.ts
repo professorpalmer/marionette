@@ -19,6 +19,9 @@ export type Cmd = {
   subs: string[];
 };
 
+/** Words before a command. */
+export const KEYWORDS = ["do", "then", "else", "elif", "if", "while", "until", "!", "{", "}"];
+
 /** What the next word is, after a redirection. `number` is the 1 in `2>&1`. */
 type Target = "write" | "read" | "text" | "number";
 
@@ -242,8 +245,12 @@ class Shell {
   }
 
   private open(next: string | undefined) {
-    if (!isEmpty(this.cmd)) throw new Unsure();
+    const { words, ...rest } = this.cmd;
+    const starts = isEmpty({ ...rest, words: [] }) && words.every((w) => KEYWORDS.includes(w));
+    if (!starts || (words.length && this.word !== null)) throw new Unsure();
     if (this.word === null && next !== "(") {
+      // `then (a)`: the keyword says nothing.
+      this.cmd = empty();
       this.depth += 1;
     } else if (this.word !== null && /^[\p{Alphabetic}\p{N}_.:-]+$/u.test(this.word) && !this.quoted && next === ")") {
       // `name() {`

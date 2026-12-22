@@ -29,8 +29,6 @@ export type Step = {
   writes: boolean;
   /** It is the command as it is: the table cannot read it with certainty. */
   raw?: true;
-  /** `sudo` or `doas` runs it. */
-  root?: true;
 };
 
 export function read(kind: CommandKind, past: string, now: string, object: string): Step {
@@ -99,9 +97,9 @@ export function quote(text: string): string | null {
   return s ? `“${s}”` : null;
 }
 
-/** Is it a Windows path? */
-export function isDrive(path: string): boolean {
-  return /^([^\\/]:\\|\\\\)/.test(path);
+/** A Windows path with `/`: `C:\\Users\\me\\notes.txt`. */
+export function slashes(path: string): string {
+  return /^([^\\/]:\\|\\\\)/.test(path) ? path.split("\\").join("/") : path;
 }
 
 export function digits(s: string): boolean {
@@ -122,9 +120,7 @@ export function any(args: readonly string[], names: readonly string[]): boolean 
 
 /** The last part of a path. A saved tool result (`toolu_...txt`) has no useful name. */
 export function name(path: string): string {
-  // `C:\\Users\\me\\notes.txt`
-  const slash = isDrive(path) ? "\\" : "/";
-  const p = trimEndOf(path, slash);
+  const p = trimEndOf(slashes(path), "/");
   switch (p) {
     case "": return "/";
     case ".": case "./.": case "$PWD": return "this folder";
@@ -133,7 +129,7 @@ export function name(path: string): string {
     case "{}": return "files that match";
     case "*": case "**": case "./*": case "./**": return "everything here";
   }
-  const cut = p.lastIndexOf(slash);
+  const cut = p.lastIndexOf("/");
   const last = p.slice(cut + 1);
   const folder = p.slice(0, Math.max(0, cut));
   if (last === ".") return name(folder);
@@ -141,7 +137,7 @@ export function name(path: string): string {
   // A variable or a substitution has no name before the shell runs.
   if (last.includes("$") || p.includes("$(")) return "a file";
   if (last.startsWith("*.") && ALPHANUMERIC.test(last.slice(2))) return `${last.slice(1)} files`;
-  if (/^(toolu_|call_).*[0-9]/s.test(last)) return "a saved result";
+  if (/^(toolu|call)_[A-Za-z]*[0-9][A-Za-z0-9]*(\.(txt|json|log))?$/.test(last)) return "a saved result";
   if (last === "*" || last === "**") {
     const parent = folder.replace(/(^|\/)\*\*?(\/\*\*?)*$/, "");
     return parent || p.startsWith("/") ? `everything in ${name(parent)}` : "everything here";

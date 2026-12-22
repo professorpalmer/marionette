@@ -28,7 +28,10 @@ const checkedPackages = (what = "packages") => read("package", "Checked", "Check
 export function tests(prog: string, args: readonly string[]): Step {
   const a = parse(prog, args);
   // `mocha -u` has a value: it is not an update of snapshots.
-  const updates = (a.has("-u") && a.value("-u") === undefined) || args.some((w) => w.startsWith("--update"));
+  const updates = (a.has("-u") && a.value("-u") === undefined) || a.has("--update", "--update-snapshots", "--updateSnapshot");
+  if (a.has("-h", "--fixtures", "--markers", "--version", "--help", "--clearCache", "--showConfig", "--show-config")) {
+    return raw(prog, args);
+  }
   const lists = a.has("--collect-only", "--co", "--listTests", "--list", "--show-only")
     || (prog === "ctest" && a.has("-N")) || (prog === "vitest" && a.words[0] === "list");
   if (lists) return read("test", "Listed", "Listing", "the tests");
@@ -38,7 +41,7 @@ export function tests(prog: string, args: readonly string[]): Step {
 
 function bunTests(rest: readonly string[]): Step {
   const a = parse("bun test", rest);
-  if (a.has("-u") || rest.some((w) => w.startsWith("--update"))) return raw("bun test", rest);
+  if (a.has("-u", "--update-snapshots")) return raw("bun test", rest);
   return ranTests(a.sure ? testFiles(a.words) : undefined);
 }
 
@@ -67,8 +70,7 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
       const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
       if ((!goals.length && args.length) || args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
-      const all = (starts: string[]) => goals.every((g) => starts.some((s) => g.startsWith(s)));
-      if (goals.every((g) => !g.includes(":")) && all(["build", "assemble", "compile", "package", "all"])) return built("the app");
+      if (goals.every((g) => /^(build|package|all|classes|jar|(assemble|compile)[^:]*)$/.test(g))) return built("the app");
       return goals.every((g) => /^(test|check|verify|test.*Test)$/s.test(g)) ? ranTests() : raw(prog, args);
     }
   }
@@ -94,7 +96,7 @@ function packageName(given: string): string {
 
 /** A script of `package.json`. */
 function packageScript(script: string, rest: readonly string[]): Step {
-  const plain = !rest.some((w) => w === "-u" || /^--(fix|write|update)/.test(w));
+  const plain = !rest.some((w) => w === "-u" || (w !== "--fix-dry-run" && /^--(fix|write|update)/.test(w)));
   if (script === "build") return built("the app");
   if (plain && ["test", "tests", "test:unit", "test:ci"].includes(script)) return ranTests();
   if (plain && ["lint", "typecheck", "type-check", "check", "tsc", "format:check"].includes(script)) return checkedCode();
@@ -163,7 +165,7 @@ function packages(prog: string, rest: readonly string[]): string {
   const short = (w: string) =>
     prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0].replace(/\/v[0-9]+$/, "") : w);
   const all = a.words
-    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/"))))
+    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/") || /^[^/@]+@/.test(w))))
     .map((w) => clip(short(w), LONG))
     .filter((w) => w);
   return list(all, "packages");
@@ -268,7 +270,7 @@ function compiled({ prog, args, sub, rest }: Call): Step[] | null {
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
   }
   if (cargo && sub === "nextest" && rest[0] !== "run") return [raw(prog, args)];
-  if (cargo && (sub === "test" || sub === "t") && rest.includes("--no-run")) return [built("the tests")];
+  if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--no-run")) return [built("the tests")];
   if (sub === "test" || (cargo && (sub === "nextest" || sub === "t"))) {
     const p = cargo ? valueOf(rest, ["-p", "--package"], "") : "";
     return [ranTests(p ? `tests of ${p}` : undefined)];
@@ -315,7 +317,9 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
   const own = swiftOrDeno(prog, first, args);
   if (own) return own;
   const a = parse(key, args);
-  if ((known(key) && !a.sure) || (key === "swift" && first.startsWith("-"))) return [raw(prog, args)];
+  // `deno -q test`: the subcommand comes after an option.
+  const hidden = prog === "deno" && first.startsWith("-") && a.words.length > 0 && !a.words[0].includes(".");
+  if (hidden || (known(key) && !a.sure) || (key === "swift" && first.startsWith("-"))) return [raw(prog, args)];
   if (key === "php" && a.has("-f")) {
     const file = a.value("-f") ?? a.rest[0];
     return [file === undefined ? raw(prog, args) : write("script", "Ran", "Running", name(file))];

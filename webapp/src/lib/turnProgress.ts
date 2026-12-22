@@ -113,7 +113,9 @@ export function isRedundantToolGoal(kind: string, goal: string): boolean {
   // Model-junk placeholders sometimes land as the Run goal ("null | tail -40").
   // A search for "null" and the code `null_count = 1` are real goals.
   const junk = (!normalizeToolKind(kind) || isCommandKind(kind)) && /^\s*(null|none|undefined)\s*($|\|)/i.test(goal || "");
-  if (!g || g === "tool" || g === "function" || g === "unknown" || junk) {
+  // A search for "function" is a real goal too.
+  const generic = !normalizeToolKind(kind) && (g === "function" || g === "unknown");
+  if (!g || g === "tool" || generic || junk) {
     return true;
   }
   const focus = toolFocusPhrase(kind).toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");

@@ -54,7 +54,7 @@ export const PATH_IN_TEXT = new RegExp(
     // and contain a space; directory separator required.
     String.raw`(?:^|(?<=[\s(\[{]))(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])(?=[^\n]* )(?:${PATH_SEG}[\\/])+${PATH_FILE}\.\w{1,8}(?::\d+){0,2}`,
     // Classic no-space paths / bare basename.ext
-    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/]|(?:[\w.-]+[\\/])+)?[\w.-]+\.\w{1,8}(?::\d+){0,2}`,
+    String.raw`(?:[A-Za-z]:[\\/]|~?\/|\.{1,2}[\\/])?(?:[\w.-]+[\\/])*[\w.-]+\.\w{1,8}(?::\d+){0,2}`,
   ].join("|"),
   "g",
 );

@@ -90,7 +90,6 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
   if (Object.hasOwn(READS, sub)) return saw(...READS[sub]);
   if (Object.hasOwn(WRITES, sub)) return did(...WRITES[sub]);
   if (CHECKS.includes(sub)) return saw("Checked", "Checking", "git");
-  const plain = args.filter((w) => !w.startsWith("-"));
   switch (sub) {
     case "reflog":
       return ["expire", "delete", "drop"].includes(args[0]) ? null : saw("Read", "Reading", "git history");
@@ -99,7 +98,7 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
       return read("search", "Searched", "Searching", text ? `the repo for ${text}` : "the repo");
     }
     case "symbolic-ref":
-      return plain.length < 2 && !any(args, ["-d", "--delete"]) ? saw("Checked", "Checking", "git") : null;
+      return a.words.length < 2 && !a.has("-d", "--delete") ? saw("Checked", "Checking", "git") : null;
     case "config": {
       const reads = a.has("-l", "--list", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool")
         || a.words[0] === "get" || a.words[0] === "list";
@@ -203,7 +202,7 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       if (a.has("-m", "-M", "-c", "-C", "-u", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description")) {
         return did("Changed", "Changing", "branches");
       }
-      return !a.words.length || a.has("-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current")
+      return !a.words.length || a.has("-l", "--list", "-a", "--all", "-r", "--remotes", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current")
         ? saw("Checked", "Checking", "branches")
         : madeRef("branch", a.words[0]);
     default: return null;
