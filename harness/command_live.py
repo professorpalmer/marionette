@@ -45,7 +45,9 @@ class LiveCommand:
         timeout: Optional[float],
         background_owner: Any = None,
         background_timeout: Optional[float] = None,
+        note: str = "",
     ) -> None:
+        self.note = note
         self.job_id = job_id
         self.session_id = session_id
         self.action_id = action_id
@@ -211,6 +213,7 @@ class LiveCommand:
             "session_id": self.session_id,
             "action_id": self.action_id,
             "command": self.command_preview,
+            "note": self.note,
             "cwd": self.cwd,
             "mode": self._mode,
             "state": self._state,

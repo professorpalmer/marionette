@@ -35,6 +35,7 @@ import {
   isTerminalJobStatus,
   MAX_ACTION_ERROR_CHARS,
   MAX_ACTION_GOAL_CHARS,
+  MAX_ACTION_NOTE_CHARS,
   MAX_ACTION_ID_CHARS,
   MAX_ACTION_KIND_CHARS,
   MAX_JOB_ACTIONS,
@@ -51,6 +52,7 @@ export {
   isTerminalJobStatus,
   MAX_ACTION_ERROR_CHARS,
   MAX_ACTION_GOAL_CHARS,
+  MAX_ACTION_NOTE_CHARS,
   MAX_ACTION_ID_CHARS,
   MAX_ACTION_KIND_CHARS,
   MAX_JOB_ACTIONS,
@@ -710,6 +712,7 @@ export function mergeJobActionsIntoItems(
         action_id: boundActionField(actionId, MAX_ACTION_ID_CHARS),
         kind: boundActionField(r.kind || "tool_call", MAX_ACTION_KIND_CHARS) || "tool_call",
         goal: boundActionField(r.goal || "", MAX_ACTION_GOAL_CHARS),
+        ...(r.note ? { note: boundActionField(r.note, MAX_ACTION_NOTE_CHARS) } : {}),
         status: normalizeNestedActionStatus(r.status, r.error),
         duration_ms: typeof r.duration_ms === "number" ? r.duration_ms : null,
         error: r.error ? boundActionField(r.error, MAX_ACTION_ERROR_CHARS) : "",
@@ -1344,6 +1347,7 @@ export function appendActionStartCard(
     goals?: string[];
     cwd?: string | null;
     kind?: string;
+    note?: string;
     call_id?: string;
   },
 ): Item[] {
@@ -1421,6 +1425,7 @@ export function appendActionStartCard(
                   running: true,
                   open: false,
                   kind: d.kind,
+                  ...(d.note ? { note: d.note } : {}),
                   call_id: callId || undefined,
                 },
               }
@@ -1449,6 +1454,7 @@ export function appendActionStartCard(
         running: true,
         open: false,
         kind: d.kind,
+        ...(d.note ? { note: d.note } : {}),
         call_id: callId || undefined,
       },
     },

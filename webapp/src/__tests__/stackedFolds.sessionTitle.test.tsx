@@ -204,7 +204,7 @@ describe("live fold (Exploring + live line + flat rows)", () => {
     const workChrome = screen.getByRole("button", { name: /Running 2 commands/i });
     expect(workChrome.textContent || "").not.toMatch(/Working\.\.\./i);
     expect(screen.queryByText("Working...")).toBeNull();
-    expect(screen.getByTestId("live-activity-line").textContent).toBe("Searching the files here for \u201cActionForm\u201d");
+    expect(screen.getByTestId("live-activity-line").textContent).toBe("Running rg ActionForm");
 
     fireEvent.click(workChrome);
 
@@ -215,7 +215,7 @@ describe("live fold (Exploring + live line + flat rows)", () => {
     expect(within(rows).queryByTestId("thought-fold")).toBeNull();
     expect(screen.getByTestId("thought-fold").textContent).toBe("Thought");
     // The live line already names rg ActionForm; its row waits for the next step.
-    expect(within(rows).getAllByText("Checking")).toHaveLength(1);
+    expect(within(rows).getAllByText("Running")).toHaveLength(1);
     expect(within(rows).getByText("git status")).toBeTruthy();
     expect(within(rows).queryByTitle("rg ActionForm")).toBeNull();
   });
@@ -261,15 +261,14 @@ describe("sealed turn (Thought rows and tool rows in stream order)", () => {
       screen.getByText("Thought 8s"),
       screen.getByText("git status"),
       screen.getByText("Thought 2s"),
-      screen.getByText("the files here for \u201cActionForm\u201d"),
+      screen.getByText("rg ActionForm"),
       finale,
     ];
     for (let i = 1; i < order.length; i++) {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(screen.getAllByTestId("thought-fold")).toHaveLength(2);
-    expect(screen.getByText("Checked")).toBeTruthy();
-    expect(screen.getByText("Searched")).toBeTruthy();
+    expect(screen.getAllByText("Ran")).toHaveLength(2);
     expect(screen.queryByTestId("activity-rows")).toBeNull();
   });
 });

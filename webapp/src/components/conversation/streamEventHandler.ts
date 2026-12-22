@@ -380,6 +380,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
       setItems((p) =>
         upsertToolPrep(sealOpenStreamSurfaces(p), name || "tool_call", {
           goal: d.goal != null ? String(d.goal) : undefined,
+          note: d.note != null ? String(d.note) : undefined,
           id: callId || undefined,
           status: d.status != null ? String(d.status) : undefined,
         })

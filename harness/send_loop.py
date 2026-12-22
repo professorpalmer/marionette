@@ -781,6 +781,8 @@ class SendLoopMixin:
                                 ]
                             if call_id:
                                 existing["call_id"] = call_id
+                            if ev.data.get("note"):
+                                existing["note"] = ev.data["note"]
                             existing["result"] = None
                             pending_cards[aid] = existing
                             # Marionette action lifecycle owns this card now.
@@ -804,6 +806,8 @@ class SendLoopMixin:
                                 ]
                             if call_id:
                                 card["call_id"] = call_id
+                            if ev.data.get("note"):
+                                card["note"] = ev.data["note"]
                             pending_cards[aid] = card
                             self._display_transcript.append(card)
                 elif ev.kind == "action_result":

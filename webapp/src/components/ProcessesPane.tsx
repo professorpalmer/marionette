@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Square, TerminalSquare, XCircle } from "lucide-react";
 import {
   formatElapsed,
@@ -17,7 +17,7 @@ import {
   type ProcessRow,
   type ProcessTarget,
 } from "../lib/processes";
-import { commandTitle, commandTitleText } from "../lib/commandTitle";
+import { commandTitle, titleText } from "../lib/commandTitle";
 import { lookupAgentCommandSessionById } from "../lib/agentCommandIndex";
 import { useProcessRows, useVisibleInterval } from "../lib/useProcessRows";
 
@@ -40,17 +40,14 @@ function rowElapsed(row: ProcessRow, nowMs: number): number {
   return Math.max(row.elapsed_s, nowMs / 1000 - row.started_at);
 }
 
-/** "Searched src for “foo”". A command with no title shows as it is. */
-function useCommandLabel(command: string, running: boolean): string {
-  return useMemo(() => {
-    const title = commandTitle(command, running);
-    return title ? commandTitleText(title) : command;
-  }, [command, running]);
+/** What the model wrote about the command, or its short form. */
+function commandLabel(row: Pick<ProcessRow, "command" | "note" | "running">): string {
+  return titleText(commandTitle(row.command, row.note, row.running));
 }
 
 function ProcessListRow({ row, nowMs, onOpen }: { row: ProcessRow; nowMs: number; onOpen: (row: ProcessRow) => void }) {
   const status = processStatus(row);
-  const label = useCommandLabel(row.command, row.running);
+  const label = commandLabel(row);
   return (
     <li>
       <button
@@ -198,7 +195,7 @@ function ProcessDetail({
   const text = facts && !detail.snapshot ? detail.text : snapshotText;
   const command = facts?.command || target.command;
   const status = facts ? processStatus(facts) : null;
-  const label = useCommandLabel(command, Boolean(facts?.running));
+  const label = commandLabel({ command, note: facts?.note, running: Boolean(facts?.running) });
   const [wholeCommand, setWholeCommand] = useState(false);
 
   const act = (kind: "background" | "stop") => {

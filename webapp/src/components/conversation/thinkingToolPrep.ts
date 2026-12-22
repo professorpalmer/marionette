@@ -409,6 +409,8 @@ export function upsertStreamingThinking(
 export type ToolPrepOpts = {
   /** Path / command / query for the row (Cursor ACP locations / args). */
   goal?: string;
+  /** What the model wrote about a command. */
+  note?: string;
   /** Stable Cursor toolCallId / stream call_id — accumulate one row per id. */
   id?: string;
   /** pending | in_progress | completed | failed | cancelled */
@@ -656,6 +658,7 @@ export function upsertToolPrep(
     goal: goalRaw,
     cwd: null as string | null,
     kind,
+    ...(opts?.note ? { note: opts.note } : {}),
     // Stamp stable call identity on create so late completed/failed prep and
     // action_result can patch this row (or its promoted durable successor).
     ...(callId ? { call_id: callId } : {}),

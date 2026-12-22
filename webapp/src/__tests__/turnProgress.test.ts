@@ -227,14 +227,14 @@ describe("deriveBusyProgress", () => {
 describe("exploring headline / live line / exploration summary", () => {
   it("names the running tool with a progressive verb and its target", () => {
     expect(liveActivityLine({ runningKind: "read_file", runningGoal: "config.txt" }).text).toBe("Reading config.txt");
-    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "pytest -q" }).text).toBe("Running the tests");
+    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "pytest -q" }).text).toBe("Running pytest -q");
     expect(liveActivityLine({ runningKind: "web_fetch", runningGoal: "https://x.dev" }).text).toBe("Fetching https://x.dev");
   });
 
   it("names a tool by its title, with the running form", () => {
-    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "cd /repo && rg -n foo src | head" }).text)
-      .toBe("Searching src for \u201cfoo\u201d");
-    expect(liveActivityLine({ runningKind: "ShellToolCall", runningGoal: "git push" }).text).toBe("Pushing");
+    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "rg -n foo src", runningNote: "Find foo in src" }).text)
+      .toBe("Find foo in src");
+    expect(liveActivityLine({ runningKind: "ShellToolCall", runningGoal: "cd /repo && git push" }).text).toBe("Running git push");
     expect(liveActivityLine({ runningKind: "query_wiki", runningGoal: "auth flow" }).text).toBe("Asking the wiki: auth flow");
     expect(liveActivityLine({ runningKind: "run_ipython", runningGoal: "import os; os.getcwd()" }).text).toBe("Running some Python");
     expect(toolVerb("query_wiki", false)).toBe("Asked the wiki");
@@ -242,7 +242,7 @@ describe("exploring headline / live line / exploration summary", () => {
 
   it("drops a goal that only restates the tool or is model junk", () => {
     expect(liveActivityLine({ runningKind: "read_file", runningGoal: "read file" }).text).toBe("Reading");
-    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "null | wc -l" }).text).toBe("Running");
+    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "null | wc -l" }).text).toBe("Running a command");
   });
 
   it("names the model in a quiet gap and marks both model lines as timed waits", () => {

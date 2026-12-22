@@ -14,6 +14,7 @@ from typing import Any, Iterable, Optional
 MAX_JOB_ACTIONS = 80
 MAX_ACTION_KIND_CHARS = 64
 MAX_ACTION_GOAL_CHARS = 240
+MAX_ACTION_NOTE_CHARS = 120
 MAX_ACTION_ERROR_CHARS = 240
 MAX_ACTION_ID_CHARS = 128
 
@@ -31,7 +32,7 @@ _FORBIDDEN_DATA_KEYS = frozenset({
 
 # Allow-listed keys on a persisted/live action row (reload re-sanitizes to these).
 _ACTION_ROW_KEYS = frozenset({
-    "action_id", "kind", "goal", "status", "duration_ms", "error", "worker_id",
+    "action_id", "kind", "goal", "status", "duration_ms", "error", "worker_id", "note",
 })
 
 
@@ -97,6 +98,7 @@ def sanitize_action_row(
     duration_ms: Any = None,
     error: Any = None,
     worker_id: str = "",
+    note: str = "",
 ) -> Optional[dict]:
     """Return a bounded action row, or None when the id is unusable."""
     aid = _bound_str(action_id, MAX_ACTION_ID_CHARS)
@@ -115,6 +117,8 @@ def sanitize_action_row(
     wid = _bound_str(worker_id, MAX_ACTION_ID_CHARS)
     if wid:
         row["worker_id"] = wid
+    if note:
+        row["note"] = _bound_str(note, MAX_ACTION_NOTE_CHARS)
     if duration_ms is not None:
         try:
             ms = int(duration_ms)
@@ -147,6 +151,7 @@ def sanitize_worker_event(ev: Any) -> Optional[dict]:
             kind=str(action_kind),
             goal=str(goal),
             status="running",
+            note=str(data.get("note") or ""),
         )
 
     err = data.get("error")
@@ -244,6 +249,7 @@ def sanitize_actions_list(actions: Optional[Iterable[Any]]) -> list:
             duration_ms=raw.get("duration_ms"),
             error=raw.get("error"),
             worker_id=str(raw.get("worker_id") or ""),
+            note=str(raw.get("note") or ""),
         )
         if sanitized is None:
             continue

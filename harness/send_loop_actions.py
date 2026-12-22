@@ -354,6 +354,7 @@ def _execute_turn_actions(
                 "cwd": action_cwd,
                 "adapter": session.config.swarm_adapter,
                 "call_id": _tcid or None,
+                **({"note": act.note} if getattr(act, "note", "") else {}),
             })
 
         if plan and plan_mode_blocks(act.kind):

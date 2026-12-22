@@ -5,6 +5,7 @@ import { _resetAgentCommandIndexForTests, lookupAgentCommandSession } from "../l
 import { getProcessSelection, selectProcess } from "../lib/processes";
 
 const COMMAND = "cd ~/repo && rg -n foo src | head -20";
+const NOTE = { note: "Find foo in src" };
 
 const user: Item = { kind: "msg", msg: { role: "user", text: "look around" } };
 
@@ -49,10 +50,10 @@ beforeEach(() => {
 afterEach(() => selectProcess(null));
 
 describe("tool rows show titles", () => {
-  it("shows the title of a command in the UI font, with the exact command one step away", () => {
-    render(list([user, card("c1", "run_command", COMMAND)]));
+  it("shows the note of a command in the UI font, with the exact command one step away", () => {
+    render(list([user, card("c1", "run_command", COMMAND, NOTE)]));
     const row = screen.getByTestId("action-row");
-    expect(row).toHaveTextContent(/^Searched\s*src for “foo”$/);
+    expect(row).toHaveTextContent(/^Find\s*foo in src$/);
     expect(row).toHaveAttribute("title", COMMAND);
     expect(row.querySelector(".font-mono")).toBeNull();
     expect(screen.queryByText(/rg -n foo/)).toBeNull();
@@ -60,8 +61,8 @@ describe("tool rows show titles", () => {
 
   it("keeps the exact command for the reveal, the index and the Run button", () => {
     const spy = vi.spyOn(window, "dispatchEvent");
-    render(list([user, card("c1", "run_command", COMMAND)]));
-    fireEvent.click(screen.getByText("src for “foo”"));
+    render(list([user, card("c1", "run_command", COMMAND, NOTE)]));
+    fireEvent.click(screen.getByText("foo in src"));
     expect(getProcessSelection()).toEqual({ id: "c1", command: COMMAND, output: "out" });
     expect(lookupAgentCommandSession(COMMAND)?.id).toBe("c1");
     fireEvent.click(screen.getByTestId("command-run"));
@@ -94,21 +95,21 @@ describe("tool rows show titles", () => {
     expect(python).toHaveAttribute("title", "import os; print(os.getcwd())");
   });
 
-  it("uses the running form on the live line, with the exact command as its title", () => {
-    render(list([user, card("c0", "run_command", "ls"), running("c1", "run_command", COMMAND)], true));
+  it("shows the note on the live line, with the exact command as its title", () => {
+    render(list([user, card("c0", "run_command", "ls"), { ...running("c1", "run_command", COMMAND), card: { ...running("c1", "run_command", COMMAND).card, ...NOTE } }], true));
     const line = screen.getByTestId("live-activity-line");
-    expect(line).toHaveTextContent("Searching src for “foo”");
+    expect(line).toHaveTextContent("Find foo in src");
     expect(within(line).getByRole("button")).toHaveAttribute("title", COMMAND);
   });
 });
 
 describe("tool rows are muted", () => {
   it("gives the row and the header of tool work muted text", () => {
-    render(list([user, card("a", "run_command", "ls"), card("b", "run_command", COMMAND)]));
+    render(list([user, card("a", "run_command", "ls"), card("b", "run_command", COMMAND, NOTE)]));
     fireEvent.click(screen.getByText("Ran"));
-    expect(screen.getByText("Searched")).toHaveClass("text-muted/85", "group-hover:text-txt/90");
-    expect(screen.getByText("src for “foo”")).toHaveClass("text-faint/60");
-    expect(screen.getByText("Ran")).toHaveClass("text-muted/90");
+    expect(screen.getByText("Find")).toHaveClass("text-muted/85", "group-hover:text-txt/90");
+    expect(screen.getByText("foo in src")).toHaveClass("text-faint/60");
+    expect(screen.getAllByText("Ran")[0]).toHaveClass("text-muted/90");
   });
 
   it("gives the group of a running turn the look of a finished one", () => {

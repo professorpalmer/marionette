@@ -195,6 +195,8 @@ export type NestedAction = {
   action_id: string;
   kind: string;
   goal?: string;
+  /** What the model wrote about a command: "Run the login tests". */
+  note?: string;
   status: "running" | "complete" | "failed";
   duration_ms?: number | null;
   error?: string;
@@ -205,6 +207,8 @@ export type Card = {
   id: string; goal: string; cwd?: string | null;
   running: boolean; open: boolean;
   kind?: string;
+  /** What the model wrote about a command: "Run the login tests". */
+  note?: string;
   /** Stable provider tool call id (tool_prep promotion / reload). */
   call_id?: string;
   /**
@@ -2682,8 +2686,9 @@ function ActivityGroup({
     ? focusCard?.kind || runningNested?.kind || ""
     : "";
   // The live line ends with an ellipsis at its own width (.live-wheel).
-  // A command goes in whole: its title needs the exact text.
+  // A command goes in whole: its title takes the parts it shows.
   const rawRunningGoal = resolveCardCliInput(focusCard || {}) || runningNested?.goal || "";
+  const runningNote = focusCard ? focusCard.note : runningNested?.note;
   const runningGoal = isCommandKind(runningKind) ? rawRunningGoal : shortenGoal(rawRunningGoal, 120, runningKind);
   const narrationMsgs = items.filter(
     (it) => it.kind === "msg" && (it as { kind: "msg"; msg: Msg }).msg.text.trim()
@@ -2741,7 +2746,7 @@ function ActivityGroup({
   const stepHeadline = stepCount > 0
     ? activityHeadline(headlineSteps, actionCount > 0 || swarmSteps.some((step) => step.running))
     : "Thinking";
-  const liveLine = liveActivityLine({ runningKind, runningGoal, liveThinking, modelLabel });
+  const liveLine = liveActivityLine({ runningKind, runningGoal, runningNote, liveThinking, modelLabel });
   // The live line under the fold shows the newest step. Its row joins the
   // list only when the next step replaces it, so no step paints twice.
   const liveLineShown = investigating && actionCount > 0;
@@ -4298,8 +4303,8 @@ function ActionCard({
   // card keep the exact command (`goalValue`, `commandKv`).
   const commandText = commandKv || cliInput;
   const title = useMemo(
-    () => commandRowTitle(card.kind || "", commandText, effectivelyRunning),
-    [card.kind, commandText, effectivelyRunning],
+    () => commandRowTitle(card.kind || "", commandText, card.note, effectivelyRunning),
+    [card.kind, commandText, card.note, effectivelyRunning],
   );
   const verb = title ? title.verb : toolVerb(card.kind || "", effectivelyRunning);
   // One expand level: open ActivityGroup OR expanded parent card reveals
@@ -4486,7 +4491,7 @@ function ActionCard({
         <div className="mt-0.5 ml-5 pl-2 border-l border-edge/50 space-y-0.5">
           {nested.map((action) => {
             const nestedLive = action.status === "running" && effectivelyRunning;
-            const nestedTitle = commandRowTitle(action.kind || "", action.goal || "", nestedLive);
+            const nestedTitle = commandRowTitle(action.kind || "", action.goal || "", action.note, nestedLive);
             const nestedLabel = nestedTitle
               ? nestedTitle.verb
               : toolHasTitle(action.kind || "")

@@ -30,6 +30,7 @@ from typing import Any, Dict, Iterator, Optional
 from pmharness.bridge import execute_intent
 from pmharness.drivers.base import TOOL_ARGUMENT_RUNAWAY_ERROR, known_assistant_phase
 
+from .command_jobs import command_note
 from .display_rows import assistant_message_row
 from .edit_diff import edit_diff, read_text_for_diff
 from .goal_mode import reset_turn_goal_state
@@ -2169,6 +2170,9 @@ def drain_stream_queue(q: Any, accumulator: Any = None) -> Iterator[Any]:
                     goal = val.get("goal")
                     if goal:
                         data["goal"] = str(goal)
+                    note = command_note(val.get("note"))
+                    if note:
+                        data["note"] = note
                     call_id = val.get("id")
                     if call_id:
                         data["id"] = str(call_id)

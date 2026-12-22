@@ -1,46 +1,29 @@
 /**
- * A short human title for a shell command: `rg -n foo src | head` is "Searched src for “foo”".
+ * What the row of a tool says.
  *
- * The title comes from the command only, with a fixed table of programs. No model writes it, so it
- * is there at once and says the same thing each time. The app keeps the full command one step away.
+ * A command shows the note that the model wrote with it ("Run the login tests"), as in Claude Code.
+ * The app does not work out what a command does. With no note, the row names the program and the
+ * last file: "Ran sed … send_loop.py". The full command is one click away.
  *
- * The rules:
+ * The note is a label only. No check reads it: `commandRisk` reads the command.
  *
- * - A step that changes something (delete, push, stop, install, write) always shows in the title.
- *   A step that only reads can go into "+2 steps".
- * - Helpers say nothing: `cd`, `echo`, `date`, `head`, `sort`, `2>/dev/null`. `sleep` shows only
- *   when the command does nothing else.
- * - A program that the table does not know gives "Ran <program>". The title never guesses.
- * - `commandTitle/options.json` lists the options of each program. A step with an option that it
- *   does not list shows as it is: "Ran sort --what x". It counts as a step that changes something.
- * - A command with rare shell syntax (`case`, `[[`, arrays) shows as it is too.
- *
- * The native client has the same rules, and the same two files: `options.json` and
- * `commandTitle.vectors.json`, which holds the examples. Change the rules and the files in both.
+ * The native client has the same rules in `crates/command-title`.
  */
-import { trim, type CommandKind, type Step } from "./commandTitle/steps";
-import { onlyHelpers, run } from "./commandTitle/table";
 
-export type { CommandKind } from "./commandTitle/steps";
-
-export type CommandTitle = {
-  /** What the first step does, for an icon. */
-  kind: CommandKind;
-  /** The first word or words: "Searched", or "Searching" while it runs. */
+export type RowTitle = {
+  /** The bright first word: "Run", "Ran" or "Running". */
   verb: string;
-  /** The rest: "src for “foo”, read lib.rs +2 steps". It can be empty. */
+  /** The rest: "the login tests". It can be empty. */
   rest: string;
 };
 
 export type ToolTitle = { past: string; now: string; object: string };
 
-/** How many steps a title names, when no more of them change something. */
-const SHOWN = 2;
-/** A longer text (in UTF-8 bytes) has no title: a script of this size needs more than one line. */
-const LONGEST = 50_000;
+/** A longer command shows its program and its last file. */
+const SHORT = 48;
 
 /** The whole title on one line. */
-export function commandTitleText(title: CommandTitle): string {
+export function titleText(title: RowTitle): string {
   return title.rest ? `${title.verb} ${title.rest}` : title.verb;
 }
 
@@ -77,63 +60,35 @@ export function toolTitle(name: string): ToolTitle | null {
   }
 }
 
-/**
- * The title of `command`. `running` picks "Searching" over "Searched". Null when the command has
- * no words.
- */
-export function commandTitle(command: string, running: boolean): CommandTitle | null {
-  // The goal of `run_command_batch`: "command batch (4 commands)".
-  const whole = trim(command);
-  const batch = "command batch (";
-  if (whole.startsWith(batch) && whole.endsWith(")")) {
-    return { kind: "script", verb: running ? "Running" : "Ran", rest: whole.slice(batch.length, -1) };
-  }
-  if (command.length > LONGEST || new TextEncoder().encode(command).length > LONGEST) return null;
-  const found: Step[] = [];
-  const seen = new Set<string>();
-  for (const step of run(command, 0)) {
-    const key = JSON.stringify([step.kind, step.past, step.object, step.writes]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    found.push(step);
-  }
-  // A pause says nothing beside real work.
-  const work = found.filter((s) => s.kind !== "wait");
-  const steps = work.length ? work : found;
-  if (!steps.length) {
-    const helper = onlyHelpers(command);
-    if (!helper) return null;
-    steps.push(helper);
-  }
-  // Each step that writes shows. The first reads fill the places that are left.
-  let room = Math.max(0, SHOWN - steps.filter((s) => s.writes).length);
-  const shown = steps.filter((s) => {
-    if (s.writes) return true;
-    if (room === 0) return false;
-    room -= 1;
-    return true;
-  });
-  const first = shown[0];
-  if (!first) return null;
-  const word = (s: Step) => (running ? s.now : s.past);
-  let rest = first.object;
-  for (let i = 1; i < shown.length; i++) {
-    const before = shown[i - 1];
-    const s = shown[i];
-    rest += ", ";
-    // "Read a.rs, b.rs": the same verb shows once.
-    const again = before.past === s.past && before.object !== "" && s.object !== "";
-    if (!again) rest += lowerFirst(word(s)) + (s.object ? " " : "");
-    rest += s.object;
-  }
-  const hidden = steps.length - shown.length;
-  if (hidden === 1) rest += " +1 step";
-  else if (hidden > 1) rest += ` +${hidden} steps`;
-  // "Pushed, checked git status": the first step has no object.
-  const bare = rest.startsWith(", ");
-  return { kind: first.kind, verb: bare ? `${word(first)},` : word(first), rest: trim(bare ? rest.slice(2) : rest) };
+/** The title of a command. `running` picks "Running" over "Ran" when there is no note. */
+export function commandTitle(command: string, note: string | undefined, running: boolean): RowTitle {
+  const words = (note || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length) return { verb: words[0], rest: words.slice(1).join(" ") };
+  return { verb: running ? "Running" : "Ran", rest: shortCommand(command) };
 }
 
-function lowerFirst(s: string): string {
-  return s.slice(0, 1).toLowerCase() + s.slice(1);
+/** One or more `cd <dir> &&` (or `;`) at the start of a command. */
+export const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
+
+/** `cd ~/app && sed -n 1,5p a.py | head -90 && sed -n 3p src/b.py` is "sed … b.py". */
+function shortCommand(command: string): string {
+  const all = command.trim().replace(/\s+/g, " ");
+  if (!all) return "a command";
+  // The goal of `run_command_batch`.
+  const batch = /^command batch \((.+)\)$/.exec(all);
+  if (batch) return batch[1];
+  const text = all.replace(LEADING_CD, "") || all;
+  if (text.length <= SHORT) return text;
+  const words = text.split(" ");
+  const program = words.find((w) => !/^\w+=/.test(w)) ?? words[0];
+  const file = words.slice(1).reverse().map(lastPart).find((w) => /^[\w-][\w.-]*\.[A-Za-z]\w{0,7}$/.test(w));
+  return `${cut(lastPart(program))} …${file ? ` ${cut(file)}` : ""}`;
+}
+
+function lastPart(word: string): string {
+  return word.replace(/^["'(]+|["');,]+$/g, "").split("/").pop() || word;
+}
+
+function cut(word: string): string {
+  return word.length > 40 ? `${word.slice(0, 39)}…` : word;
 }

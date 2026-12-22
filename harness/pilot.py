@@ -302,6 +302,9 @@ class PilotAction:
     # Foreground run_command only: the time limit the model asks for, in
     # seconds (0 = not set). command_policy clamps it to the operator maximum.
     timeout_s: int = 0
+    # run_command only: what the command does, in the words of the model. The
+    # user sees it on the row. A label only: no check or guard reads it.
+    note: str = ""
     # run_command_batch only: optional concurrency bound (0 = host default).
     max_concurrency: int = 0
     # run_flow: the graph object, the run's {{input}} (wire "input"), and an
@@ -734,7 +737,11 @@ def from_wire(
         elif str(raw.get("mode") or arguments.get("mode") or "").strip().lower() == "background":
             background = True
     timeout_s = 0
+    note = ""
     if kind == "run_command":
+        from .command_jobs import command_note
+
+        note = command_note(raw.get("description", arguments.get("description")))
         timeout_s = _whole_seconds(raw.get("timeout_s", arguments.get("timeout_s")))
     commands: list = []
     max_concurrency = 0
@@ -967,6 +974,7 @@ def from_wire(
         limit=_optional_int(raw.get("limit")),
         background=bool(background),
         timeout_s=timeout_s,
+        note=note,
         max_concurrency=int(max_concurrency or 0),
         graph=graph,
         flow_input=flow_input,
@@ -1347,6 +1355,10 @@ def build_tools_schema(
                         "type": "string",
                         "description": "The terminal shell command to execute",
                     },
+                    "description": {
+                        "type": "string",
+                        "description": "What it does, in 3-10 plain words: Run the login tests",
+                    },
                     "timeout_s": {
                         "type": "integer",
                         "description": _timeout_s_text(),
@@ -1354,16 +1366,13 @@ def build_tools_schema(
                     "background": {
                         "type": "boolean",
                         "description": (
-                            "Opt-in durable background execution. When true, "
-                            "registers a local command job before launch and "
-                            "returns a pending receipt with job_id. It runs up to the "
-                            "hard ceiling (900 s by default), not the foreground limit. "
-                            "Default false; CodeGraph init/index is automatically "
-                            "backgrounded."
+                            "Returns a pending receipt with job_id at once. The "
+                            "command runs up to the hard ceiling (900 s by "
+                            "default), not the foreground limit. Default false."
                         ),
                     },
                 },
-                "required": ["command"]
+                "required": ["command", "description"]
             }
         }
     })

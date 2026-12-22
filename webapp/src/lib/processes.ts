@@ -19,6 +19,8 @@ export type ProcessRow = {
   session_id: string;
   action_id: string;
   command: string;
+  /** What the model wrote about the command. An old row has none. */
+  note?: string;
   cwd: string;
   mode: ProcessMode;
   state: ProcessState;

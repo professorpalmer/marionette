@@ -6,7 +6,7 @@
  * activity fold already knows about -- pure, so vitest can pin the contract.
  */
 
-import { commandTitle, commandTitleText, toolTitle, type CommandTitle } from "./commandTitle";
+import { commandTitle, LEADING_CD, titleText, toolTitle, type RowTitle } from "./commandTitle";
 import { waitHintForBusyProgress } from "./composerWaitHint";
 
 export type BusyStatus = "idle" | "thinking" | "executing" | "done" | "error" | "streaming" | string;
@@ -468,15 +468,16 @@ export function isCommandKind(kind: string): boolean {
 }
 
 /**
- * The title of a row whose goal is code: "Searched" + "src for “foo”", or
- * "Ran" + "some Python". Null for other tools and for a goal that is no
- * command. `goal` is the raw command: a shortened one gives a wrong title.
+ * The title of a row whose goal is code: the note of the model ("Run the
+ * login tests"), or "Ran" + "some Python". Null for other tools. `goal` is
+ * the raw command.
  */
-export function commandRowTitle(kind: string, goal: string, live: boolean): CommandTitle | null {
-  if (isRedundantToolGoal(kind, goal)) return null;
-  if (isCommandKind(kind)) return commandTitle(goal, live);
+export function commandRowTitle(kind: string, goal: string, note: string | undefined, live: boolean): RowTitle | null {
+  const junk = isRedundantToolGoal(kind, goal);
+  if (isCommandKind(kind)) return commandTitle(junk ? "" : goal, note, live);
+  if (junk) return null;
   const python = normalizeToolKind(kind) === "run_ipython" ? toolTitle("run_ipython") : null;
-  return python ? { kind: "script", verb: live ? python.now : python.past, rest: python.object } : null;
+  return python ? { verb: live ? python.now : python.past, rest: python.object } : null;
 }
 
 /**
@@ -499,7 +500,7 @@ export function toolVerb(kind: string, live: boolean): string {
 
 /**
  * The one live status line under an Exploring fold (the "wheel" line).
- * A running command shows its title ("Searching src for “foo”"), so
+ * A running command shows its note ("Run the login tests"), so
  * `runningGoal` is then the raw command. Another tool names its verb and
  * target; live reasoning is Thinking;
  * a quiet gap while the loop is open waits on the model, named like the
@@ -509,14 +510,16 @@ export function toolVerb(kind: string, live: boolean): string {
 export function liveActivityLine(opts: {
   runningKind?: string | null;
   runningGoal?: string | null;
+  /** What the model wrote about the running command. */
+  runningNote?: string;
   liveThinking?: boolean;
   modelLabel?: string | null;
 }): { text: string; modelWait: boolean } {
   const kind = String(opts.runningKind || "").trim();
   if (kind) {
     const goal = String(opts.runningGoal || "").trim();
-    const title = commandRowTitle(kind, goal, true);
-    if (title) return { text: commandTitleText(title), modelWait: false };
+    const title = commandRowTitle(kind, goal, opts.runningNote, true);
+    if (title) return { text: titleText(title), modelWait: false };
     const verb = toolVerb(kind, true);
     if (!goal || isRedundantToolGoal(kind, goal)) return { text: verb, modelWait: false };
     // "Asking the wiki: how does x work", but "Reading config.txt".
@@ -856,7 +859,6 @@ function cardsInTurn(items: TurnItem[]): TurnCard[] {
   return out;
 }
 
-const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
 
 /**
  * Short goal for a pill or live line. A bare path keeps its file name.
