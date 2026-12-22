@@ -811,3 +811,11 @@ def test_a_branch_with_no_safe_name_makes_no_worktree(tmp_path):
     with pytest.raises(ValueError):
         add_worktree(str(proj), "_")
     assert not (tmp_path / "code" / ".pmharness-worktrees" / ".git").exists()
+
+
+def test_two_branches_with_one_safe_name_get_two_worktrees(tmp_path):
+    from harness.worktrees import add_worktree
+    proj = _git_project(tmp_path / "code")
+    first = add_worktree(str(proj), "feat/a")["path"]
+    second = add_worktree(str(proj), "feat_a")["path"]
+    assert first != second and os.path.isdir(first) and os.path.isdir(second)

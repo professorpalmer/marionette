@@ -81,8 +81,8 @@
   "md5": {"on": "pqrtx", "val": "sc"},
   "file": {"on": "bcdDEhiIkLlNnprsvzZ0a", "val": "efFmP", "long": ["brief", "mime", "mime-type", "mime-encoding", "dereference", "no-dereference", "no-pad", "uncompress", "keep-going"], "longVal": ["separator", "files-from", "magic-file"]},
   "stat": {"on": "FLlnqrsxZ", "val": "fct", "long": ["dereference", "file-system", "terse"], "longVal": ["format", "printf"]},
-  "nm": {"on": "aABCDgjlmnoPpruUxS", "val": "fst", "long": ["dynamic", "defined-only", "undefined-only", "demangle", "extern-only", "print-size", "size-sort", "numeric-sort"], "longVal": ["format"]},
-  "otool": {"on": "aBcCdDfGhHiIjlLmMoOPqQrRStTvVxXg", "val": "ps"},
+  "nm": {"on": "aABCDgjlmnoPpruUxS", "val": "ft", "long": ["dynamic", "defined-only", "undefined-only", "demangle", "extern-only", "print-size", "size-sort", "numeric-sort"], "longVal": ["format"]},
+  "otool": {"on": "aBcCdDfGhHiIjlLmMoOPqQrRStTvVxXg", "val": "p"},
   "readelf": {"on": "aAcdDeghIlnrsStuVW", "val": "pxwR", "long": ["all", "headers", "segments", "sections", "symbols", "dyn-syms", "dynamic", "notes", "relocs", "wide", "file-header", "program-headers", "section-headers"]},
 
   "df": {"on": "abcgHhiIklmnPTtY", "val": "Bx", "long": ["human-readable", "all", "inodes", "local", "print-type", "total"], "longVal": ["block-size", "type", "output"]},

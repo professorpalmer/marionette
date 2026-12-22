@@ -61,8 +61,9 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
       const targets = a.words.filter((w) => !w.includes("="));
       return targets.length ? write("build", "Ran", "Running", clip(`make ${targets.join(" ")}`, LONG)) : built("the project");
     }
-    case "cmake": return any(args, ["-E", "-P", "--install", "--open", "--version", "--help", "--system-information"]) ? raw(prog, args) : built("the project");
-    case "swiftc": return built("the app");
+    case "cmake": return args.some((w) => /^(-[EPhN]|-version|--install|--open|(-L|--version|--help|--system-information|--list).*)$/s.test(w)) ? raw(prog, args) : built("the project");
+    case "swiftc":
+      return args.some((w) => /^(-h|--?help|--?version|-print.*)$/s.test(w)) ? raw(prog, args) : built("the app");
     case "xcodebuild": {
       // `-scheme test`: the value of an option is no action.
       const takes = [
@@ -106,7 +107,7 @@ function packageName(given: string): string {
   // `npx ./tools/@scope/x.js`: a path has no version. But `x@github:a/b` has one.
   // `x@github:a/b` and `@s/x@https://a.com/b.tgz` name the package first.
   const named = /^(@[^@/:+]*\/[^@/:+]*|[^@/:+]+)@(?![^:]*\.[^:]*:)/.exec(given);
-  if (named) return named[1];
+  if (named) return named[1].replace(/^([^=<>~![;]+)[=<>~![;].*$/s, "$1");
   const scheme = given.indexOf("://");
   if (scheme >= 0) {
     // `git+https://me@a.com/b/black.git@feature/x`: the ref comes after the path.
@@ -292,7 +293,8 @@ function firstValue(rest: readonly string[], names: string[]): string {
 /** What cargo, go and rustup have of their own. */
 function compiled({ prog, args, sub, rest }: Call): Step[] | null {
   const cargo = prog === "cargo";
-  if (any(rest, ["-h", "--help"])) return [raw(prog, args)];
+  const end = rest.indexOf("--");
+  if (any(end < 0 ? rest : rest.slice(0, end), ["-h", "--help"])) return [raw(prog, args)];
   if (prog === "rustup") {
     const lists = ["toolchain", "target", "component"].includes(sub) && rest[0] === "list";
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];

@@ -62,8 +62,9 @@ export class Args {
     return this.opts.filter((o) => names.includes(o.name)).pop();
   }
 
+  /** The value that counts: a later option wins. */
   value(...names: string[]): string | undefined {
-    return this.values(...names)[0];
+    return this.values(...names).pop();
   }
 }
 

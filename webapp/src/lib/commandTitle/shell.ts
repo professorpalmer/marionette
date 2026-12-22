@@ -156,7 +156,7 @@ class Shell {
     for (const { doc, cmd } of docs) {
       const { body, end } = linesTo(this.s, this.i, doc);
       if (!doc.plain) cmd.subs.push(...substitutionsIn(body));
-      cmd.heredoc = doc.plain ? literal(body.join("")) : body.join("");
+      cmd.heredoc = docText(body.join(""), doc.plain);
       this.i = end;
     }
   }
@@ -307,7 +307,7 @@ class Shell {
     // A command that lost its line breaks: the text goes to the end word.
     const to = lostEnd(s, after, doc.end);
     const body = s.slice(after, to);
-    this.cmd.heredoc = doc.plain ? literal(body.join("")) : body.join("");
+    this.cmd.heredoc = docText(body.join(""), doc.plain);
     if (!doc.plain) this.cmd.subs.push(...substitutionsIn(body));
     this.i = (to === after ? to : Math.min(to + Array.from(doc.end).length, s.length)) - 1;
   }
@@ -425,6 +425,12 @@ function simpleDollar(s: readonly string[], at: number): number {
     }
   }
   return s.length;
+}
+
+/** The text that the program gets. With no quotes at the end word, a backslash works as in `"..."`. */
+function docText(text: string, plain: boolean): string {
+  if (plain) return literal(text);
+  return text.replace(/\\([\n\\$`])/g, (_, c: string) => (c === "\n" ? "" : literal(c)));
 }
 
 /** The commands of the substitutions in the text of a here-document. */

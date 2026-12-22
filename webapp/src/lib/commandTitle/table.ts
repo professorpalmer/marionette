@@ -683,9 +683,10 @@ function fd(args: string[], a: Args, at: At): Step[] {
     if (done.length) return done;
   }
   const ends = a.values("-e", "--extension").map((e) => `.${trimStartOf(e, ".")}`);
+  const folders = [...a.values("--search-path", "--base-directory"), ...a.words.slice(1)];
   const text = a.words[0] ?? "";
-  const object = trimEndOf(text, "*") !== "" && text !== "." ? wanted([text], a.words.slice(1))
-    : ends.length ? `${list(ends, "")} files` : wanted([], a.words.slice(1));
+  const object = trimEndOf(text, "*") !== "" && text !== "." ? wanted([text], folders)
+    : ends.length ? `${list(ends, "")} files` : wanted([], folders);
   return [read("search", "Looked for", "Looking for", object)];
 }
 
@@ -703,7 +704,7 @@ function moved(a: Args, past: string, now: string): Step {
   const path = trimEndOf(slashes(to), "/");
   const slash = path.lastIndexOf("/");
   // `cp a/x b/x/`: the target is a folder.
-  if (slash >= 0 && slashes(to).endsWith("/")) return write("edit", past, now, `${what} to folder ${where}`);
+  if (slashes(to).endsWith("/")) return write("edit", past, now, `${what} to folder ${where}`);
   const folder = slash < 0 ? what : name(path.slice(0, slash));
   return write("edit", past, now, folder === what ? what : `${what} to ${folder}`);
 }
@@ -748,6 +749,8 @@ function kill(prog: string, args: string[]): Step[] {
 }
 
 function shell(prog: string, a: Args, at: At): Step[] {
+  // `bash +x file`
+  if (a.words[0]?.startsWith("+")) return [raw(prog, a.words)];
   const checks = a.has("-n", "--no-execute");
   // Only a check of the text: nothing runs.
   if (checks && (!a.words.length || a.words[0] === "-" || a.has("-c", "--command"))) return [read("test", "Checked", "Checking", "a shell script")];

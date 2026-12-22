@@ -240,7 +240,8 @@ function refStep({ sub, a }: Git): Step | null {
 
 /** The first line of a commit message, in quotes. */
 function message(a: Args, heredoc: string | null): string | null {
-  let text = a.value("-m", "--message") ?? null;
+  // The first message is the subject.
+  let text: string | null = a.values("-m", "--message")[0] ?? null;
   if (text?.startsWith("$(")) {
     // `-m "$(cat <<'EOF' ...)"`: the first line of the text.
     text = pipelines(trimEndOf(text.slice(2), ")"))?.[0]?.[0]?.heredoc ?? null;

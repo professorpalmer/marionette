@@ -176,7 +176,10 @@ export function cutList(words: readonly string[]): string {
 }
 
 export function names(paths: readonly string[], none: string): string {
-  const all = [...new Set(paths)].map(name);
+  // `src`, `src/` and `./src` are one folder.
+  const key = (p: string) => trimEndOf(slashes(p), "/").replace(/^(\.\/)+/, "");
+  const keys = paths.map(key);
+  const all = paths.filter((_, i) => keys.indexOf(keys[i]) === i).map(name);
   if (!all.length) return none;
   const [a, b] = all;
   if (all.length === 1) return a;
