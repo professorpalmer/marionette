@@ -153,3 +153,50 @@ def test_a_cookie_with_quotes_is_hidden():
     assert "abc" not in hide('Set-Cookie: "abc"')
     assert hide('curl -H "Cookie: a=\\"abc\\"; b=abc" https://a.com').endswith('" https://a.com')
     assert "abc" not in hide('curl -H "Cookie: a=\\"abc\\"; b=abc" https://a.com')
+
+
+def test_an_empty_say_falls_back_to_the_message():
+    from harness.pilot import StreamingSayExtractor
+
+    got = StreamingSayExtractor()
+    assert "".join(got.feed(c) for c in '{"say": "", "message": "Hi", "text": "no"}') == "Hi"
+
+
+def test_one_goal_for_two_repos_is_two_jobs():
+    from harness.pilot import PilotAction
+    from harness.pilot_guards import dedupe_dispatch_actions
+
+    acts = [PilotAction(kind="run_implement", goal="Fix it", repo=r) for r in ("/a", "/b", "/a")]
+    assert [a.repo for a in dedupe_dispatch_actions(acts)] == ["/a", "/b"]
+
+
+def test_a_long_server_name_gives_no_shared_tool_name():
+    from harness.mcp_client import mcp_wire_tool_name
+
+    assert mcp_wire_tool_name("s" * 56, "a.b") is None
+    assert mcp_wire_tool_name("s" * 50, "a.b") != mcp_wire_tool_name("s" * 50, "a.c")
+
+
+def test_a_correction_is_a_whole_word():
+    session = ConversationalSession.__new__(ConversationalSession)
+    session._total_tool_calls = 3
+    assert session._is_correction("Stop, that is wrong") and session._is_correction("fix this")
+    assert not session._is_correction("Add a stopwatch") and not session._is_correction("Yes, that is correct.")
+
+
+def test_an_empty_git_folder_is_no_project(tmp_path):
+    from harness.nested_sessions import git_projects
+
+    (tmp_path / "empty" / ".git").mkdir(parents=True)
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / ".git").write_text("gitdir: /x\n")
+    assert git_projects([str(tmp_path / "empty"), str(tmp_path / "tree")]) == [str(tmp_path / "tree")]
+
+
+def test_an_opened_folder_named_config_stays_in_the_list(tmp_path):
+    from harness.operator_read_roots import opened_workspaces
+
+    (tmp_path / "workspace.json").write_text(json.dumps({"recents": ["/x/.config/nvim", ""]}))
+    assert opened_workspaces(str(tmp_path)) == ["/x/.config/nvim"]
+    (tmp_path / "workspace.json").write_text("[]")
+    assert opened_workspaces(str(tmp_path)) == []

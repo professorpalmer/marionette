@@ -2,8 +2,8 @@
  * What the row of a tool says.
  *
  * A command shows the note that the model wrote with it ("Run the login tests"), as in Claude Code.
- * The app does not work out what a command does. With no note, the row names the program and the
- * last path: "Ran sed … send_loop.py". The full command is one click away.
+ * The app does not work out what a command does. With no note, the row shows the start of the
+ * command. The full command is one click away.
  *
  * The note is a label only. No check reads it: `commandRisk` reads the command.
  *
@@ -19,8 +19,8 @@ export type RowTitle = {
 
 export type ToolTitle = { past: string; now: string; object: string };
 
-/** A longer command shows its program and its last file. */
-const SHORT = 48;
+/** How many characters of a command with no note show. */
+const SHORT = 60;
 
 /** The whole title on one line. */
 export function titleText(title: RowTitle): string {
@@ -70,37 +70,14 @@ export function commandTitle(command: string, note: string | undefined, running:
 /** One or more `cd <dir> &&` (or `;`) at the start of a command. */
 export const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
 
-/** `cd ~/app && sed -n 1,5p a.py | head -90 && sed -n 3p src/b.py` is "sed … b.py". */
+/** The start of a command, without a leading `cd <dir> &&`. */
 function shortCommand(command: string): string {
   const all = command.trim().replace(/\s+/g, " ");
   if (!all) return "a command";
   // The goal of `run_command_batch`.
   const batch = /^command batch \((.+)\)$/.exec(all);
   if (batch) return batch[1];
-  const text = all.replace(LEADING_CD, "") || all;
-  if (text.length <= SHORT) return text;
-  // A quoted name can have a space.
-  const words = text.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+|\S+/g) ?? [text];
-  const at = Math.max(0, words.findIndex((w) => !/^\w+=/.test(w)));
-  const program = words[at];
-  const file = words.slice(at + 1).reverse().filter(isPath).map(lastPart)[0];
-  return `${cut(lastPart(program))} …${file ? ` ${cut(file)}` : ""}`;
-}
-
-/** A word with a dot or a slash that is no option, number, address, device or shell mark. */
-function isPath(word: string): boolean {
-  const w = bare(word);
-  return /[./]/.test(w) && !/^-|^\/dev\/|:\/\/|[|<>&;$`*{}()\\=]|^[\d.,:]+$|^[./]+$/.test(w);
-}
-
-function bare(word: string): string {
-  return word.replace(/^["'(]+|["');,]+$/g, "");
-}
-
-function lastPart(word: string): string {
-  return bare(word).split("/").filter(Boolean).pop() || word;
-}
-
-function cut(word: string): string {
-  return word.length > 40 ? `${word.slice(0, 39)}…` : word;
+  // Whole characters: half of an emoji is none.
+  const letters = Array.from(all.replace(LEADING_CD, "") || all);
+  return letters.length <= SHORT ? letters.join("") : `${letters.slice(0, SHORT - 1).join("").trimEnd()}…`;
 }

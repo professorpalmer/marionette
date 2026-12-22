@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { Item } from "../components/TranscriptList";
 import { appendActionStartCard, mergeJobActionsIntoItems } from "../components/conversation/streamApply";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
-import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
+import { getSimilarity, transcriptResponseToItems } from "../components/conversation/transcriptItems";
 
 const start = { id: "call_1", call_id: "call_1", kind: "run_command", goal: "npm test", note: "Run the tests" };
 
@@ -43,4 +43,15 @@ it("ends a card with two jobs only when both ended", () => {
   expect(rows).toEqual(["failed", "running"]);
   const both = mergeJobActionsIntoItems([card(true)], [{ id: "j1", status: "timeout" }, { id: "j2", status: "done" }])[0];
   expect(both).toMatchObject({ card: { running: false } });
+});
+
+it("does not start a finished call again", () => {
+  const done = upsertToolPrep([], "read_file", { id: "c1", goal: "a.ts", status: "completed" });
+  const late = upsertToolPrep(done, "read_file", { id: "c1", status: "in_progress" });
+  expect(late.some((it) => it.kind === "card" && it.card.running)).toBe(false);
+});
+
+it("compares messages in another script", () => {
+  expect(getSimilarity("Я проверил файл и нашёл ошибку", "Я проверил файл и нашёл ошибки")).toBeGreaterThan(0.6);
+  expect(getSimilarity("修正完了", "別の話です")).toBeLessThan(0.2);
 });

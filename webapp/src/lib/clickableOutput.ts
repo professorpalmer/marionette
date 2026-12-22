@@ -118,7 +118,7 @@ function inEmail(line: string, start: number, end: number): boolean {
   while (from > 0 && !/[\s<>()[\]"',;:/\\]/.test(line[from - 1])) from -= 1;
   while (to < line.length && !/[\s<>()[\]"',;:/\\]/.test(line[to])) to += 1;
   const word = line.slice(from, to);
-  return /^[^@/\\]+@[^@]+$/.test(word) && !SCALED_IMAGE.test(word);
+  return /^[^@/\\]+@[^@]+$/.test(word) && !SCALED_IMAGE.test(word.replace(/[.!?`*_]+$/, ""));
 }
 
 type Span = {

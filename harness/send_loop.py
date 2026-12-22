@@ -393,6 +393,16 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
     return PROVIDER_ATTEMPT_SETTLE
 
 
+# Whole words: a stopwatch is no "stop", and "that is correct" corrects nothing.
+_CORRECTION_RE = re.compile(
+    r"(?i)\bno,|\b(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)\b"
+)
+_AFTER_WORK_CORRECTION_RE = re.compile(
+    r"(?i)\b(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
+    r"|bugs?|buggy|mistakes?|chang(?:e|es|ed|ing))\b"
+)
+
+
 class SendLoopMixin:
     """Mixin holding send-loop orchestration for ConversationalSession.
 
@@ -401,17 +411,9 @@ class SendLoopMixin:
     """
 
     def _is_correction(self, text: str) -> bool:
-        t = text.lower()
-        patterns = ["no,", "don't", "dont", "stop", "actually", "wrong", "not like that", "should be", "instead"]
-        for p in patterns:
-            if p in t:
-                return True
-        if getattr(self, "_total_tool_calls", 0) > 0:
-            action_patterns = ["fix", "correct", "incorrect", "error", "failed", "bug", "mistake", "change"]
-            for ap in action_patterns:
-                if ap in t:
-                    return True
-        return False
+        if _CORRECTION_RE.search(text):
+            return True
+        return getattr(self, "_total_tool_calls", 0) > 0 and bool(_AFTER_WORK_CORRECTION_RE.search(text))
 
     @staticmethod
     def _settle_turn_native_tool_prep_cards(

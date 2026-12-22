@@ -611,6 +611,7 @@ function nestedRowsEqual(
     && p.status === b[i].status
     && p.kind === b[i].kind
     && (p.goal || "") === (b[i].goal || "")
+    && (p.note || "") === (b[i].note || "")
     && (p.error || "") === (b[i].error || "")
     && (p.duration_ms ?? null) === (b[i].duration_ms ?? null)
     && (p.worker_id || "") === (b[i].worker_id || "")

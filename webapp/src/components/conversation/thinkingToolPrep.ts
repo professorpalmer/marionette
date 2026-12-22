@@ -619,6 +619,12 @@ export function upsertToolPrep(
   }
   const turnStart = lastUser + 1;
 
+  // A late hint does not start a finished call again.
+  if (callId && !done && items.some((it, i) => i >= turnStart && it.kind === "card" && !it.card.running
+    && (it.card.id === prepId || it.card.id === callId || it.card.call_id === callId))) {
+    return items;
+  }
+
   // Status-only / completed patch for a known call — never clobber a path
   // goal with the bare kind label ("read file"). Match the provisional prep
   // id OR a promoted durable card that carries the same call_id / id.

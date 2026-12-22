@@ -107,8 +107,8 @@ def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
     the name with other characters as ``_``, cut to fit, and 8 hex digits of
     its SHA-256, so each listed name keeps one stable wire name. With a long
     server name the short form is the hash only. Calls still send the listed
-    name. None when the server name itself cannot route:
-    dispatch splits the wire name at the first ``__``. Idea from the Pi MCP
+    name. None when the server name leaves no room for the hash (a part of it
+    can name two tools), or cannot route: dispatch splits the wire name at the first ``__``. Idea from the Pi MCP
     client (MIT).
     """
     if not server or "__" in server or server.endswith("_") or not _WIRE_CHARS.fullmatch(server):
@@ -120,12 +120,12 @@ def mcp_wire_tool_name(server: str, name: str) -> Optional[str]:
         return name
     digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:8]
     rest = _WIRE_LIMIT - len(prefix)
-    if rest < 1:
+    if rest < len(digest):
         return None
     room = rest - len(digest) - 1
     if room < 1:
         # A long server name leaves room for the hash only.
-        return digest[:rest]
+        return digest
     base = re.sub(r"[^A-Za-z0-9_-]", "_", name)[:room]
     return "%s_%s" % (base, digest)
 

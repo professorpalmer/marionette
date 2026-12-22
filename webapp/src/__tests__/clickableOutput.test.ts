@@ -47,6 +47,7 @@ describe("tokenizeClickableOutput", () => {
     expect(paths("+src/a.ts")).toEqual(["src/a.ts"]);
     expect(paths("+a.ts and src/foo+bar.ts:3")).toEqual(["a.ts", "src/foo+bar.ts:3"]);
     expect(paths("from bob@2x.com")).toEqual([]);
+    expect(paths("I drew `logo@2x.png`.")).toEqual(["logo@2x.png"]);
     expect(paths("wrote logo@2x.png and assets/logo@3x.png")).toEqual(["logo@2x.png", "assets/logo@3x.png"]);
     expect(tokenizeClickableOutput("see HTTPS://EXAMPLE.COM/docs").some((x) => x.kind === "url")).toBe(true);
   });

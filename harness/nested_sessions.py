@@ -260,7 +260,9 @@ def git_projects(known: List[str]) -> List[str]:
     """The folders in ``known`` that are git repositories now, each one once."""
     found: Dict[str, str] = {}
     for path in known:
-        if path and os.path.exists(os.path.join(path, ".git")):
+        # A worktree has a `.git` file. An empty `.git` folder is no repository.
+        git = os.path.join(path, ".git") if path else ""
+        if git and (os.path.isfile(git) or os.path.isfile(os.path.join(git, "HEAD"))):
             found.setdefault(os.path.realpath(path), path)
     return list(found.values())
 

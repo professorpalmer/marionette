@@ -122,7 +122,7 @@ type SimilaritySig = { norm: string; words: Set<string>; bigrams: Set<string> };
 
 function similaritySig(text: string): SimilaritySig {
   const norm = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
-  const words = new Set(text.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean));
+  const words = new Set(text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean));
   const bigrams = new Set<string>();
   for (let i = 0; i < norm.length - 1; i++) {
     bigrams.add(norm.substring(i, i + 2));
@@ -135,7 +135,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   a.forEach(x => {
     if (b.has(x)) intersect++;
   });
-  return intersect / (a.size + b.size - intersect);
+  return intersect / Math.max(1, a.size + b.size - intersect);
 }
 
 function sigSimilarity(a: SimilaritySig, b: SimilaritySig): number {

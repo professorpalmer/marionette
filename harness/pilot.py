@@ -3078,6 +3078,7 @@ class StreamingSayExtractor:
         self._depth = 0           # open braces and brackets before the value
         self._string = None       # text of the open string while seeking, or None
         self._last = ""           # the last closed string
+        self._said = False        # a part of the value went out
         self._key = ""            # the top-level key whose value comes next
 
     def _seek(self, ch: str) -> None:
@@ -3176,14 +3177,19 @@ class StreamingSayExtractor:
                     i += 1
                     continue
                 if ch == '"':
-                    self._state = "DONE"
+                    # An empty say falls back to the next key, as in parse_pilot_turn.
+                    if self._said or out:
+                        self._state = "DONE"
+                        break
+                    self._state, self._key = "SEEK", ""
                     i += 1
-                    break
+                    continue
                 out.append(ch)
                 i += 1
                 continue
             break
 
+        self._said = self._said or bool(out)
         return "".join(out)
 
 

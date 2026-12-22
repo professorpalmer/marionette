@@ -2674,21 +2674,16 @@ function ActivityGroup({
   // otherwise every Explored group force-opens on seal and spinners never die.
   const anyRunning = cards.some((c) => cardEffectivelyRunning(c.card));
   const runningCard = [...cards].reverse().find((c) => cardEffectivelyRunning(c.card))?.card;
-  const runningNested = runningCard
-    ? undefined
-    : [...nestedRows].reverse().find((a) => a.status === "running");
   const focusCard = headlineFocusCard(
     cards.map((c) => c.card),
     runningCard,
     (card) => resolveCardCliInput(card) || "",
   );
-  const runningKind = anyRunning || runningNested
-    ? focusCard?.kind || runningNested?.kind || ""
-    : "";
+  const runningKind = anyRunning ? focusCard?.kind || "" : "";
   // The live line ends with an ellipsis at its own width (.live-wheel).
   // A command goes in whole: its title takes the parts it shows.
-  const rawRunningGoal = resolveCardCliInput(focusCard || {}) || runningNested?.goal || "";
-  const runningNote = focusCard ? focusCard.note : runningNested?.note;
+  const rawRunningGoal = resolveCardCliInput(focusCard || {}) || "";
+  const runningNote = focusCard?.note;
   const runningGoal = isCommandKind(runningKind) ? rawRunningGoal : shortenGoal(rawRunningGoal, 120, runningKind);
   const narrationMsgs = items.filter(
     (it) => it.kind === "msg" && (it as { kind: "msg"; msg: Msg }).msg.text.trim()

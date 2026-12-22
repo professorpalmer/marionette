@@ -1029,8 +1029,13 @@ def normalize_objective_key(goal: str) -> str:
     return _norm_whitespace(text)
 
 
+def _dispatch_target(act: Any) -> tuple:
+    """Where a dispatch runs and on what: one goal for two repos is two jobs."""
+    return tuple(str(getattr(act, name, "") or "").strip() for name in ("repo", "model"))
+
+
 def dedupe_dispatch_actions(actions: list) -> list:
-    """Keep the first run_implement/run_swarm/run_parallel per objective fingerprint.
+    """Keep the first run_implement/run_swarm/run_parallel per objective, repo and model.
 
     Models often emit two nearly-identical implement tool_calls in one turn.
     Filtering before execution is the bulletproof layer above in-flight claims.
@@ -1040,7 +1045,7 @@ def dedupe_dispatch_actions(actions: list) -> list:
     for act in actions or []:
         kind = getattr(act, "kind", "") or ""
         if kind in ("run_implement", "run_swarm"):
-            key = (kind, normalize_objective_key(getattr(act, "goal", "") or ""))
+            key = (kind, normalize_objective_key(getattr(act, "goal", "") or ""), _dispatch_target(act))
             if key[1]:
                 if key in seen:
                     continue
@@ -1050,7 +1055,7 @@ def dedupe_dispatch_actions(actions: list) -> list:
             norm_goals = tuple(
                 normalize_objective_key(g) for g in goals if normalize_objective_key(g)
             )
-            key = (kind, norm_goals)
+            key = (kind, norm_goals, _dispatch_target(act))
             if norm_goals:
                 if key in seen:
                     continue
