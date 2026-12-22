@@ -60,5 +60,7 @@ describe("plan updates and the busy label", () => {
       { kind: "card", card: { id: "t", kind: "todo", goal: "advance", running: true } },
     ];
     expect(deriveBusyProgress(items, "executing", 1000).runningKind).toBe("");
+    // A plan update is no step.
+    expect(deriveBusyProgress(items, "executing", 1000).step).toBe(0);
   });
 });

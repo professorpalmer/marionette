@@ -803,3 +803,11 @@ def test_a_turn_that_ends_resets_the_boot_resume_count(tmp_path):
     assert h.sup.reconcile_on_boot() == [child_id]
     h.end_turn(child_id, reply="done after the restart")
     assert h.store.nest_of(child_id)["boot_resumes"] == 0
+
+
+def test_a_branch_with_no_safe_name_makes_no_worktree(tmp_path):
+    from harness.worktrees import add_worktree
+    proj = _git_project(tmp_path / "code")
+    with pytest.raises(ValueError):
+        add_worktree(str(proj), "_")
+    assert not (tmp_path / "code" / ".pmharness-worktrees" / ".git").exists()

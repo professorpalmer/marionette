@@ -1,7 +1,7 @@
 /** What a database program does: `sqlite3`, `psql` and `mysql`. */
 import type { Args } from "./options";
 import type { Cmd } from "./shell";
-import { name, raw, read, tokens, trim, type Step } from "./steps";
+import { name, plain, raw, read, tokens, trim, type Step } from "./steps";
 
 /** The options of `sqlite3` that take the next word. */
 const TAKES = ["separator", "nullvalue", "newline", "maxsize", "mmap", "vfs", "heap", "escape"];
@@ -48,10 +48,11 @@ const OWN_READS = [
 const PSQL_READS = /^\\(d[A-Za-z+]*|l\+?|x|q|t|a|z|timing|pset|conninfo)$/;
 
 /** Does each statement of the text only read? A no can be wrong, a yes cannot. */
-function onlyReads(text: string): boolean {
+function onlyReads(given: string): boolean {
+  const text = plain(given);
   // Comments, `$$ text $$` and a second backslash command can hide a statement. `\\'` ends no text in
   // one database and ends it in another one.
-  if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--|[`[]/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
+  if (/\$[\p{Alphabetic}\p{N}_]*\$|\/\*|--|[`[#]/u.test(text) || /'[^']*\\|"[^"]*\\/.test(text)) return false;
   // A function can write: `writefile('x', 'y')`.
   // `"lo_unlink"(1)`: a name in quotes is a function too.
   const calls = text.split("(").slice(0, -1).map((p) => /["']$|[\p{Alphabetic}\p{N}_]*$/u.exec(p.replace(/\p{White_Space}+$/u, ""))?.[0] ?? "");

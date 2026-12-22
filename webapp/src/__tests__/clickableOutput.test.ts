@@ -38,6 +38,8 @@ describe("tokenizeClickableOutput", () => {
     // No link is better than a link to "src/config.properti".
     expect(paths("see src/config.properties")).toEqual([]);
     expect(paths("/a/app.ts and more/x.txt")).toEqual(["/a/app.ts", "more/x.txt"]);
+    expect(paths("at /Users/dev/My Projects/app.test.ts:12 now")).toEqual(["/Users/dev/My Projects/app.test.ts:12"]);
+    expect(paths("mail john.doe+tag@example.com")).toEqual([]);
   });
 
   it("tokenizes spill:// URIs", () => {

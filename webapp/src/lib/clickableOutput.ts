@@ -54,7 +54,7 @@ const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g
  */
 const PATH_SEG = String.raw`(?:[\w-]+(?: [\w-]+)+|[\w.-]+)`;
 /** Filename body before the final .ext (no dotted intermediate words). */
-const PATH_FILE = String.raw`[\w-]+(?: [\w-]+)*`;
+const PATH_FILE = String.raw`[\w-]+(?: [\w-]+)*(?:\.[\w-]+)*`;
 
 export const PATH_IN_TEXT = new RegExp(
   [
@@ -106,6 +106,15 @@ function pathCandidateValid(raw: string): boolean {
   return false;
 }
 
+/** Is the match a part of an address such as `john.doe+tag@example.com`? */
+function inEmail(line: string, start: number, end: number): boolean {
+  let from = start;
+  let to = end;
+  while (from > 0 && !/[\s<>()[\]"',;:/\\]/.test(line[from - 1])) from -= 1;
+  while (to < line.length && !/[\s<>()[\]"',;:/\\]/.test(line[to])) to += 1;
+  return /^[^@]+@[^@]+$/.test(line.slice(from, to));
+}
+
 type Span = {
   start: number;
   end: number;
@@ -143,7 +152,7 @@ function collectSpans(line: string): Span[] {
     const text = m[0];
     if (!pathCandidateValid(text)) continue;
     // `me@example.com` is an address, not a file.
-    if (line[m.index - 1] === "@" || line[m.index + text.length] === "@") continue;
+    if (inEmail(line, m.index, m.index + text.length)) continue;
     // Skip overlaps with URLs / spills (e.g. example.com/foo.py inside a URL).
     const start = m.index;
     const end = start + text.length;

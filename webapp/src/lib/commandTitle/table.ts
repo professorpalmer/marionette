@@ -3,7 +3,7 @@ import { git } from "./git";
 import { known, parse, type Args } from "./options";
 import { assigns, build, isLanguage, script, tests, tool, type Nested } from "./packages";
 import { KEYWORDS, pipelines, type Cmd } from "./shell";
-import { any, clip, cutList, digits, list, LONG, name, names, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, cutList, digits, list, LONG, name, names, plain, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 import { awkWrites, sedWrites } from "./scripts";
 import { database } from "./sql";
 import { curl, gh, wget } from "./web";
@@ -27,7 +27,7 @@ const PROGRAM_NAME = /^[\p{Alphabetic}\p{N}][\p{Alphabetic}\p{N}\-_.+]*$/u;
 /** The steps of a text with commands. */
 export function run(text: string, deep: number): Step[] {
   if (deep > DEEPEST) return trim(text) ? [raw(text, [])] : [];
-  return pipelines(text)?.flatMap((p) => pipeline(p, deep)) ?? [raw(text, [])];
+  return pipelines(plain(text))?.flatMap((p) => pipeline(p, deep)) ?? [raw(text, [])];
 }
 
 function changes(steps: Step[]): Step[] {
@@ -82,7 +82,7 @@ function recursive(prog: string, a: Args): boolean {
   // `-` is the input. The last of `-r` and `-d` wins.
   const last = a.last("-r", "-R", "--recursive", "--dereference-recursive", "-d", "--directories");
   return ["grep", "egrep", "fgrep", "zgrep"].includes(prog) && !a.words.includes("-")
-    && last !== undefined && (last.value === null || /^r(e(c(u(r(s(e)?)?)?)?)?)?$/.test(last.value));
+    && last !== undefined && (last.value === null || /^rec(u(r(s(e)?)?)?)?$/.test(last.value));
 }
 
 /** What `grep` looks for, and where. No text for `-v` and for a file with patterns. */
@@ -211,7 +211,7 @@ const VERSION_V = ["python", "python3", "curl", "wget", "ssh", "cargo", "rustc",
 const VERSION_WORD = ["java", "javac", "ffmpeg", "ffprobe", "xcodebuild", "convert", "magick"];
 const VERSION_SMALL_V = [
   "node", "npm", "pnpm", "yarn", "bun", "ruby", "php", "lua", "perl", "make", "gmake", "mvn", "gradle", "gradlew",
-  "tsc",
+  "tsc", "vitest", "jest",
 ];
 
 /** Programs that run another one: `--help` can be for that one. */
@@ -233,11 +233,13 @@ function asksVersion(prog: string, args: readonly string[]): boolean {
 function simple(prog: string, given: string[], at: At): Step[] {
   if (HELPERS.has(prog)) return [];
   if (at.deep > DEEPEST) return [raw(prog, given)];
-  if (asksVersion(prog, given)) return [read("machine", "Checked", "Checking", `the ${prog} version`)];
+  if (asksVersion(prog, given)) return [read("machine", "Checked", "Checking", `the ${clip(prog, LONG)} version`)];
   const end = given.indexOf("--");
   const own = end < 0 ? given : given.slice(0, end);
-  if (own.includes("--help") && (given.length === 1 || !RUN_OTHERS.includes(prog))) {
-    return [read("machine", "Checked", "Checking", `the help of ${prog}`)];
+  // After another option it can be a value: `git commit -m --help`.
+  const asks = own.some((w, i) => w === "--help" && (i === 0 || !own[i - 1].startsWith("-")));
+  if (asks && (given.length === 1 || !RUN_OTHERS.includes(prog))) {
+    return [read("machine", "Checked", "Checking", `the help of ${clip(prog, LONG)}`)];
   }
   if (own.includes("--dry-run")) return [raw(prog, given)];
   // `chmod -x file`: a mode that looks like an option.
@@ -321,7 +323,11 @@ const readers: Group = (prog, args, a, at) => {
       return files.length ? show(files) : [];
     }
     case "sed": case "awk": case "gawk": case "mawk": case "jq": case "yq": return filters(prog, args, a, at);
-    case "perl": return [perl(args, a)];
+    case "perl": {
+      // Code that comes from another command: nobody sees it here.
+      const step = perl(args, a);
+      return [step.object === "some Perl" && a.words[0] === "-" && inside(at).hidden ? { ...step, raw: true } : step];
+    }
     case "xxd":
       if (a.words.length > 1) return second(a.words);
       return a.words.length && a.words[0] !== "-" ? show(a.words) : [];
@@ -376,7 +382,7 @@ const files: Group = (prog, args, a) => {
     // `-n` and `--delete` of rsync are not in `options.json`.
     case "cp": case "scp": case "ditto": case "rsync": return [moved(a, "Copied", "Copying")];
     case "ln": return edit("Linked", "Linking", names(one, "a file"));
-    case "mkdir": return edit("Made", "Making", `${a.words.length > 1 ? "folders" : "folder"} ${names(a.words, "")}`);
+    case "mkdir": return edit("Made", "Making", `${new Set(a.words).size > 1 ? "folders" : "folder"} ${names(a.words, "")}`);
     case "touch": return edit("Made", "Making", names(a.words, "a file"));
     case "truncate": return edit("Changed", "Changing", names(a.words, "a file"));
     case "tee": {
@@ -556,12 +562,13 @@ function perl(args: string[], a: Args): Step {
     const after: string[] = [];
     for (let i = a.value("-e", "-E") === undefined ? 1 : 0; i < a.rest.length; i++) {
       // `-e`, `-pe`. But `-Mlocale` is a module.
-      if (/^-(?![MImi]).*[eE]$/s.test(a.rest[i]) || ["-I", "-M", "-m"].includes(a.rest[i])) i += 1;
+      if (/^-[0-9acfhlnpsSTtuUvwWX]*[eE]$/.test(a.rest[i]) || ["-I", "-M", "-m"].includes(a.rest[i])) i += 1;
       else if (!a.rest[i].startsWith("-")) after.push(a.rest[i]);
     }
     return write("edit", "Edited", "Editing", names(inline ? after : a.words.slice(1), "a file"));
   }
-  if (inline) return write("script", "Ran", "Running", "some Perl");
+  // `perl -` reads the code from its input.
+  if (inline || a.words[0] === "-") return write("script", "Ran", "Running", "some Perl");
   return a.words.length ? write("script", "Ran", "Running", name(a.words[0])) : raw("perl", args);
 }
 
@@ -695,6 +702,8 @@ function moved(a: Args, past: string, now: string): Step {
   // `cp a/x.txt b/x.txt`: the folder says more.
   const path = trimEndOf(slashes(to), "/");
   const slash = path.lastIndexOf("/");
+  // `cp a/x b/x/`: the target is a folder.
+  if (slash >= 0 && slashes(to).endsWith("/")) return write("edit", past, now, `${what} to folder ${where}`);
   const folder = slash < 0 ? what : name(path.slice(0, slash));
   return write("edit", past, now, folder === what ? what : `${what} to ${folder}`);
 }
@@ -731,7 +740,7 @@ function kill(prog: string, args: string[]): Step[] {
   // After `--`, `-123` is a group of processes.
   const end = args.includes("--") ? args.indexOf("--") : args.length;
   const a = parse(prog, args.filter((w, i) => i > end || !signal(w)));
-  if (args.includes("-0") || a.value("-s", "-n", "--signal") === "0") return [];
+  if (args.slice(0, end).includes("-0") || a.value("-s", "-n", "--signal") === "0") return [];
   if ((prog === "kill" && a.has("-l", "-L")) || (prog === "killall" && a.has("-l"))) return [read("process", "Listed", "Listing", "signals")];
   const none = a.words.length > 1 ? "processes" : "a process";
   const who = a.sure && prog !== "kill" ? a.words.filter((w) => !/^[$%`]/.test(w) && !digits(w)) : [];

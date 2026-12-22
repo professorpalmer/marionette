@@ -33,10 +33,10 @@ export function tests(prog: string, args: readonly string[]): Step {
   // `mocha -u` has a value: it is not an update of snapshots.
   const updates = (a.has("-u") && a.value("-u") === undefined) || a.has("--update", "--update-snapshots", "--updateSnapshot");
   if (a.has("-h", "--fixtures", "--markers", "--version", "--help", "--clearCache", "--showConfig", "--show-config")
-    || (prog === "vitest" && a.has("-v"))) {
+    || ((prog === "vitest" || prog === "jest") && a.has("-v"))) {
     return raw(prog, args);
   }
-  const lists = a.has("--collect-only", "--co", "--listTests", "--list", "--show-only")
+  const lists = a.has("--collect-only", "--collectonly", "--co", "--listTests", "--list", "--show-only")
     || (prog === "ctest" && a.has("-N")) || (prog === "vitest" && a.words[0] === "list");
   if (lists) return read("test", "Listed", "Listing", "the tests");
   if (updates || (prog === "playwright" && a.words[0] !== "test")) return raw(prog, args);
@@ -55,6 +55,7 @@ const built = (what: string) => write("build", "Built", "Building", what);
 
 /** A build tool: the names of what it makes decide. */
 export function build(prog: string, args: readonly string[], a: Args): Step {
+  if (known(prog) && !a.sure) return raw(prog, args);
   switch (prog) {
     case "make": case "gmake": {
       const targets = a.words.filter((w) => !w.includes("="));
@@ -103,6 +104,9 @@ export function assigns(w: string): boolean {
 /** The version part of `pkg@latest` says nothing. */
 function packageName(given: string): string {
   // `npx ./tools/@scope/x.js`: a path has no version. But `x@github:a/b` has one.
+  // `x@github:a/b` and `@s/x@https://a.com/b.tgz` name the package first.
+  const named = /^(@[^@/:+]*\/[^@/:+]*|[^@/:+]+)@(?![^:]*\.[^:]*:)/.exec(given);
+  if (named) return named[1];
   const scheme = given.indexOf("://");
   if (scheme >= 0) {
     // `git+https://me@a.com/b/black.git@feature/x`: the ref comes after the path.
@@ -288,11 +292,11 @@ function firstValue(rest: readonly string[], names: string[]): string {
 /** What cargo, go and rustup have of their own. */
 function compiled({ prog, args, sub, rest }: Call): Step[] | null {
   const cargo = prog === "cargo";
+  if (any(rest, ["-h", "--help"])) return [raw(prog, args)];
   if (prog === "rustup") {
     const lists = ["toolchain", "target", "component"].includes(sub) && rest[0] === "list";
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
   }
-  if (any(rest, ["-h", "--help"])) return [raw(prog, args)];
   if (prog === "go" && sub === "test" && rest.some((w) => w === "-list" || w.startsWith("-list="))) return [raw(prog, args)];
   if (cargo && sub === "nextest" && rest[0] !== "run") return [raw(prog, args)];
   if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--list")) return [raw(prog, args)];

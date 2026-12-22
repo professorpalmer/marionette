@@ -85,15 +85,25 @@ export function trimStartOf(s: string, starts: string): string {
   return s.slice(from);
 }
 
+/** A `$` that the shell leaves alone, as in `'$5'` and `\\$5`. `plain` gives the `$` back. */
+export const DOLLAR = "\ue000";
+
+export function plain(text: string): string {
+  return text.split(DOLLAR).join("$");
+}
+
+const LETTERS = new Intl.Segmenter("en", { granularity: "grapheme" });
+
 export function clip(text: string, max: number): string {
-  const s = (text.match(NOT_SPACE) ?? []).join(" ");
-  const chars = Array.from(s);
-  if (chars.length <= max) return s;
-  // An accent stays with its letter.
-  let end = max - 1;
-  while (end > 0 && /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]$/.test(chars[end])) end -= 1;
-  if (end === 0) end = max - 1;
-  return `${trim(chars.slice(0, end).join(""))}…`;
+  const s = (plain(text).match(NOT_SPACE) ?? []).join(" ");
+  if (s.length <= max) return s;
+  // A letter keeps its accents, and an emoji its parts.
+  const letters: string[] = [];
+  for (const { segment } of LETTERS.segment(s)) {
+    letters.push(segment);
+    if (letters.length > max) return `${trim(letters.slice(0, max - 1).join(""))}…`;
+  }
+  return s;
 }
 
 /** A quoted text. Null when it has no words. */
@@ -167,7 +177,12 @@ export function cutList(words: readonly string[]): string {
 
 export function names(paths: readonly string[], none: string): string {
   const all = [...new Set(paths)].map(name);
-  const saved = all.filter((n) => n === "a saved result").length;
-  if (saved > 1 && saved === all.length) return `${saved} saved results`;
-  return list(all, none);
+  if (!all.length) return none;
+  const [a, b] = all;
+  if (all.length === 1) return a;
+  const same = all.every((x) => x === a);
+  if (same && a === "a saved result") return `${all.length} saved results`;
+  if (same && a === "a file") return `${all.length} files`;
+  // Two files can have one name: "lib.rs +1 more".
+  return all.length === 2 && a !== b ? `${a} and ${b}` : `${a} +${all.length - 1} more`;
 }

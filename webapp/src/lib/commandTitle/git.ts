@@ -177,8 +177,9 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
         const old = refs(sent.map((w) => trimStartOf(w, "+:"))) ?? (sent.length > 1 ? "branches" : "a branch");
         return gone(`${old} on the remote`);
       }
-      if (empty > 0) return null;
-      const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || sent.some((w) => w.startsWith("+"));
+      // `--prune` can delete branches there.
+      if (empty > 0 || a.has("--prune")) return null;
+      const force = a.has("-f", "--force", "--force-with-lease", "--mirror") || sent.some((w) => w.startsWith("+"));
       const to = refs(sent.map((w) => trimStartOf(w, "+")).map((w) => w.slice(w.lastIndexOf(":") + 1)));
       const object = to ? `to ${to}` : "";
       return force ? did("Force pushed", "Force pushing", object) : did("Pushed", "Pushing", object);

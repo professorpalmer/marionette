@@ -1,5 +1,5 @@
 /** Can the text of a `sed` or `awk` program write a file or start a program? */
-import { isSpace } from "./steps";
+import { isSpace, plain } from "./steps";
 
 const DIGIT = /^[0-9]$/;
 
@@ -8,7 +8,7 @@ const DIGIT = /^[0-9]$/;
  * thing that it does not know is a yes. So a yes can be wrong, a no cannot.
  */
 export function sedWrites(code: string): boolean {
-  const c = Array.from(code);
+  const c = Array.from(plain(code));
   const lineEnd = (from: number) => {
     const end = c.indexOf("\n", from);
     return end < 0 ? c.length : end;
@@ -73,7 +73,7 @@ function afterPart(c: readonly string[], from: number, end: string): number {
 export function awkWrites(code: string): boolean {
   // The code with no spaces and with `"` for each text in quotes. A `"` in a regular expression
   // or in a comment starts no text, so then the texts stay.
-  const c = Array.from(code);
+  const c = Array.from(plain(code));
   const texts = !c.includes("/") && !c.includes("#");
   let bare = "";
   for (let i = 0; i < c.length; i++) {

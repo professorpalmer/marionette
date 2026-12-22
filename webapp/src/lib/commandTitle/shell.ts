@@ -6,6 +6,8 @@
  * `((`, arrays, `$'...'`, backticks, `<(...)`) makes it unsure, and the title is the raw text. In
  * 5,445 real commands, less than 2 of 100 have such a part. Do not add them here.
  */
+import { DOLLAR } from "./steps";
+
 /** One simple command. */
 export type Cmd = {
   words: string[];
@@ -33,6 +35,10 @@ type Doc = {
   /** The end word has quotes: the text has no substitutions. */
   plain: boolean;
 };
+
+function literal(text: string): string {
+  return text.split("$").join(DOLLAR);
+}
 
 /** The text has a part that this file does not read. */
 class Unsure extends Error {}
@@ -150,7 +156,7 @@ class Shell {
     for (const { doc, cmd } of docs) {
       const { body, end } = linesTo(this.s, this.i, doc);
       if (!doc.plain) cmd.subs.push(...substitutionsIn(body));
-      cmd.heredoc = body.join("");
+      cmd.heredoc = doc.plain ? literal(body.join("")) : body.join("");
       this.i = end;
     }
   }
@@ -159,12 +165,12 @@ class Shell {
   private step(c: string, next: string | undefined) {
     switch (c) {
       case "\\":
-        if (next !== undefined && next !== "\n") this.pushQuoted(next);
+        if (next !== undefined && next !== "\n") this.pushQuoted(literal(next));
         this.i += 1;
         return;
       case "'": {
         const end = indexOf(this.s, this.i + 1, "'");
-        this.pushQuoted(this.s.slice(this.i + 1, end).join(""));
+        this.pushQuoted(literal(this.s.slice(this.i + 1, end).join("")));
         this.i = end;
         return;
       }
@@ -216,7 +222,7 @@ class Shell {
       if (c === "\\" && next === "\n") {
         this.i += 1;
       } else if (c === "\\" && next !== undefined && '"\\$`'.includes(next)) {
-        this.push(next);
+        this.push(literal(next));
         this.i += 1;
       } else if (c === "`") {
         throw new Unsure();
@@ -301,7 +307,7 @@ class Shell {
     // A command that lost its line breaks: the text goes to the end word.
     const to = lostEnd(s, after, doc.end);
     const body = s.slice(after, to);
-    this.cmd.heredoc = body.join("");
+    this.cmd.heredoc = doc.plain ? literal(body.join("")) : body.join("");
     if (!doc.plain) this.cmd.subs.push(...substitutionsIn(body));
     this.i = (to === after ? to : Math.min(to + Array.from(doc.end).length, s.length)) - 1;
   }

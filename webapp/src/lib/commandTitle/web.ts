@@ -1,6 +1,6 @@
 /** What a request does. */
 import { parse, type Args } from "./options";
-import { any, clip, LONG, names, raw, read, write, type Step } from "./steps";
+import { any, clip, LONG, names, plain, raw, read, write, type Step } from "./steps";
 
 /** The host of an address, in words. */
 export function host(url: string): string {
@@ -102,7 +102,7 @@ export function gh(args: readonly string[], a: Args): Step[] {
     const merged = verb === "merge" ? write("web", "Merged", "Merging", one) : write("web", "Closed", "Closing", one);
     const b = parse(`gh pr ${verb}`, a.rest.slice(2));
     if (!b.sure) return [raw("gh", args)];
-    const drops = b.has("-d", "--delete-branch") && b.value("--delete-branch") !== "false";
+    const drops = b.has("-d", "--delete-branch") && !/^(false|f|0)$/i.test(b.value("--delete-branch") ?? "");
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
   for (const key of [`${noun} ${verb}`, `* ${verb}`]) {
@@ -114,7 +114,8 @@ export function gh(args: readonly string[], a: Args): Step[] {
 }
 
 /** Can a GraphQL text change something? A yes can be wrong, a no cannot. */
-function mutates(query: string): boolean {
+function mutates(given: string): boolean {
+  const query = plain(given);
   if (query.includes('"""')) return true;
   const code = query.split("$mutation").join("$").replace(/"(?:\\[^]|[^"\\])*("|$)|#[^\n\r]*/g, "  ");
   return /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(code);

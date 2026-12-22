@@ -1056,7 +1056,7 @@ export function deriveBusyProgress(
     || status === "streaming"
     || awaitingSwarm;
   const cards = cardsInTurn(items);
-  const step = cards.length;
+  const step = cards.filter((c) => normalizeToolKind(c.kind) !== PLAN_TOOL_KIND).length;
   const running = [...cards].reverse().find((c) => c.kind !== PLAN_TOOL_KIND && cardEffectivelyRunning(c));
   const runningKind = (running?.kind || "").replace(/_/g, " ").trim();
   const runningGoal = shortenGoal(resolveCardCliInput(running || {}) || "", 42, running?.kind || "");
