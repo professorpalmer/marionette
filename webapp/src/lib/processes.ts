@@ -133,25 +133,6 @@ export function processStatus(row: Pick<ProcessRow, "state" | "exit_code" | "mod
   }
 }
 
-/** True when a finished command did not do its work. A stop by the user is no failure. */
-export function processFailed(state: ProcessState): boolean {
-  switch (state) {
-    case "failed":
-    case "timeout":
-    case "truncated":
-      return true;
-    case "running":
-    case "completed":
-    case "cancelled":
-      return false;
-    default: {
-      const _exhaustive: never = state;
-      void _exhaustive;
-      return false;
-    }
-  }
-}
-
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 

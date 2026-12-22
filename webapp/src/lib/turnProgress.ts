@@ -6,7 +6,6 @@
  * activity fold already knows about -- pure, so vitest can pin the contract.
  */
 
-import { commandTitle, commandTitleText, toolTitle, type CommandTitle } from "./commandTitle";
 import { waitHintForBusyProgress } from "./composerWaitHint";
 
 export type BusyStatus = "idle" | "thinking" | "executing" | "done" | "error" | "streaming" | string;
@@ -445,49 +444,30 @@ const TOOL_VERBS: Record<string, ToolVerbs> = {
   run_terminal: { past: "Ran", live: "Running" },
   execute: { past: "Ran", live: "Running" },
   shell: { past: "Ran", live: "Running" },
+  query_wiki: { past: "Queried wiki", live: "Querying wiki" },
   wiki: { past: "Queried wiki", live: "Querying wiki" },
   web_fetch: { past: "Fetched", live: "Fetching" },
   fetch: { past: "Fetched", live: "Fetching" },
+  codegraph_search: { past: "Queried graph", live: "Querying graph" },
+  codegraph_context: { past: "Queried graph", live: "Querying graph" },
+  codegraph: { past: "Queried graph", live: "Querying graph" },
+  call_mcp: { past: "Called", live: "Calling" },
   mcp: { past: "Called", live: "Calling" },
+  view_image: { past: "Viewed", live: "Viewing" },
+  open_project: { past: "Opened", live: "Opening" },
   delete: { past: "Deleted", live: "Deleting" },
   move: { past: "Moved", live: "Moving" },
 };
 
-/** True for a tool that has a title of its own ("Asked the wiki"). */
-export function toolHasTitle(kind: string): boolean {
-  return toolTitle(normalizeToolKind(kind)) !== null;
-}
-
-/** True for a tool whose goal is shell text, so the row shows its title. */
-export function isCommandKind(kind: string): boolean {
-  const k = normalizeToolKind(kind);
-  return k === "run_command" || k === "run_command_batch" || k === "run_terminal";
-}
-
-/**
- * The title of a row whose goal is code: "Searched" + "src for “foo”", or
- * "Ran" + "some Python". Null for other tools and for a goal that is no
- * command. `goal` is the raw command: a shortened one gives a wrong title.
- */
-export function commandRowTitle(kind: string, goal: string, live: boolean): CommandTitle | null {
-  if (isRedundantToolGoal(kind, goal)) return null;
-  if (isCommandKind(kind)) return commandTitle(goal, live);
-  const python = normalizeToolKind(kind) === "run_ipython" ? toolTitle("run_ipython") : null;
-  return python ? { kind: "script", verb: live ? python.now : python.past, rest: python.object } : null;
-}
-
 /**
  * Verb for one flat activity row: past tense when done ("Read", "Grepped",
- * "Asked the wiki"), progressive while live ("Reading"). Unknown tools keep
- * their label.
+ * "Ran"), progressive while live ("Reading"). Unknown tools keep their label.
  */
 export function toolVerb(kind: string, live: boolean): string {
   const k = normalizeToolKind(kind) || (kind || "").toLowerCase().replace(/-/g, "_").trim();
-  const named = toolTitle(k);
-  if (named) return `${live ? named.now : named.past} ${named.object}`;
   const verbs = TOOL_VERBS[k];
   if (verbs) return live ? verbs.live : verbs.past;
-  // A run_* tool already names its verb: "run_probe" is Running probe / Ran probe.
+  // A run_* tool already names its verb: "run_swarm" is Running swarm / Ran swarm.
   const ran = /^run_(.+)$/.exec(k);
   if (ran) return `${live ? "Running" : "Ran"} ${ran[1].replace(/_/g, " ")}`;
   const label = toolRowLabel(kind);
@@ -496,9 +476,7 @@ export function toolVerb(kind: string, live: boolean): string {
 
 /**
  * The one live status line under an Exploring fold (the "wheel" line).
- * A running command shows its title ("Searching src for “foo”"), so
- * `runningGoal` is then the raw command. Another tool names its verb and
- * target; live reasoning is Thinking;
+ * A running tool names its verb and target; live reasoning is Thinking;
  * a quiet gap while the loop is open waits on the model, named like the
  * first wait of the turn. `modelWait` is true for the two model lines,
  * which carry a timer (see LiveActivityLine).
@@ -512,13 +490,8 @@ export function liveActivityLine(opts: {
   const kind = String(opts.runningKind || "").trim();
   if (kind) {
     const goal = String(opts.runningGoal || "").trim();
-    const title = commandRowTitle(kind, goal, true);
-    if (title) return { text: commandTitleText(title), modelWait: false };
     const verb = toolVerb(kind, true);
-    if (!goal || isRedundantToolGoal(kind, goal)) return { text: verb, modelWait: false };
-    // "Asking the wiki: how does x work", but "Reading config.txt".
-    const colon = toolHasTitle(kind) ? ":" : "";
-    return { text: `${verb}${colon} ${goal}`, modelWait: false };
+    return { text: goal && !isRedundantToolGoal(kind, goal) ? `${verb} ${goal}` : verb, modelWait: false };
   }
   if (opts.liveThinking) return { text: "Thinking", modelWait: true };
   const model = shortPilotModelLabel(opts.modelLabel || "");

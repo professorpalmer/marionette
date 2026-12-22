@@ -138,7 +138,7 @@ describe("native untyped progress: stream order, live and after the turn ends", 
     // A group of one tool call is that call's row.
     expect(screen.getAllByTestId("activity-fold")).toHaveLength(23);
     expect(screen.queryByTestId("activity-rows")).toBeNull();
-    expect(screen.getAllByTitle("command tool-1").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/command tool-1$/).length).toBeGreaterThan(0);
   });
 
   it("keeps earlier rows and their keys while native progress grows", () => {

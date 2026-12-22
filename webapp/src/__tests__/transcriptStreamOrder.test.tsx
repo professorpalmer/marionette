@@ -244,7 +244,7 @@ describe("the rendered transcript", () => {
     const explored = screen.getByRole("button", { name: /Explored 2 files/ });
     const second = screen.getByText(/^What I see:/);
     // A group of one tool call is the row of that call.
-    const ran = screen.getAllByTitle("python3 -m pytest -q")[0];
+    const ran = screen.getAllByText("python3 -m pytest -q")[0];
     const third = screen.getByText(/^The baseline run failed/);
     for (const [a, b] of [[first, explored], [explored, second], [second, ran], [ran, third]]) {
       expect(follows(a, b)).toBe(true);

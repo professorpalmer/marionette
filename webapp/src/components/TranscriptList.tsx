@@ -56,7 +56,6 @@ import { quoteSegments, type QuoteSegment } from "../lib/quotedInput";
 import {
   activityWorkDurationMs,
   activityHeadline,
-  commandRowTitle,
   explorationBucket,
   cardEffectivelyRunning,
   cardHasDurableJob,
@@ -81,9 +80,7 @@ import {
   resolveSealedWorkMs,
   turnSpanMs,
   maxKnown,
-  toolHasTitle,
   headlineFocusCard,
-  isCommandKind,
   formatBusyElapsed,
   shortPilotModelLabel,
 } from "../lib/turnProgress";
@@ -2679,9 +2676,10 @@ function ActivityGroup({
     ? focusCard?.kind || runningNested?.kind || ""
     : "";
   // The live line ends with an ellipsis at its own width (.live-wheel).
-  // A command goes in whole: its title needs the exact text.
-  const rawRunningGoal = resolveCardCliInput(focusCard || {}) || runningNested?.goal || "";
-  const runningGoal = isCommandKind(runningKind) ? rawRunningGoal : shortenGoal(rawRunningGoal, 120);
+  const runningGoal = shortenGoal(
+    resolveCardCliInput(focusCard || {}) || runningNested?.goal || "",
+    120,
+  );
   const narrationMsgs = items.filter(
     (it) => it.kind === "msg" && (it as { kind: "msg"; msg: Msg }).msg.text.trim()
   ) as { kind: "msg"; msg: Msg }[];
@@ -3042,7 +3040,7 @@ function ActivityGroup({
         label={quietSummary}
         title={foldTitle}
         open={open}
-        shimmer={investigating && stepCount === 0}
+        live={investigating}
         onToggle={toggleOpen}
         extras={
           <>
@@ -3100,7 +3098,7 @@ function ActivityGroup({
         </div>
       )}
       {liveLineShown ? (
-        <LiveActivityLine text={liveLine.text} command={liveLineTarget?.command} timed={liveLine.modelWait} onOpen={liveLineOpen} onBackground={liveLineBackground} />
+        <LiveActivityLine text={liveLine.text} timed={liveLine.modelWait} onOpen={liveLineOpen} onBackground={liveLineBackground} />
       ) : null}
       {/* A closed live fold still shows the workers of its running swarm. */}
       {investigating && !open
@@ -3120,22 +3118,20 @@ function splitFoldLabel(label: string): [string, string] {
 /**
  * One-line fold chrome (Cursor): "Explored 3 files, 1 search" with the verb
  * brighter than the counts, and the chevron after the text, shown on hover
- * or while open. A group of a running turn has the look of a finished one, so
- * nothing changes when the turn ends: the live line or the worker rows below it
- * show the motion. Only a group with no step yet ("Thinking") shimmers.
+ * or while open. A live label shimmers.
  */
 function FoldHeader({
   label,
   title,
   open,
-  shimmer,
+  live,
   onToggle,
   extras,
 }: {
   label: string;
   title?: string;
   open: boolean;
-  shimmer: boolean;
+  live: boolean;
   onToggle: () => void;
   extras?: ReactNode;
 }) {
@@ -3148,7 +3144,7 @@ function FoldHeader({
       className="transcript-fold-chrome group/fold flex items-center gap-1 py-0.5 text-ui-12 font-sans font-normal text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"
     >
       <span className="truncate normal-case" title={title || label}>
-        <span className={shimmer ? "fold-shimmer text-muted" : "text-muted/90 group-hover/fold:text-txt/90 transition-colors"}>{lead}</span>
+        <span className={live ? "fold-shimmer text-muted" : "text-muted/90 group-hover/fold:text-txt/90 transition-colors"}>{lead}</span>
         {rest ? <span className="text-faint/60 group-hover/fold:text-faint/80 transition-colors"> {rest}</span> : null}
       </span>
       {extras}
@@ -3166,10 +3162,8 @@ function FoldHeader({
  * below while the old one rolls up and out (the wheel), and the live text
  * shimmers. Reduced motion shows the swap without movement (index.css).
  */
-function LiveActivityLine({ text, command, timed = false, onOpen, onBackground }: {
+function LiveActivityLine({ text, timed = false, onOpen, onBackground }: {
   text: string;
-  /** The exact command that `text` is the title of. */
-  command?: string;
   timed?: boolean;
   onOpen?: () => void;
   onBackground?: () => Promise<unknown>;
@@ -3202,7 +3196,7 @@ function LiveActivityLine({ text, command, timed = false, onOpen, onBackground }
           {lines.previous}
         </span>
       ) : null}
-      <span key={`in-${lines.turn}`} className={`fold-shimmer text-faint/80 ${lines.swapping ? "live-wheel-in" : ""}`} title={command || lines.current}>
+      <span key={`in-${lines.turn}`} className={`fold-shimmer text-faint/80 ${lines.swapping ? "live-wheel-in" : ""}`} title={lines.current}>
         {onOpen ? (
           <button
             type="button"
@@ -3211,7 +3205,7 @@ function LiveActivityLine({ text, command, timed = false, onOpen, onBackground }
               e.stopPropagation();
               onOpen();
             }}
-            title={command || "Reveal running command"}
+            title="Reveal running command"
             className="max-w-full truncate bg-transparent border-0 p-0 text-left text-inherit cursor-pointer hover:underline underline-offset-2"
           >
             {lines.current}
@@ -4293,14 +4287,7 @@ function ActionCard({
   const meta = getCardMeta(card);
   const nested = Array.isArray(card.actions) ? card.actions : [];
   const effectivelyRunning = cardEffectivelyRunning(card);
-  // The row of a command shows its title. Links, the Run button and the opened
-  // card keep the exact command (`goalValue`, `commandKv`).
-  const commandText = commandKv || cliInput;
-  const title = useMemo(
-    () => commandRowTitle(card.kind || "", commandText, effectivelyRunning),
-    [card.kind, commandText, effectivelyRunning],
-  );
-  const verb = title ? title.verb : toolVerb(card.kind || "", effectivelyRunning);
+  const verb = toolVerb(card.kind || "", effectivelyRunning);
   // One expand level: open ActivityGroup OR expanded parent card reveals
   // nested worker tools as a flat chronological list (not double-collapsed).
   const showNested = nested.length > 0 && (card.open || activityGroupOpen);
@@ -4325,8 +4312,6 @@ function ActionCard({
   const suppressed = isGateSuppressed(card);
   const isErr = (!!card.result?.error || nonZeroExit) && !suppressed;
   const { linkKind, value: goalValue } = classifyActionGoal(card.kind || "", rawGoal);
-  const goalShown = title ? title.rest : goalPreview;
-  const rowTip = title ? commandText : undefined;
   const goalTip = goalValue.length > 500 ? `${goalValue.slice(0, 500)}...` : goalValue;
   const commandJobId = String(card.result?.job_id || "").trim();
   const commandCardId = String(card.id || "").trim();
@@ -4392,7 +4377,7 @@ function ActionCard({
   return (
     <div className="flex flex-col w-full select-none">
       <div className="flex items-center justify-between w-full py-px rounded-sm text-left text-ui-12 font-sans font-normal group transition-colors">
-        <div className="flex items-center gap-1 min-w-0 flex-1" title={rowTip} data-testid="action-row">
+        <div className="flex items-center gap-1 min-w-0 flex-1">
           <button
             type="button"
             onClick={onToggle}
@@ -4416,12 +4401,12 @@ function ActionCard({
               </span>
             ) : null}
           </button>
-          {goalShown && linkKind !== "none" && goalValue ? (
+          {goalPreview && linkKind !== "none" && goalValue ? (
             <button
               type="button"
               onClick={onGoalClick}
-              className="text-faint/60 group-hover:text-faint/80 hover:text-accent/85 hover:underline underline-offset-2 truncate min-w-0 font-normal cursor-pointer bg-transparent border-0 p-0 text-ui-12 font-sans text-left"
-              title={title ? rowTip :
+              className="text-faint/60 hover:text-accent/85 hover:underline underline-offset-2 truncate min-w-0 font-normal cursor-pointer bg-transparent border-0 p-0 text-ui-12 font-sans text-left"
+              title={
                 linkKind === "file"
                   ? `Open ${goalValue}`
                   : linkKind === "url"
@@ -4437,16 +4422,16 @@ function ActionCard({
                   : `Reveal command output: ${goalTip}`
               }
             >
-              {goalShown}
+              {goalPreview}
             </button>
-          ) : goalShown ? (
+          ) : goalPreview ? (
             <button
               type="button"
               onClick={onToggle}
-              className="text-faint/60 group-hover:text-faint/80 truncate min-w-0 font-normal bg-transparent border-0 p-0 text-ui-12 font-sans text-left cursor-pointer"
-              title={title ? rowTip : rawGoal}
+              className="text-faint/60 truncate min-w-0 font-normal bg-transparent border-0 p-0 text-ui-12 font-sans text-left cursor-pointer"
+              title={rawGoal}
             >
-              {goalShown}
+              {goalPreview}
             </button>
           ) : null}
           {editDiff ? <EditDiffCounts added={editDiff.added} removed={editDiff.removed} /> : null}
@@ -4484,22 +4469,15 @@ function ActionCard({
       {showNested && (
         <div className="mt-0.5 ml-5 pl-2 border-l border-edge/50 space-y-0.5">
           {nested.map((action) => {
-            const nestedLive = action.status === "running" && effectivelyRunning;
-            const nestedTitle = commandRowTitle(action.kind || "", action.goal || "", nestedLive);
-            const nestedLabel = nestedTitle
-              ? nestedTitle.verb
-              : toolHasTitle(action.kind || "")
-                ? toolVerb(action.kind || "", nestedLive)
-                : toolRowLabel(action.kind || "");
-            const nestedGoal = nestedTitle ? nestedTitle.rest : shortenGoal(action.goal || "", 52);
+            const nestedLabel = toolRowLabel(action.kind || "");
+            const nestedGoal = shortenGoal(action.goal || "", 52);
             const nestedErr = Boolean(action.error) || action.status === "failed";
             const nestedLink = classifyActionGoal(action.kind || "", action.goal || "");
             const nestedClickable = nestedLink.linkKind !== "none" && !!nestedLink.value;
             return (
               <div
                 key={action.action_id}
-                className="group/nested flex items-center gap-2 py-0.5 px-1 text-ui-11 font-sans font-normal text-faint/80"
-                title={nestedTitle ? action.goal : undefined}
+                className="flex items-center gap-2 py-0.5 px-1 text-ui-11 font-sans font-normal text-faint/80"
                 data-testid="nested-worker-action"
                 data-action-id={action.action_id}
                 data-status={action.status}
@@ -4513,7 +4491,7 @@ function ActionCard({
                     </span>
                   ) : null}
                 </div>
-                <span className={`shrink-0 ${nestedErr ? "text-risk/80" : "text-muted/85 group-hover/nested:text-txt/90"}`}>
+                <span className={`shrink-0 ${nestedErr ? "text-risk/80" : "text-faint/75"}`}>
                   {nestedLabel}
                 </span>
                 {nestedGoal && nestedClickable ? (
@@ -4531,7 +4509,7 @@ function ActionCard({
                       else if (nestedLink.linkKind === "job") openSwarmJob(v);
                       else if (nestedLink.linkKind === "spill") openAgentSpill(v);
                     }}
-                    className="truncate text-faint/60 group-hover/nested:text-faint/80 hover:text-accent/85 hover:underline underline-offset-2 bg-transparent border-0 p-0 text-left cursor-pointer font-sans text-ui-11"
+                    className="truncate text-accent/75 hover:underline underline-offset-2 bg-transparent border-0 p-0 text-left cursor-pointer font-sans text-ui-11"
                     title={action.goal}
                   >
                     {nestedGoal}
@@ -4555,7 +4533,7 @@ function ActionCard({
       )}
 
       {card.open && (
-        <div className="mt-1 ml-5 pl-3 border-l border-edge/50 py-1.5 pr-3 bg-panel2/25 rounded-r-sm text-ui-11 max-w-full text-muted space-y-1 font-sans">
+        <div className="mt-1 ml-5 pl-3 border-l border-edge/50 py-1.5 pr-3 bg-panel2/25 rounded-r-sm text-ui-11 max-w-full text-txt/85 space-y-1 font-sans">
           {/* Never render an empty key row — that was the "goal" with no value. */}
           {commandKv && !diffBody ? (
             <KV
@@ -4636,7 +4614,7 @@ function ActionCard({
                 (card.result.artifacts || []).map((a, i) => (
                 <div key={i} className="flex gap-2 py-0.5 border-t border-edge/30 mt-1 items-center font-sans">
                   <span className="text-ui-9 uppercase px-1.5 rounded bg-panel2 text-faint h-fit leading-none py-0.5 border border-edge/50">{a.type}</span>
-                  <span className="text-muted truncate">{a.headline}</span>
+                  <span className="text-txt/80 truncate">{a.headline}</span>
                 </div>
               ))}
             </>
@@ -4650,7 +4628,7 @@ function ClickableProcessOutput({ text }: { text: string }) {
   const segments = tokenizeClickableOutput(text);
   return (
     <pre
-      className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-ui-10 leading-snug text-muted bg-panel/60 border border-edge/40 rounded px-2 py-1.5"
+      className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-ui-10 leading-snug text-txt/85 bg-panel/60 border border-edge/40 rounded px-2 py-1.5"
       data-testid="run-command-output"
     >
       {segments.map((seg, i) => {

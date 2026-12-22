@@ -1268,7 +1268,7 @@ describe("live command token clicks", () => {
       };
       render(<TranscriptList {...listProps([user, read, run])} status="executing" turnOpen />);
       const line = screen.getByTestId("live-activity-line");
-      fireEvent.click(within(line).getByRole("button", { name: "Checking git status" }));
+      fireEvent.click(within(line).getByRole("button", { name: /git status --short/ }));
       expect(getProcessSelection()?.id).toBe("c1");
       expect(getProcessSelection()?.command).toBe("cd ~/Projects/marionette && git status --short");
     } finally {
