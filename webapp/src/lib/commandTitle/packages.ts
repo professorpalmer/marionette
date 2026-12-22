@@ -1,6 +1,6 @@
 /** What package managers, build tools and test programs do. */
 import { known, parse, type Args } from "./options";
-import { any, clip, LONG, list, name, names, raw, read, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, LONG, list, name, names, raw, read, trimStartOf, write, wrote, type Step } from "./steps";
 
 /** Runs the table again for a command in a command: `npx tsc`, `poetry run pytest`. */
 export type Nested = {
@@ -17,9 +17,10 @@ export type Nested = {
 // ---- tests -----------------------------------------------------------------
 
 export function testFiles(words: readonly string[]): string {
-  const files = words
-    .map((w) => w.split("::", 1)[0].replace(/^(\.\/)+/, "").replace(/\/+$/, "").replace(/(\/+\.)+$/, ""))
-    .filter((w) => (w.includes(".") || w.includes("/")) && ![".", "tests", "test"].includes(trimEndOf(w, "/")));
+  // `./tests/./` is `tests`.
+  const short = (w: string) =>
+    (w.startsWith("/") ? "/" : "") + w.split("::", 1)[0].split("/").filter((p) => p !== "" && p !== ".").join("/");
+  const files = words.filter((w) => /[./]/.test(w)).map(short).filter((w) => !["", "tests", "test"].includes(w));
   return files.length ? `tests in ${names(files, "")}` : "the tests";
 }
 
@@ -63,11 +64,17 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
     case "swiftc": return built("the app");
     case "xcodebuild": {
       // `-scheme test`: the value of an option is no action.
-      const alone = [
-        "-quiet", "-verbose", "-json", "-allowProvisioningUpdates", "-hideShellScriptEnvironment", "-skipMacroValidation",
-        "-skipPackagePluginValidation",
+      const takes = [
+        "-project", "-workspace", "-scheme", "-target", "-configuration", "-destination", "-sdk", "-arch",
+        "-derivedDataPath", "-resultBundlePath", "-archivePath", "-exportPath", "-exportOptionsPlist", "-xcconfig",
+        "-toolchain", "-testPlan", "-jobs", "-xctestrun", "-parallel-testing-enabled",
+        "-parallel-testing-worker-count", "-maximum-parallel-testing-workers",
+        "-maximum-concurrent-test-simulator-destinations", "-destination-timeout", "-enableCodeCoverage",
+        "-resultBundleVersion", "-clonedSourcePackagesDirPath", "-test-iterations", "-testLanguage", "-testRegion",
+        "-enableAddressSanitizer", "-enableThreadSanitizer", "-enableUndefinedBehaviorSanitizer",
+        "-localizationPath", "-exportLanguage", "-framework", "-library", "-headers", "-output",
       ];
-      const actions = args.filter((w, i) => w.startsWith("-") || !args[i - 1]?.startsWith("-") || alone.includes(args[i - 1]));
+      const actions = args.filter((_, i) => !takes.includes(args[i - 1]));
       if (any(actions, ["-list", "-showBuildSettings", "-showsdks", "-showdestinations", "-checkFirstLaunchStatus"])) {
         return read("machine", "Checked", "Checking", "the Xcode project");
       }
@@ -96,11 +103,13 @@ export function assigns(w: string): boolean {
 /** The version part of `pkg@latest` says nothing. */
 function packageName(given: string): string {
   // `npx ./tools/@scope/x.js`: a path has no version. But `x@github:a/b` has one.
-  if (/^[^@]*\//.test(given)) {
-    const last = given.slice(given.lastIndexOf("/") + 1);
-    // `git+https://a.com/b/black@23.1`
-    return given.includes("://") ? last.split("@", 1)[0].replace(/(\.git)+$/, "") : last;
+  const scheme = given.indexOf("://");
+  if (scheme >= 0) {
+    // `git+https://me@a.com/b/black.git@feature/x`: the ref comes after the path.
+    const path = given.slice(scheme + 3).replace(/^[^/]*\/?/, "").split(/[@#]/, 1)[0].replace(/\/+$/, "");
+    return path.slice(path.lastIndexOf("/") + 1).replace(/(\.git)+$/, "");
   }
+  if (/^[^@]*\//.test(given)) return given.slice(given.lastIndexOf("/") + 1);
   // `requests==2.31`, `rich[all]>=13`
   const end = given.search(/[=<>~![;]/);
   const p = end > 0 ? given.slice(0, end) : given;
@@ -179,7 +188,7 @@ function packages(prog: string, rest: readonly string[]): string {
   const short = (w: string) =>
     prog === "brew" ? w.slice(w.lastIndexOf("/") + 1) : packageName(prog === "go" ? w.split("@", 1)[0].replace(/\/v[0-9]+$/, "") : w);
   const all = a.words
-    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/") || /^[^/@]+@(?![^:]*\.[^:]*:)/.test(w))))
+    .filter((w) => w.startsWith("@") || (!/^[.~$]/.test(w) && (paths || !w.includes("/") || w.includes("://") || /^[^/@]+@(?![^:]*\.[^:]*:)/.test(w))))
     .map((w) => clip(short(w), LONG))
     .filter((w) => w);
   return list(all, "packages");
@@ -201,7 +210,7 @@ function node({ prog, args, a, sub, rest }: Call, nested: Nested): Step[] | null
   const bun = prog === "bun";
   if (bun ? sub === "x" : sub === "exec" || sub === "dlx") {
     const r = parse("npx", rest);
-    return r.sure && r.words.length ? nested.simple(packageName(r.words[0]), r.rest.slice(1)) : [raw(prog, args)];
+    return r.sure && r.words.length ? nested.simple(packageName(r.words[0]), r.rest.slice(r.rest[1] === "--" ? 2 : 1)) : [raw(prog, args)];
   }
   if (bun && sub === "test") return [bunTests(rest)];
   if (!bun && (sub === "test" || sub === "t")) return [packageScript("test", rest)];
@@ -283,6 +292,8 @@ function compiled({ prog, args, sub, rest }: Call): Step[] | null {
     const lists = ["toolchain", "target", "component"].includes(sub) && rest[0] === "list";
     return [lists || ["show", "which", "check"].includes(sub) ? checkedPackages("Rust versions") : raw(prog, args)];
   }
+  if (any(rest, ["-h", "--help"])) return [raw(prog, args)];
+  if (prog === "go" && sub === "test" && rest.some((w) => w === "-list" || w.startsWith("-list="))) return [raw(prog, args)];
   if (cargo && sub === "nextest" && rest[0] !== "run") return [raw(prog, args)];
   if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--list")) return [raw(prog, args)];
   if (cargo && ["test", "t", "nextest"].includes(sub) && rest.includes("--no-run")) return [built("the tests")];
@@ -329,7 +340,7 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
   const lang = Object.hasOwn(LANGUAGES, prog) ? LANGUAGES[prog] : "Python";
   const key = lang === "Python" ? "python" : prog;
   const first = args[0] ?? "";
-  const own = swiftOrDeno(prog, first, args);
+  const own = swiftOrDeno(prog, first, args, nested.hidden);
   if (own) return own;
   const a = parse(key, args);
   // `deno -q test`: the subcommand comes after an option.
@@ -349,7 +360,7 @@ export function script(prog: string, args: readonly string[], nested: Nested): S
   return [nested.hidden && !inline ? { ...step, raw: true } : step];
 }
 
-function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[] | null {
+function swiftOrDeno(prog: string, sub: string, args: readonly string[], hidden: boolean): Step[] | null {
   if (prog === "swift") {
     const plain = args.slice(1).every((w) => ["-c", "--configuration", "release", "debug", "-v", "--parallel"].includes(w));
     if (sub === "build") return [plain ? built("the app") : raw(prog, args)];
@@ -365,7 +376,10 @@ function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[]
   if (sub === "lint" && !args.includes("--fix")) return [checkedCode()];
   if (sub === "run") {
     const r = parse("deno", args.slice(1));
-    if (r.sure && r.words[0] === "-") return [write("script", "Ran", "Running", "some JavaScript")];
+    if (r.sure && r.words[0] === "-") {
+      const step = write("script", "Ran", "Running", "some JavaScript");
+      return [hidden ? { ...step, raw: true } : step];
+    }
     return [r.sure && r.words.length ? write("script", "Ran", "Running", name(r.words[0])) : raw(prog, args)];
   }
   const others = [
@@ -381,9 +395,11 @@ function pythonModule(prog: string, args: readonly string[], a: Args, nested: Ne
   const attached = a.value("-m");
   const module = attached ?? a.rest[0] ?? "";
   const rest = attached === undefined ? a.rest.slice(1) : a.rest;
+  const own = ["unittest", "json.tool", "http.server", "venv", "virtualenv", "py_compile", "compileall"];
+  if (own.includes(module) && any(rest, ["-h", "--help"])) return [raw(prog, args)];
   switch (module) {
     case "pytest": case "pip": case "mypy": case "ruff": case "black": return nested.simple(module, rest);
-    case "unittest": return [any(rest, ["-h", "--help"]) ? raw(prog, args) : ranTests()];
+    case "unittest": return [ranTests()];
     case "json.tool": {
       const files = rest.filter((w, i) => (w === "-" || !w.startsWith("-")) && rest[i - 1] !== "--indent");
       if (files.length === 2 && files[1] !== "-") return [wrote(files[1])];

@@ -100,7 +100,9 @@ export function gh(args: readonly string[], a: Args): Step[] {
   if (verb === "merge" && any(a.rest.slice(2), ["--auto", "--disable-auto"])) return [raw("gh", args)];
   if (noun === "pr" && (verb === "merge" || verb === "close")) {
     const merged = verb === "merge" ? write("web", "Merged", "Merging", one) : write("web", "Closed", "Closing", one);
-    const drops = a.rest.slice(2).some((w) => /^--delete-branch(=true)?$/.test(w) || /^-[mrs]*d/.test(w));
+    const b = parse(`gh pr ${verb}`, a.rest.slice(2));
+    if (!b.sure) return [raw("gh", args)];
+    const drops = b.has("-d", "--delete-branch") && b.value("--delete-branch") !== "false";
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
   for (const key of [`${noun} ${verb}`, `* ${verb}`]) {

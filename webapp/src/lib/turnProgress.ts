@@ -863,10 +863,12 @@ const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
  * A command keeps its start, without a leading `cd <dir> &&`: the text
  * after the last slash of a command is a fragment.
  */
-export function shortenGoal(goal: string, max = 42): string {
+export function shortenGoal(goal: string, max = 42, kind = ""): string {
   const g = (goal || "").trim().replace(/\s+/g, " ");
   if (!g) return "";
-  const shown = /\s/.test(g)
+  const file = ["read_file", "write_file", "edit_file", "hash_edit", "view_image"].includes(normalizeToolKind(kind));
+  // An address keeps its host. A file can have a space in its folder.
+  const shown = !file && (/\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
     ? g.replace(LEADING_CD, "") || g
     : g.split(/[/\\]/).pop() || g;
   if (shown.length <= max) return shown;
@@ -1057,7 +1059,7 @@ export function deriveBusyProgress(
   const step = cards.length;
   const running = [...cards].reverse().find((c) => c.kind !== PLAN_TOOL_KIND && cardEffectivelyRunning(c));
   const runningKind = (running?.kind || "").replace(/_/g, " ").trim();
-  const runningGoal = shortenGoal(resolveCardCliInput(running || {}) || "");
+  const runningGoal = shortenGoal(resolveCardCliInput(running || {}) || "", 42, running?.kind || "");
 
   let toolPrep = "";
   for (const it of [...itemsInCurrentTurn(items)].reverse()) {

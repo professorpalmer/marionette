@@ -9,7 +9,7 @@ import { copyText } from "../lib/copyText";
 import { ChevronRight, Loader2, ChevronDown, ChevronUp, Play, Copy, Check, Pencil, RefreshCw, History, Share2, CheckCircle2, XCircle, Eye, Shield, FileText, AlertTriangle, Minimize2, Repeat } from "lucide-react";
 import { EditDiffCounts, EditDiffPatch, parseEditDiff } from "./conversation/EditDiff";
 import { SwarmWorkerRows } from "./conversation/SwarmWorkerRows";
-import { swarmPendingStatusOf } from "./conversation/swarmPendingIdentity";
+import { isSwarmPendingTerminal, swarmPendingStatusOf } from "./conversation/swarmPendingIdentity";
 import { localSwarmJobId } from "../lib/localJobMetadata";
 import { TurnChangesFooter, type TurnChangedFile, type TurnChangesItem } from "./conversation/TurnChangesFooter";
 import { SystemEventRow, compactTokens } from "./conversation/SystemEventRow";
@@ -289,8 +289,8 @@ export function foldSwarmSteps(items: readonly ActivityItem[]): { kind: string; 
     if (it.kind !== "swarm_pending") continue;
     const ids = [...(it.job_ids || []), ...(it.terminal_job_ids || [])];
     const running = swarmPendingStatusOf(it) === "running";
-    // One job of the pill can have its result while another one still runs.
-    const open = running && ids.some((id) => !seen.has(id) && !id.startsWith("local-swarm-"));
+    // One job of the pill can have its result while another one has none.
+    const open = ids.some((id) => !seen.has(id) && !id.startsWith("local-swarm-"));
     if (counted(ids) && !open) continue;
     ids.forEach((id) => seen.add(id));
     steps.push({ kind: "run_swarm", target: it.objective || "", running });
@@ -2684,7 +2684,7 @@ function ActivityGroup({
   // The live line ends with an ellipsis at its own width (.live-wheel).
   // A command goes in whole: its title needs the exact text.
   const rawRunningGoal = resolveCardCliInput(focusCard || {}) || runningNested?.goal || "";
-  const runningGoal = isCommandKind(runningKind) ? rawRunningGoal : shortenGoal(rawRunningGoal, 120);
+  const runningGoal = isCommandKind(runningKind) ? rawRunningGoal : shortenGoal(rawRunningGoal, 120, runningKind);
   const narrationMsgs = items.filter(
     (it) => it.kind === "msg" && (it as { kind: "msg"; msg: Msg }).msg.text.trim()
   ) as { kind: "msg"; msg: Msg }[];
@@ -3062,9 +3062,7 @@ function ActivityGroup({
         <div className="flex flex-col gap-px mt-0.5 w-full" data-testid="activity-rows">
           {partitionActivityRows(displayItems, (row) => ({
             isThinking: row.kind === "thinking",
-            isTerminalSwarmPending: row.kind === "swarm_pending" && (
-              (row.status || (row.resolved ? "done" : "running")) !== "running"
-            ),
+            isTerminalSwarmPending: row.kind === "swarm_pending" && isSwarmPendingTerminal(row),
           })).map((row) => {
             if (row.kind === "thought") {
               const thoughts = row.items.filter(
@@ -4288,11 +4286,11 @@ function ActionCard({
   const commandKv =
     inputKey === "command" && resultCommand ? resultCommand : cliInput;
   const multiGoals = Array.isArray(card.goals) && card.goals.length > 1
-    ? card.goals.map((g) => shortenGoal(g, 40)).join(" · ")
+    ? card.goals.map((g) => shortenGoal(g, 40, card.kind || "")).join(" · ")
     : "";
   const rawGoal = multiGoals || commandKv || cliInput;
   // Model-junk goals ("null | wc -l") and kind restatements read as noise.
-  const goalPreview = isRedundantToolGoal(card.kind || "", rawGoal) ? "" : shortenGoal(rawGoal, 72);
+  const goalPreview = isRedundantToolGoal(card.kind || "", rawGoal) ? "" : shortenGoal(rawGoal, 72, card.kind || "");
   const meta = getCardMeta(card);
   const nested = Array.isArray(card.actions) ? card.actions : [];
   const effectivelyRunning = cardEffectivelyRunning(card);
@@ -4494,7 +4492,7 @@ function ActionCard({
               : toolHasTitle(action.kind || "")
                 ? toolVerb(action.kind || "", nestedLive)
                 : toolRowLabel(action.kind || "");
-            const nestedGoal = nestedTitle ? nestedTitle.rest : shortenGoal(action.goal || "", 52);
+            const nestedGoal = nestedTitle ? nestedTitle.rest : shortenGoal(action.goal || "", 52, action.kind || "");
             const nestedErr = Boolean(action.error) || action.status === "failed";
             const nestedLink = classifyActionGoal(action.kind || "", action.goal || "");
             const nestedClickable = nestedLink.linkKind !== "none" && !!nestedLink.value;

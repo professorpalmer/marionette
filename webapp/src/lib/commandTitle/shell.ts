@@ -89,6 +89,8 @@ class Shell {
       } else if (c === "#" && this.word === null) {
         this.i = indexOf(s, this.i, "\n");
         continue;
+      } else if (c === "\\" && s[this.i + 1] === "\n") {
+        this.i += 1;
       } else {
         this.afterPipe = false;
         this.step(c, s[this.i + 1]);

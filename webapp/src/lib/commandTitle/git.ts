@@ -1,7 +1,7 @@
 /** What a `git` command does. */
 import { known, parse, type Args } from "./options";
 import { pipelines } from "./shell";
-import { any, clip, list, LONG, name, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, cutList, LONG, name, names, quote, raw, read, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 
 /** `[past, now, object]` of the subcommands that only read. */
 const READS: Record<string, [string, string, string]> = {
@@ -147,11 +147,7 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
 
 /** A branch and a tag show with their folder. */
 function refs(words: readonly string[]): string | null {
-  const all = words.map(named);
-  if (!all.length || !all.every((w) => w !== null)) return null;
-  // Two long names can look the same after the cut.
-  const same = all.some((w, i) => all.indexOf(w) !== words.indexOf(words[i]));
-  return same ? `${all[0]} +${all.length - 1} more` : list(all, "");
+  return words.length && words.every((w) => named(w) !== null) ? cutList(words) : null;
 }
 
 /** Null for a variable: it has no name before the shell runs. */

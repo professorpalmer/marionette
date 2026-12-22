@@ -1570,7 +1570,7 @@ def _nested_resolve_model(model: str) -> Optional[str]:
 
 def _nested_recent_projects() -> list:
     from .operator_read_roots import load_workspace_recents
-    return load_workspace_recents(os.path.dirname(_workspace_json_path()))
+    return load_workspace_recents(os.path.dirname(_resolve_existing_state_file("workspace.json")))
 
 
 def _install_nested_supervisor() -> Any:

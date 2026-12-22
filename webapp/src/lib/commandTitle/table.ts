@@ -3,7 +3,7 @@ import { git } from "./git";
 import { known, parse, type Args } from "./options";
 import { assigns, build, isLanguage, script, tests, tool, type Nested } from "./packages";
 import { KEYWORDS, pipelines, type Cmd } from "./shell";
-import { any, clip, digits, list, LONG, name, names, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
+import { any, clip, cutList, digits, list, LONG, name, names, quote, raw, read, slashes, trim, trimEndOf, trimStartOf, write, wrote, type Step } from "./steps";
 import { awkWrites, sedWrites } from "./scripts";
 import { database } from "./sql";
 import { curl, gh, wget } from "./web";
@@ -182,8 +182,8 @@ function inside(at: At): Nested {
 }
 
 function lookedFor(words: readonly string[]): Step[] {
-  const all = words.map((w) => clip(w, LONG)).filter((w) => w);
-  return all.length ? [read("machine", "Looked for", "Looking for", list(all, ""))] : [];
+  const all = cutList(words);
+  return all ? [read("machine", "Looked for", "Looking for", all)] : [];
 }
 
 // ---- one command -----------------------------------------------------------
@@ -417,7 +417,7 @@ const code: Group = (prog, args, a) => {
   const formatted = [write("edit", "Formatted", "Formatting", "the code")];
   const fixed = [write("edit", "Fixed", "Fixing", "the code")];
   switch (prog) {
-    case "tsc": return any(args, ["--init", "-h", "--all", "--showConfig"]) ? [raw(prog, args)] : checked("types");
+    case "tsc": return any(args, ["--clean", "--init", "-h", "--all", "--showConfig"]) ? [raw(prog, args)] : checked("types");
     case "mypy": case "pyright": case "flake8": case "pylint": case "shellcheck": return checked();
     case "eslint": return a.has("--fix") ? fixed : checked();
     case "prettier": return a.has("-w", "--write") ? formatted : checked();
@@ -449,8 +449,8 @@ const SETTINGS: Record<string, (args: readonly string[], a: Args) => boolean> = 
   },
   pmset: ([first]) => first === undefined || first === "-g" || first === "-h",
   scutil: ([first, next]) => ["--get", "--dns", "--proxy", "--nwi", "-r"].includes(first)
-    || (first === "--nc" && ["list", "status", "show"].includes(next)),
-  "xcode-select": ([first]) => first === undefined || ["-p", "--print-path", "-v", "--version", "-h", "--help"].includes(first),
+    || (first === "--nc" && ["list", "status", "show", "statistics"].includes(next)),
+  "xcode-select": (args) => args.every((w) => ["-p", "--print-path", "-v", "--version", "-h", "--help"].includes(w)),
 };
 
 const GPU_READS = ["-L", "-q", "-i", "-l", "-a", "-x", "-d"];
@@ -528,7 +528,7 @@ function filters(prog: string, args: string[], a: Args, at: At): Step[] {
   const words = a.words.filter((w) => w !== "-");
   const inPlace = prog === "sed" ? a.has("-i", "-I", "--in-place")
     : prog === "yq" ? a.has("-i", "--inplace")
-      : prog !== "jq" && a.values("-i").includes("inplace");
+      : prog !== "jq" && a.values("-i", "--include").includes("inplace");
   const fromFile = a.has("-f", "--file", "--from-file");
   const given = prog === "sed" ? a.values("-e", "--expression") : [];
   // `sed -i '' 's/a/b/' x` on macOS: the empty word is the end of the backup name.
@@ -568,7 +568,7 @@ function perl(args: string[], a: Args): Step {
 /** "files named “notes”", ".rs files", "files in src". */
 function wanted(named: readonly string[], folders: readonly string[]): string {
   const bare = (n: string) => trimStartOf(trimEndOf(n, "*"), "*");
-  const text = named.find(bare);
+  const text = named.find((n) => trim(bare(n)));
   if (text === undefined) return `files in ${names(folders, "this folder")}`;
   if (/^\*\.[\p{Alphabetic}\p{N}]+$/u.test(text)) return `${text.slice(1)} files`;
   // `*notes*` is "notes", but `*.*` and `.*` stay.
@@ -593,7 +593,7 @@ function find(args: string[], at: At): Step[] {
   let i = 0;
   while (["-L", "-H", "-P", "-E", "-X", "-x", "-s", "-d"].includes(args[i])) i += 1;
   const from = i;
-  while (i < args.length && !/^[-(!\\]/.test(args[i])) i += 1;
+  while (i < args.length && !args[i].startsWith("-") && !["(", ")", "!", ",", "\\(", "\\!"].includes(args[i])) i += 1;
   const folders = args.slice(from, i);
   // Each test with its value.
   const tested: string[][] = [];
@@ -741,7 +741,7 @@ function kill(prog: string, args: string[]): Step[] {
 function shell(prog: string, a: Args, at: At): Step[] {
   const checks = a.has("-n", "--no-execute");
   // Only a check of the text: nothing runs.
-  if (checks && (!a.words.length || a.has("-c", "--command"))) return [read("test", "Checked", "Checking", "a shell script")];
+  if (checks && (!a.words.length || a.words[0] === "-" || a.has("-c", "--command"))) return [read("test", "Checked", "Checking", "a shell script")];
   if (prog === "fish" && a.has("-c", "--command")) return run(a.value("-c", "--command") ?? a.rest[0] ?? "", at.deep + 1);
   // `bash -` reads its input.
   const first = a.words[0] === "-" ? undefined : a.words[0];

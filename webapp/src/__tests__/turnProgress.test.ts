@@ -311,6 +311,8 @@ describe("exploring headline / live line / exploration summary", () => {
 
   it("shortens path tails", () => {
     expect(shortenGoal("a/b/c/very-long-name-that-exceeds-limit.lua", 20).endsWith("…")).toBe(true);
+    expect(shortenGoal("https://a.com/docs/install", 72, "web_fetch")).toBe("https://a.com/docs/install");
+    expect(shortenGoal("/Users/dev/My Projects/app.ts", 72, "read_file")).toBe("app.ts");
   });
 
   it("keeps the head of a command, not the text after its last slash", () => {

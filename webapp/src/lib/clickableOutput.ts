@@ -123,7 +123,7 @@ function collectSpans(line: string): Span[] {
   let m: RegExpExecArray | null;
   while ((m = URL_IN_TEXT.exec(line)) !== null) {
     const text = trimUrl(m[0]);
-    if (!isExternalUrl(text) || text.endsWith("//")) continue;
+    if (!isExternalUrl(text) || /^https?:\/\/$/i.test(text)) continue;
     spans.push({ start: m.index, end: m.index + text.length, kind: "url", text });
   }
   SPILL_IN_TEXT.lastIndex = 0;

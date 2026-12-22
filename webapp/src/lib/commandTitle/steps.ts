@@ -159,6 +159,12 @@ export function list(given: readonly string[], none: string): string {
   return `${all[0]} +${all.length - 1} more`;
 }
 
+/** Names that can look the same after the cut: "aaaa… +1 more". */
+export function cutList(words: readonly string[]): string {
+  const all = [...new Set(words)].map((w) => clip(w, LONG)).filter((w) => w);
+  return new Set(all).size < all.length ? `${all[0]} +${all.length - 1} more` : list(all, "");
+}
+
 export function names(paths: readonly string[], none: string): string {
   const all = [...new Set(paths)].map(name);
   const saved = all.filter((n) => n === "a saved result").length;
