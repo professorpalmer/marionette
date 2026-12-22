@@ -108,7 +108,7 @@
   "ionice": {"on": "t", "val": "cn", "first": true},
   "stdbuf": {"val": "ioe", "longVal": ["input", "output", "error"], "first": true},
   "caffeinate": {"on": "dimsu", "val": "t", "first": true},
-  "time": {"on": "hlpv", "val": "fo", "long": ["portability", "verbose"], "longVal": ["format"], "first": true, "out": ["-o"]},
+  "time": {"on": "hlpv", "long": ["portability", "verbose"], "first": true},
   "gtime": "time",
   "nohup": {"first": true},
   "setsid": {"on": "cfw", "long": ["fork", "wait", "ctty"], "first": true},
@@ -143,7 +143,7 @@
   "osascript": {"on": "i", "val": "ls", "first": true, "last": ["-e"]},
 
   "pytest": {"on": "qvxslhV", "val": "kmnpcorW", "long": ["quiet", "verbose", "exitfirst", "last-failed", "lf", "failed-first", "ff", "new-first", "nf", "stepwise", "sw", "collect-only", "co", "no-header", "no-summary", "disable-warnings", "showlocals", "fixtures", "markers", "strict-markers", "strict-config", "cache-clear", "pdb", "forked", "runslow", "cov", "version", "no-cov", "full-trace", "random-order"], "longVal": ["maxfail", "durations", "durations-min", "tb", "ignore", "ignore-glob", "deselect", "timeout", "timeout-method", "rootdir", "basetemp", "junitxml", "junit-xml", "cov-report", "cov-fail-under", "import-mode", "capture", "color", "numprocesses", "dist", "log-cli-level", "log-level", "show-capture", "confcutdir", "override-ini", "shard-id", "num-shards", "splits", "group", "count", "reruns", "verbosity", "code-highlight", "assert"], "out": ["--junitxml", "--junit-xml"]},
-  "bun test": {"on": "tu", "long": ["bail", "watch", "coverage", "only", "todo", "concurrent", "randomize"], "longVal": ["timeout", "test-name-pattern", "rerun-each", "preload", "reporter", "reporter-outfile"]},
+  "bun test": {"on": "u", "val": "t", "long": ["bail", "watch", "coverage", "only", "todo", "concurrent", "randomize"], "longVal": ["timeout", "test-name-pattern", "rerun-each", "preload", "reporter", "reporter-outfile"]},
   "vitest": {"on": "whvu", "val": "tcr", "long": ["run", "watch", "coverage", "ui", "silent", "globals", "no-file-parallelism", "no-coverage", "no-isolate", "no-color", "passWithNoTests", "changed", "browser", "typecheck", "bail", "hideSkippedTests", "isolate", "allowOnly", "logHeapUsage", "version"], "longVal": ["testNamePattern", "config", "root", "reporter", "outputFile", "environment", "pool", "maxWorkers", "minWorkers", "testTimeout", "hookTimeout", "project", "shard", "mode", "dir", "retry", "exclude", "poolOptions"], "out": ["--outputFile"]},
   "jest": {"on": "wobiehu", "val": "tc", "long": ["watch", "watchAll", "coverage", "runInBand", "silent", "verbose", "bail", "ci", "passWithNoTests", "onlyChanged", "no-cache", "forceExit", "detectOpenHandles", "listTests", "no-coverage", "runTestsByPath", "colors"], "longVal": ["testNamePattern", "config", "maxWorkers", "testTimeout", "reporters", "selectProjects", "shard", "rootDir", "env"]},
   "mocha": {"on": "bwh", "val": "grRtCu", "long": ["bail", "watch", "recursive", "exit", "parallel", "forbid-only"], "longVal": ["grep", "reporter", "require", "timeout", "config", "spec", "ui", "jobs"]},

@@ -63,9 +63,9 @@ export function build(prog: string, args: readonly string[], a: Args): Step {
     default: {
       const quiet = ["-q", "-v", "--quiet", "--info", "--offline", "--no-daemon"];
       if (args.some((w) => w.startsWith("-") && !quiet.includes(w))) return raw(prog, args);
-      const goals = args.filter((w) => !w.startsWith("-")).map((w) => w.slice(w.lastIndexOf(":") + 1));
+      const goals = args.filter((w) => !w.startsWith("-")).map((w) => (prog === "mvn" ? w : w.slice(w.lastIndexOf(":") + 1)));
       const all = (starts: string[]) => goals.every((g) => starts.some((s) => g.startsWith(s)));
-      if (all(["build", "assemble", "compile", "package", "all"])) return built("the app");
+      if (goals.every((g) => !g.includes(":")) && all(["build", "assemble", "compile", "package", "all"])) return built("the app");
       return all(["test", "check", "verify"]) ? ranTests() : raw(prog, args);
     }
   }
@@ -132,6 +132,7 @@ export function tool(prog: string, given: readonly string[], nested: Nested): St
 function manage({ prog, args, sub, rest }: Call): Step {
   if (["brew", "cargo"].includes(prog) && rest.includes("-n")) return raw(prog, args);
   const change = (past: string, now: string) => write("package", past, now, packages(prog, rest));
+  if (sub === "install" && rest.includes("--list")) return checkedPackages();
   switch (sub) {
     case "install": case "i": case "add": case "in": case "reinstall": return change("Installed", "Installing");
     case "ci": return NODE.includes(prog) ? write("package", "Installed", "Installing", "packages") : raw(prog, args);
@@ -204,7 +205,7 @@ function uv({ prog, args, sub, rest }: Call, nested: Nested): Step[] | null {
       if (!r.sure || r.bare) return [raw(prog, args)];
       if (r.has("-m", "--module")) {
         // `uv run -m pytest` and `uv run -mpytest`.
-        return script("python", ["-m", ...r.values("-m").slice(0, 1), ...r.rest], nested);
+        return script("python", ["-m", ...r.values("-m", "--module").slice(0, 1), ...r.rest], nested);
       }
       if (r.words[0]?.endsWith(".py")) return [write("script", "Ran", "Running", name(r.words[0]))];
       return nested.words(r.rest);
@@ -320,7 +321,9 @@ function swiftOrDeno(prog: string, sub: string, args: readonly string[]): Step[]
     return sub === "run" || sub === "package" ? [raw(prog, args)] : null;
   }
   if (prog !== "deno") return null;
-  if (sub === "test") return [ranTests()];
+  if (sub === "test") {
+    return [args.some((w) => w === "-u" || w.startsWith("--update")) ? raw(prog, args) : ranTests()];
+  }
   if (sub === "check") return [checkedCode("types")];
   if (sub === "lint" && !args.includes("--fix")) return [checkedCode()];
   if (sub === "run") {

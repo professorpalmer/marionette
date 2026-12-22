@@ -58,7 +58,8 @@ export function toolTitle(name: string): ToolTitle | null {
     case "computer": case "computer_use": return t("Used", "Using", "the computer");
     case "manage_mcp": return t("Changed", "Changing", "MCP servers");
     case "call_mcp": return t("Used", "Using", "an MCP tool");
-    case "get_mcp_tools": case "list_mcp_resources": return t("Listed", "Listing", "the MCP tools");
+    case "get_mcp_tools": return t("Listed", "Listing", "the MCP tools");
+    case "list_mcp_resources": return t("Listed", "Listing", "the MCP resources");
     case "read_mcp_resource": return t("Read", "Reading", "an MCP resource");
     case "mcp_auth": return t("Signed in to", "Signing in to", "an MCP server");
     case "relocate_session": return t("Moved", "Moving", "the session");
@@ -91,7 +92,7 @@ export function commandTitle(command: string, running: boolean): CommandTitle | 
   const found: Step[] = [];
   const seen = new Set<string>();
   for (const step of run(command, 0)) {
-    const key = JSON.stringify(step);
+    const key = JSON.stringify([step.kind, step.past, step.object, step.writes]);
     if (seen.has(key)) continue;
     seen.add(key);
     found.push(step);

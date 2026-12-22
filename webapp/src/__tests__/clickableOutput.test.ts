@@ -20,6 +20,12 @@ describe("tokenizeClickableOutput", () => {
     expect(file && file.kind === "file" ? file.path : null).toBe("harness/foo.py:12");
   });
 
+  it("keeps ~/ in a path and leaves the period after a spill address", () => {
+    const segs = tokenizeClickableOutput("at ~/dir/file.ts:12, saved to spill://s1/call_a.");
+    expect(segs.find((s) => s.kind === "file")).toMatchObject({ path: "~/dir/file.ts:12" });
+    expect(segs.find((s) => s.kind === "spill")).toMatchObject({ uri: "spill://s1/call_a" });
+  });
+
   it("tokenizes spill:// URIs", () => {
     const segs = tokenizeClickableOutput(
       "saved to spill://sess1/call_a — read_file works\n",

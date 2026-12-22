@@ -1,6 +1,6 @@
 /** What a request does. */
 import { parse, type Args } from "./options";
-import { clip, LONG, names, raw, read, tokens, write, type Step } from "./steps";
+import { any, clip, LONG, names, raw, read, write, type Step } from "./steps";
 
 /** The host of an address, in words. */
 export function host(url: string): string {
@@ -8,8 +8,8 @@ export function host(url: string): string {
   const full = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
   // `[::1]:8080` has its colons in brackets.
   const plain = full.startsWith("[") ? full.slice(1).split("]", 1)[0] : full.split(":", 1)[0];
-  if (!full || /[$`{]/.test(full)) return "a web page";
-  const local = ["localhost", "0.0.0.0", "::1", "::"].includes(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
+  if (!plain || /[$`{]/.test(full)) return "a web page";
+  const local = ["localhost", "0.0.0.0"].includes(plain) || /^(?=.*:)[0:]*1?$/.test(plain) || /^127\.[0-9.]*$/.test(plain) || plain.endsWith(".localhost");
   if (local) return "a local server";
   let shown = plain;
   while (shown.startsWith("www.")) shown = shown.slice(4);
@@ -71,7 +71,6 @@ const GITHUB_WRITES: Record<string, [string, string]> = {
   "* comment": ["Commented on", "Commenting on"],
   "pr review": ["Reviewed", "Reviewing"],
   "pr checkout": ["Checked out", "Checking out"],
-  "pr close": ["Closed", "Closing"],
   "issue close": ["Closed", "Closing"],
   "pr reopen": ["Reopened", "Reopening"],
   "issue reopen": ["Reopened", "Reopening"],
@@ -98,8 +97,9 @@ export function gh(args: readonly string[], a: Args): Step[] {
   if (verb === "list") return [read("web", "Checked", "Checking", many)];
   if (["view", "status", "diff", "checks", "verify", "token"].includes(verb)) return [read("web", "Checked", "Checking", one)];
   if (verb === "watch") return [read("web", "Watched", "Watching", one)];
-  if (verb === "merge") {
-    const merged = write("web", "Merged", "Merging", one);
+  if (verb === "merge" && any(a.rest.slice(2), ["--auto", "--disable-auto"])) return [raw("gh", args)];
+  if (noun === "pr" && (verb === "merge" || verb === "close")) {
+    const merged = verb === "merge" ? write("web", "Merged", "Merging", one) : write("web", "Closed", "Closing", one);
     const drops = a.rest.slice(2).some((w) => w === "--delete-branch" || /^-[mrs]*d/.test(w));
     return drops ? [merged, write("delete", "Deleted", "Deleting", "its branch")] : [merged];
   }
@@ -109,6 +109,11 @@ export function gh(args: readonly string[], a: Args): Step[] {
   if (verb === "delete" || verb === "delete-asset") return [write("delete", "Deleted", "Deleting", one)];
   if (GITHUB_CHANGES.includes(verb)) return [write("web", "Changed", "Changing", one)];
   return [raw("gh", args)];
+}
+
+/** Does a GraphQL text have the keyword `mutation`? A text in quotes does not count. */
+function mutates(query: string): boolean {
+  return query.split('"').some((part, i) => i % 2 === 0 && /(^|[^\p{Alphabetic}\p{N}_])mutation(?![\p{Alphabetic}\p{N}_])/u.test(part));
 }
 
 function githubApi(all: readonly string[], args: readonly string[]): Step {
@@ -124,7 +129,7 @@ function githubApi(all: readonly string[], args: readonly string[]): Step {
     // A query in words, not `query=@file`.
     const queries = fields.filter((f) => f.startsWith("query="));
     changes = input || !queries.length
-      || queries.some((f) => tokens(f).includes("mutation") || f.startsWith("query=@") || f.startsWith("query=$"));
+      || queries.some((f) => mutates(f) || f.startsWith("query=@") || f.startsWith("query=$"));
   }
   return changes ? write("web", "Changed", "Changing", "GitHub") : read("web", "Asked", "Asking", "GitHub");
 }

@@ -29,6 +29,8 @@ export type Step = {
   writes: boolean;
   /** It is the command as it is: the table cannot read it with certainty. */
   raw?: true;
+  /** `sudo` or `doas` runs it. */
+  root?: true;
 };
 
 export function read(kind: CommandKind, past: string, now: string, object: string): Step {
@@ -128,8 +130,10 @@ export function name(path: string): string {
     case "{}": return "files that match";
     case "*": case "**": case "./*": case "./**": return "everything here";
   }
-  const last = lastPart(p);
-  const folder = p.slice(0, Math.max(0, p.lastIndexOf("/")));
+  // `C:\\Users\\me\\notes.txt`
+  const cut = p.lastIndexOf(/^[^\\/]:\\/.test(p) ? "\\" : "/");
+  const last = p.slice(cut + 1);
+  const folder = p.slice(0, Math.max(0, cut));
   if (last === ".") return name(folder);
   if (last === "..") return "a folder";
   // A variable or a substitution has no name before the shell runs.

@@ -6,8 +6,6 @@
  * `((`, arrays, `$'...'`, backticks, `<(...)`) makes it unsure, and the title is the raw text. In
  * 5,445 real commands, less than 2 of 100 have such a part. Do not add them here.
  */
-import { isSpace } from "./steps";
-
 /** One simple command. */
 export type Cmd = {
   words: string[];
@@ -83,7 +81,7 @@ class Shell {
       const c = s[this.i];
       if (c === "\n") {
         this.lineBreak();
-      } else if (isSpace(c)) {
+      } else if (isBlank(c)) {
         this.endWord();
       } else if (c === "#" && this.word === null) {
         this.i = indexOf(s, this.i, "\n");
@@ -169,7 +167,7 @@ class Shell {
       case "$":
         if (next === "(" || next === "{") return this.dollar();
         if (next === "'" || next === '"') throw new Unsure();
-        return this.push(c);
+        return this.sign(next);
       case "`": throw new Unsure();
       case ";": return this.endLine();
       case "&":
@@ -219,11 +217,19 @@ class Shell {
         throw new Unsure();
       } else if (c === "$" && (next === "(" || next === "{")) {
         this.dollar();
+      } else if (c === "$") {
+        this.sign(next);
       } else {
         this.push(c);
       }
       this.i += 1;
     }
+  }
+
+  /** A `$` that starts no group. `$$` is a number, so `$$(` starts nothing. */
+  private sign(next: string | undefined) {
+    this.push(next === "$" ? "$$" : "$");
+    if (next === "$") this.i += 1;
   }
 
   /** `$(cmd)`, `$((1 + 2))` or `${name}`. Its text goes into the word, and a command into the list. */
@@ -239,7 +245,7 @@ class Shell {
     if (!isEmpty(this.cmd)) throw new Unsure();
     if (this.word === null && next !== "(") {
       this.depth += 1;
-    } else if (this.word !== null && !this.quoted && next === ")") {
+    } else if (this.word !== null && /^[\p{Alphabetic}\p{N}_.:-]+$/u.test(this.word) && !this.quoted && next === ")") {
       // `name() {`
       this.word = null;
       this.i += 1;
@@ -289,10 +295,15 @@ class Shell {
   }
 }
 
+/** The shell splits words only at these. A no-break space is a part of a word. */
+function isBlank(c: string | undefined): boolean {
+  return c === " " || c === "\t" || c === "\n" || c === "\r";
+}
+
 /** The last line break that has some text after it, or -1. */
 function lastBreak(s: readonly string[]): number {
   let end = s.length - 1;
-  while (end >= 0 && isSpace(s[end])) end -= 1;
+  while (end >= 0 && isBlank(s[end])) end -= 1;
   return end <= 0 ? -1 : s.lastIndexOf("\n", end - 1);
 }
 
@@ -322,7 +333,7 @@ function close(s: readonly string[], at: number): number {
     const c = s[i];
     const next = s[i + 1];
     const quoted = open[open.length - 1] === '"';
-    if (c === "\\") {
+    if (c === "\\" || (c === "$" && next === "$")) {
       i += 1;
     } else if (c === "`") {
       throw new Unsure();
@@ -365,8 +376,8 @@ function close(s: readonly string[], at: number): number {
 /** A comment or a `case` at `i`: each one can have a `)` that closes nothing. */
 function startsOther(s: readonly string[], i: number): boolean {
   const before = s[i - 1];
-  if (s[i] === "#") return isSpace(before) || before === "(";
-  return s[i] === "c" && s.slice(i, i + 4).join("") === "case" && isSpace(s[i + 4]) && (isSpace(before) || "(;&|".includes(before));
+  if (s[i] === "#") return isBlank(before) || "(;&|".includes(before);
+  return s[i] === "c" && s.slice(i, i + 4).join("") === "case" && isBlank(s[i + 4]) && (isBlank(before) || "(;&|".includes(before));
 }
 
 const PLAIN = /^[\p{Alphabetic}\p{N}_ :+\-=%#/.,*@^!?~]$/u;
@@ -402,7 +413,7 @@ function simpleDollar(s: readonly string[], at: number): number {
 function substitutionsIn(s: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === "\\") {
+    if (s[i] === "\\" || (s[i] === "$" && s[i + 1] === "$")) {
       i += 1;
     } else if (s[i] === "`") {
       throw new Unsure();
@@ -434,7 +445,7 @@ function docStart(s: readonly string[], at: number): { doc: Doc; after: number }
     i += 1;
   }
   const next = s[i];
-  if (!end || !(next === undefined || isSpace(next) || ";|&)><".includes(next))) throw new Unsure();
+  if (!end || !(next === undefined || isBlank(next) || ";|&)><".includes(next))) throw new Unsure();
   return { doc: { end, tabs, plain: quote !== null }, after: i };
 }
 
@@ -445,9 +456,9 @@ function docStart(s: readonly string[], at: number): { doc: Doc; after: number }
 function lostEnd(s: readonly string[], at: number, end: string): number {
   const word = Array.from(end);
   for (let i = at + 1; i < s.length; i++) {
-    if (!isSpace(s[i - 1]) || s[i] !== word[0]) continue;
+    if (!isBlank(s[i - 1]) || s[i] !== word[0]) continue;
     const next = s[i + word.length];
-    if (word.every((c, n) => s[i + n] === c) && (next === undefined || isSpace(next) || ";&|()<>".includes(next))) return i;
+    if (word.every((c, n) => s[i + n] === c) && (next === undefined || isBlank(next) || ";&|()<>".includes(next))) return i;
   }
   return s.slice(-3).join("") === "..." ? s.length : at;
 }

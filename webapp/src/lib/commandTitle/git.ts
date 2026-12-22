@@ -138,14 +138,25 @@ function simpleStep({ sub, args, a, word }: Git, heredoc: string | null, searche
 }
 
 /** A branch and a tag show with their folder. */
-function allWords(a: Args, none: string): string {
-  return list(a.words.map((w) => (/[$`]/.test(w) ? none : clip(w, LONG))), none);
+function refs(words: readonly string[]): string | null {
+  const all = words.map(named);
+  return all.length && all.every((w) => w !== null) ? list(all, "") : null;
 }
 
-function goneRef(kind: string, a: Args): Step {
-  const none = `a ${kind}`;
-  const all = allWords(a, none);
-  return gone(all === none ? none : `${kind} ${all}`);
+/** Null for a variable: it has no name before the shell runs. */
+function named(word: string): string | null {
+  const w = clip(word, LONG);
+  return w && !w.includes("$") ? w : null;
+}
+
+function goneRef(kind: string, many: string, a: Args): Step {
+  const all = refs(a.words);
+  return gone(all ? `${kind} ${all}` : a.words.length > 1 ? many : `a ${kind}`);
+}
+
+function madeRef(kind: string, word: string): Step {
+  const w = named(word);
+  return did("Made", "Making", w ? `${kind} ${w}` : `a ${kind}`);
 }
 
 /** Steps that move between branches or send them. */
@@ -153,11 +164,12 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
   switch (sub) {
     case "push": {
       const to = a.words[1] === undefined ? undefined : trimStartOf(a.words[1], "+");
-      const refs = a.words.slice(1);
+      const sent = a.words.slice(1);
       // `:old` and `+:old` delete the branch `old`.
-      const empty = refs.filter((w) => /^\+*:/.test(w)).length;
-      if (a.has("-d", "--delete") || (empty > 0 && empty === refs.length)) {
-        return gone(`${list(refs.map((w) => clip(trimStartOf(w, "+:"), LONG)), "a branch")} on the remote`);
+      const empty = sent.filter((w) => /^\+*:/.test(w)).length;
+      if (a.has("-d", "--delete") || (empty > 0 && empty === sent.length)) {
+        const old = refs(sent.map((w) => trimStartOf(w, "+:"))) ?? (sent.length > 1 ? "branches" : "a branch");
+        return gone(`${old} on the remote`);
       }
       if (empty > 0) return null;
       const force = a.has("-f", "--force", "--force-with-lease", "--mirror", "--prune") || a.words[1]?.startsWith("+");
@@ -167,7 +179,7 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
     }
     case "checkout": case "switch": {
       const made = a.value("-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create");
-      if (made !== undefined) return did("Made", "Making", `branch ${clip(made, LONG)}`);
+      if (made !== undefined) return madeRef("branch", made);
       if (sub === "switch") return did("Switched to", "Switching to", word("a branch"));
       // `git checkout -- file` puts the file back.
       const files = args.indexOf("--");
@@ -175,22 +187,22 @@ function branchStep({ sub, args, a, word }: Git): Step | null {
       const restores = a.has("-p", "--patch") || (a.words.length === 1 && a.words[0] === ".");
       return restores
         ? did("Restored", "Restoring", names(a.words, "files"))
-        : did("Checked out", "Checking out", allWords(a, "a branch"));
+        : did("Checked out", "Checking out", refs(a.words) ?? (a.words.length > 1 ? "files" : "a branch"));
     }
     case "branch":
-      if (a.has("-d", "-D", "--delete")) return goneRef("branch", a);
+      if (a.has("-d", "-D", "--delete")) return goneRef("branch", "branches", a);
       if (a.has("-m", "-M", "-c", "-C", "-u", "--move", "--copy", "--set-upstream-to", "--unset-upstream", "--edit-description")) {
         return did("Changed", "Changing", "branches");
       }
       return !a.words.length || a.has("-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--show-current")
         ? saw("Checked", "Checking", "branches")
-        : did("Made", "Making", trim(`branch ${word("")}`));
+        : madeRef("branch", a.words[0]);
     default: return null;
   }
 }
 
 /** Tags, remotes, the stash and worktrees. */
-function refStep({ sub, a, word }: Git): Step | null {
+function refStep({ sub, a }: Git): Step | null {
   const first = a.words[0] ?? "";
   switch (sub) {
     case "remote":
@@ -198,10 +210,10 @@ function refStep({ sub, a, word }: Git): Step | null {
         ? saw("Checked", "Checking", "git remotes")
         : did("Changed", "Changing", "git remotes");
     case "tag":
-      if (a.has("-d", "--delete")) return goneRef("tag", a);
+      if (a.has("-d", "--delete")) return goneRef("tag", "tags", a);
       return !a.words.length || a.has("-l", "--list", "-v", "--verify", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at")
         ? saw("Checked", "Checking", "tags")
-        : did("Made", "Making", trim(`tag ${word("")}`));
+        : madeRef("tag", a.words[0]);
     case "stash":
       if (first === "list" || first === "show") return saw("Checked", "Checking", "the stash");
       if (["", "push", "save"].includes(first)) return did("Stashed", "Stashing", "changes");
@@ -226,5 +238,5 @@ function message(a: Args, heredoc: string | null): string | null {
   }
   if (text === null) return null;
   const line = trimEndOf(trim(text).split("\n", 1)[0], "\r");
-  return line.includes("$(") ? null : quote(line);
+  return line.includes("$") ? null : quote(line);
 }
