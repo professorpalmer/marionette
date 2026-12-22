@@ -101,12 +101,72 @@ describe("ProcessesPane", () => {
       ],
     });
     render(<ProcessesPane sessionId="s1" />);
-    const items = await screen.findAllByTestId("process-row");
+    expect(await screen.findAllByTestId("process-row")).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("process-finished"));
+    const items = screen.getAllByTestId("process-row");
     expect(items).toHaveLength(2);
-    expect(items[0]).toHaveTextContent("npm test");
+    expect(items[0]).toHaveTextContent("Running the tests");
+    expect(items[0]).toHaveAttribute("title", "npm test");
     expect(items[0]).toHaveTextContent("Running");
     expect(items[1]).toHaveTextContent("Exit 0");
     expect(transport.getJSON).toHaveBeenCalledWith("/api/processes?session_id=s1");
+  });
+
+  it("puts running commands on top and the others under one closed row", async () => {
+    const done = (id: string, command: string, state: ProcessRow["state"]) =>
+      row({ job_id: id, action_id: id, command, state, running: false, exit_code: state === "completed" ? 0 : 1 });
+    transport.getJSON.mockResolvedValue({
+      processes: [
+        done("a", "ls src", "completed"),
+        done("b", "cat a.txt", "failed"),
+        row({ job_id: "c", command: "rg -n foo src | head" }),
+        done("d", "git push", "timeout"),
+        done("e", "ls out", "truncated"),
+        done("f", "ls lib", "cancelled"),
+      ],
+    });
+    transport.getJSONSoft.mockResolvedValue(null);
+    render(<ProcessesPane sessionId="s1" />);
+    const finished = await screen.findByTestId("process-finished");
+    expect(finished).toHaveAttribute("aria-expanded", "false");
+    expect(finished).toHaveTextContent(/^Finished 5\s*3 failed$/);
+    expect(screen.getAllByTestId("process-row").map((r) => r.title)).toEqual(["rg -n foo src | head"]);
+    expect(screen.getByTestId("process-row")).toHaveTextContent("Searching src for \u201cfoo\u201d");
+    expect(screen.getByTestId("process-row").querySelector(".font-mono")).toBeNull();
+
+    fireEvent.click(finished);
+    expect(finished).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByTestId("process-row").map((r) => r.title))
+      .toEqual(["rg -n foo src | head", "ls src", "cat a.txt", "git push", "ls out", "ls lib"]);
+
+    // A look at one command and back keeps the row open.
+    fireEvent.click(screen.getByTitle("ls src"));
+    expect(getProcessSelection()).toEqual({ id: "a", command: "ls src" });
+    fireEvent.click(await screen.findByRole("button", { name: /All processes/ }));
+    expect(screen.getByTestId("process-finished")).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("shows no failed count when each finished command did its work", async () => {
+    transport.getJSON.mockResolvedValue({ processes: [row({ state: "completed", running: false, exit_code: 0 })] });
+    render(<ProcessesPane sessionId="s1" />);
+    expect((await screen.findByTestId("process-finished")).textContent).toBe("Finished 1");
+    expect(screen.queryAllByTestId("process-row")).toHaveLength(0);
+  });
+
+  it("shows the title of the open command, and the whole command after a click", async () => {
+    const command = "cd /repo && rg -n foo src | head -20";
+    transport.getJSON.mockResolvedValue({ processes: [row({ command })] });
+    transport.getJSONSoft.mockResolvedValue({ ...row({ command }), text: "x\n", offset: 0, next: 2, gap: false });
+    act(() => openProcess({ id: "local-cmd-1", command }));
+    render(<ProcessesPane sessionId="s1" />);
+    await waitFor(() => expect(screen.getByTestId("process-title")).toHaveTextContent("Searching src for \u201cfoo\u201d"));
+    const raw = screen.getByTestId("process-command");
+    expect(raw.textContent).toBe(command);
+    expect(raw).toHaveAttribute("aria-expanded", "false");
+    expect(raw).toHaveClass("truncate", "text-faint");
+    fireEvent.click(raw);
+    expect(raw).toHaveAttribute("aria-expanded", "true");
+    expect(raw).not.toHaveClass("truncate");
   });
 
   it("opens a card click on the live output, never a blank pane", async () => {
@@ -171,7 +231,7 @@ describe("ProcessesPane", () => {
     const view = render(<ProcessesPane sessionId="s1" />);
     expect(await screen.findByTestId("process-detail")).toBeInTheDocument();
     view.rerender(<ProcessesPane sessionId="s2" />);
-    expect(await screen.findByTestId("process-list")).toHaveTextContent("ls -la");
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("Listing this folder");
     expect(screen.queryByTestId("process-detail")).toBeNull();
     view.rerender(<ProcessesPane sessionId="s1" />);
     expect(await screen.findByTestId("process-detail")).toBeInTheDocument();
@@ -185,10 +245,10 @@ describe("ProcessesPane", () => {
         : Promise.resolve({ processes: [row({ job_id: "local-cmd-9", session_id: "s2", command: "ls -la" })] }));
     const view = render(<ProcessesPane sessionId="s1" />);
     view.rerender(<ProcessesPane sessionId="s2" />);
-    expect(await screen.findByTestId("process-list")).toHaveTextContent("ls -la");
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("Listing this folder");
     await act(async () => { lateResolve({ processes: [row()] }); });
-    expect(screen.getByTestId("process-list")).toHaveTextContent("ls -la");
-    expect(screen.getByTestId("process-list")).not.toHaveTextContent("npm test");
+    expect(screen.getByTestId("process-list")).toHaveTextContent("Listing this folder");
+    expect(screen.getByTestId("process-list")).not.toHaveTextContent("Running the tests");
   });
 
   it("falls back to the transcript output when the backend has no record", async () => {
@@ -269,9 +329,9 @@ describe("process list errors", () => {
     transport.getJSON.mockImplementation((path: string) =>
       path.endsWith("s1") ? Promise.resolve({ processes: [row()] }) : Promise.reject(new Error("backend busy")));
     const view = render(<ProcessesPane sessionId="s1" />);
-    expect(await screen.findByTestId("process-list")).toHaveTextContent("npm test");
+    expect(await screen.findByTestId("process-list")).toHaveTextContent("Running the tests");
     view.rerender(<ProcessesPane sessionId="s2" />);
     expect(await screen.findByRole("alert")).toHaveTextContent("backend busy");
-    expect(screen.getByTestId("process-list")).not.toHaveTextContent("npm test");
+    expect(screen.getByTestId("process-list")).not.toHaveTextContent("Running the tests");
   });
 });

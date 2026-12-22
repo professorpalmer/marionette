@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Square, TerminalSquare, XCircle } from "lucide-react";
 import {
   formatElapsed,
@@ -7,6 +7,7 @@ import {
   matchProcess,
   moveProcessToBackground,
   plainOutput,
+  processFailed,
   processSelectionFor,
   processStatus,
   readProcessOutput,
@@ -16,6 +17,7 @@ import {
   type ProcessRow,
   type ProcessTarget,
 } from "../lib/processes";
+import { commandTitle, commandTitleText } from "../lib/commandTitle";
 import { lookupAgentCommandSessionById } from "../lib/agentCommandIndex";
 import { useProcessRows, useVisibleInterval } from "../lib/useProcessRows";
 
@@ -38,34 +40,79 @@ function rowElapsed(row: ProcessRow, nowMs: number): number {
   return Math.max(row.elapsed_s, nowMs / 1000 - row.started_at);
 }
 
-function ProcessList({ rows, nowMs, onOpen }: { rows: ProcessRow[]; nowMs: number; onOpen: (row: ProcessRow) => void }) {
+/** "Searched src for “foo”". A command with no title shows as it is. */
+function useCommandLabel(command: string, running: boolean): string {
+  return useMemo(() => {
+    const title = commandTitle(command, running);
+    return title ? commandTitleText(title) : command;
+  }, [command, running]);
+}
+
+function ProcessListRow({ row, nowMs, onOpen }: { row: ProcessRow; nowMs: number; onOpen: (row: ProcessRow) => void }) {
+  const status = processStatus(row);
+  const label = useCommandLabel(row.command, row.running);
   return (
-    <ul className="flex flex-col" aria-label="Processes">
-      {rows.map((row) => {
-        const status = processStatus(row);
-        return (
-          <li key={row.job_id}>
-            <button
-              type="button"
-              onClick={() => onOpen(row)}
-              className={`group flex w-full items-center gap-2 px-3 py-2 text-left border-b border-edge/60 transition-colors hover:bg-panel2/50 ${FOCUS}`}
-              aria-label={`${row.command} · ${status.label}`}
-              data-testid="process-row"
-            >
-              <StatusIcon row={row} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-mono text-ui-11.5 text-txt" title={row.command}>{row.command}</span>
-                <span className="block text-ui-10 text-faint">
-                  {status.label}
-                  <span className="tabular-nums"> · {formatElapsed(rowElapsed(row, nowMs))}</span>
-                </span>
-              </span>
-              <ChevronRight size={12} className="shrink-0 text-faint group-hover:text-muted" aria-hidden />
-            </button>
-          </li>
-        );
-      })}
+    <li>
+      <button
+        type="button"
+        onClick={() => onOpen(row)}
+        className={`group flex w-full items-center gap-2 px-3 py-2 text-left border-b border-edge/60 transition-colors hover:bg-panel2/50 ${FOCUS}`}
+        aria-label={`${label} · ${status.label}`}
+        title={row.command}
+        data-testid="process-row"
+      >
+        <StatusIcon row={row} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-sans text-ui-12 text-txt">{label}</span>
+          <span className="block text-ui-10 text-faint">
+            {status.label}
+            <span className="tabular-nums"> · {formatElapsed(rowElapsed(row, nowMs))}</span>
+          </span>
+        </span>
+        <ChevronRight size={12} className="shrink-0 text-faint group-hover:text-muted" aria-hidden />
+      </button>
+    </li>
+  );
+}
+
+type ProcessRowsProps = { rows: ProcessRow[]; nowMs: number; onOpen: (row: ProcessRow) => void };
+
+function ProcessRows({ label, rows, nowMs, onOpen }: ProcessRowsProps & { label: string }) {
+  return (
+    <ul className="flex flex-col" aria-label={label}>
+      {rows.map((row) => <ProcessListRow key={row.job_id} row={row} nowMs={nowMs} onOpen={onOpen} />)}
     </ul>
+  );
+}
+
+/** Running commands on top. All others are one collapsed row. */
+function ProcessList({ rows, nowMs, onOpen, finishedOpen, onToggleFinished }: ProcessRowsProps & {
+  finishedOpen: boolean;
+  onToggleFinished: () => void;
+}) {
+  const running = rows.filter((r) => r.running);
+  const finished = rows.filter((r) => !r.running);
+  const failed = finished.filter((r) => processFailed(r.state)).length;
+  return (
+    <>
+      {running.length ? <ProcessRows label="Running processes" rows={running} nowMs={nowMs} onOpen={onOpen} /> : null}
+      {finished.length ? (
+        <button
+          type="button"
+          onClick={onToggleFinished}
+          aria-expanded={finishedOpen}
+          className={`group flex w-full items-center gap-2 px-3 py-2 text-left text-ui-11 text-muted border-b border-edge/60 transition-colors hover:bg-panel2/50 hover:text-txt ${FOCUS}`}
+          data-testid="process-finished"
+        >
+          <ChevronRight size={12} className={`shrink-0 text-faint transition-transform ${finishedOpen ? "rotate-90" : ""}`} aria-hidden />
+          <span className="flex-1 tabular-nums">Finished {finished.length}</span>
+          {failed ? <span className="text-ui-10 text-risk tabular-nums">{failed} failed</span> : null}
+        </button>
+      ) : null}
+      {finished.length && finishedOpen ? (
+        <ProcessRows label="Finished processes" rows={finished} nowMs={nowMs} onOpen={onOpen} />
+      ) : null}
+    </>
   );
 }
 
@@ -151,6 +198,8 @@ function ProcessDetail({
   const text = facts && !detail.snapshot ? detail.text : snapshotText;
   const command = facts?.command || target.command;
   const status = facts ? processStatus(facts) : null;
+  const label = useCommandLabel(command, Boolean(facts?.running));
+  const [wholeCommand, setWholeCommand] = useState(false);
 
   const act = (kind: "background" | "stop") => {
     if (!jobId || pending) return;
@@ -174,7 +223,19 @@ function ProcessDetail({
         </button>
       </div>
       <div className="px-3 py-2 border-b border-edge flex flex-col gap-1.5">
-        <code className="font-mono text-ui-12 text-txt break-all line-clamp-3" title={command}>$ {command}</code>
+        <span className="font-sans text-ui-12 text-txt break-words line-clamp-3" title={command} data-testid="process-title">{label}</span>
+        <button
+          type="button"
+          onClick={() => setWholeCommand((v) => !v)}
+          aria-expanded={wholeCommand}
+          title={wholeCommand ? "Show one line" : command}
+          className={`block w-full min-w-0 shrink-0 bg-transparent border-0 p-0 text-left font-mono text-ui-10 text-faint cursor-pointer transition-colors hover:text-muted ${
+            wholeCommand ? "max-h-48 overflow-y-auto whitespace-pre-wrap break-all select-text" : "truncate"
+          } ${FOCUS}`}
+          data-testid="process-command"
+        >
+          {command}
+        </button>
         {facts?.cwd ? <span className="font-mono text-ui-10 text-faint truncate" title={facts.cwd}>{facts.cwd}</span> : null}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-10.5 text-muted" data-testid="process-facts">
           {facts && status ? (
@@ -217,6 +278,9 @@ export default function ProcessesPane({ sessionId }: { sessionId: string }) {
   const target = processSelectionFor(sessionId);
   const { rows, loaded, error } = useProcessRows(sessionId);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // The chat whose finished commands show. Another chat starts closed.
+  const [finishedOpenFor, setFinishedOpenFor] = useState<string | null>(null);
+  const finishedOpen = finishedOpenFor === sessionId;
   const anyRunning = rows.some((r) => r.running);
   useVisibleInterval(() => setNowMs(Date.now()), 1000, anyRunning);
 
@@ -245,7 +309,13 @@ export default function ProcessesPane({ sessionId }: { sessionId: string }) {
       <div className="flex-1 min-h-0 overflow-y-auto">
         {error ? <p role="alert" className="m-0 px-3 py-2 text-ui-10.5 text-risk">{error}</p> : null}
         {rows.length ? (
-          <ProcessList rows={rows} nowMs={nowMs} onOpen={(row) => selectProcess({ id: row.job_id, command: row.command })} />
+          <ProcessList
+            rows={rows}
+            nowMs={nowMs}
+            onOpen={(row) => selectProcess({ id: row.job_id, command: row.command })}
+            finishedOpen={finishedOpen}
+            onToggleFinished={() => setFinishedOpenFor(finishedOpen ? null : sessionId)}
+          />
         ) : loaded ? (
           <p className="m-0 px-3 py-6 text-center text-ui-11 text-faint">No commands in this chat yet.</p>
         ) : null}
