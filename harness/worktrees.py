@@ -272,10 +272,20 @@ def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str]
     if path is None:
         safe_branch = _safe_branch_name(branch)
         path = os.path.join(managed_dir, safe_branch)
+        # "feat/a" and "feat_a" have one safe name. The second one gets a number.
+        others = {
+            os.path.realpath(wt["path"]) for wt in list_worktrees(repo)
+            if (wt.get("branch") or "").removeprefix("refs/heads/") != branch
+        } if safe_branch else set()
+        n = 2
+        while os.path.realpath(path) in others:
+            path = os.path.join(managed_dir, f"{safe_branch}-{n}")
+            n += 1
     else:
         path = os.path.abspath(path)
-        if not _is_confined(path, managed_dir):
-            raise ValueError("Path traversal detected or path outside managed directory")
+    # A branch such as "_" has no safe name: its path is the folder itself.
+    if not _is_confined(path, managed_dir):
+        raise ValueError("Path traversal detected or path outside managed directory")
             
     if _branch_exists(repo, branch):
         args = ["worktree", "add", path, branch]

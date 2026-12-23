@@ -302,6 +302,9 @@ class PilotAction:
     # Foreground run_command only: the time limit the model asks for, in
     # seconds (0 = not set). command_policy clamps it to the operator maximum.
     timeout_s: int = 0
+    # run_command only: what the command does, in the words of the model. The
+    # user sees it on the row. A label only: no check or guard reads it.
+    note: str = ""
     # run_command_batch only: optional concurrency bound (0 = host default).
     max_concurrency: int = 0
     # run_flow: the graph object, the run's {{input}} (wire "input"), and an
@@ -734,7 +737,11 @@ def from_wire(
         elif str(raw.get("mode") or arguments.get("mode") or "").strip().lower() == "background":
             background = True
     timeout_s = 0
+    note = ""
     if kind == "run_command":
+        from .command_jobs import command_note
+
+        note = command_note(raw.get("description", arguments.get("description")))
         timeout_s = _whole_seconds(raw.get("timeout_s", arguments.get("timeout_s")))
     commands: list = []
     max_concurrency = 0
@@ -745,7 +752,7 @@ def from_wire(
         if isinstance(commands_raw, str):
             commands = [commands_raw]
         elif isinstance(commands_raw, (list, tuple)):
-            commands = [str(c) for c in commands_raw]
+            commands = [str(c) for c in commands_raw if c is not None]
         else:
             commands = []
         raw_conc = raw.get("max_concurrency", arguments.get("max_concurrency"))
@@ -967,6 +974,7 @@ def from_wire(
         limit=_optional_int(raw.get("limit")),
         background=bool(background),
         timeout_s=timeout_s,
+        note=note,
         max_concurrency=int(max_concurrency or 0),
         graph=graph,
         flow_input=flow_input,
@@ -1146,8 +1154,8 @@ def build_tools_schema(
                 "A child is a full session with its own transcript, model and git worktree; "
                 "the user can open and steer it. When a child you started ends a turn, its "
                 "short report comes back as a <nested-session-event> note, and you continue "
-                "when no child is still working. Actions: start (name, brief, optional todo, "
-                "model, reasoning_effort, context); message (a busy child gets a steer); read "
+                "when no child is still working. Actions: start (name, brief, optional project, "
+                "todo, model, reasoning_effort, context); message (a busy child gets a steer); read "
                 "(its full last reply and recent transcript); stop; list; archive (not while it "
                 "works; frees its worktree when no work is lost); unarchive. Quick work stays "
                 "in this session."
@@ -1157,9 +1165,10 @@ def build_tools_schema(
                 "properties": {
                     "action": {"type": "string", "enum": ["start", "message", "read", "stop", "list", "archive", "unarchive"]},
                     "name": {"type": "string", "description": "start: short slug such as vehicle-return; other actions: child name or id"},
-                    "title": {"type": "string", "description": "start: optional sidebar title"},
-                    "brief": {"type": "string", "description": "start: the full task; without fork the child sees nothing else"},
-                    "todo": {"type": "string", "description": "start: text of the plan step this child owns"},
+                    "title": {"type": "string", "description": "start: sidebar title"},
+                    "brief": {"type": "string", "description": "start: the full task; without fork it sees nothing else"},
+                    "project": {"type": "string", "description": "start: path or name of another git project; needed when this one is not"},
+                    "todo": {"type": "string", "description": "start: text of the plan step it owns"},
                     "model": {"type": "string", "description": "start: a model-picker id; default is your model"},
                     "reasoning_effort": {"type": "string", "enum": ["none", "low", "medium", "high", "xhigh", "max"]},
                     "context": {"type": "string", "enum": ["fresh", "fork"], "description": "start: fork gives the child this conversation"},
@@ -1346,6 +1355,10 @@ def build_tools_schema(
                         "type": "string",
                         "description": "The terminal shell command to execute",
                     },
+                    "description": {
+                        "type": "string",
+                        "description": "What it does, in 3-10 plain words: Run the login tests",
+                    },
                     "timeout_s": {
                         "type": "integer",
                         "description": _timeout_s_text(),
@@ -1353,16 +1366,13 @@ def build_tools_schema(
                     "background": {
                         "type": "boolean",
                         "description": (
-                            "Opt-in durable background execution. When true, "
-                            "registers a local command job before launch and "
-                            "returns a pending receipt with job_id. It runs up to the "
-                            "hard ceiling (900 s by default), not the foreground limit. "
-                            "Default false; CodeGraph init/index is automatically "
-                            "backgrounded."
+                            "Returns a pending receipt with job_id at once. The "
+                            "command runs up to the hard ceiling (900 s by "
+                            "default), not the foreground limit. Default false."
                         ),
                     },
                 },
-                "required": ["command"]
+                "required": ["command", "description"]
             }
         }
     })
@@ -2594,7 +2604,8 @@ def build_tools_schema(
                 "function": {
                     "name": mcp_name,
                     "description": tool.description or f"MCP tool from server {tool.server}",
-                    "parameters": tool.input_schema or {"type": "object", "properties": {}, "required": []}
+                    # A server can leave the type out. Providers require it.
+                    "parameters": {"type": "object", "properties": {}, **(tool.input_schema or {})}
                 }
             })
 
@@ -3063,8 +3074,51 @@ class StreamingSayExtractor:
         self._state = "START"
         self._escape = False
         self._uni = None          # str of collected hex digits, or None
+        self._high = 0            # first half of a surrogate pair (an emoji)
         self._bare_emitted = 0
-        self._key_search_from = 0  # index to resume key scanning from
+        self._depth = 0           # open braces and brackets before the value
+        self._string = None       # text of the open string while seeking, or None
+        self._last = ""           # the last closed string
+        self._said = False        # a part of the value went out
+        self._key = ""            # the top-level key whose value comes next
+
+    def _seek(self, ch: str) -> None:
+        """Read JSON up to the value of a top-level key. A nested key is no prose."""
+        if self._string is not None:
+            if self._escape:
+                self._escape = False
+            elif ch == "\\":
+                self._escape = True
+            elif ch == '"':
+                self._last, self._string = self._string, None
+            else:
+                self._string += ch
+        elif ch == '"':
+            if self._depth == 1 and self._key in self._KEYS:
+                self._state = "IN_SAY"
+            else:
+                self._string = ""
+        elif ch in "{[":
+            self._depth += 1
+            self._key = ""
+        elif ch in "}]":
+            self._depth -= 1
+            self._key = ""
+        elif ch == ":":
+            self._key = self._last if self._depth == 1 else ""
+        elif ch == ",":
+            self._key = ""
+
+    def _unicode(self, code: int) -> str:
+        """The text of one ``\\uXXXX``. JSON writes an emoji as two of them."""
+        high, self._high = self._high, 0
+        if high and 0xDC00 <= code <= 0xDFFF:
+            return chr(0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00))
+        lost = "\ufffd" if high else ""
+        if 0xD800 <= code <= 0xDBFF:
+            self._high = code
+            return lost
+        return lost + ("\ufffd" if 0xDC00 <= code <= 0xDFFF else chr(code))
 
     def feed(self, delta: str) -> str:
         if not delta:
@@ -3075,7 +3129,10 @@ class StreamingSayExtractor:
             stripped = self._raw.lstrip()
             if not stripped:
                 return ""
-            self._state = "SEEK" if stripped[0] == "{" else "BARE"
+            # An envelope can stand in a ``` or ```json fence.
+            if re.fullmatch(r"`{1,2}|```(?:j|js|jso|json)?\s*", stripped):
+                return ""
+            self._state = "SEEK" if re.match(r"(?:```(?:json)?\s*)?\{", stripped) else "BARE"
 
         if self._state == "BARE":
             out = self._raw[self._bare_emitted:]
@@ -3086,27 +3143,19 @@ class StreamingSayExtractor:
             return ""
 
         out = []
-        # Process only newly-arrived characters. We track absolute position via
-        # _key_search_from for the SEEK phase, and consume char-by-char in IN_SAY.
+        # Process only newly-arrived characters.
         i = len(self._raw) - len(delta)
         n = len(self._raw)
         while i < n:
             ch = self._raw[i]
             if self._state == "SEEK":
-                # Look for a key followed by ':' then '"'. Cheap check: whenever
-                # we hit a '"', test whether the run ending here matches a key
-                # and is followed (after optional ws + ':') by an opening quote.
-                if ch == '"':
-                    # Find the matching opening quote of this key token.
-                    # Scan backward to the previous unescaped '"'.
-                    seg = self._raw[: i + 1]
-                    m = _re_say_key_open(seg)
-                    if m:
-                        # The opening quote of the value is the LAST char matched.
-                        self._state = "IN_SAY"
+                self._seek(ch)
                 i += 1
                 continue
             if self._state == "IN_SAY":
+                if self._high and self._uni is None and ch != ("u" if self._escape else "\\"):
+                    out.append("\ufffd")  # half of a pair is no character
+                    self._high = 0
                 if self._escape:
                     self._escape = False
                     if ch == "u":
@@ -3119,10 +3168,8 @@ class StreamingSayExtractor:
                 if self._uni is not None:
                     self._uni += ch
                     if len(self._uni) == 4:
-                        try:
-                            out.append(chr(int(self._uni, 16)))
-                        except Exception:
-                            pass
+                        if all(c in "0123456789abcdefABCDEF" for c in self._uni):
+                            out.append(self._unicode(int(self._uni, 16)))
                         self._uni = None
                     i += 1
                     continue
@@ -3131,22 +3178,20 @@ class StreamingSayExtractor:
                     i += 1
                     continue
                 if ch == '"':
-                    self._state = "DONE"
+                    # An empty say falls back to the next key, as in parse_pilot_turn.
+                    if self._said or out:
+                        self._state = "DONE"
+                        break
+                    self._state, self._key = "SEEK", ""
                     i += 1
-                    break
+                    continue
                 out.append(ch)
                 i += 1
                 continue
             break
 
+        self._said = self._said or bool(out)
         return "".join(out)
-
-
-def _re_say_key_open(seg: str) -> bool:
-    """True if `seg` ends with a `"say"`/`"message"`/`"text"` key, optional
-    whitespace, a ':', optional whitespace, and the opening '"' of the value."""
-    import re
-    return bool(re.search(r'"(?:say|message|text)"\s*:\s*"$', seg))
 
 
 def parse_pilot_turn(text: str) -> PilotTurn:

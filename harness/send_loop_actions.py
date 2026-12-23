@@ -354,6 +354,7 @@ def _execute_turn_actions(
                 "cwd": action_cwd,
                 "adapter": session.config.swarm_adapter,
                 "call_id": _tcid or None,
+                **({"note": act.note} if getattr(act, "note", "") else {}),
             })
 
         if plan and plan_mode_blocks(act.kind):
@@ -369,7 +370,7 @@ def _execute_turn_actions(
                 "goal": act_goal or act.tool,
                 "error": f"(plan mode: skipped {act.kind})"
             })
-            session._append_action_result(act, aid, f"(plan mode: skipped {act.kind})", is_native)
+            session._append_action_result(act, aid, f"(plan mode: skipped {act.kind})", is_native, ok=False)
             continue
 
         if getattr(session.config, "no_delegation", False) and act.kind in DELEGATION_KINDS:
@@ -386,7 +387,7 @@ def _execute_turn_actions(
                 "goal": act_goal or act.tool,
                 "error": err_msg
             })
-            session._append_action_result(act, aid, err_msg, is_native)
+            session._append_action_result(act, aid, err_msg, is_native, ok=False)
             continue
 
         if not delegation_available and act.kind in DELEGATION_KINDS:
@@ -406,7 +407,7 @@ def _execute_turn_actions(
                 "goal": act_goal or act.tool,
                 "error": err_msg,
             })
-            session._append_action_result(act, aid, err_msg, is_native)
+            session._append_action_result(act, aid, err_msg, is_native, ok=False)
             continue
 
         # Never let the pilot POST /api/restart mid-turn (drops SSE).

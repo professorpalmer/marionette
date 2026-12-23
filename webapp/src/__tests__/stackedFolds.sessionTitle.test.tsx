@@ -217,7 +217,7 @@ describe("live fold (Exploring + live line + flat rows)", () => {
     // The live line already names rg ActionForm; its row waits for the next step.
     expect(within(rows).getAllByText("Running")).toHaveLength(1);
     expect(within(rows).getByText("git status")).toBeTruthy();
-    expect(within(rows).queryByText("rg ActionForm")).toBeNull();
+    expect(within(rows).queryByTitle("rg ActionForm")).toBeNull();
   });
 });
 

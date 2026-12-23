@@ -94,6 +94,12 @@ def is_workspace_mutating(cap: ToolCapability) -> bool:
     return True
 
 
+# PLAN_SYSTEM_SUFFIX offers these two. They change no file of the workspace.
+_PLAN_MODE_KINDS = frozenset({"todo", "query_wiki"})
+
+
 def plan_mode_blocks(kind: str) -> bool:
     """Plan mode skips mutating tools, including undeclared kinds."""
+    if str(kind or "").strip() in _PLAN_MODE_KINDS:
+        return False
     return is_workspace_mutating(capability_for(kind))

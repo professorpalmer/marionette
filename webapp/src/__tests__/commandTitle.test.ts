@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { commandTitle, titleText, toolTitle } from "../lib/commandTitle";
+
+const ran = (command: string, note?: string) => titleText(commandTitle(command, note, false));
+
+describe("commandTitle", () => {
+  it("shows the note of the model as it is", () => {
+    expect(commandTitle("rg -n login src | head", "Find login code\n in src", true)).toEqual({ verb: "Find", rest: "login code in src" });
+    expect(ran("rm -rf build", "Tidy")).toBe("Tidy");
+  });
+
+  // The native client has the same examples in `crates/command-title`.
+  it.each([
+    ["git status", "Ran git status"],
+    ["cd ~/app && npm test", "Ran npm test"],
+    ["cd ~/app", "Ran cd ~/app"],
+    ["cd a&&cd 'b c' && ls", "Ran ls"],
+    ["cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed -n 730,800p harness/send_loop.py; grep -n x harness/sen…"],
+    ["echo 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", `Ran echo ${"😀".repeat(54)}…`],
+    [`echo ${"🇺🇸".repeat(60)}`, `Ran echo ${"🇺🇸".repeat(54)}…`],
+    ["cd my\\ dir && ls -la", "Ran ls -la"],
+    ["  ls \n  -la ", "Ran ls -la"],
+    ["command batch (4 commands)", "Ran 4 commands"],
+    ["", "Ran a command"],
+  ])("without a note %j is %j", (command, title) => {
+    expect(ran(command, " ")).toBe(title);
+  });
+
+  it("says Running while the command runs", () => {
+    expect(titleText(commandTitle("npm test", undefined, true))).toBe("Running npm test");
+  });
+});
+
+describe("toolTitle", () => {
+  it("names a known tool and no other one", () => {
+    expect(toolTitle("query_wiki")).toEqual({ past: "Asked", now: "Asking", object: "the wiki" });
+    expect(toolTitle("constructor")).toBeNull();
+  });
+});

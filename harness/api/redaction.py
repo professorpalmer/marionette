@@ -32,7 +32,7 @@ _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
-    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$))"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$|[\"'](?:[\s,)}\]]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
@@ -44,7 +44,8 @@ def _redact_kv(match: "re.Match[str]") -> str:
     return match.group(1) + (value[0] + _REDACTED + value[0] if closed else _REDACTED)
 
 
-_URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
+# A quote before a space, a comma or a bracket ends the URL.
+_URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=(?:[^&#\s\"'<>]|[\"'](?![\s,)}\]]|$))*)")
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|" + SLACK_TOKEN + r"|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
 _VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
@@ -55,6 +56,11 @@ _SECRET_ENV_ASSIGN_RE = re.compile(
     r"\b([A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)=)"
     r"(" + _KV_WORD + ")")
 _SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
+# A header in shell quotes ends at that quote. Any other one ends with its line.
+_COOKIE_RE = re.compile(
+    r"(?i)((?<=')(?:set-)?cookie:)[^'\r\n]*|((?<=\")(?:set-)?cookie:)(?:\\[^\r\n]|[^\"\\\r\n])*"
+    r"|((?<![\w'\"-])(?:set-)?cookie:)[^\r\n]*"
+)
 _CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)[ \t]+[^\s:]+:)(" + _KV_WORD + ")")
 # The last "@" of the authority ends the password ("p@ss" is one password).
 _URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s?#]+)(@)")
@@ -82,6 +88,7 @@ def _redact_string(text: str) -> str:
     out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
     out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
+    out = _COOKIE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + " " + _REDACTED, out)
     out = _CURL_USER_RE.sub(rf"\1{_REDACTED}", out)
     out = _VENDOR_KEY_RE.sub(_REDACTED, out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))

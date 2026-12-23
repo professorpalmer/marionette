@@ -94,6 +94,7 @@ COMMAND_JOB_KIND = "run_command"
 # capture budget in the contract; spill when larger).
 _INLINE_OUTPUT_CAP = 50 * 1024
 _COMMAND_PREVIEW_CHARS = 160
+NOTE_CHARS = 120
 
 
 def command_fingerprint(command: str) -> str:
@@ -113,10 +114,17 @@ def standalone_command_job_id(action_id: str, command: str) -> str:
 
 def secret_free_command_preview(command: str, *, max_chars: int = _COMMAND_PREVIEW_CHARS) -> str:
     """Redacted, bounded command text safe for receipts / API projection."""
-    cleaned = redact_secret_text(command or "").replace("\n", " ").strip()
+    cleaned = re.sub(r"\r\n?|\n", " ", redact_secret_text(command or "")).strip()
     if len(cleaned) <= max_chars:
         return cleaned
     return cleaned[: max_chars - 3] + "..."
+
+
+def command_note(value: Any) -> str:
+    """The model's own words for a command: one short line, redacted as a command preview is."""
+    if not isinstance(value, str):
+        return ""
+    return secret_free_command_preview(" ".join(value.split()), max_chars=NOTE_CHARS)
 
 
 def normalize_codegraph_index_command(command: str) -> Optional[str]:
@@ -452,6 +460,7 @@ def _register_standalone_command(session: Any, act: Any, action_id: str) -> Dict
         command_fingerprint=command_fingerprint(command),
         command_preview=secret_free_command_preview(command),
         cwd=repo,
+        note=str(getattr(act, "note", "") or ""),
         reconcile_action=True,
     )
 
@@ -730,6 +739,7 @@ def _new_live_command(
         session_id=str(row.get("session_id") or getattr(session, "harness_session_id", "") or ""),
         action_id=str(row.get("action_id") or ""),
         command_preview=str(row.get("command_preview") or secret_free_command_preview(command)),
+        note=str(row.get("note") or ""),
         cwd=cwd,
         mode=mode,
         cancel_event=cancel_event,

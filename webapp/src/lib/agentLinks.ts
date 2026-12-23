@@ -120,15 +120,20 @@ function hasFilesystemPrefix(clean: string): boolean {
 function hasFilenameExtension(clean: string): boolean {
   const withoutLine = clean.replace(/(?::\d+(?:-\d+)?)(?::\d+)?$/, "");
   const base = withoutLine.split(/[\\/]/).pop() || "";
-  return /\.([A-Za-z][\w]{0,7}|7z)$/.test(base);
+  return /\.([A-Za-z][\w]{0,11}|7z)$/.test(base);
 }
+
+/** The end of a retina image name: `logo@2x.png`, also with a line. */
+export const SCALED_IMAGE = /@\dx\.(?:png|jpe?g|webp|gif|avif|heic)(?::\d+){0,2}$/i;
 
 /**
  * npm/pip-style package specs and import aliases, not local files.
  * `@` without a filesystem prefix is `@scope/pkg`, `tar@6.2.1`, `@/alias`.
  */
 function looksLikePackageSpec(clean: string): boolean {
-  return clean.includes("@") && !hasFilesystemPrefix(clean);
+  // `node_modules/@types/node/index.d.ts` is a path, and `logo@2x.png` is an image.
+  if (/^[^@\\/]+$/.test(clean.replace(SCALED_IMAGE, "")) && SCALED_IMAGE.test(clean)) return false;
+  return clean.split(/[\\/]/, 1)[0].includes("@") && !hasFilesystemPrefix(clean);
 }
 
 /**
@@ -402,7 +407,9 @@ export function classifyActionGoal(
   }
   // Orchestration cards belong on Puppetmaster / Tasks, not Terminal.
   if (
-    k === "run_implement"
+    // The goal of a batch is a count, not a command.
+    k === "run_command_batch"
+    || k === "run_implement"
     || k === "run_parallel"
     || k === "run_swarm"
     || k === "route_task"
@@ -422,8 +429,8 @@ export function classifyActionGoal(
   if (k === "spill" || looksLikeSpillUri(g)) return { linkKind: "spill", value: g };
   // Explicit job-id goals (ActionCard KV / synthetic classify) — not prose autolink.
   if (k === "job" || looksLikeJobId(g)) return { linkKind: "job", value: g };
-  // Unknown kinds: never fall through to file when the goal is shell-like.
-  if (looksLikeShellCommand(g)) return { linkKind: "command", value: g };
+  // Another tool runs no command: a search for `TODO|FIXME` is text.
+  if (looksLikeShellCommand(g)) return { linkKind: !k || k === "run_terminal" ? "command" : "none", value: g };
   if (looksLikeFilePath(g)) return { linkKind: "file", value: g };
   return { linkKind: "none", value: g };
 }

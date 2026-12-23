@@ -44,6 +44,11 @@ describe("foldSwarmSteps", () => {
     // After a reload: only the result.
     expect(foldSwarmSteps([result] as never)).toHaveLength(1);
     expect(foldSwarmSteps([pill("done"), pill("failed", "job_bbbbbbbbbbbb")] as never)).toHaveLength(2);
+    // Two jobs in one pill: job_1 has its result, job_2 still runs.
+    const both = foldSwarmSteps([result, pill("running", "job_1", { job_ids: ["job_1", "job_2"] })] as never);
+    expect(both.map((s) => s.running)).toEqual([false, true]);
+    // The same pill, settled: job_2 has no result row, so the pill counts it.
+    expect(foldSwarmSteps([result, pill("partial", "job_1", { job_ids: ["job_1", "job_2"] })] as never)).toHaveLength(2);
   });
 });
 

@@ -1023,12 +1023,20 @@ def normalize_objective_key(goal: str) -> str:
     text = _norm_whitespace(goal or "").lower().replace("\\", "/")
     # `!=` is an operator, not decoration: `a != b` and `a = b` are two goals.
     text = re.sub(r"[\"'`\u2018\u2019\u201c\u201d()\[\]{},;]+|[!?](?!=)", " ", text)
-    text = _norm_whitespace(text).strip(".:_-")
+    # A list mark and the end of a sentence are decoration. `--` and `::` are not.
+    text = re.sub(r"^[-*] ", "", _norm_whitespace(text))
+    text = re.sub(r"(?: ?(?<![.:])[.:])+$", "", text)
     return _norm_whitespace(text)
 
 
+def _dispatch_target(act: Any) -> tuple:
+    """Where a dispatch runs and on what: one goal for two repos is two jobs."""
+    repo, model, mode = (str(getattr(act, name, "") or "") for name in ("repo", "model", "mode"))
+    return (_norm_path(repo).rstrip("/"), model.strip(), mode.strip().lower())
+
+
 def dedupe_dispatch_actions(actions: list) -> list:
-    """Keep the first run_implement/run_swarm/run_parallel per objective fingerprint.
+    """Keep the first run_implement/run_swarm/run_parallel per objective, repo, model and mode.
 
     Models often emit two nearly-identical implement tool_calls in one turn.
     Filtering before execution is the bulletproof layer above in-flight claims.
@@ -1038,7 +1046,7 @@ def dedupe_dispatch_actions(actions: list) -> list:
     for act in actions or []:
         kind = getattr(act, "kind", "") or ""
         if kind in ("run_implement", "run_swarm"):
-            key = (kind, normalize_objective_key(getattr(act, "goal", "") or ""))
+            key = (kind, normalize_objective_key(getattr(act, "goal", "") or ""), _dispatch_target(act))
             if key[1]:
                 if key in seen:
                     continue
@@ -1048,7 +1056,7 @@ def dedupe_dispatch_actions(actions: list) -> list:
             norm_goals = tuple(
                 normalize_objective_key(g) for g in goals if normalize_objective_key(g)
             )
-            key = (kind, norm_goals)
+            key = (kind, norm_goals, _dispatch_target(act))
             if norm_goals:
                 if key in seen:
                     continue

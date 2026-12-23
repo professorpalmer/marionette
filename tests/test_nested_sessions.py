@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 
 import pytest
@@ -131,6 +132,8 @@ def test_a_turn_with_no_reply_has_no_report():
 
 def test_live_status_prefers_a_running_runner():
     assert ns.live_status("done", "running") == "working"
+    # A runner that is only built for a view runs no turn.
+    assert ns.live_status("done", "attaching") == "done"
     assert ns.live_status("stopped", "idle") == "stopped"
     assert ns.live_status("", "missing") == "done"
     # A started turn counts before its runner exists.
@@ -208,6 +211,116 @@ def test_no_worktree_means_no_child(tmp_path):
     assert not res["ok"] and "not a git repository" in res["error"]
     assert h.store.children_of(parent.harness_session_id) == []
     assert h.turns == []
+
+
+def _git_project(path, name="proj"):
+    root = path / name
+    root.mkdir(parents=True)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "first"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=env)
+    return root
+
+
+def _same(a, b) -> bool:
+    return os.path.realpath(str(a)) == os.path.realpath(str(b))
+
+
+def test_a_child_starts_in_a_project_that_the_pilot_names(tmp_path):
+    """A parent in Home (no git repository) starts a child in a project the
+    user opened before: by folder name, by path, and by a path inside it."""
+    from harness.worktrees import add_worktree
+    h = Harness(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = _git_project(tmp_path / "code", "Marionette")
+    (proj / "webapp").mkdir()
+    h.sup.svc.add_worktree = add_worktree
+    h.sup.svc.recent_projects = lambda: [str(home), str(proj)]
+    parent = h.parent(str(home))
+    for name, project in (("one", "marionette"), ("two", str(proj)), ("three", str(proj / "webapp"))):
+        res = h.sup.start(parent, name=name, brief="b", project=project)
+        assert res["ok"], res
+        assert _same(res["project"], proj)
+        assert os.path.exists(os.path.join(res["worktree"], ".git"))
+        row = next(r for r in h.store.rows() if r["id"] == res["session_id"])
+        # The rail keeps the child under its parent.
+        assert row["workspace_root"] == str(home)
+        assert row["repo"] == res["worktree"]
+        assert _same(ns.child_root(row), proj)
+        assert "of the project" in h.turns[-1]["message"]
+    assert len({t["worktree"] for t in h.sup.children(parent.harness_session_id)}) == 3
+
+
+def test_a_project_the_user_never_opened_is_refused(tmp_path):
+    h = Harness(tmp_path)
+    home = tmp_path / "home"
+    (home / "notes").mkdir(parents=True)
+    known = _git_project(tmp_path / "code", "known")
+    other = _git_project(tmp_path / "code", "other")
+    h.sup.svc.recent_projects = lambda: [str(known)]
+    parent = h.parent(str(home))
+    for project, part in (
+        (str(other), "has not opened"),
+        ("other", "No project 'other'"),
+        (str(tmp_path / "gone"), "does not exist"),
+        ("notes", "not a git repository"),
+        (str(known / ".git"), "not a git repository"),
+    ):
+        res = h.sup.start(parent, name="kid", brief="b", project=project)
+        assert not res["ok"] and part in res["error"], res
+    assert h.trees == [] and h.turns == []
+    assert h.store.children_of(parent.harness_session_id) == []
+
+
+def test_two_projects_with_one_name_need_a_path(tmp_path):
+    h = Harness(tmp_path)
+    a, b = _git_project(tmp_path / "a", "app"), _git_project(tmp_path / "b", "app")
+    h.sup.svc.recent_projects = lambda: [str(a), str(b)]
+    parent = h.parent(str(tmp_path / "home"))
+    res = h.sup.start(parent, name="kid", brief="b", project="app")
+    assert not res["ok"] and "More than one project" in res["error"] and str(b) in res["error"]
+
+
+def test_the_own_project_by_another_spelling_is_no_other_project(tmp_path):
+    h = Harness(tmp_path)
+    proj = _git_project(tmp_path / "code")
+    parent = h.parent(str(proj))
+    for project in (str(proj) + os.sep, "proj", "."):
+        res = h.sup.start(parent, name="kid", brief="b", project=project)
+        assert res["ok"] and "project" not in res, res
+    assert {repo for repo, _ in h.trees} == {str(proj)}
+
+
+def test_a_start_from_home_says_how_to_name_a_project(tmp_path):
+    from harness.worktrees import add_worktree
+    h = Harness(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = _git_project(tmp_path / "code")
+    h.sup.svc.add_worktree = add_worktree
+    h.sup.svc.recent_projects = lambda: [str(proj)]
+    res = h.sup.start(h.parent(str(home)), name="kid", brief="b")
+    assert not res["ok"]
+    assert 'pass "project"' in res["error"] and str(proj) in res["error"]
+
+
+def test_archive_frees_the_worktree_of_the_named_project(tmp_path):
+    from harness.worktrees import add_worktree
+    h = Harness(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = _git_project(tmp_path / "code")
+    h.sup.svc.add_worktree = add_worktree
+    h.sup.svc.recent_projects = lambda: [str(proj)]
+    h.sup.svc.archive_row = lambda sid, archived: (200, {})
+    parent = h.parent(str(home))
+    res = h.sup.start(parent, name="kid", brief="b", project="proj")
+    h.end_turn(res["session_id"], reply="done")
+    done = h.sup.archive(parent, "kid")
+    assert done["ok"] and done["worktree"] == "released", done
+    assert not os.path.isdir(res["worktree"])
 
 
 def test_two_children_get_two_worktrees(tmp_path):
@@ -690,3 +803,19 @@ def test_a_turn_that_ends_resets_the_boot_resume_count(tmp_path):
     assert h.sup.reconcile_on_boot() == [child_id]
     h.end_turn(child_id, reply="done after the restart")
     assert h.store.nest_of(child_id)["boot_resumes"] == 0
+
+
+def test_a_branch_with_no_safe_name_makes_no_worktree(tmp_path):
+    from harness.worktrees import add_worktree
+    proj = _git_project(tmp_path / "code")
+    with pytest.raises(ValueError):
+        add_worktree(str(proj), "_")
+    assert not (tmp_path / "code" / ".pmharness-worktrees" / ".git").exists()
+
+
+def test_two_branches_with_one_safe_name_get_two_worktrees(tmp_path):
+    from harness.worktrees import add_worktree
+    proj = _git_project(tmp_path / "code")
+    first = add_worktree(str(proj), "feat/a")["path"]
+    second = add_worktree(str(proj), "feat_a")["path"]
+    assert first != second and os.path.isdir(first) and os.path.isdir(second)

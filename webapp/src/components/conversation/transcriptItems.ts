@@ -14,6 +14,7 @@ import {
   isTerminalJobStatus,
   MAX_ACTION_ERROR_CHARS,
   MAX_ACTION_GOAL_CHARS,
+  MAX_ACTION_NOTE_CHARS,
   MAX_ACTION_ID_CHARS,
   MAX_ACTION_KIND_CHARS,
   normalizeNestedActionStatus,
@@ -120,11 +121,12 @@ export function deduplicateParagraphs(text: string): string {
 type SimilaritySig = { norm: string; words: Set<string>; bigrams: Set<string> };
 
 function similaritySig(text: string): SimilaritySig {
-  const norm = text.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const words = new Set(text.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/).filter(Boolean));
+  const norm = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+  const words = new Set(text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean));
   const bigrams = new Set<string>();
-  for (let i = 0; i < norm.length - 1; i++) {
-    bigrams.add(norm.substring(i, i + 2));
+  const letters = Array.from(norm);
+  for (let i = 0; i < letters.length - 1; i++) {
+    bigrams.add(letters[i] + letters[i + 1]);
   }
   return { norm, words, bigrams };
 }
@@ -134,7 +136,7 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   a.forEach(x => {
     if (b.has(x)) intersect++;
   });
-  return intersect / (a.size + b.size - intersect);
+  return intersect / Math.max(1, a.size + b.size - intersect);
 }
 
 function sigSimilarity(a: SimilaritySig, b: SimilaritySig): number {
@@ -453,6 +455,7 @@ export function transcriptResponseToItems(res: {
                 action_id: boundActionField(a.action_id, MAX_ACTION_ID_CHARS),
                 kind: boundActionField(a.kind || "tool_call", MAX_ACTION_KIND_CHARS) || "tool_call",
                 goal: boundActionField(a.goal || "", MAX_ACTION_GOAL_CHARS),
+                ...(a.note ? { note: boundActionField(a.note, MAX_ACTION_NOTE_CHARS) } : {}),
                 status,
                 duration_ms: typeof a.duration_ms === "number" ? a.duration_ms : null,
                 error: a.error ? boundActionField(a.error, MAX_ACTION_ERROR_CHARS) : "",
@@ -467,6 +470,7 @@ export function transcriptResponseToItems(res: {
             goal: m.goal || (goals ? goals.join(", ") : ""),
             cwd: m.cwd || null,
             kind: m.kind,
+            ...(m.note ? { note: String(m.note) } : {}),
             call_id: m.call_id ? String(m.call_id) : undefined,
             ...(m.native_tool === true ? { native_tool: true as const } : {}),
             goals,
@@ -588,7 +592,8 @@ export function transcriptResponseToItems(res: {
           || rawStatus === "ended"
           || rawStatus === "running"
           || rawStatus === "waiting"
-        ) ? rawStatus as "done" | "failed" | "ended" | "running" | "waiting"
+          || rawStatus === "partial"
+        ) ? rawStatus
           : (m.resolved ? "done" : "running");
         return [{
           kind: "swarm_pending" as const,
@@ -837,24 +842,15 @@ function insertIndexForRemoteCard(
     if (isAssistantSurface(local[cursor])) seen += 1;
     cursor += 1;
   }
-  // Advance past cards/preps already placed at this slot (remote order).
+  // Advance past the cards of this slot that come before it in the remote order.
+  const later = new Set(remote.slice(remoteCardIndex + 1).flatMap((it) => (it.kind === "card" && it.card.id ? [it.card.id] : [])));
   while (cursor < turnEnd) {
     const row = local[cursor];
-    if (row.kind === "card" || row.kind === "tool_prep") {
-      cursor += 1;
-      continue;
-    }
-    break;
+    if (row.kind !== "card" && row.kind !== "tool_prep") break;
+    if (row.kind === "card" && later.has(row.card.id)) break;
+    cursor += 1;
   }
-  // Park before trailing post-tool assistant/thinking of this turn.
-  let insertAt = cursor;
-  for (let i = turnEnd - 1; i >= cursor; i--) {
-    const row = local[i];
-    if (row.kind === "tool_prep") continue;
-    if (!isAssistantSurface(row)) break;
-    insertAt = i;
-  }
-  return insertAt;
+  return cursor;
 }
 
 /** Restore client-only terminal chips at their owning user-turn boundary. */
@@ -915,6 +911,7 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
           running: false,
           result: rem.card.result,
           goal: rem.card.goal || it.card.goal,
+          note: rem.card.note || it.card.note,
           kind: rem.card.kind || it.card.kind,
           call_id: rem.card.call_id || it.card.call_id,
           actions: rem.card.actions || it.card.actions,
@@ -945,6 +942,7 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
           ...rem.card,
           // Keep the provisional slot's visible metadata when remote is sparse.
           goal: rem.card.goal || it.card.goal,
+          note: rem.card.note || it.card.note,
           kind: rem.card.kind || it.card.kind,
           call_id: rem.card.call_id || callKey,
         },

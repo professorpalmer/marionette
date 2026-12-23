@@ -45,11 +45,11 @@ describe("busy labels say what is happening", () => {
 
   it("says each tool's verb once", () => {
     expect(liveActivityLine({ runningKind: "run_command_batch", runningGoal: "command batch (3 commands)" }).text)
-      .toBe("Running command batch (3 commands)");
+      .toBe("Running 3 commands");
     expect(toolVerb("run_command_batch", false)).toBe("Ran");
-    expect(liveActivityLine({ runningKind: "run_swarm" }).text).toBe("Running swarm");
-    expect(toolVerb("run_swarm", false)).toBe("Ran swarm");
-    expect(toolVerb("run_implement", true)).toBe("Running implement");
+    expect(liveActivityLine({ runningKind: "run_swarm" }).text).toBe("Running a swarm");
+    expect(toolVerb("run_swarm", false)).toBe("Ran a swarm");
+    expect(toolVerb("run_implement", true)).toBe("Running a build worker");
   });
 });
 
@@ -60,5 +60,7 @@ describe("plan updates and the busy label", () => {
       { kind: "card", card: { id: "t", kind: "todo", goal: "advance", running: true } },
     ];
     expect(deriveBusyProgress(items, "executing", 1000).runningKind).toBe("");
+    // A plan update is no step.
+    expect(deriveBusyProgress(items, "executing", 1000).step).toBe(0);
   });
 });

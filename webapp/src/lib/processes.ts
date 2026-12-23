@@ -19,6 +19,8 @@ export type ProcessRow = {
   session_id: string;
   action_id: string;
   command: string;
+  /** What the model wrote about the command. An old row has none. */
+  note?: string;
   cwd: string;
   mode: ProcessMode;
   state: ProcessState;
@@ -129,6 +131,25 @@ export function processStatus(row: Pick<ProcessRow, "state" | "exit_code" | "mod
     default: {
       const _exhaustive: never = row.state;
       return { label: String(_exhaustive || "Unknown"), tone: "risk" };
+    }
+  }
+}
+
+/** True when a finished command did not do its work. A stop by the user is no failure. */
+export function processFailed(state: ProcessState): boolean {
+  switch (state) {
+    case "failed":
+    case "timeout":
+    case "truncated":
+      return true;
+    case "running":
+    case "completed":
+    case "cancelled":
+      return false;
+    default: {
+      const _exhaustive: never = state;
+      void _exhaustive;
+      return false;
     }
   }
 }

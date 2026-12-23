@@ -403,6 +403,7 @@ class LocalJobsMixin:
         action_id: str,
         command_fingerprint: str = "",
         command_preview: str = "",
+        note: str = "",
         cwd: str = "",
         batch_id: str = "",
         batch_index: Optional[int] = None,
@@ -477,6 +478,7 @@ class LocalJobsMixin:
                 "action_id": str(action_id or ""),
                 "command_fingerprint": fp,
                 "command_preview": preview,
+                "note": note,
                 # Never persist the raw command string (may contain secrets).
                 "cwd": effective_cwd,
                 "label": job_label_for_session(session_id),

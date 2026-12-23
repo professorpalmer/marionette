@@ -6,6 +6,7 @@
  * activity fold already knows about -- pure, so vitest can pin the contract.
  */
 
+import { commandTitle, cutText, LEADING_CD, titleText, toolTitle, type RowTitle } from "./commandTitle";
 import { waitHintForBusyProgress } from "./composerWaitHint";
 
 export type BusyStatus = "idle" | "thinking" | "executing" | "done" | "error" | "streaming" | string;
@@ -45,7 +46,7 @@ export function normalizeToolKind(kind: string): string {
   if (!k) return "";
   if (k.endsWith("ToolCall")) k = k.slice(0, -"ToolCall".length);
   k = k
-    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/([A-Z])([A-Z][a-z])|([a-z0-9])([A-Z])/g, "$1$3_$2$4")
     .toLowerCase()
     .replace(/-/g, "_")
     .replace(/\s+/g, "_")
@@ -65,7 +66,7 @@ export function normalizeToolKind(kind: string): string {
 
 /** Cursor-style row label for a tool card (Read / Grep / Run / Query wiki). */
 export function toolRowLabel(kind: string): string {
-  const k = normalizeToolKind(kind) || (kind || "").toLowerCase().replace(/-/g, "_").trim();
+  const k = normalizeToolKind(kind);
   const known: Record<string, string> = {
     read_file: "Read",
     read: "Read",
@@ -99,7 +100,7 @@ export function toolRowLabel(kind: string): string {
     delete: "Delete",
     move: "Move",
   };
-  if (known[k]) return known[k];
+  if (Object.hasOwn(known, k)) return known[k];
   if (!k) return "Tool";
   return k
     .replace(/_/g, " ")
@@ -110,11 +111,15 @@ export function toolRowLabel(kind: string): string {
 export function isRedundantToolGoal(kind: string, goal: string): boolean {
   const g = (goal || "").trim().toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
   // Model-junk placeholders sometimes land as the Run goal ("null | tail -40").
-  const firstTok = g.split(/[\s|]+/, 1)[0] || "";
-  if (!g || g === "tool" || g === "function" || g === "unknown"
-    || firstTok === "null" || firstTok === "none" || firstTok === "undefined") {
+  // A search for "null" and the code `null_count = 1` are real goals.
+  const junk = (!normalizeToolKind(kind) || isCommandKind(kind)) && /^\s*(null|none|undefined)\s*($|\|)/i.test(goal || "");
+  // A search for "function" is a real goal too.
+  const generic = !normalizeToolKind(kind) && (g === "function" || g === "unknown");
+  if (!g || g === "tool" || generic || junk) {
     return true;
   }
+  // A command can have the name of its label: `run`.
+  if (isCommandKind(kind)) return false;
   const focus = toolFocusPhrase(kind).toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ");
   const label = toolRowLabel(kind).toLowerCase();
   if (g === focus || g === label) return true;
@@ -444,30 +449,49 @@ const TOOL_VERBS: Record<string, ToolVerbs> = {
   run_terminal: { past: "Ran", live: "Running" },
   execute: { past: "Ran", live: "Running" },
   shell: { past: "Ran", live: "Running" },
-  query_wiki: { past: "Queried wiki", live: "Querying wiki" },
-  wiki: { past: "Queried wiki", live: "Querying wiki" },
   web_fetch: { past: "Fetched", live: "Fetching" },
   fetch: { past: "Fetched", live: "Fetching" },
-  codegraph_search: { past: "Queried graph", live: "Querying graph" },
-  codegraph_context: { past: "Queried graph", live: "Querying graph" },
-  codegraph: { past: "Queried graph", live: "Querying graph" },
-  call_mcp: { past: "Called", live: "Calling" },
   mcp: { past: "Called", live: "Calling" },
-  view_image: { past: "Viewed", live: "Viewing" },
-  open_project: { past: "Opened", live: "Opening" },
   delete: { past: "Deleted", live: "Deleting" },
   move: { past: "Moved", live: "Moving" },
 };
 
+/** True for a tool that has a title of its own ("Asked the wiki"). */
+export function toolHasTitle(kind: string): boolean {
+  return toolTitle(normalizeToolKind(kind)) !== null;
+}
+
+/** True for a tool whose goal is shell text, so the row shows its title. */
+export function isCommandKind(kind: string): boolean {
+  const k = normalizeToolKind(kind);
+  return k === "run_command" || k === "run_command_batch" || k === "run_terminal";
+}
+
+/**
+ * The title of a row whose goal is code: the note of the model ("Run the
+ * login tests"), or "Ran" + "some Python". Null for other tools. `goal` is
+ * the raw command.
+ */
+export function commandRowTitle(kind: string, goal: string, note: string | undefined, live: boolean): RowTitle | null {
+  const junk = isRedundantToolGoal(kind, goal);
+  if (isCommandKind(kind)) return commandTitle(junk ? "" : goal, note, live);
+  if (junk) return null;
+  const python = normalizeToolKind(kind) === "run_ipython" ? toolTitle("run_ipython") : null;
+  return python ? { verb: live ? python.now : python.past, rest: python.object } : null;
+}
+
 /**
  * Verb for one flat activity row: past tense when done ("Read", "Grepped",
- * "Ran"), progressive while live ("Reading"). Unknown tools keep their label.
+ * "Asked the wiki"), progressive while live ("Reading"). Unknown tools keep
+ * their label.
  */
 export function toolVerb(kind: string, live: boolean): string {
   const k = normalizeToolKind(kind) || (kind || "").toLowerCase().replace(/-/g, "_").trim();
-  const verbs = TOOL_VERBS[k];
+  const named = toolTitle(k);
+  if (named) return `${live ? named.now : named.past} ${named.object}`;
+  const verbs = Object.hasOwn(TOOL_VERBS, k) ? TOOL_VERBS[k] : undefined;
   if (verbs) return live ? verbs.live : verbs.past;
-  // A run_* tool already names its verb: "run_swarm" is Running swarm / Ran swarm.
+  // A run_* tool already names its verb: "run_probe" is Running probe / Ran probe.
   const ran = /^run_(.+)$/.exec(k);
   if (ran) return `${live ? "Running" : "Ran"} ${ran[1].replace(/_/g, " ")}`;
   const label = toolRowLabel(kind);
@@ -476,7 +500,9 @@ export function toolVerb(kind: string, live: boolean): string {
 
 /**
  * The one live status line under an Exploring fold (the "wheel" line).
- * A running tool names its verb and target; live reasoning is Thinking;
+ * A running command shows its note ("Run the login tests"), so
+ * `runningGoal` is then the raw command. Another tool names its verb and
+ * target; live reasoning is Thinking;
  * a quiet gap while the loop is open waits on the model, named like the
  * first wait of the turn. `modelWait` is true for the two model lines,
  * which carry a timer (see LiveActivityLine).
@@ -484,14 +510,21 @@ export function toolVerb(kind: string, live: boolean): string {
 export function liveActivityLine(opts: {
   runningKind?: string | null;
   runningGoal?: string | null;
+  /** What the model wrote about the running command. */
+  runningNote?: string;
   liveThinking?: boolean;
   modelLabel?: string | null;
 }): { text: string; modelWait: boolean } {
   const kind = String(opts.runningKind || "").trim();
   if (kind) {
     const goal = String(opts.runningGoal || "").trim();
+    const title = commandRowTitle(kind, goal, opts.runningNote, true);
+    if (title) return { text: titleText(title), modelWait: false };
     const verb = toolVerb(kind, true);
-    return { text: goal && !isRedundantToolGoal(kind, goal) ? `${verb} ${goal}` : verb, modelWait: false };
+    if (!goal || isRedundantToolGoal(kind, goal)) return { text: verb, modelWait: false };
+    // "Asking the wiki: how does x work", but "Reading config.txt".
+    const colon = toolHasTitle(kind) ? ":" : "";
+    return { text: `${verb}${colon} ${goal}`, modelWait: false };
   }
   if (opts.liveThinking) return { text: "Thinking", modelWait: true };
   const model = shortPilotModelLabel(opts.modelLabel || "");
@@ -826,21 +859,21 @@ function cardsInTurn(items: TurnItem[]): TurnCard[] {
   return out;
 }
 
-const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
 
 /**
  * Short goal for a pill or live line. A bare path keeps its file name.
  * A command keeps its start, without a leading `cd <dir> &&`: the text
  * after the last slash of a command is a fragment.
  */
-export function shortenGoal(goal: string, max = 42): string {
+export function shortenGoal(goal: string, max = 42, kind = ""): string {
   const g = (goal || "").trim().replace(/\s+/g, " ");
   if (!g) return "";
-  const shown = /\s/.test(g)
+  const file = ["read_file", "write_file", "edit_file", "hash_edit", "view_image", "delete", "move"].includes(normalizeToolKind(kind));
+  // An address keeps its host. A file can have a space in its folder.
+  const shown = !file && (isCommandKind(kind) || /\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
     ? g.replace(LEADING_CD, "") || g
-    : g.split(/[/\\]/).pop() || g;
-  if (shown.length <= max) return shown;
-  return shown.slice(0, max - 1) + "…";
+    : g.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || g;
+  return cutText(shown, max);
 }
 
 export function formatBusyElapsed(ms: number): string {
@@ -1024,10 +1057,10 @@ export function deriveBusyProgress(
     || status === "streaming"
     || awaitingSwarm;
   const cards = cardsInTurn(items);
-  const step = cards.length;
+  const step = cards.filter((c) => normalizeToolKind(c.kind) !== PLAN_TOOL_KIND).length;
   const running = [...cards].reverse().find((c) => c.kind !== PLAN_TOOL_KIND && cardEffectivelyRunning(c));
   const runningKind = (running?.kind || "").replace(/_/g, " ").trim();
-  const runningGoal = shortenGoal(resolveCardCliInput(running || {}) || "");
+  const runningGoal = shortenGoal(resolveCardCliInput(running || {}) || "", 42, running?.kind || "");
 
   let toolPrep = "";
   for (const it of [...itemsInCurrentTurn(items)].reverse()) {

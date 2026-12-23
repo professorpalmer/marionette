@@ -231,9 +231,18 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(liveActivityLine({ runningKind: "web_fetch", runningGoal: "https://x.dev" }).text).toBe("Fetching https://x.dev");
   });
 
+  it("names a tool by its title, with the running form", () => {
+    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "rg -n foo src", runningNote: "Find foo in src" }).text)
+      .toBe("Find foo in src");
+    expect(liveActivityLine({ runningKind: "ShellToolCall", runningGoal: "cd /repo && git push" }).text).toBe("Running git push");
+    expect(liveActivityLine({ runningKind: "query_wiki", runningGoal: "auth flow" }).text).toBe("Asking the wiki: auth flow");
+    expect(liveActivityLine({ runningKind: "run_ipython", runningGoal: "import os; os.getcwd()" }).text).toBe("Running some Python");
+    expect(toolVerb("query_wiki", false)).toBe("Asked the wiki");
+  });
+
   it("drops a goal that only restates the tool or is model junk", () => {
     expect(liveActivityLine({ runningKind: "read_file", runningGoal: "read file" }).text).toBe("Reading");
-    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "null | wc -l" }).text).toBe("Running");
+    expect(liveActivityLine({ runningKind: "run_command", runningGoal: "null | wc -l" }).text).toBe("Running a command");
   });
 
   it("names the model in a quiet gap and marks both model lines as timed waits", () => {
@@ -268,6 +277,9 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(toolVerb("ShellToolCall", true)).toBe("Running");
     expect(toolVerb("edit_file", true)).toBe("Editing");
     expect(toolVerb("custom_probe", false)).toBe("Custom Probe");
+    expect(toolVerb("constructor", false)).toBe("Constructor");
+    expect(toolVerb("TodoWrite", true)).toBe("Updating the plan");
+    expect(toolVerb("get_mcp_tools", true)).toBe("Listing the MCP tools");
   });
 
   it("maps tool kinds to row labels", () => {
@@ -299,12 +311,15 @@ describe("exploring headline / live line / exploration summary", () => {
 
   it("shortens path tails", () => {
     expect(shortenGoal("a/b/c/very-long-name-that-exceeds-limit.lua", 20).endsWith("…")).toBe(true);
+    expect(shortenGoal("https://a.com/docs/install", 72, "web_fetch")).toBe("https://a.com/docs/install");
+    expect(shortenGoal("/Users/dev/My Projects/app.ts", 72, "read_file")).toBe("app.ts");
+    expect(shortenGoal("/Users/dev/work/src/", 72, "read_file")).toBe("src");
   });
 
   it("keeps the head of a command, not the text after its last slash", () => {
     expect(shortenGoal('cd ~/Projects/marionette && rg -n "foo" webapp/src | head -n 5', 72))
       .toBe('rg -n "foo" webapp/src | head -n 5');
-    expect(shortenGoal("git diff --stat -- webapp/src/lib", 20)).toBe("git diff --stat -- …");
+    expect(shortenGoal("git diff --stat -- webapp/src/lib", 20)).toBe("git diff --stat --…");
     // A real pilot heredoc: the row showed "gdn-ab.json')) print([ (r['label'], ...".
     const heredoc = "python3 - <<'PY'\nimport json,statistics\nj=json.load(open('artifacts/uzu/gdn-ab.json'))\nPY";
     expect(shortenGoal(heredoc, 72))

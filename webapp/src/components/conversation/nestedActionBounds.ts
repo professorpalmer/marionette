@@ -8,6 +8,7 @@
 export const MAX_JOB_ACTIONS = 80;
 export const MAX_ACTION_KIND_CHARS = 64;
 export const MAX_ACTION_GOAL_CHARS = 240;
+export const MAX_ACTION_NOTE_CHARS = 120;
 export const MAX_ACTION_ERROR_CHARS = 240;
 export const MAX_ACTION_ID_CHARS = 128;
 

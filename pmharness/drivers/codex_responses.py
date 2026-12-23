@@ -607,6 +607,16 @@ def _codex_tool_hint_goal(arguments: Any, name: str) -> str:
     return ""
 
 
+def _codex_command_note(arguments: Any) -> str:
+    """The model's own words for a command, or empty."""
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except (ValueError, RecursionError):
+        return ""
+    note = args.get("description") if isinstance(args, dict) else None
+    return " ".join(note.split())[:120] if isinstance(note, str) else ""
+
+
 def _codex_continuation_kind(finish: str, text: str, tool_calls: list) -> Optional[str]:
     """Return ``nudge`` / ``length`` when the turn should continue, else None."""
     if finish == "content_filter":
@@ -2078,6 +2088,7 @@ class CodexResponsesDriver(CacheRefreshDriver):
                 # tool-prep:<kind> orphans that settle as "missing action_result".
                 call_id = str(tc.get("id") or tc.get("call_id") or "").strip()
                 goal = _codex_tool_hint_goal(fn.get("arguments"), name)
+                note = _codex_command_note(fn.get("arguments")) if name == "run_command" else ""
                 try:
                     if call_id or goal:
                         hint: dict = {"name": name}
@@ -2085,6 +2096,8 @@ class CodexResponsesDriver(CacheRefreshDriver):
                             hint["id"] = call_id
                         if goal:
                             hint["goal"] = goal
+                        if note:
+                            hint["note"] = note
                         on_tool_hint(hint)
                     else:
                         on_tool_hint(name)

@@ -88,22 +88,29 @@ def resolve_existing_root(
     return root
 
 
-def load_workspace_recents(state_home: str = "") -> List[str]:
+def opened_workspaces(state_home: str = "") -> List[str]:
+    """Each folder the user opened, as stored."""
     home = (state_home or "").strip() or os.path.expanduser("~/.pmharness")
-    path = os.path.join(home, "workspace.json")
+    # The app writes state/. The file beside it is from an old version.
+    path = os.path.join(home, "state", "workspace.json")
     if not os.path.isfile(path):
-        path = os.path.join(home, "state", "workspace.json")
+        path = os.path.join(home, "workspace.json")
     if not os.path.isfile(path):
         return []
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return []
-    recents = data.get("recents") or []
+    recents = data.get("recents") if isinstance(data, dict) else None
+    return [str(item) for item in recents if item] if isinstance(recents, list) else []
+
+
+def load_workspace_recents(state_home: str = "") -> List[str]:
+    """The opened folders that a tool can read: credential folders excluded."""
     out: List[str] = []
-    for item in recents:
-        root = resolve_existing_root(str(item or ""), require_home=False)
+    for item in opened_workspaces(state_home):
+        root = resolve_existing_root(item, require_home=False)
         if root:
             out.append(root)
     return out

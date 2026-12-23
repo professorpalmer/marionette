@@ -18,6 +18,9 @@ The pilot calls one tool:
 ```
 
 - `start` makes the child, its git worktree and branch, and runs its first turn.
+  `project` (a path or a folder name) starts the child in another git project,
+  so a chat in Home can use it too. The user must have opened that project
+  before, or it must lie in the parent workspace.
 - `message` sends text to a child. A busy child gets a steer. An idle child
   gets a new turn.
 - `stop` stops the child turn.
@@ -79,6 +82,9 @@ Child row (`sessions.json`):
 
 - `workspace_root` stays the parent project, so the child lists in the same
   project. The runner works in `nest.worktree`.
+- `nest.project` is set only when the child works in another project than its
+  parent. Its worktree, branch check and archive then use that project. The
+  row still lists under the parent.
 - `status`: `working` (a turn runs), `done` (the turn ended), `failed` (the
   turn ended with an error), `stopped` (Stop, or a restart cut the turn).
 - `driver`: who started the current turn, `parent` or `user`.

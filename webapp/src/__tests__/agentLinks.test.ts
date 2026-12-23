@@ -32,6 +32,7 @@ describe("agentLinks detection", () => {
     expect(isExternalUrl("https://example.com/a")).toBe(true);
     expect(isExternalUrl("file:///C:/x.ts")).toBe(false);
     expect(looksLikeFilePath("webapp/src/App.tsx")).toBe(true);
+    expect(looksLikeFilePath("logo@2x.png")).toBe(true);
     expect(looksLikeFilePath("C:\\Ashita\\addons\\kotoba\\translator.py")).toBe(true);
     expect(looksLikeFilePath("C:\\a\\b.py")).toBe(true);
     expect(looksLikeFilePath("./foo/bar.py:12")).toBe(true);
@@ -169,8 +170,8 @@ describe("agentLinks detection", () => {
     ).linkKind).toBe("none");
     expect(classifyActionGoal("search_files", "base_url|api_base").linkKind).toBe("none");
     expect(classifyActionGoal("query_wiki", "terminal process list").linkKind).toBe("none");
-    expect(classifyActionGoal("custom_tool", "npm.cmd").linkKind).toBe("command");
-    expect(classifyActionGoal("custom_tool", "git status").linkKind).toBe("command");
+    expect(classifyActionGoal("custom_tool", "npm.cmd").linkKind).toBe("none");
+    expect(classifyActionGoal("custom_tool", "git status").linkKind).toBe("none");
     expect(classifyActionGoal("custom_tool", "webapp/src/App.tsx").linkKind).toBe("file");
   });
 

@@ -1,4 +1,4 @@
-import { absorbThoughtSnapshot, normalizeToolKind } from "../../lib/turnProgress";
+import { absorbThoughtSnapshot, isRedundantToolGoal, normalizeToolKind } from "../../lib/turnProgress";
 import type { Item } from "../TranscriptList";
 
 let thinkingIdSeq = 0;
@@ -17,25 +17,27 @@ export function newThinkingId(): string {
 export function finalizeStreamingThinking(items: Item[]): Item[] {
   if (!items.some((it) => it.kind === "thinking" && it.streaming)) return items;
   const now = Date.now();
-  return items.map((it) => {
-    if (it.kind !== "thinking" || !it.streaming) return it;
-    const started =
-      typeof it.started_at_ms === "number" && Number.isFinite(it.started_at_ms)
-        ? it.started_at_ms
-        : now;
-    const duration_ms =
-      typeof it.duration_ms === "number" && Number.isFinite(it.duration_ms)
-        ? it.duration_ms
-        : Math.max(0, now - started);
-    return {
-      kind: "thinking" as const,
-      text: it.text,
-      id: it.id || newThinkingId(),
-      ...(it.stream_id ? { stream_id: it.stream_id } : {}),
-      started_at_ms: started,
-      duration_ms,
-    };
-  });
+  return items.map((it) => (it.kind === "thinking" && it.streaming ? sealedThinking(it, now) : it));
+}
+
+/** A finished thought, with the time that it took. */
+function sealedThinking(it: Extract<Item, { kind: "thinking" }>, now: number): Item {
+  const started =
+    typeof it.started_at_ms === "number" && Number.isFinite(it.started_at_ms)
+      ? it.started_at_ms
+      : now;
+  const duration_ms =
+    typeof it.duration_ms === "number" && Number.isFinite(it.duration_ms)
+      ? it.duration_ms
+      : Math.max(0, now - started);
+  return {
+    kind: "thinking" as const,
+    text: it.text,
+    id: it.id || newThinkingId(),
+    ...(it.stream_id ? { stream_id: it.stream_id } : {}),
+    started_at_ms: started,
+    duration_ms,
+  };
 }
 
 /**
@@ -409,6 +411,8 @@ export function upsertStreamingThinking(
 export type ToolPrepOpts = {
   /** Path / command / query for the row (Cursor ACP locations / args). */
   goal?: string;
+  /** What the model wrote about a command. */
+  note?: string;
   /** Stable Cursor toolCallId / stream call_id — accumulate one row per id. */
   id?: string;
   /** pending | in_progress | completed | failed | cancelled */
@@ -601,7 +605,8 @@ export function upsertToolPrep(
   const kind = normalizeToolKind(name) || (name || "").trim() || "tool_call";
   // Real path/command/query only — never echo the kind as the goal
   // ("Read" + "read file" / "Tool" + "tool" painted as doubled chrome).
-  const goalRaw = (opts?.goal || "").trim();
+  const given = (opts?.goal || "").trim();
+  const goalRaw = isRedundantToolGoal(kind, given) ? "" : given;
   const prepId = callId ? `tool-prep:${callId}` : `tool-prep:${kind}`;
 
   let lastUser = -1;
@@ -613,6 +618,12 @@ export function upsertToolPrep(
     }
   }
   const turnStart = lastUser + 1;
+
+  // A late hint does not start a finished call again.
+  if (callId && !done && items.some((it, i) => i >= turnStart && it.kind === "card" && !it.card.running
+    && (it.card.id === prepId || it.card.id === callId || it.card.call_id === callId))) {
+    return items;
+  }
 
   // Status-only / completed patch for a known call — never clobber a path
   // goal with the bare kind label ("read file"). Match the provisional prep
@@ -656,6 +667,7 @@ export function upsertToolPrep(
     goal: goalRaw,
     cwd: null as string | null,
     kind,
+    ...(opts?.note ? { note: opts.note } : {}),
     // Stamp stable call identity on create so late completed/failed prep and
     // action_result can patch this row (or its promoted durable successor).
     ...(callId ? { call_id: callId } : {}),
@@ -763,12 +775,7 @@ export function sealStreamById(items: Item[], streamId: string): Item[] {
   const next: Item[] = [];
   for (const it of items) {
     if (it.kind === "thinking" && it.stream_id === sid && it.streaming) {
-      next.push({
-        kind: "thinking",
-        text: it.text,
-        id: it.id || newThinkingId(),
-        stream_id: sid,
-      });
+      next.push(sealedThinking(it, Date.now()));
       continue;
     }
     if (

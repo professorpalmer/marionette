@@ -30,6 +30,7 @@ from typing import Any, Dict, Iterator, Optional
 from pmharness.bridge import execute_intent
 from pmharness.drivers.base import TOOL_ARGUMENT_RUNAWAY_ERROR, known_assistant_phase
 
+from .command_jobs import command_note
 from .display_rows import assistant_message_row
 from .edit_diff import edit_diff, read_text_for_diff
 from .goal_mode import reset_turn_goal_state
@@ -2169,6 +2170,9 @@ def drain_stream_queue(q: Any, accumulator: Any = None) -> Iterator[Any]:
                     goal = val.get("goal")
                     if goal:
                         data["goal"] = str(goal)
+                    note = command_note(val.get("note"))
+                    if note:
+                        data["note"] = note
                     call_id = val.get("id")
                     if call_id:
                         data["id"] = str(call_id)
@@ -3588,7 +3592,7 @@ def dispatch_local_action(
             "error": f"(plan mode: skipped {act.kind})",
         })
         session._append_action_result(
-            act, aid, f"(plan mode: skipped {act.kind})", is_native,
+            act, aid, f"(plan mode: skipped {act.kind})", is_native, ok=False,
         )
         return
 
@@ -3695,6 +3699,7 @@ def dispatch_local_action(
                 model=str(args.get("model") or ""),
                 reasoning_effort=str(args.get("reasoning_effort") or ""),
                 context=str(args.get("context") or ""),
+                project=str(args.get("project") or ""),
             )
         elif action == "message":
             res = sup.message(session, str(args.get("name") or args.get("session_id") or ""),
@@ -4065,7 +4070,7 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {
                 "id": aid, "error": error_msg, "kind": "run_command", "command": command,
             })
-            session._append_action_result(act, aid, f"(run_command {aid} failed: {error_msg})", is_native)
+            session._append_action_result(act, aid, f"(run_command {aid} failed: {error_msg})", is_native, ok=False)
             return
         # Indexing uses the same durable receipt as explicit background work.
         from harness.command_jobs import (
@@ -4649,7 +4654,7 @@ def dispatch_local_action(
             elif act.kind == "browser_click":
                 res = _browser.browser_click(bargs.get("ref") or "", session_id=browser_session_id)
             elif act.kind == "browser_type":
-                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or "", session_id=browser_session_id)
+                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or act.text or "", session_id=browser_session_id)
             elif act.kind == "browser_scroll":
                 res = _browser.browser_scroll(bargs.get("direction") or "down", session_id=browser_session_id)
             elif act.kind == "browser_back":
