@@ -1034,7 +1034,7 @@ class CompactionContextMixin:
         from .compaction_residual import _PATH_RE as path_re
 
         error_re = re.compile(
-            r"(?im)^(?:\s*(?:error|exception|failed|traceback|fatal)[:\s].+)$"
+            r"(?im)^(?:[ \t]*(?:error|exception|failed|traceback|fatal)[: \t].+)$"
         )
         paths: list[str] = []
         errors: list[str] = []
