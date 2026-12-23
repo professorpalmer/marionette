@@ -1031,6 +1031,8 @@ def test_consume_sse_event_lines_are_not_keepalives():
 def test_consume_sse_comment_keepalives_with_no_event_still_stop_the_read():
     lines = _sse_event(
         '{"type":"response.output_item.added","output_index":0,"item":{"id":"m_1","type":"message"}}'
+    ) + _sse_event(
+        '{"type":"response.output_text.done","output_index":0,"item_id":"m_1","text":"x"}'
     ) + [b": keepalive\n"] * 12 + _sse_event(
         '{"type":"response.completed","response":{"status":"completed"}}'
     )

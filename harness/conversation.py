@@ -2562,7 +2562,21 @@ class ConversationalSession(
         }
 
     def clear_rewind_stash(self) -> None:
+        """Forget the turns that a rewind took away. The new turn is in their place.
+
+        Their checkpoints stay in the list, but no longer belong to a turn: a
+        later edit of the new message must not restore the files of the old one.
+        """
+        if getattr(self, "_rewind_stash", None) is None:
+            return
         self._rewind_stash = None
+        try:
+            store = self._checkpoint_store_for_repo()
+            ordinal = self._current_user_ordinal()
+            if store is not None and ordinal is not None:
+                store.forget_turns_from(ordinal, session_id=self.harness_session_id or None)
+        except Exception:
+            pass
 
     def _render_history(self) -> str:
         """Flatten transcript into a single prompt for completion-style drivers."""

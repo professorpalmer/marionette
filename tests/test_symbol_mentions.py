@@ -221,6 +221,13 @@ _OUTSIDE_HIT = {
             id="empty_hits",
         ),
         pytest.param(
+            "private_func", True, {"return_value": {"ok": True, "stdout": json.dumps([{"node": {
+                "name": "private_func", "filePath": "secrets/keys.py", "startLine": 1, "endLine": 1,
+            }}])}},
+            ["--- Symbol: private_func ---", "... skipped:", "blocked for security"],
+            id="privacy",
+        ),
+        pytest.param(
             "NotReadyYet", False, None,
             ["--- Symbol: NotReadyYet ---", "... skipped:", "not ready"],
             id="not_ready",
@@ -239,6 +246,10 @@ def test_at_symbol_miss_honesty(owned_server, monkeypatch, symbol, ready, query_
     with tempfile.TemporaryDirectory() as tmpdir:
         real_tmp = os.path.realpath(tmpdir)
         srv._cfg.repo = real_tmp
+        monkeypatch.setenv("MARIONETTE_FORBIDDEN_PATTERNS", json.dumps(["secrets/"]))
+        os.makedirs(os.path.join(real_tmp, "secrets"))
+        with open(os.path.join(real_tmp, "secrets", "keys.py"), "w") as f:
+            f.write("PRIVATE_BODY = 1\n")
         mock_pilot = owned_server._pilot
         monkeypatch.setattr(mock_pilot, "send", MagicMock())
         monkeypatch.setattr(mock_pilot, "drain_swarm_results", MagicMock())
@@ -276,6 +287,7 @@ def test_at_symbol_miss_honesty(owned_server, monkeypatch, symbol, ready, query_
                 assert "Referenced symbols:" in sent_msg
                 for text in expected:
                     assert text in sent_msg
+                assert "PRIVATE_BODY" not in sent_msg
             finally:
                 httpd.shutdown()
 

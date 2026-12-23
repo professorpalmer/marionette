@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -15,6 +16,42 @@ from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args
 logger = logging.getLogger("pmharness.checkpoints")
 
 CHECKPOINT_GIT_TIMEOUT = 30
+RECENT_LIMIT = 50
+STORED_LIMIT = 500
+
+# One writer at a time for the metadata files of this process.
+_META_LOCK = threading.RLock()
+
+
+def _shown(name: str) -> str:
+    """A file name of git as text that JSON can hold."""
+    return os.fsencode(name).decode("utf-8", "replace")
+
+
+def _turn_key(checkpoint: dict[str, Any]) -> Optional[tuple[str, int]]:
+    """The session and user turn of a checkpoint, or None for a plain one."""
+    ordinal = checkpoint.get("user_ordinal")
+    if isinstance(ordinal, bool) or not isinstance(ordinal, int):
+        return None
+    return str(checkpoint.get("session_id") or ""), ordinal
+
+
+def _pruned(checkpoints: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The newest checkpoints, and the first one of each user turn.
+
+    "Edit message" needs the first one: a later one of the same turn already
+    has the edits of that turn.
+    """
+    first_new = len(checkpoints) - RECENT_LIMIT
+    seen = set()
+    kept = []
+    for i, checkpoint in enumerate(checkpoints):
+        key = _turn_key(checkpoint)
+        first_of_turn = key is not None and key not in seen
+        seen.add(key)
+        if i >= first_new or first_of_turn:
+            kept.append(checkpoint)
+    return kept[-STORED_LIMIT:]
 
 
 def _within(base: str, target: str) -> bool:
@@ -135,17 +172,6 @@ class CheckpointStore:
             return None
 
         try:
-            # Get git directory (handles worktrees correctly)
-            git_dir_res = subprocess.run(
-                ["git", *git_extra_args(), "rev-parse", "--git-dir"],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            git_dir = os.path.abspath(os.path.join(self.repo, git_dir_res.stdout.strip()))
-
             # Verify if HEAD exists
             head_res = subprocess.run(
                 ["git", *git_extra_args(), "rev-parse", "--verify", "HEAD"],
@@ -156,38 +182,7 @@ class CheckpointStore:
             )
             head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
 
-            # Create a unique temp index file inside the .git directory
-            # This ensures that git is happy with the index file path and format
-            temp_index_path = os.path.join(git_dir, f"index.checkpoint.{uuid.uuid4().hex}")
-
-            env = os.environ.copy()
-            env["GIT_INDEX_FILE"] = temp_index_path
-
-            # git add -A: stage all changes (tracked, modified, untracked) into the temp index
-            subprocess.run(
-                ["git", *git_extra_args(), "add", "-A"],
-                cwd=self.repo,
-                capture_output=True,
-                env=env,
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-
-            # git write-tree: write the staged state into a new tree object
-            write_tree_res = subprocess.run(
-                ["git", *git_extra_args(), "write-tree"],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                env=env,
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            tree_sha = write_tree_res.stdout.strip()
-
-            # Safely clean up the temp index file
-            if os.path.exists(temp_index_path):
-                os.unlink(temp_index_path)
+            tree_sha = self._write_worktree_tree()
 
             # git commit-tree: create a dangling commit representing the tree
             # This is NOT on any branch, keeping HEAD/branch completely undisturbed
@@ -199,6 +194,7 @@ class CheckpointStore:
             # A fresh machine or container has no user.name/email, and
             # commit-tree then fails with exit 128. These commits stay
             # dangling and internal, so a fixed identity is enough.
+            env = os.environ.copy()
             for key, value in _CHECKPOINT_IDENTITY.items():
                 env.setdefault(key, value)
             commit_res = subprocess.run(
@@ -229,6 +225,95 @@ class CheckpointStore:
             print(f"Checkpoint error during snapshot: {e}", file=sys.stderr)
             return None
 
+    def _git_names(self, *args: str, env: Optional[dict] = None) -> list[str]:
+        """File names that a git command prints with ``-z``. Raises on an error."""
+        res = subprocess.run(
+            ["git", *git_extra_args(), *args],
+            cwd=self.repo,
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=CHECKPOINT_GIT_TIMEOUT,
+        )
+        return [os.fsdecode(name) for name in res.stdout.split(b"\0") if name]
+
+    def _write_worktree_tree(self) -> str:
+        """Write the files on disk as one git tree. The index does not change.
+
+        The tree has each tracked file and each untracked file that git does
+        not ignore. Raises on an error.
+        """
+        git_dir = subprocess.run(
+            ["git", *git_extra_args(), "rev-parse", "--git-dir"],
+            cwd=self.repo,
+            capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+            check=True,
+            timeout=CHECKPOINT_GIT_TIMEOUT,
+        ).stdout.strip()
+        # The temp index is inside the .git directory, so git accepts its path.
+        index_path = os.path.join(
+            os.path.abspath(os.path.join(self.repo, git_dir)),
+            f"index.checkpoint.{uuid.uuid4().hex}",
+        )
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = index_path
+        # `add` in an empty index skips a tracked file that .gitignore matches.
+        tracked_ignored = self._git_names("ls-files", "-z", "-c", "-i", "--exclude-standard", "--", ":/")
+        try:
+            subprocess.run(
+                ["git", *git_extra_args(), "add", "-A"],
+                cwd=self.repo,
+                capture_output=True,
+                env=env,
+                check=True,
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            )
+            if tracked_ignored:
+                subprocess.run(
+                    ["git", *git_extra_args(), "update-index", "--add", "--remove", "-z", "--stdin"],
+                    cwd=self.repo,
+                    input=b"\0".join(os.fsencode(name) for name in tracked_ignored) + b"\0",
+                    capture_output=True,
+                    env=env,
+                    check=True,
+                    timeout=CHECKPOINT_GIT_TIMEOUT,
+                )
+            return subprocess.run(
+                ["git", *git_extra_args(), "write-tree"],
+                cwd=self.repo,
+                capture_output=True,
+                text=True, encoding="utf-8", errors="replace",
+                env=env,
+                check=True,
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            ).stdout.strip()
+        finally:
+            try:
+                os.unlink(index_path)
+            except OSError:
+                pass
+
+    def forget_turns_from(self, user_ordinal: int, session_id: Optional[str] = None) -> None:
+        """A new turn starts at ``user_ordinal``: older stamps at or after it are void.
+
+        They come from turns that an edited message replaced. The checkpoints
+        stay in the list as plain restore points.
+        """
+        if not self._enabled:
+            return
+        sid = self._resolve_session_id(session_id) or ""
+        with _META_LOCK:
+            checkpoints = self._list_raw_checkpoints()
+            changed = False
+            for checkpoint in checkpoints:
+                key = _turn_key(checkpoint)
+                if key is not None and key[0] == sid and key[1] >= user_ordinal:
+                    del checkpoint["user_ordinal"]
+                    changed = True
+            if changed:
+                self._write_checkpoints(checkpoints)
+
     def find_rewind_checkpoint(
         self,
         user_ordinal: int,
@@ -247,30 +332,21 @@ class CheckpointStore:
            cut turn itself never mutated files)
         3. Else ``None`` (caller must keep transcript rewind and be honest that
            disk was not restored — never pretend)
+
+        Checkpoints are stored in the order in which they were made. When git
+        dropped the commit of the right one, the answer is ``None``: a later
+        one already has edits of the cut turn.
         """
         if not self._enabled or user_ordinal < 0:
             return None
 
-        at_or_after: list[dict[str, Any]] = []
-        for cp in self.list(session_id=session_id):
-            raw = cp.get("user_ordinal")
-            if isinstance(raw, bool) or not isinstance(raw, int):
-                continue
-            if raw >= user_ordinal:
-                at_or_after.append(cp)
-
-        if not at_or_after:
-            return None
-
-        exact = [cp for cp in at_or_after if cp.get("user_ordinal") == user_ordinal]
-        pool = exact or at_or_after
-        pool.sort(
-            key=lambda cp: (
-                int(cp.get("timestamp") or 0),
-                str(cp.get("id") or ""),
-            )
-        )
-        return pool[0]
+        at_or_after = [
+            cp for cp in self._session_checkpoints(session_id)
+            if (key := _turn_key(cp)) is not None and key[1] >= user_ordinal
+        ]
+        exact = [cp for cp in at_or_after if cp["user_ordinal"] == user_ordinal]
+        target = (exact or at_or_after)[:1]
+        return next(iter(self._filter_existing_commits(target)), None)
 
     def list(self, session_id: Optional[str] = None) -> list[dict[str, Any]]:
         """
@@ -282,7 +358,9 @@ class CheckpointStore:
         """
         if not self._enabled:
             return []
+        return self._filter_existing_commits(self._session_checkpoints(session_id))
 
+    def _session_checkpoints(self, session_id: Optional[str]) -> list[dict[str, Any]]:
         raw = self._list_raw_checkpoints()
         active = self._resolve_session_id(session_id)
         filtered: list[dict[str, Any]] = []
@@ -297,7 +375,38 @@ class CheckpointStore:
             # Legacy (no session_id): repo-bound via meta file — safe to show
             # alongside the active session's own checkpoints for this workspace.
             filtered.append(cp)
-        return self._filter_existing_commits(filtered)
+        return filtered
+
+    def _open_checkpoint(
+        self, checkpoint_id: str, session_id: Optional[str], expected_repo: Optional[str],
+    ) -> tuple[str, Optional[str]]:
+        """``(full commit id, None)`` when this session can use it, else ``("", error)``.
+
+        Git also takes a short id, so the id is made full before the check of
+        its session.
+        """
+        repo_err = self._repo_mismatch_error(expected_repo)
+        if repo_err:
+            return "", repo_err
+        missing = f"Checkpoint {checkpoint_id} not found in Git"
+        if not checkpoint_id or checkpoint_id.startswith("-"):
+            return "", missing
+        try:
+            res = subprocess.run(
+                ["git", *git_extra_args(), "rev-parse", "--verify", "--quiet",
+                 f"{checkpoint_id}^" + "{commit}"],
+                cwd=self.repo,
+                capture_output=True,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            )
+        except Exception as e:
+            return "", f"Failed to verify checkpoint: {e}"
+        if res.returncode != 0:
+            return "", missing
+        full_id = res.stdout.strip()
+        session_err = self._session_access_error(self._find_checkpoint(full_id), session_id)
+        return ("", session_err) if session_err else (full_id, None)
 
     def restore(
         self,
@@ -316,27 +425,9 @@ class CheckpointStore:
                 "error": "Checkpoints disabled: repository is not a git worktree",
             }
 
-        repo_err = self._repo_mismatch_error(expected_repo)
-        if repo_err:
-            return {"ok": False, "error": repo_err}
-
-        meta = self._find_checkpoint(checkpoint_id)
-        session_err = self._session_access_error(meta, session_id)
-        if session_err:
-            return {"ok": False, "error": session_err}
-
-        # Verify target checkpoint exists
-        try:
-            chk_res = subprocess.run(
-                ["git", *git_extra_args(), "cat-file", "-e", f"{checkpoint_id}^" + "{commit}"],
-                cwd=self.repo,
-                capture_output=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            if chk_res.returncode != 0:
-                return {"ok": False, "error": f"Checkpoint {checkpoint_id} not found in Git"}
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to verify checkpoint: {e}"}
+        checkpoint_id, error = self._open_checkpoint(checkpoint_id, session_id, expected_repo)
+        if error:
+            return {"ok": False, "error": error}
 
         # 1. Capture current state as auto-snapshot (for undo capability)
         active = self._resolve_session_id(session_id)
@@ -357,7 +448,9 @@ class CheckpointStore:
             # 3. Delete files created since the checkpoint (untracked/new)
             to_delete = current_files - checkpoint_files
             for f_rel in to_delete:
-                abs_path = os.path.realpath(os.path.join(self.repo, f_rel))
+                # The parent only: the file can be a link, and its target stays.
+                parent, name = os.path.split(os.path.join(self.repo, f_rel))
+                abs_path = os.path.join(os.path.realpath(parent), name)
                 # Security: realpath-confinement check to prevent escaping repo
                 if _within(self.repo, abs_path):
                     if os.path.isfile(abs_path) or os.path.islink(abs_path):
@@ -367,20 +460,23 @@ class CheckpointStore:
                         except Exception:
                             pass
 
-            # 4. Git checkout files from the checkpoint commit directly to worktree
-            # Use git checkout <checkpoint_id> -- .
-            checkout_res = subprocess.run(
-                ["git", *git_extra_args(), "checkout", checkpoint_id, "--", "."],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            if checkout_res.returncode != 0:
-                return {
-                    "ok": False,
-                    "error": f"Git checkout failed during restore: {checkout_res.stderr.strip()}",
-                }
+            # 4. Git checkout files from the checkpoint commit directly to worktree.
+            # A checkpoint with no files has nothing to check out, and git
+            # calls that an error.
+            if checkpoint_files:
+                checkout_res = subprocess.run(
+                    ["git", *git_extra_args(), "checkout", checkpoint_id, "--", "."],
+                    cwd=self.repo,
+                    capture_output=True,
+                    text=True, encoding="utf-8", errors="replace",
+                    timeout=CHECKPOINT_GIT_TIMEOUT,
+                )
+                if checkout_res.returncode != 0:
+                    return {
+                        "ok": False,
+                        "error": f"Git checkout failed during restore: {checkout_res.stderr.strip()}",
+                        "auto_snapshot_id": auto_snapshot_id,
+                    }
 
             # 5. Reset the index so that restored modifications are unstaged relative to HEAD
             subprocess.run(
@@ -392,12 +488,16 @@ class CheckpointStore:
 
             return {
                 "ok": True,
-                "restored_files": list(checkpoint_files),
+                "restored_files": sorted(_shown(name) for name in checkpoint_files),
                 "auto_snapshot_id": auto_snapshot_id,
             }
 
         except Exception as e:
-            return {"ok": False, "error": f"Restore failed with error: {e}"}
+            return {
+                "ok": False,
+                "error": f"Restore failed with error: {e}",
+                "auto_snapshot_id": auto_snapshot_id,
+            }
 
     def diff(
         self,
@@ -414,71 +514,28 @@ class CheckpointStore:
                 "error": "Checkpoints disabled: repository is not a git worktree",
             }
 
-        repo_err = self._repo_mismatch_error(expected_repo)
-        if repo_err:
-            return {"ok": False, "error": repo_err}
-
-        meta = self._find_checkpoint(checkpoint_id)
-        session_err = self._session_access_error(meta, session_id)
-        if session_err:
-            return {"ok": False, "error": session_err}
-
-        # Verify target checkpoint exists
-        try:
-            chk_res = subprocess.run(
-                ["git", *git_extra_args(), "cat-file", "-e", f"{checkpoint_id}^" + "{commit}"],
-                cwd=self.repo,
-                capture_output=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            if chk_res.returncode != 0:
-                return {"ok": False, "error": f"Checkpoint {checkpoint_id} not found in Git"}
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to verify checkpoint: {e}"}
+        checkpoint_id, error = self._open_checkpoint(checkpoint_id, session_id, expected_repo)
+        if error:
+            return {"ok": False, "error": error}
 
         try:
-            # Get checkpoint files
-            checkpoint_files = set(self._ls_files(checkpoint_id))
-            
-            # Get current files (tracked and untracked, excluding ignored)
-            current_files = set(self._ls_current_files())
-
-            # Files added on restore: existed in checkpoint but not now
-            added_files = sorted(list(checkpoint_files - current_files))
-            
-            # Files removed on restore: exist now but not in checkpoint
-            removed_files = sorted(list(current_files - checkpoint_files))
-
-            # Modified files: exist in both but are modified (we can detect this from git status/diff or by comparing them)
-            diff_names_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", "--name-only", checkpoint_id, "--", "."],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            modified_candidates = set()
-            if diff_names_res.returncode == 0:
-                modified_candidates = {line.strip() for line in diff_names_res.stdout.splitlines() if line.strip()}
-            
-            # Keep only those that are in both sets
-            modified_files = sorted(list(modified_candidates & checkpoint_files & current_files))
-
-            # Build the files list
-            files_list = []
-            for f in added_files:
-                files_list.append({"path": f, "status": "added"})
-            for f in removed_files:
-                files_list.append({"path": f, "status": "removed"})
-            for f in modified_files:
-                files_list.append({"path": f, "status": "modified"})
-
-            # Sort files list by path
+            # Two trees, so an untracked file compares by its text. The status
+            # says what a restore does to the file.
+            now = self._write_worktree_tree()
+            fields = iter(self._git_names(
+                "diff", *GIT_DIFF_CONTENT_ARGS, "--name-status", "-z", "--no-renames",
+                "--relative", checkpoint_id, now,
+            ))
+            restores_as = {"D": "added", "A": "removed"}
+            files_list = [
+                {"path": _shown(name), "status": restores_as.get(status[:1], "modified")}
+                for status, name in zip(fields, fields)
+            ]
             files_list.sort(key=lambda x: x["path"])
 
-            # Run git diff <checkpoint_sha> -- .
             diff_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", *GIT_DIFF_CONTENT_ARGS, checkpoint_id, "--", "."],
+                ["git", *git_extra_args(), "-c", "core.quotePath=false", "diff",
+                 *GIT_DIFF_CONTENT_ARGS, "--relative", checkpoint_id, now],
                 cwd=self.repo,
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
@@ -554,9 +611,6 @@ class CheckpointStore:
         if not self._meta_dir or not self._meta_file:
             return
         try:
-            self._meta_dir.mkdir(parents=True, exist_ok=True)
-            checkpoints = self._list_raw_checkpoints()
-
             entry: dict[str, Any] = {
                 "id": commit_sha,
                 "label": label,
@@ -570,48 +624,25 @@ class CheckpointStore:
                 entry["session_id"] = sid
             if isinstance(user_ordinal, int) and not isinstance(user_ordinal, bool) and user_ordinal >= 0:
                 entry["user_ordinal"] = user_ordinal
-            checkpoints.append(entry)
-
-            if len(checkpoints) > 50:
-                checkpoints = checkpoints[-50:]
-
-            temp_file = str(self._meta_file) + ".tmp"
-            with open(temp_file, "w", encoding="utf-8", newline="\n") as f:
-                json.dump(checkpoints, f, indent=2)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_file, self._meta_file)
+            with _META_LOCK:
+                self._write_checkpoints(_pruned([*self._list_raw_checkpoints(), entry]))
         except Exception as e:
             import sys
             print(f"Checkpoint error saving metadata: {e}", file=sys.stderr)
 
-    def _ls_files(self, commit_sha: str) -> list[str]:
-        try:
-            res = subprocess.run(
-                ["git", *git_extra_args(), "ls-tree", "-r", "--name-only", commit_sha],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            return [line.strip() for line in res.stdout.splitlines() if line.strip()]
-        except Exception:
-            return []
+    def _write_checkpoints(self, checkpoints: list[dict[str, Any]]) -> None:
+        self._meta_dir.mkdir(parents=True, exist_ok=True)
+        temp_file = str(self._meta_file) + ".tmp"
+        with open(temp_file, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(checkpoints, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_file, self._meta_file)
 
-    def _ls_current_files(self) -> list[str]:
-        try:
-            res = subprocess.run(
-                ["git", *git_extra_args(), "ls-files", "-c", "-o", "--exclude-standard"],
-                cwd=self.repo,
-                capture_output=True,
-                text=True, encoding="utf-8", errors="replace",
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            return [line.strip() for line in res.stdout.splitlines() if line.strip()]
-        except Exception:
-            return []
+    def _ls_files(self, commit_sha: str) -> list[str]:
+        """Files of a checkpoint in this workspace. Raises on an error: a
+        restore deletes each file that is not in this list."""
+        return self._git_names("ls-tree", "-r", "-z", "--name-only", commit_sha)
 
     def _remove_empty_dirs(self, file_path: str) -> None:
         parent = os.path.dirname(file_path)

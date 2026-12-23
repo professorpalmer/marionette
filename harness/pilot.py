@@ -633,7 +633,7 @@ def from_wire(
     """
     raw = raw if isinstance(raw, dict) else {}
     arguments = raw.get("arguments") if "arguments" in raw else raw.get("args")
-    if arguments is None:
+    if arguments is None or (not isinstance(arguments, dict) and "kind" not in raw):
         # Native tool args ARE the argument object; keep a copy for lsp/hash_edit/etc.
         arguments = dict(raw) if raw else {}
     if not isinstance(arguments, dict):
@@ -2834,7 +2834,10 @@ def _tool_name_to_action(name: str, args: dict, tool_call_id: str = "") -> Pilot
         args = {}
     if name.startswith("mcp_"):
         tool = _parse_mcp_wire_name(name)
-        return from_wire("call_mcp", args, tool_call_id=tool_call_id, tool=tool)
+        act = from_wire("call_mcp", args, tool_call_id=tool_call_id, tool=tool)
+        # A field of the tool can have the name "arguments" or "args".
+        act.arguments = dict(args)
+        return act
     if name in VALID_ACTION_KINDS:
         return from_wire(name, args, tool_call_id=tool_call_id)
     raise PilotError(f"unknown native tool name: {name}")

@@ -12,6 +12,7 @@ as provider workers.
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
 from functools import wraps
 import time
 import uuid
@@ -404,6 +405,17 @@ def start_command_batch(
     )
     refreshed = lookup_command_batch(session, batch_id) or batch
     return build_batch_pending_receipt(refreshed)
+
+
+def cancel_session_batches(session: Any) -> None:
+    """Cancel each open batch of a session that is going away."""
+    with getattr(session, "_local_jobs_lock", None) or nullcontext():
+        open_ids = [
+            job_id for job_id, row in (getattr(session, "_local_jobs", None) or {}).items()
+            if (row.get("job_kind") == COMMAND_BATCH_KIND or row.get("role") == COMMAND_BATCH_ROLE)
+            and row.get("status") not in COMMAND_TERMINAL_STATES]
+    for batch_id in open_ids:
+        cancel_command_batch(session, batch_id)
 
 
 def cancel_command_batch(session: Any, batch_id: str) -> bool:

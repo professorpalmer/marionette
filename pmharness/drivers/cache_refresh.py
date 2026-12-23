@@ -48,11 +48,18 @@ def _markers(value):
             yield from _markers(child)
 
 
+def _is_tool_data(key: str, value) -> bool:
+    """Tool arguments and tool schemas are data. A "type" in them names no content block."""
+    # The "input" of a request is a list or a text, and of a tool call an object.
+    return (key in ("arguments", "args", "parameters", "input_schema", "inputSchema")
+            or key == "input" and isinstance(value, dict))
+
+
 def _text_only(value) -> bool:
     if isinstance(value, dict):
-        if value.get("type") in {"image", "image_url", "input_image", "input_audio", "document", "input_file"}:
+        if value.get("type") in ("image", "image_url", "input_image", "input_audio", "document", "input_file"):
             return False
-        return all(_text_only(v) for v in value.values())
+        return all(_is_tool_data(k, v) or _text_only(v) for k, v in value.items())
     if isinstance(value, list):
         return all(_text_only(v) for v in value)
     return True
@@ -153,6 +160,7 @@ def _cached_tokens(provider: str, usage: dict) -> Optional[int]:
 class CacheRefreshDriver:
     """Driver seam: capture a successful request and replay it once, capped."""
     _cache_snapshot: Optional[CacheSnapshot] = None
+    _cache_parent: Optional["CacheRefreshDriver"] = None
 
     def init_cache_refresh(self):
         self._cache_gate = threading.Lock()
@@ -167,16 +175,18 @@ class CacheRefreshDriver:
         ttl = 0
         guaranteed = True
         if provider == "anthropic":
-            if endpoint != "https://api.anthropic.com/v1" or model not in ANTHROPIC_MODELS:
+            if endpoint != "https://api.anthropic.com/v1":
                 reason = "Keep warm requires a known Anthropic endpoint and model."
-            elif body.get("thinking", {}).get("type") in {"enabled", "adaptive"}:
-                reason = "Thinking requires a larger output budget; minimal refresh is unsupported."
             else:
                 markers = list(_markers(body))
                 if not markers or any(m.get("type") != "ephemeral" or m.get("ttl", "5m") not in {"5m", "1h"} for m in markers):
                     reason = "No accepted cache lifetime in the request."
                 else:
                     ttl = min(3600 if m.get("ttl") == "1h" else 300 for m in markers)
+                if model not in ANTHROPIC_MODELS:
+                    reason = "Keep warm requires a known Anthropic endpoint and model."
+                elif body.get("thinking", {}).get("type") in {"enabled", "adaptive"}:
+                    reason = "Thinking requires a larger output budget; minimal refresh is unsupported."
         elif provider == "responses":
             if getattr(self, "chatgpt_backend", False):
                 reason = "ChatGPT Codex has no accepted hard output cap; keep warm is unsupported."
@@ -197,11 +207,16 @@ class CacheRefreshDriver:
             t.get("type", "function") != "function" for t in body.get("tools", [])
         )):
             reason = "This request has charges outside the bounded text refresh capability."
-        self._cache_snapshot = CacheSnapshot(
+        snapshot = CacheSnapshot(
             provider, endpoint, model, json.dumps(body, ensure_ascii=False).encode("utf-8"),
             tuple(headers.items()), started, ttl, guaranteed, reason,
             _cached_tokens(provider, usage or {}),
         )
+        self._cache_snapshot = snapshot
+        # A frozen turn runs on a copy of the session driver. The session asks
+        # its own driver how warm the cache is.
+        if self._cache_parent is not None:
+            self._cache_parent._cache_snapshot = snapshot
 
     def cache_snapshot(self) -> Optional[CacheSnapshot]:
         snapshot = self._cache_snapshot

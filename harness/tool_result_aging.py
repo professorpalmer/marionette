@@ -155,7 +155,7 @@ def cache_is_cold(session: Any, now: float) -> bool:
             snapshot = snapshot_fn()
             if snapshot is None:
                 return True
-            if not snapshot.reason:
+            if snapshot.ttl_seconds:
                 return now >= float(snapshot.started) + float(snapshot.ttl_seconds)
         return now - float(last) >= DEFAULT_CACHE_TTL_SECONDS
     except Exception:

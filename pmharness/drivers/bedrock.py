@@ -240,23 +240,26 @@ class BedrockDriver:
             extra["max_tokens"] = self.max_tokens
         if self.send_temperature and self.temperature is not None:
             extra["temperature"] = self.temperature
-        # Claude-on-Bedrock extended thinking (same effort knob as Codex/Anthropic).
+        # Claude-on-Bedrock thinking (same effort knob as Codex/Anthropic).
         # Forwarded via Puppetmaster build_converse_body when present; also
         # stamped post-build in _chat_stream_converse for older PM installs.
         try:
             from harness.reasoning_effort import (
+                anthropic_refuses_temperature,
                 anthropic_thinking_budget,
-                model_supports_anthropic_thinking,
+                anthropic_thinking_fields,
             )
-            if model_supports_anthropic_thinking(self.model):
-                budget = anthropic_thinking_budget()
-                if budget is not None and budget > 0:
-                    if "max_tokens" in extra and int(extra["max_tokens"]) <= budget:
-                        extra["max_tokens"] = budget + 1024
-                    extra["additionalModelRequestFields"] = {
-                        "thinking": {"type": "enabled", "budget_tokens": int(budget)},
-                    }
-                    extra.pop("temperature", None)
+
+            if anthropic_refuses_temperature(self.model):
+                extra.pop("temperature", None)
+            fields = anthropic_thinking_fields(self.model)
+            if fields:
+                extra["additionalModelRequestFields"] = fields
+                extra.pop("temperature", None)
+            if fields.get("thinking", {}).get("type") in ("enabled", "adaptive"):
+                budget = anthropic_thinking_budget() or 0
+                if "max_tokens" in extra and int(extra["max_tokens"]) <= budget:
+                    extra["max_tokens"] = budget + 1024
         except Exception:
             pass
         return extra
@@ -270,17 +273,13 @@ class BedrockDriver:
         if not isinstance(body, dict):
             return body
         try:
-            from harness.reasoning_effort import (
-                anthropic_thinking_budget,
-                model_supports_anthropic_thinking,
-            )
-            if not model_supports_anthropic_thinking(self.model):
-                return body
-            budget = anthropic_thinking_budget()
-            if budget is None or budget <= 0:
+            from harness.reasoning_effort import anthropic_thinking_fields
+
+            thinking = anthropic_thinking_fields(self.model)
+            if not thinking:
                 return body
             fields = dict(body.get("additionalModelRequestFields") or {})
-            fields["thinking"] = {"type": "enabled", "budget_tokens": int(budget)}
+            fields.update(thinking)
             body["additionalModelRequestFields"] = fields
             # Thinking rejects custom temperature.
             cfg = body.get("inferenceConfig")

@@ -122,6 +122,17 @@ class _BodyBoundary:
 _OUTPUT_CAP_FIELDS = ('max_tokens', 'max_completion_tokens')
 
 
+def _allow_no_thinking(boundary):
+    """The Claude driver can send a request again with no thinking history."""
+    from pmharness.drivers.anthropic import without_thinking
+
+    body = json.loads(boundary.payload)
+    plain = without_thinking(body)
+    if plain != body:
+        boundary.fallbacks.append(_BodyBoundary(plain))
+    return boundary
+
+
 def _lower_output_cap_only(actual, payload):
     """The same body with a lower output cap (credit-limited 402 resend)."""
     sent, frozen = json.loads(actual), json.loads(payload)
@@ -195,6 +206,7 @@ def _prepare_boundary(method, value, kwargs):
     # Preserve transport/client references and resolve credentials at send time.
     # Only the generation body is serialized; no auth headers enter the snapshot.
     driver = copy(owner)
+    driver._cache_parent = owner
     comparison_value = json.loads(canonical_bytes(value))
     if type(owner) is OpenAICompatDriver:
         # A shallow driver copy must not retain mutable request settings. Length
@@ -211,6 +223,8 @@ def _prepare_boundary(method, value, kwargs):
         if type(owner) is AnthropicDriver and name == 'chat_stream':
             body['stream'] = True
     boundary = _BodyBoundary(body)
+    if type(owner) is AnthropicDriver:
+        _allow_no_thinking(boundary)
     if type(owner) is OpenAICompatDriver and name == 'chat':
         _allow_reasoning_fallback(boundary)
     if type(owner) is OpenAICompatDriver and name == 'chat_stream':
@@ -272,7 +286,7 @@ def _prepare_boundary(method, value, kwargs):
             elif _is_length_continuation(comparison_value, messages, LENGTH_CONTINUE_PROMPT):
                 body = _build_from_detached_inputs(original_builder, *a, **kw)
                 body['stream'] = True
-                selected = _BodyBoundary(body)
+                selected = _allow_no_thinking(_BodyBoundary(body))
                 boundary.continuations.append(selected)
             else:
                 raise ValueError('frozen request rejected unexpected message mutation')

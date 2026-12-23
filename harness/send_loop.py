@@ -1207,7 +1207,7 @@ class SendLoopMixin:
             return ""
         from harness.context_budget import truncate_bytes
         try:
-            cmd = module_argv(sys.executable, "puppetmaster", "codegraph", "search", query)
+            cmd = module_argv(sys.executable, "puppetmaster", "codegraph", "search", "--", query)
             p = subprocess.run(
                 cmd,
                 cwd=repo,
@@ -1436,6 +1436,8 @@ class SendLoopMixin:
                 from .input_receipts import user_display_row
                 if not own_prompt:
                     self._display_transcript.append(user_display_row(self, sent_message, input_id))
+                    # A new message replaces the turns that an edit took away.
+                    self.clear_rewind_stash()
                 if input_id:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):

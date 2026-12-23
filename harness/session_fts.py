@@ -664,20 +664,13 @@ def remove_session_from_index(state_dir: str, session_id: str) -> bool:
     try:
         conn = _connect(state_dir)
         try:
-            conn.execute(
-                "DELETE FROM session_chunks WHERE session_id = ?",
-                (sid,),
-            )
-            if _table_exists(conn, "session_previews"):
-                conn.execute(
-                    "DELETE FROM session_previews WHERE session_id = ?",
-                    (sid,),
-                )
-            if _table_exists(conn, "artifact_headlines"):
-                conn.execute(
-                    "DELETE FROM artifact_headlines WHERE session_id = ?",
-                    (sid,),
-                )
+            # The freed pages get zeros, so the text does not stay in the file.
+            conn.execute("PRAGMA secure_delete = ON")
+            for table in ("session_chunks", "session_previews", "artifact_headlines"):
+                if _table_exists(conn, table):
+                    conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (sid,))
+                    # A delete keeps the words in the index until a merge.
+                    conn.execute(f"INSERT INTO {table}({table}) VALUES ('optimize')")
             conn.commit()
         finally:
             conn.close()

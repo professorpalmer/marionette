@@ -246,9 +246,18 @@ def _drop_runner(sid: str, svc: SessionServices, diag_key: str) -> None:
             runner.interrupt()
         except Exception as e:
             svc.diag(f"{diag_key}_interrupt", e)
+    # A batch starts its next command when one ends, so it stops first.
+    from ..command_batches import cancel_session_batches
+    try:
+        cancel_session_batches(runner)
+    except Exception as e:
+        svc.diag(f"{diag_key}_batches", e)
     # A background command has no owner now, and no pane can stop it.
     from ..command_live import stop_session_commands
-    stop_session_commands(sid)
+    try:
+        stop_session_commands(sid)
+    except Exception as e:
+        svc.diag(f"{diag_key}_commands", e)
     try:
         svc.runners.drop(sid)
     except Exception as e:

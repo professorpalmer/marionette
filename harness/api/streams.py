@@ -657,6 +657,13 @@ def stream_chat(
                             )
                         )
                         continue
+                    from ..privacy_paths import refuse_path
+                    state_dir = getattr(turn_pilot, "state_dir", None)
+                    denied = (refuse_path(file_path, state_dir=state_dir)
+                              or refuse_path(sym_full_real, state_dir=state_dir))
+                    if denied:
+                        resolved_symbols.append(format_symbol_mention_skip(name, reason=denied))
+                        continue
                     try:
                         with open(sym_full_real, "r", encoding="utf-8", errors="replace") as f:
                             lines = f.readlines()

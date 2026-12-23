@@ -186,6 +186,10 @@ _POST_ANSWER_KEEPALIVE_LIMIT = 3
 _NON_CHATGPT_IDLE_SLICE_SECONDS = 2.0
 _NON_CHATGPT_IDLE_MAX_SECONDS = 20.0
 _NON_CHATGPT_IDLE_KEEPALIVE_LIMIT = 8
+# A pause inside an item that the host did not close yet is a slow model, not
+# the end of the reply. A reasoning item can be silent for its whole length.
+_OPEN_ITEM_IDLE_SECONDS = 120.0
+_OPEN_REASONING_IDLE_SECONDS = 300.0
 _INCOMPLETE_ANSWER_SUFFIXES = (":", ",", ";", "—", "–", "-", "/", "(", "[", "{")
 _CONTENT_FILTER_MSG = (
     "Model declined to respond (content filter). Try rephrasing the request "
@@ -878,6 +882,8 @@ def _consume_codex_sse(
     last_meaningful = 0.0
     keepalive_streak = 0
     go_idle_armed = False
+    go_idle_seconds = 0.0
+    open_items: List[Tuple[Any, Any, str]] = []
 
     def _finish_tool_free_answer():
         nonlocal saw_terminal, terminal_status
@@ -918,26 +924,55 @@ def _consume_codex_sse(
             return True
         return False
 
+    def _track_open_items(kind, event):
+        """Follow which output items the host opened and did not close."""
+        item = event.get("item") if isinstance(event.get("item"), dict) else {}
+        item_id = item.get("id") or event.get("item_id")
+        index = event.get("output_index", item.get("output_index"))
+        if kind == "response.output_item.added":
+            open_items.append((item_id, index, str(item.get("type") or "")))
+        elif kind in ("response.output_item.done", "response.output_text.done",
+                      "response.function_call_arguments.done"):
+            open_items[:] = [
+                row for row in open_items
+                if not ((item_id and row[0] == item_id)
+                        or (index is not None and row[1] == index)
+                        or (not item_id and index is None))]
+
+    def _go_idle_limit():
+        """Seconds of silence that end the reply of a Go/OpenAI host."""
+        if any("reasoning" in row[2] for row in open_items):
+            return _OPEN_REASONING_IDLE_SECONDS
+        if open_items:
+            return _OPEN_ITEM_IDLE_SECONDS
+        if answer_item_done and not has_tool_calls:
+            return _NON_CHATGPT_IDLE_SLICE_SECONDS
+        return _NON_CHATGPT_IDLE_MAX_SECONDS
+
+    def _arm_go_idle():
+        nonlocal go_idle_seconds
+        limit = _go_idle_limit()
+        if limit != go_idle_seconds:
+            go_idle_seconds = limit
+            _arm_post_answer_idle_timeout(resp_fp, limit)
+
     def _begin_non_chatgpt_idle_watch():
-        """Arm a short read timeout after Go/OpenAI activity. Never forges completed."""
+        """Arm a read timeout after Go/OpenAI activity. Never forges completed."""
         nonlocal go_idle_armed, last_meaningful, keepalive_streak
         if chatgpt_backend:
             return
         last_meaningful = time.monotonic()
         keepalive_streak = 0
         go_idle_armed = True
-        _arm_post_answer_idle_timeout(resp_fp, _NON_CHATGPT_IDLE_SLICE_SECONDS)
+        _arm_go_idle()
 
     def _should_finish_go_idle():
         if chatgpt_backend or not go_idle_armed:
             return False
-        if keepalive_streak >= _NON_CHATGPT_IDLE_KEEPALIVE_LIMIT:
+        if not open_items and keepalive_streak >= _NON_CHATGPT_IDLE_KEEPALIVE_LIMIT:
             return True
-        if last_meaningful and (
-            time.monotonic() - last_meaningful >= _NON_CHATGPT_IDLE_MAX_SECONDS
-        ):
-            return True
-        return False
+        limit = max(_go_idle_limit(), _NON_CHATGPT_IDLE_MAX_SECONDS)
+        return bool(last_meaningful) and time.monotonic() - last_meaningful >= limit
 
     def _begin_post_answer_drain():
         """Start the short post-answer drain. False means caller should stop."""
@@ -1034,8 +1069,10 @@ def _consume_codex_sse(
         # inside one tool call, and the reader stopped before
         # `response.completed`. The post-answer drain counts the same way.
         keepalive_streak = 0
+        _track_open_items(event_type, event)
         if go_idle_armed:
             last_meaningful = time.monotonic()
+            _arm_go_idle()
 
         if event_type == "error":
             stream_error = responses_error_text(event)

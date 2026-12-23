@@ -72,21 +72,24 @@ def _validate_upload_images(
     valid_imgs = []
     upload_dir_real = os.path.realpath(upload_dir)
     for p in images:
-        if not p:
-            continue
         if not isinstance(p, str):
             return None, (400, {'ok': False, 'code': 'input_attachment_invalid', 'error': 'Image references must be strings.'})
+        if not p:
+            continue
         if p.startswith('input:'):
             if session is None:
                 return None, (403, {'ok': False, 'code': 'input_owner_required', 'error': 'A bound session is required.'})
-            from ..input_receipts import session_input_store
-            with input_publication(session):
-                session_input_store(session).attachment(p)
+            from ..input_receipts import InputReceiptError, session_input_store
+            try:
+                with input_publication(session):
+                    session_input_store(session).attachment(p)
+            except InputReceiptError as exc:
+                return None, (409, exc.payload())
             valid_imgs.append(p)
             continue
-        real_p = os.path.realpath(p)
         try:
-            if os.path.commonpath([upload_dir_real, real_p]) == upload_dir_real:
+            real_p = os.path.realpath(p)
+            if os.path.commonpath([upload_dir_real, real_p]) == upload_dir_real and not os.path.isdir(real_p):
                 valid_imgs.append(p)
             else:
                 return None, (400, {"error": f"Invalid image path: {p}"})

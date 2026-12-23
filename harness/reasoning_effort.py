@@ -204,44 +204,102 @@ _ANTHROPIC_THINKING_BUDGETS = {
 }
 
 
-def model_supports_anthropic_thinking(model_id: str) -> bool:
-    """True for Claude opus/sonnet families that accept Messages ``thinking``."""
+# "claude-opus-5-6", "claude-sonnet-4-5-20250929", "us.anthropic.claude-opus-4-6-v1:0".
+_CLAUDE_VERSION = re.compile(
+    r"claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?")
+# "claude-3-7-sonnet-20250219", "claude-3-opus-20240229".
+_CLAUDE_OLD_VERSION = re.compile(r"claude-(\d)(?:[-.](\d))?-(opus|sonnet|haiku)")
+
+
+def _claude_version(model_id: str) -> Tuple[str, Tuple[int, int]]:
+    """``(family, (major, minor))``; ``("", (0, 0))`` when the id names no version."""
     mid = (model_id or "").strip().lower()
-    if not mid:
-        return False
-    if "haiku" in mid:
+    old = _CLAUDE_OLD_VERSION.search(mid)
+    if old is not None:
+        return old.group(3), (int(old.group(1)), int(old.group(2) or 0))
+    match = _CLAUDE_VERSION.search(mid)
+    if match is None:
+        return "", (0, 0)
+    return match.group(1), (int(match.group(2)), int(match.group(3) or 0))
+
+
+def model_supports_anthropic_thinking(model_id: str) -> bool:
+    """True for the Claude models that accept Messages ``thinking``."""
+    mid = (model_id or "").strip().lower()
+    version = _claude_version(mid)[1]
+    if version >= (4, 6):
+        return True
+    if "haiku" in mid or (0, 0) < version < (3, 7):
         return False
     # Bare ids and Bedrock profiles (e.g. us.anthropic.claude-sonnet-4-…).
     return ("opus" in mid) or ("sonnet" in mid)
 
 
 def anthropic_thinking_budget(ui_effort: object = None) -> Optional[int]:
-    """Map effort → Anthropic ``budget_tokens``, or None to omit thinking."""
+    """Map effort → thinking tokens to leave room for, or None to omit thinking."""
     level = normalize_reasoning_effort(
         ui_effort if ui_effort is not None else current_reasoning_effort()
     )
     return _ANTHROPIC_THINKING_BUDGETS.get(level)
 
 
-def apply_anthropic_thinking(body: dict, model_id: str, *, max_tokens: int) -> dict:
-    """Mutate a Messages-style body to enable extended thinking when appropriate.
+def anthropic_uses_thinking_budget(model_id: str) -> bool:
+    """True when the current effort goes out as ``budget_tokens`` (before Claude 4.6)."""
+    return (model_supports_anthropic_thinking(model_id)
+            and _claude_version(model_id)[1] < (4, 6)
+            and anthropic_thinking_budget() is not None)
 
-    Ensures ``max_tokens`` is strictly greater than ``budget_tokens`` (Anthropic
-    requirement). Returns the same dict for chaining.
+
+def anthropic_thinking_fields(model_id: str) -> dict:
+    """The request fields that carry the current effort to a Claude model.
+
+    Claude 4.6 and later think adaptively and take the depth from
+    ``output_config.effort``. Most of them refuse ``budget_tokens``. Older
+    models know only ``budget_tokens``.
+    """
+    if not model_supports_anthropic_thinking(model_id):
+        return {}
+    level = normalize_reasoning_effort(current_reasoning_effort())
+    family, version = _claude_version(model_id)
+    if version < (4, 6):
+        budget = anthropic_thinking_budget(level)
+        return {"thinking": {"type": "enabled", "budget_tokens": budget}} if budget else {}
+    if level == "none":
+        if version < (5, 0):
+            return {}  # Off is the default here.
+        if (family, version) in (("opus", (5, 0)), ("sonnet", (5, 0)), ("haiku", (5, 5))):
+            return {"thinking": {"type": "disabled"}}
+        # These models always think. Low effort is the nearest setting.
+        return {"output_config": {"effort": "low"}}
+    if level == "xhigh" and version < (4, 7):
+        level = "high"
+    # The default display is empty text on most of these models.
+    return {"thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": level}}
+
+
+def anthropic_refuses_temperature(model_id: str) -> bool:
+    """True for the models that accept only the default temperature."""
+    return _claude_version(model_id)[1] >= (4, 7)
+
+
+def apply_anthropic_thinking(body: dict, model_id: str, *, max_tokens: int) -> dict:
+    """Mutate a Messages body so that it carries the current effort.
+
+    Thinking counts toward ``max_tokens``, so a cap below the thinking room is
+    raised. Returns the same dict for chaining.
     """
     if not isinstance(body, dict):
         return body
-    if not model_supports_anthropic_thinking(model_id):
-        return body
-    budget = anthropic_thinking_budget()
-    if budget is None or budget <= 0:
-        return body
-    # Thinking budget must be below output ceiling.
-    ceiling = int(max_tokens or body.get("max_tokens") or 0)
-    if ceiling <= budget:
-        ceiling = budget + 1024
-        body["max_tokens"] = ceiling
-    body["thinking"] = {"type": "enabled", "budget_tokens": int(budget)}
-    # Extended thinking rejects non-default temperature.
-    body.pop("temperature", None)
+    if anthropic_refuses_temperature(model_id):
+        body.pop("temperature", None)
+    fields = anthropic_thinking_fields(model_id)
+    body.update(fields)
+    if fields.get("thinking", {}).get("type") in ("enabled", "adaptive"):
+        budget = anthropic_thinking_budget() or 0
+        ceiling = int(max_tokens or body.get("max_tokens") or 0)
+        if ceiling <= budget:
+            body["max_tokens"] = budget + 1024
+        # Thinking rejects a temperature that is not the default.
+        body.pop("temperature", None)
     return body
