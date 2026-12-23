@@ -258,9 +258,9 @@ describe("sealed turn (Thought rows and tool rows in stream order)", () => {
 
     // Nothing to open: the rows read top to bottom as the pilot worked.
     const order = [
-      screen.getByText("Thought 8s"),
+      screen.getByText("looking at ActionForm"),
       screen.getByText("git status"),
-      screen.getByText("Thought 2s"),
+      screen.getByText("checking status output"),
       screen.getByText("rg ActionForm"),
       finale,
     ];
@@ -349,11 +349,11 @@ describe("reasoning-only group beside prose", () => {
 
     render(<TranscriptList {...listProps(items)} />);
 
-    const thoughts = screen.getAllByText("Thought 3s");
+    const thoughts = screen.getAllByText("start with the build log");
     expect(thoughts).toHaveLength(1);
     expect(thoughts[0].closest("[data-testid='thought-fold']")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Thought 3s$/ })?.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: /^Thought 3s$/ }));
+    expect(screen.queryByRole("button", { name: /^Thought 3s/ })?.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: /^Thought 3s/ }));
     expect(screen.getByText(/start with the build log/)).toBeTruthy();
   });
 });

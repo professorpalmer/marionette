@@ -1495,11 +1495,12 @@ export default function Conversation({
         publishJumpVisibilityRef.current();
       }
     };
+    // The row that sent this grows after it. The feed is still at its end now,
+    // so the end check comes with the new height (applyFeedResizeFollow).
     const onNestedFeedUnpin = () => {
       scrollSettlingRef.current = false;
       scrollReleasedByGestureRef.current = true;
       pinnedToBottomRef.current = false;
-      publishJumpVisibilityRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!shouldUnpinOnKeyboard(e.key)) return;
@@ -1528,8 +1529,8 @@ export default function Conversation({
       markUserScrollGesture();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    // Capture phase: nested ThinkingBlock stops wheel bubble while scrolling
-    // inside its pane — unpin must run first or stream tokens re-yank the feed.
+    // Capture phase: a nested pane can stop the wheel event, and unpin must run
+    // first or stream tokens re-yank the feed.
     el.addEventListener("wheel", onWheel, feedWheelUnpinListenerOptions());
     el.addEventListener(FEED_UNPIN_BUBBLE_EVENT, onNestedFeedUnpin);
     el.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -1566,7 +1567,12 @@ export default function Conversation({
       releasedByGesture: scrollReleasedByGestureRef.current,
       userGestureActive: userScrollGestureRef.current,
     });
-    if (result.kind === "noop") return;
+    if (result.kind === "noop") {
+      // A released feed follows again when its end comes back into view (an
+      // open thought shuts), and shows the jump button when its end goes away.
+      publishJumpVisibilityRef.current();
+      return;
+    }
     if (result.kind === "follow") {
       programmaticScroll(() => {
         el.scrollTop = result.scrollTop;

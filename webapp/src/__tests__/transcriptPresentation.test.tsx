@@ -1,3 +1,5 @@
+import { normalizePlainTextNarration } from "../lib/plainNarration";
+import { FEED_UNPIN_BUBBLE_EVENT } from "../components/conversation/feedScroll";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { getProcessSelection, selectProcess } from "../lib/processes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +9,6 @@ import {
   clearActivityFoldPrefs,
   groupAgentActivity,
   collapseDuplicateFailedRoutingItems,
-  normalizePlainTextNarration,
   normalizeReasoningPreview,
   resolveActivityGroupOpen,
   type Item,
@@ -50,8 +51,8 @@ describe("normalizeReasoningPreview", () => {
     expect(normalizeReasoningPreview("**Plan:** check `auth.ts` next\nmore")).toBe(
       "Plan: check auth.ts next",
     );
-    expect(normalizeReasoningPreview("*Investigating* __handlers__")).toBe(
-      "Investigating handlers",
+    expect(normalizeReasoningPreview("*Investigating* __all handlers__")).toBe(
+      "Investigating all handlers",
     );
     // snake_case paths must survive (no single-underscore emphasis strip).
     expect(normalizeReasoningPreview("open auth_handlers.ts")).toBe(
@@ -74,6 +75,7 @@ describe("normalizeReasoningPreview", () => {
     const long = `${"a".repeat(200)}\nsecond line`;
     expect(normalizeReasoningPreview(long, 40)).toBe("a".repeat(40));
     expect(normalizeReasoningPreview("first\n**second**")).toBe("first");
+    expect(normalizeReasoningPreview("**Plan the\nwork** now")).toBe("Plan the");
   });
 });
 
@@ -160,10 +162,18 @@ describe("transcript presentation contract", () => {
     expect(classes).toMatch(/font-sans/);
     expect(classes).toMatch(/font-normal/);
     expect(thought.textContent || "").not.toMatch(/\*\*/);
-    // A flat Thought row is its label alone (Cursor); the body opens on click.
-    expect(thought.textContent).toBe("Thought");
+    // A shut thought is its own words; its label is only for a reader and the tooltip.
+    expect(thought.textContent).toBe("Plan: scan auth handlers");
+    expect(thought.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(thought);
-    expect(screen.getByText(/Plan: scan auth handlers/i)).toBeTruthy();
+    // The text takes the place of the line, and the arrow shuts it again.
+    expect(screen.getAllByText(/Plan: scan auth handlers/i)).toHaveLength(1);
+    const shut = screen.getByRole("button", { name: /^Thought$/ });
+    expect(shut.getAttribute("aria-expanded")).toBe("true");
+    // The same button, so a keyboard user keeps the place.
+    expect(shut).toBe(thought);
+    fireEvent.click(shut);
+    expect(screen.getByRole("button", { name: /^Thought: Plan/ }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/REASONING/i)).toBeNull();
   });
 
@@ -289,7 +299,7 @@ describe("transcript presentation contract", () => {
 
     const text = container.textContent || "";
     const userAt = text.indexOf("check billing");
-    const thoughtAt = text.indexOf("Thought");
+    const thoughtAt = text.indexOf("billing next");
     const exploredAt = text.indexOf("billing.ts");
     expect(thoughtAt).toBeGreaterThan(userAt);
     expect(exploredAt).toBeGreaterThan(thoughtAt);
@@ -321,10 +331,39 @@ describe("transcript presentation contract", () => {
     expect(document.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
     // Expanded Thought strips Markdown chrome then renders via the shared
     // Markdown linker so paths/URLs stay clickable (no inert <pre>).
-    const body = thought.closest("div")?.querySelector(".border-l-2");
+    const body = screen.getByTestId("thought-fold");
     expect(body?.textContent || "").toContain("Plan:");
     expect(body?.textContent || "").toContain("scan auth handlers");
     expect(body?.textContent || "").not.toMatch(/\*\*/);
+  });
+
+  it.each([[24, 0], [200, 1]])("a thought that opens to %i px tells the feed %i times to keep its place", (openHeight, told) => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelector("[aria-expanded='true']") ? openHeight : 24;
+    });
+    const onUnpin = vi.fn();
+    window.addEventListener(FEED_UNPIN_BUBBLE_EVENT, onUnpin);
+    render(<TranscriptList {...listProps([{ kind: "thinking", text: "look at the auth code", id: "th-grow" }])} />);
+    fireEvent.click(screen.getByRole("button", { name: /look at the auth code/ }));
+    expect(onUnpin).toHaveBeenCalledTimes(told);
+    fireEvent.click(screen.getByRole("button", { name: /^Thought$/ }));
+    expect(onUnpin).toHaveBeenCalledTimes(told);
+    window.removeEventListener(FEED_UNPIN_BUBBLE_EVENT, onUnpin);
+    height.mockRestore();
+  });
+
+  it.each([
+    ["Checking the repository first. Then the", true, "Thinking…: Checking the repository first."],
+    ["Checking the repository first.\n", true, "Thinking…: Checking the repository first."],
+    ["Checking the repository first.", false, "Thinking…: Checking the repository first."],
+    ["Checking", true, "Thinking…"],
+  ])("a thought of a running turn is its own row: %j (streams: %s)", (text, streaming, name) => {
+    render(<TranscriptList {...listProps([
+      { kind: "msg", msg: { role: "user", text: "go" } },
+      { kind: "thinking", text, id: "th-live", streaming },
+    ])} turnOpen status="thinking" />);
+    expect(screen.getAllByTestId("thought-fold")).toHaveLength(1);
+    expect(screen.getByTestId("thought-fold").querySelector("button")?.getAttribute("aria-label")).toBe(name);
   });
 
   it("isPlan narration is a top-level plain-text row above the tools of its step", () => {

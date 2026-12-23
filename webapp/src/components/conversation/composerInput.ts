@@ -62,11 +62,12 @@ export function detectComposerTrigger(
   if (val.startsWith("/") && !val.includes("\n") && cursorPosition <= val.length) {
     const spaceIdx = val.indexOf(" ");
     if (spaceIdx === -1 || cursorPosition <= spaceIdx) {
-      return { kind: "slash", query: val.slice(1) };
+      return { kind: "slash", query: val.slice(1, spaceIdx === -1 ? undefined : spaceIdx) };
     }
   }
 
-  const lastAt = val.lastIndexOf("@", cursorPosition - 1);
+  // Only an "@" before the cursor counts.
+  const lastAt = val.slice(0, cursorPosition).lastIndexOf("@");
   if (lastAt !== -1) {
     const prefix = lastAt === 0 ? "" : val[lastAt - 1];
     if (prefix === "" || /\s/.test(prefix)) {

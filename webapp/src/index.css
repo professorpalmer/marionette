@@ -927,6 +927,18 @@ body.is-row-resizing iframe {
 .transcript-fold-chrome {
   font-weight: 400;
 }
+/* The words of a shut thought: one line that fades out where it is cut. The
+   scroll timeline runs only while the line has more text than it shows, so a
+   short thought does not fade. */
+.thought-line {
+  overflow: hidden;
+  white-space: nowrap;
+  animation: thought-line-cut linear both;
+  animation-timeline: scroll(self inline);
+}
+@keyframes thought-line-cut {
+  from, to { mask-image: linear-gradient(90deg, #000 calc(100% - 3rem), transparent); }
+}
 /* Live fold text: a light band sweeps left to right across the words.
    text-fill is transparent so `color` (and currentColor) stays the base hue. */
 .fold-shimmer {

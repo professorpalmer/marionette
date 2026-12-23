@@ -111,12 +111,10 @@ import { TranscriptImage } from "./conversation/TranscriptImage";
 import { searchableRowText } from "../lib/transcriptFind";
 import {
   FEED_UNPIN_BUBBLE_EVENT,
-  nextFeedPinState,
   scrollToFeedEnd,
-  shouldStopNestedWheelBubble,
-  shouldUnpinInnerOnWheel,
-  THINKING_INNER_PIN_THRESHOLD_PX,
 } from "./conversation/feedScroll";
+import { cutText, normalizePlainTextNarration } from "../lib/plainNarration";
+import { thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
   isOccludedScrollParentSize,
@@ -3000,10 +2998,9 @@ function ActivityGroup({
     return null;
   }
 
-  // A sealed reasoning-only group would read "Thought" over a "Thought" row.
-  // The row alone is the group.
-  const reasoningOnly = !investigating
-    && thinkingItems.length > 0
+  // A group of thoughts only is its row, also while the model still thinks: a
+  // fold over it would say "Thinking" and hide what it thinks.
+  const reasoningOnly = thinkingItems.length > 0
     && actionCount === 0
     && narrationMsgs.length === 0
     && checkpointItems.length === 0
@@ -3018,10 +3015,9 @@ function ActivityGroup({
         <ThinkingBlock
           key={blockId}
           blockId={blockId}
-          text={joinThoughtFoldText(thinkingItems.map((t) => t.text))}
-          live={false}
+          text={thoughtRowText(thinkingItems)}
+          live={investigating}
           durationMs={thoughtMs > 0 ? thoughtMs : null}
-          row
         />
       </div>
     );
@@ -3078,10 +3074,9 @@ function ActivityGroup({
                 <ThinkingBlock
                   key={first.id || `${groupId}-think-${row.indexes[0]}`}
                   blockId={first.id || `${groupId}-think-${row.indexes[0]}`}
-                  text={joinThoughtFoldText(thoughts.map((t) => t.text))}
+                  text={thoughtRowText(thoughts)}
                   live={thoughts.some((t) => t.streaming)}
                   durationMs={durationMs > 0 ? durationMs : null}
-                  row
                 />
               );
             }
@@ -3122,8 +3117,7 @@ function splitFoldLabel(label: string): [string, string] {
 
 /**
  * One-line fold chrome (Cursor): "Explored 3 files, 1 search" with the verb
- * brighter than the counts, and the chevron after the text, shown on hover
- * or while open. A group of a running turn has the look of a finished one, so
+ * brighter than the counts, and the chevron after the text. A group of a running turn has the look of a finished one, so
  * nothing changes when the turn ends: the live line or the worker rows below it
  * show the motion. Only a group with no step yet ("Thinking") shimmers.
  */
@@ -3158,7 +3152,7 @@ function FoldHeader({
       <ChevronDown
         size={11}
         aria-hidden
-        className={`shrink-0 text-faint/55 transition ${open ? "opacity-100" : "-rotate-90 opacity-0 group-hover/fold:opacity-100"}`}
+        className={`shrink-0 text-faint/55 transition ${open ? "" : "-rotate-90"}`}
       />
     </button>
   );
@@ -3335,196 +3329,87 @@ function SwarmDoneFold({
  * markers so `**Plan**` / `*italic*` never leak into the Cursor-like row.
  */
 export function normalizeReasoningPreview(text: string, maxLen = 160): string {
-  const first = String(text || "").trim().split("\n", 1)[0] || "";
-  // Strip Markdown chrome for collapsed previews — keep ordinary * math/globs
-  // (2*3*4, a*b*c) and snake_case identifiers intact. Also collapse Codex
-  // `title****title` bold-glue so two headlines never leak literal asterisks.
-  const cleaned = first
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/~~([^~]+)~~/g, "$1")
-    // Left-flanking single *emphasis* only (space/start before opener).
-    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2")
-    .replace(/\*\*|__/g, "")
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return cleaned.slice(0, maxLen).trimEnd();
+  // The marks go first: a bold text can go over the line end.
+  const first = normalizePlainTextNarration(String(text || "").trim()).split("\n", 1)[0] || "";
+  const cleaned = first.replace(/\s+/g, " ").trim();
+  return cutText(cleaned, maxLen).trimEnd();
 }
 
 /**
- * Shared plain-text path for expanded Thought bodies and folded plan/progress
- * narration. Removes Markdown presentation markers while preserving line breaks
- * and ordinary text (including math/glob asterisks like 2*3*4).
+ * The text of a run of thoughts. The join trims it, so a line end shows that
+ * its last sentence is finished (`thoughtLine`).
  */
-export function normalizePlainTextNarration(text: string): string {
-  const raw = String(text || "").replace(/\r\n/g, "\n");
-  return raw
-    .split("\n")
-    .map((line) => {
-      let s = line;
-      s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1");
-      s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-      s = s.replace(/`([^`]+)`/g, "$1");
-      s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
-      s = s.replace(/__([^_]+)__/g, "$1");
-      s = s.replace(/~~([^~]+)~~/g, "$1");
-      s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2");
-      s = s.replace(/\*\*|__/g, "");
-      s = s.replace(/^#{1,6}\s+/, "");
-      return s.replace(/[ \t]+$/g, "");
-    })
-    .join("\n")
-    .replace(/^\n+/, "")
-    .replace(/\n+$/, "");
+function thoughtRowText(thoughts: { text: string; streaming?: boolean }[]): string {
+  const last = thoughts[thoughts.length - 1];
+  const finished = !last?.streaming || /\n\s*$/.test(last.text);
+  return joinThoughtFoldText(thoughts.map((t) => t.text)) + (finished ? "\n" : "");
 }
 
+/**
+ * A thought is its own words, as in Claude Code: shut, one gray line that fades
+ * out, then an arrow. Open, the whole text takes the same place. The model still
+ * writes it: "Thinking" and the newest finished sentence. Only the user opens it.
+ */
 function ThinkingBlock({
   text,
   live: liveProp,
   blockId,
   durationMs: durationMsProp,
-  row: rowProp,
 }: {
   text: string;
   live?: boolean;
   blockId: string;
   durationMs?: number | null;
-  /** Flat row inside an activity fold: "Thought 3s", no preview. */
-  row?: boolean;
 }) {
-  const row = rowProp ?? false;
   const live = liveProp ?? false;
   const durationMs = durationMsProp ?? null;
-  // Cursor/Hermes-style compression: reasoning stays a single header line
-  // by default (faint first-line preview). Expand is user-driven and sticky;
-  // live streaming must not auto-open the body. Expanded bodies strip Markdown
-  // chrome (no strong/headings for **Plan:**) then autolink paths/URLs so
-  // clicks open the right surface. Inner scroll stick-to-bottom follows new
-  // tokens only while the user stays pinned near the bottom of an expanded box.
   const [expanded, setExpanded] = useState(() => resolveThinkingExpanded(blockId));
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const thoughtRootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shutHeight = useRef<number | null>(null);
   useLayoutEffect(() => {
-    requestFeedRowRemeasure(thoughtRootRef.current);
+    const root = rootRef.current;
+    // A long thought grows down from its first line, also at the end of the chat.
+    if (expanded && root && shutHeight.current != null && root.offsetHeight > shutHeight.current) {
+      root.dispatchEvent(new CustomEvent(FEED_UNPIN_BUBBLE_EVENT, { bubbles: true }));
+    }
+    shutHeight.current = null;
+    requestFeedRowRemeasure(root);
   }, [expanded]);
-  const pinnedInnerRef = useRef(true);
-  const innerReleasedByGestureRef = useRef(false);
-  const prevInnerScrollTopRef = useRef<number | null>(null);
 
-  const notifyOuterFeedUnpin = useCallback(() => {
-    bodyRef.current?.dispatchEvent(
-      new CustomEvent(FEED_UNPIN_BUBBLE_EVENT, { bubbles: true }),
-    );
-  }, []);
+  if (!text || !text.trim()) return null;
 
-  const syncInnerPinFromScroll = useCallback(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    const wasPinned = pinnedInnerRef.current;
-    const next = nextFeedPinState({
-      wasPinned,
-      releasedByGesture: innerReleasedByGestureRef.current,
-      scrollHeight: el.scrollHeight,
-      scrollTop: el.scrollTop,
-      clientHeight: el.clientHeight,
-      prevScrollTop: prevInnerScrollTopRef.current,
-      settling: false,
-      repinPx: THINKING_INNER_PIN_THRESHOLD_PX,
-    });
-    if (wasPinned && !next.pinned) {
-      notifyOuterFeedUnpin();
-    }
-    pinnedInnerRef.current = next.pinned;
-    innerReleasedByGestureRef.current = next.releasedByGesture;
-    prevInnerScrollTopRef.current = el.scrollTop;
-  }, [notifyOuterFeedUnpin]);
-
-  useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (!el || !expanded || !live) return;
-    if (pinnedInnerRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [text, expanded, live]);
-
-  if (!text || !text.trim()) {
-    return null;
-  }
-
-  const previewRaw = normalizeReasoningPreview(text);
-  // Spoken-prose Working... must never appear as Thought chrome or preview.
-  const preview = isWorkingEllipsisFallback(previewRaw) ? "" : previewRaw;
+  const words = isWorkingEllipsisFallback(text) ? "" : thoughtLine(text, live);
   const foldLabel = thoughtFoldLabel({ live, durationMs });
+  const toggle = () => {
+    const next = !expanded;
+    __thinkingExpanded.set(blockId, next);
+    shutHeight.current = next ? rootRef.current?.offsetHeight ?? null : null;
+    setExpanded(next);
+  };
 
+  // One button for both states: it keeps the keyboard focus over a press.
   return (
-    <div className="flex flex-col w-full py-0.5 min-w-0" ref={thoughtRootRef} data-testid="thought-fold">
-      <button
-        type="button"
-        onClick={() => {
-          setExpanded((v) => {
-            const next = !v;
-            __thinkingExpanded.set(blockId, next);
-            return next;
-          });
-        }}
-        className={row
-          ? "transcript-fold-chrome group/thought flex items-center gap-1 text-faint/75 hover:text-muted transition font-sans font-normal text-ui-12 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"
-          : "transcript-fold-chrome flex items-center gap-1.5 text-faint/65 hover:text-muted/90 transition font-sans font-normal text-ui-12 text-left w-full min-w-0 select-none"}
-        aria-expanded={expanded}
-        title={expanded ? "Collapse reasoning" : "Expand reasoning"}
-      >
-        {row ? (
-          <>
-            <span className={`shrink-0 ${live ? "fold-shimmer" : ""}`}>{foldLabel}</span>
-            <ChevronRight
-              size={11}
-              aria-hidden
-              className={`shrink-0 text-faint/50 transition ${expanded ? "rotate-90 opacity-100" : "opacity-0 group-hover/thought:opacity-100"}`}
-            />
-          </>
-        ) : (
-          <>
-            {expanded ? <ChevronDown size={11} className="text-faint/55 shrink-0" /> : <ChevronRight size={11} className="text-faint/55 shrink-0" />}
-            <span className="shrink-0">{foldLabel}</span>
-            {!expanded && preview ? (
-              <span className="ml-0.5 truncate text-faint/50">{preview}</span>
-            ) : null}
-          </>
-        )}
-      </button>
-      {expanded && (
-        <div
-          ref={bodyRef}
-          onScroll={syncInnerPinFromScroll}
-          onWheel={(e) => {
-            // Keep wheel deltas inside this capped pane so the outer transcript
-            // does not steal scroll while the user reads a long live thought.
-            const el = bodyRef.current;
-            if (!el) return;
-            const atTop = el.scrollTop <= 0;
-            const atBottom =
-              el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
-            if (shouldStopNestedWheelBubble(e.deltaY, atTop, atBottom)) {
-              e.stopPropagation();
-            }
-            if (shouldUnpinInnerOnWheel(e.deltaY)) {
-              innerReleasedByGestureRef.current = true;
-              if (pinnedInnerRef.current) {
-                pinnedInnerRef.current = false;
-                notifyOuterFeedUnpin();
-              }
-            }
-          }}
-          className="mt-0.5 pl-2.5 ml-1 border-l-2 border-edge/40 overflow-y-auto overscroll-contain text-faint/85 text-ui-11 leading-[1.65] max-w-[92%] max-h-[34dvh] [&_p]:my-1 [&_p]:text-ui-11 [&_p]:leading-[1.65] [&_p]:text-faint/85"
-        >
-          <Markdown text={normalizePlainTextNarration(text)} />
+    <div className="flex items-start gap-2 w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
+      {expanded ? (
+        <div key="text" className="flex-1 min-w-0 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
+          <Markdown text={normalizePlainTextNarration(text, true)} />
         </div>
-      )}
+      ) : null}
+      <button
+        key="toggle"
+        type="button"
+        onClick={toggle}
+        aria-expanded={expanded}
+        aria-label={words && !expanded ? `${foldLabel}: ${words}` : foldLabel}
+        title={expanded ? "Collapse reasoning" : live ? undefined : foldLabel}
+        className={expanded
+          ? "group/thought shrink-0 flex h-5 w-5 items-center justify-center bg-transparent border-0 p-0 cursor-pointer"
+          : "transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"}
+      >
+        {!expanded && (live || !words) ? <span className={`shrink-0 ${live ? "fold-shimmer" : "text-muted/90"}`}>{foldLabel}</span> : null}
+        {!expanded && words ? <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{words}</span> : null}
+        <ChevronRight size={11} aria-hidden className={`shrink-0 text-faint/55 group-hover/thought:text-muted transition ${expanded ? "rotate-90" : ""}`} />
+      </button>
     </div>
   );
 }
@@ -4453,7 +4338,7 @@ function ActionCard({
           <ChevronRight
             size={11}
             aria-hidden
-            className={`text-faint/50 transition shrink-0 ${card.open ? "rotate-90 opacity-100" : "opacity-0 group-hover:opacity-100"}`}
+            className={`text-faint/50 transition shrink-0 ${card.open ? "rotate-90" : ""}`}
           />
         </div>
 
