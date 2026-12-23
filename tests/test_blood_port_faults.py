@@ -487,3 +487,50 @@ def test_the_story_of_a_summary_has_words_and_no_picture_data():
              "thunder", "pepper", "canyon", "ribbon", "saddle"]
     rows = [{"role": "user", "content": f"The {n} plan is ready for {n} review"} for n in names]
     assert compaction_vault.select_story_lines(rows + rows[:1])[-1] == rows[0]["content"]
+
+
+def test_each_advance_of_the_plan_moves_it(session):
+    session.pilot = _steps(
+        [{"kind": "todo", "arguments": {"op": "init", "items": ["a", "b", "c", "d"]}}],
+        *[[{"kind": "todo", "arguments": {"op": "advance"}}]] * 4)
+    list(session.send("go"))
+    assert "4/4" in _history(session) and "cached repeat" not in _history(session)
+
+
+def _verdicts(kind, count, between=lambda state: None, **fields):
+    from harness import pilot_guards as guards
+
+    state, out = guards.TurnGuardState(), []
+    for _ in range(count):
+        act = PilotAction(kind=kind, **fields)
+        verdict = guards.check_loop_guard(state, kind, act)
+        out.append("replay" if verdict.replay else "refuse" if verdict.suppress else "run")
+        if out[-1] != "refuse":
+            guards.record_action_execution(state, kind, act)
+        if out[-1] == "run":
+            guards.record_successful_result(state, kind, act, "ok")
+        between(state)
+    return out
+
+
+@pytest.mark.parametrize("kind", [
+    "browser_click", "browser_scroll", "computer_use", "call_mcp", "nested_session", "todo", "load_scratch"])
+def test_a_repeat_of_a_live_action_runs(kind):
+    assert _verdicts(kind, 5, arguments={"direction": "down"}) == ["run"] * 5
+
+
+@pytest.mark.parametrize("kind,fields", [
+    ("run_ipython", {"content": "check()"}), ("run_command", {"command": "pytest -q"}),
+    ("view_image", {"path": "chart.png"}), ("edit_file", {"path": "a", "old_str": "x", "new_str": "y"})])
+def test_a_repeat_after_a_change_runs_and_a_plain_repeat_does_not(kind, fields):
+    from harness.pilot_guards import record_native_workspace_mutation
+
+    assert _verdicts(kind, 4, **fields) == ["run", "replay", "refuse", "refuse"]
+    assert _verdicts(kind, 4, record_native_workspace_mutation, **fields) == ["run"] * 4
+
+
+def test_a_live_action_in_an_endless_loop_still_ends_the_turn(session):
+    session.pilot = _steps(*[[{"kind": "todo", "arguments": {"op": "view"}}]] * 30)
+    events = list(session.send("go"))
+    assert [e for e in events if e.kind == "notice" and e.data.get("kind") == "stagnation"]
+    assert 10 <= session.pilot.n <= 12

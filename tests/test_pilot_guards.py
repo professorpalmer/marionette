@@ -876,16 +876,17 @@ def test_loop_guard_never_replays_browser_observations():
     assert verdict.replay is False
 
 
-def test_browser_actions_execute_again_but_keep_repeat_cap():
-    from harness.pilot_guards import record_successful_result, LOOP_REPEAT_CAP
+def test_browser_actions_execute_again_and_the_step_limit_ends_a_loop():
+    from harness.pilot_guards import LIVE_STAGNATION_STREAK_CAP, record_successful_result, stagnation_streak_cap
+
     state = new_turn_guard_state()
     act = _Act(kind="browser_back")
-    record_action_execution(state, "browser_back", act)
-    record_successful_result(state, "browser_back", act, "went back")
-    assert not check_loop_guard(state, "browser_back", act).suppress
-    for _ in range(LOOP_REPEAT_CAP - 1):
+    for _ in range(LOOP_REPEAT_CAP + 2):
         record_action_execution(state, "browser_back", act)
-    assert check_loop_guard(state, "browser_back", act).suppress
+        record_successful_result(state, "browser_back", act, "went back")
+        assert not check_loop_guard(state, "browser_back", act).suppress
+    assert stagnation_streak_cap([act]) == LIVE_STAGNATION_STREAK_CAP
+    assert stagnation_streak_cap([act, _Act(kind="read_file")]) == stagnation_streak_cap()
 
 
 def test_loop_hard_suppresses_after_repeat_cap():

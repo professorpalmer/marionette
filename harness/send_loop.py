@@ -2015,7 +2015,7 @@ class SendLoopMixin:
                             self._stagnation_streak = 1
                         self._stagnation_last_prose = prose_key
                         self._stagnation_last_actions = action_key
-                        if self._stagnation_streak >= stagnation_streak_cap():
+                        if self._stagnation_streak >= stagnation_streak_cap(turn.actions):
                             # Heal any tool_call pairing from this assistant turn
                             # before exiting so history stays valid for the next send.
                             self._sanitize_tool_pairs(

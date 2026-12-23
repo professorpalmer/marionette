@@ -96,6 +96,7 @@ EDIT_FIRST_BLOCKED_KINDS = frozenset({
 # How many consecutive identical (normalized prose + action fingerprint) steps
 # may run before the send-loop stagnation governor ends the turn calmly.
 STAGNATION_STREAK_CAP = int(os.environ.get("HARNESS_STAGNATION_STREAK_CAP", "3"))
+LIVE_STAGNATION_STREAK_CAP = 10
 # How many keep-alive resume chains are allowed for the same normalized
 # failed/degraded objective before further pilot_resume events are suppressed.
 FAILED_OBJECTIVE_RESUME_CAP = int(os.environ.get("HARNESS_FAILED_OBJECTIVE_RESUME_CAP", "2"))
@@ -2158,17 +2159,8 @@ def check_loop_guard(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
     if not loop_guard_enabled():
         return GuardVerdict(False)
 
-    # Swarm await: identical wait must always re-sleep / re-poll. Cache-replay
-    # would skip the wait (no sleep) and starve a live job. run_command is
-    # intentionally not exempt.
-    if kind == "wait":
-        return GuardVerdict(False)
-
-    # Live browser reads are observations, not deterministic pure tool results.
-    # Replaying an old snapshot after a navigation gives the pilot stale refs.
-    if kind in {"browser_snapshot", "browser_get_text", "browser_screenshot", "browser_tabs"}:
-        return GuardVerdict(False)
-    if kind == "computer_use" and (getattr(act, "arguments", None) or {}).get("operation") in {"status", "apps", "snapshot"}:
+    # The same call is a new step for these kinds. The repeat reminder still counts them.
+    if kind in LIVE_KINDS:
         return GuardVerdict(False)
 
     key = (kind, normalize_action_args(kind, act))
@@ -2177,7 +2169,7 @@ def check_loop_guard(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
         return GuardVerdict(False)
 
     if (
-        kind == "run_command"
+        kind in CONTEXT_KINDS
         and state.run_command_epochs.get(key) != state.run_command_context_epoch
     ):
         return GuardVerdict(False)
@@ -2250,7 +2242,29 @@ def record_successful_result(state: TurnGuardState, kind: str, act: Any, content
 # Results that describe the workspace. After it changes, a replay would hand
 # the pilot pre-edit contents ("[cached repeat]"), so it re-applied edits that
 # had already landed or failed on old_str.
-WORKSPACE_READ_KINDS = frozenset({"read_file", "list_dir", "search_files", "search_codegraph"})
+WORKSPACE_READ_KINDS = frozenset({
+    "read_file", "list_dir", "search_files", "search_codegraph", "view_image", "read_pdf", "lsp",
+})
+
+# Calls whose repeat is a new step, not a loop: a second "advance" of the plan,
+# a second scroll or click, a new look at a page or a job, a call to an MCP tool
+# that can do anything. A replay said that they ran, and nothing did.
+LIVE_KINDS = frozenset({
+    "wait", "todo", "call_mcp", "manage_mcp", "computer_use", "nested_session", "session_bank",
+    "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_scroll",
+    "browser_back", "browser_get_text", "browser_screenshot", "browser_auth_handoff",
+    "browser_tabs", "browser_tab_activate", "browser_input",
+    "store_scratch", "load_scratch", "list_scratch", "clear_scratch",
+    "bind_kernel", "show_kernel", "list_kernel", "clear_kernel",
+    "search_state", "job_findings", "peek_artifact", "cancel_job",
+    "open_project", "relocate_session", "request_secret",
+})
+
+# Calls that depend on the workspace: a repeat is a loop only while nothing
+# changed since the last one (``run_command_context_epoch``).
+CONTEXT_KINDS = frozenset({
+    "run_command", "run_command_batch", "run_ipython", "write_file", "edit_file", "hash_edit",
+})
 
 # Calls that can change the workspace out of sight of the guard: a background
 # job or a worker writes files while the pilot waits, and a kernel cell or a
@@ -2497,16 +2511,16 @@ def record_action_execution(state: TurnGuardState, kind: str, act: Any) -> None:
     """Record a guard-eligible action that is about to execute."""
     key = (kind, normalize_action_args(kind, act))
     if (
-        kind == "run_command"
+        kind in CONTEXT_KINDS
         and key in state.execution_counts
         and state.run_command_epochs.get(key) != state.run_command_context_epoch
     ):
         state.execution_counts.pop(key, None)
         state.successful_results.pop(key, None)
-    if kind == "run_command":
-        state.run_command_epochs[key] = state.run_command_context_epoch
     if kind in WORKSPACE_CHANGE_KINDS:
         record_native_workspace_mutation(state)
+    if kind in CONTEXT_KINDS:
+        state.run_command_epochs[key] = state.run_command_context_epoch
     state.execution_counts[key] = state.execution_counts.get(key, 0) + 1
 
     if kind in SWARM_DISPATCH_KINDS:
@@ -2645,11 +2659,15 @@ def fingerprint_turn_actions(actions: list | None) -> str:
     return "|".join(parts)
 
 
-def stagnation_streak_cap() -> int:
+def stagnation_streak_cap(actions: Any = None) -> int:
+    """Equal steps in a row that end the turn. Steps of only live actions, such
+    as a scroll or a click, get a higher limit: each one can be progress."""
     try:
-        return max(1, int(os.environ.get("HARNESS_STAGNATION_STREAK_CAP", str(STAGNATION_STREAK_CAP))))
+        cap = max(1, int(os.environ.get("HARNESS_STAGNATION_STREAK_CAP", str(STAGNATION_STREAK_CAP))))
     except (TypeError, ValueError):
-        return 3
+        cap = 3
+    live = bool(actions) and all((getattr(a, "kind", "") or "") in LIVE_KINDS for a in actions)
+    return max(cap, LIVE_STAGNATION_STREAK_CAP) if live else cap
 
 
 def failed_objective_resume_cap() -> int:
