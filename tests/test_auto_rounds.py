@@ -116,3 +116,40 @@ def test_an_autopilot_run_that_halts_early_keeps_the_reason(tmp_path, budget, st
     assert [(r["end"], r["data"]["reason"]) for r in ends] == [
         ("auto_halt", e.data["reason"]) for e in halts][:stored]
     assert len(ends) == stored and session._auto_mode is False
+
+
+class _Refused(_Pilot):
+    """Some calls give the scripted reply, the others an error of the provider."""
+
+    def __init__(self, *plan):
+        super().__init__(END)
+        self.plan, self.calls = list(plan), 0
+
+    def complete(self, prompt, *, system=None):
+        self.calls += 1
+        step = self.plan.pop(0) if len(self.plan) > 1 else self.plan[0]
+        if step == "refuse":
+            return DriverResponse(text="", error="HTTP 400: refused", tokens_out=0)
+        return DriverResponse(text=step, tokens_out=10, latency_ms=1.0)
+
+
+def _auto(tmp_path, *plan):
+    session = _session(tmp_path, END)
+    session.pilot = _Refused(*plan)
+    events = list(session.run_auto("look at a.txt", AutoBudget(max_seconds=60, max_swarms=5)))
+    (halt,) = [e.data["reason"] for e in events if e.kind == "auto_halt"]
+    return session.pilot.calls, halt
+
+
+@pytest.mark.parametrize("plan, calls", [
+    (["refuse"], 3),
+    ([READ, "refuse", READ, "refuse", READ, "refuse", READ], 6),  # work before each error
+])
+def test_a_provider_that_refuses_each_round_ends_the_run(tmp_path, plan, calls):
+    done, halt = _auto(tmp_path, *plan)
+    assert done == calls and "HTTP 400" in halt, halt
+
+
+def test_one_refused_round_does_not_end_the_run(tmp_path):
+    _calls, halt = _auto(tmp_path, READ, "refuse", READ, END, END)
+    assert "objective met" in halt

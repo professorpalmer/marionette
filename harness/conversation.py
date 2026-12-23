@@ -791,6 +791,9 @@ _MISSING_TOOL = re.compile(
     r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
 )
 
+# An Autopilot run stops after this many rounds in a row that end with an error.
+_MAX_ERROR_ROUNDS = 3
+
 
 class ConversationalSession(
     PromptQueueMixin,
@@ -5070,6 +5073,7 @@ class ConversationalSession(
 
         loop_msg = message
         failed_verifications = 0
+        error_rounds = 0
         cycle = 0
         # Image attachments apply to the first governor cycle only (the user's
         # opening objective). Later self-continue turns are text-only.
@@ -5091,6 +5095,7 @@ class ConversationalSession(
             # one pilot turn (send() drives say->act->react until it yields back)
             turn_findings_count = 0
             turn_had_retryable_error = False
+            round_error = ""
             last_cycle_message = ""
             tripped = None
             # Only real delegation actions burn the swarm ceiling. Counting
@@ -5119,6 +5124,11 @@ class ConversationalSession(
                     # Errors cannot establish completion. The idle governor still
                     # bounds repeated failures when the pilot cannot recover.
                     turn_had_retryable_error = True
+                elif ev.kind == "error" and ev.data.get("terminal") is not False:
+                    # The provider ended the round, not the pilot.
+                    turn_had_retryable_error = True
+                    if ev.data.get("terminal_cause") not in ("length", "incomplete"):
+                        round_error = str(ev.data.get("error") or "unknown error")
                 if ev.kind == "assistant_done":
                     # The end of one round. The run ends with auto_halt, so a
                     # client must keep the turn (and its Stop) open.
@@ -5162,6 +5172,15 @@ class ConversationalSession(
             if delta > 0:
                 budget.add_tokens(delta)
             yield ConvEvent("auto_status", {"cycle": cycle, "snapshot": budget.snapshot()})
+            # A round can do some work and then fail, so the idle governor does
+            # not see a provider that refuses each round.
+            error_rounds = error_rounds + 1 if round_error else 0
+            if error_rounds >= _MAX_ERROR_ROUNDS:
+                yield from self._auto_halt_close(
+                    objective, budget,
+                    f"{error_rounds} rounds in a row ended with an error: {round_error[:200]}",
+                )
+                return
             # if the pilot finished a turn with no swarms at all, it considers the
             # objective met -> stop the autonomous loop.
             # Analysis leaf workers never emit swarm findings; do not treat that
