@@ -164,7 +164,7 @@ def _fetch_codex_oauth_records(access_token: str) -> list[dict[str, Any]]:
         sortable.append((rank, slug.strip()))
     sortable.sort(key=lambda x: (x[0], x[1]))
     # Forward-compat: surface GPT-5.6 family when older templates are present.
-    ids = [slug for _, slug in sortable]
+    ids = list(dict.fromkeys(slug for _, slug in sortable))
     present = set(ids)
     forward = (
         ("gpt-5.6-sol", ("gpt-5.5", "gpt-5.4", "gpt-5.3-codex")),
@@ -230,7 +230,7 @@ def _normalize_openrouter_record(
                 pass
         # OpenRouter gives -1 for a price that depends on the request
         # (openrouter/auto). That is no price.
-        if normalized and min(normalized.values()) >= 0:
+        if normalized and all(0 <= value < float("inf") for value in normalized.values()):
             record["pricing"] = normalized
     return record
 
@@ -382,6 +382,16 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
     recorded (diagnostics log + _LAST_ERROR) so the empty list is explainable."""
     name = provider.name
     _LAST_ERROR.pop(name, None)
+    models = _list_provider_models(provider, key)
+    if models == [] and name not in _LAST_ERROR:
+        _LAST_ERROR[name] = f"{name} /models returned an empty or unusable catalog"
+    return models or []
+
+
+def _list_provider_models(provider, key: str) -> Optional[list[Any]]:
+    """The listing request of one provider. None when it has no HTTP list, or
+    when its CLI (signed out, for example) lists no model: that is no fault."""
+    name = provider.name
     try:
         if name == "anthropic":
             from .oauth_anthropic import is_anthropic_oauth_token
@@ -433,10 +443,7 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             resolver = getattr(provider, "resolved_base_url", None)
             base = (resolver() if callable(resolver) else provider.base_url).rstrip("/")
             data = _get(base + "/models", {"Authorization": f"Bearer {key}"})
-            ids = _flat_catalog_ids(data)
-            if not ids:
-                _LAST_ERROR[name] = f"{name} /models returned an empty or unusable catalog"
-            return ids
+            return _flat_catalog_ids(data)
         if name == "gemini":
             # Gemini native listing (not the OpenAI-compat shim base_url).
             data = _get(
@@ -459,10 +466,10 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             # Live plan catalog via `agent models` (Composer 2.5, Grok 4.5, …).
             # Results are memoized by fetch_models(); curated is the offline fallback.
             from .cursor_cli_auth import list_models
-            return list(list_models(live=True))
+            return list(list_models(live=True)) or None
         if name == "claude-code" or getattr(provider, "api_mode", "") == "claude_cli":
             from .claude_cli_auth import list_models
-            return list(list_models(live=True))
+            return list(list_models(live=True)) or None
         if name == "openai-codex" or getattr(provider, "api_mode", "") == "codex_responses":
             # ChatGPT Codex OAuth model list (Hermes-compatible endpoint).
             return _fetch_codex_oauth_records(key)
@@ -473,7 +480,7 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
         _LAST_ERROR[name] = repr(e)
         _diag("model_fetch.fetch", e, msg=f"provider={name}")
         return []
-    return []
+    return None
 
 
 # Substrings that mark a model as NOT a chat/pilot model (image/video/audio/

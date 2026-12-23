@@ -83,13 +83,22 @@ def test_no_provider_and_a_broken_cache_do_not_raise(caches):
 def test_a_price_that_varies_is_no_price():
     row = lambda p, c: mf._normalize_openrouter_record({"id": "openrouter/auto", "pricing": {"prompt": p, "completion": c}}, source="live")
     assert "pricing" not in row("-1", "-1")
+    assert "pricing" not in row("0.1", "nan")
     assert row("0", "0")["pricing"] == {"prompt": 0.0, "completion": 0.0}
     assert row("0.000001", "0.000002")["pricing"] == {"prompt": 1.0, "completion": 2.0}
 
 
-def test_an_empty_list_of_a_provider_gives_its_reason(monkeypatch):
+@pytest.mark.parametrize("name", ["openai", "gemini", "anthropic", "openrouter"])
+def test_an_empty_list_of_a_provider_gives_its_reason(monkeypatch, name):
     from types import SimpleNamespace
     monkeypatch.setattr(mf, "_get", lambda *_a: {"data": []})
     monkeypatch.setattr(mf, "_LAST_ERROR", {})
-    assert mf._fetch_provider_models(SimpleNamespace(name="openai", base_url="https://x.test/v1"), "k") == []
-    assert "empty" in mf._LAST_ERROR["openai"]
+    assert mf._fetch_provider_models(SimpleNamespace(name=name, base_url="https://x.test/v1"), "k") == []
+    assert "empty" in mf._LAST_ERROR[name]
+
+
+def test_a_provider_with_no_list_is_no_fault(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(mf, "_LAST_ERROR", {})
+    assert mf._fetch_provider_models(SimpleNamespace(name="somewhere", api_mode="", base_url=""), "k") == []
+    assert mf._LAST_ERROR == {}
