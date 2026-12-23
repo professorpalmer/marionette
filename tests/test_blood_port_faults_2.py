@@ -642,7 +642,8 @@ def test_a_checkpoint_during_a_merge_conflict_has_the_file_on_disk(store):
     _git(store.repo, "checkout", "-")
     _write(store, "a.txt", "three\n")
     _git(store.repo, "commit", "-am", "three")
-    subprocess.run(["git", "merge", "other"], cwd=store.repo, capture_output=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(store.repo, "merge", "other")
     text = open(os.path.join(store.repo, "a.txt"), encoding="utf-8").read()
     assert "<<<<" in text
     assert _files(store, store.snapshot("a", "test"))["a.txt"].replace("\r", "") == text.replace("\r", "")
