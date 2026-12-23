@@ -4299,10 +4299,7 @@ function ActionCard({
   // The row of a command shows its title. Links, the Run button and the opened
   // card keep the exact command (`goalValue`, `commandKv`).
   const commandText = commandKv || cliInput;
-  const title = useMemo(
-    () => commandRowTitle(card.kind || "", commandText, card.note, effectivelyRunning),
-    [card.kind, commandText, card.note, effectivelyRunning],
-  );
+  const title = commandRowTitle(card.kind || "", commandText, card.note, effectivelyRunning);
   const verb = title ? title.verb : toolVerb(card.kind || "", effectivelyRunning);
   // One expand level: open ActivityGroup OR expanded parent card reveals
   // nested worker tools as a flat chronological list (not double-collapsed).
