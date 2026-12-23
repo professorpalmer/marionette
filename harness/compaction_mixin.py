@@ -141,15 +141,17 @@ def _active_message_id(message, index: int) -> int:
 def _content_chars(content: Any) -> int:
     """Text size of a message body. The number of parts of a list says nothing
     about its size. An image counts as nothing here (see ``_image_count``)."""
-    if not isinstance(content, list):
-        return len(content)
+    return sum(map(len, _content_texts(content))) if isinstance(content, list) else len(content)
+
+
+def _content_texts(content: list) -> list:
     texts = (part.get("text") if isinstance(part, dict) else part for part in content)
-    return sum(len(text) for text in texts if isinstance(text, str))
+    return [text for text in texts if isinstance(text, str)]
 
 
 def _image_count(history: list) -> int:
     parts = (p for m in history if isinstance(m.get("content"), list) for p in m["content"])
-    return sum(1 for p in parts if isinstance(p, dict) and not isinstance(p.get("text"), str))
+    return sum(1 for p in parts if isinstance(p, dict) and "image" in str(p.get("type") or ""))
 
 
 class CompactionStopped(Exception):
@@ -1041,8 +1043,9 @@ class CompactionContextMixin:
         seen_errors: set[str] = set()
         for m in middle_block:
             role = m.get("role") or ""
-            content = str(m.get("content") or "")
-            if role == "user" and not m.get("_compressed_summary"):
+            raw = m.get("content") or ""
+            content = "\n".join(_content_texts(raw)) if isinstance(raw, list) else str(raw)
+            if role == "user" and content.strip() and not m.get("_compressed_summary"):
                 last_user = content.strip().split("\n", 1)[0][:240]
             for match in path_re.findall(content):
                 if len(paths) >= 12:

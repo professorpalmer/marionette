@@ -176,13 +176,14 @@ def sweep_orphan_compacted_text(state_dir: str, known_ids) -> int:
     A session counts as deleted when the store does not know it and it has no
     transcript file. ``default`` is the id of a run with no session.
     """
+    from ..compaction_archive import safe_session_id
     from ..compaction_vault import vault_session_ids
     from ..history_compaction_journal import sessions_with_text
 
     known = set(known_ids) | {"default"}
     removed = 0
     for sid in sorted({*vault_session_ids(state_dir), *sessions_with_text(state_dir)}):
-        if sid in known or os.path.exists(os.path.join(state_dir, "transcripts", f"{sid}.json")):
+        if sid in known or os.path.exists(os.path.join(state_dir, "transcripts", f"{safe_session_id(sid)}.json")):
             continue
         remove_compacted_text(state_dir, sid)
         removed += 1

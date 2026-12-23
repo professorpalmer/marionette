@@ -353,3 +353,67 @@ def test_odd_tool_calls_do_not_stop_the_others():
         {"id": "c2", "function": {"name": "read_file", "arguments": "[1]"}}, good])
     assert [a.kind for a in actions][-1] == "list_dir"
     assert all(isinstance(a.arguments, dict) for a in actions)
+
+
+@pytest.mark.parametrize("anchors", ["0", "1"])
+def test_a_read_that_is_cut_names_the_lines_that_it_gives(session, monkeypatch, anchors):
+    from harness.hash_edit import compute_range_hash
+
+    monkeypatch.setenv("HARNESS_HASH_EDIT", anchors)
+    lines = [f"{i} " + "x" * 90 for i in range(1, 5001)]
+    with open(os.path.join(session.config.repo, "wide.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+    def read(**args):
+        return session._do_read_file(PilotAction(kind="read_file", path="wide.txt", **args))[2]
+
+    text = read(start_line=3, limit=4000)
+    last = int(text.split("]", 1)[0].split("-")[1].split(" ")[0])
+    assert text.startswith(f"[lines 3-{last} of 5000; next start_line={last + 1}]\n") and 2000 < last < 3000
+    assert lines[last - 1] + "\n" in text and lines[last] not in text
+    assert "file truncated to 200KB" in text
+    assert anchors == "0" or compute_range_hash(lines, 3, last) in text
+    # Without a range the first 2000 lines are shorter than the limit.
+    assert "continue with start_line=2001" in read()
+
+
+def test_one_line_longer_than_the_read_limit_is_cut_and_has_no_anchor(session, monkeypatch):
+    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
+    with open(os.path.join(session.config.repo, "min.js"), "w", encoding="utf-8") as f:
+        f.write("a" * 300_000 + "\nlast\n")
+    text = session._do_read_file(PilotAction(kind="read_file", path="min.js"))[2]
+    assert "file truncated to 200KB" in text and "continue with start_line=2" in text
+    assert "@anchor" not in text
+
+
+def test_a_search_limit_that_is_no_number_is_the_default():
+    from harness.tool_dispatch import _result_limit
+
+    assert [_result_limit(v) for v in (float("inf"), float("nan"), "x", None, 0, 7)] == [50, 50, 50, 50, 50, 7]
+
+
+def test_a_named_binary_file_gives_no_hint(session):
+    with open(os.path.join(session.config.repo, "b.bin"), "wb") as f:
+        f.write(b"NEEDLE\0\0\n")
+    ok, _status, text = session._do_search_files(
+        PilotAction(kind="search_files", query="needle", arguments={"path": "b.bin"}))
+    assert ok and not text
+
+
+def test_an_escaped_backslash_before_r_is_not_a_carriage_return(session):
+    from harness.tool_dispatch import _CR_IN_QUERY
+
+    assert not _CR_IN_QUERY.search(r"\\root$")
+    assert all(_CR_IN_QUERY.search(q) for q in (r"a\r", r"\\\r", "a\rb", r"\x0d"))
+    with open(os.path.join(session.config.repo, "a.txt"), "wb") as f:
+        f.write(b"x\\root\r\n")
+    ok, _status, text = session._do_search_files(
+        PilotAction(kind="search_files", query=r"\\root$", arguments={}))
+    assert ok and "a.txt" in text
+
+
+def test_the_last_request_of_a_summary_is_the_text_of_a_message_with_parts(session):
+    rows = [{"role": "user", "content": [
+        {"type": "text", "text": "fix the login bug"}, {"type": "image_url", "image_url": {"url": "data:"}}]},
+        {"role": "user", "content": ""}]
+    assert session._extract_task_facts(rows)["last_user"] == "fix the login bug"

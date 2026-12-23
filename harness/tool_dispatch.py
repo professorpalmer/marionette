@@ -267,7 +267,7 @@ def _result_limit(raw: Any, default: int = 50) -> int:
     """The limit of the model, or *default* for none, for text and for less than 1."""
     try:
         limit = int(raw) if raw is not None else default
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return default
     return limit if limit > 0 else default
 
@@ -761,7 +761,8 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
 
 
 # A carriage return in a Python regex: typed, or as an escape.
-_CR_IN_QUERY = re.compile(r"\r|\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15|[xuU]\{0*[dD]\})")
+# Two backslashes are one escaped backslash, so they do not start an escape.
+_CR_IN_QUERY = re.compile(r"\r|(?<!\\)(?:\\\\)*\\(?:r|x0[dD]|u000[dD]|U0000000[dD]|0?15|[xuU]\{0*[dD]\})")
 
 
 def _file_match_lines(
@@ -1031,46 +1032,39 @@ class ToolDispatchMixin:
                 window.total_chars > _READ_FILE_LARGE_BYTE_TRIGGER
                 or total_lines > _READ_FILE_LARGE_LINE_TRIGGER
             )
-            s_idx = e_idx = None
+            s_idx, e_idx = _slice_bounds(start_line, limit, total_lines) if ranged else (
+                0, min(total_lines, _READ_FILE_DEFAULT_WINDOW_LINES) if oversized else total_lines)
+            text = window.text
             notes = ""
-            if oversized and not ranged:
-                shown = min(total_lines, _READ_FILE_DEFAULT_WINDOW_LINES)
-                content = window.text
-                notes = (
+            whole_lines = True
+            if len(text) > _READ_FILE_BYTE_CEILING:
+                # Cut after a whole line, so the line numbers say what is here.
+                end = text.rfind("\n", 0, _READ_FILE_BYTE_CEILING) + 1
+                whole_lines = end > 0
+                e_idx = s_idx + (text.count("\n", 0, end) if whole_lines else 1)
+                text = text[:end or _READ_FILE_BYTE_CEILING]
+                notes = "\n\n... (file truncated to 200KB) ..."
+            if not ranged and (oversized or notes):
+                notes += (
                     f"\n\n[file is large ({total_lines} lines); "
                     "re-read with start_line and limit to see specific sections]"
                 )
-                if shown < total_lines:
-                    s_idx, e_idx = 0, shown
+                if e_idx < total_lines:
                     notes += (
-                        f"\n[truncated after line {shown}; "
-                        f"continue with start_line={shown + 1}]"
+                        f"\n[truncated after line {e_idx}; "
+                        f"continue with start_line={e_idx + 1}]"
                     )
-            elif ranged:
-                s_idx, e_idx = _slice_bounds(start_line, limit, total_lines)
-                content = _slice_header(s_idx + 1, e_idx, total_lines) + window.text
-            else:
-                content = window.text
+            content = (_slice_header(s_idx + 1, e_idx, total_lines) if ranged else "") + text
+            if whole_lines:
+                from .hash_edit import annotate_read_content
 
-            if len(content) + len(notes) > _READ_FILE_BYTE_CEILING:
-                # No anchor: its hash would be the hash of a cut range.
-                return True, "success", (
-                    (content + notes)[:_READ_FILE_BYTE_CEILING]
-                    + "\n\n... (file truncated to 200KB) ..."
+                part = ranged or e_idx < total_lines
+                content = annotate_read_content(
+                    content,
+                    total_lines=total_lines,
+                    start_line=s_idx + 1 if part else None,
+                    end_line=e_idx if part else None,
                 )
-
-            from .hash_edit import annotate_read_content
-            slice_start = None
-            slice_end = None
-            if s_idx is not None and e_idx is not None:
-                slice_start = s_idx + 1
-                slice_end = e_idx
-            content = annotate_read_content(
-                content,
-                total_lines=total_lines,
-                start_line=slice_start,
-                end_line=slice_end,
-            )
             # The notes are not file text, so they stay outside the anchor.
             return True, "success", content + notes
         except Exception as e:
@@ -1419,13 +1413,15 @@ class ToolDispatchMixin:
                     _REGEX_FALLBACK_NOTE)
         return (*self._python_matching_lines(query, paths, max_results, options), "")
 
-    def _paths_in_glob(self, paths: list[str], glob: str) -> list[str]:
-        """*paths* without the files that *glob* leaves out.
+    def _searchable_paths(self, paths: list[str], glob: str) -> list[str]:
+        """*paths* without the files that the Python engine does not search.
 
-        ripgrep does not apply --glob to a file that a path names. The Python engine does.
+        ripgrep does not apply --glob to a file that a path names, and it
+        searches such a file also when it is binary.
         """
         keeps = _glob_keeps(glob)
-        return [p for p in paths if not self._is_repo_file(p) or keeps(self._repo_rel(p))]
+        return [p for p in paths if not self._is_repo_file(p)
+                or (keeps(self._repo_rel(p)) and not self._is_binary_file(p))]
 
     def _ripgrep_matching_lines(
         self, rg_path: str, query: str, paths: list[str],
@@ -1436,7 +1432,7 @@ class ToolDispatchMixin:
         Exit 2 with matches is a partial search (an unreadable folder, a broken
         link): the matches stay, and ``note`` names what ripgrep could not read.
         """
-        kept = self._paths_in_glob(paths, options.glob)
+        kept = self._searchable_paths(paths, options.glob)
         if paths and not kept:
             return True, "success", [], ""
         paths = kept
@@ -1484,8 +1480,7 @@ class ToolDispatchMixin:
         # Cut one CR only: ripgrep ends each row with the line end of the file (one
         # CRLF, also added to a last line), and a CR before it is line text.
         rows = [row[:-1] if row.endswith("\r") else row for row in rows]
-        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)
-                 and not (options.files_only and l in named and self._is_binary_file(l))]
+        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)]
         problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
@@ -1671,7 +1666,7 @@ class ToolDispatchMixin:
             PROBE_LITERAL,
         )
 
-        kept = self._paths_in_glob(paths, glob)
+        kept = self._searchable_paths(paths, glob)
         if paths and not kept:
             return 0
         paths = kept
