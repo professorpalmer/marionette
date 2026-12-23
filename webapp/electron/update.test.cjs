@@ -1,5 +1,7 @@
 "use strict";
 
+const { home } = require("./test-home.cjs");
+
 // Unit tests for the pure self-update helpers. These run without booting
 // Electron: `node --test electron/*.test.cjs` (see package.json `test:electron`).
 
@@ -765,4 +767,9 @@ test("emptyApplyPlanResult: a failed apply-time check is check_failed", () => {
   });
   assert.equal(packagedFail.code, "check_failed");
   assert.equal(packagedFail.error, "electron-updater unavailable");
+});
+
+test("the update log of a test stays out of the real home", () => {
+  assert.equal(os.homedir(), home);
+  assert.notEqual(home, os.userInfo().homedir);
 });

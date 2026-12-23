@@ -282,7 +282,7 @@ def test_checkpoint_hunks_of_a_sealed_session_are_sealed(sealed, tmp_path, monke
 
     plain = CheckpointHunkTracker(CheckpointStore(str(repo), session_id="plainsid"))
     plain._save_state({**plain._default_state(), "snapshots": {"b.txt": []}})
-    assert str(plain._meta_file).startswith(str(home / ".pmharness" / "checkpoints"))
+    assert plain._meta_file.parent == plain._store._meta_dir
     assert json.loads(plain._meta_file.read_text())["snapshots"] == {"b.txt": []}
     assert _canary_files(state) == [] and _canary_files(str(home)) == []
 

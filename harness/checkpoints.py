@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import subprocess
 import threading
 import time
@@ -16,6 +17,9 @@ from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args
 logger = logging.getLogger("pmharness.checkpoints")
 
 CHECKPOINT_GIT_TIMEOUT = 30
+# After a timeout, the edits of this time get no checkpoint. Without this, each
+# edit in a very large folder waits for the full timeout.
+CHECKPOINT_RETRY_AFTER = 600
 RECENT_LIMIT = 50
 STORED_LIMIT = 500
 
@@ -83,6 +87,7 @@ class CheckpointStore:
         self.repo = os.path.realpath(os.path.abspath(repo_path)) if repo_path else None
         self.session_id = (session_id or "").strip() or None
         self._enabled = False
+        self._too_slow_until = 0.0
         self._repo_hash: Optional[str] = None
 
         if self.repo and os.path.exists(self.repo):
@@ -170,6 +175,8 @@ class CheckpointStore:
         """
         if not self._enabled:
             return None
+        if user_ordinal is not None and time.monotonic() < self._too_slow_until:
+            return None
 
         try:
             # Verify if HEAD exists
@@ -222,6 +229,8 @@ class CheckpointStore:
 
         except Exception as e:
             import sys
+            if isinstance(e, subprocess.TimeoutExpired):
+                self._too_slow_until = time.monotonic() + CHECKPOINT_RETRY_AFTER
             print(f"Checkpoint error during snapshot: {e}", file=sys.stderr)
             return None
 
@@ -236,6 +245,26 @@ class CheckpointStore:
             timeout=CHECKPOINT_GIT_TIMEOUT,
         )
         return [os.fsdecode(name) for name in res.stdout.split(b"\0") if name]
+
+    def _clear_index_flags(self, env: dict) -> None:
+        """Make git look at each file of the temp index, also at one that the user
+        marked as "assume unchanged" or "skip worktree"."""
+        top = self._git_names("rev-parse", "--show-toplevel")[0].rstrip("\r\n")
+        entries = self._git_names("ls-files", "-v", "-z", "--full-name", "--", ":/", env=env)
+        for option, names in (
+            ("--no-assume-unchanged", [e[2:] for e in entries if e[0].islower()]),
+            ("--no-skip-worktree", [e[2:] for e in entries if e[0] in "Ss"]),
+        ):
+            if names:
+                subprocess.run(
+                    ["git", *git_extra_args(), "update-index", option, "-z", "--stdin"],
+                    cwd=top,
+                    input=b"\0".join(os.fsencode(name) for name in names) + b"\0",
+                    capture_output=True,
+                    env=env,
+                    check=True,
+                    timeout=CHECKPOINT_GIT_TIMEOUT,
+                )
 
     def _write_worktree_tree(self) -> str:
         """Write the files on disk as one git tree. The index does not change.
@@ -252,15 +281,20 @@ class CheckpointStore:
             timeout=CHECKPOINT_GIT_TIMEOUT,
         ).stdout.strip()
         # The temp index is inside the .git directory, so git accepts its path.
-        index_path = os.path.join(
-            os.path.abspath(os.path.join(self.repo, git_dir)),
-            f"index.checkpoint.{uuid.uuid4().hex}",
-        )
+        git_dir = os.path.abspath(os.path.join(self.repo, git_dir))
+        index_path = os.path.join(git_dir, f"index.checkpoint.{uuid.uuid4().hex}")
         env = os.environ.copy()
         env["GIT_INDEX_FILE"] = index_path
-        # `add` in an empty index skips a tracked file that .gitignore matches.
-        tracked_ignored = self._git_names("ls-files", "-z", "-c", "-i", "--exclude-standard", "--", ":/")
         try:
+            # A copy of the index knows which tracked files did not change, so git
+            # does not read them again. copy2 keeps the time of the index: git
+            # compares it with the time of each file.
+            try:
+                shutil.copy2(os.path.join(git_dir, "index"), index_path)
+            except FileNotFoundError:
+                pass  # A new repository has no index.
+            else:
+                self._clear_index_flags(env)
             subprocess.run(
                 ["git", *git_extra_args(), "add", "-A"],
                 cwd=self.repo,
@@ -269,16 +303,6 @@ class CheckpointStore:
                 check=True,
                 timeout=CHECKPOINT_GIT_TIMEOUT,
             )
-            if tracked_ignored:
-                subprocess.run(
-                    ["git", *git_extra_args(), "update-index", "--add", "--remove", "-z", "--stdin"],
-                    cwd=self.repo,
-                    input=b"\0".join(os.fsencode(name) for name in tracked_ignored) + b"\0",
-                    capture_output=True,
-                    env=env,
-                    check=True,
-                    timeout=CHECKPOINT_GIT_TIMEOUT,
-                )
             return subprocess.run(
                 ["git", *git_extra_args(), "write-tree"],
                 cwd=self.repo,
