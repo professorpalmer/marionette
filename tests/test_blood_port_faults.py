@@ -534,3 +534,11 @@ def test_a_live_action_in_an_endless_loop_still_ends_the_turn(session):
     events = list(session.send("go"))
     assert [e for e in events if e.kind == "notice" and e.data.get("kind") == "stagnation"]
     assert 10 <= session.pilot.n <= 12
+
+
+@pytest.mark.parametrize("kind,field", [("run_command", "command"), ("search_files", "query")])
+def test_spaces_inside_a_command_or_a_search_make_another_call(kind, field):
+    from harness.pilot_guards import normalize_action_args
+
+    keys = {normalize_action_args(kind, PilotAction(kind=kind, **{field: text})) for text in ("x 'a b'", "x 'a  b'")}
+    assert len(keys) == 2

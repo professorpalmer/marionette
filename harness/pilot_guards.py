@@ -1136,7 +1136,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["session_id"] = (args.get("session_id") or args.get("id") or "").strip()
         payload["limit"] = _norm_optional_int(args.get("limit") if "limit" in args else getattr(act, "limit", None))
     elif kind == "run_command":
-        payload["command"] = _norm_whitespace(getattr(act, "command", "") or "")
+        # Exact text: spaces inside quotes make another command.
+        payload["command"] = str(getattr(act, "command", "") or "").strip()
     elif kind == "run_command_batch":
         # Fingerprint commands — never put raw shell text into the guard key.
         try:
@@ -1155,7 +1156,9 @@ def normalize_action_args(kind: str, act: Any) -> str:
             hashlib.sha256(code.encode("utf-8")).hexdigest()[:16] if code else ""
         )
     elif kind in ("search_files", "search_codegraph", "search_state", "search_archive", "search_tools", "web_search"):
-        payload["query"] = _norm_whitespace(getattr(act, "query", "") or args.get("query", "") or "")
+        query = str(getattr(act, "query", "") or args.get("query", "") or "")
+        # A file search looks for the exact text, spaces included.
+        payload["query"] = query if kind == "search_files" else _norm_whitespace(query)
         if kind == "search_files":
             # Key on every argument that _do_search_files reads. Keys for calls
             # without the extra arguments stay as before.
