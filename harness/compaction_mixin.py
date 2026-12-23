@@ -141,12 +141,9 @@ def _active_message_id(message, index: int) -> int:
 def _content_chars(content: Any) -> int:
     """Text size of a message body. The number of parts of a list says nothing
     about its size. An image counts as nothing here (see ``_image_count``)."""
-    return sum(map(len, _content_texts(content))) if isinstance(content, list) else len(content)
+    from .compaction_residual import content_texts
 
-
-def _content_texts(content: list) -> list:
-    texts = (part.get("text") if isinstance(part, dict) else part for part in content)
-    return [text for text in texts if isinstance(text, str)]
+    return sum(map(len, content_texts(content))) if isinstance(content, list) else len(content)
 
 
 def _image_count(history: list) -> int:
@@ -1031,11 +1028,8 @@ class CompactionContextMixin:
 
     def _extract_task_facts(self, middle_block: list[dict]) -> dict:
         """Pull paths, errors, and the last user ask — not head+tail chat."""
-        from .compaction_residual import _PATH_RE as path_re
+        from .compaction_residual import _ERROR_RE, _PATH_RE, content_texts, first_line
 
-        error_re = re.compile(
-            r"(?im)^(?:[ \t]*(?:error|exception|failed|traceback|fatal)[: \t].+)$"
-        )
         paths: list[str] = []
         errors: list[str] = []
         last_user = ""
@@ -1043,20 +1037,19 @@ class CompactionContextMixin:
         seen_errors: set[str] = set()
         for m in middle_block:
             role = m.get("role") or ""
-            raw = m.get("content") or ""
-            content = "\n".join(_content_texts(raw)) if isinstance(raw, list) else str(raw)
-            if role == "user" and content.strip() and not m.get("_compressed_summary"):
-                last_user = content.strip().split("\n", 1)[0][:240]
-            for match in path_re.findall(content):
+            content = "\n".join(content_texts(m.get("content")))
+            if role == "user" and not m.get("_compressed_summary"):
+                last_user = first_line(content)[:240] or last_user
+            for match in _PATH_RE.findall(content):
                 if len(paths) >= 12:
                     break
                 if match not in seen_paths:
                     seen_paths.add(match)
                     paths.append(match)
-            for match in error_re.findall(content):
+            for match in _ERROR_RE.findall(content):
                 if len(errors) >= 8:
                     break
-                line = match.strip()
+                line = re.sub(r"^-\s+", "", match.strip())
                 if line and line not in seen_errors:
                     seen_errors.add(line)
                     errors.append(line[:240])

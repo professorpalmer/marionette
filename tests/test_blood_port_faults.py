@@ -418,10 +418,13 @@ def test_the_last_request_of_a_summary_is_the_text_of_a_message_with_parts(sessi
         {"type": "text", "text": "fix the login bug"}, {"type": "image_url", "image_url": {"url": "data:"}}]},
         {"role": "user", "content": ""}]
     assert session._extract_task_facts(rows)["last_user"] == "fix the login bug"
+    from harness.compaction_residual import extract_handle_index
+
+    assert extract_handle_index(rows)["last_ask"] == "fix the login bug"
 
 
 def test_an_error_line_of_the_summary_is_one_line(session):
-    rows = [{"role": "tool", "content": "error\nall good here\n\n  Error: disk full\nfailed\tto start\n"}]
+    rows = [{"role": "tool", "content": "error\nall good here\n\n- Error: disk full\nfailed\tto start\n"}]
     assert session._extract_task_facts(rows)["errors"] == ["Error: disk full", "failed\tto start"]
 
 

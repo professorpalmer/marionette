@@ -407,18 +407,22 @@ def _ingest_structured_residual(
         )
 
 
-def _iter_message_text(message: dict) -> Iterable[str]:
-    content = message.get("content")
+def content_texts(content: Any) -> list[str]:
+    """The texts of a message body: a string, or a list of text and image parts."""
     if isinstance(content, str):
-        yield content
-    elif isinstance(content, list):
-        for block in content:
-            if isinstance(block, str):
-                yield block
-            elif isinstance(block, dict):
-                text = block.get("text")
-                if isinstance(text, str):
-                    yield text
+        return [content]
+    parts = content if isinstance(content, list) else []
+    texts = (part.get("text") if isinstance(part, dict) else part for part in parts)
+    return [text for text in texts if isinstance(text, str)]
+
+
+def first_line(content: Any) -> str:
+    """The first line with words of a message body, or ""."""
+    return "\n".join(content_texts(content)).strip().split("\n", 1)[0].strip()
+
+
+def _iter_message_text(message: dict) -> Iterable[str]:
+    yield from content_texts(message.get("content"))
     read_path = message.get("_read_path")
     if isinstance(read_path, str) and read_path.strip():
         yield read_path
@@ -462,10 +466,9 @@ def extract_handle_index(middle_block: list[dict]) -> dict[str, Any]:
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "")
-        if (role == "user" and not message.get("_compressed_summary")
-                and not str(message.get("content") or "").startswith(LEGACY_NOTE_MARKER)):
-            raw_ask = str(message.get("content") or "").strip().split("\n", 1)[0]
-            last_ask = redact_secret_text(raw_ask[:_LAST_ASK_CHARS])
+        ask = "" if role != "user" or message.get("_compressed_summary") else first_line(message.get("content"))
+        if ask and not ask.startswith(LEGACY_NOTE_MARKER):
+            last_ask = redact_secret_text(ask[:4 * _LAST_ASK_CHARS])[:_LAST_ASK_CHARS]
         read_path = message.get("_read_path")
         if isinstance(read_path, str):
             _unique_append(files, seen_files, read_path, _MAX_FILES)
