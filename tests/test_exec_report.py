@@ -69,6 +69,8 @@ def _run(monkeypatch, tmp_path, events, extra=()):
     "cargo test --all",
     "go test ./...",
     "make check",
+    "FOO=$(git rev-parse HEAD) pytest -q",
+    "FOO=$(echo \")\" $(date +%s)) BAR=`uname -m` pytest -q",
     "FOO=1 uv run pytest",
     "timeout 600 go vet ./...",
     "python3 -m unittest discover",

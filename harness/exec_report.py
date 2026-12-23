@@ -199,6 +199,28 @@ def check_exit_known(command: str) -> bool:
     return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
+def _substitution_end(text: str, start: int) -> int:
+    """The index after the `$(...)` or the backtick text that starts at `start`."""
+    if text[start] == "`":
+        end = text.find("`", start + 1)
+        return end + 1 if end != -1 else len(text)
+    depth, quote, i = 0, "", start + 1
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "()":
+            depth += 1 if ch == "(" else -1
+            if not depth:
+                return i + 1
+        i += 1
+    return len(text)
+
+
 def _tokens(text: str) -> List[str]:
     """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
     word). A backslash outside quotes stays, so a Windows path keeps its parts."""
@@ -225,6 +247,11 @@ def _tokens(text: str) -> List[str]:
         elif ch in "'\"":
             quote = ch
             started = True
+        elif ch == "`" or text.startswith("$(", i):
+            end = _substitution_end(text, i)
+            word.append(text[i:end])
+            i = end
+            continue
         elif ch.isspace():
             if started or word:
                 words.append("".join(word))

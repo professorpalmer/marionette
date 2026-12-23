@@ -482,6 +482,10 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
     });
     const prevGen = ringGenerationRef.current;
     ringGenerationRef.current = ringGenerationAfterReplayMiss(replay, prevGen);
+    // A cursor counts inside one generation only.
+    if (ringGenerationRef.current != null && ringGenerationRef.current !== prevGen) {
+      lastAppliedRingCursorRef.current = 0;
+    }
     if (shouldHydrateTranscriptOnReplayMiss(replay)) {
       await hydrateDurableTranscript();
     }
