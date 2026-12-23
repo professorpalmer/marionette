@@ -102,3 +102,12 @@ def test_a_provider_with_no_list_is_no_fault(monkeypatch):
     monkeypatch.setattr(mf, "_LAST_ERROR", {})
     assert mf._fetch_provider_models(SimpleNamespace(name="somewhere", api_mode="", base_url=""), "k") == []
     assert mf._LAST_ERROR == {}
+
+
+def test_the_gemini_list_has_every_page_and_the_window(monkeypatch):
+    pages = {
+        "": {"models": [{"name": "models/gemini-a", "inputTokenLimit": 1048576}], "nextPageToken": "p 2"},
+        "p+2": {"models": [{"name": "models/gemini-b"}, {}]},
+    }
+    monkeypatch.setattr(mf, "_get", lambda url, _h: pages[url.partition("pageToken=")[2]])
+    assert mf._fetch_gemini_records("k") == [{"id": "gemini-a", "context_length": 1048576}, {"id": "gemini-b"}]

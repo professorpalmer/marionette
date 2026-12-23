@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -156,9 +157,9 @@ def _fetch_codex_oauth_records(access_token: str) -> list[dict[str, Any]]:
         visibility = item.get("visibility", "")
         if isinstance(visibility, str) and visibility.strip().lower() in ("hide", "hidden"):
             continue
-        for window in (item.get("context_window"), item.get("max_context_window")):
-            if _is_window(window):
-                windows[slug.strip()] = window
+        stated = [w for w in (item.get("context_window"), item.get("max_context_window")) if _is_window(w)]
+        if stated:
+            windows[slug.strip()] = max(stated)
         priority = item.get("priority")
         rank = int(priority) if isinstance(priority, (int, float)) else 10_000
         sortable.append((rank, slug.strip()))
@@ -308,6 +309,28 @@ def _flat_catalog_ids(data: Any) -> list[str]:
     return [record["id"] for record in _flat_catalog_records(data) if record.get("id")]
 
 
+def _fetch_gemini_records(key: str) -> list[dict[str, Any]]:
+    """Every page of the Gemini listing, with the input window of each model."""
+    out: list[dict[str, Any]] = []
+    token = ""
+    for _page in range(20):
+        query = {"key": key, "pageSize": "1000", **({"pageToken": token} if token else {})}
+        data = _get(
+            "https://generativelanguage.googleapis.com/v1beta/models?" + urllib.parse.urlencode(query),
+            {},
+        )
+        for m in data.get("models", []):
+            mid = (m.get("name") or "").removeprefix("models/")
+            if not mid:
+                continue
+            window = m.get("inputTokenLimit")
+            out.append({"id": mid, **({"context_length": window} if _is_window(window) else {})})
+        token = data.get("nextPageToken") or ""
+        if not token:
+            break
+    return out
+
+
 def _fetch_opencode_records(provider, key: str) -> list[dict[str, Any]]:
     """Live OpenCode Go/Zen listing with names preserved. Sets ``_LAST_ERROR``."""
     name = provider.name
@@ -446,16 +469,7 @@ def _list_provider_models(provider, key: str) -> Optional[list[Any]]:
             return _flat_catalog_ids(data)
         if name == "gemini":
             # Gemini native listing (not the OpenAI-compat shim base_url).
-            data = _get(
-                f"https://generativelanguage.googleapis.com/v1beta/models?key={key}",
-                {},
-            )
-            out = []
-            for m in data.get("models", []):
-                mid = (m.get("name") or "").replace("models/", "")
-                if mid:
-                    out.append(mid)
-            return out
+            return _fetch_gemini_records(key)
         if name == "bedrock":
             # IAM/SigV4 against the caller's account — key arg is unused (presence
             # only). Catalog is allow-list specific; do not hardcode Claude.
