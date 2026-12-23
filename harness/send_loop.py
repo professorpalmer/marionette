@@ -50,7 +50,7 @@ from .pilot_tool_recovery import (
     invalid_only_halt_reason,
     parse_native_tool_turn,
 )
-from .display_rows import assistant_message_row
+from .display_rows import assistant_message_row, card_result
 from .local_models import local_send_stale_seconds
 from .send_image_prep import prepare_turn_images
 from .send_loop_actions import execute_turn_actions
@@ -129,11 +129,6 @@ POST_SWARM_SYNTHESIS_FALLBACK = (
     "The completed swarm did not return a user-facing synthesis. "
     "Its machine-owned PM artifact receipt and inspectable artifact links remain "
     "available in the swarm result above."
-)
-
-_ACTION_RESULT_DISPLAY_FIELDS = (
-    "job_id", "num", "types", "adapter", "artifacts",
-    "error", "duration_ms", "chars", "status", "message", "diff",
 )
 
 
@@ -863,19 +858,12 @@ class SendLoopMixin:
 
                     if aid and aid in pending_cards:
                         card = pending_cards[aid]
-                        res_data = {}
-                        for key in _ACTION_RESULT_DISPLAY_FIELDS:
-                            if key in ev.data:
-                                res_data[key] = ev.data[key]
                         # In-place update of the action_start row (already in display).
-                        card["result"] = res_data
+                        card["result"] = card_result(ev.data)
                         del pending_cards[aid]
                     elif aid:
                         # Result without a tracked start -- still persist a card.
-                        res_data = {}
-                        for key in _ACTION_RESULT_DISPLAY_FIELDS:
-                            if key in ev.data:
-                                res_data[key] = ev.data[key]
+                        res_data = card_result(ev.data)
                         existing_card = _display_card(self._display_transcript, aid)
                         if existing_card is not None:
                             # A later receipt for an earlier card (a background

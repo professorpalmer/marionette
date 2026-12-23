@@ -34,6 +34,28 @@ def assistant_message_row(text: str, channel: str = "") -> dict:
     return row
 
 
+#: What a stored card keeps of its ``action_result`` event. The opened card and
+#: its failed mark must read the same after a reload as in the live chat.
+CARD_RESULT_FIELDS = (
+    "job_id", "num", "types", "adapter", "artifacts",
+    "error", "duration_ms", "chars", "status", "message", "diff",
+    "exit_code", "output", "output_chars", "output_spilled", "spill_uri",
+)
+#: The writers of the events cut ``output`` to 4 KB. This is the limit of the file.
+CARD_OUTPUT_CAP = 6 * 1024
+
+
+def card_result(data: dict) -> dict:
+    """The ``result`` of the card row for ``action_result`` event data."""
+    out = {key: data[key] for key in CARD_RESULT_FIELDS if key in data}
+    text = out.get("output")
+    if isinstance(text, str) and len(text) > CARD_OUTPUT_CAP:
+        out["output"] = text[:CARD_OUTPUT_CAP] + "\n... [cut] ..."
+    elif not text:
+        out.pop("output", None)
+    return out
+
+
 class DisplayRows(list):
     """Rows already in hand (a loaded transcript) keep what they have: a
     missing time is unknown, never the moment they were loaded."""
