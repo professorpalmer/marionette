@@ -408,13 +408,13 @@ def start_command_batch(
 
 
 def cancel_session_batches(session: Any) -> None:
-    """Cancel each batch of a session that is going away."""
-    jobs = getattr(session, "_local_jobs", None) or {}
+    """Cancel each open batch of a session that is going away."""
     with getattr(session, "_local_jobs_lock", None) or nullcontext():
-        batch_ids = [job_id for job_id, row in jobs.items()
-                     if str((row or {}).get("job_kind") or "") == COMMAND_BATCH_KIND
-                     or str((row or {}).get("role") or "") == COMMAND_BATCH_ROLE]
-    for batch_id in batch_ids:
+        open_ids = [
+            job_id for job_id, row in (getattr(session, "_local_jobs", None) or {}).items()
+            if (row.get("job_kind") == COMMAND_BATCH_KIND or row.get("role") == COMMAND_BATCH_ROLE)
+            and row.get("status") not in COMMAND_TERMINAL_STATES]
+    for batch_id in open_ids:
         cancel_command_batch(session, batch_id)
 
 

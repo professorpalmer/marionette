@@ -72,10 +72,10 @@ def _validate_upload_images(
     valid_imgs = []
     upload_dir_real = os.path.realpath(upload_dir)
     for p in images:
-        if not p:
-            continue
         if not isinstance(p, str):
             return None, (400, {'ok': False, 'code': 'input_attachment_invalid', 'error': 'Image references must be strings.'})
+        if not p:
+            continue
         if p.startswith('input:'):
             if session is None:
                 return None, (403, {'ok': False, 'code': 'input_owner_required', 'error': 'A bound session is required.'})

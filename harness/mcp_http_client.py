@@ -190,11 +190,10 @@ class _PinnedIPHTTPSConnection(http.client.HTTPSConnection):
         super().__init__(*args, **kwargs)
 
     def connect(self):
-        if self._pinned_ip:
+        # With a proxy, ``host`` is the proxy and the pin is the target.
+        if self._pinned_ip and not self._tunnel_host:
             self.sock = connect_pinned(self)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            if self._tunnel_host:
-                self._tunnel()
             # Use the *original* hostname for TLS SNI / cert verification
             self.sock = self._context.wrap_socket(
                 self.sock, server_hostname=self.host,

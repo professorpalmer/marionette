@@ -439,7 +439,7 @@ def codegraph_affected_paths(
             cmd,
             cwd=root,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -448,7 +448,7 @@ def codegraph_affected_paths(
     except Exception as exc:
         return [], f"codegraph_affected_failed:{exc.__class__.__name__}"
     if proc.returncode != 0:
-        out = (proc.stdout or "").strip().lower()
+        out = f"{proc.stdout or ''}{proc.stderr or ''}".lower()
         if "no module named" in out or proc.returncode == 127:
             return [], "codegraph_unavailable"
         return [], f"codegraph_affected_exit:{proc.returncode}"

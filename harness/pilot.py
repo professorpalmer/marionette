@@ -2835,9 +2835,8 @@ def _tool_name_to_action(name: str, args: dict, tool_call_id: str = "") -> Pilot
     if name.startswith("mcp_"):
         tool = _parse_mcp_wire_name(name)
         act = from_wire("call_mcp", args, tool_call_id=tool_call_id, tool=tool)
-        if len(args) > 1:
-            # A field of the tool can have the name "arguments" or "args".
-            act.arguments = dict(args)
+        # A field of the tool can have the name "arguments" or "args".
+        act.arguments = dict(args)
         return act
     if name in VALID_ACTION_KINDS:
         return from_wire(name, args, tool_call_id=tool_call_id)

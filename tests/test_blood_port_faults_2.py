@@ -7,6 +7,7 @@ import os
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import urllib.error
 from types import SimpleNamespace
@@ -45,6 +46,9 @@ def session(tmp_path, monkeypatch):
     ("claude-sonnet-4-5-20250929", "high", ("enabled", None)),
     ("claude-sonnet-4-20250514", "high", ("enabled", None)),
     ("claude-haiku-4-5", "high", (None, None)),
+    ("claude-3-7-sonnet-20250219", "high", ("enabled", None)),
+    ("claude-3-5-sonnet-20241022", "high", (None, None)),
+    ("us.anthropic.claude-3-opus-20240229-v1:0", "high", (None, None)),
     ("qwen3.8-max", "high", (None, None)),
 ])
 def test_the_effort_goes_out_in_the_form_the_model_takes(monkeypatch, model, effort, expected):
@@ -240,6 +244,7 @@ def test_an_image_in_the_history_counts_as_an_image():
 @pytest.mark.parametrize("args", [
     {"command": "ls", "args": ["-la"]},
     {"name": "echo", "arguments": {"text": "x"}},
+    {"arguments": {"text": "x"}},
 ])
 def test_an_mcp_tool_gets_all_its_fields(args):
     from harness.pilot import _tool_name_to_action
@@ -319,7 +324,9 @@ def test_a_deleted_session_stops_its_batches_before_their_commands(monkeypatch):
 
     order = []
     runner = SimpleNamespace(
-        _local_jobs={"b": {"job_kind": command_batches.COMMAND_BATCH_KIND}, "c": {"job_kind": "command"}},
+        _local_jobs={"b": {"job_kind": command_batches.COMMAND_BATCH_KIND, "status": "running"},
+                     "old": {"job_kind": command_batches.COMMAND_BATCH_KIND, "status": "completed"},
+                     "c": {"job_kind": "command"}},
         _local_jobs_lock=threading.Lock())
     monkeypatch.setattr(command_batches, "cancel_command_batch",
                         lambda s, batch_id: order.append(batch_id))
@@ -456,3 +463,102 @@ def test_the_first_checkpoint_of_a_long_turn_stays(store):
         _write(store, "a.txt", str(n))
         store.snapshot("step", "test", user_ordinal=0)
     assert store.find_rewind_checkpoint(0)["id"] == first
+
+
+@pytest.mark.parametrize("action", ["restore", "diff"])
+def test_a_short_id_does_not_open_the_checkpoint_of_another_session(store, action):
+    _write(store, "a.txt", "a")
+    checkpoint = store.snapshot("before", "test", session_id="other")
+    for name in (checkpoint, checkpoint[:12]):
+        assert "another session" in getattr(store, action)(name, session_id="s")["error"]
+    assert getattr(store, action)(checkpoint[:12], session_id="other")["ok"]
+
+
+def test_a_checkpoint_of_a_subfolder_keeps_ignored_files_outside_it(session):
+    from harness.checkpoints import CheckpointStore
+
+    root = session.config.repo
+    outer = SimpleNamespace(repo=root)
+    _write(outer, "b.log", "tracked")
+    _write(outer, ".gitignore", "*.log\n")
+    _write(outer, "sub/c.txt", "c")
+    _git(root, "init")
+    _git(root, "add", "-f", ".")
+    _git(root, "commit", "-m", "one")
+    store = CheckpointStore(os.path.join(root, "sub"))
+    names = subprocess.run(["git", "ls-tree", "-r", "--name-only", "--full-tree", store.snapshot("a", "test")],
+                           cwd=root, capture_output=True, text=True, check=True).stdout.split()
+    assert "b.log" in names
+
+
+# --- faults that the release audit found ----------------------------------
+
+def test_a_field_named_type_in_a_tool_schema_does_not_break_the_turn(monkeypatch):
+    driver, _ = _claude(monkeypatch, [_REPLY])
+    tool = {"type": "function", "function": {"name": "t", "parameters": {
+        "type": "object", "properties": {"type": {"type": "string"}}}}}
+    assert driver.chat_stream([{"role": "user", "content": "a"}], tools=[tool]).text == "Done."
+
+
+@pytest.mark.parametrize("arguments", ["null", "[1]", "{"])
+def test_tool_arguments_that_are_no_object_go_back_to_claude_as_an_object(monkeypatch, arguments):
+    driver, _ = _claude(monkeypatch, [_REPLY])
+    body = driver._build_body([{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "t", "function": {"name": "x", "arguments": arguments}}]}], None, None)
+    assert body["messages"][0]["content"][0]["input"] == {}
+
+
+def test_a_claude_reply_of_only_a_tool_call_counts_as_started(monkeypatch):
+    driver, _ = _claude(monkeypatch, [[
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "tool_use", "id": "t", "name": "x"}},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}]])
+    assert driver.chat_stream([{"role": "user", "content": "a"}]).meta["stream_started"] is True
+
+
+def test_a_heading_that_comes_in_parts_keeps_its_level():
+    from pmharness.stream_snapshot import absorb_stream_snapshot
+
+    assert "#" + absorb_stream_snapshot("#", "## Title") == "### Title"
+    assert absorb_stream_snapshot("Received", "Received one") == " one"
+
+
+def test_a_symbol_with_a_dollar_sign_is_found():
+    from harness.lsp_code_intelligence import _word_boundary_pattern
+
+    pattern = _word_boundary_pattern("$scope")
+    assert pattern.search("x = $scope.a") and not pattern.search("$scoped")
+
+
+def test_a_warning_of_the_code_graph_is_no_changed_file(tmp_path, monkeypatch):
+    from harness import validation_reuse
+
+    (tmp_path / "a.py").write_text("")
+    real = subprocess.run
+    script = "import sys; print('a.py'); print('warning: index is stale', file=sys.stderr)"
+    monkeypatch.setattr(validation_reuse.subprocess, "run",
+                        lambda cmd, **k: real([sys.executable, "-c", script], **k))
+    assert validation_reuse.codegraph_affected_paths(str(tmp_path), ["a.py"]) == (["a.py"], "")
+
+
+def test_a_tunnel_checks_the_certificate_of_the_target(monkeypatch):
+    from harness.web_tools import _PinnedIPHTTPSConnection
+
+    names, dialled = [], []
+    fake = SimpleNamespace(setsockopt=lambda *a: None, close=lambda: None)
+    monkeypatch.setattr(socket, "create_connection", lambda address, *a, **k: (dialled.append(address), fake)[1])
+    context = SimpleNamespace(wrap_socket=lambda sock, server_hostname: names.append(server_hostname))
+    connection = _PinnedIPHTTPSConnection("proxy.test", 3128, pinned_ip="93.184.216.34")
+    connection._context = context
+    connection._create_connection = socket.create_connection
+    connection.set_tunnel("target.test", 443)
+    connection._tunnel = lambda: None
+    connection.connect()
+    assert (names, dialled) == (["target.test"], [("proxy.test", 3128)])
+
+
+@pytest.mark.parametrize("value", [0, {}, False, None])
+def test_an_image_reference_that_is_no_text_is_refused(tmp_path, value):
+    from harness.api.session_control import _validate_upload_images
+
+    assert _validate_upload_images([value], str(tmp_path))[1][0] == 400

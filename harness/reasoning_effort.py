@@ -207,11 +207,17 @@ _ANTHROPIC_THINKING_BUDGETS = {
 # "claude-opus-5-6", "claude-sonnet-4-5-20250929", "us.anthropic.claude-opus-4-6-v1:0".
 _CLAUDE_VERSION = re.compile(
     r"claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?")
+# "claude-3-7-sonnet-20250219", "claude-3-opus-20240229".
+_CLAUDE_OLD_VERSION = re.compile(r"claude-(\d)(?:[-.](\d))?-(opus|sonnet|haiku)")
 
 
 def _claude_version(model_id: str) -> Tuple[str, Tuple[int, int]]:
     """``(family, (major, minor))``; ``("", (0, 0))`` when the id names no version."""
-    match = _CLAUDE_VERSION.search((model_id or "").strip().lower())
+    mid = (model_id or "").strip().lower()
+    old = _CLAUDE_OLD_VERSION.search(mid)
+    if old is not None:
+        return old.group(3), (int(old.group(1)), int(old.group(2) or 0))
+    match = _CLAUDE_VERSION.search(mid)
     if match is None:
         return "", (0, 0)
     return match.group(1), (int(match.group(2)), int(match.group(3) or 0))
@@ -220,9 +226,10 @@ def _claude_version(model_id: str) -> Tuple[str, Tuple[int, int]]:
 def model_supports_anthropic_thinking(model_id: str) -> bool:
     """True for the Claude models that accept Messages ``thinking``."""
     mid = (model_id or "").strip().lower()
-    if _claude_version(mid)[1] >= (4, 6):
+    version = _claude_version(mid)[1]
+    if version >= (4, 6):
         return True
-    if "haiku" in mid:
+    if "haiku" in mid or (0, 0) < version < (3, 7):
         return False
     # Bare ids and Bedrock profiles (e.g. us.anthropic.claude-sonnet-4-…).
     return ("opus" in mid) or ("sonnet" in mid)
@@ -271,6 +278,11 @@ def anthropic_thinking_fields(model_id: str) -> dict:
             "output_config": {"effort": level}}
 
 
+def anthropic_refuses_temperature(model_id: str) -> bool:
+    """True for the models that accept only the default temperature."""
+    return _claude_version(model_id)[1] >= (4, 7)
+
+
 def apply_anthropic_thinking(body: dict, model_id: str, *, max_tokens: int) -> dict:
     """Mutate a Messages body so that it carries the current effort.
 
@@ -279,8 +291,7 @@ def apply_anthropic_thinking(body: dict, model_id: str, *, max_tokens: int) -> d
     """
     if not isinstance(body, dict):
         return body
-    if _claude_version(model_id)[1] >= (4, 7):
-        # These models accept only the default temperature.
+    if anthropic_refuses_temperature(model_id):
         body.pop("temperature", None)
     fields = anthropic_thinking_fields(model_id)
     body.update(fields)

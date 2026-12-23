@@ -66,7 +66,7 @@ def _message_char_len(message: dict) -> int:
                 chars += len(str(part))
                 continue
             chars += len(part.get("text") or "")
-            if part.get("image_url"):
+            if part.get("image_url") or part.get("type") in ("image", "input_image"):
                 # A provider bills the pixels, not the base64 text.
                 chars += IMAGE_TOKEN_ESTIMATE * 4
     else:

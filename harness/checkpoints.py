@@ -259,7 +259,7 @@ class CheckpointStore:
         env = os.environ.copy()
         env["GIT_INDEX_FILE"] = index_path
         # `add` in an empty index skips a tracked file that .gitignore matches.
-        tracked_ignored = self._git_names("ls-files", "-z", "-c", "-i", "--exclude-standard")
+        tracked_ignored = self._git_names("ls-files", "-z", "-c", "-i", "--exclude-standard", "--", ":/")
         try:
             subprocess.run(
                 ["git", *git_extra_args(), "add", "-A"],
@@ -377,6 +377,37 @@ class CheckpointStore:
             filtered.append(cp)
         return filtered
 
+    def _open_checkpoint(
+        self, checkpoint_id: str, session_id: Optional[str], expected_repo: Optional[str],
+    ) -> tuple[str, Optional[str]]:
+        """``(full commit id, None)`` when this session can use it, else ``("", error)``.
+
+        Git also takes a short id, so the id is made full before the check of
+        its session.
+        """
+        repo_err = self._repo_mismatch_error(expected_repo)
+        if repo_err:
+            return "", repo_err
+        missing = f"Checkpoint {checkpoint_id} not found in Git"
+        if not checkpoint_id or checkpoint_id.startswith("-"):
+            return "", missing
+        try:
+            res = subprocess.run(
+                ["git", *git_extra_args(), "rev-parse", "--verify", "--quiet",
+                 f"{checkpoint_id}^" + "{commit}"],
+                cwd=self.repo,
+                capture_output=True,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            )
+        except Exception as e:
+            return "", f"Failed to verify checkpoint: {e}"
+        if res.returncode != 0:
+            return "", missing
+        full_id = res.stdout.strip()
+        session_err = self._session_access_error(self._find_checkpoint(full_id), session_id)
+        return ("", session_err) if session_err else (full_id, None)
+
     def restore(
         self,
         checkpoint_id: str,
@@ -394,27 +425,9 @@ class CheckpointStore:
                 "error": "Checkpoints disabled: repository is not a git worktree",
             }
 
-        repo_err = self._repo_mismatch_error(expected_repo)
-        if repo_err:
-            return {"ok": False, "error": repo_err}
-
-        meta = self._find_checkpoint(checkpoint_id)
-        session_err = self._session_access_error(meta, session_id)
-        if session_err:
-            return {"ok": False, "error": session_err}
-
-        # Verify target checkpoint exists
-        try:
-            chk_res = subprocess.run(
-                ["git", *git_extra_args(), "cat-file", "-e", f"{checkpoint_id}^" + "{commit}"],
-                cwd=self.repo,
-                capture_output=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            if chk_res.returncode != 0:
-                return {"ok": False, "error": f"Checkpoint {checkpoint_id} not found in Git"}
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to verify checkpoint: {e}"}
+        checkpoint_id, error = self._open_checkpoint(checkpoint_id, session_id, expected_repo)
+        if error:
+            return {"ok": False, "error": error}
 
         # 1. Capture current state as auto-snapshot (for undo capability)
         active = self._resolve_session_id(session_id)
@@ -501,27 +514,9 @@ class CheckpointStore:
                 "error": "Checkpoints disabled: repository is not a git worktree",
             }
 
-        repo_err = self._repo_mismatch_error(expected_repo)
-        if repo_err:
-            return {"ok": False, "error": repo_err}
-
-        meta = self._find_checkpoint(checkpoint_id)
-        session_err = self._session_access_error(meta, session_id)
-        if session_err:
-            return {"ok": False, "error": session_err}
-
-        # Verify target checkpoint exists
-        try:
-            chk_res = subprocess.run(
-                ["git", *git_extra_args(), "cat-file", "-e", f"{checkpoint_id}^" + "{commit}"],
-                cwd=self.repo,
-                capture_output=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            if chk_res.returncode != 0:
-                return {"ok": False, "error": f"Checkpoint {checkpoint_id} not found in Git"}
-        except Exception as e:
-            return {"ok": False, "error": f"Failed to verify checkpoint: {e}"}
+        checkpoint_id, error = self._open_checkpoint(checkpoint_id, session_id, expected_repo)
+        if error:
+            return {"ok": False, "error": error}
 
         try:
             # Two trees, so an untracked file compares by its text. The status

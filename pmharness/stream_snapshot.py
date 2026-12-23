@@ -46,6 +46,8 @@ def absorb_stream_snapshot(accumulated, incoming, min_chunk=STREAM_SNAPSHOT_MIN_
     collapsed_inc = collapse_repeated_thought_blocks(inc, min_chunk=min_chunk)
     if not acc:
         return collapsed_inc
+    if len(acc) < min_chunk and not any(char.isalnum() for char in acc):
+        return inc  # "#" and then "## Title" is a heading of level 3, not a replay.
     if inc.startswith(acc):
         rest = inc[len(acc):]
         if not rest.strip():

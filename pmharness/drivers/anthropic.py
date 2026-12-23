@@ -443,6 +443,8 @@ class AnthropicDriver(CacheRefreshDriver):
                             args = {}
                     else:
                         args = raw_args
+                    if not isinstance(args, dict):
+                        args = {}  # The API takes only an object.
                     blocks.append({
                         "type": "tool_use",
                         "id": tc_id,
@@ -995,7 +997,7 @@ class AnthropicDriver(CacheRefreshDriver):
             "tool_calls": tool_calls,
             "reasoning": reasoning,
             "finish_reason": stop_reason,
-            "stream_started": bool(full_text_pieces),
+            "stream_started": bool(full_text_pieces or reasoning_pieces or tool_blocks),
         })
         if stop_reason:
             self.remember_cache_request("anthropic", body, headers, request_started, usage_fields.get("raw_usage"))

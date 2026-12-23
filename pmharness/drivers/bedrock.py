@@ -244,8 +244,14 @@ class BedrockDriver:
         # Forwarded via Puppetmaster build_converse_body when present; also
         # stamped post-build in _chat_stream_converse for older PM installs.
         try:
-            from harness.reasoning_effort import anthropic_thinking_budget, anthropic_thinking_fields
+            from harness.reasoning_effort import (
+                anthropic_refuses_temperature,
+                anthropic_thinking_budget,
+                anthropic_thinking_fields,
+            )
 
+            if anthropic_refuses_temperature(self.model):
+                extra.pop("temperature", None)
             fields = anthropic_thinking_fields(self.model)
             if fields:
                 extra["additionalModelRequestFields"] = fields

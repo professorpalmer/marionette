@@ -50,7 +50,8 @@ def _markers(value):
 
 def _text_only(value) -> bool:
     if isinstance(value, dict):
-        if value.get("type") in {"image", "image_url", "input_image", "input_audio", "document", "input_file"}:
+        # In a tool schema, "type" can be the name of a field.
+        if value.get("type") in ("image", "image_url", "input_image", "input_audio", "document", "input_file"):
             return False
         return all(_text_only(v) for v in value.values())
     if isinstance(value, list):

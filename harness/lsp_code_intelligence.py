@@ -448,7 +448,7 @@ def _format_diagnostics(diags: list[LspDiagnostic], *, max_items: int = 80) -> s
 
 def _word_boundary_pattern(symbol: str) -> re.Pattern:
     escaped = re.escape(symbol.strip())
-    return re.compile(r"\b" + escaped + r"\b")
+    return re.compile(r"(?<!\w)" + escaped + r"(?!\w)")
 
 
 def _text_scan_references(
