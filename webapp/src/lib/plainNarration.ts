@@ -91,7 +91,7 @@ export function normalizePlainTextNarration(text: string, keepCode = false): str
       && !isPlain(node, source);
     const first = node.children[0];
     const last = node.children[node.children.length - 1];
-    if (marked && first) drop(start(node), start(first));
+    if (marked) drop(start(node), first ? start(first) : end(node));
     node.children.forEach(walk);
     if (marked && last) drop(end(last), end(node));
   };

@@ -20,6 +20,7 @@ describe("plain narration", () => {
     ["use ``a`b`` here", "use a`b here"],
     ["use `` `a` `` here", "use `a` here"],
     ["run `a****b` and ![logo][l]", "run a****b and ![logo][l]"],
+    ["see [](x.md) now", "see  now"],
     ["2**-1 and x**.5", "2**-1 and x**.5"],
     ["__two words__ and ~~old~~", "two words and old"],
     ["\u5148**\u68c0\u67e5**\u6587\u4ef6", "\u5148\u68c0\u67e5\u6587\u4ef6"],
