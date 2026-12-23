@@ -888,7 +888,9 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     expect(note("error", { error: "HTTP 500", terminal_cause: "length" }))
       .toEqual([["length", terminalCauseCopy("length")]]);
     expect(note("error", { error: "no key" })).toEqual([["transport_error", "[error] no key"]]);
-    expect(note("auto_halt", { reason: "token ceiling" })).toEqual([["incomplete", "Reply incomplete."]]);
+    expect(note("auto_halt", { reason: "token ceiling" })).toEqual([["incomplete", "Full-auto halted: token ceiling"]]);
+    expect(note("auto_halt", { reason: "" })).toEqual([["incomplete", "Reply incomplete."]]);
+    expect(note("auto_halt", { reason: "cancelled" })).toEqual([["cancelled", "Stopped."]]);
     expect(note("assistant_done", { stop_cause: "natural" })).toEqual([]);
   });
 
