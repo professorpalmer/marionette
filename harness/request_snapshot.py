@@ -195,6 +195,7 @@ def _prepare_boundary(method, value, kwargs):
     # Preserve transport/client references and resolve credentials at send time.
     # Only the generation body is serialized; no auth headers enter the snapshot.
     driver = copy(owner)
+    driver._cache_parent = owner
     comparison_value = json.loads(canonical_bytes(value))
     if type(owner) is OpenAICompatDriver:
         # A shallow driver copy must not retain mutable request settings. Length
@@ -211,6 +212,11 @@ def _prepare_boundary(method, value, kwargs):
         if type(owner) is AnthropicDriver and name == 'chat_stream':
             body['stream'] = True
     boundary = _BodyBoundary(body)
+    if type(owner) is AnthropicDriver:
+        from pmharness.drivers.anthropic import without_thinking
+        # The driver can send the request again with no thinking history.
+        if (plain := without_thinking(body)) != body:
+            boundary.fallbacks.append(_BodyBoundary(plain))
     if type(owner) is OpenAICompatDriver and name == 'chat':
         _allow_reasoning_fallback(boundary)
     if type(owner) is OpenAICompatDriver and name == 'chat_stream':

@@ -27,6 +27,16 @@ def test_claude_thinking_does_not_invent_output_cap(monkeypatch):
     assert extra["additionalModelRequestFields"]["thinking"]["budget_tokens"] == 16000
 
 
+def test_a_new_claude_model_gets_the_effort_and_no_budget(monkeypatch):
+    monkeypatch.setenv("HARNESS_CODEX_REASONING_EFFORT", "high")
+    driver = BedrockDriver("bedrock", "us.anthropic.claude-opus-5-6-v1:0", max_tokens=8000)
+    fields = {"thinking": {"type": "adaptive", "display": "summarized"},
+              "output_config": {"effort": "high"}}
+    extra = driver._extra()
+    assert extra["additionalModelRequestFields"] == fields and extra["max_tokens"] == 17024
+    assert driver._stamp_thinking_fields({})["additionalModelRequestFields"] == fields
+
+
 def test_claude_thinking_keeps_explicit_cap_above_budget(monkeypatch):
     monkeypatch.setenv("HARNESS_CODEX_REASONING_EFFORT", "high")
     driver = BedrockDriver(

@@ -4,9 +4,11 @@ Validates that chat_stream emits text deltas incrementally and assembles the
 same text + tool_calls that chat() would, using Anthropic's SSE event protocol."""
 import io
 import json
+from functools import partial
 from unittest.mock import patch
 
 from pmharness.drivers.anthropic import AnthropicDriver
+from pmharness.drivers.retry import with_retry
 
 
 def _sse(events):
@@ -114,6 +116,9 @@ def test_chat_stream_handles_error_event(monkeypatch):
     d = AnthropicDriver("anthropic:claude-opus-4-8", "claude-opus-4-8")
     events = [("error", {"type": "error",
                          "error": {"type": "overloaded_error", "message": "busy"}})]
-    with patch("urllib.request.urlopen", return_value=_sse(events)):
+    monkeypatch.setattr("pmharness.drivers.anthropic.with_retry",
+                        partial(with_retry, sleep=lambda _s: None))
+    with patch("urllib.request.urlopen", side_effect=lambda *a, **k: _sse(events)):
         resp = d.chat_stream([{"role": "user", "content": "hi"}])
     assert resp.error and "overloaded_error" in resp.error
+    assert resp.meta["retry_attempts"] == 4

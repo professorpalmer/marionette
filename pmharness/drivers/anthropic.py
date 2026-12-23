@@ -80,6 +80,36 @@ def adopt_required_claude_code_version(detail: str) -> bool:
     return True
 
 
+def _text_blocks(text) -> list:
+    """One text block, or none: the Messages API refuses a blank text block."""
+    text = text if isinstance(text, str) else str(text or "")
+    return [{"type": "text", "text": text}] if text.strip() else []
+
+
+def without_thinking(body: dict) -> dict:
+    """The same request with no thinking block in its history.
+
+    A Claude model refuses a thinking block whose earlier messages, tools or
+    system prompt changed after it wrote the block ("bound to a different
+    conversation"). Leaving out all of them is always allowed.
+    """
+    messages = []
+    for message in body.get("messages") or []:
+        content = message.get("content")
+        if isinstance(content, list):
+            content = [b for b in content if not (
+                isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
+            if not content:
+                continue
+            message = {**message, "content": content}
+        messages.append(message)
+    return {**body, "messages": messages}
+
+
+def _refused_thinking_history(code: int, detail: str) -> bool:
+    return code == 400 and "bound to a different conversation" in (detail or "").lower()
+
+
 def _openai_user_content_to_anthropic(content) -> list:
     """Map OpenAI-shaped user content (str or multimodal list) to Anthropic blocks."""
     if isinstance(content, list):
@@ -89,7 +119,7 @@ def _openai_user_content_to_anthropic(content) -> list:
                 continue
             ptype = part.get("type")
             if ptype == "text":
-                blocks.append({"type": "text", "text": part.get("text") or ""})
+                blocks.extend(_text_blocks(part.get("text")))
             elif ptype == "image_url":
                 url = ""
                 image = part.get("image_url")
@@ -110,8 +140,8 @@ def _openai_user_content_to_anthropic(content) -> list:
                     })
             elif ptype == "image" and isinstance(part.get("source"), dict):
                 blocks.append(part)
-        return blocks or [{"type": "text", "text": ""}]
-    return [{"type": "text", "text": content or ""}]
+        return blocks
+    return _text_blocks(content)
 
 
 def _image_after_tool_result(prev_blocks: list, blocks: list) -> bool:
@@ -399,9 +429,7 @@ class AnthropicDriver(CacheRefreshDriver):
 
             blocks = []
             if role == "assistant":
-                text = msg.get("content") or ""
-                if text:
-                    blocks.append({"type": "text", "text": text})
+                blocks.extend(_text_blocks(msg.get("content")))
                 tool_calls = msg.get("tool_calls") or []
                 for tc in tool_calls:
                     tc_id = tc.get("id") or ""
@@ -424,7 +452,7 @@ class AnthropicDriver(CacheRefreshDriver):
                 anth_role = "assistant"
                 replay = replay_reasoning(msg, "anthropic", self.base_url, self.model)
                 if replay is not None:
-                    blocks = replay
+                    blocks = [b for b in replay if b.get("type") != "text" or b.get("text")]
 
             elif role == "tool":
                 tc_id = msg.get("tool_call_id") or ""
@@ -449,7 +477,9 @@ class AnthropicDriver(CacheRefreshDriver):
                 anthropic_msgs[-1]["content"].extend(blocks)
             else:
                 if not blocks:
-                    blocks = [{"type": "text", "text": ""}]
+                    if anth_role == "assistant":
+                        continue
+                    blocks = _text_blocks("(empty message)")
                 anthropic_msgs.append({
                     "role": anth_role,
                     "content": blocks
@@ -555,18 +585,13 @@ class AnthropicDriver(CacheRefreshDriver):
             oauth = is_anthropic_oauth_token(key)
         except Exception:
             oauth = key.startswith("sk-ant-oat") or key.startswith("eyJ") or key.startswith("cc-")
-        thinking_on = False
+        budget_thinking = False
         try:
-            from harness.reasoning_effort import (
-                anthropic_thinking_budget,
-                model_supports_anthropic_thinking,
-            )
-            thinking_on = (
-                model_supports_anthropic_thinking(self.model)
-                and anthropic_thinking_budget() is not None
-            )
+            # Adaptive models interleave thinking and tools with no beta.
+            from harness.reasoning_effort import anthropic_uses_thinking_budget
+            budget_thinking = anthropic_uses_thinking_budget(self.model)
         except Exception:
-            thinking_on = False
+            budget_thinking = False
         if oauth:
             headers["Authorization"] = f"Bearer {key}"
             headers["x-app"] = "cli"
@@ -574,7 +599,7 @@ class AnthropicDriver(CacheRefreshDriver):
             betas = ["claude-code-20250219", "oauth-2025-04-20"]
             if self._prompt_cache_on():
                 betas.append("prompt-caching-2024-07-31")
-            if thinking_on:
+            if budget_thinking:
                 # Tools + thinking need interleaved thinking on current Claude.
                 betas.append("interleaved-thinking-2025-05-14")
             headers["anthropic-beta"] = ",".join(betas)
@@ -583,7 +608,7 @@ class AnthropicDriver(CacheRefreshDriver):
             betas = []
             if self._prompt_cache_on():
                 betas.append("prompt-caching-2024-07-31")
-            if thinking_on:
+            if budget_thinking:
                 betas.append("interleaved-thinking-2025-05-14")
             if betas:
                 headers["anthropic-beta"] = ",".join(betas)
@@ -606,6 +631,7 @@ class AnthropicDriver(CacheRefreshDriver):
         data = json.dumps(body).encode("utf-8")
 
         def _call() -> DriverResponse:
+            nonlocal body, data
             headers = self._headers(session_id=session_id)
             t0 = time.time()
             raw = None
@@ -622,6 +648,10 @@ class AnthropicDriver(CacheRefreshDriver):
                 except urllib.error.HTTPError as e:
                     detail = http_error_excerpt(e, headers, 500)
                     if attempt == 0:
+                        if _refused_thinking_history(e.code, detail):
+                            body = without_thinking(body)
+                            data = json.dumps(body).encode("utf-8")
+                            continue
                         nxt = self._retry_after_http_error(e.code, detail)
                         if nxt:
                             headers = self._headers(session_id=session_id)
@@ -716,12 +746,20 @@ class AnthropicDriver(CacheRefreshDriver):
         session_id: str | None = None,
         is_cancelled=None,
     ) -> DriverResponse:
-        """Stream one reply. A text reply cut at ``max_tokens`` is continued."""
+        """Stream one reply. A text reply cut at ``max_tokens`` is continued.
+
+        A failure before the first part (429, 529, a cut connection) retries
+        with backoff. After output, the error goes to the send loop, which
+        retries the step.
+        """
         return stream_with_length_continue(
-            lambda msgs, tee: self._stream_once(
-                msgs, tools=tools, system=system, on_delta=tee,
-                on_reasoning_delta=on_reasoning_delta, on_tool_hint=on_tool_hint,
-                session_id=session_id,
+            lambda msgs, tee: with_retry(
+                lambda: self._stream_once(
+                    msgs, tools=tools, system=system, on_delta=tee,
+                    on_reasoning_delta=on_reasoning_delta, on_tool_hint=on_tool_hint,
+                    session_id=session_id,
+                ),
+                is_cancelled=is_cancelled,
             ),
             messages, cut_reasons=("max_tokens",), model=self.name,
             on_delta=on_delta, is_cancelled=is_cancelled,
@@ -737,6 +775,7 @@ class AnthropicDriver(CacheRefreshDriver):
         on_reasoning_delta=None,
         on_tool_hint=None,
         session_id: str | None = None,
+        drop_thinking: bool = False,
     ) -> DriverResponse:
         """One request over Anthropic's SSE Messages API.
         Emits text deltas via on_delta(str) as they arrive, while assembling the
@@ -745,6 +784,8 @@ class AnthropicDriver(CacheRefreshDriver):
         dumping after the full response, and it preserves native tool calling."""
         url = f"{self.base_url}/messages"
         body = self._build_body(messages, tools, system)
+        if drop_thinking:
+            body = without_thinking(body)
         body["stream"] = True
         self._cache_snapshot = None
         data = json.dumps(body).encode("utf-8")
@@ -885,13 +926,14 @@ class AnthropicDriver(CacheRefreshDriver):
                             text="", model=self.name,
                             error=f"{err.get('type','error')}: {err.get('message','')}",
                             latency_ms=(time.time() - t0) * 1000.0,
-                            meta={"stream_started": bool(full_text_pieces)},
+                            meta={"stream_started": bool(full_text_pieces or reasoning_pieces or tool_blocks)},
                         )
 
         except urllib.error.HTTPError as e:
             detail = http_error_excerpt(e, headers, 500)
             if not full_text_pieces:
-                nxt = self._retry_after_http_error(e.code, detail)
+                refused = _refused_thinking_history(e.code, detail) and not drop_thinking
+                nxt = refused or self._retry_after_http_error(e.code, detail)
                 if nxt:
                     return self._stream_once(
                         messages,
@@ -901,17 +943,18 @@ class AnthropicDriver(CacheRefreshDriver):
                         on_reasoning_delta=on_reasoning_delta,
                         on_tool_hint=on_tool_hint,
                         session_id=session_id,
+                        drop_thinking=drop_thinking or refused,
                     )
             return DriverResponse(
                 text="", model=self.name, error=f"HTTP {e.code}: {detail}",
                 latency_ms=(time.time() - t0) * 1000.0,
-                meta={"stream_started": bool(full_text_pieces)},
+                meta={"stream_started": bool(full_text_pieces or reasoning_pieces or tool_blocks)},
             )
         except Exception as e:
             return DriverResponse(
                 text="", model=self.name, error=repr(e),
                 latency_ms=(time.time() - t0) * 1000.0,
-                meta={"stream_started": bool(full_text_pieces)},
+                meta={"stream_started": bool(full_text_pieces or reasoning_pieces or tool_blocks)},
             )
 
         latency = (time.time() - t0) * 1000.0

@@ -57,10 +57,10 @@ def test_empty_last_message_is_not_cache_marked():
     ]
     body = d._build_body(msgs, tools=None, system="SYS")
     assert not _has_empty_marked_block(body), "cache_control set on an empty text block"
-    # Walk-back still spends both history slots on earlier carriers.
-    assert _marker_on(body["messages"][0]) == {"type": "ephemeral", "ttl": "1h"}
+    # The API refuses a blank text block and a request that ends with the
+    # assistant, so the empty user turn goes out with a placeholder.
+    assert body["messages"][2]["content"][0]["text"].strip()
     assert _marker_on(body["messages"][1]) == {"type": "ephemeral", "ttl": "1h"}
-    assert _marker_on(body["messages"][2]) is None
 
 
 def test_whitespace_only_message_is_not_marked():
@@ -70,7 +70,7 @@ def test_whitespace_only_message_is_not_marked():
     assert not _has_empty_marked_block(body)
     # Sole carrier is the non-empty user turn; whitespace tail wastes no slot.
     assert _marker_on(body["messages"][0]) == {"type": "ephemeral", "ttl": "1h"}
-    assert _marker_on(body["messages"][1]) is None
+    assert len(body["messages"]) == 1  # The API refuses a blank text block.
 
 
 def test_normal_message_still_gets_cached():
@@ -102,8 +102,7 @@ def test_native_history_walks_back_past_empty_and_whitespace_tail():
     assert _marker_on(out[0]) is None
     assert _marker_on(out[1]) == {"type": "ephemeral", "ttl": "1h"}
     assert _marker_on(out[2]) == {"type": "ephemeral", "ttl": "1h"}
-    assert _marker_on(out[3]) is None
-    assert _marker_on(out[4]) is None
+    assert len(out) == 3
     assert _count_message_cache_markers(body) == 2
     # Shared helper agrees with what the driver stamped.
     carriers = history_cache_carriers(out, limit=2)
@@ -141,8 +140,7 @@ def test_native_empty_tail_preserves_four_breakpoint_budget():
     assert body["tools"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert _marker_on(body["messages"][1]) is not None  # assistant b
     assert _marker_on(body["messages"][2]) is not None  # user c
-    assert _marker_on(body["messages"][3]) is None
-    assert _marker_on(body["messages"][4]) is None
+    assert len(body["messages"]) == 3
 
 
 def test_openai_compat_empty_system_and_tool_envelopes_never_marked():
