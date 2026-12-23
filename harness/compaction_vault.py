@@ -53,7 +53,7 @@ _PLAN_MATCH = '"Earlier" AND "decisions" AND "plans"'
 _STORY_LINE_CAP = 12
 _STORY_CHAR_BUDGET = 1800
 _FILLER_DOCS_ONLY = frozenset({"docs", "only", "pad", "ack", "please", "keep"})
-_HANDLE_SHAPED = re.compile(r"://|\b[A-Za-z]:\\\w")
+_HANDLE_SHAPED = re.compile(r"://|\b[A-Za-z]:\\\w|\\\\\w[\w.$-]*\\\w")
 _ACK_SUFFIX = re.compile(
     r":\s*(noted|recorded|acknowledged)\.?\s*$",
     re.IGNORECASE,
