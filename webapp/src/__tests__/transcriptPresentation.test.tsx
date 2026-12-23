@@ -51,8 +51,8 @@ describe("normalizeReasoningPreview", () => {
     expect(normalizeReasoningPreview("**Plan:** check `auth.ts` next\nmore")).toBe(
       "Plan: check auth.ts next",
     );
-    expect(normalizeReasoningPreview("*Investigating* __handlers__")).toBe(
-      "Investigating handlers",
+    expect(normalizeReasoningPreview("*Investigating* __all handlers__")).toBe(
+      "Investigating all handlers",
     );
     // snake_case paths must survive (no single-underscore emphasis strip).
     expect(normalizeReasoningPreview("open auth_handlers.ts")).toBe(

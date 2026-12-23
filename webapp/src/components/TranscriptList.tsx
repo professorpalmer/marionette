@@ -113,7 +113,7 @@ import {
   FEED_UNPIN_BUBBLE_EVENT,
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
-import { normalizePlainTextNarration } from "../lib/plainNarration";
+import { normalizePlainTextNarration, plainInline } from "../lib/plainNarration";
 import { thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
@@ -3331,22 +3331,7 @@ function SwarmDoneFold({
  */
 export function normalizeReasoningPreview(text: string, maxLen = 160): string {
   const first = String(text || "").trim().split("\n", 1)[0] || "";
-  // Strip Markdown chrome for collapsed previews — keep ordinary * math/globs
-  // (2*3*4, a*b*c) and snake_case identifiers intact. Also collapse Codex
-  // `title****title` bold-glue so two headlines never leak literal asterisks.
-  const cleaned = first
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/~~([^~]+)~~/g, "$1")
-    // Left-flanking single *emphasis* only (space/start before opener).
-    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2")
-    .replace(/\*\*|__/g, "")
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const cleaned = plainInline(first).replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").trim();
   if (cleaned.length <= maxLen) return cleaned;
   return cleaned.slice(0, maxLen).trimEnd();
 }

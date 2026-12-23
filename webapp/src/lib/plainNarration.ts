@@ -1,25 +1,38 @@
 /**
+ * One line with no inline Markdown marks. A mark opens before a word and closes
+ * after one, as in Markdown, so math and names stay as they are: `2 * 3 * 4`,
+ * `2**3`, `my__var__name`, `__init__`.
+ */
+export function plainInline(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(?<!\w)\*\*(?=\S)([^*]+)(?<=\S)\*\*(?!\w)/g, "$1")
+    // One word between double underscores is a name far more often than bold.
+    .replace(/(?<!\w)__(?=\S)([^_]*\s[^_]*)(?<=\S)__(?!\w)/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(^|[\s(])\*(?=\S)([^*\n]+)(?<=\S)\*(?=[\s).,!?:;]|$)/g, "$1$2")
+    // A bold mark with no partner goes away (a line that still streams). Between
+    // two words or two spaces it is math.
+    .replace(/\*{2,}/g, (mark, at: number, all: string) => {
+      const before = all[at - 1] ?? "";
+      const after = all[at + 2] ?? "";
+      const math = (/[\w)]/.test(before) && /[\w(]/.test(after)) || (/\s/.test(before) && /\s/.test(after));
+      return mark.length === 2 && math ? mark : "";
+    });
+}
+
+/**
  * Shared plain-text path for expanded Thought bodies and folded plan/progress
  * narration. Removes Markdown presentation markers while preserving line breaks
- * and ordinary text (including math/glob asterisks like 2*3*4).
+ * and ordinary text.
  */
 export function normalizePlainTextNarration(text: string): string {
-  const raw = String(text || "").replace(/\r\n/g, "\n");
-  return raw
+  return String(text || "")
+    .replace(/\r\n/g, "\n")
     .split("\n")
-    .map((line) => {
-      let s = line;
-      s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1");
-      s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-      s = s.replace(/`([^`]+)`/g, "$1");
-      s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
-      s = s.replace(/__([^_]+)__/g, "$1");
-      s = s.replace(/~~([^~]+)~~/g, "$1");
-      s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2");
-      s = s.replace(/\*\*|__/g, "");
-      s = s.replace(/^#{1,6}\s+/, "");
-      return s.replace(/[ \t]+$/g, "");
-    })
+    .map((line) => plainInline(line).replace(/^#{1,6}\s+/, "").replace(/[ \t]+$/g, ""))
     .join("\n")
     .replace(/^\n+/, "")
     .replace(/\n+$/, "");
