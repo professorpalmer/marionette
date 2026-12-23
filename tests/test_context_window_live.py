@@ -7,7 +7,11 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
+def _no_network(monkeypatch, tmp_path):
+    # No list of a provider: these tests read the later sources.
+    import harness.model_fetch as mf
+    monkeypatch.setattr(mf, "_cache_path", lambda: str(tmp_path / "lists.json"))
+    monkeypatch.setattr(mf, "_RECORD_MEM", {})
     # Default: live source off -> resolution falls back to catalog then floor.
     monkeypatch.setenv("PMHARNESS_OR_LIVE_WINDOWS", "0")
     # Reset the in-process memo between tests.

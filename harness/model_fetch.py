@@ -115,14 +115,28 @@ def _write_cache(data: dict) -> None:
         _diag("model_fetch.cache_write", e)
 
 
+def _is_window(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _get(url: str, headers: dict) -> dict:
     req = urllib.request.Request(url, headers=headers)
     raw = urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT).read()
     return json.loads(raw)
 
 
+# The largest input the ChatGPT plan takes for its models (the live list,
+# 2026-12-22). The API window of the same models is larger.
+_CODEX_PLAN_WINDOW = 872_000
+
+
 def _fetch_codex_oauth_models(access_token: str) -> list[str]:
-    """List ChatGPT Codex OAuth models (chatgpt.com backend), Hermes-aligned."""
+    """Ids of the ChatGPT Codex OAuth models (chatgpt.com backend)."""
+    return [row["id"] for row in _fetch_codex_oauth_records(access_token)]
+
+
+def _fetch_codex_oauth_records(access_token: str) -> list[dict[str, Any]]:
+    """List ChatGPT Codex OAuth models with the plan's own window, Hermes-aligned."""
     token = (access_token or "").strip()
     if not token:
         return []
@@ -132,6 +146,7 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
     )
     entries = data.get("models", []) if isinstance(data, dict) else []
     sortable = []
+    windows: dict[str, int] = {}
     for item in entries:
         if not isinstance(item, dict):
             continue
@@ -141,6 +156,9 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
         visibility = item.get("visibility", "")
         if isinstance(visibility, str) and visibility.strip().lower() in ("hide", "hidden"):
             continue
+        window = item.get("max_context_window") or item.get("context_window")
+        if _is_window(window):
+            windows[slug.strip()] = window
         priority = item.get("priority")
         rank = int(priority) if isinstance(priority, (int, float)) else 10_000
         sortable.append((rank, slug.strip()))
@@ -160,7 +178,10 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
         if any(t in present for t in templates):
             ids.append(newer)
             present.add(newer)
-    return ids
+    return [
+        {"id": slug, **({"context_length": windows[slug]} if slug in windows else {})}
+        for slug in ids
+    ]
 
 
 _OPENROUTER_CHAT_ENDPOINT = "/api/v1/chat/completions"
@@ -312,6 +333,10 @@ def _fetch_opencode_records(provider, key: str) -> list[dict[str, Any]]:
             continue
         record = dict(item)
         record["id"] = bare
+        limit = record.get("limit")
+        window = limit.get("context") if isinstance(limit, dict) else None
+        if _is_window(window):
+            record["context_length"] = window
         records.append(record)
     if not records:
         _LAST_ERROR[name] = f"{label} /models returned an empty or unusable catalog"
@@ -435,7 +460,7 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             return list(list_models(live=True))
         if name == "openai-codex" or getattr(provider, "api_mode", "") == "codex_responses":
             # ChatGPT Codex OAuth model list (Hermes-compatible endpoint).
-            return _fetch_codex_oauth_models(key)
+            return _fetch_codex_oauth_records(key)
     except Exception as e:
         # Preserve the cause: bad key, network down, and a changed provider
         # schema are very different problems and must not collapse to a silent
@@ -548,6 +573,72 @@ def model_metadata(provider_name: str, slug: str) -> dict[str, Any] | None:
         if record.get("id") == target or record.get("canonical_slug") == target:
             return record
     return None
+
+
+_WINDOW_ROWS: dict[str, Any] = {"mark": None, "rows": {}}
+
+
+def _disk_windows() -> dict[str, dict[str, int]]:
+    """``{provider: {model id: window}}`` from the list cache file. The file is
+    read again only after it changes, because the context meter asks often."""
+    try:
+        stat = os.stat(_cache_path())
+        mark = (_cache_path(), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}
+    if _WINDOW_ROWS["mark"] == mark:
+        return _WINDOW_ROWS["rows"]
+    rows: dict[str, dict[str, int]] = {}
+    cache = _read_cache()
+    for provider, entry in (cache.items() if isinstance(cache, dict) else ()):
+        models = entry.get("models") if isinstance(entry, dict) else None
+        rows[provider] = {
+            item["id"]: window
+            for item in (models if isinstance(models, list) else ())
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+            for window in [_row_window(item)]
+            if window
+        }
+    _WINDOW_ROWS.update(mark=mark, rows=rows)
+    return rows
+
+
+def _row_window(row: dict[str, Any]) -> int:
+    """The window a list row states: ``context_length``, else ``limit.context``."""
+    limit = row.get("limit")
+    for value in (row.get("context_length"), limit.get("context") if isinstance(limit, dict) else None):
+        if _is_window(value):
+            return value
+    return 0
+
+
+def published_window(provider_name: str, model: str) -> int:
+    """The context window that the provider itself publishes for *model*.
+
+    The provider's own model list comes first, then models.dev for the same
+    provider. It reads caches only. 0 when neither names a window. Never raises.
+    """
+    try:
+        name = (provider_name or "").strip().lower()
+        slug = (model or "").strip()
+        if not name or not slug:
+            return 0
+        ids = {slug, slug.lower()}
+        if name in ("opencode-go", "opencode-zen"):
+            ids.add(slug.rsplit("/", 1)[-1])
+        for record in _RECORD_MEM.get(name, []):
+            if record.get("id") in ids and _row_window(record):
+                return _row_window(record)
+        rows = _disk_windows().get(name, {})
+        for mid in ids:
+            if mid in rows:
+                return rows[mid]
+        from .models_dev import context_window as models_dev_window
+        window = models_dev_window(name, slug)
+        return min(window, _CODEX_PLAN_WINDOW) if name == "openai-codex" else window
+    except Exception as e:
+        _diag("model_fetch.published_window", e)
+        return 0
 
 
 def fetch_status(provider_name: str) -> dict[str, str | None]:
