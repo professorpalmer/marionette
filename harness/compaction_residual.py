@@ -216,12 +216,16 @@ def _error_stem(match: str) -> str:
 def _stems_in_order(text: str) -> list[str]:
     """Error, decision and obligation lines in the order of the text: when two
     lines are about one topic, the later line wins."""
-    found = [(m.start(), _error_stem(m.group())) for m in _ERROR_RE.finditer(text)]
+    found: dict[int, str] = {}
+    for m in _ERROR_RE.finditer(text):
+        found[m.start()] = _error_stem(m.group())
     lines = list(_STEM_RE.finditer(text))
     if CATALOG_HEADING not in text and HYBRID_INDEX_HEADING not in text:
         lines += _OBLIGATION_LINE_RE.finditer(_fold_apostrophes(text))
-    found += [(m.start(), _without_leading_bullet(m.group())[:_STEM_CHARS]) for m in lines]
-    return [stem for _start, stem in sorted(found, key=lambda item: item[0])]
+    for m in lines:
+        # Every pattern starts at the start of its line: one line gives one stem.
+        found.setdefault(m.start(), _without_leading_bullet(m.group())[:_STEM_CHARS])
+    return [found[start] for start in sorted(found)]
 
 
 def _split_classified_list(raw: str) -> list[str]:
@@ -509,12 +513,10 @@ def extract_handle_index(middle_block: list[dict]) -> dict[str, Any]:
             _ingest_selected_story(text, story, seen_story)
             for match in _PATH_RE.findall(text):
                 _unique_append(files, seen_files, match, _MAX_FILES)
-            for match in _SPILL_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _ARTIFACT_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _JOB_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
+            for pattern in (_SPILL_URI_RE, _ARTIFACT_URI_RE, _JOB_URI_RE):
+                for match in pattern.findall(text):
+                    # A dot at the end ends the sentence, not the handle.
+                    _unique_append(handles, seen_handles, match.rstrip("."), _MAX_HANDLES)
             for stem in _stems_in_order(text):
                 _unique_append_last_wins(stems, seen_stems, stem, _MAX_STEMS)
             for match in _FACT_TOKEN_RE.findall(text):
