@@ -48,12 +48,18 @@ def _markers(value):
             yield from _markers(child)
 
 
+def _is_tool_data(key: str, value) -> bool:
+    """Tool arguments and tool schemas are data. A "type" in them names no content block."""
+    # The "input" of a request is a list or a text, and of a tool call an object.
+    return (key in ("arguments", "args", "parameters", "input_schema", "inputSchema")
+            or key == "input" and isinstance(value, dict))
+
+
 def _text_only(value) -> bool:
     if isinstance(value, dict):
-        # In a tool schema, "type" can be the name of a field.
         if value.get("type") in ("image", "image_url", "input_image", "input_audio", "document", "input_file"):
             return False
-        return all(_text_only(v) for v in value.values())
+        return all(_is_tool_data(k, v) or _text_only(v) for k, v in value.items())
     if isinstance(value, list):
         return all(_text_only(v) for v in value)
     return True

@@ -446,9 +446,13 @@ def _format_diagnostics(diags: list[LspDiagnostic], *, max_items: int = 80) -> s
     return "\n".join(lines)
 
 
-def _word_boundary_pattern(symbol: str) -> re.Pattern:
-    escaped = re.escape(symbol.strip())
-    return re.compile(r"(?<!\w)" + escaped + r"(?!\w)")
+_DOLLAR_NAME_SUFFIXES = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")
+
+
+def _word_boundary_pattern(symbol: str, *, dollar_in_names: bool = True) -> re.Pattern:
+    """In JavaScript ``$scope`` is a name. In a shell or PHP it is a use of ``scope``."""
+    char = r"[\w$]" if dollar_in_names else r"\w"
+    return re.compile(f"(?<!{char}){re.escape(symbol.strip())}(?!{char})")
 
 
 def _text_scan_references(
@@ -460,13 +464,14 @@ def _text_scan_references(
     """Fallback reference search: word-boundary scan over text files."""
     if not symbol.strip():
         return []
-    pattern = _word_boundary_pattern(symbol)
+    patterns = {flag: _word_boundary_pattern(symbol, dollar_in_names=flag) for flag in (True, False)}
     skip_dirs = {".git", "node_modules", "results", "build", "dist", "__pycache__", ".venv"}
     matches: list[str] = []
     for dir_root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for filename in files:
             file_path = os.path.join(dir_root, filename)
+            pattern = patterns[filename.lower().endswith(_DOLLAR_NAME_SUFFIXES)]
             try:
                 with open(file_path, "rb") as fh:
                     chunk = fh.read(8000)

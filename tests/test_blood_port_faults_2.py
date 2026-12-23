@@ -530,6 +530,23 @@ def test_a_symbol_with_a_dollar_sign_is_found():
     assert pattern.search("x = $scope.a") and not pattern.search("$scoped")
 
 
+def test_a_dollar_sign_is_part_of_a_name_only_in_javascript(tmp_path):
+    from harness.lsp_code_intelligence import _text_scan_references
+
+    for name in ("a.js", "a.sh"):
+        (tmp_path / name).write_text("echo $scope\n")
+    assert _text_scan_references("scope", str(tmp_path)) == ["a.sh:1: echo $scope"]
+
+
+def test_tool_arguments_with_a_media_type_keep_the_cache_warm():
+    from pmharness.drivers.cache_refresh import _text_only
+
+    call = {"type": "tool_use", "id": "t", "name": "x", "input": {"type": "document"}}
+    assert _text_only({"messages": [{"role": "assistant", "content": [call]}]})
+    assert not _text_only({"messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]})
+    assert not _text_only({"input": [{"role": "user", "content": [{"type": "input_image"}]}]})
+
+
 def test_a_warning_of_the_code_graph_is_no_changed_file(tmp_path, monkeypatch):
     from harness import validation_reuse
 
@@ -557,8 +574,8 @@ def test_a_tunnel_checks_the_certificate_of_the_target(monkeypatch):
     assert (names, dialled) == (["target.test"], [("proxy.test", 3128)])
 
 
-@pytest.mark.parametrize("value", [0, {}, False, None])
-def test_an_image_reference_that_is_no_text_is_refused(tmp_path, value):
+@pytest.mark.parametrize("value", [0, {}, False, None, "a\x00b"])
+def test_a_bad_image_reference_is_refused(tmp_path, value):
     from harness.api.session_control import _validate_upload_images
 
     assert _validate_upload_images([value], str(tmp_path))[1][0] == 400

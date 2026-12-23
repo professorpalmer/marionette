@@ -87,9 +87,8 @@ def _validate_upload_images(
                 return None, (409, exc.payload())
             valid_imgs.append(p)
             continue
-        real_p = os.path.realpath(p)
         try:
-            if os.path.commonpath([upload_dir_real, real_p]) == upload_dir_real:
+            if os.path.commonpath([upload_dir_real, os.path.realpath(p)]) == upload_dir_real:
                 valid_imgs.append(p)
             else:
                 return None, (400, {"error": f"Invalid image path: {p}"})
