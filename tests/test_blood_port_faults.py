@@ -435,7 +435,7 @@ def test_a_path_in_a_summary_keeps_its_root():
             "and (/tmp/z.log) at https://example.com/a/b.html openrouter:x/y.z /top.txt")
     assert _PATH_RE.findall(text) == [
         "/etc/app/conf.yaml", "~/notes/a.md", "C:/proj/a.txt", "src/x/y.py", "./b/c.rs", "../d/e.go",
-        "/tmp/z.log", "example.com/a/b.html", "x/y.z", "/top.txt"]
+        "/tmp/z.log", "x/y.z", "/top.txt"]
     assert _ERROR_RE.findall("error\nall good here\n- Error: disk full") == ["- Error: disk full"]
     start = time.monotonic()
     assert _PATH_RE.findall("a/" * 20_000) == []
@@ -452,6 +452,7 @@ def test_the_later_line_of_one_message_wins(session):
         "failed: never use X\nConstraint: do not Y\nsee job://build-7. and artifact://r1/out.txt."}])
     assert index["stems"] == ["error: failed: never use X", "Constraint: do not Y"]
     assert index["handles"] == ["artifact://r1/out.txt", "job://build-7"]
+    assert index["files"] == []
     index = extract_handle_index([{"role": "tool", "content": "host 192.168.1.5 runs v1.2.3 now"}])
     assert index["facts"] == ["192.168.1.5", "v1.2.3"]
     long = "error: " + "x" * 300
