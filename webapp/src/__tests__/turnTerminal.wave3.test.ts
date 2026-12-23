@@ -855,6 +855,26 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     ] as any)).toBe(false);
   });
 
+  it("a stored end frame draws the note of the live turn", () => {
+    const note = (end: string, data: object) => {
+      const items = transcriptResponseToItems({
+        display: [
+          { type: "message", role: "user", text: "go" },
+          { type: "message", role: "assistant", text: "half" },
+          { type: "turn_terminal", id: "end-2", end, data },
+        ],
+      } as any);
+      return items.flatMap((i) => (i.kind === "turn_terminal" ? [[i.cause, i.text]] : []));
+    };
+    expect(note("assistant_done", { stop_cause: "cancelled" })).toEqual([["cancelled", "Stopped."]]);
+    expect(note("interrupted", {})).toEqual([["interrupted", "Interrupted."]]);
+    expect(note("error", { error: "HTTP 500", terminal_cause: "length" }))
+      .toEqual([["length", terminalCauseCopy("length")]]);
+    expect(note("error", { error: "no key" })).toEqual([["transport_error", "[error] no key"]]);
+    expect(note("auto_halt", { reason: "token ceiling" })).toEqual([["incomplete", "Reply incomplete."]]);
+    expect(note("assistant_done", { stop_cause: "natural" })).toEqual([]);
+  });
+
   it("the end of an older turn does not end the running one", () => {
     const frame = (kind: string, generation: number) => ({ kind: "stream", data: { kind, data: {}, generation } });
     expect(storeBatchSawTerminal([frame("assistant_done", 1), frame("token", 2)] as any)).toBe(false);

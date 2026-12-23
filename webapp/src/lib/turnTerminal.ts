@@ -546,6 +546,19 @@ export function settleFromAutoHalt(reason?: unknown): TurnSettle {
   };
 }
 
+/** The settle of a stored `turn_terminal` row: it keeps the end frame of its turn. */
+export function settleFromStoredEnd(end: string, data?: Record<string, unknown>): TurnSettle {
+  const d = data || {};
+  if (end === "error") return settleFromStreamError(d, d.terminal_cause);
+  if (end === "interrupted") return settleFromInterrupted();
+  if (end === "auto_halt") return settleFromAutoHalt(d.reason);
+  return settleFromAssistantDone({
+    stopCause: d.stop_cause,
+    finishReason: d.finish_reason,
+    incompleteReason: d.incomplete_reason,
+  });
+}
+
 export function settleFromStaleLocalAbandon(opts: {
   turnSettled: boolean;
   userStopped: boolean;

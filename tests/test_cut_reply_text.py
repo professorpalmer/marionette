@@ -84,7 +84,7 @@ def test_a_cut_reply_stays_in_the_chat_and_the_next_call_has_it(end):
 
 def test_the_row_of_a_cut_reply_follows_its_thought():
     s, _events = _turn("stop")
-    assert [r["type"] for r in s._display_transcript] == ["message", "thinking", "message"]
+    assert [r["type"] for r in s._display_transcript] == ["message", "thinking", "message", "turn_terminal"]
 
 
 @pytest.mark.parametrize("end", ["content_filter", "filter_error"])
@@ -104,3 +104,28 @@ def test_a_finished_reply_is_stored_one_time():
     s, _events = _turn("finished")
     assert _said(s._display_transcript) == [HALF]
     assert [m.get("content") for m in s._history].count(HALF) == 1
+
+
+@pytest.mark.parametrize("end, stored", [
+    ("stop", ("assistant_done", {"stop_cause": "cancelled"})),
+    ("raise", ("error", None)),
+    ("error", ("error", None)),
+    ("length", ("error", {"terminal_cause": "length"})),
+    ("incomplete", ("error", {"terminal_cause": "incomplete"})),
+    ("finished", None),
+])
+def test_the_end_of_a_turn_stays_in_the_chat(end, stored):
+    s, events = _turn(end)
+    rows = [r for r in s._display_transcript if r.get("type") == "turn_terminal"]
+    if stored is None:
+        assert rows == []
+        return
+    (row,) = rows
+    assert row is s._display_transcript[-1] and row["end"] == stored[0]
+    if stored[1] is None:
+        assert row["data"]["error"] == next(e.data["error"] for e in events if e.kind == "error")
+    else:
+        assert stored[1].items() <= row["data"].items()
+    # The next turn has its own end.
+    list(s.send("Continue from where you left off."))
+    assert [r for r in s._display_transcript if r.get("type") == "turn_terminal"] == [row]

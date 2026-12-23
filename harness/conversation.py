@@ -31,6 +31,7 @@ Events yielded (for GUI/CLI):
 """
 
 import codecs
+import contextlib
 import copy
 import json
 import os
@@ -4998,14 +4999,20 @@ class ConversationalSession(
             from .input_receipts import session_input_store
             input_id = session_input_store(self).admit(objective, images=images,
                 upload_root=getattr(self, '_input_upload_root', None))['id']
+        from .turn_end import note_turn_end
+        rows_before = len(self._display_transcript)
         self._auto_mode = True
         try:
-            yield from self._run_auto_inner(
+            with contextlib.closing(self._run_auto_inner(
                 objective, budget,
                 require_codegraph=require_codegraph,
                 analysis_mode=analysis_mode,
                 images=images, input_id=input_id, handoff_token=handoff_token,
-            )
+            )) as events:
+                for ev in events:
+                    if ev.kind == "auto_halt":
+                        note_turn_end(self, ev.kind, ev.data, rows_before)
+                    yield ev
         finally:
             self._auto_mode = False
             # Drop the governing budget so the next interactive/supervised

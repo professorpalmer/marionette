@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import tempfile
 
+import pytest
+
 from harness.autobudget import AutoBudget
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
@@ -101,3 +103,16 @@ def test_a_replayed_edit_is_no_second_edit_in_the_report():
     report.observe("action_result", {"id": "c1", "kind": "write_file", "path": "a.txt"})
     report.observe("action_result", {"id": "c2", "kind": "write_file", "goal": "a.txt", "types": ["cached"]})
     assert len([r for r in report.timeline if r["type"] == "edit"]) == 1
+
+
+@pytest.mark.parametrize("budget, stored", [
+    ({"max_seconds": 60, "max_swarms": 5}, 0),  # the objective is met
+    ({"max_seconds": 60, "max_swarms": 5, "max_tokens": 5}, 1),
+])
+def test_an_autopilot_run_that_halts_early_keeps_the_reason(tmp_path, budget, stored):
+    session = _session(tmp_path, READ, END, END)
+    halts = [e for e in session.run_auto("look at a.txt", AutoBudget(**budget)) if e.kind == "auto_halt"]
+    ends = [r for r in session._display_transcript if r.get("type") == "turn_terminal"]
+    assert [(r["end"], r["data"]["reason"]) for r in ends] == [
+        ("auto_halt", e.data["reason"]) for e in halts][:stored]
+    assert len(ends) == stored and session._auto_mode is False

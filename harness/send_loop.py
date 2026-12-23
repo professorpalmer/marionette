@@ -725,6 +725,8 @@ class SendLoopMixin:
         turn_native_prep_cards: dict = {}
         native_prep_settled_at_done = False
         turn_error = ""
+        from .turn_end import note_turn_end
+        rows_before = len(self._display_transcript)
         try:
             import time
             action_starts = {}
@@ -908,6 +910,11 @@ class SendLoopMixin:
                             "trigger": str(ev.data.get("trigger") or ""),
                         })
 
+                if ev.kind in ("error", "interrupted") or (
+                    # An Autopilot run ends with auto_halt, not with a round.
+                    ev.kind == "assistant_done" and (not self._auto_mode or self._cancel.is_set())
+                ):
+                    note_turn_end(self, ev.kind, ev.data, rows_before)
                 if ev.kind == "error":
                     turn_error = str((ev.data or {}).get("error") or "")[:200]
                 if ev.kind == "assistant_done":

@@ -20,7 +20,7 @@ import {
   normalizeNestedActionStatus,
 } from "./nestedActionBounds";
 import { hoistCardsBeforeTrailingFinals } from "./thinkingToolPrep";
-import { suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
+import { settleFromStoredEnd, suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
 import { hasLayoutMarks } from "../../lib/quotedInput";
 
 /** Same SHA-256 hex gate as SSE ``appendCommandApproval`` (streamApply). */
@@ -620,6 +620,17 @@ export function transcriptResponseToItems(res: {
           kind: "thinking" as const,
           text,
           duration_ms: typeof m.duration_ms === "number" ? m.duration_ms : null,
+        }];
+      } else if (m.type === "turn_terminal" && m.end) {
+        const settle = settleFromStoredEnd(String(m.end), m.data);
+        const text = String(settle.explanation || "").trim();
+        if (!text || suppressUnspecifiedDirtyFinish(settle.cause, text)) return [];
+        return [{
+          kind: "turn_terminal" as const,
+          id: String(m.id || "end"),
+          cause: settle.cause,
+          state: settle.lifecycle,
+          text,
         }];
       } else if (m.type === "turn_terminal") {
         const text = String(m.text || "").trim();

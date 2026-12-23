@@ -7,7 +7,7 @@ import hashlib
 import pytest
 
 from harness.command_approval_identity import ApprovalExpectation
-from harness.conversation import ConversationalSession
+from harness.conversation import ConversationalSession, ConvEvent
 from harness.config import HarnessConfig
 from harness.pilot import PilotAction
 
@@ -117,16 +117,17 @@ def test_auto_mode_resets_after_run_auto(tmp_path, monkeypatch):
     cfg = HarnessConfig(repo=str(tmp_path), state_dir=str(tmp_path / "st"))
     s = ConversationalSession(cfg)
     seen = []
+    step = ConvEvent("message", {"text": "step"})
 
     def inner(objective, budget, **kw):
         seen.append(s._auto_mode)
-        yield "step"
+        yield step
         if objective == "boom":
             raise RuntimeError("inner loop failed")
 
     monkeypatch.setattr(s, "_run_auto_inner", inner)
 
-    assert list(s.run_auto("ok", input_id="in-1")) == ["step"]
+    assert list(s.run_auto("ok", input_id="in-1")) == [step]
     assert seen == [True]
     assert s._auto_mode is False
 
