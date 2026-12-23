@@ -69,6 +69,10 @@ TURN_TOOL_BUDGET_DEFAULT = 25
 # Applies to the *foreground* pilot only — nested implement workers use an
 # edit-first policy instead so a tiny repo cannot burn the whole cap exploring.
 TINY_WORKSPACE_TOOL_BUDGET_DEFAULT = 12
+
+# A plan step is a note about the work, not work. A budget that counted it cut
+# turns with a plan short, and a refused one left the plan card on a false step.
+BUDGET_FREE_KINDS = frozenset({"todo"})
 TINY_WORKSPACE_SOURCE_FILE_CAP = 15
 TINY_WORKSPACE_LOC_CAP = 5000
 # Residual tools allowed after a successful implement lands (never raises cap).
@@ -997,7 +1001,9 @@ def _norm_path(path: str) -> str:
     p = (path or "").strip().replace("\\", "/")
     while "//" in p:
         p = p.replace("//", "/")
-    return p.lower()
+    # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
+    # of one file on macOS or Windows only cost one more read.
+    return p.rstrip("/") or p
 
 
 def _norm_optional_int(value: Any) -> Any:
@@ -2379,8 +2385,8 @@ def check_delegate_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerd
 
 
 def check_iteration_budget(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict:
-    del kind, act
-    if not iteration_budget_enabled():
+    del act
+    if not iteration_budget_enabled() or kind in BUDGET_FREE_KINDS:
         return GuardVerdict(False)
 
     budget = state.iteration_budget
@@ -2542,7 +2548,7 @@ def record_action_execution(state: TurnGuardState, kind: str, act: Any) -> None:
         # pre-dispatch read allowance — they are validation-reuse recall.
         state.read_file_count += 1
 
-    if state.iteration_budget is not None:
+    if state.iteration_budget is not None and kind not in BUDGET_FREE_KINDS:
         state.iteration_budget.consume()
 
 

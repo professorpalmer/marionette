@@ -95,11 +95,40 @@ describe("tool rows show titles", () => {
     expect(python).toHaveAttribute("title", "import os; print(os.getcwd())");
   });
 
+  it("never says that a refused call was done", () => {
+    const refused = { status: undefined, error: "(SUPPRESSED: per-turn tool-call budget exhausted)" };
+    render(list([
+      user,
+      card("ra", "edit_file", "src/a.py"),
+      card("rb", "edit_file", "src/b.py", { result: refused }),
+      card("rc", "run_command", COMMAND, { ...NOTE, result: refused }),
+      card("rd", "run_command", "ls", { result: refused }),
+      card("re", "query_wiki", "auth flow", { result: refused }),
+      card("rf", "viewImageToolCall", "a.png", { result: refused }),
+    ]));
+    const header = screen.getByTestId("activity-fold").querySelector("button")!;
+    expect(header).toHaveTextContent(/^Edited\s*1 file, skipped 5 steps$/);
+    fireEvent.click(header);
+    const rows = screen.getAllByTestId("action-row").map((row) => row.textContent);
+    expect(rows).toEqual(["Edited" + "a.py", "Skipped edit" + "b.py", "Skipped" + "Find foo in src", "Skipped" + "ls", "Skipped" + "asking the wiki", "Skipped view" + "a.png"]);
+  });
+
   it("shows the note on the live line, with the exact command as its title", () => {
     render(list([user, card("c0", "run_command", "ls"), { ...running("c1", "run_command", COMMAND), card: { ...running("c1", "run_command", COMMAND).card, ...NOTE } }], true));
     const line = screen.getByTestId("live-activity-line");
     expect(line).toHaveTextContent("Find foo in src");
     expect(within(line).getByRole("button")).toHaveAttribute("title", COMMAND);
+  });
+
+  it("keeps the finished command in the list while the next one has no arguments yet", () => {
+    render(list([user, card("ha", "run_command", "ls"), running("hb", "run_command", "")], true));
+    const line = screen.getByTestId("live-activity-line");
+    // A press must not open the finished command as the running one.
+    expect(within(line).queryByRole("button")).toBeNull();
+    if (screen.queryAllByTestId("action-row").length === 0) {
+      fireEvent.click(screen.getByTestId("activity-fold").querySelector("button")!);
+    }
+    expect(screen.getAllByTestId("action-row").map((row) => row.textContent)).toEqual(["Ran" + "ls"]);
   });
 });
 

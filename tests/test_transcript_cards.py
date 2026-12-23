@@ -91,6 +91,22 @@ def test_display_transcript_typed_cards():
         assert history[0]["role"] == "user"
         assert history[1]["role"] == "assistant"
 
+def test_a_stored_command_keeps_its_exit_code_and_output():
+    """A failed command was red in the live chat and plain after a reload."""
+    from harness.display_rows import CARD_OUTPUT_CAP, card_result
+
+    row = card_result({
+        "id": "a1", "kind": "run_command", "exit_code": 2, "output": "no rule to make target",
+        "status": "ok", "types": ["command"], "output_chars": 90000, "spill_uri": "spill://s/a1", "todos": [1],
+    })
+    assert row == {
+        "exit_code": 2, "output": "no rule to make target", "status": "ok",
+        "types": ["command"], "output_chars": 90000, "spill_uri": "spill://s/a1",
+    }
+    assert "output" not in card_result({"output": ""})
+    assert len(card_result({"output": "x" * 50_000})["output"]) < CARD_OUTPUT_CAP + 40
+
+
 def test_save_load_display_transcript_roundtrip_typed(tmp_path):
     state_dir = str(tmp_path)
     session_id = "test-session-typed"

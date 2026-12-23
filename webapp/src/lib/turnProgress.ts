@@ -390,12 +390,15 @@ function headlineGroup(bucket: ExplorationBucket): HeadlineGroup {
  * Fold headline whose verb matches what the fold holds:
  * "Edited 2 files, ran 1 command, explored 3 files, 1 search".
  * Edits count distinct targets when known. While live, the group of the
- * newest step takes the live verb ("Editing 1 file").
+ * newest step takes the live verb ("Editing 1 file"). A call that a guard
+ * refused did not run, so it counts only as skipped.
  */
 export function activityHeadline(
-  steps: ReadonlyArray<{ kind: string; target?: string | null }>,
+  allSteps: ReadonlyArray<{ kind: string; target?: string | null; skipped?: boolean }>,
   live: boolean,
 ): string {
+  const steps = allSteps.filter((step) => !step.skipped);
+  const skipped = allSteps.length - steps.length;
   const counts: Partial<Record<ExplorationBucket, number>> = {};
   const editTargets = new Set<string>();
   let anonymousEdits = 0;
@@ -427,6 +430,7 @@ export function activityHeadline(
     const shown = parts.length ? verb.toLowerCase() : verb;
     parts.push(`${shown} ${phrases[group].join(", ")}`);
   }
+  if (skipped) parts.push(`${parts.length ? "skipped" : "Skipped"} ${skipped} ${skipped === 1 ? "step" : "steps"}`);
   if (!parts.length) return live ? "Exploring" : "Explored";
   return parts.join(", ");
 }
@@ -478,6 +482,20 @@ export function commandRowTitle(kind: string, goal: string, note: string | undef
   if (junk) return null;
   const python = normalizeToolKind(kind) === "run_ipython" ? toolTitle("run_ipython") : null;
   return python ? { verb: live ? python.now : python.past, rest: python.object } : null;
+}
+
+/**
+ * The words of a call that a guard refused: "Skipped" + "Run the login tests",
+ * "Skipped edit" + the file. `goal` is the text the row shows for its target.
+ */
+export function skippedRowTitle(kind: string, title: RowTitle | null, goal: string, note?: string): RowTitle {
+  if (title && isCommandKind(kind)) {
+    return { verb: "Skipped", rest: (note || "").trim() ? titleText(title) : title.rest };
+  }
+  const k = normalizeToolKind(kind);
+  const named = k === "view_image" ? null : toolTitle(k);
+  if (named) return { verb: "Skipped", rest: `${named.now.toLowerCase()} ${named.object}` };
+  return { verb: `Skipped ${toolRowLabel(kind).toLowerCase()}`, rest: goal };
 }
 
 /**

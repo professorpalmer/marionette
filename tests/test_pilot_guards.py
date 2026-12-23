@@ -407,6 +407,23 @@ def test_iteration_budget_cap_from_env(monkeypatch):
     assert iteration_budget_enabled() is False
 
 
+def test_a_plan_step_does_not_use_the_call_budget(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "2")
+    state = TurnGuardState(iteration_budget=IterationBudget(2))
+    for n in range(5):
+        act = _Act(kind="todo", goal=f"step {n}")
+        assert not check_iteration_budget(state, "todo", act).suppress
+        record_action_execution(state, "todo", act)
+    assert state.iteration_budget.remaining == 2
+    for n in range(2):
+        act = _Act(kind="read_file", path=f"{n}.md")
+        assert not check_iteration_budget(state, "read_file", act).suppress
+        record_action_execution(state, "read_file", act)
+    # The work budget is spent. The plan can still say so.
+    assert check_iteration_budget(state, "read_file", act).suppress
+    assert not check_iteration_budget(state, "todo", act).suppress
+
+
 def test_turn_tool_budget_default_hermetic_after_import_time_zero(monkeypatch):
     """Ambient HARNESS_PILOT_TOOL_BUDGET=0 must not bake into TURN_TOOL_BUDGET_DEFAULT.
 
@@ -687,8 +704,15 @@ def test_guards_active_reflects_either_switch(monkeypatch):
 
 def test_normalize_near_identical_paths():
     a = _Act(kind="read_file", path="src/Foo.py")
-    b = _Act(kind="read_file", path="src\\foo.py")
+    b = _Act(kind="read_file", path="src\\Foo.py")
     assert normalize_action_args("read_file", a) == normalize_action_args("read_file", b)
+    # Two files on Linux: a write or a read of the second one is not a repeat.
+    other = _Act(kind="read_file", path="src/foo.py")
+    assert normalize_action_args("read_file", a) != normalize_action_args("read_file", other)
+    # A slash at the end names the same folder. The root stays the root.
+    folder, slash = (normalize_action_args("list_dir", _Act(kind="list_dir", path=p)) for p in ("src", "src/"))
+    root, here = (normalize_action_args("list_dir", _Act(kind="list_dir", path=p)) for p in ("/", ""))
+    assert folder == slash and root != here
 
 
 def test_search_tools_activate_is_not_a_repeat_of_search_only():

@@ -268,6 +268,10 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(activityHeadline([step("read_file"), step("run_command")], true)).toBe("Running 1 command, explored 1 file");
     expect(activityHeadline([step("run_command"), step("read_file")], true)).toBe("Ran 1 command, exploring 1 file");
     expect(activityHeadline([], false)).toBe("Explored");
+    // A call that a guard refused did not run.
+    const refused = { ...step("edit_file", "b.md"), skipped: true };
+    expect(activityHeadline([step("edit_file", "a.md"), refused, refused], false)).toBe("Edited 1 file, skipped 2 steps");
+    expect(activityHeadline([refused], false)).toBe("Skipped 1 step");
   });
 
   it("gives each tool a past verb for its row and a live verb for the wheel line", () => {

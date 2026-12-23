@@ -95,9 +95,11 @@ def test_status_stays_indexing_while_alive(monkeypatch, tmp_path):
 # An indexer that hits its timeout is stopped with its whole process tree.
 
 CHILD = (
-    "import subprocess, sys, time;"
+    "import os, subprocess, sys, time;"
     "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']);"
-    "open(sys.argv[1], 'w').write(str(c.pid));"
+    # The file appears with its text: the test reads it as soon as it exists.
+    "f = open(sys.argv[1] + '.new', 'w'); f.write(str(c.pid)); f.close();"
+    "os.replace(sys.argv[1] + '.new', sys.argv[1]);"
     "time.sleep(60)"
 )
 
@@ -126,7 +128,7 @@ def test_timed_out_indexer_takes_its_grandchild_with_it(tmp_path, monkeypatch):
         get_repo=lambda: str(repo),
     )
     monkeypatch.setattr(cgi, "_deps", deps)
-    monkeypatch.setattr(cgi, "INDEX_TIMEOUT_S", 1)
+    monkeypatch.setattr(cgi, "INDEX_TIMEOUT_S", 3)
     monkeypatch.setattr(cgi, "prepare_codegraph_scope", lambda path: {"verdict": "ok"})
     monkeypatch.setattr(cgi, "codegraph_index_log_path", lambda: str(tmp_path / "index.log"))
     monkeypatch.setattr(cgi, "codegraph_index_proc", None)
