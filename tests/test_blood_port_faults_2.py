@@ -579,3 +579,14 @@ def test_a_bad_image_reference_is_refused(tmp_path, value):
     from harness.api.session_control import _validate_upload_images
 
     assert _validate_upload_images([value], str(tmp_path))[1][0] == 400
+
+
+def test_a_folder_is_no_image(tmp_path):
+    from harness.api.session_control import _validate_upload_images
+
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.png").write_bytes(b"x")
+    for folder in (tmp_path, tmp_path / "sub"):
+        assert _validate_upload_images([str(folder)], str(tmp_path))[1][0] == 400
+    image = str(tmp_path / "a.png")
+    assert _validate_upload_images([image], str(tmp_path)) == ([image], None)
