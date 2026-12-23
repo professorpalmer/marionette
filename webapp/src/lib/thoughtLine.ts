@@ -30,7 +30,7 @@ export function thoughtLine(text: string, live: boolean): string {
     .map((sentence) => sentence.trim())
     .filter(Boolean);
   // The model still writes the last one, but not after a space or a line end.
-  if (!/(?:\n\s*|[.!?:]\s+|[\u3002\uff01\uff1f\uff1a])$/.test(source)) sentences.pop();
+  if (!/(?:\n\s*|[.!?:]\s+|[\u3002\uff01\uff1f\uff1a]\s*)$/.test(source)) sentences.pop();
   let line = "";
   while (sentences.length > 0) {
     line = `${sentences.pop()} ${line}`.trim();

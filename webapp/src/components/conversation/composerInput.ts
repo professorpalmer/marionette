@@ -62,7 +62,7 @@ export function detectComposerTrigger(
   if (val.startsWith("/") && !val.includes("\n") && cursorPosition <= val.length) {
     const spaceIdx = val.indexOf(" ");
     if (spaceIdx === -1 || cursorPosition <= spaceIdx) {
-      return { kind: "slash", query: val.slice(1) };
+      return { kind: "slash", query: val.slice(1, spaceIdx === -1 ? undefined : spaceIdx) };
     }
   }
 

@@ -44,6 +44,7 @@ describe("thoughtLine", () => {
     expect(thoughtLine("I read the file. Now I check the modal. Then the", true)).toBe("Now I check the modal.");
     expect(thoughtLine("I read a.ts and v1.2 first", true)).toBe("");
     expect(thoughtLine("Wait. I", true)).toBe("Wait.");
+    expect(thoughtLine("\u6211\u9700\u8981\u68c0\u67e5\u6587\u4ef6\u3002 ", true)).toBe("\u6211\u9700\u8981\u68c0\u67e5\u6587\u4ef6\u3002");
     expect(thoughtLine("I read the whole file.  ", true)).toBe("I read the whole file.");
     expect(thoughtLine("**1. Analyze the request**", true)).toBe("");
     expect(thoughtLine("- 1. Open the", true)).toBe("");

@@ -42,7 +42,8 @@ describe("plain narration", () => {
   });
 
   it("keeps the words of an image that is a reference", () => {
-    expect(normalizePlainTextNarration("See ![logo][l].\n\n[l]: x.png")).toContain("See logo.");
+    expect(normalizePlainTextNarration("See ![logo][l].\n\n[l]: x.png")).toBe("See logo.");
+    expect(normalizePlainTextNarration("See [the doc][d] now.\n\n[d]: x.md")).toBe("See the doc now.");
     expect(plainBlocks("See ![logo][l].\n\n[l]: x.png")).toEqual(["See logo."]);
   });
 

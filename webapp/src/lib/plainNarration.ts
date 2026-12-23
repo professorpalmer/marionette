@@ -78,6 +78,8 @@ export function normalizePlainTextNarration(text: string, keepCode = false): str
   };
   const walk = (node: Nodes) => {
     if ("alt" in node) drop(start(node), end(node), node.alt ?? "");
+    // The address of a reference has no words.
+    else if (node.type === "definition") drop(start(node), end(node));
     else if (node.type === "inlineCode" && !keepCode) drop(start(node), end(node), node.value);
     if (node.type === "text") {
       for (const glue of source.slice(start(node), end(node)).matchAll(GLUED_TITLES)) {
@@ -85,7 +87,7 @@ export function normalizePlainTextNarration(text: string, keepCode = false): str
       }
     }
     if (!("children" in node)) return;
-    const marked = ["strong", "emphasis", "delete", "link", "heading"].includes(node.type)
+    const marked = ["strong", "emphasis", "delete", "link", "linkReference", "heading"].includes(node.type)
       && !isPlain(node, source);
     const first = node.children[0];
     const last = node.children[node.children.length - 1];

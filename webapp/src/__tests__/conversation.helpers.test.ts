@@ -3251,6 +3251,7 @@ describe("composerInput module", () => {
       atIndex: 4,
     });
     expect(detectComposerTrigger("plain", 5).kind).toBe("none");
+    expect(detectComposerTrigger("/help me", 3)).toEqual({ kind: "slash", query: "help" });
     expect(detectComposerTrigger("@src", 0).kind).toBe("none");
   });
 
