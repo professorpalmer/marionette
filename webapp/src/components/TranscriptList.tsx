@@ -113,7 +113,7 @@ import {
   FEED_UNPIN_BUBBLE_EVENT,
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
-import { thoughtLine } from "../lib/thoughtLine";
+import { thoughtLine, thoughtLineSource } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
   isOccludedScrollParentSize,
@@ -3410,8 +3410,8 @@ function ThinkingBlock({
 
   if (!text || !text.trim()) return null;
 
-  const plain = normalizePlainTextNarration(text);
-  const words = isWorkingEllipsisFallback(plain) ? "" : thoughtLine(plain, live);
+  const line = normalizePlainTextNarration(thoughtLineSource(text, live));
+  const words = isWorkingEllipsisFallback(line) ? "" : thoughtLine(line, live);
   const foldLabel = thoughtFoldLabel({ live, durationMs });
   const toggle = () => {
     const next = !expanded;
@@ -3420,38 +3420,28 @@ function ThinkingBlock({
     setExpanded(next);
   };
 
-  if (expanded) {
-    return (
-      <div className="flex items-start gap-2 w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
-        <div className="flex-1 min-w-0 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
-          <Markdown text={plain} />
-        </div>
-        <button
-          type="button"
-          onClick={toggle}
-          aria-expanded
-          aria-label={foldLabel}
-          title="Collapse reasoning"
-          className="shrink-0 flex h-5 w-5 items-center justify-center text-faint/55 hover:text-muted transition-colors bg-transparent border-0 p-0 cursor-pointer"
-        >
-          <ChevronDown size={11} aria-hidden />
-        </button>
-      </div>
-    );
-  }
+  // One button for both states: it keeps the keyboard focus over a press.
   return (
-    <div className="flex w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
+    <div className="flex items-start gap-2 w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
+      {expanded ? (
+        <div key="text" className="flex-1 min-w-0 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
+          <Markdown text={normalizePlainTextNarration(text)} />
+        </div>
+      ) : null}
       <button
+        key="toggle"
         type="button"
         onClick={toggle}
-        aria-expanded={false}
-        aria-label={words ? `${foldLabel}: ${words}` : foldLabel}
-        title={live ? undefined : foldLabel}
-        className="transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"
+        aria-expanded={expanded}
+        aria-label={words && !expanded ? `${foldLabel}: ${words}` : foldLabel}
+        title={expanded ? "Collapse reasoning" : live ? undefined : foldLabel}
+        className={expanded
+          ? "group/thought shrink-0 flex h-5 w-5 items-center justify-center bg-transparent border-0 p-0 cursor-pointer"
+          : "transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"}
       >
-        {live || !words ? <span className={`shrink-0 ${live ? "fold-shimmer" : "text-muted/90"}`}>{foldLabel}</span> : null}
-        {words ? <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{words}</span> : null}
-        <ChevronRight size={11} aria-hidden className="shrink-0 text-faint/55 group-hover/thought:text-muted transition-colors" />
+        {!expanded && (live || !words) ? <span className={`shrink-0 ${live ? "fold-shimmer" : "text-muted/90"}`}>{foldLabel}</span> : null}
+        {!expanded && words ? <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{words}</span> : null}
+        <ChevronRight size={11} aria-hidden className={`shrink-0 text-faint/55 group-hover/thought:text-muted transition ${expanded ? "rotate-90" : ""}`} />
       </button>
     </div>
   );

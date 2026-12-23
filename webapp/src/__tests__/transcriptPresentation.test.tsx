@@ -169,6 +169,8 @@ describe("transcript presentation contract", () => {
     expect(screen.getAllByText(/Plan: scan auth handlers/i)).toHaveLength(1);
     const shut = screen.getByRole("button", { name: /^Thought$/ });
     expect(shut.getAttribute("aria-expanded")).toBe("true");
+    // The same button, so a keyboard user keeps the place.
+    expect(shut).toBe(thought);
     fireEvent.click(shut);
     expect(screen.getByRole("button", { name: /^Thought: Plan/ }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/REASONING/i)).toBeNull();

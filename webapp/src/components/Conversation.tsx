@@ -1495,16 +1495,12 @@ export default function Conversation({
         publishJumpVisibilityRef.current();
       }
     };
-    let nestedUnpinTimer = 0;
+    // The row that sent this grows after it. The feed is still at its end now,
+    // so the end check comes with the new height (applyFeedResizeFollow).
     const onNestedFeedUnpin = () => {
       scrollSettlingRef.current = false;
       scrollReleasedByGestureRef.current = true;
       pinnedToBottomRef.current = false;
-      // The list needs some frames to report the new height of the row. Until
-      // then the feed looks as if it is at its end, and this check pins a feed
-      // at its end again.
-      window.clearTimeout(nestedUnpinTimer);
-      nestedUnpinTimer = window.setTimeout(() => publishJumpVisibilityRef.current(), FEED_GESTURE_IDLE_MS);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!shouldUnpinOnKeyboard(e.key)) return;
@@ -1544,7 +1540,6 @@ export default function Conversation({
     el.addEventListener("keydown", onKeyDown);
     return () => {
       clearGestureIdleTimer();
-      window.clearTimeout(nestedUnpinTimer);
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel, feedWheelUnpinListenerOptions().capture);
       el.removeEventListener(FEED_UNPIN_BUBBLE_EVENT, onNestedFeedUnpin);
@@ -1572,7 +1567,12 @@ export default function Conversation({
       releasedByGesture: scrollReleasedByGestureRef.current,
       userGestureActive: userScrollGestureRef.current,
     });
-    if (result.kind === "noop") return;
+    if (result.kind === "noop") {
+      // A released feed follows again when its end comes back into view (an
+      // open thought shuts), and shows the jump button when its end goes away.
+      publishJumpVisibilityRef.current();
+      return;
+    }
     if (result.kind === "follow") {
       programmaticScroll(() => {
         el.scrollTop = result.scrollTop;
