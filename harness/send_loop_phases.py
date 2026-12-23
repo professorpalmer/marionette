@@ -4654,7 +4654,7 @@ def dispatch_local_action(
             elif act.kind == "browser_click":
                 res = _browser.browser_click(bargs.get("ref") or "", session_id=browser_session_id)
             elif act.kind == "browser_type":
-                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or "", session_id=browser_session_id)
+                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or act.text or "", session_id=browser_session_id)
             elif act.kind == "browser_scroll":
                 res = _browser.browser_scroll(bargs.get("direction") or "down", session_id=browser_session_id)
             elif act.kind == "browser_back":

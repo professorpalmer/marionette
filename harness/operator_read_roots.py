@@ -91,9 +91,10 @@ def resolve_existing_root(
 def opened_workspaces(state_home: str = "") -> List[str]:
     """Each folder the user opened, as stored."""
     home = (state_home or "").strip() or os.path.expanduser("~/.pmharness")
-    path = os.path.join(home, "workspace.json")
+    # The app writes state/. The file beside it is from an old version.
+    path = os.path.join(home, "state", "workspace.json")
     if not os.path.isfile(path):
-        path = os.path.join(home, "state", "workspace.json")
+        path = os.path.join(home, "workspace.json")
     if not os.path.isfile(path):
         return []
     try:

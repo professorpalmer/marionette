@@ -6,7 +6,7 @@
  * activity fold already knows about -- pure, so vitest can pin the contract.
  */
 
-import { commandTitle, LEADING_CD, titleText, toolTitle, type RowTitle } from "./commandTitle";
+import { commandTitle, cutText, LEADING_CD, titleText, toolTitle, type RowTitle } from "./commandTitle";
 import { waitHintForBusyProgress } from "./composerWaitHint";
 
 export type BusyStatus = "idle" | "thinking" | "executing" | "done" | "error" | "streaming" | string;
@@ -872,10 +872,8 @@ export function shortenGoal(goal: string, max = 42, kind = ""): string {
   // An address keeps its host. A file can have a space in its folder.
   const shown = !file && (isCommandKind(kind) || /\s/.test(g) || /^[a-z][a-z0-9+.-]*:\/\//i.test(g))
     ? g.replace(LEADING_CD, "") || g
-    : g.split(/[/\\]/).pop() || g;
-  if (shown.length <= max) return shown;
-  // Half of an emoji is no character.
-  return `${shown.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+    : g.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || g;
+  return cutText(shown, max);
 }
 
 export function formatBusyElapsed(ms: number): string {

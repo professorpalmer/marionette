@@ -77,7 +77,18 @@ function shortCommand(command: string): string {
   // The goal of `run_command_batch`.
   const batch = /^command batch \((.+)\)$/.exec(all);
   if (batch) return batch[1];
-  // Whole characters: half of an emoji is none.
-  const letters = Array.from(all.replace(LEADING_CD, "") || all);
-  return letters.length <= SHORT ? letters.join("") : `${letters.slice(0, SHORT - 1).join("").trimEnd()}…`;
+  return cutText(all.replace(LEADING_CD, "") || all, SHORT);
+}
+
+const LETTERS = new Intl.Segmenter("en", { granularity: "grapheme" });
+
+/** The start of `text`, at most `max` letters with the ellipsis. An emoji is one letter. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const letters: string[] = [];
+  for (const { segment } of LETTERS.segment(text)) {
+    letters.push(segment);
+    if (letters.length > max) return `${letters.slice(0, max - 1).join("").trimEnd()}…`;
+  }
+  return text;
 }

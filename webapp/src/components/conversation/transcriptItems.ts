@@ -124,8 +124,9 @@ function similaritySig(text: string): SimilaritySig {
   const norm = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "");
   const words = new Set(text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean));
   const bigrams = new Set<string>();
-  for (let i = 0; i < norm.length - 1; i++) {
-    bigrams.add(norm.substring(i, i + 2));
+  const letters = Array.from(norm);
+  for (let i = 0; i < letters.length - 1; i++) {
+    bigrams.add(letters[i] + letters[i + 1]);
   }
   return { norm, words, bigrams };
 }
@@ -841,14 +842,13 @@ function insertIndexForRemoteCard(
     if (isAssistantSurface(local[cursor])) seen += 1;
     cursor += 1;
   }
-  // Advance past cards/preps already placed at this slot (remote order).
+  // Advance past the cards of this slot that come before it in the remote order.
+  const later = new Set(remote.slice(remoteCardIndex + 1).flatMap((it) => (it.kind === "card" && it.card.id ? [it.card.id] : [])));
   while (cursor < turnEnd) {
     const row = local[cursor];
-    if (row.kind === "card" || row.kind === "tool_prep") {
-      cursor += 1;
-      continue;
-    }
-    break;
+    if (row.kind !== "card" && row.kind !== "tool_prep") break;
+    if (row.kind === "card" && later.has(row.card.id)) break;
+    cursor += 1;
   }
   return cursor;
 }

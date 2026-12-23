@@ -32,7 +32,7 @@ _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
-    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$))"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$|[\"'](?:[\s,)}\]]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
@@ -44,7 +44,8 @@ def _redact_kv(match: "re.Match[str]") -> str:
     return match.group(1) + (value[0] + _REDACTED + value[0] if closed else _REDACTED)
 
 
-_URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=[^&#\s]*)")
+# A quote before a space, a comma or a bracket ends the URL.
+_URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=(?:[^&#\s\"'<>]|[\"'](?![\s,)}\]]|$))*)")
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|" + SLACK_TOKEN + r"|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
 _VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")

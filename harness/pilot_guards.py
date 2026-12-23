@@ -1031,11 +1031,12 @@ def normalize_objective_key(goal: str) -> str:
 
 def _dispatch_target(act: Any) -> tuple:
     """Where a dispatch runs and on what: one goal for two repos is two jobs."""
-    return tuple(str(getattr(act, name, "") or "").strip() for name in ("repo", "model"))
+    repo, model, mode = (str(getattr(act, name, "") or "") for name in ("repo", "model", "mode"))
+    return (_norm_path(repo).rstrip("/"), model.strip(), mode.strip().lower())
 
 
 def dedupe_dispatch_actions(actions: list) -> list:
-    """Keep the first run_implement/run_swarm/run_parallel per objective, repo and model.
+    """Keep the first run_implement/run_swarm/run_parallel per objective, repo, model and mode.
 
     Models often emit two nearly-identical implement tool_calls in one turn.
     Filtering before execution is the bulletproof layer above in-flight claims.

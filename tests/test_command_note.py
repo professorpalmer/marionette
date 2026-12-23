@@ -168,6 +168,10 @@ def test_one_goal_for_two_repos_is_two_jobs():
 
     acts = [PilotAction(kind="run_implement", goal="Fix it", repo=r) for r in ("/a", "/b", "/a")]
     assert [a.repo for a in dedupe_dispatch_actions(acts)] == ["/a", "/b"]
+    acts = [PilotAction(kind="run_implement", goal="Fix it", repo=r) for r in ("C:/a/b", "C:\\\\a\\b\\")]
+    assert len(dedupe_dispatch_actions(acts)) == 1
+    acts = [PilotAction(kind="run_parallel", goals=["Look"], mode=m) for m in ("analysis", "implement")]
+    assert len(dedupe_dispatch_actions(acts)) == 2
 
 
 def test_a_long_server_name_gives_no_shared_tool_name():
@@ -181,6 +185,7 @@ def test_a_correction_is_a_whole_word():
     session = ConversationalSession.__new__(ConversationalSession)
     session._total_tool_calls = 3
     assert session._is_correction("Stop, that is wrong") and session._is_correction("fix this")
+    assert not session._is_correction("Add a stop-loss order") and not session._is_correction("Good, no changes needed")
     assert not session._is_correction("Add a stopwatch") and not session._is_correction("Yes, that is correct.")
 
 
@@ -198,5 +203,18 @@ def test_an_opened_folder_named_config_stays_in_the_list(tmp_path):
 
     (tmp_path / "workspace.json").write_text(json.dumps({"recents": ["/x/.config/nvim", ""]}))
     assert opened_workspaces(str(tmp_path)) == ["/x/.config/nvim"]
-    (tmp_path / "workspace.json").write_text("[]")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "workspace.json").write_text(json.dumps({"recents": ["/new"]}))
+    assert opened_workspaces(str(tmp_path)) == ["/new"]
+    (tmp_path / "state" / "workspace.json").write_text("[]")
     assert opened_workspaces(str(tmp_path)) == []
+
+
+def test_a_url_key_ends_at_the_quote():
+    from harness.api.redaction import redact_secret_text
+
+    assert redact_secret_text('{"url": "http://x/?token=abc", "n": 1}') == '{"url": "http://x/?token=REDACTED", "n": 1}'
+    for text in ("curl http://x/?token='abc'", 'http://x/?token="abc"', "http://x/?token=a'bc' x", 'http://x/?key=x"abc"'):
+        assert "abc" not in redact_secret_text(text) and "bc'" not in redact_secret_text(text), text
+    text = redact_secret_text('{"url": "http://x/?token=abc", "note": "password=hunter2", "api_key": "k1k1k1"}')
+    assert "abc" not in text and "hunter2" not in text and "k1k1k1" not in text

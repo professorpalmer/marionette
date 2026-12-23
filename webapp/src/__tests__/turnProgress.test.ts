@@ -313,12 +313,13 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(shortenGoal("a/b/c/very-long-name-that-exceeds-limit.lua", 20).endsWith("…")).toBe(true);
     expect(shortenGoal("https://a.com/docs/install", 72, "web_fetch")).toBe("https://a.com/docs/install");
     expect(shortenGoal("/Users/dev/My Projects/app.ts", 72, "read_file")).toBe("app.ts");
+    expect(shortenGoal("/Users/dev/work/src/", 72, "read_file")).toBe("src");
   });
 
   it("keeps the head of a command, not the text after its last slash", () => {
     expect(shortenGoal('cd ~/Projects/marionette && rg -n "foo" webapp/src | head -n 5', 72))
       .toBe('rg -n "foo" webapp/src | head -n 5');
-    expect(shortenGoal("git diff --stat -- webapp/src/lib", 20)).toBe("git diff --stat -- …");
+    expect(shortenGoal("git diff --stat -- webapp/src/lib", 20)).toBe("git diff --stat --…");
     // A real pilot heredoc: the row showed "gdn-ab.json')) print([ (r['label'], ...".
     const heredoc = "python3 - <<'PY'\nimport json,statistics\nj=json.load(open('artifacts/uzu/gdn-ab.json'))\nPY";
     expect(shortenGoal(heredoc, 72))

@@ -17,6 +17,7 @@ describe("commandTitle", () => {
     ["cd a&&cd 'b c' && ls", "Ran ls"],
     ["cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed -n 730,800p harness/send_loop.py; grep -n x harness/sen…"],
     ["echo 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀", `Ran echo ${"😀".repeat(54)}…`],
+    [`echo ${"🇺🇸".repeat(60)}`, `Ran echo ${"🇺🇸".repeat(54)}…`],
     ["  ls \n  -la ", "Ran ls -la"],
     ["command batch (4 commands)", "Ran 4 commands"],
     ["", "Ran a command"],

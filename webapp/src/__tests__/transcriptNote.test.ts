@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import type { Item } from "../components/TranscriptList";
 import { appendActionStartCard, mergeJobActionsIntoItems } from "../components/conversation/streamApply";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
-import { getSimilarity, transcriptResponseToItems } from "../components/conversation/transcriptItems";
+import { getSimilarity, mergeTranscriptItems, transcriptResponseToItems } from "../components/conversation/transcriptItems";
 
 const start = { id: "call_1", call_id: "call_1", kind: "run_command", goal: "npm test", note: "Run the tests" };
 
@@ -54,4 +54,13 @@ it("does not start a finished call again", () => {
 it("compares messages in another script", () => {
   expect(getSimilarity("Я проверил файл и нашёл ошибку", "Я проверил файл и нашёл ошибки")).toBeGreaterThan(0.6);
   expect(getSimilarity("修正完了", "別の話です")).toBeLessThan(0.2);
+});
+
+it("puts a missed card before the later ones", () => {
+  const card = (id: string): Item => ({ kind: "card", card: { id, kind: "read_file", goal: `${id}.ts`, running: false, open: false, result: { status: "ok" } } });
+  const user: Item = { kind: "msg", msg: { role: "user", text: "go" } };
+  const extra = ["x", "y", "z"].map(card);
+  const merged = mergeTranscriptItems([user, card("a"), card("c"), ...extra], [user, card("a"), card("b"), card("c")]);
+  const ids = merged.flatMap((it) => (it.kind === "card" ? [it.card.id] : []));
+  expect(ids.slice(0, 3)).toEqual(["a", "b", "c"]);
 });

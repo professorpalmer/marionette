@@ -393,13 +393,14 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
     return PROVIDER_ATTEMPT_SETTLE
 
 
-# Whole words: a stopwatch is no "stop", and "that is correct" corrects nothing.
+# Whole words: a stopwatch and a stop-loss are no "stop". "That is correct" and "no changes
+# needed" correct nothing.
 _CORRECTION_RE = re.compile(
-    r"(?i)\bno,|\b(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)\b"
+    r"(?i)\bno,|(?<![\w-])(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)(?![\w-])"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
-    r"(?i)\b(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
-    r"|bugs?|buggy|mistakes?|chang(?:e|es|ed|ing))\b"
+    r"(?i)(?<![\w-])(?<!\bno )(?<!\bany )(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
+    r"|bugs?|buggy|mistakes?|chang(?:e|es|ed|ing))(?![\w-])"
 )
 
 
