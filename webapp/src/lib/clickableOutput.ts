@@ -41,7 +41,7 @@ function trimUrl(url: string): string {
   }
 }
 // The period at the end of a sentence is not a part of the address.
-const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-]/g;
+const SPILL_IN_TEXT = /spill:\/\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]*[A-Za-z0-9_-](?![\w/-]|\.[\w/])/g;
 
 /**
  * Path-ish token with optional :line[:col], including stack-frame forms.
@@ -115,10 +115,11 @@ function pathCandidateValid(raw: string): boolean {
 function inEmail(line: string, start: number, end: number): boolean {
   let from = start;
   let to = end;
-  while (from > 0 && !/[\s<>()[\]{}|="',;:/\\]/.test(line[from - 1])) from -= 1;
-  while (to < line.length && !/[\s<>()[\]{}|="',;:/\\]/.test(line[to])) to += 1;
+  // A slash stays outside, and so does each mark of a sentence.
+  while (from > 0 && /[\w.%+@-]/.test(line[from - 1])) from -= 1;
+  while (to < line.length && /[\w.%+@-]/.test(line[to])) to += 1;
   const word = line.slice(from, to);
-  return /^[^@/\\]+@[^@]+$/.test(word) && !SCALED_IMAGE.test(word.replace(/[.!?`*_]+$/, ""));
+  return /^[^@/\\]+@[^@]+$/.test(word) && !SCALED_IMAGE.test(word.replace(/[._-]+$/, ""));
 }
 
 type Span = {

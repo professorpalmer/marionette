@@ -3592,7 +3592,7 @@ def dispatch_local_action(
             "error": f"(plan mode: skipped {act.kind})",
         })
         session._append_action_result(
-            act, aid, f"(plan mode: skipped {act.kind})", is_native,
+            act, aid, f"(plan mode: skipped {act.kind})", is_native, ok=False,
         )
         return
 
@@ -4070,7 +4070,7 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {
                 "id": aid, "error": error_msg, "kind": "run_command", "command": command,
             })
-            session._append_action_result(act, aid, f"(run_command {aid} failed: {error_msg})", is_native)
+            session._append_action_result(act, aid, f"(run_command {aid} failed: {error_msg})", is_native, ok=False)
             return
         # Indexing uses the same durable receipt as explicit background work.
         from harness.command_jobs import (

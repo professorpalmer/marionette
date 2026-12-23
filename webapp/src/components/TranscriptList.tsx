@@ -2943,6 +2943,7 @@ function ActivityGroup({
     return durationMs;
   })();
 
+  const onlyRestorePoints = checkpointItems.length > 0 && items.every((it) => it.kind === "checkpoint");
   const quietSummary = (() => {
     if (investigating) {
       // Work-fold chrome owns Exploring — never spoken-prose Working...
@@ -2974,6 +2975,7 @@ function ActivityGroup({
       if (first.kind === "command_blocked") return commandBlockedPresentation(first).label;
       if (first.kind === "auto_status") return autoStatusPresentation(first.cycle, first.snapshot).label;
     }
+    if (onlyRestorePoints) return checkpointItems.length === 1 ? "Restore point created" : `${checkpointItems.length} restore points created`;
     const preview = normalizeReasoningPreview(narrationPreview, 72);
     // Never let clean_say / Bubble "Working..." leach into fold chrome.
     if (preview && !isWorkingEllipsisFallback(preview)) return preview;
@@ -3052,7 +3054,7 @@ function ActivityGroup({
             {cgItems.length > 0 && (
               <span className="ml-0.5 text-ui-10 text-faint/40">+ CodeGraph</span>
             )}
-            {checkpointItems.length > 0 && (
+            {checkpointItems.length > 0 && !onlyRestorePoints && (
               <span className="ml-0.5 text-ui-10 text-faint/40">+ {checkpointItems.length} restore point{checkpointItems.length === 1 ? "" : "s"}</span>
             )}
           </>

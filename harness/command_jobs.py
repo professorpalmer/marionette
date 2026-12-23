@@ -114,7 +114,7 @@ def standalone_command_job_id(action_id: str, command: str) -> str:
 
 def secret_free_command_preview(command: str, *, max_chars: int = _COMMAND_PREVIEW_CHARS) -> str:
     """Redacted, bounded command text safe for receipts / API projection."""
-    cleaned = redact_secret_text(command or "").replace("\n", " ").strip()
+    cleaned = re.sub(r"\r\n?|\n", " ", redact_secret_text(command or "")).strip()
     if len(cleaned) <= max_chars:
         return cleaned
     return cleaned[: max_chars - 3] + "..."

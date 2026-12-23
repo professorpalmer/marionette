@@ -398,8 +398,11 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
 _CORRECTION_RE = re.compile(
     r"(?i)\bno,|(?<![\w-])(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)(?![\w-])"
 )
+_NOTHING_WRONG_RE = re.compile(
+    r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
+)
 _AFTER_WORK_CORRECTION_RE = re.compile(
-    r"(?i)(?<![\w-])(?<!\bno )(?<!\bany )(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
+    r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
     r"|bugs?|buggy|mistakes?|chang(?:e|es|ed|ing))(?![\w-])"
 )
 
@@ -414,6 +417,7 @@ class SendLoopMixin:
     def _is_correction(self, text: str) -> bool:
         if _CORRECTION_RE.search(text):
             return True
+        text = _NOTHING_WRONG_RE.sub("", text)
         return getattr(self, "_total_tool_calls", 0) > 0 and bool(_AFTER_WORK_CORRECTION_RE.search(text))
 
     @staticmethod

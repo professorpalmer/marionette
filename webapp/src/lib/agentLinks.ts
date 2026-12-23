@@ -120,7 +120,7 @@ function hasFilesystemPrefix(clean: string): boolean {
 function hasFilenameExtension(clean: string): boolean {
   const withoutLine = clean.replace(/(?::\d+(?:-\d+)?)(?::\d+)?$/, "");
   const base = withoutLine.split(/[\\/]/).pop() || "";
-  return /\.([A-Za-z][\w]{0,7}|7z)$/.test(base);
+  return /\.([A-Za-z][\w]{0,11}|7z)$/.test(base);
 }
 
 /** The end of a retina image name: `logo@2x.png`, also with a line. */

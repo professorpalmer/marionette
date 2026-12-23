@@ -186,6 +186,8 @@ def test_a_correction_is_a_whole_word():
     session._total_tool_calls = 3
     assert session._is_correction("Stop, that is wrong") and session._is_correction("fix this")
     assert not session._is_correction("Add a stop-loss order") and not session._is_correction("Good, no changes needed")
+    assert not session._is_correction("Looks good, no further changes needed")
+    assert session._is_correction("no, fix the other error")
     assert not session._is_correction("Add a stopwatch") and not session._is_correction("Yes, that is correct.")
 
 
@@ -206,6 +208,8 @@ def test_an_opened_folder_named_config_stays_in_the_list(tmp_path):
     (tmp_path / "state").mkdir()
     (tmp_path / "state" / "workspace.json").write_text(json.dumps({"recents": ["/new"]}))
     assert opened_workspaces(str(tmp_path)) == ["/new"]
+    (tmp_path / "state" / "workspace.json").write_bytes(b'{"recents": ["\xff"]}')
+    assert opened_workspaces(str(tmp_path)) == []
     (tmp_path / "state" / "workspace.json").write_text("[]")
     assert opened_workspaces(str(tmp_path)) == []
 
@@ -218,3 +222,18 @@ def test_a_url_key_ends_at_the_quote():
         assert "abc" not in redact_secret_text(text) and "bc'" not in redact_secret_text(text), text
     text = redact_secret_text('{"url": "http://x/?token=abc", "note": "password=hunter2", "api_key": "k1k1k1"}')
     assert "abc" not in text and "hunter2" not in text and "k1k1k1" not in text
+
+
+def test_a_windows_line_end_leaves_no_carriage_return():
+    from harness.command_jobs import secret_free_command_preview
+
+    assert secret_free_command_preview("a\r\nb\rc") == "a b c"
+
+
+def test_an_mcp_schema_with_no_type_gets_one():
+    from types import SimpleNamespace
+
+    tool = SimpleNamespace(server="s", name="t", wire_name="t", qualified="s.t", description="d", input_schema={"properties": {"q": {"type": "string"}}})
+    listed = [t["function"] for t in build_tools_schema(mcp_tools=[tool])]
+    params = next(f["parameters"] for f in listed if f["name"].endswith("__t"))
+    assert params == {"type": "object", "properties": {"q": {"type": "string"}}}

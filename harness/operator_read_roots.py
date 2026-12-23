@@ -100,7 +100,7 @@ def opened_workspaces(state_home: str = "") -> List[str]:
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return []
     recents = data.get("recents") if isinstance(data, dict) else None
     return [str(item) for item in recents if item] if isinstance(recents, list) else []

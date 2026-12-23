@@ -35,8 +35,8 @@ describe("tokenizeClickableOutput", () => {
   it("takes a whole path, and never a part of a name", () => {
     const paths = (line: string) => tokenizeClickableOutput(line).flatMap((s) => (s.kind === "file" ? [s.path] : []));
     expect(paths("error: /tmp/build/foo.py:12")).toEqual(["/tmp/build/foo.py:12"]);
-    // No link is better than a link to "src/config.properti".
-    expect(paths("see src/config.properties")).toEqual([]);
+    // The whole name, not "src/config.properti".
+    expect(paths("see src/config.properties")).toEqual(["src/config.properties"]);
     expect(paths("/a/app.ts and more/x.txt")).toEqual(["/a/app.ts", "more/x.txt"]);
     expect(paths("at /Users/dev/My Projects/app.test.ts:12 now")).toEqual(["/Users/dev/My Projects/app.test.ts:12"]);
     expect(paths("mail john.doe+tag@example.com")).toEqual([]);
@@ -48,6 +48,9 @@ describe("tokenizeClickableOutput", () => {
     expect(paths("+a.ts and src/foo+bar.ts:3")).toEqual(["a.ts", "src/foo+bar.ts:3"]);
     expect(paths("from bob@2x.com")).toEqual([]);
     expect(paths("{logo@2x.png}")).toEqual(["logo@2x.png"]);
+    expect(paths("logo@2x.png\u2014done, src/application.properties")).toEqual(["logo@2x.png", "src/application.properties"]);
+    expect(tokenizeClickableOutput("spill://sess1/evil/extra").some((x) => x.kind === "spill")).toBe(false);
+    expect(tokenizeClickableOutput("See spill://sess1/call_1.").some((x) => x.kind === "spill")).toBe(true);
     expect(paths("I drew `logo@2x.png`.")).toEqual(["logo@2x.png"]);
     expect(paths("wrote logo@2x.png and assets/logo@3x.png")).toEqual(["logo@2x.png", "assets/logo@3x.png"]);
     expect(tokenizeClickableOutput("see HTTPS://EXAMPLE.COM/docs").some((x) => x.kind === "url")).toBe(true);

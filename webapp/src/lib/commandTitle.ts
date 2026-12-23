@@ -68,7 +68,7 @@ export function commandTitle(command: string, note: string | undefined, running:
 }
 
 /** One or more `cd <dir> &&` (or `;`) at the start of a command. */
-export const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/;
+export const LEADING_CD = /^(?:cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s\\])+)\s*(?:&&|;)\s*)+/;
 
 /** The start of a command, without a leading `cd <dir> &&`. */
 function shortCommand(command: string): string {
