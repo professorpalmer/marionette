@@ -53,7 +53,7 @@ _PLAN_MATCH = '"Earlier" AND "decisions" AND "plans"'
 _STORY_LINE_CAP = 12
 _STORY_CHAR_BUDGET = 1800
 _FILLER_DOCS_ONLY = frozenset({"docs", "only", "pad", "ack", "please", "keep"})
-_HANDLE_SHAPED = re.compile(r"\\\w|\.(?:py|ts|js|tsx|md|json)\b|://", re.IGNORECASE)
+_HANDLE_SHAPED = re.compile(r"://|\b[A-Za-z]:\\\w")
 _ACK_SUFFIX = re.compile(
     r":\s*(noted|recorded|acknowledged)\.?\s*$",
     re.IGNORECASE,
@@ -232,7 +232,7 @@ def _ack_like(text: str) -> bool:
 def _handle_shaped(text: str) -> bool:
     """Paths and URIs belong in the handle index, not the selected story.
 
-    A slash alone is no path: "and/or" and "TCP/IP" are words.
+    "and/or", "Node.js" and "\\\\d+" are words: the handle index does not keep them.
     """
     return bool(_HANDLE_SHAPED.search(text or "") or PATH_RE.search(text or ""))
 
