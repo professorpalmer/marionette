@@ -2744,7 +2744,9 @@ function ActivityGroup({
   // The live line under the fold shows the newest step. Its row joins the
   // list only when the next step replaces it, so no step paints twice.
   const liveLineShown = investigating && actionCount > 0;
-  const liveLineCard = liveLineShown && runningCard ? focusCard : undefined;
+  // The line can still name the step before (`focusCard`), but it stands for the
+  // running step: that row hides, and a press opens that command.
+  const liveLineCard = liveLineShown ? runningCard : undefined;
   const liveLineThinking = liveLineShown && !runningKind && liveThinking;
   // The running command lives only in the live line, so the line opens it.
   const liveLineTarget = liveLineCard ? cardCommandTarget(liveLineCard) : null;

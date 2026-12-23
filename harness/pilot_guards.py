@@ -1001,7 +1001,9 @@ def _norm_path(path: str) -> str:
     p = (path or "").strip().replace("\\", "/")
     while "//" in p:
         p = p.replace("//", "/")
-    return p.lower()
+    # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
+    # of one file on macOS or Windows only cost one more read.
+    return p
 
 
 def _norm_optional_int(value: Any) -> Any:

@@ -704,8 +704,11 @@ def test_guards_active_reflects_either_switch(monkeypatch):
 
 def test_normalize_near_identical_paths():
     a = _Act(kind="read_file", path="src/Foo.py")
-    b = _Act(kind="read_file", path="src\\foo.py")
+    b = _Act(kind="read_file", path="src\\Foo.py")
     assert normalize_action_args("read_file", a) == normalize_action_args("read_file", b)
+    # Two files on Linux: a write or a read of the second one is not a repeat.
+    other = _Act(kind="read_file", path="src/foo.py")
+    assert normalize_action_args("read_file", a) != normalize_action_args("read_file", other)
 
 
 def test_search_tools_activate_is_not_a_repeat_of_search_only():

@@ -104,12 +104,13 @@ describe("tool rows show titles", () => {
       card("rc", "run_command", COMMAND, { ...NOTE, result: refused }),
       card("rd", "run_command", "ls", { result: refused }),
       card("re", "query_wiki", "auth flow", { result: refused }),
+      card("rf", "viewImageToolCall", "a.png", { result: refused }),
     ]));
     const header = screen.getByTestId("activity-fold").querySelector("button")!;
-    expect(header).toHaveTextContent(/^Edited\s*1 file, skipped 4 steps$/);
+    expect(header).toHaveTextContent(/^Edited\s*1 file, skipped 5 steps$/);
     fireEvent.click(header);
     const rows = screen.getAllByTestId("action-row").map((row) => row.textContent);
-    expect(rows).toEqual(["Edited" + "a.py", "Skipped edit" + "b.py", "Skipped" + "Find foo in src", "Skipped" + "ls", "Skipped" + "asking the wiki"]);
+    expect(rows).toEqual(["Edited" + "a.py", "Skipped edit" + "b.py", "Skipped" + "Find foo in src", "Skipped" + "ls", "Skipped" + "asking the wiki", "Skipped view" + "a.png"]);
   });
 
   it("shows the note on the live line, with the exact command as its title", () => {
@@ -117,6 +118,17 @@ describe("tool rows show titles", () => {
     const line = screen.getByTestId("live-activity-line");
     expect(line).toHaveTextContent("Find foo in src");
     expect(within(line).getByRole("button")).toHaveAttribute("title", COMMAND);
+  });
+
+  it("keeps the finished command in the list while the next one has no arguments yet", () => {
+    render(list([user, card("ha", "run_command", "ls"), running("hb", "run_command", "")], true));
+    const line = screen.getByTestId("live-activity-line");
+    // A press must not open the finished command as the running one.
+    expect(within(line).queryByRole("button")).toBeNull();
+    if (screen.queryAllByTestId("action-row").length === 0) {
+      fireEvent.click(screen.getByTestId("activity-fold").querySelector("button")!);
+    }
+    expect(screen.getAllByTestId("action-row").map((row) => row.textContent)).toEqual(["Ran" + "ls"]);
   });
 });
 

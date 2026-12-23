@@ -492,7 +492,8 @@ export function skippedRowTitle(kind: string, title: RowTitle | null, goal: stri
   if (title && isCommandKind(kind)) {
     return { verb: "Skipped", rest: (note || "").trim() ? titleText(title) : title.rest };
   }
-  const named = kind === "view_image" ? null : toolTitle(normalizeToolKind(kind));
+  const k = normalizeToolKind(kind);
+  const named = k === "view_image" ? null : toolTitle(k);
   if (named) return { verb: "Skipped", rest: `${named.now.toLowerCase()} ${named.object}` };
   return { verb: `Skipped ${toolRowLabel(kind).toLowerCase()}`, rest: goal };
 }

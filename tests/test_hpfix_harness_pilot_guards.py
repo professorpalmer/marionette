@@ -85,7 +85,7 @@ def test_edit_file_whitespace_difference_gives_distinct_keys():
 
 def test_edit_file_identical_edit_still_dedupes():
     a = PilotAction(kind="edit_file", path="m.py", old_str="x = 1", new_str="x = 2")
-    b = PilotAction(kind="edit_file", path="M.py", old_str="x = 1", new_str="x = 2")
+    b = PilotAction(kind="edit_file", path="m.py", old_str="x = 1", new_str="x = 2")
     assert normalize_action_args("edit_file", a) == normalize_action_args("edit_file", b)
 
 
