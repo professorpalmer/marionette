@@ -1419,14 +1419,18 @@ class SendLoopMixin:
                     )
                 else:
                     self._history.append({"role": "user", "content": history_content})
+                # Autopilot writes the prompt of each round after the first one.
+                own_prompt = getattr(self, "_auto_mode", False) and not input_id
                 # Compaction pins rows the human typed, not injected user rows.
-                self._history[-1]["_user_request"] = True
+                if not own_prompt:
+                    self._history[-1]["_user_request"] = True
                 if input_id:
                     ids = self._history[-1].setdefault('input_ids', [])
                     if input_id not in ids:
                         ids.append(input_id)
                 from .input_receipts import user_display_row
-                self._display_transcript.append(user_display_row(self, sent_message, input_id))
+                if not own_prompt:
+                    self._display_transcript.append(user_display_row(self, sent_message, input_id))
                 if input_id:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):

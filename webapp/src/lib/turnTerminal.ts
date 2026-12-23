@@ -1,3 +1,4 @@
+import { autoHaltPresentation } from "./autoReceipts";
 import { inputFailureMessage } from "./inputFailure";
 
 /**
@@ -520,6 +521,17 @@ export function settleFromStreamError(
 
 /** Full-auto halt is never a silent success; lifecycle must leave `running`. */
 export function settleFromAutoHalt(reason?: unknown): TurnSettle {
+  // The halt row says "Full-auto finished". No second row calls it incomplete.
+  if (autoHaltPresentation(String(reason || "")).metObjective) {
+    return {
+      kind: "settle",
+      lifecycle: TURN_SETTLED_COMPLETE,
+      cause: CAUSE_NATURAL,
+      status: "done",
+      turnOpen: false,
+      explanation: "",
+    };
+  }
   let cause = canonicalizeTerminalCause(reason);
   if (isNaturalStopCause(cause) || cause === CAUSE_UNSPECIFIED) {
     cause = CAUSE_INCOMPLETE;

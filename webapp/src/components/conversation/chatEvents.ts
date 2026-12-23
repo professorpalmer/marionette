@@ -16,8 +16,13 @@ export function nextAppliedCursor(
   return next;
 }
 
-/** Terminal SSE kinds that end a turn (stop mid-turn reattach polling). */
-export function isTerminalStreamKind(kind: string): boolean {
+/**
+ * Whether a stream frame ends the turn (stop mid-turn reattach polling).
+ * `terminal: false` in its data is the end of one Autopilot round, or an error
+ * that the turn survives.
+ */
+export function isTerminalStreamKind(kind: string, data?: unknown): boolean {
+  if ((data as { terminal?: unknown } | null | undefined)?.terminal === false) return false;
   return (
     kind === "assistant_done"
     || kind === "done"

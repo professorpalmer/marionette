@@ -5102,7 +5102,7 @@ class ConversationalSession(
                         last_cycle_message = _msg
                 if ev.kind == "action_result" and not ev.data.get("error"):
                     _akind = (ev.data.get("kind") or "").strip().lower()
-                    if _akind in _swarm_budget_kinds:
+                    if _akind in _swarm_budget_kinds and "cached" not in (ev.data.get("types") or []):
                         budget.add_swarm()
                     # Leaf tool progress (reads/searches) counts as activity so
                     # the idle stall does not fire mid-investigation.
@@ -5112,9 +5112,14 @@ class ConversationalSession(
                     # Errors cannot establish completion. The idle governor still
                     # bounds repeated failures when the pilot cannot recover.
                     turn_had_retryable_error = True
-                yield ev
                 if ev.kind == "assistant_done":
+                    # The end of one round. The run ends with auto_halt, so a
+                    # client must keep the turn (and its Stop) open.
+                    if not self._cancel.is_set():
+                        ev.data["terminal"] = False
+                    yield ev
                     break
+                yield ev
                 # CHECK THE CEILING MID-STREAM: a never-stopping pilot fires swarms
                 # inside one send() call; without this the governor only catches it
                 # between cycles and burns the whole inner budget first.

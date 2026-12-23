@@ -1,6 +1,7 @@
 /**
  * Wave 3 — authoritative turn terminals, recovery, and live-answer chrome.
  */
+import { storeBatchSawTerminal } from "../components/conversation/storeEvents";
 import { describe, expect, it } from "vitest";
 import type { Item } from "../components/TranscriptList";
 import {
@@ -830,6 +831,28 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     expect(state.settle?.cause).not.toBe("natural");
     expect(settleFromAutoHalt("swarm ceiling reached").lifecycle).toBe("settled_incomplete");
     expect(settleFromAutoHalt("natural").cause).not.toBe("natural");
+  });
+
+  it("the end of one Autopilot round keeps the turn open until auto_halt", () => {
+    const { state, apply } = makeApplyDeps();
+    apply({ kind: "message_delta", data: { text: "round one" } });
+    apply({ kind: "assistant_done", data: { stop_cause: "natural", terminal: false } });
+    expect(state.turnSettledRef.current).toBe(false);
+    expect(state.settle).toBeNull();
+    apply({ kind: "message_delta", data: { text: "round two" } });
+    apply({ kind: "auto_halt", data: { reason: "pilot reports objective met (no further investigation)", snapshot: {} } });
+    expect(state.turnSettledRef.current).toBe(true);
+    expect(state.settle?.lifecycle).toBe("settled_complete");
+    expect(state.settle?.explanation).toBe("");
+  });
+
+  it("a frame with terminal: false does not end a watch", () => {
+    expect(isTerminalStreamKind("assistant_done")).toBe(true);
+    expect(isTerminalStreamKind("assistant_done", { stop_cause: "natural" })).toBe(true);
+    expect(isTerminalStreamKind("assistant_done", { terminal: false })).toBe(false);
+    expect(storeBatchSawTerminal([
+      { kind: "stream", data: { kind: "assistant_done", data: { terminal: false } } },
+    ] as any)).toBe(false);
   });
 
   it("already-settled onDone preserves error and idle chrome", () => {

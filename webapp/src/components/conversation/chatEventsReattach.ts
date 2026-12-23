@@ -570,7 +570,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         }
         if (ev.kind === "stream") {
           const frame = isPlainRecord(ev.data) ? ev.data : {};
-          const terminal = isTerminalStreamKind(String(frame.kind || ""));
+          const terminal = isTerminalStreamKind(String(frame.kind || ""), frame.data);
           // The durable cursor is the recovery path when a live SSE remains open
           // but misses its terminal frame. Ignore duplicate progress, not an
           // authoritative terminal the live path has not settled.
@@ -857,7 +857,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         openBackendTurn(positiveGeneration(ev.generation));
         applyStreamEventRef.current(chatFrameToStreamEvent(ev));
         recordPrimaryStreamFrame({ lastAppliedRingCursorRef, ringGenerationRef }, ev);
-        if (isTerminalStreamKind(kind)) {
+        if (isTerminalStreamKind(kind, ev.data)) {
           sawTerminal = true;
           settled = true;
           settleLiveTerminal();

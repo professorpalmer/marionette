@@ -138,10 +138,10 @@ export function transcriptSettledThrough(
   let through = 0;
   for (const ev of events) {
     if (ev.kind !== "stream" || typeof ev.data !== "object" || ev.data === null) continue;
-    const frame = ev.data as { kind?: unknown; cursor?: unknown; generation?: unknown };
+    const frame = ev.data as { kind?: unknown; data?: unknown; cursor?: unknown; generation?: unknown };
     if (positiveGeneration(frame.generation) !== ring.generation) continue;
     if (typeof frame.cursor !== "number" || frame.cursor > ring.cursor) continue;
-    if (isTerminalStreamKind(String(frame.kind || ""))) through = Math.max(through, frame.cursor);
+    if (isTerminalStreamKind(String(frame.kind || ""), frame.data)) through = Math.max(through, frame.cursor);
   }
   return through;
 }
@@ -197,7 +197,7 @@ export function storeBatchSawTerminal(events: StoreEvent[]): boolean {
   for (const ev of events) {
     if (ev.kind !== "stream") continue;
     const kind = String(ev.data?.kind || "");
-    if (isTerminalStreamKind(kind)) return true;
+    if (isTerminalStreamKind(kind, ev.data?.data)) return true;
   }
   return false;
 }

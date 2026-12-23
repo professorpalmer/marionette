@@ -462,7 +462,11 @@ def stream_chat_events(
             if c > cursor:
                 cursor = c
             kind = str(ev.get("kind") or "")
-            if kind in _CHAT_EVENTS_WATCH_TERMINAL_KINDS:
+            data = ev.get("data")
+            # `terminal: false`: the end of one Autopilot round, or an error that
+            # the turn survives.
+            goes_on = isinstance(data, dict) and data.get("terminal") is False
+            if kind in _CHAT_EVENTS_WATCH_TERMINAL_KINDS and not goes_on:
                 # Framing done closes the web transport; skip duplicate when
                 # the ring frame itself was already kind=done.
                 if kind != "done":
