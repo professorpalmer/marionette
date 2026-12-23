@@ -9,6 +9,7 @@ files:
   - dist/**/*
   - electron/**/*
   - "!electron/**/*.test.cjs"
+  - "!electron/test-home.cjs"
   - "!electron/*-smoke.cjs"
   - "!electron/native/**/*"
   - node_modules/**/*
