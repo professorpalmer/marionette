@@ -75,6 +75,7 @@ describe("normalizeReasoningPreview", () => {
     const long = `${"a".repeat(200)}\nsecond line`;
     expect(normalizeReasoningPreview(long, 40)).toBe("a".repeat(40));
     expect(normalizeReasoningPreview("first\n**second**")).toBe("first");
+    expect(normalizeReasoningPreview("**Plan the\nwork** now")).toBe("Plan the");
   });
 });
 

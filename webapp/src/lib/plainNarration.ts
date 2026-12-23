@@ -22,7 +22,7 @@ function parse(source: string): Root {
 }
 
 /** Two bold titles with nothing between them (Codex) are two titles. */
-const split = (text: string) => String(text || "").replace(/\r\n/g, "\n").replace(/(?<=[^\s*])\*{4}(?=[^\s*])/g, "** **");
+const GLUED_TITLES = /(?<=[^\s*])\*{4}(?=[^\s*])/g;
 
 const start = (node: Nodes) => node.position?.start.offset ?? 0;
 const end = (node: Nodes) => node.position?.end.offset ?? 0;
@@ -38,7 +38,8 @@ function isPlain(node: Nodes, source: string): boolean {
 
 /** The words of one node, with no marks. */
 function words(node: Nodes, source: string): string {
-  if (node.type === "image") return node.alt ?? "";
+  if ("alt" in node) return node.alt ?? "";
+  if (node.type === "text") return node.value.replace(GLUED_TITLES, " ");
   if (node.type === "break") return "\n";
   if (isPlain(node, source)) return source.slice(start(node), end(node));
   if ("children" in node) return node.children.map((child) => words(child, source)).join(node.type === "tableRow" ? " " : "");
@@ -47,7 +48,7 @@ function words(node: Nodes, source: string): string {
 
 /** The words of each paragraph, title, code block and table row, in order. */
 export function plainBlocks(text: string): string[] {
-  const source = split(text);
+  const source = String(text || "").replace(/\r\n/g, "\n");
   const blocks: string[] = [];
   const walk = (node: Nodes) => {
     if (["root", "list", "listItem", "blockquote", "table"].includes(node.type) && "children" in node) {
@@ -68,7 +69,7 @@ export function plainBlocks(text: string): string[] {
  * `keepCode` leaves the backticks for a text that Markdown draws.
  */
 export function normalizePlainTextNarration(text: string, keepCode = false): string {
-  const source = split(text);
+  const source = String(text || "").replace(/\r\n/g, "\n");
   let out = "";
   let at = 0;
   const drop = (from: number, to: number, instead = "") => {
@@ -76,8 +77,13 @@ export function normalizePlainTextNarration(text: string, keepCode = false): str
     at = to;
   };
   const walk = (node: Nodes) => {
-    if (node.type === "image") drop(start(node), end(node), node.alt ?? "");
+    if ("alt" in node) drop(start(node), end(node), node.alt ?? "");
     else if (node.type === "inlineCode" && !keepCode) drop(start(node), end(node), node.value);
+    if (node.type === "text") {
+      for (const glue of source.slice(start(node), end(node)).matchAll(GLUED_TITLES)) {
+        drop(start(node) + glue.index, start(node) + glue.index + 4, " ");
+      }
+    }
     if (!("children" in node)) return;
     const marked = ["strong", "emphasis", "delete", "link", "heading"].includes(node.type)
       && !isPlain(node, source);

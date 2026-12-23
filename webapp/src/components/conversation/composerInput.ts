@@ -66,7 +66,8 @@ export function detectComposerTrigger(
     }
   }
 
-  const lastAt = val.lastIndexOf("@", cursorPosition - 1);
+  // Only an "@" before the cursor counts.
+  const lastAt = val.slice(0, cursorPosition).lastIndexOf("@");
   if (lastAt !== -1) {
     const prefix = lastAt === 0 ? "" : val[lastAt - 1];
     if (prefix === "" || /\s/.test(prefix)) {

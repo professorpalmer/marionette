@@ -44,6 +44,7 @@ describe("thoughtLine", () => {
     expect(thoughtLine("I read the file. Now I check the modal. Then the", true)).toBe("Now I check the modal.");
     expect(thoughtLine("I read a.ts and v1.2 first", true)).toBe("");
     expect(thoughtLine("Wait. I", true)).toBe("Wait.");
+    expect(thoughtLine("I read the whole file.  ", true)).toBe("I read the whole file.");
     expect(thoughtLine("**1. Analyze the request**", true)).toBe("");
     expect(thoughtLine("- 1. Open the", true)).toBe("");
     expect(thoughtLine("Look at every screen first.\n\nOk.\n", true)).toBe("Look at every screen first. Ok.");

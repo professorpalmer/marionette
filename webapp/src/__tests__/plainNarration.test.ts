@@ -19,6 +19,7 @@ describe("plain narration", () => {
     ["**use `a**b` now**", "use a**b now"],
     ["use ``a`b`` here", "use a`b here"],
     ["use `` `a` `` here", "use `a` here"],
+    ["run `a****b` and ![logo][l]", "run a****b and ![logo][l]"],
     ["2**-1 and x**.5", "2**-1 and x**.5"],
     ["__two words__ and ~~old~~", "two words and old"],
     ["\u5148**\u68c0\u67e5**\u6587\u4ef6", "\u5148\u68c0\u67e5\u6587\u4ef6"],
@@ -38,6 +39,11 @@ describe("plain narration", () => {
   it("gives the words of each block", () => {
     expect(plainBlocks("# Title\n\n1. Open *it*\n2. Shut\n\n> quote\n\n---\n\n| a | b |\n| - | - |\n| c | d |\n\n```py\nrun()\n```"))
       .toEqual(["Title", "Open it", "Shut", "quote", "a b", "c d", "run()"]);
+  });
+
+  it("keeps the words of an image that is a reference", () => {
+    expect(normalizePlainTextNarration("See ![logo][l].\n\n[l]: x.png")).toContain("See logo.");
+    expect(plainBlocks("See ![logo][l].\n\n[l]: x.png")).toEqual(["See logo."]);
   });
 
   it("cuts by whole characters", () => {

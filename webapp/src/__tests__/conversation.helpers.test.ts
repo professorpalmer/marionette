@@ -3251,6 +3251,7 @@ describe("composerInput module", () => {
       atIndex: 4,
     });
     expect(detectComposerTrigger("plain", 5).kind).toBe("none");
+    expect(detectComposerTrigger("@src", 0).kind).toBe("none");
   });
 
   it("keeps @-mention picker alive while typing spaced filter queries", () => {

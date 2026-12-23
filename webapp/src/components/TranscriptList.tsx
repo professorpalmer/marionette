@@ -3329,8 +3329,9 @@ function SwarmDoneFold({
  * markers so `**Plan**` / `*italic*` never leak into the Cursor-like row.
  */
 export function normalizeReasoningPreview(text: string, maxLen = 160): string {
-  const first = String(text || "").trim().split("\n", 1)[0] || "";
-  const cleaned = normalizePlainTextNarration(first).replace(/\s+/g, " ").trim();
+  // The marks go first: a bold text can go over the line end.
+  const first = normalizePlainTextNarration(String(text || "").trim()).split("\n", 1)[0] || "";
+  const cleaned = first.replace(/\s+/g, " ").trim();
   return cutText(cleaned, maxLen).trimEnd();
 }
 
