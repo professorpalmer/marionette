@@ -522,7 +522,9 @@ export function settleFromStreamError(
 /** Full-auto halt is never a silent success; lifecycle must leave `running`. */
 export function settleFromAutoHalt(reason?: unknown): TurnSettle {
   // The halt row says "Full-auto finished". No second row calls it incomplete.
-  if (autoHaltPresentation(String(reason || "")).metObjective) {
+  const raw = String(reason || "").trim();
+  const halt = autoHaltPresentation(raw);
+  if (halt.metObjective) {
     return {
       kind: "settle",
       lifecycle: TURN_SETTLED_COMPLETE,
@@ -542,7 +544,8 @@ export function settleFromAutoHalt(reason?: unknown): TurnSettle {
     cause,
     status: "done",
     turnOpen: false,
-    explanation: terminalCauseCopy(cause),
+    // A limit names itself: "Full-auto halted: token ceiling reached (…)".
+    explanation: cause === CAUSE_INCOMPLETE && raw ? `${halt.label}: ${raw}` : terminalCauseCopy(cause),
   };
 }
 
