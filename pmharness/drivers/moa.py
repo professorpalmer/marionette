@@ -17,6 +17,20 @@ def _driver_supports_chat_stream(driver) -> bool:
     )
 
 
+def _flat_history(messages: list) -> str:
+    """The conversation as plain text: one ``ROLE: text`` line for each message."""
+    lines = []
+    for msg in messages:
+        content = msg.get("content") or ""
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text") or "") if isinstance(part, dict) else str(part)
+                for part in content
+            )
+        lines.append(f"{str(msg.get('role') or 'unknown').upper()}: {content}")
+    return "\n".join(lines)
+
+
 class MoADriver:
     def __init__(
         self,
@@ -199,12 +213,7 @@ class MoADriver:
                 },
             )
 
-        flat_history = []
-        for msg in messages:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            flat_history.append(f"{role.upper()}: {content}")
-        flat_history_str = "\n".join(flat_history)
+        flat_history_str = _flat_history(messages)
 
         agg_prompt = f"Original conversation history:\n{flat_history_str}\n\nHere are candidate answers proposed by different models:\n\n"
         for i, (p_name, text) in enumerate(successful_proposers, 1):
@@ -310,12 +319,7 @@ class MoADriver:
                 },
             )
 
-        flat_history = []
-        for msg in messages:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            flat_history.append(f"{role.upper()}: {content}")
-        flat_history_str = "\n".join(flat_history)
+        flat_history_str = _flat_history(messages)
 
         agg_prompt = f"Original conversation history:\n{flat_history_str}\n\nHere are candidate answers proposed by different models:\n\n"
         for i, (p_name, text) in enumerate(successful_proposers, 1):

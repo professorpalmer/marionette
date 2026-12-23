@@ -49,6 +49,10 @@ class _Pilot:
             raise RuntimeError("socket closed")
         elif self.end == "loop":
             raise StreamRepetitionError("looped")
+        elif self.end == "filter_error":
+            return DriverResponse(text=HALF, error="content_filter", meta={
+                **meta, "finish_reason": "content_filter", "stream_terminal": "content_filter",
+            })
         elif self.end == "error":
             return DriverResponse(text=HALF, error="HTTP 400: refused", meta={**meta, "stream_terminal": "error"})
         elif self.end != "finished":
@@ -83,8 +87,9 @@ def test_the_row_of_a_cut_reply_follows_its_thought():
     assert [r["type"] for r in s._display_transcript] == ["message", "thinking", "message"]
 
 
-def test_a_filtered_reply_stays_out_of_the_history():
-    s, _events = _turn("content_filter")
+@pytest.mark.parametrize("end", ["content_filter", "filter_error"])
+def test_a_filtered_reply_stays_out_of_the_history(end):
+    s, _events = _turn(end)
     assert _said(s._display_transcript) == [HALF]
     assert not any(m.get("content") == HALF for m in s._history)
 

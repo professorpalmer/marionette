@@ -168,7 +168,11 @@ def cut_server():
             except OSError:
                 return
             conn.recv(65536)
-            if mode["value"] == "chunked":
+            if mode["value"].startswith("malformed"):
+                first = b"" if mode["value"] == "malformed first" else b"9\r\ndata: 0\n\n\r\n"
+                conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + first + b"ZZ\r\n")
+                time.sleep(0.5)
+            elif mode["value"] == "chunked":
                 conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                              b"9\r\ndata: 0\n\n\r\n4\r\nda")
             else:
@@ -188,6 +192,20 @@ def test_a_body_cut_during_the_tail_read_is_not_pooled(cut_server, framing):
     mode["value"] = framing
     with http_pool.urlopen(urllib.request.Request(url + "/s"), timeout=5) as resp:
         assert resp.readline() == b"data: 0\n"
+    assert http_pool.stats()["idle"] == 0
+
+
+@pytest.mark.parametrize("framing", ["malformed", "malformed first"])
+@pytest.mark.parametrize("read", ["read", "readline"])
+def test_a_connection_with_a_malformed_chunk_is_not_pooled(cut_server, framing, read):
+    url, mode = cut_server
+    mode["value"] = framing
+    with http_pool.urlopen(urllib.request.Request(url + "/s"), timeout=5) as resp:
+        try:
+            while getattr(resp, read)():
+                pass
+        except http.client.IncompleteRead:
+            pass
     assert http_pool.stats()["idle"] == 0
 
 

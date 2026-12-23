@@ -756,7 +756,10 @@ def settle_provider_step_terminal(
             yield from yield_session_interrupted(session, step_display_start)
             return None, True
     if resp and getattr(resp, "error", None):
-        keep_cut_prose(session, step_display_start, resp)
+        keep_cut_prose(
+            session, step_display_start, resp,
+            in_history=classify_provider_terminal(resp).cause != TERMINAL_CONTENT_FILTER,
+        )
         yield from emit_classified_provider_error(session, resp)
         classified = getattr(session, "_last_provider_terminal", None)
         yield from finalize_blocked_provider_turn(
@@ -4023,7 +4026,7 @@ def dispatch_local_action(
                 # The file has the target text already: no write, no checkpoint, no changed file.
                 yield ConvEvent("action_result", {
                     "id": aid, "num": 1, "types": ["file"], "adapter": "local", "mode": "tool",
-                    "path": act.path,
+                    "path": act.path, "no_op": True,
                     "artifacts": [{"type": "file", "headline": msg}],
                 })
                 session._append_action_result(act, aid, f"({msg})", is_native)

@@ -405,7 +405,7 @@ class ExecReport:
                     "check": is_check_command(preview),
                     "exit_known": check_exit_known(preview),
                 })
-        if data.get("error") or "cached" in (data.get("types") or []):
+        if data.get("error") or data.get("no_op") or "cached" in (data.get("types") or []):
             return
         edit = tool in EDIT_KINDS or (
             "file" in (data.get("types") or []) and bool(data.get("path"))

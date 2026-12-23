@@ -855,6 +855,12 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     ] as any)).toBe(false);
   });
 
+  it("the end of an older turn does not end the running one", () => {
+    const frame = (kind: string, generation: number) => ({ kind: "stream", data: { kind, data: {}, generation } });
+    expect(storeBatchSawTerminal([frame("assistant_done", 1), frame("token", 2)] as any)).toBe(false);
+    expect(storeBatchSawTerminal([frame("assistant_done", 1), frame("assistant_done", 2)] as any)).toBe(true);
+  });
+
   it("already-settled onDone preserves error and idle chrome", () => {
     expect(alreadySettledOnDoneStatus({
       prev: "error",

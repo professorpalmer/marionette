@@ -83,6 +83,19 @@ def test_a_refused_call_names_its_tool(tmp_path, monkeypatch):
     assert [c["kind"] for c in cards] == ["search_files"]
 
 
+def test_an_edit_that_changes_nothing_keeps_the_check(tmp_path):
+    old, new = "The server listens on port 80 of the host.", "The server listens on port 8080 of the host."
+    edit = '{"say":"I edit.","actions":[{"kind":"edit_file","path":"a.txt","old_str":"%s","new_str":"%s"}]}'
+    # The second call has other words, so the loop guard runs it, and the file has its text already.
+    session = _session(tmp_path, edit % (old, new), edit % (old + " Now.", new), END)
+    (tmp_path / "repo" / "a.txt").write_text(old + "\n", encoding="utf-8")
+    report = ExecReport()
+    for event in session.send("change a.txt"):
+        report.observe(event.kind, event.data)
+    assert report.tool_errors == {}
+    assert [r["type"] for r in report.timeline] == ["edit"]
+
+
 def test_a_replayed_edit_is_no_second_edit_in_the_report():
     report = ExecReport()
     report.observe("action_result", {"id": "c1", "kind": "write_file", "path": "a.txt"})

@@ -205,3 +205,13 @@ def test_registry_build_moa_preset(monkeypatch):
     assert moa_driver.name == "moa-planner"
     assert moa_driver.proposer_names == preset["proposers"]
     assert moa_driver.aggregator_name == preset["aggregator"]
+
+
+def test_flat_history_keeps_the_words_of_each_content_shape():
+    from pmharness.drivers.moa import _flat_history
+
+    assert _flat_history([
+        {"role": "user", "content": [{"type": "text", "text": "Look."}, {"type": "image_url", "image_url": {}}]},
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "tool", "content": "ok"},
+    ]) == "USER: Look.\n\nASSISTANT: \nTOOL: ok"

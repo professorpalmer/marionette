@@ -537,7 +537,6 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
       // them again streams the turn over the loaded rows for a moment.
       const transcriptRing = generationFloor != null ? transcriptRingRef?.current ?? null : null;
       const settledThrough = transcriptSettledThrough(events, transcriptRing);
-      let sawTerminal = false;
       let wantRetry = false;
       // A run of reasoning deltas paints as one chunk. On a replay from the
       // start, a chunk that a sealed Thought of the hydrated turn holds is skipped.
@@ -602,14 +601,12 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
             ringGeneration != null && ringGeneration === transcriptRing?.generation
             && ringCursor != null && ringCursor <= settledThrough
           ) {
-            if (terminal) sawTerminal = true;
             continue;
           }
           const streamEvent = storeStreamToStreamEvent(frame);
           if (thoughtRun.add(streamEvent, ringGeneration)) continue;
           thoughtRun.flush();
           applyStreamEventRef.current(streamEvent);
-          if (terminal) sawTerminal = true;
         }
       }
       thoughtRun.flush();
@@ -625,7 +622,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         return pullChatEvents(true);
       }
 
-      if (sawTerminal || storeBatchSawTerminal(events)) {
+      if (storeBatchSawTerminal(events)) {
         flushTypewriterRef.current();
         detachedBusyRef.current = false;
         maybeRunQueuedResumeRef.current();

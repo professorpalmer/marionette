@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -199,3 +200,25 @@ def test_stop_ends_a_claude_process(monkeypatch):
     assert started.wait(_HANG)
     scope.abort()
     assert out.get(timeout=_HANG).error
+
+
+def test_a_stop_during_a_proxied_open_closes_the_response(monkeypatch):
+    scope = RequestAbort()
+
+    class Response:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    response = Response()
+
+    class Opener:
+        def open(self, req, timeout=None):
+            scope.abort()
+            return response
+
+    monkeypatch.setattr(http_pool, "_redirect_safe_opener", Opener())
+    with request_scope(scope), pytest.raises(RequestAborted):
+        http_pool._open_via_urllib(urllib.request.Request("http://proxied.invalid/"), 1.0)
+    assert response.closed
