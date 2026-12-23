@@ -68,6 +68,35 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 _SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
 
 
+def connect_pinned(conn) -> socket.socket:
+    """Connect to the pinned address, else to another validated address of the host.
+
+    A name can have one address where nothing listens (``localhost`` is ``::1``
+    and ``127.0.0.1``). Each other address must pass the rule that the pinned
+    address passed.
+    """
+    from .url_safety import _check_ip
+
+    pinned = conn._pinned_ip
+    try:
+        return socket.create_connection((pinned, conn.port), conn.timeout, conn.source_address)
+    except OSError:
+        allow_private = not _check_ip(pinned, False)[0]
+        try:
+            infos = socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError):
+            infos = []
+        for address in dict.fromkeys(_strip_zone_id(info[4][0]) for info in infos):
+            if address == pinned or not _check_ip(address, allow_private)[0]:
+                continue
+            try:
+                return socket.create_connection(
+                    (address, conn.port), conn.timeout, conn.source_address)
+            except OSError:
+                continue
+        raise
+
+
 class _PinnedIPHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection that connects to *pinned_ip* instead of the hostname.
 
@@ -81,9 +110,7 @@ class _PinnedIPHTTPConnection(http.client.HTTPConnection):
 
     def connect(self):
         if self._pinned_ip:
-            self.sock = socket.create_connection(
-                (self._pinned_ip, self.port), self.timeout, self.source_address,
-            )
+            self.sock = connect_pinned(self)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         else:
             super().connect()
@@ -102,9 +129,7 @@ class _PinnedIPHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self):
         if self._pinned_ip:
-            self.sock = socket.create_connection(
-                (self._pinned_ip, self.port), self.timeout, self.source_address,
-            )
+            self.sock = connect_pinned(self)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self._tunnel_host:
                 self._tunnel()

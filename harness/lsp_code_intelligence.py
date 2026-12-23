@@ -491,7 +491,7 @@ def _codegraph_references(symbol: str, root: str, *, timeout_s: float) -> tuple[
     """Query CodeGraph for symbol usages; returns (ok, output)."""
     from ._exec import _puppetmaster_cmd
 
-    cmd = _puppetmaster_cmd("codegraph", "query", symbol)
+    cmd = _puppetmaster_cmd("codegraph", "query", "--", symbol)
     try:
         p = subprocess.run(
             cmd,

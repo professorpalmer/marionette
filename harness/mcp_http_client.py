@@ -37,7 +37,7 @@ from .mcp_client import (
 )
 # Reuse web_tools' mutable pin holder so 3xx hops update the shared IP the
 # transport handlers read (same DNS-rebinding / cross-host redirect fix).
-from .web_tools import _PinnedIP
+from .web_tools import _PinnedIP, connect_pinned
 
 
 # The TypeScript MCP SDK answers a request with an unknown session id with
@@ -176,9 +176,7 @@ class _PinnedIPHTTPConnection(http.client.HTTPConnection):
 
     def connect(self):
         if self._pinned_ip:
-            self.sock = socket.create_connection(
-                (self._pinned_ip, self.port), self.timeout, self.source_address,
-            )
+            self.sock = connect_pinned(self)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         else:
             super().connect()
@@ -193,9 +191,7 @@ class _PinnedIPHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self):
         if self._pinned_ip:
-            self.sock = socket.create_connection(
-                (self._pinned_ip, self.port), self.timeout, self.source_address,
-            )
+            self.sock = connect_pinned(self)
             self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self._tunnel_host:
                 self._tunnel()

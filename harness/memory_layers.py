@@ -11,6 +11,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from .image_fit import IMAGE_TOKEN_ESTIMATE
+
 LAYER_IDS = ("L0", "L1", "L2", "L3")
 
 JOURNAL_FILENAME = "memory_layers.jsonl"
@@ -64,11 +66,9 @@ def _message_char_len(message: dict) -> int:
                 chars += len(str(part))
                 continue
             chars += len(part.get("text") or "")
-            image = part.get("image_url")
-            if isinstance(image, dict):
-                chars += len(str(image.get("url") or ""))
-            elif isinstance(image, str):
-                chars += len(image)
+            if part.get("image_url"):
+                # A provider bills the pixels, not the base64 text.
+                chars += IMAGE_TOKEN_ESTIMATE * 4
     else:
         chars = len(content) if isinstance(content, str) else len(str(content))
     role = message.get("role") or ""

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+import uuid
 from typing import Any, Callable, Optional
 import urllib.request
 import urllib.error
@@ -372,7 +373,9 @@ class GeminiDriver:
                 fc = p["functionCall"] or {}
                 name = fc.get("name") or ""
                 args = fc.get("args") or {}
-                tc_id = f"call_{name}_{idx}"
+                # Gemini gives no id. Spills, batches and aged results are kept
+                # by call id, so an id must not come back in a later step.
+                tc_id = f"call_{name}_{uuid.uuid4().hex[:12]}"
                 tc_entry = {
                     "id": tc_id,
                     "type": "function",

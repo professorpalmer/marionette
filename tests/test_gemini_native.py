@@ -312,7 +312,7 @@ def test_gemini_canned_response_parsing(monkeypatch):
     tool_calls = resp.meta["tool_calls"]
     assert len(tool_calls) == 1
     tc = tool_calls[0]
-    assert tc["id"] == "call_mcp_server_write_file_1"
+    assert tc["id"].startswith("call_mcp_server_write_file_")
     assert tc["type"] == "function"
     assert tc["function"]["name"] == "mcp_server_write_file"
     
@@ -329,7 +329,7 @@ def test_gemini_canned_response_parsing(monkeypatch):
     assert act.kind == "call_mcp"
     assert act.tool == "server.write_file"
     assert act.arguments == {"path": "test.txt", "content": "hello text"}
-    assert act.tool_call_id == "call_mcp_server_write_file_1"
+    assert act.tool_call_id == tc["id"]
 
 
 def test_registry_build_gemini():

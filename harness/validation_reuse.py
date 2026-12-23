@@ -431,7 +431,7 @@ def codegraph_affected_paths(
         return [], "no_changed_paths" if root else "workspace_unavailable"
     try:
         from ._exec import _puppetmaster_cmd
-        cmd = _puppetmaster_cmd("codegraph", "affected", "-q", *files)
+        cmd = _puppetmaster_cmd("codegraph", "affected", "-q", "--", *files)
     except Exception as exc:
         return [], f"puppetmaster_cmd_unavailable:{exc.__class__.__name__}"
     try:
