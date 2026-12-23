@@ -1495,11 +1495,16 @@ export default function Conversation({
         publishJumpVisibilityRef.current();
       }
     };
+    let nestedUnpinTimer = 0;
     const onNestedFeedUnpin = () => {
       scrollSettlingRef.current = false;
       scrollReleasedByGestureRef.current = true;
       pinnedToBottomRef.current = false;
-      publishJumpVisibilityRef.current();
+      // The list needs some frames to report the new height of the row. Until
+      // then the feed looks as if it is at its end, and this check pins a feed
+      // at its end again.
+      window.clearTimeout(nestedUnpinTimer);
+      nestedUnpinTimer = window.setTimeout(() => publishJumpVisibilityRef.current(), FEED_GESTURE_IDLE_MS);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!shouldUnpinOnKeyboard(e.key)) return;
@@ -1528,8 +1533,8 @@ export default function Conversation({
       markUserScrollGesture();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    // Capture phase: nested ThinkingBlock stops wheel bubble while scrolling
-    // inside its pane — unpin must run first or stream tokens re-yank the feed.
+    // Capture phase: a nested pane can stop the wheel event, and unpin must run
+    // first or stream tokens re-yank the feed.
     el.addEventListener("wheel", onWheel, feedWheelUnpinListenerOptions());
     el.addEventListener(FEED_UNPIN_BUBBLE_EVENT, onNestedFeedUnpin);
     el.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -1539,6 +1544,7 @@ export default function Conversation({
     el.addEventListener("keydown", onKeyDown);
     return () => {
       clearGestureIdleTimer();
+      window.clearTimeout(nestedUnpinTimer);
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("wheel", onWheel, feedWheelUnpinListenerOptions().capture);
       el.removeEventListener(FEED_UNPIN_BUBBLE_EVENT, onNestedFeedUnpin);

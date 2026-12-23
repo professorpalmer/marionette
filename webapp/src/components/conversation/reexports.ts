@@ -301,15 +301,12 @@ export {
   nextFeedPinState,
   pinStateFromScrollGeometry,
   scrollTopAfterFeedHeightChange,
-  shouldStopNestedWheelBubble,
-  shouldUnpinInnerOnWheel,
   shouldUnpinOnWheel,
   shouldUnpinOnKeyboard,
   shouldUnpinOnTouchMove,
   nextFeedSpringFollow,
   feedForwardFollowTop,
   settleFrameResult,
-  THINKING_INNER_PIN_THRESHOLD_PX,
 } from "./feedScroll";
 export {
   STREAM_ABORT_MESSAGE,

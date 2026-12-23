@@ -20,13 +20,11 @@ export const FEED_TAIL_EPSILON_PX = 0.5;
 export const FEED_FOLLOW_STIFFNESS = 0.42;
 export const FEED_FOLLOW_DAMPING = 0.78;
 export const FEED_FOLLOW_SETTLE_PX = 0.5;
-/** Inner live-reasoning pane re-pin threshold (smaller than outer feed). */
-export const THINKING_INNER_PIN_THRESHOLD_PX = 48;
 export const FEED_SETTLE_STABLE_FRAMES = 5;
 export const FEED_SETTLE_MAX_FRAMES = 90;
 /** Hard wall-clock cap so settle glue cannot outlive stream height churn. */
 export const FEED_SETTLE_TIMEOUT_MS = 1000;
-/** Bubbles from nested live-reasoning panes when the user reads away from the tail. */
+/** Bubbles from a thought that the user opens: the feed keeps its place and does not follow the end. */
 export const FEED_UNPIN_BUBBLE_EVENT = "pmharness-feed-unpin";
 
 /**
@@ -285,24 +283,6 @@ export function isFeedInputInterrupt(
     || source === "keyboard"
     || source === "scrollbar"
   );
-}
-
-/**
- * Nested panes (live ThinkingBlock) stop wheel bubble at scroll edges so the
- * outer feed does not steal deltas — the feed must listen in capture phase so
- * upward gestures still unpin before stopPropagation runs.
- */
-export function shouldStopNestedWheelBubble(
-  deltaY: number,
-  atTop: boolean,
-  atBottom: boolean,
-): boolean {
-  return (deltaY < 0 && !atTop) || (deltaY > 0 && !atBottom);
-}
-
-/** Live inner reasoning stops tail-follow on upward wheel. */
-export function shouldUnpinInnerOnWheel(deltaY: number): boolean {
-  return deltaY < 0;
 }
 
 /** Passive capture options for feed wheel unpin (runs before nested handlers). */

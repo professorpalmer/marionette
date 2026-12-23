@@ -72,8 +72,8 @@ describe("prior investigation fold stays sealed on new prompt", () => {
 
     expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/Investigating/i)).toBeNull();
-    // The Thought row starts collapsed — its text is not mounted.
-    expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
+    // The thought starts shut: its words are the one line of its row.
+    expect(screen.getByRole("button", { name: /looking at auth handlers/i }).getAttribute("aria-expanded")).toBe("false");
 
     const afterNewPrompt: Item[] = [
       ...turn1,
@@ -88,7 +88,7 @@ describe("prior investigation fold stays sealed on new prompt", () => {
     // The prior group stays Explored / collapsed while busy with no turn-2 tools.
     expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText(/Investigating/i)).toBeNull();
-    expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /looking at auth handlers/i }).getAttribute("aria-expanded")).toBe("false");
 
     const withTurn2Tool: Item[] = [
       ...afterNewPrompt,
@@ -113,8 +113,8 @@ describe("prior investigation fold stays sealed on new prompt", () => {
 
     expect(screen.getByText(/Exploring/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Explored 3 files/i }).getAttribute("aria-expanded")).toBe("false");
-    // Prior fold still sealed (collapsed); only the live fold is active.
-    expect(screen.queryByText(/looking at auth handlers/i)).toBeNull();
+    // The prior thought is still shut; only the live fold is active.
+    expect(screen.getByRole("button", { name: /looking at auth handlers/i }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("keeps the reasoning time on a prior Thought row when the next prompt starts", () => {
@@ -135,7 +135,7 @@ describe("prior investigation fold stays sealed on new prompt", () => {
       />,
     );
     // The row shows the time of the reasoning, not the busy clock of the turn.
-    expect(screen.getByRole("button", { name: /^Thought 1s$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought 1s: /i })).toBeTruthy();
     expect(screen.queryByText(/Worked for/i)).toBeNull();
 
     rerender(
@@ -146,7 +146,7 @@ describe("prior investigation fold stays sealed on new prompt", () => {
         )}
       />,
     );
-    expect(screen.getByRole("button", { name: /^Thought 1s$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought 1s: /i })).toBeTruthy();
     expect(screen.queryByText(/Worked for/i)).toBeNull();
   });
 });
@@ -215,7 +215,7 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
     // the live swarm fold below it. The live fold's own chrome is the busy cue.
     const folds = screen.getAllByTestId("activity-fold");
     expect(folds.map((fold) => fold.textContent)).toEqual([
-      expect.stringMatching(/^Thought/), expect.stringMatching(/Explored 2 files/), expect.stringMatching(/Running 1 swarm/),
+      "spawning swarm", expect.stringMatching(/Explored 2 files/), expect.stringMatching(/Running 1 swarm/),
     ]);
     const prose = screen.getByText(/Workers flying — validating when they land/i);
     expect(folds[1].compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -273,7 +273,7 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
         })}
       />,
     );
-    expect(screen.getByRole("button", { name: /^Thought 2s$/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought 2s: /i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ran 1 command, 1 swarm/i })).toBeTruthy();
     // The busy clock of the turn is its duration line, not a fold.
     expect(screen.getByTestId("turn-duration").textContent).toBe("Worked for 11m 22s");

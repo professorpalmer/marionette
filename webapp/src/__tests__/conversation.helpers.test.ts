@@ -251,11 +251,8 @@ import {
   nextFeedPinState,
   pinStateFromScrollGeometry,
   settleFrameResult,
-  shouldStopNestedWheelBubble,
-  shouldUnpinInnerOnWheel,
   shouldUnpinOnTouchMove,
   shouldUnpinOnWheel,
-  THINKING_INNER_PIN_THRESHOLD_PX,
 } from "../components/conversation/feedScroll";
 import {
   STREAM_ABORT_MESSAGE,
@@ -3768,44 +3765,8 @@ describe("completionNotify / feedScroll / streamTerminal / swarmPoll", () => {
     expect(appendMemoryProposal([{ id: "1", text: "t", category: "g" }], { id: "1", text: "t", category: "g" })).toHaveLength(1);
   });
 
-  it("nested live reasoning wheel helpers cooperate with capture-phase unpin", () => {
-    expect(FEED_UNPIN_BUBBLE_EVENT).toBe("pmharness-feed-unpin");
-    expect(feedWheelUnpinListenerOptions()).toEqual({
-      passive: true,
-      capture: true,
-    });
-    // Inner pane consumes wheel while scrolled off an edge.
-    expect(shouldStopNestedWheelBubble(-1, false, true)).toBe(true);
-    expect(shouldStopNestedWheelBubble(1, true, false)).toBe(true);
-    // At top/bottom edges, bubble continues so outer feed can scroll too.
-    expect(shouldStopNestedWheelBubble(-1, true, false)).toBe(false);
-    expect(shouldStopNestedWheelBubble(1, false, true)).toBe(false);
-    expect(shouldUnpinInnerOnWheel(-1)).toBe(true);
-    expect(shouldUnpinInnerOnWheel(1)).toBe(false);
-    // Inner pin threshold matches ThinkingBlock geometry checks.
-    expect(
-      isPinnedToBottom(500, 452, 100, THINKING_INNER_PIN_THRESHOLD_PX),
-    ).toBe(true);
-    expect(
-      isPinnedToBottom(500, 300, 100, THINKING_INNER_PIN_THRESHOLD_PX),
-    ).toBe(false);
-    // Capture listener runs before nested stopPropagation — simulate ordering.
-    let outerPinned = true;
-    const settling = false;
-    const onCaptureWheel = (deltaY: number) => {
-      if (shouldUnpinOnWheel(deltaY, settling)) outerPinned = false;
-    };
-    const onNestedWheel = (deltaY: number, atTop: boolean, atBottom: boolean) => {
-      if (shouldStopNestedWheelBubble(deltaY, atTop, atBottom)) {
-        // stopPropagation — outer bubble listener would not run.
-      }
-      if (shouldUnpinInnerOnWheel(deltaY)) {
-        /* inner unpinned */
-      }
-    };
-    onCaptureWheel(-1);
-    onNestedWheel(-1, false, true);
-    expect(outerPinned).toBe(false);
+  it("the feed reads the wheel in the capture phase", () => {
+    expect(feedWheelUnpinListenerOptions()).toEqual({ passive: true, capture: true });
   });
 
   it("keeps context-usage display helpers finite on malformed inputs", () => {
