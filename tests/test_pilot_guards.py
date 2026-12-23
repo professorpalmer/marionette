@@ -407,6 +407,23 @@ def test_iteration_budget_cap_from_env(monkeypatch):
     assert iteration_budget_enabled() is False
 
 
+def test_a_plan_step_does_not_use_the_call_budget(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "2")
+    state = TurnGuardState(iteration_budget=IterationBudget(2))
+    for n in range(5):
+        act = _Act(kind="todo", goal=f"step {n}")
+        assert not check_iteration_budget(state, "todo", act).suppress
+        record_action_execution(state, "todo", act)
+    assert state.iteration_budget.remaining == 2
+    for n in range(2):
+        act = _Act(kind="read_file", path=f"{n}.md")
+        assert not check_iteration_budget(state, "read_file", act).suppress
+        record_action_execution(state, "read_file", act)
+    # The work budget is spent. The plan can still say so.
+    assert check_iteration_budget(state, "read_file", act).suppress
+    assert not check_iteration_budget(state, "todo", act).suppress
+
+
 def test_turn_tool_budget_default_hermetic_after_import_time_zero(monkeypatch):
     """Ambient HARNESS_PILOT_TOOL_BUDGET=0 must not bake into TURN_TOOL_BUDGET_DEFAULT.
 

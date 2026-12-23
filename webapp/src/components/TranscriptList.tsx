@@ -74,6 +74,7 @@ import {
   thoughtFoldLabel,
   toolInputFieldKey,
   toolRowLabel,
+  skippedRowTitle,
   toolVerb,
   isRedundantToolGoal,
   workFoldLabel,
@@ -2732,7 +2733,7 @@ function ActivityGroup({
   // and a running one last.
   const headlineSteps = [
     ...swarmSteps.filter((step) => !step.running),
-    ...cards.map((c) => ({ kind: c.card.kind || "action", target: resolveCardCliInput(c.card) })),
+    ...cards.map((c) => ({ kind: c.card.kind || "action", target: resolveCardCliInput(c.card), skipped: isGateSuppressed(c.card) })),
     ...nestedRows.map((a) => ({ kind: a.kind || "action", target: a.goal })),
     ...swarmSteps.filter((step) => step.running),
   ];
@@ -3111,7 +3112,7 @@ function ActivityGroup({
 /** The verb of fold chrome paints brighter than its counts or duration. */
 function splitFoldLabel(label: string): [string, string] {
   const text = String(label || "").trim();
-  const lead = /^(Worked for|Exploring|Explored|Editing|Edited|Running|Ran|Thought)\s+/.exec(text);
+  const lead = /^(Worked for|Exploring|Explored|Editing|Edited|Running|Ran|Skipped|Thought)\s+/.exec(text);
   return lead ? [lead[1], text.slice(lead[0].length)] : [text, ""];
 }
 
@@ -4185,7 +4186,9 @@ function ActionCard({
   // card keep the exact command (`goalValue`, `commandKv`).
   const commandText = commandKv || cliInput;
   const title = commandRowTitle(card.kind || "", commandText, card.note, effectivelyRunning);
-  const verb = title ? title.verb : toolVerb(card.kind || "", effectivelyRunning);
+  const suppressed = isGateSuppressed(card);
+  const skippedTitle = suppressed ? skippedRowTitle(card.kind || "", title, goalPreview, card.note) : null;
+  const verb = (skippedTitle ?? title)?.verb ?? toolVerb(card.kind || "", effectivelyRunning);
   // One expand level: open ActivityGroup OR expanded parent card reveals
   // nested worker tools as a flat chronological list (not double-collapsed).
   const showNested = nested.length > 0 && (card.open || activityGroupOpen);
@@ -4207,10 +4210,9 @@ function ActionCard({
   // reads as done without a checkmark); only running (spinner) and hard error
   // (destructive) carry a leading glyph. Gate suppressions are muted "blocked",
   // not red -- they are intentional harness redirects, not tool failures.
-  const suppressed = isGateSuppressed(card);
   const isErr = (!!card.result?.error || nonZeroExit) && !suppressed;
   const { linkKind, value: goalValue } = classifyActionGoal(card.kind || "", rawGoal);
-  const goalShown = title ? title.rest : goalPreview;
+  const goalShown = (skippedTitle ?? title)?.rest ?? goalPreview;
   const rowTip = title ? commandText : undefined;
   const goalTip = goalValue.length > 500 ? `${goalValue.slice(0, 500)}...` : goalValue;
   const commandJobId = String(card.result?.job_id || "").trim();
@@ -4287,7 +4289,7 @@ function ActionCard({
             {isErr ? (
               <span className="w-1.5 h-1.5 mr-0.5 rounded-full bg-risk/70 shrink-0" aria-label="failed" title="failed" />
             ) : suppressed ? (
-              <span className="w-1.5 h-1.5 mr-0.5 rounded-full bg-faint/45 shrink-0" aria-label="suppressed" title="suppressed" />
+              <span className="w-1.5 h-1.5 mr-0.5 rounded-full bg-faint/45 shrink-0" aria-label="skipped" title="skipped" />
             ) : null}
             <span
               className={`shrink-0 font-normal ${effectivelyRunning ? "fold-shimmer text-muted" : isErr ? "text-risk/80" : suppressed ? "text-faint/70" : "text-muted/85 group-hover:text-txt/90"}`}
