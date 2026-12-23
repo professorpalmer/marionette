@@ -261,6 +261,16 @@ describe("dedupeDisplayItems", () => {
     expect(merged.filter((i) => i.kind === "card")).toHaveLength(1);
   });
 
+  it("mergeTranscriptItems takes the longer stored text of a message that does not stream", () => {
+    const reply = (text: string, streaming = false): Item => ({ kind: "msg", msg: { role: "assistant", id: "m1", text, streaming } });
+    const text = (local: Item) => {
+      const merged = mergeTranscriptItems([msg("user", "go"), local, card("c1")], [msg("user", "go"), reply("part and end")]);
+      return merged.flatMap((i) => (i.kind === "msg" ? [i.msg.text] : []))[1];
+    };
+    expect(text(reply("part"))).toBe("part and end");
+    expect(text(reply("part", true))).toBe("part");
+  });
+
   it("mergeTranscriptItems keeps each call of a model that repeats one call id", () => {
     const call = (id: string): Item => {
       const it = card(id) as Extract<Item, { kind: "card" }>;

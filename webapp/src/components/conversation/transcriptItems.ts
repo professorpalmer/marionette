@@ -893,12 +893,18 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
     ));
   }
   const remoteByCardId = new Map<string, Extract<Item, { kind: "card" }>>();
+  const remoteTextById = new Map<string, string>();
   for (const it of remote) {
+    if (it.kind === "msg" && it.msg.id) remoteTextById.set(it.msg.id, it.msg.text);
     if (it.kind === "card" && it.card.id) {
       remoteByCardId.set(String(it.card.id), it);
     }
   }
   const merged = local.map((it) => {
+    if (it.kind === "msg" && it.msg.id && !it.msg.streaming) {
+      const text = remoteTextById.get(it.msg.id) || "";
+      return text.length > it.msg.text.length ? { ...it, msg: { ...it.msg, text } } : it;
+    }
     if (it.kind !== "card" || !it.card.id) return it;
     const rem = remoteByCardId.get(String(it.card.id));
     if (!rem) return it;

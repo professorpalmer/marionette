@@ -202,8 +202,10 @@ def check_exit_known(command: str) -> bool:
 def _substitution_end(text: str, start: int) -> int:
     """The index after the `$(...)` or the backtick text that starts at `start`."""
     if text[start] == "`":
-        end = text.find("`", start + 1)
-        return end + 1 if end != -1 else len(text)
+        i = start + 1
+        while i < len(text) and text[i] != "`":
+            i += 2 if text[i] == "\\" else 1
+        return min(i + 1, len(text))
     depth, quote, i = 0, "", start + 1
     while i < len(text):
         ch = text[i]
@@ -236,6 +238,11 @@ def _tokens(text: str) -> List[str]:
                 quote = ""
             else:
                 word.append(ch)
+        elif ch == "`" or text.startswith("$(", i):
+            end = _substitution_end(text, i)
+            word.append(text[i:end])
+            i = end
+            continue
         elif quote == '"':
             if ch == '"':
                 quote = ""
@@ -247,11 +254,6 @@ def _tokens(text: str) -> List[str]:
         elif ch in "'\"":
             quote = ch
             started = True
-        elif ch == "`" or text.startswith("$(", i):
-            end = _substitution_end(text, i)
-            word.append(text[i:end])
-            i = end
-            continue
         elif ch.isspace():
             if started or word:
                 words.append("".join(word))
