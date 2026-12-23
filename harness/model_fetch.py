@@ -156,9 +156,9 @@ def _fetch_codex_oauth_records(access_token: str) -> list[dict[str, Any]]:
         visibility = item.get("visibility", "")
         if isinstance(visibility, str) and visibility.strip().lower() in ("hide", "hidden"):
             continue
-        window = item.get("max_context_window") or item.get("context_window")
-        if _is_window(window):
-            windows[slug.strip()] = window
+        for window in (item.get("context_window"), item.get("max_context_window")):
+            if _is_window(window):
+                windows[slug.strip()] = window
         priority = item.get("priority")
         rank = int(priority) if isinstance(priority, (int, float)) else 10_000
         sortable.append((rank, slug.strip()))
@@ -228,7 +228,9 @@ def _normalize_openrouter_record(
                 normalized[key] = value if pricing_per_mtok else value * 1_000_000
             except (KeyError, TypeError, ValueError):
                 pass
-        if normalized:
+        # OpenRouter gives -1 for a price that depends on the request
+        # (openrouter/auto). That is no price.
+        if normalized and min(normalized.values()) >= 0:
             record["pricing"] = normalized
     return record
 
@@ -431,7 +433,10 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             resolver = getattr(provider, "resolved_base_url", None)
             base = (resolver() if callable(resolver) else provider.base_url).rstrip("/")
             data = _get(base + "/models", {"Authorization": f"Bearer {key}"})
-            return _flat_catalog_ids(data)
+            ids = _flat_catalog_ids(data)
+            if not ids:
+                _LAST_ERROR[name] = f"{name} /models returned an empty or unusable catalog"
+            return ids
         if name == "gemini":
             # Gemini native listing (not the OpenAI-compat shim base_url).
             data = _get(

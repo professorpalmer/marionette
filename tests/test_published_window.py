@@ -54,7 +54,7 @@ def test_the_chatgpt_plan_window_is_not_the_api_window(monkeypatch):
     assert reg.context_window("openai-codex:gpt-6.1-sol") == 872000
     monkeypatch.setattr(mf, "_get", lambda *_a: {"models": [
         {"slug": "gpt-6.1-sol", "context_window": 500000, "max_context_window": 872000},
-        {"slug": "gpt-old", "context_window": 272000},
+        {"slug": "gpt-old", "context_window": 272000, "max_context_window": "n/a"},
     ]})
     assert mf._fetch_codex_oauth_records("tok") == [
         {"id": "gpt-6.1-sol", "context_length": 872000}, {"id": "gpt-old", "context_length": 272000},
@@ -78,3 +78,18 @@ def test_no_provider_and_a_broken_cache_do_not_raise(caches):
     caches.write_text("[1, 2", encoding="utf-8")
     assert mf.published_window("", "x") == 0
     assert mf.published_window("opencode-go", "x") == 0
+
+
+def test_a_price_that_varies_is_no_price():
+    row = lambda p, c: mf._normalize_openrouter_record({"id": "openrouter/auto", "pricing": {"prompt": p, "completion": c}}, source="live")
+    assert "pricing" not in row("-1", "-1")
+    assert row("0", "0")["pricing"] == {"prompt": 0.0, "completion": 0.0}
+    assert row("0.000001", "0.000002")["pricing"] == {"prompt": 1.0, "completion": 2.0}
+
+
+def test_an_empty_list_of_a_provider_gives_its_reason(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(mf, "_get", lambda *_a: {"data": []})
+    monkeypatch.setattr(mf, "_LAST_ERROR", {})
+    assert mf._fetch_provider_models(SimpleNamespace(name="openai", base_url="https://x.test/v1"), "k") == []
+    assert "empty" in mf._LAST_ERROR["openai"]
