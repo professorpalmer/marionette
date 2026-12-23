@@ -64,7 +64,7 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
     """models.dev tree, memory then disk then (optional) network. Never raises."""
     global _MEM, _MEM_AT
     now = time.time()
-    if _MEM and (now - _MEM_AT) < _CACHE_TTL:
+    if _MEM and (not allow_network or (now - _MEM_AT) < _CACHE_TTL):
         return _MEM
     disk = _read_disk()
     cached = disk.get("registry") if isinstance(disk.get("registry"), dict) else {}
@@ -183,6 +183,21 @@ def lookup_model(
     except Exception as e:
         _diag("models_dev.lookup", e)
         return None
+
+
+def context_window(provider_name: str, model_id: str) -> int:
+    """The window models.dev states for one provider's model, from the cache
+    only. 0 when it states none. Never raises."""
+    try:
+        key = (provider_name or "").strip().lower()
+        raw = _raw_model(key, (model_id or "").strip(), allow_network=False,
+                         models_dev_id=_CAPABILITY_PROVIDER_IDS.get(key, key))
+        limit = raw.get("limit") if raw else None
+        window = limit.get("context") if isinstance(limit, dict) else None
+        return window if isinstance(window, int) and not isinstance(window, bool) and window > 0 else 0
+    except Exception as e:
+        _diag("models_dev.context_window", e)
+        return 0
 
 
 def inputs_take_image(inputs: Any) -> Optional[bool]:

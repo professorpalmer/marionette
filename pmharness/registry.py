@@ -620,6 +620,7 @@ def _resolve_live_window(name: str) -> int:
 # the "claudeopus" family entry. Live map and catalog still win when present.
 _STATIC_WINDOWS = {
     # Anthropic Claude: Opus/Sonnet 4.x carry 1M; Haiku 200K.
+    "claudeopus45": 200000,
     "claudeopus": 1000000,
     "claudesonnet": 1000000,
     "claudehaiku": 200000,
@@ -649,9 +650,11 @@ _STATIC_WINDOWS = {
     "glm51": 200000,
     "glm47": 128000,
     "glm": 128000,
+    "qwen38max": 1000000,
     "qwen3coder": 262144,
     "qwen": 262144,
     "kimik2": 256000,
+    "kimik3": 1048576,
     "kimi": 200000,
     "minimaxm2": 1000000,
     "minimax": 1000000,
@@ -743,12 +746,32 @@ def apply_context_window(name: str, *, default: int = _CW_FLOOR) -> int:
     return window
 
 
+def _published_window(name: str) -> int:
+    """The window the spec's own provider publishes (cached list or models.dev).
+
+    A provider can serve a model that OpenRouter does not have, or serve it with
+    another window (the ChatGPT plan), so a match in the OpenRouter map is a
+    second choice. 0 when the spec has no provider or nothing is published."""
+    provider, sep, model = (name or "").partition(":")
+    if not sep or "/" in provider:
+        return 0
+    try:
+        from harness.model_fetch import published_window
+        return published_window(provider, model)
+    except Exception:
+        return 0
+
+
 def context_window(name: str, default: int = _CW_FLOOR) -> int:
     """The model's real input context window (tokens). Resolves in order:
-    live OpenRouter /models map (cached) -> catalog `context_window` ->
-    static offline fallback table -> `default` (a 200K floor). Lets the harness
-    use each model's true capacity (opus 1M, gpt-5.4 1.05M, glm-5.2 1M) instead
-    of a stale catalog value or a flat 96K -- even offline. Never raises."""
+    the provider's own published window (cached) -> live OpenRouter /models map
+    (cached) -> catalog `context_window` -> static offline fallback table ->
+    `default` (a 200K floor). Lets the harness use each model's true capacity
+    (opus 1M, gpt-5.4 1.05M, glm-5.2 1M) instead of a stale catalog value or a
+    flat 96K -- even offline. Never raises."""
+    published = _published_window(name)
+    if published > 0:
+        return published
     try:
         live = _resolve_live_window(name)
         if live > 0:

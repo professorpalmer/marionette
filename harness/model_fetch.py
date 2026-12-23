@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import time
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -115,14 +116,28 @@ def _write_cache(data: dict) -> None:
         _diag("model_fetch.cache_write", e)
 
 
+def _is_window(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _get(url: str, headers: dict) -> dict:
     req = urllib.request.Request(url, headers=headers)
     raw = urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT).read()
     return json.loads(raw)
 
 
+# The largest input the ChatGPT plan takes for its models (the live list,
+# 2026-12-22). The API window of the same models is larger.
+_CODEX_PLAN_WINDOW = 872_000
+
+
 def _fetch_codex_oauth_models(access_token: str) -> list[str]:
-    """List ChatGPT Codex OAuth models (chatgpt.com backend), Hermes-aligned."""
+    """Ids of the ChatGPT Codex OAuth models (chatgpt.com backend)."""
+    return [row["id"] for row in _fetch_codex_oauth_records(access_token)]
+
+
+def _fetch_codex_oauth_records(access_token: str) -> list[dict[str, Any]]:
+    """List ChatGPT Codex OAuth models with the plan's own window, Hermes-aligned."""
     token = (access_token or "").strip()
     if not token:
         return []
@@ -132,6 +147,7 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
     )
     entries = data.get("models", []) if isinstance(data, dict) else []
     sortable = []
+    windows: dict[str, int] = {}
     for item in entries:
         if not isinstance(item, dict):
             continue
@@ -141,12 +157,15 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
         visibility = item.get("visibility", "")
         if isinstance(visibility, str) and visibility.strip().lower() in ("hide", "hidden"):
             continue
+        stated = [w for w in (item.get("context_window"), item.get("max_context_window")) if _is_window(w)]
+        if stated:
+            windows[slug.strip()] = max(stated)
         priority = item.get("priority")
         rank = int(priority) if isinstance(priority, (int, float)) else 10_000
         sortable.append((rank, slug.strip()))
     sortable.sort(key=lambda x: (x[0], x[1]))
     # Forward-compat: surface GPT-5.6 family when older templates are present.
-    ids = [slug for _, slug in sortable]
+    ids = list(dict.fromkeys(slug for _, slug in sortable))
     present = set(ids)
     forward = (
         ("gpt-5.6-sol", ("gpt-5.5", "gpt-5.4", "gpt-5.3-codex")),
@@ -160,7 +179,10 @@ def _fetch_codex_oauth_models(access_token: str) -> list[str]:
         if any(t in present for t in templates):
             ids.append(newer)
             present.add(newer)
-    return ids
+    return [
+        {"id": slug, **({"context_length": windows[slug]} if slug in windows else {})}
+        for slug in ids
+    ]
 
 
 _OPENROUTER_CHAT_ENDPOINT = "/api/v1/chat/completions"
@@ -207,7 +229,9 @@ def _normalize_openrouter_record(
                 normalized[key] = value if pricing_per_mtok else value * 1_000_000
             except (KeyError, TypeError, ValueError):
                 pass
-        if normalized:
+        # OpenRouter gives -1 for a price that depends on the request
+        # (openrouter/auto). That is no price.
+        if normalized and all(0 <= value < float("inf") for value in normalized.values()):
             record["pricing"] = normalized
     return record
 
@@ -285,6 +309,28 @@ def _flat_catalog_ids(data: Any) -> list[str]:
     return [record["id"] for record in _flat_catalog_records(data) if record.get("id")]
 
 
+def _fetch_gemini_records(key: str) -> list[dict[str, Any]]:
+    """Every page of the Gemini listing, with the input window of each model."""
+    out: list[dict[str, Any]] = []
+    token = ""
+    for _page in range(20):
+        query = {"key": key, "pageSize": "1000", **({"pageToken": token} if token else {})}
+        data = _get(
+            "https://generativelanguage.googleapis.com/v1beta/models?" + urllib.parse.urlencode(query),
+            {},
+        )
+        for m in data.get("models", []):
+            mid = (m.get("name") or "").removeprefix("models/")
+            if not mid:
+                continue
+            window = m.get("inputTokenLimit")
+            out.append({"id": mid, **({"context_length": window} if _is_window(window) else {})})
+        token = data.get("nextPageToken") or ""
+        if not token:
+            break
+    return out
+
+
 def _fetch_opencode_records(provider, key: str) -> list[dict[str, Any]]:
     """Live OpenCode Go/Zen listing with names preserved. Sets ``_LAST_ERROR``."""
     name = provider.name
@@ -312,6 +358,10 @@ def _fetch_opencode_records(provider, key: str) -> list[dict[str, Any]]:
             continue
         record = dict(item)
         record["id"] = bare
+        limit = record.get("limit")
+        window = limit.get("context") if isinstance(limit, dict) else None
+        if _is_window(window):
+            record["context_length"] = window
         records.append(record)
     if not records:
         _LAST_ERROR[name] = f"{label} /models returned an empty or unusable catalog"
@@ -355,6 +405,16 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
     recorded (diagnostics log + _LAST_ERROR) so the empty list is explainable."""
     name = provider.name
     _LAST_ERROR.pop(name, None)
+    models = _list_provider_models(provider, key)
+    if models == [] and name not in _LAST_ERROR:
+        _LAST_ERROR[name] = f"{name} /models returned an empty or unusable catalog"
+    return models or []
+
+
+def _list_provider_models(provider, key: str) -> Optional[list[Any]]:
+    """The listing request of one provider. None when it has no HTTP list, or
+    when its CLI (signed out, for example) lists no model: that is no fault."""
+    name = provider.name
     try:
         if name == "anthropic":
             from .oauth_anthropic import is_anthropic_oauth_token
@@ -409,16 +469,7 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             return _flat_catalog_ids(data)
         if name == "gemini":
             # Gemini native listing (not the OpenAI-compat shim base_url).
-            data = _get(
-                f"https://generativelanguage.googleapis.com/v1beta/models?key={key}",
-                {},
-            )
-            out = []
-            for m in data.get("models", []):
-                mid = (m.get("name") or "").replace("models/", "")
-                if mid:
-                    out.append(mid)
-            return out
+            return _fetch_gemini_records(key)
         if name == "bedrock":
             # IAM/SigV4 against the caller's account — key arg is unused (presence
             # only). Catalog is allow-list specific; do not hardcode Claude.
@@ -429,13 +480,13 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
             # Live plan catalog via `agent models` (Composer 2.5, Grok 4.5, …).
             # Results are memoized by fetch_models(); curated is the offline fallback.
             from .cursor_cli_auth import list_models
-            return list(list_models(live=True))
+            return list(list_models(live=True)) or None
         if name == "claude-code" or getattr(provider, "api_mode", "") == "claude_cli":
             from .claude_cli_auth import list_models
-            return list(list_models(live=True))
+            return list(list_models(live=True)) or None
         if name == "openai-codex" or getattr(provider, "api_mode", "") == "codex_responses":
             # ChatGPT Codex OAuth model list (Hermes-compatible endpoint).
-            return _fetch_codex_oauth_models(key)
+            return _fetch_codex_oauth_records(key)
     except Exception as e:
         # Preserve the cause: bad key, network down, and a changed provider
         # schema are very different problems and must not collapse to a silent
@@ -443,7 +494,7 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
         _LAST_ERROR[name] = repr(e)
         _diag("model_fetch.fetch", e, msg=f"provider={name}")
         return []
-    return []
+    return None
 
 
 # Substrings that mark a model as NOT a chat/pilot model (image/video/audio/
@@ -548,6 +599,72 @@ def model_metadata(provider_name: str, slug: str) -> dict[str, Any] | None:
         if record.get("id") == target or record.get("canonical_slug") == target:
             return record
     return None
+
+
+_WINDOW_ROWS: dict[str, Any] = {"mark": None, "rows": {}}
+
+
+def _disk_windows() -> dict[str, dict[str, int]]:
+    """``{provider: {model id: window}}`` from the list cache file. The file is
+    read again only after it changes, because the context meter asks often."""
+    try:
+        stat = os.stat(_cache_path())
+        mark = (_cache_path(), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}
+    if _WINDOW_ROWS["mark"] == mark:
+        return _WINDOW_ROWS["rows"]
+    rows: dict[str, dict[str, int]] = {}
+    cache = _read_cache()
+    for provider, entry in (cache.items() if isinstance(cache, dict) else ()):
+        models = entry.get("models") if isinstance(entry, dict) else None
+        rows[provider] = {
+            item["id"]: window
+            for item in (models if isinstance(models, list) else ())
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+            for window in [_row_window(item)]
+            if window
+        }
+    _WINDOW_ROWS.update(mark=mark, rows=rows)
+    return rows
+
+
+def _row_window(row: dict[str, Any]) -> int:
+    """The window a list row states: ``context_length``, else ``limit.context``."""
+    limit = row.get("limit")
+    for value in (row.get("context_length"), limit.get("context") if isinstance(limit, dict) else None):
+        if _is_window(value):
+            return value
+    return 0
+
+
+def published_window(provider_name: str, model: str) -> int:
+    """The context window that the provider itself publishes for *model*.
+
+    The provider's own model list comes first, then models.dev for the same
+    provider. It reads caches only. 0 when neither names a window. Never raises.
+    """
+    try:
+        name = (provider_name or "").strip().lower()
+        slug = (model or "").strip()
+        if not name or not slug:
+            return 0
+        ids = {slug, slug.lower()}
+        if name in ("opencode-go", "opencode-zen"):
+            ids.add(slug.rsplit("/", 1)[-1])
+        for record in _RECORD_MEM.get(name, []):
+            if record.get("id") in ids and _row_window(record):
+                return _row_window(record)
+        rows = _disk_windows().get(name, {})
+        for mid in ids:
+            if mid in rows:
+                return rows[mid]
+        from .models_dev import context_window as models_dev_window
+        window = models_dev_window(name, slug)
+        return min(window, _CODEX_PLAN_WINDOW) if name == "openai-codex" else window
+    except Exception as e:
+        _diag("model_fetch.published_window", e)
+        return 0
 
 
 def fetch_status(provider_name: str) -> dict[str, str | None]:
