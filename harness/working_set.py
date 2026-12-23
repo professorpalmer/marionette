@@ -24,6 +24,15 @@ _CONTINUE_LINE = (
 )
 
 
+def content_texts(content: Any) -> list[str]:
+    """The texts of a message body: a string, or a list of text and image parts."""
+    if isinstance(content, str):
+        return [content]
+    parts = content if isinstance(content, list) else []
+    texts = (part.get("text") if isinstance(part, dict) else part for part in parts)
+    return [text for text in texts if isinstance(text, str)]
+
+
 def normalize_working_path(path: str, repo: str = "") -> str:
     text = str(path or "").strip()
     if not text:

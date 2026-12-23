@@ -24,7 +24,7 @@ from typing import Any, Iterable
 
 from harness.api.redaction import redact_secret_text
 from harness.compaction_vault import select_story_lines, topic_last_wins_receipt
-from harness.working_set import LEGACY_NOTE_MARKER
+from harness.working_set import LEGACY_NOTE_MARKER, content_texts
 
 _SPILL_URI_RE = re.compile(r"spill://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -253,7 +253,7 @@ def _split_stem_list(raw: str) -> list[str]:
 
 def _stem_line(stems: list[str]) -> str:
     """Stems on one line. Each ends with ";;", because a stem can hold "; "."""
-    return " ".join(stem.replace(";;", ";") + ";;" for stem in stems)
+    return " ".join(re.sub(r";{2,}", ";", stem).rstrip("; ") + ";;" for stem in stems)
 
 
 def _keep_fact_token(
@@ -422,15 +422,6 @@ def _ingest_structured_residual(
             facts,
             seen_facts,
         )
-
-
-def content_texts(content: Any) -> list[str]:
-    """The texts of a message body: a string, or a list of text and image parts."""
-    if isinstance(content, str):
-        return [content]
-    parts = content if isinstance(content, list) else []
-    texts = (part.get("text") if isinstance(part, dict) else part for part in parts)
-    return [text for text in texts if isinstance(text, str)]
 
 
 def first_line(content: Any) -> str:
@@ -681,7 +672,7 @@ def build_hybrid_index(
     tools = index["tools"][:_HYBRID_INDEX_TOOLS]
     handles = index["handles"][:_HYBRID_INDEX_HANDLES]
     stems = index["stems"][-_HYBRID_INDEX_STEMS:]
-    facts = index["facts"][-_HYBRID_INDEX_FACTS:]
+    facts = index["facts"][:_HYBRID_INDEX_FACTS]
     file_part = "; ".join(files) if files else "(none)"
     tool_part = ", ".join(tools) if tools else "(none)"
     handle_part = "; ".join(handles) if handles else "(none)"

@@ -141,7 +141,7 @@ def _active_message_id(message, index: int) -> int:
 def _content_chars(content: Any) -> int:
     """Text size of a message body. The number of parts of a list says nothing
     about its size. An image counts as nothing here (see ``_image_count``)."""
-    from .compaction_residual import content_texts
+    from .working_set import content_texts
 
     return sum(map(len, content_texts(content))) if isinstance(content, list) else len(content)
 
@@ -1028,7 +1028,8 @@ class CompactionContextMixin:
 
     def _extract_task_facts(self, middle_block: list[dict]) -> dict:
         """Pull paths, errors, and the last user ask — not head+tail chat."""
-        from .compaction_residual import _ERROR_RE, _PATH_RE, content_texts, first_line
+        from .compaction_residual import _ERROR_RE, _PATH_RE, first_line
+        from .working_set import content_texts
 
         paths: list[str] = []
         errors: list[str] = []

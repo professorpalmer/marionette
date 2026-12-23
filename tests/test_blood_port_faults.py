@@ -468,4 +468,13 @@ def test_the_stems_line_of_a_hybrid_summary_keeps_its_stems_apart():
     stems = ["Never use redis; it is slow", "we switched to postgres", "the cache is retired now"]
     assert _split_stem_list(_stem_line(stems)) == stems
     assert _split_stem_list(_stem_line(["fix it; never again"])) == ["fix it; never again"]
+    assert _split_stem_list(_stem_line(["Never X;", "a;; b", "c"])) == ["Never X", "a; b", "c"]
     assert _split_stem_list("(none)") == []
+
+
+def test_the_story_of_a_summary_has_words_and_no_picture_data():
+    parts = [{"type": "text", "text": "Rotate the billing credentials every quarter"},
+             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]
+    assert compaction_vault.select_story_lines([{"role": "user", "content": parts}]) == [
+        "Rotate the billing credentials every quarter"]
+    assert compaction_vault.select_story_lines([{"role": "user", "content": parts[1:]}]) == []

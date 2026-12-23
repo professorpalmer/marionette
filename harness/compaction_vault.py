@@ -18,6 +18,7 @@ from typing import Any, List
 from harness import seal
 from harness.api.redaction import redact_secret_text
 from harness.session_fts import extract_chunks
+from harness.working_set import content_texts
 
 DB_FILENAME = "compaction_vault.sqlite"
 VAULT_HEADING = "### Compacted history (auto-retrieved)"
@@ -309,7 +310,7 @@ def select_story_lines(messages: Any) -> List[str]:
             continue
         if msg.get("_compressed_summary"):
             continue
-        text = redact_secret_text(str(msg.get("content") or "")).strip()
+        text = redact_secret_text("\n".join(content_texts(msg.get("content")))).strip()
         if text.startswith("[Earlier conversation summarized"):
             continue
         if (
