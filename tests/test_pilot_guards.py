@@ -709,6 +709,10 @@ def test_normalize_near_identical_paths():
     # Two files on Linux: a write or a read of the second one is not a repeat.
     other = _Act(kind="read_file", path="src/foo.py")
     assert normalize_action_args("read_file", a) != normalize_action_args("read_file", other)
+    # A slash at the end names the same folder. The root stays the root.
+    folder, slash = (normalize_action_args("list_dir", _Act(kind="list_dir", path=p)) for p in ("src", "src/"))
+    root, here = (normalize_action_args("list_dir", _Act(kind="list_dir", path=p)) for p in ("/", ""))
+    assert folder == slash and root != here
 
 
 def test_search_tools_activate_is_not_a_repeat_of_search_only():
