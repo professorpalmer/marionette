@@ -2980,7 +2980,7 @@ def parse_tool_calls(
         if not isinstance(tc, dict):
             continue
         func = tc.get("function")
-        if not func:
+        if not func or not isinstance(func, dict):
             continue
         raw_name = func.get("name")
         name = raw_name if isinstance(raw_name, str) else ("" if raw_name is None else str(raw_name))
@@ -3040,7 +3040,7 @@ def parse_tool_calls(
             actions.append(InvalidAction(
                 kind=INVALID_ACTION_KIND,
                 tool=name,
-                arguments=args,
+                arguments=args if isinstance(args, dict) else {},
                 tool_call_id=tc_id,
                 content=f"{prefix}{err_text}",
             ).validate())

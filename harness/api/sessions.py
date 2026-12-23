@@ -177,10 +177,11 @@ def sweep_orphan_compacted_text(state_dir: str, known_ids) -> int:
     transcript file. ``default`` is the id of a run with no session.
     """
     from ..compaction_vault import vault_session_ids
+    from ..history_compaction_journal import sessions_with_text
 
     known = set(known_ids) | {"default"}
     removed = 0
-    for sid in vault_session_ids(state_dir):
+    for sid in sorted({*vault_session_ids(state_dir), *sessions_with_text(state_dir)}):
         if sid in known or os.path.exists(os.path.join(state_dir, "transcripts", f"{sid}.json")):
             continue
         remove_compacted_text(state_dir, sid)

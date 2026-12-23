@@ -264,10 +264,12 @@ def _restore_failure_note(display_path: str, target_path: str, original: Optiona
 
 
 def _result_limit(raw: Any, default: int = 50) -> int:
+    """The limit of the model, or *default* for none, for text and for less than 1."""
     try:
-        return int(raw) if raw is not None else default
+        limit = int(raw) if raw is not None else default
     except (ValueError, TypeError):
         return default
+    return limit if limit > 0 else default
 
 
 class SearchOptions(NamedTuple):
@@ -1030,15 +1032,17 @@ class ToolDispatchMixin:
                 or total_lines > _READ_FILE_LARGE_LINE_TRIGGER
             )
             s_idx = e_idx = None
+            notes = ""
             if oversized and not ranged:
                 shown = min(total_lines, _READ_FILE_DEFAULT_WINDOW_LINES)
                 content = window.text
-                content += (
+                notes = (
                     f"\n\n[file is large ({total_lines} lines); "
                     "re-read with start_line and limit to see specific sections]"
                 )
                 if shown < total_lines:
-                    content += (
+                    s_idx, e_idx = 0, shown
+                    notes += (
                         f"\n[truncated after line {shown}; "
                         f"continue with start_line={shown + 1}]"
                     )
@@ -1048,9 +1052,10 @@ class ToolDispatchMixin:
             else:
                 content = window.text
 
-            if len(content) > _READ_FILE_BYTE_CEILING:
-                content = (
-                    content[:_READ_FILE_BYTE_CEILING]
+            if len(content) + len(notes) > _READ_FILE_BYTE_CEILING:
+                # No anchor: its hash would be the hash of a cut range.
+                return True, "success", (
+                    (content + notes)[:_READ_FILE_BYTE_CEILING]
                     + "\n\n... (file truncated to 200KB) ..."
                 )
 
@@ -1066,8 +1071,8 @@ class ToolDispatchMixin:
                 start_line=slice_start,
                 end_line=slice_end,
             )
-                
-            return True, "success", content
+            # The notes are not file text, so they stay outside the anchor.
+            return True, "success", content + notes
         except Exception as e:
             return False, "exception", str(e)
 
@@ -1479,7 +1484,8 @@ class ToolDispatchMixin:
         # Cut one CR only: ripgrep ends each row with the line end of the file (one
         # CRLF, also added to a last line), and a CR before it is line text.
         rows = [row[:-1] if row.endswith("\r") else row for row in rows]
-        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)]
+        lines = [_normalize_result_path(l) for l in rows if l.strip() and not _binary_notice_of(l, named)
+                 and not (options.files_only and l in named and self._is_binary_file(l))]
         problems = [l.strip() for l in stderr.splitlines() if l.strip()]
         # A negative code is a kill by a signal: the search did not finish.
         if p.returncode < 0 or p.returncode > 2 or (p.returncode == 2 and not lines):
@@ -1546,6 +1552,14 @@ class ToolDispatchMixin:
         pairs = ((real_target, real_root),) if dotdot else ((target, real_root), (real_target, real_root))
         rels = [os.path.relpath(t, r) for t, r in pairs]
         return next((r for r in rels if _inside(r)), rels[0]).replace(os.sep, "/")
+
+    def _is_binary_file(self, path: str) -> bool:
+        """True for a file that the Python engine does not search."""
+        try:
+            with open(self._absolute_repo_path(path), "rb") as f:
+                return not _text_encoding(f.read(8000))
+        except Exception:
+            return False
 
     def _is_repo_file(self, path: str) -> bool:
         try:
@@ -1668,12 +1682,14 @@ class ToolDispatchMixin:
         if kind == PROBE_CASE_INSENSITIVE:
             cmd.append("-i")
         elif kind == PROBE_HIDDEN:
-            # .git is hidden but is never what the pilot meant to search.
-            cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
+            cmd += ["--hidden", "--no-ignore"]
         elif kind != PROBE_LITERAL:
             return 0
         if glob:
             cmd += ["--glob", glob]
+        if kind == PROBE_HIDDEN:
+            # .git is hidden but is never what the pilot meant to search. The last glob wins.
+            cmd.append("--glob=!.git")
         self._append_forbidden_search_globs(cmd)
         tail = ["--"] + [p if p else "." for p in paths]
 

@@ -399,6 +399,8 @@ def remove_session_from_vault(state_dir: str, session_id: str) -> bool:
         conn.execute("PRAGMA secure_delete = ON")
         conn.execute("DELETE FROM vault_chunks WHERE session_id = ?", (sid,))
         conn.execute("DELETE FROM sealed_chunks WHERE session_id = ?", (sid,))
+        # A delete keeps the words in the index until a merge. 0.1 s for 35 MB of text.
+        conn.execute("INSERT INTO vault_chunks(vault_chunks) VALUES ('optimize')")
         conn.commit()
     finally:
         conn.close()

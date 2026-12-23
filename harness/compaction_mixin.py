@@ -138,6 +138,20 @@ def _active_message_id(message, index: int) -> int:
         return 0
 
 
+def _content_chars(content: Any) -> int:
+    """Size of a message body. A list of parts counts its text, and each image
+    as its tokens: the number of parts says nothing about the size."""
+    if not isinstance(content, list):
+        return len(content)
+    from .image_fit import IMAGE_TOKEN_ESTIMATE
+
+    chars = 0
+    for part in content:
+        text = part.get("text") if isinstance(part, dict) else part
+        chars += len(text) if isinstance(text, str) else IMAGE_TOKEN_ESTIMATE * 4
+    return chars
+
+
 class CompactionStopped(Exception):
     """Stop arrived while the summarizer ran. History stays as it was."""
 
@@ -372,8 +386,7 @@ class CompactionContextMixin:
         total_overhead = 0
         for m in history_list:
             role = m.get("role") or ""
-            content = m.get("content") or ""
-            chars = len(content)
+            chars = _content_chars(m.get("content") or "")
 
             if m.get("tool_calls"):
                 for tc in m["tool_calls"]:
@@ -1028,18 +1041,18 @@ class CompactionContextMixin:
             if role == "user" and not m.get("_compressed_summary"):
                 last_user = content.strip().split("\n", 1)[0][:240]
             for match in path_re.findall(content):
+                if len(paths) >= 12:
+                    break
                 if match not in seen_paths:
                     seen_paths.add(match)
                     paths.append(match)
-                    if len(paths) >= 12:
-                        break
             for match in error_re.findall(content):
+                if len(errors) >= 8:
+                    break
                 line = match.strip()
                 if line and line not in seen_errors:
                     seen_errors.add(line)
                     errors.append(line[:240])
-                    if len(errors) >= 8:
-                        break
         return {"paths": paths, "errors": errors, "last_user": last_user}
 
     def _make_fallback_summary(

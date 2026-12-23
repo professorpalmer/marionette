@@ -3053,6 +3053,7 @@ def drain_idle_turn(
         else:
             reset_turn_goal_state(session)
             reset_fresh_turn_state(session)
+            begin_turn_task_kernel(session, sent_text)
             row = {"role": "user", "content": content, "_user_request": True}
             if queued.get('input_id'):
                 row['input_id'] = queued['input_id']

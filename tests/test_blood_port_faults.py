@@ -238,3 +238,115 @@ def test_the_background_commands_of_a_deleted_session_stop():
         assert command_live.stop_session_commands("") == 0
     finally:
         command_live.clear_for_tests()
+
+
+def test_no_word_of_a_deleted_session_stays_in_the_index(tmp_path):
+    state = str(tmp_path)
+    _compacted(state, "stays", "armadillo")
+    _compacted(state, "gone", "zebraquux")
+    assert b"zebraquux" in _bytes(state)
+    sessions_api.remove_session_transcript("gone", state_dir=state)
+    assert b"zebraquux" not in _bytes(state)
+    assert compaction_vault.retrieve_vault_result(state, "stays", "armadillo billing")
+
+
+def test_startup_also_finds_a_deleted_session_that_only_the_journal_has(tmp_path):
+    state = str(tmp_path)
+    history_compaction_journal.record_history_compaction(state, "gone", 2, 200, 20, "zebrafish summary")
+    assert sessions_api.sweep_orphan_compacted_text(state, []) == 1
+    assert history_compaction_journal.sessions_with_text(state) == []
+    assert sessions_api.sweep_orphan_compacted_text(state, []) == 0
+
+
+def test_the_size_of_a_message_with_parts_counts_its_text_and_images(session):
+    size = session._estimate_context_tokens_for_list
+    parts = [{"type": "text", "text": "x" * 4000}, {"type": "image_url", "image_url": {"url": "data:"}}]
+    assert size([{"role": "user", "content": parts}]) == 1000 + 1600 + 10
+    assert size([{"role": "user", "content": "x" * 4000}]) == 1010
+
+
+def test_the_fallback_summary_keeps_its_caps_across_messages(session):
+    rows = [{"role": "tool", "content": f"src/file_{i}.py\nerror: fault {i}"} for i in range(30)]
+    facts = session._extract_task_facts(rows)
+    assert (len(facts["paths"]), len(facts["errors"])) == (12, 8)
+
+
+def test_a_slice_of_a_stored_text_counts_newlines_only():
+    from harness.internal_uri import InternalResource, _apply_line_slice
+
+    text = InternalResource(url="spill://s/1", content="a\x0cb\nc\nd", content_type="text/plain")
+    assert _apply_line_slice(text, 2, 1).content == "[lines 2-2 of 3]\nc\n"
+    assert _apply_line_slice(text, 9, 1).content == "[lines none: start_line 9 is past the end (3 lines)]\n"
+
+
+def test_a_queued_message_starts_with_no_verify_state_of_the_turn_before(session):
+    seen = []
+
+    class Pilot:
+        def complete(self, prompt, system=None):
+            from pmharness.drivers.openai_compat import DriverResponse
+            seen.append((session._turn_ran_command, session._verify_remind_count, session._turn_user_message))
+            session._turn_ran_command, session._verify_remind_count = True, 1
+            return DriverResponse(text=json.dumps({"say": "ok", "actions": []}), tokens_out=1, latency_ms=1.0)
+
+    session.pilot = Pilot()
+    session.enqueue_prompt("second")
+    list(session.send("first"))
+    assert seen == [(False, 0, "first"), (False, 0, "second")]
+
+
+def test_the_hidden_file_hint_never_counts_git_files(session):
+    import shutil
+
+    from harness.search_hints import PROBE_HIDDEN
+
+    rg = shutil.which("rg")
+    if not rg:
+        pytest.skip("no ripgrep")
+    os.makedirs(os.path.join(session.config.repo, ".git"))
+    for name in (".git/x", ".env.example"):
+        with open(os.path.join(session.config.repo, name), "w", encoding="utf-8") as f:
+            f.write("needle\n")
+    assert session._ripgrep_probe_count(rg, "needle", ["."], PROBE_HIDDEN, "*") <= 1
+    os.remove(os.path.join(session.config.repo, ".env.example"))
+    assert session._ripgrep_probe_count(rg, "needle", ["."], PROBE_HIDDEN, "*") == 0
+
+
+def test_a_search_for_files_leaves_a_named_binary_file_out(session):
+    repo = session.config.repo
+    with open(os.path.join(repo, "b.bin"), "wb") as f:
+        f.write(b"needle\0\0needle\n")
+    with open(os.path.join(repo, "a.txt"), "w", encoding="utf-8") as f:
+        f.write("needle\n")
+
+    def search(**args):
+        return session._do_search_files(PilotAction(kind="search_files", query="needle", arguments=args))[2]
+
+    assert "b.bin" not in search(path="b.bin", files_only=True)
+    assert "a.txt" in search(path="a.txt", files_only=True)
+    assert "a.txt" in search(max_results=0) and "truncated" not in search(max_results=-3)
+
+
+def test_the_anchor_of_a_large_file_covers_the_lines_that_it_shows(session, monkeypatch):
+    from harness.hash_edit import compute_range_hash
+
+    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
+    lines = [f"line {i}" for i in range(1, 2501)]
+    with open(os.path.join(session.config.repo, "big.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    text = session._do_read_file(PilotAction(kind="read_file", path="big.txt"))[2]
+    head, notes = text.split("\n", 1)[0], text.rsplit("\n", 3)[-3:]
+    assert "range" in head and "lines=1-2000" in head
+    assert compute_range_hash(lines, 1, 2000) in head
+    assert "continue with start_line=2001" in "\n".join(notes)
+
+
+def test_odd_tool_calls_do_not_stop_the_others():
+    from harness.pilot import parse_tool_calls
+
+    good = {"id": "c3", "type": "function", "function": {"name": "list_dir", "arguments": "{}"}}
+    actions = parse_tool_calls([
+        {"id": "c1", "function": "list_dir"},
+        {"id": "c2", "function": {"name": "read_file", "arguments": "[1]"}}, good])
+    assert [a.kind for a in actions][-1] == "list_dir"
+    assert all(isinstance(a.arguments, dict) for a in actions)
