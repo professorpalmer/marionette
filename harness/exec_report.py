@@ -200,17 +200,24 @@ def check_exit_known(command: str) -> bool:
 
 
 def _substitution_end(text: str, start: int) -> int:
-    """The index after the `$(...)` or the backtick text that starts at `start`."""
-    if text[start] == "`":
-        i = start + 1
-        while i < len(text) and text[i] != "`":
-            i += 2 if text[i] == "\\" else 1
-        return min(i + 1, len(text))
-    depth, quote, i = 0, "", start + 1
+    """The index after the `$(...)` or the backtick text that starts at `start`. One substitution can hold others,
+    each with its own quotes."""
+    backtick = text[start] == "`"
+    i = start + (1 if backtick else 2)
+    depth, quote = 1, ""
     while i < len(text):
         ch = text[i]
         if ch == "\\" and quote != "'":
-            i += 1
+            i += 2
+            continue
+        if backtick:
+            if ch == "`":
+                return i + 1
+        elif quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "`" or text.startswith("$(", i):
+            i = _substitution_end(text, i)
+            continue
         elif quote:
             quote = "" if ch == quote else quote
         elif ch in "'\"":

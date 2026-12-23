@@ -73,6 +73,7 @@ def _run(monkeypatch, tmp_path, events, extra=()):
     "FOO=$(echo \")\" $(date +%s)) BAR=`uname -m` pytest -q",
     'FOO="$(echo "a b")" pytest -q',
     "FOO=`a \\` b` pytest -q",
+    'FOO=$(echo "$(echo ")" b)" c) pytest -q',
     "FOO=1 uv run pytest",
     "timeout 600 go vet ./...",
     "python3 -m unittest discover",
