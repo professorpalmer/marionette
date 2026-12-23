@@ -213,6 +213,17 @@ def _error_stem(match: str) -> str:
     return "error: " + body[:_STEM_CHARS]
 
 
+def _stems_in_order(text: str) -> list[str]:
+    """Error, decision and obligation lines in the order of the text: when two
+    lines are about one topic, the later line wins."""
+    found = [(m.start(), _error_stem(m.group())) for m in _ERROR_RE.finditer(text)]
+    lines = list(_STEM_RE.finditer(text))
+    if CATALOG_HEADING not in text and HYBRID_INDEX_HEADING not in text:
+        lines += _OBLIGATION_LINE_RE.finditer(_fold_apostrophes(text))
+    found += [(m.start(), _without_leading_bullet(m.group())[:_STEM_CHARS]) for m in lines]
+    return [stem for _start, stem in sorted(found, key=lambda item: item[0])]
+
+
 def _split_classified_list(raw: str) -> list[str]:
     text = (raw or "").strip()
     if not text or _is_placeholder_handle(text):
@@ -504,29 +515,8 @@ def extract_handle_index(middle_block: list[dict]) -> dict[str, Any]:
                 _unique_append(handles, seen_handles, match, _MAX_HANDLES)
             for match in _JOB_URI_RE.findall(text):
                 _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _ERROR_RE.findall(text):
-                _unique_append_last_wins(
-                    stems, seen_stems, _error_stem(match), _MAX_STEMS
-                )
-            for match in _STEM_RE.findall(text):
-                _unique_append_last_wins(
-                    stems,
-                    seen_stems,
-                    _without_leading_bullet(match)[:_STEM_CHARS],
-                    _MAX_STEMS,
-                )
-            if (
-                CATALOG_HEADING not in text
-                and HYBRID_INDEX_HEADING not in text
-            ):
-                folded = _fold_apostrophes(text)
-                for match in _OBLIGATION_LINE_RE.findall(folded):
-                    _unique_append_last_wins(
-                        stems,
-                        seen_stems,
-                        _without_leading_bullet(match)[:_STEM_CHARS],
-                        _MAX_STEMS,
-                    )
+            for stem in _stems_in_order(text):
+                _unique_append_last_wins(stems, seen_stems, stem, _MAX_STEMS)
             for match in _FACT_TOKEN_RE.findall(text):
                 if _keep_fact_token(match, files, handles, tools):
                     _unique_append(facts, seen_facts, match, _MAX_FACTS)

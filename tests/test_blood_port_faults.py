@@ -440,3 +440,14 @@ def test_a_path_in_a_summary_keeps_its_root():
     start = time.monotonic()
     assert _PATH_RE.findall("a/" * 20_000) == []
     assert time.monotonic() - start < 2.0
+
+
+def test_the_later_line_of_one_message_wins(session):
+    from harness.compaction_residual import extract_handle_index
+
+    text = "Do not use redis for the cache\nDecision: use redis for the cache"
+    assert extract_handle_index([{"role": "assistant", "content": text}])["stems"] == [
+        "Decision: use redis for the cache"]
+    long = "error: " + "x" * 300
+    rows = [{"role": "tool", "content": f"{long}1\n{long}2"}]
+    assert len(session._extract_task_facts(rows)["errors"]) == 1

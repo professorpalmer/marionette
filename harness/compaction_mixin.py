@@ -1049,10 +1049,10 @@ class CompactionContextMixin:
             for match in _ERROR_RE.findall(content):
                 if len(errors) >= 8:
                     break
-                line = re.sub(r"^-\s+", "", match.strip())
+                line = re.sub(r"^-\s+", "", match.strip())[:240]
                 if line and line not in seen_errors:
                     seen_errors.add(line)
-                    errors.append(line[:240])
+                    errors.append(line)
         return {"paths": paths, "errors": errors, "last_user": last_user}
 
     def _make_fallback_summary(
