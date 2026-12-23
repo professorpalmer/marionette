@@ -85,7 +85,7 @@ _OBLIGATION_LINE_RE = re.compile(
     r"switched to |now use |changed to )).+$"
 )
 _FILE_STEM_FACT_RE = re.compile(r"(?i)^[a-z][\w]*_v\d+$")
-_VERSION_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+_VERSION_RE = re.compile(r"\bv?\d+(?:\.\d+){2,}\b")
 _TICKET_RE = re.compile(r"\b[A-Z]{1,6}-\d{3,6}\b")
 _LEADING_BULLET_RE = re.compile(r"^\s*-\s+")
 _CATALOG_SECTION_RE = re.compile(

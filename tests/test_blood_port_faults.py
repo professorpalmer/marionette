@@ -452,6 +452,8 @@ def test_the_later_line_of_one_message_wins(session):
         "failed: never use X\nConstraint: do not Y\nsee job://build-7. and artifact://r1/out.txt."}])
     assert index["stems"] == ["error: failed: never use X", "Constraint: do not Y"]
     assert index["handles"] == ["artifact://r1/out.txt", "job://build-7"]
+    index = extract_handle_index([{"role": "tool", "content": "host 192.168.1.5 runs v1.2.3 now"}])
+    assert index["facts"] == ["192.168.1.5", "v1.2.3"]
     long = "error: " + "x" * 300
     rows = [{"role": "tool", "content": f"{long}1\n{long}2"}]
     assert len(session._extract_task_facts(rows)["errors"]) == 1
