@@ -1,9 +1,17 @@
 /** A private character that no text uses. */
 const CODE = "\ue000";
 
-/** At most `length` characters, none of them cut in half. */
+/** At most `length` characters as a reader counts them: no accent or emoji is cut in half. */
 export function cutText(text: string, length: number): string {
-  return Array.from(text.slice(0, length * 2)).slice(0, length).join("");
+  if (text.length <= length) return text;
+  let end = 0;
+  let count = 0;
+  for (const { index, segment } of new Intl.Segmenter().segment(text)) {
+    if (count === length) break;
+    count += 1;
+    end = index + segment.length;
+  }
+  return text.slice(0, end);
 }
 
 /**
@@ -16,8 +24,9 @@ export function plainInline(line: string): string {
   const code: string[] = [];
   return line
     .replaceAll(CODE, "")
-    .replace(/`([^`]+)`/g, (_span, text: string) => {
-      code.push(text);
+    // A span closes with as many backticks as it opens with: ``a ` b``.
+    .replace(/(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g, (_span, _ticks, text: string) => {
+      code.push(/^ .*[^ ].* $/.test(text) ? text.slice(1, -1) : text);
       return CODE;
     })
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
@@ -32,7 +41,7 @@ export function plainInline(line: string): string {
     .replace(/\*{2,}/g, (mark, at: number, all: string) => {
       const before = all[at - 1] ?? "";
       const after = all[at + 2] ?? "";
-      const math = (/[\w)]/.test(before) && /[\w(]/.test(after)) || (/\s/.test(before) && /\s/.test(after));
+      const math = (/[\w)]/.test(before) && /[\w(+\-.]/.test(after)) || (/\s/.test(before) && /\s/.test(after));
       return mark.length === 2 && math ? mark : "";
     })
     .replaceAll(CODE, () => code.shift() ?? "");

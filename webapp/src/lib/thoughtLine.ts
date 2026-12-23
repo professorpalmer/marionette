@@ -44,10 +44,11 @@ export function thoughtLine(text: string, live: boolean): string {
   }
   const end = ends[ends.length - 1];
   if (end === undefined) return "";
+  let words = "";
   for (const start of [...ends.slice(0, -1).reverse(), 0]) {
-    const words = flat(source.slice(start, end));
+    words = flat(source.slice(start, end));
     // One or two short words say little: take the sentence before them too.
-    if (words.length + (words.match(CJK)?.length ?? 0) > 12) return cutText(words, LINE);
+    if (words.length + (words.match(CJK)?.length ?? 0) > 12) break;
   }
-  return "";
+  return cutText(words, LINE);
 }
