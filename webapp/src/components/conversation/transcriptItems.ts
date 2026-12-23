@@ -18,6 +18,7 @@ import {
   MAX_ACTION_ID_CHARS,
   MAX_ACTION_KIND_CHARS,
   normalizeNestedActionStatus,
+  terminalOutcomeFromJobStatus,
 } from "./nestedActionBounds";
 import { hoistCardsBeforeTrailingFinals } from "./thinkingToolPrep";
 import { settleFromStoredEnd, suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
@@ -434,11 +435,7 @@ export function transcriptResponseToItems(res: {
             || Boolean((m.result as { error?: unknown } | null)?.error)
           );
         const settleOutcome: "complete" | "failed" =
-          parentStatus === "failed"
-          || parentStatus === "error"
-          || parentStatus === "cancelled"
-          || parentStatus === "canceled"
-          || parentStatus === "interrupted"
+          terminalOutcomeFromJobStatus(parentStatus) !== "complete"
           || Boolean((m.result as { error?: unknown } | null)?.error)
             ? "failed"
             : "complete";

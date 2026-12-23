@@ -855,6 +855,23 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     ] as any)).toBe(false);
   });
 
+  it.each([
+    ["timed_out", "failed"], ["timeout", "failed"], ["stalled", "failed"], ["degraded", "failed"],
+    ["partial", "failed"], ["truncated", "failed"], ["cancelled", "failed"], ["completed", "complete"],
+  ])("a step that ran when its %s job ended is %s after a reload", (status, expected) => {
+    const items = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "go" },
+        {
+          type: "card", id: "c1", kind: "tool_call", goal: "g", result: { status },
+          actions: [{ action_id: "a1", status: "running" }],
+        },
+      ],
+    } as any);
+    expect(items.flatMap((i) => (i.kind === "card" ? (i.card.actions || []).map((x) => x.status) : [])))
+      .toEqual([expected]);
+  });
+
   it("a stored end frame draws the note of the live turn", () => {
     const note = (end: string, data: object) => {
       const items = transcriptResponseToItems({

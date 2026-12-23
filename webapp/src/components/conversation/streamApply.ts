@@ -41,6 +41,8 @@ import {
   MAX_JOB_ACTIONS,
   monotonicNestedActionStatus,
   normalizeNestedActionStatus,
+  terminalOutcomeFromJobStatus,
+  type TerminalJobOutcome,
 } from "./nestedActionBounds";
 import { normalizeToolKind } from "../../lib/turnProgress";
 import { sessionNoteKey, type SessionNoteItem } from "./SessionNoteRow";
@@ -58,6 +60,8 @@ export {
   MAX_JOB_ACTIONS,
   monotonicNestedActionStatus,
   normalizeNestedActionStatus,
+  terminalOutcomeFromJobStatus,
+  type TerminalJobOutcome,
 } from "./nestedActionBounds";
 
 /**
@@ -341,7 +345,6 @@ export function applyActionResultCard(
   ];
 }
 
-export type TerminalJobOutcome = "complete" | "failed" | "cancelled";
 
 function cardMatchesJobId(card: Card, jobId: string): boolean {
   const raw = String(card.result?.job_id || "").trim();
@@ -415,16 +418,6 @@ export function terminalOutcomeFromSwarmResult(resObj: {
   analysis_ok?: boolean;
 }): TerminalJobOutcome {
   return swarmResultLooksFailed(resObj) ? "failed" : "complete";
-}
-
-export function terminalOutcomeFromJobStatus(
-  status: string | undefined | null,
-): TerminalJobOutcome {
-  const s = String(status || "").trim().toLowerCase();
-  if (s === "cancelled" || s === "canceled" || s === "interrupted") return "cancelled";
-  // A step that still ran when its job ended this way did not finish.
-  if (["failed", "error", "timeout", "timed_out", "stalled", "degraded", "partial", "truncated"].includes(s)) return "failed";
-  return "complete";
 }
 
 /**
