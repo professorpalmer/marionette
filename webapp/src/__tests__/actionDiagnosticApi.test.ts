@@ -11,6 +11,7 @@ it.each([400, 409])("keeps schedule validation and fork conflicts local (%i)", a
   for (const request of [
     () => api.updateSchedule("schedule-a", { timezone: "Mars/Olympus", revision: 2 }),
     () => api.runScheduleNow("schedule-a", 2),
+    () => api.compactSession(),
     () => api.forkSession({ session_id: "session-a", event_id: 2, revision: "old", request_id: "retry-a" }),
     () => api.approveCommand({ sessionId: "session-a", workspaceRoot: "/project", commandHash: "hash", actionId: "old-action", approvalId: "old-approval" }),
   ]) {

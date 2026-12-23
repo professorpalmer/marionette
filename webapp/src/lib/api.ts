@@ -2473,7 +2473,7 @@ export const api = {
       dropped?: string[];
       handles?: string[];
       story?: string[];
-    }>("/api/session/compact", {}),
+    }>("/api/session/compact", {}, { failureKind: "action" }),
   stripSessionImages: () =>
     postJSON<{ ok: boolean; stripped?: number; error?: string }>(
       "/api/session/images-strip",
