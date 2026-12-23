@@ -113,7 +113,8 @@ import {
   FEED_UNPIN_BUBBLE_EVENT,
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
-import { thoughtLine, thoughtLineSource } from "../lib/thoughtLine";
+import { normalizePlainTextNarration } from "../lib/plainNarration";
+import { thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
   isOccludedScrollParentSize,
@@ -3351,33 +3352,6 @@ export function normalizeReasoningPreview(text: string, maxLen = 160): string {
 }
 
 /**
- * Shared plain-text path for expanded Thought bodies and folded plan/progress
- * narration. Removes Markdown presentation markers while preserving line breaks
- * and ordinary text (including math/glob asterisks like 2*3*4).
- */
-export function normalizePlainTextNarration(text: string): string {
-  const raw = String(text || "").replace(/\r\n/g, "\n");
-  return raw
-    .split("\n")
-    .map((line) => {
-      let s = line;
-      s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1");
-      s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-      s = s.replace(/`([^`]+)`/g, "$1");
-      s = s.replace(/\*\*([^*]+)\*\*/g, "$1");
-      s = s.replace(/__([^_]+)__/g, "$1");
-      s = s.replace(/~~([^~]+)~~/g, "$1");
-      s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, "$1$2");
-      s = s.replace(/\*\*|__/g, "");
-      s = s.replace(/^#{1,6}\s+/, "");
-      return s.replace(/[ \t]+$/g, "");
-    })
-    .join("\n")
-    .replace(/^\n+/, "")
-    .replace(/\n+$/, "");
-}
-
-/**
  * A thought is its own words, as in Claude Code: shut, one gray line that fades
  * out, then an arrow. Open, the whole text takes the same place. The model still
  * writes it: "Thinking" and the newest finished sentence. Only the user opens it.
@@ -3410,8 +3384,7 @@ function ThinkingBlock({
 
   if (!text || !text.trim()) return null;
 
-  const line = normalizePlainTextNarration(thoughtLineSource(text, live));
-  const words = isWorkingEllipsisFallback(line) ? "" : thoughtLine(line, live);
+  const words = isWorkingEllipsisFallback(text) ? "" : thoughtLine(text, live);
   const foldLabel = thoughtFoldLabel({ live, durationMs });
   const toggle = () => {
     const next = !expanded;

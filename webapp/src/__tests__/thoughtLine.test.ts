@@ -15,6 +15,8 @@ describe("thoughtLine", () => {
     expect(thoughtLine("> first line\n>\n> second line", false)).toBe("first line second line");
     expect(thoughtLine("| File | Change |\n| --- | --- |\n| a.ts | rename |", false)).toBe("File Change a.ts rename");
     expect(thoughtLine("---", false)).toBe("");
+    expect(thoughtLine("Intro\n\u2022\nrest", false)).toBe("Intro rest");
+    expect(thoughtLine("**Plan:** read `auth.ts`\n", true)).toBe("Plan: read auth.ts");
   });
 
   it("takes no list number as the end of a sentence", () => {
@@ -28,11 +30,18 @@ describe("thoughtLine", () => {
   it("reads only a part of a long thought", () => {
     const long = "A long sentence about it. ".repeat(4000);
     expect(thoughtLineSource(long, true).length).toBeLessThan(3000);
-    expect(thoughtLine(thoughtLineSource(long, true), true)).toBe("A long sentence about it.");
+    expect(thoughtLine(long, true)).toBe("A long sentence about it.");
     expect(thoughtLineSource(`\n\n${long}`, false).startsWith("A long")).toBe(true);
   });
 
+  it("does not cut a character in half", () => {
+    const text = "\u{1f600}".repeat(1500);
+    expect(thoughtLineSource(`a${text}b`, true).charCodeAt(0)).toBe(0xd83d);
+    expect(thoughtLineSource(`a${text}`, false).charCodeAt(2398)).toBe(0xde00);
+  });
+
   it("is the newest finished sentence of a live thought", () => {
+    expect(thoughtLine("I read the file first.\nNow I check the modal.\n", true)).toBe("Now I check the modal.");
     expect(thoughtLine("I read the file. Now I check the modal. Then the", true)).toBe("Now I check the modal.");
     expect(thoughtLine("I read a.ts and v1.2 first", true)).toBe("");
     expect(thoughtLine("Look at every screen first.\n\nOk.\n", true)).toBe("Look at every screen first. Ok.");

@@ -1,3 +1,4 @@
+import { normalizePlainTextNarration } from "../lib/plainNarration";
 import { FEED_UNPIN_BUBBLE_EVENT } from "../components/conversation/feedScroll";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { getProcessSelection, selectProcess } from "../lib/processes";
@@ -8,7 +9,6 @@ import {
   clearActivityFoldPrefs,
   groupAgentActivity,
   collapseDuplicateFailedRoutingItems,
-  normalizePlainTextNarration,
   normalizeReasoningPreview,
   resolveActivityGroupOpen,
   type Item,
