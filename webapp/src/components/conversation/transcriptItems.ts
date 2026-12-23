@@ -957,9 +957,11 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
       .filter((it) => it.kind === "card" && it.card.id)
       .map((it) => String((it as Extract<Item, { kind: "card" }>).card.id)),
   );
+  // A local card that the remote knows by its id is not another remote card
+  // with the same call id: some models give one call id to several calls.
   const localCallIds = new Set(
     withSlots
-      .filter((it) => it.kind === "card")
+      .filter((it) => it.kind === "card" && !remoteByCardId.has(String(it.card.id)))
       .map((it) => String((it as Extract<Item, { kind: "card" }>).card.call_id || "").trim())
       .filter(Boolean),
   );
@@ -973,7 +975,6 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
     const insertAt = insertIndexForRemoteCard(withSlots, remote, remIdx);
     withSlots.splice(insertAt, 0, it);
     localIds.add(remId);
-    if (remCall) localCallIds.add(remCall);
   }
 
   // Prefer-local keeps extra tool cards, but remote swarm_result / swarm_pending

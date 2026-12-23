@@ -25,7 +25,7 @@ def test_dropped_runner_is_collected_and_sweeper_exits(monkeypatch):
     del s
     gc.collect()
     assert ref() is None
-    thread.join(2)
+    thread.join(30)  # a hang guard: a loaded machine can take seconds
     assert not thread.is_alive()
 
 
@@ -34,6 +34,6 @@ def test_sweeper_stops_once_nothing_is_pending(monkeypatch):
     s = _session({})
     s._ensure_approval_sweeper()
     thread = s._approval_sweeper
-    thread.join(2)
+    thread.join(30)  # a hang guard: a loaded machine can take seconds
     assert not thread.is_alive()
     assert s._approval_sweeper is None

@@ -481,6 +481,7 @@ class SendLoopMixin:
             return None
 
         existing = None
+        card_id = call_id
         turn_start = self._current_turn_display_start(display)
         for row in display[turn_start:]:
             if not isinstance(row, dict) or row.get("type") != "card":
@@ -488,6 +489,10 @@ class SendLoopMixin:
             row_call = str(row.get("call_id") or "").strip()
             row_id = str(row.get("id") or "").strip()
             if row_call == call_id or row_id == call_id or row_id == f"tool-prep:{call_id}":
+                if not status and row.get("result") is not None:
+                    # A host hint for a call id that a finished call had before.
+                    card_id = f"tool-prep:{call_id}"
+                    continue
                 existing = row
                 break
 
@@ -510,7 +515,7 @@ class SendLoopMixin:
 
         card = {
             "type": "card",
-            "id": call_id,
+            "id": card_id,
             "kind": kind,
             "goal": goal,
             "call_id": call_id,
@@ -769,6 +774,10 @@ class SendLoopMixin:
                                     continue
                                 row_call = str(row.get("call_id") or "").strip()
                                 row_id = str(row.get("id") or "").strip()
+                                if row.get("result") is not None and row_id != aid:
+                                    # Some models give one call id to more than
+                                    # one call. A finished row is an older call.
+                                    continue
                                 if (
                                     row_call == call_id
                                     or row_id == call_id

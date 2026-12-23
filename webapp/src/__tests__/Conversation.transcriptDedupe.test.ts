@@ -260,6 +260,20 @@ describe("dedupeDisplayItems", () => {
     const merged = mergeTranscriptItems(local, remote);
     expect(merged.filter((i) => i.kind === "card")).toHaveLength(1);
   });
+
+  it("mergeTranscriptItems keeps each call of a model that repeats one call id", () => {
+    const call = (id: string): Item => {
+      const it = card(id) as Extract<Item, { kind: "card" }>;
+      return { ...it, card: { ...it.card, call_id: "read_file:0" } };
+    };
+    const only = (items: Item[]) => items.flatMap((i) => (i.kind === "card" ? [i.card.id] : []));
+    const local: Item[] = [msg("user", "go"), call("read_file:0"), card("x1"), card("x2"), card("x3")];
+    const remote: Item[] = [msg("user", "go"), call("read_file:0"), call("read_file:0~2"), call("read_file:0~3")];
+    expect(shouldPreferLocalTranscript(local, remote)).toBe(true);
+    expect(only(mergeTranscriptItems(local, remote))).toEqual(
+      expect.arrayContaining(["read_file:0", "read_file:0~2", "read_file:0~3", "x3"]),
+    );
+  });
 });
 
 describe("transcriptFingerprint", () => {
