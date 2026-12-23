@@ -139,17 +139,17 @@ def _active_message_id(message, index: int) -> int:
 
 
 def _content_chars(content: Any) -> int:
-    """Size of a message body. A list of parts counts its text, and each image
-    as its tokens: the number of parts says nothing about the size."""
+    """Text size of a message body. The number of parts of a list says nothing
+    about its size. An image counts as nothing here (see ``_image_count``)."""
     if not isinstance(content, list):
         return len(content)
-    from .image_fit import IMAGE_TOKEN_ESTIMATE
+    texts = (part.get("text") if isinstance(part, dict) else part for part in content)
+    return sum(len(text) for text in texts if isinstance(text, str))
 
-    chars = 0
-    for part in content:
-        text = part.get("text") if isinstance(part, dict) else part
-        chars += len(text) if isinstance(text, str) else IMAGE_TOKEN_ESTIMATE * 4
-    return chars
+
+def _image_count(history: list) -> int:
+    parts = (p for m in history if isinstance(m.get("content"), list) for p in m["content"])
+    return sum(1 for p in parts if isinstance(p, dict) and not isinstance(p.get("text"), str))
 
 
 class CompactionStopped(Exception):
@@ -708,8 +708,12 @@ class CompactionContextMixin:
 
     def _shrinks_history(self, proposed: list) -> bool:
         """True when *proposed* is shorter than the history, on one clock."""
-        estimate = self._estimate_context_tokens_for_list
-        return estimate(proposed) < estimate(getattr(self, "_history", None) or [])
+        from .image_fit import IMAGE_TOKEN_ESTIMATE
+
+        def size(rows: list) -> int:
+            return self._estimate_context_tokens_for_list(rows) + _image_count(rows) * IMAGE_TOKEN_ESTIMATE
+
+        return size(proposed) < size(getattr(self, "_history", None) or [])
 
     def _prompt_cache_prefix_name(self) -> str:
         """Builder-declared stable prefix on the live system message, if any."""

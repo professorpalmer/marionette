@@ -258,11 +258,14 @@ def test_startup_also_finds_a_deleted_session_that_only_the_journal_has(tmp_path
     assert sessions_api.sweep_orphan_compacted_text(state, []) == 0
 
 
-def test_the_size_of_a_message_with_parts_counts_its_text_and_images(session):
+def test_the_size_of_a_message_with_parts_counts_its_text(session):
     size = session._estimate_context_tokens_for_list
     parts = [{"type": "text", "text": "x" * 4000}, {"type": "image_url", "image_url": {"url": "data:"}}]
-    assert size([{"role": "user", "content": parts}]) == 1000 + 1600 + 10
+    assert size([{"role": "user", "content": parts}]) == 1010
     assert size([{"role": "user", "content": "x" * 4000}]) == 1010
+    session._history[1:] = [{"role": "user", "content": parts}]
+    assert session._shrinks_history(session._history[:1] + [{"role": "user", "content": "y" * 4400}])
+    assert not session._shrinks_history(list(session._history))
 
 
 def test_the_fallback_summary_keeps_its_caps_across_messages(session):
