@@ -13,6 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -37,6 +38,20 @@ jobs:
           # One name per attempt: a re-run must not find the artifact of the
           # earlier attempt (deploy-pages refuses two of one name).
           name: github-pages-${{ github.run_attempt }}
+
+      # GitHub can list a new artifact some seconds late, and deploy-pages asks
+      # only once (failed runs of v0.9.702, v0.9.732 and v0.9.735).
+      - name: Wait until GitHub lists the artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIST: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts?name=github-pages-${{ github.run_attempt }}
+        run: |
+          for _ in $(seq 30); do
+            [ "$(gh api "$LIST" --jq .total_count)" = 1 ] && exit 0
+            sleep 4
+          done
+          echo "::error::The Pages artifact is not in the list after 2 minutes."
+          exit 1
 
       - name: Deploy to GitHub Pages
         id: deployment
