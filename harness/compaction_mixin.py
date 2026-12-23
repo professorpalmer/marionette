@@ -1029,7 +1029,7 @@ class CompactionContextMixin:
     def _extract_task_facts(self, middle_block: list[dict]) -> dict:
         """Pull paths, errors, and the last user ask — not head+tail chat."""
         from .compaction_residual import _ERROR_RE, _PATH_RE, first_line
-        from .working_set import content_texts
+        from .working_set import content_texts, is_legacy_note
 
         paths: list[str] = []
         errors: list[str] = []
@@ -1039,7 +1039,7 @@ class CompactionContextMixin:
         for m in middle_block:
             role = m.get("role") or ""
             content = "\n".join(content_texts(m.get("content")))
-            if role == "user" and not m.get("_compressed_summary"):
+            if role == "user" and not m.get("_compressed_summary") and not is_legacy_note(m):
                 last_user = first_line(content)[:240] or last_user
             for match in _PATH_RE.findall(content):
                 if len(paths) >= 12:

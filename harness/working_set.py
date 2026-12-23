@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Iterable, List, Optional, Set
+from typing import Any, Iterable, List, Optional, Set
 
 REQUESTS_HEADING = "### User requests in this task (verbatim, oldest first)"
 FILES_HEADING = "### Files in this task (reference only, not a request)"

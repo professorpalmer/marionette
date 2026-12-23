@@ -300,8 +300,7 @@ def _fit_newest_lines(lines: List[str], char_budget: int) -> List[str]:
 
 def select_story_lines(messages: Any) -> List[str]:
     """Newest distinctive prose, skipping residuals, acks, and handle chatter."""
-    lines = []
-    seen = set()
+    found: dict = {}
     for msg in messages or []:
         if not isinstance(msg, dict):
             continue
@@ -318,12 +317,12 @@ def select_story_lines(messages: Any) -> List[str]:
             or _filler_like(text)
             or _ack_like(text)
             or _handle_shaped(text)
-            or text in seen
         ):
             continue
-        seen.add(text)
-        lines.append(text)
-    lines = apply_topic_last_wins(lines)
+        # A line that comes again is as new as its last place.
+        found.pop(text, None)
+        found[text] = True
+    lines = apply_topic_last_wins(list(found))
     newest = lines[-_STORY_LINE_CAP:]
     novel: List[str] = []
     for text in reversed(newest):
