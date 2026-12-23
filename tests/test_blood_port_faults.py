@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -422,3 +423,17 @@ def test_the_last_request_of_a_summary_is_the_text_of_a_message_with_parts(sessi
 def test_an_error_line_of_the_summary_is_one_line(session):
     rows = [{"role": "tool", "content": "error\nall good here\n\n  Error: disk full\nfailed\tto start\n"}]
     assert session._extract_task_facts(rows)["errors"] == ["Error: disk full", "failed\tto start"]
+
+
+def test_a_path_in_a_summary_keeps_its_root():
+    from harness.compaction_residual import _ERROR_RE, _PATH_RE
+
+    text = ("see /etc/app/conf.yaml, ~/notes/a.md, C:/proj/a.txt, src/x/y.py, ./b/c.rs, ../d/e.go "
+            "and (/tmp/z.log) at https://example.com/a/b.html openrouter:x/y.z /top.txt")
+    assert _PATH_RE.findall(text) == [
+        "/etc/app/conf.yaml", "~/notes/a.md", "C:/proj/a.txt", "src/x/y.py", "./b/c.rs", "../d/e.go",
+        "/tmp/z.log", "example.com/a/b.html", "x/y.z", "/top.txt"]
+    assert _ERROR_RE.findall("error\nall good here\n- Error: disk full") == ["- Error: disk full"]
+    start = time.monotonic()
+    assert _PATH_RE.findall("a/" * 20_000) == []
+    assert time.monotonic() - start < 2.0

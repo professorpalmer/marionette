@@ -61,17 +61,20 @@ SELECTED_STORY_HEADING = "### Selected story"
 
 # Start only at a token start: from inside a long word the scan for "/" was
 # quadratic (4 x 20k chars took 6.5 s), and "openrouter:x/y.z" became "r:x/y.z".
+# The root stays: "/etc/x.conf", "~/x.conf" and "C:/x.conf" name other files
+# than "etc/x.conf". The "//" of a URL is no root. No start after "a/": the
+# start before it read that text already.
 _PATH_RE = re.compile(
-    r"(?<![\w.-])(?:[A-Za-z]:)?(?:[\w.-]+/)+\w[\w.-]*\.[A-Za-z0-9]+"
+    r"(?<![\w.-])(?<![\w.-]/)(?:(?:[A-Za-z]:/|(?<![:/~])~?/)(?:[\w.-]+/)*|(?:[\w.-]+/)+)\w[\w.-]*\.[A-Za-z0-9]+"
 )
 _ARTIFACT_URI_RE = re.compile(r"artifact://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _JOB_URI_RE = re.compile(r"job://[A-Za-z0-9._-]+")
 # Optional leading "- " so catalog bullets still match on re-extract.
 _ERROR_RE = re.compile(
-    r"(?im)^\s*(?:-\s+)?(?:error|exception|failed|traceback|fatal)[:\s].+$"
+    r"(?im)^[ \t]*(?:-[ \t]+)?(?:error|exception|failed|traceback|fatal)[: \t].+$"
 )
 _STEM_RE = re.compile(
-    r"(?im)^\s*(?:-\s+)?(?:decision|decided|constraint|must not|never|require[sd]?)[:\s].+$"
+    r"(?im)^[ \t]*(?:-[ \t]+)?(?:decision|decided|constraint|must not|never|require[sd]?)[: \t].+$"
 )
 # Unprefixed policy/contrast lines the Decision:/CONSTRAINT: stem misses.
 # Require a trailing space so hyphenated tokens like zeta-never-present
