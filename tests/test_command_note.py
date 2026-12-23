@@ -187,6 +187,9 @@ def test_a_correction_is_a_whole_word():
     assert session._is_correction("Stop, that is wrong") and session._is_correction("fix this")
     assert not session._is_correction("Add a stop-loss order") and not session._is_correction("Good, no changes needed")
     assert not session._is_correction("Looks good, no further changes needed")
+    assert not session._is_correction("Great, there are no bugs or mistakes")
+    assert not session._is_correction("No errors, bugs, or failures. Thanks")
+    assert session._is_correction("no bugs there, but fix the errors in b.py")
     assert session._is_correction("no, fix the other error")
     assert not session._is_correction("Add a stopwatch") and not session._is_correction("Yes, that is correct.")
 

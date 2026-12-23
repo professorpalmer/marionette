@@ -401,6 +401,7 @@ _CORRECTION_RE = re.compile(
 )
 _NOTHING_WRONG_RE = re.compile(
     r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
+    r"(?:(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
