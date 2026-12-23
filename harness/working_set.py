@@ -24,6 +24,18 @@ _CONTINUE_LINE = (
 )
 
 
+# One character class for every part of a path, so a root such as "/", "~", "~me",
+# "$HOME" or "@scope" stays: without it the path names another file. Start only at
+# the start of a token (a start inside a long word made the scan quadratic: 6.5 s
+# for 4 x 20k characters). A URL or a handle ("//") holds no file path.
+_PATH_CHARS = r"[\w.~$@%+{}-]"
+PATH_RE = re.compile(
+    rf"(?<!{_PATH_CHARS})(?<!{_PATH_CHARS}/)(?<!//)"
+    rf"(?:(?:[A-Za-z]:|(?<![:/]))/(?:{_PATH_CHARS}+/)*|(?:{_PATH_CHARS}+/)+)"
+    rf"{_PATH_CHARS}*\.[A-Za-z0-9]+"
+)
+
+
 def content_texts(content: Any) -> list[str]:
     """The texts of a message body: a string, or a list of text and image parts."""
     if isinstance(content, str):
@@ -67,7 +79,7 @@ def working_set_note(edited: Iterable[str], mentioned: Iterable[str], *, limit: 
 
 
 def is_legacy_note(message: dict) -> bool:
-    return str(message.get("content") or "").startswith(LEGACY_NOTE_MARKER)
+    return "".join(content_texts(message.get("content"))).startswith(LEGACY_NOTE_MARKER)
 
 
 def is_user_request(message: dict) -> bool:

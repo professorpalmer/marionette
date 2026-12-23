@@ -24,7 +24,7 @@ from typing import Any, Iterable
 
 from harness.api.redaction import redact_secret_text
 from harness.compaction_vault import select_story_lines, topic_last_wins_receipt
-from harness.working_set import LEGACY_NOTE_MARKER, content_texts
+from harness.working_set import LEGACY_NOTE_MARKER, PATH_RE as _PATH_RE, content_texts
 
 _SPILL_URI_RE = re.compile(r"spill://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -59,16 +59,6 @@ CATALOG_HEADING = "## Handle catalog"
 HYBRID_INDEX_HEADING = "## Unique handles"
 SELECTED_STORY_HEADING = "### Selected story"
 
-# One character class for every part of a path, so a root such as "/", "~", "~me",
-# "$HOME" or "@scope" stays: without it the path names another file. Start only at
-# the start of a token (a start inside a long word made the scan quadratic: 6.5 s
-# for 4 x 20k characters). A URL or a handle ("//") holds no file path.
-_PATH_CHARS = r"[\w.~$@%+{}-]"
-_PATH_RE = re.compile(
-    rf"(?<!{_PATH_CHARS})(?<!{_PATH_CHARS}/)(?<!//)"
-    rf"(?:(?:[A-Za-z]:|(?<![:/]))/(?:{_PATH_CHARS}+/)*|(?:{_PATH_CHARS}+/)+)"
-    rf"{_PATH_CHARS}*\.[A-Za-z0-9]+"
-)
 _ARTIFACT_URI_RE = re.compile(r"artifact://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _JOB_URI_RE = re.compile(r"job://[A-Za-z0-9._-]+")
 # Optional leading "- " so catalog bullets still match on re-extract.

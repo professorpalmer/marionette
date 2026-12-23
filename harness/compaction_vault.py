@@ -18,7 +18,7 @@ from typing import Any, List
 from harness import seal
 from harness.api.redaction import redact_secret_text
 from harness.session_fts import extract_chunks
-from harness.working_set import content_texts
+from harness.working_set import PATH_RE, content_texts
 
 DB_FILENAME = "compaction_vault.sqlite"
 VAULT_HEADING = "### Compacted history (auto-retrieved)"
@@ -53,10 +53,7 @@ _PLAN_MATCH = '"Earlier" AND "decisions" AND "plans"'
 _STORY_LINE_CAP = 12
 _STORY_CHAR_BUDGET = 1800
 _FILLER_DOCS_ONLY = frozenset({"docs", "only", "pad", "ack", "please", "keep"})
-_HANDLE_SHAPED = re.compile(
-    r"(?:/|\\|\.py\b|\.ts\b|\.js\b|\.tsx\b|\.md\b|\.json\b|://)",
-    re.IGNORECASE,
-)
+_HANDLE_SHAPED = re.compile(r"\\\w|\.(?:py|ts|js|tsx|md|json)\b|://", re.IGNORECASE)
 _ACK_SUFFIX = re.compile(
     r":\s*(noted|recorded|acknowledged)\.?\s*$",
     re.IGNORECASE,
@@ -233,8 +230,11 @@ def _ack_like(text: str) -> bool:
 
 
 def _handle_shaped(text: str) -> bool:
-    """Paths and URIs belong in the handle index, not the selected story."""
-    return bool(_HANDLE_SHAPED.search(text or ""))
+    """Paths and URIs belong in the handle index, not the selected story.
+
+    A slash alone is no path: "and/or" and "TCP/IP" are words.
+    """
+    return bool(_HANDLE_SHAPED.search(text or "") or PATH_RE.search(text or ""))
 
 
 def _line_tokens(text: str) -> set:

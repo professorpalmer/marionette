@@ -478,6 +478,9 @@ def test_the_story_of_a_summary_has_words_and_no_picture_data():
     assert compaction_vault.select_story_lines([{"role": "user", "content": parts}]) == [
         "Rotate the billing credentials every quarter"]
     assert compaction_vault.select_story_lines([{"role": "user", "content": parts[1:]}]) == []
+    prose = "Use TCP/IP and/or a named pipe for the bridge"
+    rows = [{"role": "user", "content": text} for text in (prose, "see src/a/b.py for it", "open C:\\work\\x now")]
+    assert compaction_vault.select_story_lines(rows) == [prose]
     names = ["billing", "harbor", "window", "carpet", "lantern", "marble", "garden", "copper", "velvet",
              "thunder", "pepper", "canyon", "ribbon", "saddle"]
     rows = [{"role": "user", "content": f"The {n} plan is ready for {n} review"} for n in names]
