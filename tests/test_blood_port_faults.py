@@ -432,10 +432,12 @@ def test_a_path_in_a_summary_keeps_its_root():
     from harness.compaction_residual import _ERROR_RE, _PATH_RE
 
     text = ("see /etc/app/conf.yaml, ~/notes/a.md, C:/proj/a.txt, src/x/y.py, ./b/c.rs, ../d/e.go "
-            "and (/tmp/z.log) at https://example.com/a/b.html openrouter:x/y.z /top.txt")
+            "and (/tmp/z.log) at https://example.com/a/b.html openrouter:x/y.z /top.txt "
+            "$HOME/.config/app.toml ~me/n.md node_modules/@scope/p/i.js 'a/b.c' [d/e.f](g/h.i)")
     assert _PATH_RE.findall(text) == [
         "/etc/app/conf.yaml", "~/notes/a.md", "C:/proj/a.txt", "src/x/y.py", "./b/c.rs", "../d/e.go",
-        "/tmp/z.log", "x/y.z", "/top.txt"]
+        "/tmp/z.log", "x/y.z", "/top.txt",
+        "$HOME/.config/app.toml", "~me/n.md", "node_modules/@scope/p/i.js", "a/b.c", "d/e.f", "g/h.i"]
     assert _ERROR_RE.findall("error\nall good here\n- Error: disk full") == ["- Error: disk full"]
     start = time.monotonic()
     assert _PATH_RE.findall("a/" * 20_000) == []
@@ -458,3 +460,12 @@ def test_the_later_line_of_one_message_wins(session):
     long = "error: " + "x" * 300
     rows = [{"role": "tool", "content": f"{long}1\n{long}2"}]
     assert len(session._extract_task_facts(rows)["errors"]) == 1
+
+
+def test_the_stems_line_of_a_hybrid_summary_keeps_its_stems_apart():
+    from harness.compaction_residual import _split_stem_list, _stem_line
+
+    stems = ["Never use redis; it is slow", "we switched to postgres", "the cache is retired now"]
+    assert _split_stem_list(_stem_line(stems)) == stems
+    assert _split_stem_list(_stem_line(["fix it; never again"])) == ["fix it; never again"]
+    assert _split_stem_list("(none)") == []

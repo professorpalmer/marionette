@@ -59,13 +59,15 @@ CATALOG_HEADING = "## Handle catalog"
 HYBRID_INDEX_HEADING = "## Unique handles"
 SELECTED_STORY_HEADING = "### Selected story"
 
-# Start only at a token start: from inside a long word the scan for "/" was
-# quadratic (4 x 20k chars took 6.5 s), and "openrouter:x/y.z" became "r:x/y.z".
-# The root stays: "/etc/x.conf", "~/x.conf" and "C:/x.conf" name other files
-# than "etc/x.conf". A URL or a handle holds no file path. No start after "a/": the
-# start before it read that text already.
+# One character class for every part of a path, so a root such as "/", "~", "~me",
+# "$HOME" or "@scope" stays: without it the path names another file. Start only at
+# the start of a token (a start inside a long word made the scan quadratic: 6.5 s
+# for 4 x 20k characters). A URL or a handle ("//") holds no file path.
+_PATH_CHARS = r"[\w.~$@%+{}-]"
 _PATH_RE = re.compile(
-    r"(?<![\w.-])(?<![\w.-]/)(?<!//)(?:(?:[A-Za-z]:/|(?<![:/~])~?/)(?:[\w.-]+/)*|(?:[\w.-]+/)+)\w[\w.-]*\.[A-Za-z0-9]+"
+    rf"(?<!{_PATH_CHARS})(?<!{_PATH_CHARS}/)(?<!//)"
+    rf"(?:(?:[A-Za-z]:|(?<![:/]))/(?:{_PATH_CHARS}+/)*|(?:{_PATH_CHARS}+/)+)"
+    rf"{_PATH_CHARS}*\.[A-Za-z0-9]+"
 )
 _ARTIFACT_URI_RE = re.compile(r"artifact://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _JOB_URI_RE = re.compile(r"job://[A-Za-z0-9._-]+")
@@ -103,7 +105,7 @@ _HYBRID_LIST_RE = re.compile(
 _FACT_TOKEN_RE = re.compile(
     r"\b(?=[A-Za-z0-9_-]*\d)[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+){2,}\b"
 )
-# Split a hybrid stems line only at a new decision/constraint/error prefix so
+# A line with no ";;" (0.9.729 or older): split only at a new decision/constraint/error prefix so
 # an inner "; " inside one stem is not treated as a list separator.
 _STEM_SPLIT_RE = re.compile(
     r";\s+(?=(?:decision|decided|constraint|must not|never|do not|don't|"
@@ -242,16 +244,16 @@ def _split_classified_list(raw: str) -> list[str]:
 
 
 def _split_stem_list(raw: str) -> list[str]:
-    """Split a hybrid stems line without breaking stems that contain '; '."""
+    """The stems of a hybrid stems line (see ``_stem_line``)."""
     text = (raw or "").strip()
-    if not text or _is_placeholder_handle(text):
-        return []
-    items: list[str] = []
-    for part in _STEM_SPLIT_RE.split(text):
-        item = part.strip()
-        if item and not _is_placeholder_handle(item):
-            items.append(item)
-    return items
+    parts = text.split(";;") if ";;" in text else _STEM_SPLIT_RE.split(text)
+    items = (part.strip() for part in parts)
+    return [item for item in items if item and not _is_placeholder_handle(item)]
+
+
+def _stem_line(stems: list[str]) -> str:
+    """Stems on one line. Each ends with ";;", because a stem can hold "; "."""
+    return " ".join(stem.replace(";;", ";") + ";;" for stem in stems)
 
 
 def _keep_fact_token(
@@ -683,7 +685,7 @@ def build_hybrid_index(
     file_part = "; ".join(files) if files else "(none)"
     tool_part = ", ".join(tools) if tools else "(none)"
     handle_part = "; ".join(handles) if handles else "(none)"
-    stem_part = "; ".join(stems) if stems else "(none)"
+    stem_part = _stem_line(stems) if stems else "(none)"
     fact_part = "; ".join(facts) if facts else "(none)"
     text = (
         f"{HYBRID_INDEX_HEADING}\n"
