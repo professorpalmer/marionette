@@ -730,6 +730,29 @@ CREATE TABLE IF NOT EXISTS compaction_commit (
 """
 
 
+def forget_session_text(state_dir: str, session_id: str) -> bool:
+    """Drop the text of a deleted session: summaries and the undo record.
+
+    The count rows stay, because the savings totals read them. Raises on a
+    database error.
+    """
+    sid = str(session_id or "").strip()
+    if not state_dir or not sid or not _db_path(state_dir).exists():
+        return False
+    conn = _commit_connection(state_dir)
+    try:
+        _ensure_schema(conn)
+        # The freed pages get zeros, so the text does not stay in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.execute("UPDATE compactions SET summary_preview = '' WHERE session_id = ?", (sid,))
+        conn.execute("DELETE FROM session_state WHERE session_id = ?", (sid,))
+        conn.execute("DELETE FROM compaction_commit WHERE session_id = ?", (sid,))
+        conn.commit()
+    finally:
+        conn.close()
+    return True
+
+
 def _commit_connection(state_dir: str):
     path = _db_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)

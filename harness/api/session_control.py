@@ -164,31 +164,20 @@ def _compaction_receipt(events: list) -> dict:
     return {}
 
 
-def _successful_compaction(
-    events: list, *, before_tokens: int, after_tokens: int
-) -> bool:
-    """True only when a non-aborted compaction actually shrank history.
+def _successful_compaction(events: list) -> bool:
+    """True when a compaction rewrote the history.
 
     ``_maybe_compact_history`` can still emit ``kind=compaction`` with
     ``aborted=True`` (degenerate_summary / insufficient_reduction) while
     leaving history unchanged — those must not count as Compact Now success.
+    A commit always shrinks the history (``_shrinks_history``). The token
+    counts do not decide: the count before can be the billed one and the
+    count after an estimate, so a real cut can look like growth.
     """
-    for ev in events:
-        if _event_kind(ev) != "compaction":
-            continue
-        data = _event_data(ev)
-        if data.get("aborted"):
-            continue
-        try:
-            ev_before = int(data.get("before_tokens", before_tokens))
-            ev_after = int(data.get("after_tokens", after_tokens))
-        except (TypeError, ValueError):
-            ev_before, ev_after = before_tokens, after_tokens
-        if ev_after < ev_before:
-            return True
-        if after_tokens < before_tokens:
-            return True
-    return False
+    return any(
+        _event_kind(ev) == "compaction" and not _event_data(ev).get("aborted")
+        for ev in events
+    )
 
 
 def _record_post_compaction_snapshot(pilot: Any, svc: SessionControlServices) -> None:
@@ -351,9 +340,7 @@ def post_session_compact(svc: SessionControlServices) -> tuple[int, JsonPayload]
     before = pilot._estimate_context_tokens()
     events = list(pilot._maybe_compact_history(force=True))
     after = pilot._estimate_context_tokens()
-    compacted = _successful_compaction(
-        events, before_tokens=before, after_tokens=after
-    )
+    compacted = _successful_compaction(events)
     if not compacted:
         reason = _compaction_attempt_reason(pilot)
         # Keep below_min_compactable distinct — do not remap to the

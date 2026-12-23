@@ -491,9 +491,11 @@ def _apply_line_slice(
     lines = resource.content.splitlines(keepends=True)
     total = len(lines)
     s_idx = max(0, (start_line or 1) - 1)
-    e_idx = total if limit is None else min(total, s_idx + limit)
+    e_idx = total if limit is None or limit < 1 else min(total, s_idx + limit)
     sliced = lines[s_idx:e_idx]
     prefix = f"[lines {s_idx + 1}-{e_idx} of {total}]\n"
+    if s_idx >= total:
+        prefix = f"[lines none: start_line {s_idx + 1} is past the end ({total} lines)]\n"
     return InternalResource(
         url=resource.url,
         content=prefix + "".join(sliced),

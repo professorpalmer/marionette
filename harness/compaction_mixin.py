@@ -693,6 +693,11 @@ class CompactionContextMixin:
             return None
         return proposed
 
+    def _shrinks_history(self, proposed: list) -> bool:
+        """True when *proposed* is shorter than the history, on one clock."""
+        estimate = self._estimate_context_tokens_for_list
+        return estimate(proposed) < estimate(getattr(self, "_history", None) or [])
+
     def _prompt_cache_prefix_name(self) -> str:
         """Builder-declared stable prefix on the live system message, if any."""
         try:
@@ -1898,6 +1903,10 @@ class CompactionContextMixin:
                 )
                 if proposed is None:
                     failure_reason = REASON_WATERMARK_FENCE
+                elif not self._shrinks_history(proposed):
+                    # The requests that stay word for word can be as long as the
+                    # rows that go. Such a rewrite loses rows and saves nothing.
+                    failure_reason = REASON_NO_COMPACTABLE
                 else:
                     try:
                         from .history_compaction_journal import commit_compacted_transcript

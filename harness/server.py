@@ -4105,6 +4105,11 @@ def serve(host: str = "127.0.0.1", port: int = 8799, force: bool = False,
             except Exception as e:
                 _diag("server.boot_orphan_session_sweep", e)
             try:
+                from .api.sessions import sweep_orphan_compacted_text
+                sweep_orphan_compacted_text(_sessions_state_dir(), [s["id"] for s in _sessions.rows()])
+            except Exception as e:
+                _diag("server.boot_orphan_compacted_text", e)
+            try:
                 from .chat_archive import maybe_boot_ingest
                 maybe_boot_ingest(_sessions_state_dir(), _sessions.rows())
             except Exception:

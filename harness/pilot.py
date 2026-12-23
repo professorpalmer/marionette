@@ -3032,7 +3032,7 @@ def parse_tool_calls(
             err_text = str(e)
             if "is not a visible tool" not in err_text and "tool name is missing" not in err_text:
                 err_text = (
-                    f"{e}. Re-issue the tool call with ALL required "
+                    f"{err_text.rstrip('.')}. Re-issue the tool call with ALL required "
                     f"arguments (write_file needs both 'path' and 'content'; "
                     f"edit_file needs 'path', 'old_str', and 'new_str')."
                 )

@@ -214,6 +214,8 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
     header is stripped before hash-anchor computation -- a footer would be
     hashed as if it were file content and invalidate every anchor.
     """
+    if start_line > total_lines:
+        return f"[lines none: start_line {start_line} is past the end of the file ({total_lines} lines)]\n"
     header = f"[lines {start_line}-{end_line} of {total_lines}"
     if end_line < total_lines:
         header += f"; next start_line={end_line + 1}"
@@ -1010,6 +1012,8 @@ class ToolDispatchMixin:
                     limit = int(limit_raw)
                 except ValueError:
                     pass
+            if limit is not None and limit < 1:
+                limit = None  # No line count: read to the end of the file.
 
             ranged = start_line is not None or limit is not None
             if ranged:
@@ -1320,7 +1324,7 @@ class ToolDispatchMixin:
             return True, "success", f"{result_text}\n\n{note}" if note else result_text
 
         hint = zero_match_steering_hint(
-            query, self._search_match_counter(query, search_paths)
+            query, self._search_match_counter(query, search_paths, options.glob)
         )
         return True, "success", "\n".join(part for part in (note, hint) if part)
 
@@ -1410,6 +1414,14 @@ class ToolDispatchMixin:
                     _REGEX_FALLBACK_NOTE)
         return (*self._python_matching_lines(query, paths, max_results, options), "")
 
+    def _paths_in_glob(self, paths: list[str], glob: str) -> list[str]:
+        """*paths* without the files that *glob* leaves out.
+
+        ripgrep does not apply --glob to a file that a path names. The Python engine does.
+        """
+        keeps = _glob_keeps(glob)
+        return [p for p in paths if not self._is_repo_file(p) or keeps(self._repo_rel(p))]
+
     def _ripgrep_matching_lines(
         self, rg_path: str, query: str, paths: list[str],
         options: SearchOptions = SearchOptions(), fixed: bool = False,
@@ -1419,9 +1431,7 @@ class ToolDispatchMixin:
         Exit 2 with matches is a partial search (an unreadable folder, a broken
         link): the matches stay, and ``note`` names what ripgrep could not read.
         """
-        # ripgrep does not apply --glob to a file that a path names. The Python engine does.
-        keeps = _glob_keeps(options.glob)
-        kept = [p for p in paths if not self._is_repo_file(p) or keeps(self._repo_rel(p))]
+        kept = self._paths_in_glob(paths, options.glob)
         if paths and not kept:
             return True, "success", [], ""
         paths = kept
@@ -1625,17 +1635,21 @@ class ToolDispatchMixin:
                     return True, "success", matches
         return True, "success", matches
 
-    def _search_match_counter(self, query: str, paths: list[str]):
-        """Bounded ``probe(kind) -> count`` used only for zero-match steering."""
+    def _search_match_counter(self, query: str, paths: list[str], glob: str = ""):
+        """Bounded ``probe(kind) -> count`` used only for zero-match steering.
+
+        ``glob`` is the file filter of the search: a hint must not count files
+        that the search did not read.
+        """
         import shutil
 
         rg_path = shutil.which("rg")
         if rg_path:
-            return lambda kind: self._ripgrep_probe_count(rg_path, query, paths, kind)
-        return lambda kind: self._python_probe_count(query, paths, kind)
+            return lambda kind: self._ripgrep_probe_count(rg_path, query, paths, kind, glob)
+        return lambda kind: self._python_probe_count(query, paths, kind, glob)
 
     def _ripgrep_probe_count(
-        self, rg_path: str, query: str, paths: list[str], kind: str
+        self, rg_path: str, query: str, paths: list[str], kind: str, glob: str = ""
     ) -> int:
         from .search_hints import (
             PROBE_CASE_INSENSITIVE,
@@ -1643,6 +1657,10 @@ class ToolDispatchMixin:
             PROBE_LITERAL,
         )
 
+        kept = self._paths_in_glob(paths, glob)
+        if paths and not kept:
+            return 0
+        paths = kept
         # Same --crlf and query form as the main search, so a probe counts
         # what the main search would find with the one changed option.
         cmd = [rg_path, "--no-config", "--count-matches", "--no-heading", "--color=never"]
@@ -1654,6 +1672,8 @@ class ToolDispatchMixin:
             cmd += ["--hidden", "--no-ignore", "--glob=!.git"]
         elif kind != PROBE_LITERAL:
             return 0
+        if glob:
+            cmd += ["--glob", glob]
         self._append_forbidden_search_globs(cmd)
         tail = ["--"] + [p if p else "." for p in paths]
 
@@ -1678,8 +1698,10 @@ class ToolDispatchMixin:
             p = run(with_query(True))
         return _sum_ripgrep_counts(p.stdout or "")
 
-    def _python_probe_count(self, query: str, paths: list[str], kind: str) -> int:
+    def _python_probe_count(self, query: str, paths: list[str], kind: str, glob: str = "") -> int:
         from .search_hints import PROBE_CASE_INSENSITIVE, PROBE_LITERAL, is_multiline_query
+
+        keeps = _glob_keeps(glob)
 
         multiline = is_multiline_query(query) or _regex_spans_lines(query)
         if kind == PROBE_CASE_INSENSITIVE:
@@ -1702,6 +1724,8 @@ class ToolDispatchMixin:
                 self._absolute_repo_path(path),
                 getattr(self, "state_dir", None),
             ):
+                if glob and not keeps(self._repo_rel(file_path)):
+                    continue
                 found += _count_matches(compiled, file_path, multiline, bool(_CR_IN_QUERY.search(query)))
                 if found >= _PROBE_MATCH_CAP:
                     return found
@@ -2614,6 +2638,8 @@ class ToolDispatchMixin:
         denial = _file_tool_write_denial(act.path, self.config.repo, target_path)
         if denial is not None:
             return False, "path_traversal", denial
+        if os.path.isdir(target_path):
+            return False, "is_directory", f"write_file: path is a directory: {act.path}"
         if not write:
             return True, "success", 0
         # Re-check immediately before the atomic write (TOCTOU with Stop).

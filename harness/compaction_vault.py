@@ -384,6 +384,42 @@ def index_elided_messages(
         return 0
 
 
+def remove_session_from_vault(state_dir: str, session_id: str) -> bool:
+    """Drop the chunks of a deleted session. Raises on a database error."""
+    sid = _safe_session_id(session_id)
+    if not state_dir or not sid or not os.path.exists(_db_path(state_dir)):
+        return False
+    with _SEALED_MEMORY_LOCK:
+        memory = _SEALED_MEMORY.pop((_db_path(state_dir), sid), None)
+        if memory is not None:
+            memory.close()
+    conn = _connect(state_dir)
+    try:
+        # The freed pages get zeros, so the text does not stay in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.execute("DELETE FROM vault_chunks WHERE session_id = ?", (sid,))
+        conn.execute("DELETE FROM sealed_chunks WHERE session_id = ?", (sid,))
+        conn.commit()
+    finally:
+        conn.close()
+    return True
+
+
+def vault_session_ids(state_dir: str) -> List[str]:
+    """Sessions with chunks in the vault. Raises on a database error."""
+    if not state_dir or not os.path.exists(_db_path(state_dir)):
+        return []
+    conn = _connect(state_dir)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT session_id FROM vault_chunks "
+            "UNION SELECT DISTINCT session_id FROM sealed_chunks"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows]
+
+
 def _evict_over_cap(conn: sqlite3.Connection, sid: str) -> List[int]:
     rows = conn.execute(
         "SELECT rowid, length(body) FROM vault_chunks WHERE session_id = ? "
