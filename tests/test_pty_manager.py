@@ -191,6 +191,27 @@ def test_windows_shell_rejects_bogus_comspec(monkeypatch):
     assert notes[0][0] == "pty_manager._windows_shell"
 
 
+@pytestmark_pty
+@pytestmark_unix
+def test_the_shell_does_not_get_the_identity_of_another_terminal(monkeypatch, tmp_path):
+    shell = tmp_path / "shell"
+    shell.write_text("#!/bin/sh\nenv\necho END_OF_ENV\n", encoding="utf-8")
+    shell.chmod(0o755)
+    monkeypatch.setenv("SHELL", str(shell))
+    for name in ("TERM_PROGRAM", "WARP_IS_LOCAL_SHELL_SESSION", "KITTY_WINDOW_ID", "VSCODE_INJECTION"):
+        monkeypatch.setenv(name, "other")
+    monkeypatch.setenv("VSCODE_GIT_IPC_HANDLE", "kept")
+    session = PtySession(cwd=str(tmp_path))
+    try:
+        assert _wait_until(lambda: b"END_OF_ENV" in session.read_since(0)[0], timeout=30)
+        out = session.read_since(0)[0].decode("utf-8", "replace")
+    finally:
+        session.kill()
+    assert "=other" not in out
+    assert "VSCODE_GIT_IPC_HANDLE=kept" in out
+    assert "TERM=xterm-256color" in out and "COLORTERM=truecolor" in out
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Unix SHELL validation")
 def test_unix_shell_rejects_bogus_shell(monkeypatch):
     monkeypatch.setenv("SHELL", "bash")
