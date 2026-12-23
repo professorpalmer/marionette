@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { thoughtLine, thoughtLineSource } from "../lib/thoughtLine";
 
-// The Rune client has the same examples (`thought_fold.rs`).
 describe("thoughtLine", () => {
   it("is the first words of a finished thought, with no list marks", () => {
     expect(thoughtLine("Already seeing issues:\n\n- Sidebar has 14 items\n- Modal", false))
@@ -20,7 +19,7 @@ describe("thoughtLine", () => {
   });
 
   it("takes no list number as the end of a sentence", () => {
-    expect(thoughtLine("The plan has three steps.\n1. Open the settings file\n2. Change the t", true)).toBe("1. Open the settings file");
+    expect(thoughtLine("The plan has three steps.\n1. Open the settings file\n2. Change the t", true)).toBe("Open the settings file");
   });
 
   it("finds the end of a Chinese sentence", () => {
@@ -45,6 +44,8 @@ describe("thoughtLine", () => {
     expect(thoughtLine("I read the file. Now I check the modal. Then the", true)).toBe("Now I check the modal.");
     expect(thoughtLine("I read a.ts and v1.2 first", true)).toBe("");
     expect(thoughtLine("Wait. I", true)).toBe("Wait.");
+    expect(thoughtLine("**1. Analyze the request**", true)).toBe("");
+    expect(thoughtLine("- 1. Open the", true)).toBe("");
     expect(thoughtLine("Look at every screen first.\n\nOk.\n", true)).toBe("Look at every screen first. Ok.");
   });
 });

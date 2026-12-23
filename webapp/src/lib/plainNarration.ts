@@ -1,5 +1,7 @@
-/** A private character that no text uses. */
-const CODE = "\ue000";
+import type { Nodes, Root } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
 
 /** At most `length` characters as a reader counts them: no accent or emoji is cut in half. */
 export function cutText(text: string, length: number): string {
@@ -7,57 +9,87 @@ export function cutText(text: string, length: number): string {
   let end = 0;
   let count = 0;
   for (const { index, segment } of new Intl.Segmenter().segment(text)) {
-    if (count === length) break;
+    if (count >= length) break;
     count += 1;
     end = index + segment.length;
   }
   return text.slice(0, end);
 }
 
+/** The Markdown tree of a text, by the same parser as the chat (`react-markdown`). */
+function parse(source: string): Root {
+  return fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+}
+
+/** Two bold titles with nothing between them (Codex) are two titles. */
+const split = (text: string) => String(text || "").replace(/\r\n/g, "\n").replace(/(?<=[^\s*])\*{4}(?=[^\s*])/g, "** **");
+
+const start = (node: Nodes) => node.position?.start.offset ?? 0;
+const end = (node: Nodes) => node.position?.end.offset ?? 0;
+
 /**
- * One line with no inline Markdown marks. A mark opens before a word and closes
- * after one, as in Markdown, so math and names stay as they are: `2 * 3 * 4`,
- * `2**3`, `my__var__name`, `__init__`.
+ * Markdown reads these as bold or italic. In a thought they are math
+ * (`x**2 + y**2`, `2*3*4`) and names (`__init__`), so they stay.
  */
-export function plainInline(line: string): string {
-  // Code keeps each character (`**kwargs`): one mark stands for it until the end.
-  const code: string[] = [];
-  return line
-    .replaceAll(CODE, "")
-    // A span closes with as many backticks as it opens with: ``a ` b``.
-    .replace(/(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g, (_span, _ticks, text: string) => {
-      code.push(/^ .*[^ ].* $/.test(text) ? text.slice(1, -1) : text);
-      return CODE;
-    })
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/(?<!\w)\*\*(?=\S)([^*]+)(?<=\S)\*\*(?!\w)/g, "$1")
-    // One word between double underscores is a name far more often than bold.
-    .replace(/(?<!\w)__(?=\S)([^_]*\s[^_]*)(?<=\S)__(?!\w)/g, "$1")
-    .replace(/~~([^~]+)~~/g, "$1")
-    .replace(/(^|[\s(])\*(?=\S)([^*\n]+)(?<=\S)\*(?=[\s).,!?:;]|$)/g, "$1$2")
-    // A bold mark with no partner goes away (a line that still streams). Between
-    // two words or two spaces it is math.
-    .replace(/\*{2,}/g, (mark, at: number, all: string) => {
-      const before = all[at - 1] ?? "";
-      const after = all[at + 2] ?? "";
-      const math = (/[\w)]/.test(before) && /[\w(+\-.]/.test(after)) || (/\s/.test(before) && /\s/.test(after));
-      return mark.length === 2 && math ? mark : "";
-    })
-    .replaceAll(CODE, () => code.shift() ?? "");
+function isPlain(node: Nodes, source: string): boolean {
+  return (node.type === "strong" || node.type === "emphasis")
+    && (/\w/.test(source[start(node) - 1] ?? "") || /^__\w+__$/.test(source.slice(start(node), end(node))));
+}
+
+/** The words of one node, with no marks. */
+function words(node: Nodes, source: string): string {
+  if (node.type === "image") return node.alt ?? "";
+  if (node.type === "break") return "\n";
+  if (isPlain(node, source)) return source.slice(start(node), end(node));
+  if ("children" in node) return node.children.map((child) => words(child, source)).join(node.type === "tableRow" ? " " : "");
+  return "value" in node ? node.value : "";
+}
+
+/** The words of each paragraph, title, code block and table row, in order. */
+export function plainBlocks(text: string): string[] {
+  const source = split(text);
+  const blocks: string[] = [];
+  const walk = (node: Nodes) => {
+    if (["root", "list", "listItem", "blockquote", "table"].includes(node.type) && "children" in node) {
+      node.children.forEach(walk);
+      return;
+    }
+    // A bullet character is a list mark that Markdown does not know.
+    const block = words(node, source).replace(/^\s*\u2022[ \t]*/gm, "").trim();
+    if (block) blocks.push(block);
+  };
+  walk(parse(source));
+  return blocks;
 }
 
 /**
- * Shared plain-text path for expanded Thought bodies and folded plan/progress
- * narration. Removes Markdown presentation markers while preserving line breaks
- * and ordinary text.
+ * Plain text for the body of an open thought and for folded plan narration: no
+ * bold, italic, strike, link, image or title marks. Every other character stays.
+ * `keepCode` leaves the backticks for a text that Markdown draws.
  */
-export function normalizePlainTextNarration(text: string): string {
-  return String(text || "")
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => plainInline(line.replace(/^#{1,6}\s+/, "")).replace(/[ \t]+$/g, ""))
-    .join("\n")
+export function normalizePlainTextNarration(text: string, keepCode = false): string {
+  const source = split(text);
+  let out = "";
+  let at = 0;
+  const drop = (from: number, to: number, instead = "") => {
+    out += source.slice(at, from) + instead;
+    at = to;
+  };
+  const walk = (node: Nodes) => {
+    if (node.type === "image") drop(start(node), end(node), node.alt ?? "");
+    else if (node.type === "inlineCode" && !keepCode) drop(start(node), end(node), node.value);
+    if (!("children" in node)) return;
+    const marked = ["strong", "emphasis", "delete", "link", "heading"].includes(node.type)
+      && !isPlain(node, source);
+    const first = node.children[0];
+    const last = node.children[node.children.length - 1];
+    if (marked && first) drop(start(node), start(first));
+    node.children.forEach(walk);
+    if (marked && last) drop(end(last), end(node));
+  };
+  walk(parse(source));
+  return (out + source.slice(at))
+    .replace(/[ \t]+$/gm, "")
     .replace(/^\n+/, "")
     .replace(/\n+$/, "");
 }

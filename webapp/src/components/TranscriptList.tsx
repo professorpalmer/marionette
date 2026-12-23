@@ -113,7 +113,7 @@ import {
   FEED_UNPIN_BUBBLE_EVENT,
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
-import { cutText, normalizePlainTextNarration, plainInline } from "../lib/plainNarration";
+import { cutText, normalizePlainTextNarration } from "../lib/plainNarration";
 import { thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
@@ -3330,7 +3330,7 @@ function SwarmDoneFold({
  */
 export function normalizeReasoningPreview(text: string, maxLen = 160): string {
   const first = String(text || "").trim().split("\n", 1)[0] || "";
-  const cleaned = plainInline(first.replace(/^#{1,6}\s+/, "")).replace(/\s+/g, " ").trim();
+  const cleaned = normalizePlainTextNarration(first).replace(/\s+/g, " ").trim();
   return cutText(cleaned, maxLen).trimEnd();
 }
 
@@ -3391,7 +3391,7 @@ function ThinkingBlock({
     <div className="flex items-start gap-2 w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
       {expanded ? (
         <div key="text" className="flex-1 min-w-0 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
-          <Markdown text={normalizePlainTextNarration(text)} />
+          <Markdown text={normalizePlainTextNarration(text, true)} />
         </div>
       ) : null}
       <button

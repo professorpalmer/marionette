@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cutText, normalizePlainTextNarration, plainInline } from "../lib/plainNarration";
+import { cutText, normalizePlainTextNarration, plainBlocks } from "../lib/plainNarration";
 
-// The Rune client has the same examples (`thought_fold.rs`).
-describe("plainInline", () => {
+describe("plain narration", () => {
   it.each([
     ["**Plan:** read `a.py` and [the doc](x.md)", "Plan: read a.py and the doc"],
     ["an *emphasis* here, a*b*c stays", "an emphasis here, a*b*c stays"],
-    ["***both*** and **one****two**", "both and onetwo"],
-    ["**Still streams", "Still streams"],
-    ["it ends **", "it ends "],
+    ["***both*** and **one****two**", "both and one two"],
+    ["**Still streams", "**Still streams"],
+    ["see [a](https://x.y/a_(b)) now", "see a now"],
+    ['he said "*hi*" loudly', 'he said "hi" loudly'],
+    ["compute `x`**2 now", "compute x**2 now"],
+    ["x**2 + y**2 and 2**-1", "x**2 + y**2 and 2**-1"],
     ["compute 2 * 3 * 4 now", "compute 2 * 3 * 4 now"],
     ["compute 2**3 and 4 ** 5 here", "compute 2**3 and 4 ** 5 here"],
     ["2**3 and 4**5", "2**3 and 4**5"],
@@ -21,12 +23,21 @@ describe("plainInline", () => {
     ["__two words__ and ~~old~~", "two words and old"],
     ["\u5148**\u68c0\u67e5**\u6587\u4ef6", "\u5148\u68c0\u67e5\u6587\u4ef6"],
   ])("%s", (line, plain) => {
-    expect(plainInline(line)).toBe(plain);
+    expect(normalizePlainTextNarration(line)).toBe(plain);
   });
 
   it("keeps the lines and drops the headings and the blank ends", () => {
     expect(normalizePlainTextNarration("\n## Plan:\r\n**Read** it.  \n\n")).toBe("Plan:\nRead it.");
     expect(normalizePlainTextNarration("`# comment` explains")).toBe("# comment explains");
+  });
+
+  it("leaves code spans for a text that Markdown draws", () => {
+    expect(normalizePlainTextNarration("**Read** `a**b`", true)).toBe("Read `a**b`");
+  });
+
+  it("gives the words of each block", () => {
+    expect(plainBlocks("# Title\n\n1. Open *it*\n2. Shut\n\n> quote\n\n---\n\n| a | b |\n| - | - |\n| c | d |\n\n```py\nrun()\n```"))
+      .toEqual(["Title", "Open it", "Shut", "quote", "a b", "c d", "run()"]);
   });
 
   it("cuts by whole characters", () => {
