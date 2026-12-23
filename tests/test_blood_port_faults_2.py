@@ -590,3 +590,81 @@ def test_a_folder_is_no_image(tmp_path):
         assert _validate_upload_images([str(folder)], str(tmp_path))[1][0] == 400
     image = str(tmp_path / "a.png")
     assert _validate_upload_images([image], str(tmp_path)) == ([image], None)
+
+
+# --- checkpoints in a large folder ----------------------------------------
+
+def _files(store, checkpoint):
+    names = store._git_names("ls-tree", "-r", "-z", "--name-only", checkpoint)
+    return {name: store._git_names("show", f"{checkpoint}:{name}")[0] for name in names}
+
+
+def test_a_checkpoint_does_not_read_unchanged_files_again(store, monkeypatch):
+    _write(store, "a.txt", "one")
+    _git(store.repo, "add", ".")
+    _git(store.repo, "commit", "-m", "one")
+    seen = []
+    real = subprocess.run
+
+    def run(cmd, **k):
+        if "add" in cmd:
+            index = k["env"]["GIT_INDEX_FILE"]
+            seen.append(real(["git", "ls-files", "-z"], cwd=store.repo, env=k["env"], capture_output=True).stdout)
+            assert os.stat(index).st_mtime_ns == os.stat(os.path.join(store.repo, ".git", "index")).st_mtime_ns
+        return real(cmd, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert store.snapshot("a", "test")
+    assert b"a.txt" in seen[0]
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_checkpoint_has_the_text_of_a_file_that_git_was_told_to_ignore(store, flag):
+    _write(store, "a.txt", "one")
+    _write(store, "sub/b.txt", "one")
+    _git(store.repo, "add", ".")
+    _git(store.repo, "commit", "-m", "one")
+    _git(store.repo, "update-index", flag, "a.txt", "sub/b.txt")
+    _write(store, "a.txt", "two two")
+    _write(store, "sub/b.txt", "two two")
+    before = subprocess.run(["git", "ls-files", "-v"], cwd=store.repo, capture_output=True).stdout
+    assert _files(store, store.snapshot("a", "test")) == {"a.txt": "two two", "sub/b.txt": "two two"}
+    assert subprocess.run(["git", "ls-files", "-v"], cwd=store.repo, capture_output=True).stdout == before
+
+
+def test_a_checkpoint_during_a_merge_conflict_has_the_file_on_disk(store):
+    _write(store, "a.txt", "one\n")
+    _git(store.repo, "add", ".")
+    _git(store.repo, "commit", "-m", "one")
+    _git(store.repo, "checkout", "-b", "other")
+    _write(store, "a.txt", "two\n")
+    _git(store.repo, "commit", "-am", "two")
+    _git(store.repo, "checkout", "-")
+    _write(store, "a.txt", "three\n")
+    _git(store.repo, "commit", "-am", "three")
+    subprocess.run(["git", "merge", "other"], cwd=store.repo, capture_output=True)
+    text = open(os.path.join(store.repo, "a.txt"), encoding="utf-8").read()
+    assert "<<<<" in text
+    assert _files(store, store.snapshot("a", "test"))["a.txt"].replace("\r", "") == text.replace("\r", "")
+
+
+def test_a_folder_that_is_too_slow_does_not_stop_each_edit(store, monkeypatch):
+    real, calls = subprocess.run, []
+
+    def run(cmd, **k):
+        if "add" in cmd:
+            calls.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 30)
+        return real(cmd, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert store.snapshot("a", "write_file", user_ordinal=1) is None
+    assert store.snapshot("a", "write_file", user_ordinal=1) is None
+    assert len(calls) == 1
+    # A checkpoint that the user asks for tries again.
+    assert store.snapshot("a", "manual") is None
+    assert len(calls) == 2
+
+
+def test_the_hunks_of_a_checkpoint_store_go_beside_its_checkpoints(store):
+    assert store.hunk_tracker()._meta_file.parent == store._meta_dir

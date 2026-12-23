@@ -215,8 +215,7 @@ class CheckpointHunkTracker:
             if self._sealed:
                 self._meta_file = Path(session_files.sealed_data_path(sid, f"{store._repo_hash}_hunks.json"))
             else:
-                meta_dir = Path.home() / ".pmharness" / "checkpoints"
-                self._meta_file = meta_dir / f"{store._repo_hash}_{sid}_hunks.json"
+                self._meta_file = store._meta_dir / f"{store._repo_hash}_{sid}_hunks.json"
 
     def _default_state(self) -> dict[str, Any]:
         return {
