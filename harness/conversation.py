@@ -31,6 +31,7 @@ Events yielded (for GUI/CLI):
 """
 
 import codecs
+import contextlib
 import copy
 import json
 import os
@@ -3975,6 +3976,10 @@ class ConversationalSession(
     def cancel(self) -> None:
         """Signal any in-flight run_auto/send to stop at the next checkpoint."""
         self._cancel.set()
+        # The flag comes first: a provider call that starts now reads it.
+        request = getattr(self, "_provider_abort", None)
+        if request is not None:
+            request.abort()
         from .cache_keep_warm import stop_runner_cache
         stop_runner_cache(self, reason="Stopped with the session.", close=False)
         # interrupt()/_cancel: best-effort -- on interrupt, set a flag so completed-but-unfolded
@@ -4994,14 +4999,20 @@ class ConversationalSession(
             from .input_receipts import session_input_store
             input_id = session_input_store(self).admit(objective, images=images,
                 upload_root=getattr(self, '_input_upload_root', None))['id']
+        from .turn_end import note_turn_end
+        rows_before = len(self._display_transcript)
         self._auto_mode = True
         try:
-            yield from self._run_auto_inner(
+            with contextlib.closing(self._run_auto_inner(
                 objective, budget,
                 require_codegraph=require_codegraph,
                 analysis_mode=analysis_mode,
                 images=images, input_id=input_id, handoff_token=handoff_token,
-            )
+            )) as events:
+                for ev in events:
+                    if ev.kind == "auto_halt":
+                        note_turn_end(self, ev.kind, ev.data, rows_before)
+                    yield ev
         finally:
             self._auto_mode = False
             # Drop the governing budget so the next interactive/supervised
@@ -5098,7 +5109,7 @@ class ConversationalSession(
                         last_cycle_message = _msg
                 if ev.kind == "action_result" and not ev.data.get("error"):
                     _akind = (ev.data.get("kind") or "").strip().lower()
-                    if _akind in _swarm_budget_kinds:
+                    if _akind in _swarm_budget_kinds and "cached" not in (ev.data.get("types") or []):
                         budget.add_swarm()
                     # Leaf tool progress (reads/searches) counts as activity so
                     # the idle stall does not fire mid-investigation.
@@ -5108,9 +5119,14 @@ class ConversationalSession(
                     # Errors cannot establish completion. The idle governor still
                     # bounds repeated failures when the pilot cannot recover.
                     turn_had_retryable_error = True
-                yield ev
                 if ev.kind == "assistant_done":
+                    # The end of one round. The run ends with auto_halt, so a
+                    # client must keep the turn (and its Stop) open.
+                    if not self._cancel.is_set():
+                        ev.data["terminal"] = False
+                    yield ev
                     break
+                yield ev
                 # CHECK THE CEILING MID-STREAM: a never-stopping pilot fires swarms
                 # inside one send() call; without this the governor only catches it
                 # between cycles and burns the whole inner budget first.

@@ -199,6 +199,37 @@ def check_exit_known(command: str) -> bool:
     return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
+def _substitution_end(text: str, start: int) -> int:
+    """The index after the `$(...)` or the backtick text that starts at `start`. One substitution can hold others,
+    each with its own quotes."""
+    backtick = text[start] == "`"
+    i = start + (1 if backtick else 2)
+    depth, quote = 1, ""
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 2
+            continue
+        if backtick:
+            if ch == "`":
+                return i + 1
+        elif quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "`" or text.startswith("$(", i):
+            i = _substitution_end(text, i)
+            continue
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "()":
+            depth += 1 if ch == "(" else -1
+            if not depth:
+                return i + 1
+        i += 1
+    return len(text)
+
+
 def _tokens(text: str) -> List[str]:
     """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
     word). A backslash outside quotes stays, so a Windows path keeps its parts."""
@@ -214,6 +245,11 @@ def _tokens(text: str) -> List[str]:
                 quote = ""
             else:
                 word.append(ch)
+        elif ch == "`" or text.startswith("$(", i):
+            end = _substitution_end(text, i)
+            word.append(text[i:end])
+            i = end
+            continue
         elif quote == '"':
             if ch == '"':
                 quote = ""
@@ -405,7 +441,7 @@ class ExecReport:
                     "check": is_check_command(preview),
                     "exit_known": check_exit_known(preview),
                 })
-        if data.get("error"):
+        if data.get("error") or data.get("no_op") or "cached" in (data.get("types") or []):
             return
         edit = tool in EDIT_KINDS or (
             "file" in (data.get("types") or []) and bool(data.get("path"))

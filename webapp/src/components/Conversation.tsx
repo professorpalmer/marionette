@@ -3061,7 +3061,7 @@ export default function Conversation({
       });
       const frames = replay && !replay.missed && replay.ok !== false ? replay.events || [] : [];
       if (streamSessionIdRef.current !== sid) return false;
-      if (!frames.some((f) => isTerminalStreamKind(f.kind))) return false;
+      if (!frames.some((f) => isTerminalStreamKind(f.kind, f.data))) return false;
       for (const frame of frames) {
         recordPrimaryStreamFrame({ lastAppliedRingCursorRef, ringGenerationRef }, frame);
         applyStreamEventRef.current(chatFrameToStreamEvent(frame));

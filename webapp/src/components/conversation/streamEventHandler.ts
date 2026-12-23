@@ -678,6 +678,13 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         setItems((p) => appendQueuedPromptUserBubble(p, d.text, qImgs, typeof d.literal === "string" ? d.literal : ""));
       }
       refreshQueue();
+    } else if (ev.kind === "assistant_done" && d.terminal === false) {
+      // The end of one Autopilot round. The run goes on until auto_halt, so
+      // the turn and its Stop button stay.
+      flushTypewriter();
+      setItems((p) => hoistCardsBeforeTrailingFinals(sealOpenStreamSurfaces(p)));
+      fetchContextUsage();
+      requestUsageRefresh();
     } else if (ev.kind === "assistant_done") {
       // Interrupt/error already sealed this turn. A later assistant_done
       // (often stop_cause=natural) must not flip Done over Stopped/Continue.

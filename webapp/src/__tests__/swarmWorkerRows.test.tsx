@@ -123,5 +123,7 @@ describe("workerLastAction", () => {
     const routing = [art({ type: "ROUTING", headline: "routed to x" })];
     expect(workerLastAction(task, "running", routing)).toBe("Do X");
     expect(workerLastAction(task, "complete", routing)).toBe("");
+    // Puppetmaster ends a stopped task as "skipped".
+    expect(workerLastAction(task, "skipped", routing)).toBe("");
   });
 });

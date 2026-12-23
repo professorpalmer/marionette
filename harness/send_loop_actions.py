@@ -305,7 +305,9 @@ def _execute_turn_actions(
         # count it as activity so the autonomous loop does not mistake it for "done".
         if is_invalid_action(act):
             err = act.content or f"invalid tool call '{act.tool}'"
-            yield ConvEvent("action_result", {"id": aid, "error": err})
+            yield ConvEvent("action_result", {
+                "id": aid, "kind": str(act.tool or "tool"), "goal": "", "error": err,
+            })
             session._append_action_result(act, aid, err, is_native, ok=False)
             turn_had_invalid = True  # noqa: F841 — preserved from former inline block
             continue
@@ -338,6 +340,8 @@ def _execute_turn_actions(
                     if _note_started is not None:
                         _note_started(_tcid)
         act_goal = action_display_goal(act)
+        # A refused or replayed call has no action_start, so its result names it.
+        refused_call = {"id": aid, "kind": act.kind, "goal": act_goal or ""}
 
         # run_implement / run_parallel emit their own action_start after
         # engine selection (includes mode=agentic|native). Emitting here
@@ -429,7 +433,7 @@ def _execute_turn_actions(
                     "pilot_guards",
                     msg=f"{restart_verdict.reason} suppressed {act.kind}: {restart_verdict.message[:200]}",
                 )
-                yield ConvEvent("action_result", {"id": aid, "error": restart_verdict.message})
+                yield ConvEvent("action_result", {**refused_call, "error": restart_verdict.message})
                 session._append_action_result(act, aid, restart_verdict.message, is_native, ok=False)
                 continue
 
@@ -442,14 +446,14 @@ def _execute_turn_actions(
                     "pilot_guards",
                     msg=f"{cli_verdict.reason} suppressed {act.kind}: {cli_verdict.message[:200]}",
                 )
-                yield ConvEvent("action_result", {"id": aid, "error": cli_verdict.message})
+                yield ConvEvent("action_result", {**refused_call, "error": cli_verdict.message})
                 session._append_action_result(act, aid, cli_verdict.message, is_native, ok=False)
                 continue
 
         answer_key = answer_key_refusal(act)
         if answer_key:
             _diag_note("pilot_guards", msg=f"answer_key suppressed {act.kind}")
-            yield ConvEvent("action_result", {"id": aid, "error": answer_key})
+            yield ConvEvent("action_result", {**refused_call, "error": answer_key})
             session._append_action_result(act, aid, answer_key, is_native, ok=False)
             continue
 
@@ -467,7 +471,7 @@ def _execute_turn_actions(
                         else "cached repeat of identical call"
                     )
                     yield ConvEvent("action_result", {
-                        "id": aid,
+                        **refused_call,
                         "num": 1,
                         "types": ["cached"],
                         "adapter": "local",
@@ -480,7 +484,7 @@ def _execute_turn_actions(
                     "pilot_guards",
                     msg=f"{guard_verdict.reason} suppressed {act.kind}: {guard_verdict.message[:200]}",
                 )
-                yield ConvEvent("action_result", {"id": aid, "error": guard_verdict.message})
+                yield ConvEvent("action_result", {**refused_call, "error": guard_verdict.message})
                 session._append_action_result(act, aid, guard_verdict.message, is_native, ok=False)
                 continue
             if idx not in guard_recorded_indices:
@@ -501,7 +505,7 @@ def _execute_turn_actions(
                             else "cached repeat of identical call"
                         )
                         yield ConvEvent("action_result", {
-                            "id": aid,
+                            **refused_call,
                             "num": 1,
                             "types": ["cached"],
                             "adapter": "local",
@@ -516,7 +520,7 @@ def _execute_turn_actions(
                         "pilot_guards",
                         msg=f"{guard_verdict.reason} suppressed {act.kind}: {guard_verdict.message[:200]}",
                     )
-                    yield ConvEvent("action_result", {"id": aid, "error": guard_verdict.message})
+                    yield ConvEvent("action_result", {**refused_call, "error": guard_verdict.message})
                     session._append_action_result(act, aid, guard_verdict.message, is_native, ok=False)
                     continue
                 record_action_execution(guard_state, act.kind, act)

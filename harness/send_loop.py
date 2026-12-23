@@ -80,6 +80,7 @@ from .send_loop_phases import (
     resolve_emit_say_texts,
     StreamFaultWaits,
     run_auto_verify,
+    yield_dispatch_failure,
     yield_session_interrupted,
 )
 from .terminal_cause import (
@@ -400,6 +401,7 @@ _CORRECTION_RE = re.compile(
 )
 _NOTHING_WRONG_RE = re.compile(
     r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
+    r"(?:(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
@@ -480,6 +482,7 @@ class SendLoopMixin:
             return None
 
         existing = None
+        card_id = call_id
         turn_start = self._current_turn_display_start(display)
         for row in display[turn_start:]:
             if not isinstance(row, dict) or row.get("type") != "card":
@@ -487,6 +490,10 @@ class SendLoopMixin:
             row_call = str(row.get("call_id") or "").strip()
             row_id = str(row.get("id") or "").strip()
             if row_call == call_id or row_id == call_id or row_id == f"tool-prep:{call_id}":
+                if not status and row.get("result") is not None:
+                    # A host hint for a call id that a finished call had before.
+                    card_id = f"tool-prep:{call_id}"
+                    continue
                 existing = row
                 break
 
@@ -509,7 +516,7 @@ class SendLoopMixin:
 
         card = {
             "type": "card",
-            "id": call_id,
+            "id": card_id,
             "kind": kind,
             "goal": goal,
             "call_id": call_id,
@@ -719,6 +726,8 @@ class SendLoopMixin:
         turn_native_prep_cards: dict = {}
         native_prep_settled_at_done = False
         turn_error = ""
+        from .turn_end import note_turn_end
+        rows_before = len(self._display_transcript)
         try:
             import time
             action_starts = {}
@@ -768,6 +777,10 @@ class SendLoopMixin:
                                     continue
                                 row_call = str(row.get("call_id") or "").strip()
                                 row_id = str(row.get("id") or "").strip()
+                                if row.get("result") is not None and row_id != aid:
+                                    # Some models give one call id to more than
+                                    # one call. A finished row is an older call.
+                                    continue
                                 if (
                                     row_call == call_id
                                     or row_id == call_id
@@ -898,6 +911,11 @@ class SendLoopMixin:
                             "trigger": str(ev.data.get("trigger") or ""),
                         })
 
+                if ev.kind in ("error", "interrupted") or (
+                    # An Autopilot run ends with auto_halt, not with a round.
+                    ev.kind == "assistant_done" and (not self._auto_mode or self._cancel.is_set())
+                ):
+                    note_turn_end(self, ev.kind, ev.data, rows_before)
                 if ev.kind == "error":
                     turn_error = str((ev.data or {}).get("error") or "")[:200]
                 if ev.kind == "assistant_done":
@@ -1418,14 +1436,18 @@ class SendLoopMixin:
                     )
                 else:
                     self._history.append({"role": "user", "content": history_content})
+                # Autopilot writes the prompt of each round after the first one.
+                own_prompt = getattr(self, "_auto_mode", False) and not input_id
                 # Compaction pins rows the human typed, not injected user rows.
-                self._history[-1]["_user_request"] = True
+                if not own_prompt:
+                    self._history[-1]["_user_request"] = True
                 if input_id:
                     ids = self._history[-1].setdefault('input_ids', [])
                     if input_id not in ids:
                         ids.append(input_id)
                 from .input_receipts import user_display_row
-                self._display_transcript.append(user_display_row(self, sent_message, input_id))
+                if not own_prompt:
+                    self._display_transcript.append(user_display_row(self, sent_message, input_id))
                 if input_id:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):
@@ -1673,6 +1695,7 @@ class SendLoopMixin:
 
             resp = None
             self._streamed_prose = ""  # reset per step; set if this step streams
+            self._shown_prose = []
             step_display_start = len(self._display_transcript)
             fault_waits = StreamFaultWaits()
             for attempt in fault_waits.attempts(OVERFLOW_RETRY_MAX_ATTEMPTS):
@@ -1758,25 +1781,19 @@ class SendLoopMixin:
                     self._streamed_prose = streamed_prose
                     step_emitted_user_prose = bool(streamed_prose.strip())
                 except Exception as e:
-                    # Humanize + redact — never stream raw exception/provider
-                    # bodies (may contain URL tokens or key fragments).
                     record_provider_dispatch_error_receipt(
                         self, timing, provider_step=step, provider_attempt=attempt,
                     )
                     if self._cancel.is_set():
-                        yield from yield_session_interrupted(self)
+                        yield from yield_session_interrupted(self, step_display_start)
                         return
                     if (yield from iter_stream_fault_retry(
                             self, e, attempt, OVERFLOW_RETRY_MAX_ATTEMPTS, fault_waits)):
                         if self._cancel.is_set():
-                            yield from yield_session_interrupted(self)
+                            yield from yield_session_interrupted(self, step_display_start)
                             return
                         continue
-                    try:
-                        msg = self._humanize_pilot_error(str(e))
-                    except Exception:
-                        msg = "pilot: transport failed. Try again."
-                    yield ConvEvent("error", {"error": msg})
+                    yield from yield_dispatch_failure(self, e, step_display_start)
                     return
                 finally:
                     if not append_only:
@@ -1805,6 +1822,7 @@ class SendLoopMixin:
                 swarms=swarms,
                 turn_prose=turn_prose,
                 turn_findings=turn_findings,
+                step_display_start=step_display_start,
             )
             if blocked:
                 return

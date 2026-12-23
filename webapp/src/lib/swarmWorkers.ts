@@ -16,7 +16,10 @@ export type SwarmWorkerRow = {
 };
 
 const ACTION_MAX = 120;
-const FINISHED = new Set(["complete", "completed", "done", "failed", "error", "cancelled", "canceled", "interrupted", "partial"]);
+const FINISHED = new Set([
+  "complete", "completed", "done", "failed", "error", "cancelled", "canceled", "interrupted", "partial",
+  "skipped", "timeout", "timed_out", "truncated", "stalled",
+]);
 
 function oneLine(text: string): string {
   const line = text.split("\n").map((l) => l.trim()).find(Boolean) || "";

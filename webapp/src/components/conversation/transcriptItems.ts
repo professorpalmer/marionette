@@ -18,9 +18,10 @@ import {
   MAX_ACTION_ID_CHARS,
   MAX_ACTION_KIND_CHARS,
   normalizeNestedActionStatus,
+  terminalOutcomeFromJobStatus,
 } from "./nestedActionBounds";
 import { hoistCardsBeforeTrailingFinals } from "./thinkingToolPrep";
-import { suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
+import { settleFromStoredEnd, suppressUnspecifiedDirtyFinish } from "../../lib/turnTerminal";
 import { hasLayoutMarks } from "../../lib/quotedInput";
 
 /** Same SHA-256 hex gate as SSE ``appendCommandApproval`` (streamApply). */
@@ -434,11 +435,7 @@ export function transcriptResponseToItems(res: {
             || Boolean((m.result as { error?: unknown } | null)?.error)
           );
         const settleOutcome: "complete" | "failed" =
-          parentStatus === "failed"
-          || parentStatus === "error"
-          || parentStatus === "cancelled"
-          || parentStatus === "canceled"
-          || parentStatus === "interrupted"
+          terminalOutcomeFromJobStatus(parentStatus) !== "complete"
           || Boolean((m.result as { error?: unknown } | null)?.error)
             ? "failed"
             : "complete";
@@ -620,6 +617,17 @@ export function transcriptResponseToItems(res: {
           kind: "thinking" as const,
           text,
           duration_ms: typeof m.duration_ms === "number" ? m.duration_ms : null,
+        }];
+      } else if (m.type === "turn_terminal" && m.end) {
+        const settle = settleFromStoredEnd(String(m.end), m.data);
+        const text = String(settle.explanation || "").trim();
+        if (!text || suppressUnspecifiedDirtyFinish(settle.cause, text)) return [];
+        return [{
+          kind: "turn_terminal" as const,
+          id: String(m.id || "end"),
+          cause: settle.cause,
+          state: settle.lifecycle,
+          text,
         }];
       } else if (m.type === "turn_terminal") {
         const text = String(m.text || "").trim();
@@ -893,12 +901,18 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
     ));
   }
   const remoteByCardId = new Map<string, Extract<Item, { kind: "card" }>>();
+  const remoteTextById = new Map<string, string>();
   for (const it of remote) {
+    if (it.kind === "msg" && it.msg.id) remoteTextById.set(it.msg.id, it.msg.text);
     if (it.kind === "card" && it.card.id) {
       remoteByCardId.set(String(it.card.id), it);
     }
   }
   const merged = local.map((it) => {
+    if (it.kind === "msg" && it.msg.id && !it.msg.streaming) {
+      const text = remoteTextById.get(it.msg.id) || "";
+      return text.length > it.msg.text.length ? { ...it, msg: { ...it.msg, text } } : it;
+    }
     if (it.kind !== "card" || !it.card.id) return it;
     const rem = remoteByCardId.get(String(it.card.id));
     if (!rem) return it;
@@ -957,9 +971,11 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
       .filter((it) => it.kind === "card" && it.card.id)
       .map((it) => String((it as Extract<Item, { kind: "card" }>).card.id)),
   );
+  // A local card that the remote knows by its id is not another remote card
+  // with the same call id: some models give one call id to several calls.
   const localCallIds = new Set(
     withSlots
-      .filter((it) => it.kind === "card")
+      .filter((it) => it.kind === "card" && !remoteByCardId.has(String(it.card.id)))
       .map((it) => String((it as Extract<Item, { kind: "card" }>).card.call_id || "").trim())
       .filter(Boolean),
   );
@@ -973,7 +989,6 @@ export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
     const insertAt = insertIndexForRemoteCard(withSlots, remote, remIdx);
     withSlots.splice(insertAt, 0, it);
     localIds.add(remId);
-    if (remCall) localCallIds.add(remCall);
   }
 
   // Prefer-local keeps extra tool cards, but remote swarm_result / swarm_pending

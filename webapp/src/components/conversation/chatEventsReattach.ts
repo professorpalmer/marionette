@@ -482,6 +482,10 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
     });
     const prevGen = ringGenerationRef.current;
     ringGenerationRef.current = ringGenerationAfterReplayMiss(replay, prevGen);
+    // A cursor counts inside one generation only.
+    if (ringGenerationRef.current != null && ringGenerationRef.current !== prevGen) {
+      lastAppliedRingCursorRef.current = 0;
+    }
     if (shouldHydrateTranscriptOnReplayMiss(replay)) {
       await hydrateDurableTranscript();
     }
@@ -537,7 +541,6 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
       // them again streams the turn over the loaded rows for a moment.
       const transcriptRing = generationFloor != null ? transcriptRingRef?.current ?? null : null;
       const settledThrough = transcriptSettledThrough(events, transcriptRing);
-      let sawTerminal = false;
       let wantRetry = false;
       // A run of reasoning deltas paints as one chunk. On a replay from the
       // start, a chunk that a sealed Thought of the hydrated turn holds is skipped.
@@ -570,7 +573,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         }
         if (ev.kind === "stream") {
           const frame = isPlainRecord(ev.data) ? ev.data : {};
-          const terminal = isTerminalStreamKind(String(frame.kind || ""));
+          const terminal = isTerminalStreamKind(String(frame.kind || ""), frame.data);
           // The durable cursor is the recovery path when a live SSE remains open
           // but misses its terminal frame. Ignore duplicate progress, not an
           // authoritative terminal the live path has not settled.
@@ -602,14 +605,12 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
             ringGeneration != null && ringGeneration === transcriptRing?.generation
             && ringCursor != null && ringCursor <= settledThrough
           ) {
-            if (terminal) sawTerminal = true;
             continue;
           }
           const streamEvent = storeStreamToStreamEvent(frame);
           if (thoughtRun.add(streamEvent, ringGeneration)) continue;
           thoughtRun.flush();
           applyStreamEventRef.current(streamEvent);
-          if (terminal) sawTerminal = true;
         }
       }
       thoughtRun.flush();
@@ -625,7 +626,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         return pullChatEvents(true);
       }
 
-      if (sawTerminal || storeBatchSawTerminal(events)) {
+      if (storeBatchSawTerminal(events)) {
         flushTypewriterRef.current();
         detachedBusyRef.current = false;
         maybeRunQueuedResumeRef.current();
@@ -857,7 +858,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         openBackendTurn(positiveGeneration(ev.generation));
         applyStreamEventRef.current(chatFrameToStreamEvent(ev));
         recordPrimaryStreamFrame({ lastAppliedRingCursorRef, ringGenerationRef }, ev);
-        if (isTerminalStreamKind(kind)) {
+        if (isTerminalStreamKind(kind, ev.data)) {
           sawTerminal = true;
           settled = true;
           settleLiveTerminal();

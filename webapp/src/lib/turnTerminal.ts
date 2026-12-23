@@ -1,3 +1,4 @@
+import { autoHaltPresentation } from "./autoReceipts";
 import { inputFailureMessage } from "./inputFailure";
 
 /**
@@ -520,6 +521,17 @@ export function settleFromStreamError(
 
 /** Full-auto halt is never a silent success; lifecycle must leave `running`. */
 export function settleFromAutoHalt(reason?: unknown): TurnSettle {
+  // The halt row says "Full-auto finished". No second row calls it incomplete.
+  if (autoHaltPresentation(String(reason || "")).metObjective) {
+    return {
+      kind: "settle",
+      lifecycle: TURN_SETTLED_COMPLETE,
+      cause: CAUSE_NATURAL,
+      status: "done",
+      turnOpen: false,
+      explanation: "",
+    };
+  }
   let cause = canonicalizeTerminalCause(reason);
   if (isNaturalStopCause(cause) || cause === CAUSE_UNSPECIFIED) {
     cause = CAUSE_INCOMPLETE;
@@ -532,6 +544,19 @@ export function settleFromAutoHalt(reason?: unknown): TurnSettle {
     turnOpen: false,
     explanation: terminalCauseCopy(cause),
   };
+}
+
+/** The settle of a stored `turn_terminal` row: it keeps the end frame of its turn. */
+export function settleFromStoredEnd(end: string, data?: Record<string, unknown>): TurnSettle {
+  const d = data || {};
+  if (end === "error") return settleFromStreamError(d, d.terminal_cause);
+  if (end === "interrupted") return settleFromInterrupted();
+  if (end === "auto_halt") return settleFromAutoHalt(d.reason);
+  return settleFromAssistantDone({
+    stopCause: d.stop_cause,
+    finishReason: d.finish_reason,
+    incompleteReason: d.incomplete_reason,
+  });
 }
 
 export function settleFromStaleLocalAbandon(opts: {

@@ -23,6 +23,7 @@ Safety rules:
 
 from __future__ import annotations
 
+import _socket
 import http.client
 import io
 import socket
@@ -33,7 +34,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from .abort import attach, check_aborted
 
 _ORIGINAL_URLOPEN = urllib.request.urlopen
 _IDLE_MAX_S = 45.0
@@ -127,12 +130,28 @@ class _PooledResponse(http.client.HTTPResponse):
 
     _pool_key: Optional[tuple[str, str, int]] = None
     _pool_conn: Optional[http.client.HTTPConnection] = None
+    _abort_detach: Optional[Callable[[], None]] = None
+    _broken = False
+
+    def _get_chunk_left(self) -> Any:
+        # http.client releases fp on a malformed chunk too, as at the end of a body.
+        try:
+            return super()._get_chunk_left()
+        except Exception:
+            self._broken = True
+            raise
 
     def close(self) -> None:
+        detach, self._abort_detach = self._abort_detach, None
+        if detach is not None:
+            detach()
         # fp is released by http.client only when the body ended at its framed
         # length or terminal chunk; before that, or with will_close, the
         # connection state is unknown and must not be reused.
-        finished = self._read_short_tail() and self.fp is None and not self.will_close
+        finished = (
+            self._read_short_tail() and self.fp is None
+            and not self.will_close and not self._broken
+        )
         super().close()
         conn, self._pool_conn = self._pool_conn, None
         if conn is None:
@@ -215,12 +234,41 @@ _redirect_safe_opener = urllib.request.build_opener(_CredentialSafeRedirect)
 _redirect_handler = next(h for h in _redirect_safe_opener.handlers if isinstance(h, _CredentialSafeRedirect))
 
 
+def _shut(sock: Any) -> None:
+    """End a blocked read of another thread. ``close`` alone does not wake it.
+
+    ``SSLSocket.shutdown`` also drops the TLS object that the reader uses, so
+    the plain socket call is the one to make.
+    """
+    if sock is None:
+        return
+    # On Windows, select() does not report a shut-down socket, so a read that
+    # waits with a timeout goes on. The close of the raw handle ends it. The
+    # socket object then has no handle, so the reader cannot use a new one.
+    for end in (
+        lambda: socket.socket.shutdown(sock, socket.SHUT_RDWR),
+        lambda: _socket.socket.close(sock) if sys.platform == "win32" else None,
+    ):
+        try:
+            end()
+        except OSError:
+            pass
+
+
 def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:
-    return _redirect_safe_opener.open(req, timeout=timeout)
+    resp = _redirect_safe_opener.open(req, timeout=timeout)
+    # The scope lives for one provider call, so nothing takes this one out.
+    try:
+        attach(lambda: _shut(getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)))
+    except BaseException:
+        resp.close()
+        raise
+    return resp
 
 
 def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any:
     """``urllib.request.urlopen`` over reusable connections (see module doc)."""
+    check_aborted()
     if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
         return urllib.request.urlopen(req, timeout=timeout)
     parts = urllib.parse.urlsplit(req.full_url)
@@ -243,12 +291,21 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
             conn = http.client.HTTPConnection(host, port, timeout=timeout)
         reused = False
     conn.response_class = _PooledResponse
+    detach = None
     try:
+        # Connect first: a Stop needs the socket, and no request goes out after a Stop.
+        if conn.sock is None:
+            conn.connect()
+        sock = conn.sock
+        detach = attach(lambda: _shut(sock))
         conn.request(req.get_method(), path, body=req.data, headers=_request_headers(req))
         resp = conn.getresponse()
     except BaseException:
+        if detach is not None:
+            detach()
         conn.close()
         raise
+    resp._abort_detach = detach
     with _lock:
         _stats["reused" if reused else "opened"] += 1
     resp._pool_key = key

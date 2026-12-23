@@ -260,6 +260,30 @@ describe("dedupeDisplayItems", () => {
     const merged = mergeTranscriptItems(local, remote);
     expect(merged.filter((i) => i.kind === "card")).toHaveLength(1);
   });
+
+  it("mergeTranscriptItems takes the longer stored text of a message that does not stream", () => {
+    const reply = (text: string, streaming = false): Item => ({ kind: "msg", msg: { role: "assistant", id: "m1", text, streaming } });
+    const text = (local: Item) => {
+      const merged = mergeTranscriptItems([msg("user", "go"), local, card("c1")], [msg("user", "go"), reply("part and end")]);
+      return merged.flatMap((i) => (i.kind === "msg" ? [i.msg.text] : []))[1];
+    };
+    expect(text(reply("part"))).toBe("part and end");
+    expect(text(reply("part", true))).toBe("part");
+  });
+
+  it("mergeTranscriptItems keeps each call of a model that repeats one call id", () => {
+    const call = (id: string): Item => {
+      const it = card(id) as Extract<Item, { kind: "card" }>;
+      return { ...it, card: { ...it.card, call_id: "read_file:0" } };
+    };
+    const only = (items: Item[]) => items.flatMap((i) => (i.kind === "card" ? [i.card.id] : []));
+    const local: Item[] = [msg("user", "go"), call("read_file:0"), card("x1"), card("x2"), card("x3")];
+    const remote: Item[] = [msg("user", "go"), call("read_file:0"), call("read_file:0~2"), call("read_file:0~3")];
+    expect(shouldPreferLocalTranscript(local, remote)).toBe(true);
+    expect(only(mergeTranscriptItems(local, remote))).toEqual(
+      expect.arrayContaining(["read_file:0", "read_file:0~2", "read_file:0~3", "x3"]),
+    );
+  });
 });
 
 describe("transcriptFingerprint", () => {

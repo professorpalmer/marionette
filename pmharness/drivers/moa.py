@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextvars import copy_context
 from typing import Optional, Callable
 
 from .base import Driver, DriverResponse, SYSTEM_PROMPT
@@ -14,6 +15,20 @@ def _driver_supports_chat_stream(driver) -> bool:
         getattr(driver, "supports_streaming", False) is True
         and callable(getattr(driver, "chat_stream", None))
     )
+
+
+def _flat_history(messages: list) -> str:
+    """The conversation as plain text: one ``ROLE: text`` line for each message."""
+    lines = []
+    for msg in messages:
+        content = msg.get("content") or ""
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text") or "") if isinstance(part, dict) else str(part)
+                for part in content
+            )
+        lines.append(f"{str(msg.get('role') or 'unknown').upper()}: {content}")
+    return "\n".join(lines)
 
 
 class MoADriver:
@@ -56,7 +71,7 @@ class MoADriver:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.complete, task_prompt, system=system)
+                fut = executor.submit(copy_context().run, prop.complete, task_prompt, system=system)
                 futures[fut] = prop
 
             responses = []
@@ -149,7 +164,7 @@ class MoADriver:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.chat, messages, tools=None, system=system)
+                fut = executor.submit(copy_context().run, prop.chat, messages, tools=None, system=system)
                 futures[fut] = prop
 
             responses = []
@@ -198,12 +213,7 @@ class MoADriver:
                 },
             )
 
-        flat_history = []
-        for msg in messages:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            flat_history.append(f"{role.upper()}: {content}")
-        flat_history_str = "\n".join(flat_history)
+        flat_history_str = _flat_history(messages)
 
         agg_prompt = f"Original conversation history:\n{flat_history_str}\n\nHere are candidate answers proposed by different models:\n\n"
         for i, (p_name, text) in enumerate(successful_proposers, 1):
@@ -260,7 +270,7 @@ class MoADriver:
         futures = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.chat, messages, tools=None, system=system)
+                fut = executor.submit(copy_context().run, prop.chat, messages, tools=None, system=system)
                 futures[fut] = prop
 
             responses = []
@@ -309,12 +319,7 @@ class MoADriver:
                 },
             )
 
-        flat_history = []
-        for msg in messages:
-            role = msg.get("role", "unknown")
-            content = msg.get("content", "")
-            flat_history.append(f"{role.upper()}: {content}")
-        flat_history_str = "\n".join(flat_history)
+        flat_history_str = _flat_history(messages)
 
         agg_prompt = f"Original conversation history:\n{flat_history_str}\n\nHere are candidate answers proposed by different models:\n\n"
         for i, (p_name, text) in enumerate(successful_proposers, 1):

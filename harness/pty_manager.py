@@ -18,7 +18,7 @@ import struct
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import Dict, Optional
 
 from harness.diag import note as _diag_note
 
@@ -198,6 +198,27 @@ else:
 _BUFFER_CAP = 262144
 
 
+# These variables name the terminal that started the app. A shell that gets them
+# writes the escape sequences of that terminal. VSCODE_GIT_* stays, because an
+# inherited GIT_ASKPASS reads it. List from OpenCode (MIT), anomalyco/opencode#68017.
+_TERMINAL_IDENTITY_NAMES = frozenset({
+    "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "LC_TERMINAL", "LC_TERMINAL_VERSION",
+    "WT_SESSION", "VSCODE_INJECTION", "VSCODE_SHELL_INTEGRATION", "VSCODE_NONCE",
+})
+_TERMINAL_IDENTITY_PREFIXES = ("WARP_", "ITERM_", "KITTY_", "KONSOLE_", "WEZTERM_", "GHOSTTY_")
+
+
+def _shell_env() -> Dict[str, str]:
+    """The environment of a terminal shell: ours, with the identity of this terminal."""
+    env = {
+        name: value for name, value in os.environ.items()
+        if name not in _TERMINAL_IDENTITY_NAMES and not name.startswith(_TERMINAL_IDENTITY_PREFIXES)
+    }
+    env["TERM"] = "xterm-256color"
+    env["COLORTERM"] = "truecolor"
+    return env
+
+
 def _resolve_cwd(cwd: Optional[str]) -> str:
     if cwd and os.path.isdir(cwd):
         return cwd
@@ -350,14 +371,13 @@ class PtySession:
 
     def _init_unix(self, cols: int, rows: int) -> None:
         shell = _unix_shell()
+        env = _shell_env()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
                 os.chdir(self._cwd)
             except Exception:
                 pass
-            env = dict(os.environ)
-            env["TERM"] = "xterm-256color"
             try:
                 os.execvpe(shell, [shell, "-l"], env)
             except Exception:
@@ -505,8 +525,7 @@ class PtySession:
         cmd = _windows_shell_command(shell)
         cmd_buf = ctypes.create_unicode_buffer(cmd)
 
-        env = dict(os.environ)
-        env["TERM"] = "xterm-256color"
+        env = _shell_env()
         env_block = _windows_env_block(env)
 
         pi = PROCESS_INFORMATION()

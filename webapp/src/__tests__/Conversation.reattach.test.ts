@@ -363,12 +363,15 @@ describe("detached-busy mid-tool-batch reattach", () => {
     ).toHaveLength(1);
   });
 
-  it("on cursor_gap: awaits disk hydrate then retries ring for tool tail", async () => {
+  it.each([
+    ["the same turn", "cursor_gap", 2, 0],
+    ["a newer turn", "generation_mismatch", 1, 50],
+  ])("on cursor_gap: awaits disk hydrate then retries ring for tool tail (%s)", async (_name, code, generation, ringCursor) => {
     const applied: string[] = [];
     let items: Item[] = [{ kind: "msg", msg: { role: "user", text: "go" } }];
     const itemsRef = { current: items };
     const lastAppliedCursorRef = { current: 1 };
-    const ringGenerationRef = { current: 2 as number | undefined };
+    const ringGenerationRef = { current: generation as number | undefined };
     const detachedBusyRef = { current: true };
     const streamGenRef = { current: 1 };
     const transcriptLoadGenRef = { current: 1 };
@@ -391,7 +394,7 @@ describe("detached-busy mid-tool-batch reattach", () => {
             ok: false,
             missed: true,
             available: false,
-            code: "cursor_gap",
+            code,
             generation: 2,
             cursor: 9,
           },
@@ -449,7 +452,7 @@ describe("detached-busy mid-tool-batch reattach", () => {
       localStreamActiveRef,
       userStoppedRef,
       lastAppliedCursorRef,
-      lastAppliedRingCursorRef: { current: 0 },
+      lastAppliedRingCursorRef: { current: ringCursor },
       ringGenerationRef,
       detachedBusyRef,
       runnerBusyPollGenRef,
@@ -482,7 +485,7 @@ describe("detached-busy mid-tool-batch reattach", () => {
     const keepPolling = await pullChatEvents();
     expect(keepPolling).toBe(true);
     expect(readEventsSince).toHaveBeenCalledTimes(2);
-    expect(readEventsSince.mock.calls[0][0]).toMatchObject({ since: 1, generation: 2 });
+    expect(readEventsSince.mock.calls[0][0]).toMatchObject({ since: 1, generation });
     // Retry advances past the ring_miss store id (not ring since=0).
     expect(readEventsSince.mock.calls[1][0]).toMatchObject({ since: 2, generation: 2 });
     expect(applied).toEqual(["action_start", "action_start"]);

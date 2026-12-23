@@ -1,6 +1,7 @@
 /**
  * Wave 3 — authoritative turn terminals, recovery, and live-answer chrome.
  */
+import { storeBatchSawTerminal } from "../components/conversation/storeEvents";
 import { describe, expect, it } from "vitest";
 import type { Item } from "../components/TranscriptList";
 import {
@@ -830,6 +831,71 @@ describe("Wave 3 last-mile: auto_halt and onDone-after-error", () => {
     expect(state.settle?.cause).not.toBe("natural");
     expect(settleFromAutoHalt("swarm ceiling reached").lifecycle).toBe("settled_incomplete");
     expect(settleFromAutoHalt("natural").cause).not.toBe("natural");
+  });
+
+  it("the end of one Autopilot round keeps the turn open until auto_halt", () => {
+    const { state, apply } = makeApplyDeps();
+    apply({ kind: "message_delta", data: { text: "round one" } });
+    apply({ kind: "assistant_done", data: { stop_cause: "natural", terminal: false } });
+    expect(state.turnSettledRef.current).toBe(false);
+    expect(state.settle).toBeNull();
+    apply({ kind: "message_delta", data: { text: "round two" } });
+    apply({ kind: "auto_halt", data: { reason: "pilot reports objective met (no further investigation)", snapshot: {} } });
+    expect(state.turnSettledRef.current).toBe(true);
+    expect(state.settle?.lifecycle).toBe("settled_complete");
+    expect(state.settle?.explanation).toBe("");
+  });
+
+  it("a frame with terminal: false does not end a watch", () => {
+    expect(isTerminalStreamKind("assistant_done")).toBe(true);
+    expect(isTerminalStreamKind("assistant_done", { stop_cause: "natural" })).toBe(true);
+    expect(isTerminalStreamKind("assistant_done", { terminal: false })).toBe(false);
+    expect(storeBatchSawTerminal([
+      { kind: "stream", data: { kind: "assistant_done", data: { terminal: false } } },
+    ] as any)).toBe(false);
+  });
+
+  it.each([
+    ["timed_out", "failed"], ["timeout", "failed"], ["stalled", "failed"], ["degraded", "failed"],
+    ["partial", "failed"], ["truncated", "failed"], ["cancelled", "failed"], ["completed", "complete"],
+  ])("a step that ran when its %s job ended is %s after a reload", (status, expected) => {
+    const items = transcriptResponseToItems({
+      display: [
+        { type: "message", role: "user", text: "go" },
+        {
+          type: "card", id: "c1", kind: "tool_call", goal: "g", result: { status },
+          actions: [{ action_id: "a1", status: "running" }],
+        },
+      ],
+    } as any);
+    expect(items.flatMap((i) => (i.kind === "card" ? (i.card.actions || []).map((x) => x.status) : [])))
+      .toEqual([expected]);
+  });
+
+  it("a stored end frame draws the note of the live turn", () => {
+    const note = (end: string, data: object) => {
+      const items = transcriptResponseToItems({
+        display: [
+          { type: "message", role: "user", text: "go" },
+          { type: "message", role: "assistant", text: "half" },
+          { type: "turn_terminal", id: "end-2", end, data },
+        ],
+      } as any);
+      return items.flatMap((i) => (i.kind === "turn_terminal" ? [[i.cause, i.text]] : []));
+    };
+    expect(note("assistant_done", { stop_cause: "cancelled" })).toEqual([["cancelled", "Stopped."]]);
+    expect(note("interrupted", {})).toEqual([["interrupted", "Interrupted."]]);
+    expect(note("error", { error: "HTTP 500", terminal_cause: "length" }))
+      .toEqual([["length", terminalCauseCopy("length")]]);
+    expect(note("error", { error: "no key" })).toEqual([["transport_error", "[error] no key"]]);
+    expect(note("auto_halt", { reason: "token ceiling" })).toEqual([["incomplete", "Reply incomplete."]]);
+    expect(note("assistant_done", { stop_cause: "natural" })).toEqual([]);
+  });
+
+  it("the end of an older turn does not end the running one", () => {
+    const frame = (kind: string, generation: number) => ({ kind: "stream", data: { kind, data: {}, generation } });
+    expect(storeBatchSawTerminal([frame("assistant_done", 1), frame("token", 2)] as any)).toBe(false);
+    expect(storeBatchSawTerminal([frame("assistant_done", 1), frame("assistant_done", 2)] as any)).toBe(true);
   });
 
   it("already-settled onDone preserves error and idle chrome", () => {

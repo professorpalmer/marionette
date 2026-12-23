@@ -35,6 +35,18 @@ export function isTerminalJobStatus(status: string | undefined | null): boolean 
   return TERMINAL_JOB_STATUSES.has(String(status || "").trim().toLowerCase());
 }
 
+export type TerminalJobOutcome = "complete" | "failed" | "cancelled";
+
+export function terminalOutcomeFromJobStatus(
+  status: string | undefined | null,
+): TerminalJobOutcome {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "cancelled" || s === "canceled" || s === "interrupted") return "cancelled";
+  // A step that still ran when its job ended this way did not finish.
+  if (["failed", "error", "timeout", "timed_out", "stalled", "degraded", "partial", "truncated"].includes(s)) return "failed";
+  return "complete";
+}
+
 /** Bound a live/hydrate action string the same way the harness sanitizer does. */
 export function boundActionField(value: unknown, limit: number): string {
   const text = String(value ?? "").trim();
