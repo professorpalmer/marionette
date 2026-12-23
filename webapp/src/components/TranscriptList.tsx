@@ -113,7 +113,7 @@ import {
   FEED_UNPIN_BUBBLE_EVENT,
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
-import { normalizePlainTextNarration, plainInline } from "../lib/plainNarration";
+import { cutText, normalizePlainTextNarration, plainInline } from "../lib/plainNarration";
 import { thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
@@ -2998,10 +2998,9 @@ function ActivityGroup({
     return null;
   }
 
-  // A sealed reasoning-only group would read "Thought" over a "Thought" row.
-  // The row alone is the group.
-  const reasoningOnly = !investigating
-    && thinkingItems.length > 0
+  // A group of thoughts only is its row, also while the model still thinks: a
+  // fold over it would say "Thinking" and hide what it thinks.
+  const reasoningOnly = thinkingItems.length > 0
     && actionCount === 0
     && narrationMsgs.length === 0
     && checkpointItems.length === 0
@@ -3016,8 +3015,8 @@ function ActivityGroup({
         <ThinkingBlock
           key={blockId}
           blockId={blockId}
-          text={joinThoughtFoldText(thinkingItems.map((t) => t.text))}
-          live={false}
+          text={thoughtRowText(thinkingItems)}
+          live={investigating}
           durationMs={thoughtMs > 0 ? thoughtMs : null}
         />
       </div>
@@ -3075,7 +3074,7 @@ function ActivityGroup({
                 <ThinkingBlock
                   key={first.id || `${groupId}-think-${row.indexes[0]}`}
                   blockId={first.id || `${groupId}-think-${row.indexes[0]}`}
-                  text={joinThoughtFoldText(thoughts.map((t) => t.text))}
+                  text={thoughtRowText(thoughts)}
                   live={thoughts.some((t) => t.streaming)}
                   durationMs={durationMs > 0 ? durationMs : null}
                 />
@@ -3331,9 +3330,18 @@ function SwarmDoneFold({
  */
 export function normalizeReasoningPreview(text: string, maxLen = 160): string {
   const first = String(text || "").trim().split("\n", 1)[0] || "";
-  const cleaned = plainInline(first).replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return cleaned.slice(0, maxLen).trimEnd();
+  const cleaned = plainInline(first.replace(/^#{1,6}\s+/, "")).replace(/\s+/g, " ").trim();
+  return cutText(cleaned, maxLen).trimEnd();
+}
+
+/**
+ * The text of a run of thoughts. The join trims it, so a line end shows that
+ * its last sentence is finished (`thoughtLine`).
+ */
+function thoughtRowText(thoughts: { text: string; streaming?: boolean }[]): string {
+  const last = thoughts[thoughts.length - 1];
+  const finished = !last?.streaming || /\n\s*$/.test(last.text);
+  return joinThoughtFoldText(thoughts.map((t) => t.text)) + (finished ? "\n" : "");
 }
 
 /**

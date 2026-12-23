@@ -1,4 +1,4 @@
-import { normalizePlainTextNarration } from "./plainNarration";
+import { cutText, normalizePlainTextNarration } from "./plainNarration";
 
 /** How much of a thought its shut row takes: more than the widest column shows. */
 const LINE = 260;
@@ -20,8 +20,6 @@ function flat(text: string): string {
     .join(" ");
 }
 
-const cut = (text: string, length: number) => Array.from(text.slice(0, length * 2)).slice(0, length).join("");
-
 /** The part of a thought that its shut row needs: the start, or the end of a live one. */
 export function thoughtLineSource(text: string, live: boolean): string {
   // The cut can split a character of two code units: the half of it goes away.
@@ -36,7 +34,7 @@ export function thoughtLineSource(text: string, live: boolean): string {
  */
 export function thoughtLine(text: string, live: boolean): string {
   const source = thoughtLineSource(text, live);
-  if (!live) return cut(flat(source), LINE);
+  if (!live) return cutText(flat(source), LINE);
   const ends: number[] = [];
   for (const m of source.matchAll(/\n|[.!?:](?=\s)|[\u3002\uff01\uff1f\uff1a]/g)) {
     // The dot of a list number ("2. Change it") ends no sentence.
@@ -49,7 +47,7 @@ export function thoughtLine(text: string, live: boolean): string {
   for (const start of [...ends.slice(0, -1).reverse(), 0]) {
     const words = flat(source.slice(start, end));
     // One or two short words say little: take the sentence before them too.
-    if (words.length + (words.match(CJK)?.length ?? 0) > 12) return cut(words, LINE);
+    if (words.length + (words.match(CJK)?.length ?? 0) > 12) return cutText(words, LINE);
   }
   return "";
 }

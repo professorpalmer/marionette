@@ -351,6 +351,20 @@ describe("transcript presentation contract", () => {
     height.mockRestore();
   });
 
+  it.each([
+    ["Checking the repository first. Then the", true, "Thinking…: Checking the repository first."],
+    ["Checking the repository first.\n", true, "Thinking…: Checking the repository first."],
+    ["Checking the repository first.", false, "Thinking…: Checking the repository first."],
+    ["Checking", true, "Thinking…"],
+  ])("a thought of a running turn is its own row: %j (streams: %s)", (text, streaming, name) => {
+    render(<TranscriptList {...listProps([
+      { kind: "msg", msg: { role: "user", text: "go" } },
+      { kind: "thinking", text, id: "th-live", streaming },
+    ])} turnOpen status="thinking" />);
+    expect(screen.getAllByTestId("thought-fold")).toHaveLength(1);
+    expect(screen.getByTestId("thought-fold").querySelector("button")?.getAttribute("aria-label")).toBe(name);
+  });
+
   it("isPlan narration is a top-level plain-text row above the tools of its step", () => {
     const planMsg: Item = {
       kind: "msg",
