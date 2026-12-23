@@ -24,7 +24,7 @@ from typing import Any, Iterable
 
 from harness.api.redaction import redact_secret_text
 from harness.compaction_vault import select_story_lines, topic_last_wins_receipt
-from harness.working_set import LEGACY_NOTE_MARKER
+from harness.working_set import LEGACY_NOTE_MARKER, PATH_RE as _PATH_RE, content_texts
 
 _SPILL_URI_RE = re.compile(r"spill://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -59,19 +59,14 @@ CATALOG_HEADING = "## Handle catalog"
 HYBRID_INDEX_HEADING = "## Unique handles"
 SELECTED_STORY_HEADING = "### Selected story"
 
-# Start only at a token start: from inside a long word the scan for "/" was
-# quadratic (4 x 20k chars took 6.5 s), and "openrouter:x/y.z" became "r:x/y.z".
-_PATH_RE = re.compile(
-    r"(?<![\w.-])(?:[A-Za-z]:)?(?:[\w.-]+/)+\w[\w.-]*\.[A-Za-z0-9]+"
-)
 _ARTIFACT_URI_RE = re.compile(r"artifact://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 _JOB_URI_RE = re.compile(r"job://[A-Za-z0-9._-]+")
 # Optional leading "- " so catalog bullets still match on re-extract.
 _ERROR_RE = re.compile(
-    r"(?im)^\s*(?:-\s+)?(?:error|exception|failed|traceback|fatal)[:\s].+$"
+    r"(?im)^[ \t]*(?:-[ \t]+)?(?:error|exception|failed|traceback|fatal)[: \t].+$"
 )
 _STEM_RE = re.compile(
-    r"(?im)^\s*(?:-\s+)?(?:decision|decided|constraint|must not|never|require[sd]?)[:\s].+$"
+    r"(?im)^[ \t]*(?:-[ \t]+)?(?:decision|decided|constraint|must not|never|require[sd]?)[: \t].+$"
 )
 # Unprefixed policy/contrast lines the Decision:/CONSTRAINT: stem misses.
 # Require a trailing space so hyphenated tokens like zeta-never-present
@@ -82,7 +77,7 @@ _OBLIGATION_LINE_RE = re.compile(
     r"switched to |now use |changed to )).+$"
 )
 _FILE_STEM_FACT_RE = re.compile(r"(?i)^[a-z][\w]*_v\d+$")
-_VERSION_RE = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+_VERSION_RE = re.compile(r"\bv?\d+(?:\.\d+){2,}\b")
 _TICKET_RE = re.compile(r"\b[A-Z]{1,6}-\d{3,6}\b")
 _LEADING_BULLET_RE = re.compile(r"^\s*-\s+")
 _CATALOG_SECTION_RE = re.compile(
@@ -100,7 +95,7 @@ _HYBRID_LIST_RE = re.compile(
 _FACT_TOKEN_RE = re.compile(
     r"\b(?=[A-Za-z0-9_-]*\d)[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+){2,}\b"
 )
-# Split a hybrid stems line only at a new decision/constraint/error prefix so
+# A line with no ";;" (0.9.729 or older): split only at a new decision/constraint/error prefix so
 # an inner "; " inside one stem is not treated as a list separator.
 _STEM_SPLIT_RE = re.compile(
     r";\s+(?=(?:decision|decided|constraint|must not|never|do not|don't|"
@@ -210,6 +205,21 @@ def _error_stem(match: str) -> str:
     return "error: " + body[:_STEM_CHARS]
 
 
+def _stems_in_order(text: str) -> list[str]:
+    """Error, decision and obligation lines in the order of the text: when two
+    lines are about one topic, the later line wins."""
+    found: dict[int, str] = {}
+    for m in _ERROR_RE.finditer(text):
+        found[m.start()] = _error_stem(m.group())
+    lines = list(_STEM_RE.finditer(text))
+    if CATALOG_HEADING not in text and HYBRID_INDEX_HEADING not in text:
+        lines += _OBLIGATION_LINE_RE.finditer(_fold_apostrophes(text))
+    for m in lines:
+        # Every pattern starts at the start of its line: one line gives one stem.
+        found.setdefault(m.start(), _without_leading_bullet(m.group())[:_STEM_CHARS])
+    return [found[start] for start in sorted(found)]
+
+
 def _split_classified_list(raw: str) -> list[str]:
     text = (raw or "").strip()
     if not text or _is_placeholder_handle(text):
@@ -224,16 +234,16 @@ def _split_classified_list(raw: str) -> list[str]:
 
 
 def _split_stem_list(raw: str) -> list[str]:
-    """Split a hybrid stems line without breaking stems that contain '; '."""
+    """The stems of a hybrid stems line (see ``_stem_line``)."""
     text = (raw or "").strip()
-    if not text or _is_placeholder_handle(text):
-        return []
-    items: list[str] = []
-    for part in _STEM_SPLIT_RE.split(text):
-        item = part.strip()
-        if item and not _is_placeholder_handle(item):
-            items.append(item)
-    return items
+    parts = text.split(";;") if ";;" in text else _STEM_SPLIT_RE.split(text)
+    items = (part.strip() for part in parts)
+    return [item for item in items if item and not _is_placeholder_handle(item)]
+
+
+def _stem_line(stems: list[str]) -> str:
+    """Stems on one line. Each ends with ";;", because a stem can hold "; "."""
+    return " ".join(re.sub(r";{2,}", ";", stem).rstrip("; ") + ";;" for stem in stems)
 
 
 def _keep_fact_token(
@@ -404,18 +414,13 @@ def _ingest_structured_residual(
         )
 
 
+def first_line(content: Any) -> str:
+    """The first line with words of a message body, or ""."""
+    return "\n".join(content_texts(content)).strip().split("\n", 1)[0].strip()
+
+
 def _iter_message_text(message: dict) -> Iterable[str]:
-    content = message.get("content")
-    if isinstance(content, str):
-        yield content
-    elif isinstance(content, list):
-        for block in content:
-            if isinstance(block, str):
-                yield block
-            elif isinstance(block, dict):
-                text = block.get("text")
-                if isinstance(text, str):
-                    yield text
+    yield from content_texts(message.get("content"))
     read_path = message.get("_read_path")
     if isinstance(read_path, str) and read_path.strip():
         yield read_path
@@ -459,10 +464,9 @@ def extract_handle_index(middle_block: list[dict]) -> dict[str, Any]:
         if not isinstance(message, dict):
             continue
         role = str(message.get("role") or "")
-        if (role == "user" and not message.get("_compressed_summary")
-                and not str(message.get("content") or "").startswith(LEGACY_NOTE_MARKER)):
-            raw_ask = str(message.get("content") or "").strip().split("\n", 1)[0]
-            last_ask = redact_secret_text(raw_ask[:_LAST_ASK_CHARS])
+        ask = "" if role != "user" or message.get("_compressed_summary") else first_line(message.get("content"))
+        if ask and not ask.startswith(LEGACY_NOTE_MARKER):
+            last_ask = redact_secret_text(ask[:4 * _LAST_ASK_CHARS])[:_LAST_ASK_CHARS]
         read_path = message.get("_read_path")
         if isinstance(read_path, str):
             _unique_append(files, seen_files, read_path, _MAX_FILES)
@@ -492,35 +496,12 @@ def extract_handle_index(middle_block: list[dict]) -> dict[str, Any]:
             _ingest_selected_story(text, story, seen_story)
             for match in _PATH_RE.findall(text):
                 _unique_append(files, seen_files, match, _MAX_FILES)
-            for match in _SPILL_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _ARTIFACT_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _JOB_URI_RE.findall(text):
-                _unique_append(handles, seen_handles, match, _MAX_HANDLES)
-            for match in _ERROR_RE.findall(text):
-                _unique_append_last_wins(
-                    stems, seen_stems, _error_stem(match), _MAX_STEMS
-                )
-            for match in _STEM_RE.findall(text):
-                _unique_append_last_wins(
-                    stems,
-                    seen_stems,
-                    _without_leading_bullet(match)[:_STEM_CHARS],
-                    _MAX_STEMS,
-                )
-            if (
-                CATALOG_HEADING not in text
-                and HYBRID_INDEX_HEADING not in text
-            ):
-                folded = _fold_apostrophes(text)
-                for match in _OBLIGATION_LINE_RE.findall(folded):
-                    _unique_append_last_wins(
-                        stems,
-                        seen_stems,
-                        _without_leading_bullet(match)[:_STEM_CHARS],
-                        _MAX_STEMS,
-                    )
+            for pattern in (_SPILL_URI_RE, _ARTIFACT_URI_RE, _JOB_URI_RE):
+                for match in pattern.findall(text):
+                    # A dot at the end ends the sentence, not the handle.
+                    _unique_append(handles, seen_handles, match.rstrip("."), _MAX_HANDLES)
+            for stem in _stems_in_order(text):
+                _unique_append_last_wins(stems, seen_stems, stem, _MAX_STEMS)
             for match in _FACT_TOKEN_RE.findall(text):
                 if _keep_fact_token(match, files, handles, tools):
                     _unique_append(facts, seen_facts, match, _MAX_FACTS)
@@ -681,11 +662,11 @@ def build_hybrid_index(
     tools = index["tools"][:_HYBRID_INDEX_TOOLS]
     handles = index["handles"][:_HYBRID_INDEX_HANDLES]
     stems = index["stems"][-_HYBRID_INDEX_STEMS:]
-    facts = index["facts"][-_HYBRID_INDEX_FACTS:]
+    facts = index["facts"][:_HYBRID_INDEX_FACTS]
     file_part = "; ".join(files) if files else "(none)"
     tool_part = ", ".join(tools) if tools else "(none)"
     handle_part = "; ".join(handles) if handles else "(none)"
-    stem_part = "; ".join(stems) if stems else "(none)"
+    stem_part = _stem_line(stems) if stems else "(none)"
     fact_part = "; ".join(facts) if facts else "(none)"
     text = (
         f"{HYBRID_INDEX_HEADING}\n"

@@ -59,6 +59,15 @@ from .send_loop_phases import (
 
 
 
+# Actions that never change a workspace file. Reads after one of them can still
+# run early. Every other action that is not a read ends the early reads.
+_KEEPS_WORKSPACE_KINDS = frozenset({
+    "todo", "search_tools", "search_state", "search_archive", "read_archived_chat",
+    "store_scratch", "load_scratch", "list_scratch", "clear_scratch",
+    "show_kernel", "list_kernel", "query_wiki",
+})
+
+
 def _session_action_id(session: Any, base: str) -> str:
     """``base`` if this session has not used it for a card yet, else ``base~n``."""
     used = getattr(session, "_used_action_ids", None)
@@ -181,11 +190,13 @@ def _execute_turn_actions(
     guard_suppressed: dict[int, Any] = {}
     guard_recorded_indices: set[int] = set()
     prefetch = {}
-    read_actions_with_idx = []
     prefetch_targets = []
     for idx, act in enumerate(turn.actions):
+        if act.kind not in READ_ONLY_KINDS and act.kind not in _KEEPS_WORKSPACE_KINDS:
+            # This action can change files. A read after it runs in its place,
+            # not here: it must see the new text, not a cached or early read.
+            break
         if act.kind in READ_ONLY_KINDS:
-            read_actions_with_idx.append((idx, act))
             if guards_active():
                 guard_verdict = check_pilot_guards(guard_state, act.kind, act)
                 if guard_verdict.suppress:

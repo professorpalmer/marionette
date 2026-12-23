@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Iterable, List, Optional, Set
+from typing import Any, Iterable, List, Optional, Set
 
 REQUESTS_HEADING = "### User requests in this task (verbatim, oldest first)"
 FILES_HEADING = "### Files in this task (reference only, not a request)"
@@ -22,6 +22,29 @@ _CONTINUE_LINE = (
     "The task continues. Work on the newest request from the point where the "
     "messages after this summary stop. Do not start it again."
 )
+
+
+# One character class for every part of a path, so a root such as "/", "~", "~me",
+# "$HOME" or "@scope" stays: without it the path names another file. Start only at
+# the start of a token (a start inside a long word made the scan quadratic: 6.5 s
+# for 4 x 20k characters). A URL or a handle ("//") holds no file path,
+# and a token of only digits, such as the ratio 1/2.5, is none.
+_PATH_CHARS = r"[\w.~$@%+{}-]"
+PATH_RE = re.compile(
+    rf"(?<!{_PATH_CHARS})(?<!{_PATH_CHARS}/)(?<!//)"
+    rf"(?![\d./]+(?!{_PATH_CHARS}|/))"
+    rf"(?:(?:[A-Za-z]:|(?<![:/]))/(?:{_PATH_CHARS}+/)*|(?:{_PATH_CHARS}+/)+)"
+    rf"{_PATH_CHARS}*\.[A-Za-z0-9]+"
+)
+
+
+def content_texts(content: Any) -> list[str]:
+    """The texts of a message body: a string, or a list of text and image parts."""
+    if isinstance(content, str):
+        return [content]
+    parts = content if isinstance(content, list) else []
+    texts = (part.get("text") if isinstance(part, dict) else part for part in parts)
+    return [text for text in texts if isinstance(text, str)]
 
 
 def normalize_working_path(path: str, repo: str = "") -> str:
@@ -58,7 +81,7 @@ def working_set_note(edited: Iterable[str], mentioned: Iterable[str], *, limit: 
 
 
 def is_legacy_note(message: dict) -> bool:
-    return str(message.get("content") or "").startswith(LEGACY_NOTE_MARKER)
+    return "".join(content_texts(message.get("content"))).startswith(LEGACY_NOTE_MARKER)
 
 
 def is_user_request(message: dict) -> bool:

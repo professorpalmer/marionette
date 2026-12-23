@@ -18,6 +18,7 @@ from typing import Any, List
 from harness import seal
 from harness.api.redaction import redact_secret_text
 from harness.session_fts import extract_chunks
+from harness.working_set import PATH_RE, content_texts
 
 DB_FILENAME = "compaction_vault.sqlite"
 VAULT_HEADING = "### Compacted history (auto-retrieved)"
@@ -52,10 +53,7 @@ _PLAN_MATCH = '"Earlier" AND "decisions" AND "plans"'
 _STORY_LINE_CAP = 12
 _STORY_CHAR_BUDGET = 1800
 _FILLER_DOCS_ONLY = frozenset({"docs", "only", "pad", "ack", "please", "keep"})
-_HANDLE_SHAPED = re.compile(
-    r"(?:/|\\|\.py\b|\.ts\b|\.js\b|\.tsx\b|\.md\b|\.json\b|://)",
-    re.IGNORECASE,
-)
+_HANDLE_SHAPED = re.compile(r"://|\b[A-Za-z]:\\\w|\\\\\w[\w.$-]*\\\w")
 _ACK_SUFFIX = re.compile(
     r":\s*(noted|recorded|acknowledged)\.?\s*$",
     re.IGNORECASE,
@@ -232,8 +230,11 @@ def _ack_like(text: str) -> bool:
 
 
 def _handle_shaped(text: str) -> bool:
-    """Paths and URIs belong in the handle index, not the selected story."""
-    return bool(_HANDLE_SHAPED.search(text or ""))
+    """Paths and URIs belong in the handle index, not the selected story.
+
+    "and/or", "Node.js" and "\\\\d+" are words: the handle index does not keep them.
+    """
+    return bool(_HANDLE_SHAPED.search(text or "") or PATH_RE.search(text or ""))
 
 
 def _line_tokens(text: str) -> set:
@@ -299,8 +300,7 @@ def _fit_newest_lines(lines: List[str], char_budget: int) -> List[str]:
 
 def select_story_lines(messages: Any) -> List[str]:
     """Newest distinctive prose, skipping residuals, acks, and handle chatter."""
-    lines = []
-    seen = set()
+    found: dict = {}
     for msg in messages or []:
         if not isinstance(msg, dict):
             continue
@@ -309,7 +309,7 @@ def select_story_lines(messages: Any) -> List[str]:
             continue
         if msg.get("_compressed_summary"):
             continue
-        text = redact_secret_text(str(msg.get("content") or "")).strip()
+        text = redact_secret_text("\n".join(content_texts(msg.get("content")))).strip()
         if text.startswith("[Earlier conversation summarized"):
             continue
         if (
@@ -317,12 +317,12 @@ def select_story_lines(messages: Any) -> List[str]:
             or _filler_like(text)
             or _ack_like(text)
             or _handle_shaped(text)
-            or text in seen
         ):
             continue
-        seen.add(text)
-        lines.append(text)
-    lines = apply_topic_last_wins(lines)
+        # A line that comes again is as new as its last place.
+        found.pop(text, None)
+        found[text] = True
+    lines = apply_topic_last_wins(list(found))
     newest = lines[-_STORY_LINE_CAP:]
     novel: List[str] = []
     for text in reversed(newest):
@@ -382,6 +382,44 @@ def index_elided_messages(
             conn.close()
     except Exception:
         return 0
+
+
+def remove_session_from_vault(state_dir: str, session_id: str) -> bool:
+    """Drop the chunks of a deleted session. Raises on a database error."""
+    sid = _safe_session_id(session_id)
+    if not state_dir or not sid or not os.path.exists(_db_path(state_dir)):
+        return False
+    with _SEALED_MEMORY_LOCK:
+        memory = _SEALED_MEMORY.pop((_db_path(state_dir), sid), None)
+        if memory is not None:
+            memory.close()
+    conn = _connect(state_dir)
+    try:
+        # The freed pages get zeros, so the text does not stay in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.execute("DELETE FROM vault_chunks WHERE session_id = ?", (sid,))
+        conn.execute("DELETE FROM sealed_chunks WHERE session_id = ?", (sid,))
+        # A delete keeps the words in the index until a merge. 0.1 s for 35 MB of text.
+        conn.execute("INSERT INTO vault_chunks(vault_chunks) VALUES ('optimize')")
+        conn.commit()
+    finally:
+        conn.close()
+    return True
+
+
+def vault_session_ids(state_dir: str) -> List[str]:
+    """Sessions with chunks in the vault. Raises on a database error."""
+    if not state_dir or not os.path.exists(_db_path(state_dir)):
+        return []
+    conn = _connect(state_dir)
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT session_id FROM vault_chunks "
+            "UNION SELECT DISTINCT session_id FROM sealed_chunks"
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows]
 
 
 def _evict_over_cap(conn: sqlite3.Connection, sid: str) -> List[int]:

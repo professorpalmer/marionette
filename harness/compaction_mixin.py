@@ -138,6 +138,19 @@ def _active_message_id(message, index: int) -> int:
         return 0
 
 
+def _content_chars(content: Any) -> int:
+    """Text size of a message body. The number of parts of a list says nothing
+    about its size. An image counts as nothing here (see ``_image_count``)."""
+    from .working_set import content_texts
+
+    return sum(map(len, content_texts(content))) if isinstance(content, list) else len(content)
+
+
+def _image_count(history: list) -> int:
+    parts = (p for m in history if isinstance(m.get("content"), list) for p in m["content"])
+    return sum(1 for p in parts if isinstance(p, dict) and "image" in str(p.get("type") or ""))
+
+
 class CompactionStopped(Exception):
     """Stop arrived while the summarizer ran. History stays as it was."""
 
@@ -372,8 +385,7 @@ class CompactionContextMixin:
         total_overhead = 0
         for m in history_list:
             role = m.get("role") or ""
-            content = m.get("content") or ""
-            chars = len(content)
+            chars = _content_chars(m.get("content") or "")
 
             if m.get("tool_calls"):
                 for tc in m["tool_calls"]:
@@ -693,6 +705,15 @@ class CompactionContextMixin:
             return None
         return proposed
 
+    def _shrinks_history(self, proposed: list) -> bool:
+        """True when *proposed* is shorter than the history, on one clock."""
+        from .image_fit import IMAGE_TOKEN_ESTIMATE
+
+        def size(rows: list) -> int:
+            return self._estimate_context_tokens_for_list(rows) + _image_count(rows) * IMAGE_TOKEN_ESTIMATE
+
+        return size(proposed) < size(getattr(self, "_history", None) or [])
+
     def _prompt_cache_prefix_name(self) -> str:
         """Builder-declared stable prefix on the live system message, if any."""
         try:
@@ -1007,11 +1028,9 @@ class CompactionContextMixin:
 
     def _extract_task_facts(self, middle_block: list[dict]) -> dict:
         """Pull paths, errors, and the last user ask — not head+tail chat."""
-        from .compaction_residual import _PATH_RE as path_re
+        from .compaction_residual import _ERROR_RE, _PATH_RE, first_line
+        from .working_set import content_texts, is_legacy_note
 
-        error_re = re.compile(
-            r"(?im)^(?:\s*(?:error|exception|failed|traceback|fatal)[:\s].+)$"
-        )
         paths: list[str] = []
         errors: list[str] = []
         last_user = ""
@@ -1019,22 +1038,22 @@ class CompactionContextMixin:
         seen_errors: set[str] = set()
         for m in middle_block:
             role = m.get("role") or ""
-            content = str(m.get("content") or "")
-            if role == "user" and not m.get("_compressed_summary"):
-                last_user = content.strip().split("\n", 1)[0][:240]
-            for match in path_re.findall(content):
+            content = "\n".join(content_texts(m.get("content")))
+            if role == "user" and not m.get("_compressed_summary") and not is_legacy_note(m):
+                last_user = first_line(content)[:240] or last_user
+            for match in _PATH_RE.findall(content):
+                if len(paths) >= 12:
+                    break
                 if match not in seen_paths:
                     seen_paths.add(match)
                     paths.append(match)
-                    if len(paths) >= 12:
-                        break
-            for match in error_re.findall(content):
-                line = match.strip()
+            for match in _ERROR_RE.findall(content):
+                if len(errors) >= 8:
+                    break
+                line = re.sub(r"^-\s+", "", match.strip())[:240]
                 if line and line not in seen_errors:
                     seen_errors.add(line)
-                    errors.append(line[:240])
-                    if len(errors) >= 8:
-                        break
+                    errors.append(line)
         return {"paths": paths, "errors": errors, "last_user": last_user}
 
     def _make_fallback_summary(
@@ -1898,6 +1917,10 @@ class CompactionContextMixin:
                 )
                 if proposed is None:
                     failure_reason = REASON_WATERMARK_FENCE
+                elif not self._shrinks_history(proposed):
+                    # The requests that stay word for word can be as long as the
+                    # rows that go. Such a rewrite loses rows and saves nothing.
+                    failure_reason = REASON_NO_COMPACTABLE
                 else:
                     try:
                         from .history_compaction_journal import commit_compacted_transcript

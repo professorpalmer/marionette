@@ -156,6 +156,40 @@ def sweep_orphan_session_files(state_dir: str, known_ids, *, now: Optional[float
     return removed
 
 
+def remove_compacted_text(state_dir: str, sid: str, diag: Callable[..., None] = _diag_default) -> None:
+    """Drop what compaction kept of a deleted session, outside its archive."""
+    try:
+        from ..compaction_vault import remove_session_from_vault
+        remove_session_from_vault(state_dir, sid)
+    except Exception as e:
+        diag("server.session_delete_vault", e, msg=f"sid={sid}")
+    try:
+        from ..history_compaction_journal import forget_session_text
+        forget_session_text(state_dir, sid)
+    except Exception as e:
+        diag("server.session_delete_compaction_journal", e, msg=f"sid={sid}")
+
+
+def sweep_orphan_compacted_text(state_dir: str, known_ids) -> int:
+    """Remove the compacted text of sessions that an older version deleted.
+
+    A session counts as deleted when the store does not know it and it has no
+    transcript file. ``default`` is the id of a run with no session.
+    """
+    from ..compaction_archive import safe_session_id
+    from ..compaction_vault import vault_session_ids
+    from ..history_compaction_journal import sessions_with_text
+
+    known = set(known_ids) | {"default"}
+    removed = 0
+    for sid in sorted({*vault_session_ids(state_dir), *sessions_with_text(state_dir)}):
+        if sid in known or os.path.exists(os.path.join(state_dir, "transcripts", f"{safe_session_id(sid)}.json")):
+            continue
+        remove_compacted_text(state_dir, sid)
+        removed += 1
+    return removed
+
+
 def remove_session_transcript(
     sid: str,
     *,
@@ -182,6 +216,7 @@ def remove_session_transcript(
         remove_session_from_index(state_dir, safe_sid)
     except Exception as e:
         diag("server.session_delete_fts", e, msg=f"sid={safe_sid}")
+    remove_compacted_text(state_dir, safe_sid, diag)
     try:
         from ..local_jobs_store import local_jobs_store
         local_jobs_store(os.path.join(state_dir, "swarm_local_jobs.json")).drop_session(safe_sid)
@@ -211,6 +246,9 @@ def _drop_runner(sid: str, svc: SessionServices, diag_key: str) -> None:
             runner.interrupt()
         except Exception as e:
             svc.diag(f"{diag_key}_interrupt", e)
+    # A background command has no owner now, and no pane can stop it.
+    from ..command_live import stop_session_commands
+    stop_session_commands(sid)
     try:
         svc.runners.drop(sid)
     except Exception as e:

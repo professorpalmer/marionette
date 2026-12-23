@@ -2985,7 +2985,7 @@ def drain_idle_turn(
         # assistant history tail, so we deliver the images as vision
         # transcription appended to the user content -- identical to
         # the normal-turn plumbing above.
-        content = q_text
+        content = sent_text = q_text
         if queued.get('input_id'):
             from .input_receipts import session_input_store
             receipts = session_input_store(session)
@@ -3053,10 +3053,16 @@ def drain_idle_turn(
         else:
             reset_turn_goal_state(session)
             reset_fresh_turn_state(session)
+            begin_turn_task_kernel(session, sent_text)
             row = {"role": "user", "content": content, "_user_request": True}
             if queued.get('input_id'):
                 row['input_id'] = queued['input_id']
             session._history.append(row)
+            transcript = getattr(session, '_display_transcript', None)
+            if transcript is not None:
+                # Without a row the message is not on screen after a reload.
+                from .input_receipts import user_display_row
+                transcript.append(user_display_row(session, sent_text, queued.get('input_id')))
             if queued.get('input_id'):
                 from .input_receipts import publish_session_injected
                 publish_session_injected(session, [queued['input_id']])
@@ -3929,6 +3935,15 @@ def dispatch_local_action(
             if not ok:
                 yield ConvEvent("action_result", {"id": aid, "error": msg})
                 session._append_action_result(act, aid, f"(edit_file {act.path} failed: {msg})", is_native, ok=False)
+                return
+            if status == "no_op":
+                # The file has the target text already: no write, no checkpoint, no changed file.
+                yield ConvEvent("action_result", {
+                    "id": aid, "num": 1, "types": ["file"], "adapter": "local", "mode": "tool",
+                    "path": act.path,
+                    "artifacts": [{"type": "file", "headline": msg}],
+                })
+                session._append_action_result(act, aid, f"({msg})", is_native)
                 return
 
             try:
