@@ -23,6 +23,7 @@ Safety rules:
 
 from __future__ import annotations
 
+import _socket
 import http.client
 import io
 import socket
@@ -239,9 +240,17 @@ def _shut(sock: Any) -> None:
     ``SSLSocket.shutdown`` also drops the TLS object that the reader uses, so
     the plain socket call is the one to make.
     """
-    if sock is not None:
+    if sock is None:
+        return
+    # On Windows, select() does not report a shut-down socket, so a read that
+    # waits with a timeout goes on. The close of the raw handle ends it. The
+    # socket object then has no handle, so the reader cannot use a new one.
+    for end in (
+        lambda: socket.socket.shutdown(sock, socket.SHUT_RDWR),
+        lambda: _socket.socket.close(sock) if sys.platform == "win32" else None,
+    ):
         try:
-            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            end()
         except OSError:
             pass
 

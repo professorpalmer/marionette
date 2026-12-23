@@ -61,6 +61,8 @@ class _Endless(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 srv.sent += 1
                 srv.started.set()
+                if srv.pauses:
+                    srv.release.wait(_HANG)
                 time.sleep(0.01)
         except OSError:
             srv.closed.set()
@@ -72,7 +74,7 @@ def server(monkeypatch):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Endless)
     srv.daemon_threads = True
     srv.requests = srv.sent = 0
-    srv.silent = False
+    srv.silent = srv.pauses = False
     srv.started, srv.closed, srv.release = (threading.Event() for _ in range(3))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     http_pool.reset()
@@ -126,6 +128,20 @@ def test_stop_ends_the_wait_for_the_first_byte(server):
     assert server.started.wait(_HANG)
     scope.abort()
     assert out.get(timeout=_HANG / 2).error
+    assert server.requests == 1
+
+
+def test_stop_ends_the_wait_in_a_pause_of_the_stream(server):
+    server.pauses = True
+    scope, deltas = RequestAbort(), []
+    out = _run(_drivers(server)["openai"](), scope, deltas)
+    end = time.monotonic() + _HANG
+    while not deltas and time.monotonic() < end:
+        time.sleep(0.005)
+    assert deltas
+    scope.abort()
+    resp = out.get(timeout=_HANG / 2)
+    assert resp.error or (resp.meta or {}).get("stream_terminal") != "stop"
     assert server.requests == 1
 
 
