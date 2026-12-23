@@ -80,6 +80,7 @@ from .send_loop_phases import (
     resolve_emit_say_texts,
     StreamFaultWaits,
     run_auto_verify,
+    yield_dispatch_failure,
     yield_session_interrupted,
 )
 from .terminal_cause import (
@@ -1673,6 +1674,7 @@ class SendLoopMixin:
 
             resp = None
             self._streamed_prose = ""  # reset per step; set if this step streams
+            self._shown_prose = []
             step_display_start = len(self._display_transcript)
             fault_waits = StreamFaultWaits()
             for attempt in fault_waits.attempts(OVERFLOW_RETRY_MAX_ATTEMPTS):
@@ -1758,25 +1760,19 @@ class SendLoopMixin:
                     self._streamed_prose = streamed_prose
                     step_emitted_user_prose = bool(streamed_prose.strip())
                 except Exception as e:
-                    # Humanize + redact — never stream raw exception/provider
-                    # bodies (may contain URL tokens or key fragments).
                     record_provider_dispatch_error_receipt(
                         self, timing, provider_step=step, provider_attempt=attempt,
                     )
                     if self._cancel.is_set():
-                        yield from yield_session_interrupted(self)
+                        yield from yield_session_interrupted(self, step_display_start)
                         return
                     if (yield from iter_stream_fault_retry(
                             self, e, attempt, OVERFLOW_RETRY_MAX_ATTEMPTS, fault_waits)):
                         if self._cancel.is_set():
-                            yield from yield_session_interrupted(self)
+                            yield from yield_session_interrupted(self, step_display_start)
                             return
                         continue
-                    try:
-                        msg = self._humanize_pilot_error(str(e))
-                    except Exception:
-                        msg = "pilot: transport failed. Try again."
-                    yield ConvEvent("error", {"error": msg})
+                    yield from yield_dispatch_failure(self, e, step_display_start)
                     return
                 finally:
                     if not append_only:
@@ -1805,6 +1801,7 @@ class SendLoopMixin:
                 swarms=swarms,
                 turn_prose=turn_prose,
                 turn_findings=turn_findings,
+                step_display_start=step_display_start,
             )
             if blocked:
                 return

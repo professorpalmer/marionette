@@ -124,7 +124,7 @@ def test_stream_snapshot_precedes_thread_handoff_and_pilot_swap(monkeypatch):
         _build_visible_tools_schema=lambda: tools, _messages_for_provider=normalized,
     )
 
-    def drain(q, accumulator=None):
+    def drain(q, accumulator=None, shown=None):
         # Dispatch has prepared the request, but its worker cannot run yet.
         assert calls == [1]
         messages[0]['content'] = 'changed'

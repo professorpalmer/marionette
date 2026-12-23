@@ -692,10 +692,50 @@ def finalize_blocked_provider_turn(
     )
 
 
+def keep_cut_prose(
+    session: Any, step_display_start: int, resp: Any = None, *, in_history: bool = True,
+) -> None:
+    """Keep the reply text that the user saw before a Stop or a provider cut.
+
+    It becomes a chat row and, with ``in_history``, a history message. Without
+    them a reload loses the text, and "Continue" asks a pilot that never saw
+    its own half reply.
+    """
+    shown = getattr(session, "_shown_prose", None) or []
+    session._shown_prose = []
+    text = clean_say("".join(shown)).strip()
+    if not text:
+        return
+    place_step_prose(
+        session._display_transcript, assistant_message_row(text), step_display_start, resp,
+    )
+    if in_history:
+        session._history.append({"role": "assistant", "content": text})
+
+
+def yield_dispatch_failure(
+    session: Any, exc: BaseException, step_display_start: int,
+) -> Iterator[Any]:
+    """End the turn on a provider call that raised and gets no retry."""
+    from .conversation import ConvEvent
+
+    # A looped block is noise: it stays out of the chat and out of the history.
+    if not isinstance(exc, StreamRepetitionError):
+        keep_cut_prose(session, step_display_start)
+    # Humanize + redact: never stream raw exception/provider bodies (they can
+    # contain URL tokens or key fragments).
+    try:
+        msg = session._humanize_pilot_error(str(exc))
+    except Exception:
+        msg = "pilot: transport failed. Try again."
+    yield ConvEvent("error", {"error": msg})
+
+
 def settle_provider_step_terminal(
     session: Any,
     resp: Any,
     *,
+    step_display_start: int = 0,
     user_message: str,
     step: int,
     swarms: Any,
@@ -711,9 +751,10 @@ def settle_provider_step_terminal(
         # insert interruption results for every unstarted sibling. All other
         # late provider terminals yield to the user's Stop immediately.
         if not (cancelled_terminal.is_intermediate and executable_tools):
-            yield from yield_session_interrupted(session)
+            yield from yield_session_interrupted(session, step_display_start)
             return None, True
     if resp and getattr(resp, "error", None):
+        keep_cut_prose(session, step_display_start, resp)
         yield from emit_classified_provider_error(session, resp)
         classified = getattr(session, "_last_provider_terminal", None)
         yield from finalize_blocked_provider_turn(
@@ -728,6 +769,11 @@ def settle_provider_step_terminal(
         return classified, True
     classified, blocked = yield from apply_provider_terminal(session, resp)
     if blocked:
+        # Text that a safety filter cut can make the next call fail again.
+        keep_cut_prose(
+            session, step_display_start, resp,
+            in_history=classified.cause != TERMINAL_CONTENT_FILTER,
+        )
         yield from finalize_blocked_provider_turn(
             session,
             classified,
@@ -1449,7 +1495,10 @@ def dispatch_pilot_provider_call(
                     except Exception:
                         pass
                 raise
-            return (yield from drain_stream_queue(q, accumulator=accumulator))
+            session._shown_prose = []
+            return (yield from drain_stream_queue(
+                q, accumulator=accumulator, shown=session._shown_prose,
+            ))
         resp = dispatch_sync_pilot_chat(
             session, tools_schema, sys_prompt, accumulator=accumulator,
         )
@@ -1866,7 +1915,9 @@ def _emit_batched_delta(
     return ConvEvent(event_kind, data)  # type: ignore[arg-type]
 
 
-def drain_stream_queue(q: Any, accumulator: Any = None) -> Iterator[Any]:
+def drain_stream_queue(
+    q: Any, accumulator: Any = None, shown: Optional[list] = None,
+) -> Iterator[Any]:
     """Consume a ``run_stream`` queue and yield ConvEvents until done/error.
 
     On success, generator return value is ``(streamed_prose, resp)``. On
@@ -1887,6 +1938,9 @@ def drain_stream_queue(q: Any, accumulator: Any = None) -> Iterator[Any]:
     legacy path (no batching). Barriers (item done, tool hint, channel
     change, terminal) always flush first.
 
+    ``shown`` receives each piece of answer prose as it streams, so the caller
+    still has what the user saw when the stream raises.
+
     When ``accumulator`` is provided, the first cleaned-answer instant is
     marked at the say-extractor boundary (backend event-ready, not paint)
     and merged key-wise onto ``resp.meta`` at terminal.
@@ -1900,7 +1954,7 @@ def drain_stream_queue(q: Any, accumulator: Any = None) -> Iterator[Any]:
     # `message` can skip re-emitting it. Reasoning + tool-name hints paint
     # live so a long GLM/OR "thinking" wait is not a blank spinner.
     say_extractor = StreamingSayExtractor()
-    streamed_prose: list[str] = []
+    streamed_prose: list[str] = [] if shown is None else shown
     streamed_reasoning: list[str] = []
     reasoning_clock: dict[str, float] = {}
     last_content_kind = ""  # "prose" | "reasoning"
@@ -2410,9 +2464,17 @@ def mark_latest_receipt_assistant_done(
         return
 
 
-def yield_session_interrupted(session: Any) -> Iterator[Any]:
-    """Stop unwind: keep ``interrupted`` for old tests, also emit assistant_done."""
+def yield_session_interrupted(
+    session: Any, step_display_start: Optional[int] = None,
+) -> Iterator[Any]:
+    """Stop unwind: keep ``interrupted`` for old tests, also emit assistant_done.
+
+    ``step_display_start``: the Stop cut a reply, so its text stays.
+    """
     from .conversation import ConvEvent
+
+    if step_display_start is not None:
+        keep_cut_prose(session, step_display_start)
 
     yield ConvEvent("interrupted", {"reason": "session interrupted"})
     try:
