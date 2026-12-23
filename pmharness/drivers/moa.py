@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+from contextvars import copy_context
 from typing import Optional, Callable
 
 from .base import Driver, DriverResponse, SYSTEM_PROMPT
@@ -56,7 +57,7 @@ class MoADriver:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.complete, task_prompt, system=system)
+                fut = executor.submit(copy_context().run, prop.complete, task_prompt, system=system)
                 futures[fut] = prop
 
             responses = []
@@ -149,7 +150,7 @@ class MoADriver:
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.chat, messages, tools=None, system=system)
+                fut = executor.submit(copy_context().run, prop.chat, messages, tools=None, system=system)
                 futures[fut] = prop
 
             responses = []
@@ -260,7 +261,7 @@ class MoADriver:
         futures = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for prop in self.proposer_drivers:
-                fut = executor.submit(prop.chat, messages, tools=None, system=system)
+                fut = executor.submit(copy_context().run, prop.chat, messages, tools=None, system=system)
                 futures[fut] = prop
 
             responses = []

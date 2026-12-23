@@ -3975,6 +3975,10 @@ class ConversationalSession(
     def cancel(self) -> None:
         """Signal any in-flight run_auto/send to stop at the next checkpoint."""
         self._cancel.set()
+        # The flag comes first: a provider call that starts now reads it.
+        request = getattr(self, "_provider_abort", None)
+        if request is not None:
+            request.abort()
         from .cache_keep_warm import stop_runner_cache
         stop_runner_cache(self, reason="Stopped with the session.", close=False)
         # interrupt()/_cancel: best-effort -- on interrupt, set a flag so completed-but-unfolded

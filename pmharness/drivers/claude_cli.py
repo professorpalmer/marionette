@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
+from .abort import RequestAborted, attach
 from .base import SYSTEM_PROMPT, DriverResponse
 from .metering import metered
 
@@ -354,6 +355,14 @@ class ClaudeCliDriver:
                 latency_ms=(time.time() - t0) * 1000.0,
             )
         try:
+            detach = attach(proc.kill)
+        except RequestAborted as e:
+            proc.communicate()
+            return DriverResponse(
+                text="", model=self.name, error=str(e),
+                latency_ms=(time.time() - t0) * 1000.0,
+            )
+        try:
             stdout, stderr = proc.communicate(prompt, timeout=self.timeout)
         except subprocess.TimeoutExpired:
             proc.kill()
@@ -363,6 +372,8 @@ class ClaudeCliDriver:
                 error=f"claude timed out after {self.timeout}s",
                 latency_ms=(time.time() - t0) * 1000.0,
             )
+        finally:
+            detach()
         parsed = consume_stream_json(
             (stdout or "").splitlines(),
             on_delta=on_delta,

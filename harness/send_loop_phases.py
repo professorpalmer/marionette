@@ -23,11 +23,13 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from contextvars import copy_context
 from functools import partial
 from typing import Any, Dict, Iterator, Optional
 
 from pmharness.bridge import execute_intent
+from pmharness.drivers.abort import RequestAbort, abort_request, request_scope
 from pmharness.drivers.base import TOOL_ARGUMENT_RUNAWAY_ERROR, known_assistant_phase
 
 from .command_jobs import command_note
@@ -1178,6 +1180,18 @@ def _recover_transport_timeout(session: Any, resp: Any, request: FrozenRequest) 
     )
 
 
+@contextmanager
+def stoppable_request(session: Any) -> Iterator[Any]:
+    """Scope of one provider call that Stop can end (``conversation.cancel``)."""
+    abort = RequestAbort()
+    session._provider_abort = abort
+    cancel = getattr(session, "_cancel", None)
+    if cancel is not None and cancel.is_set():
+        abort.abort()
+    with request_scope(abort):
+        yield abort
+
+
 def dispatch_sync_pilot_chat(
     session: Any,
     tools_schema: Any,
@@ -1201,12 +1215,13 @@ def dispatch_sync_pilot_chat(
         chat_kwargs["is_cancelled"] = cancel.is_set
     _mark_provider_dispatch_invoked(session)
     try:
-        try:
-            resp = request.method(outbound, **chat_kwargs)
-        except TimeoutError as exc:
-            from pmharness.drivers.base import DriverResponse
-            resp = DriverResponse(text="", error=repr(exc), meta={"stream_terminal": "error"})
-        resp = _recover_transport_timeout(session, resp, request)
+        with stoppable_request(session):
+            try:
+                resp = request.method(outbound, **chat_kwargs)
+            except TimeoutError as exc:
+                from pmharness.drivers.base import DriverResponse
+                resp = DriverResponse(text="", error=repr(exc), meta={"stream_terminal": "error"})
+            resp = _recover_transport_timeout(session, resp, request)
     finally:
         receipt.update(request.wire_receipt())
         session._last_log_reconstruction = dict(receipt)
@@ -1260,6 +1275,8 @@ def run_stream(
             if watch.feed(text):
                 looped.append(channel)
                 q.put(("error", StreamRepetitionError(STREAM_REPETITION_MESSAGE)))
+                # The rest of a looped reply is of no use, and it costs money.
+                abort_request()
                 return True
             return False
 
@@ -1298,11 +1315,6 @@ def run_stream(
             params = inspect.signature(request.method).parameters
         except Exception:
             params = {}
-        if "is_cancelled" in params:
-            cancel = getattr(session, "_cancel", None)
-            kwargs["is_cancelled"] = (
-                lambda: bool(looped) or (cancel is not None and cancel.is_set())
-            )
         if "on_wait_notice" in params:
             kwargs["on_wait_notice"] = (
                 lambda msg: q.put(("wait", msg))
@@ -1320,15 +1332,24 @@ def run_stream(
         receipt = dict(session._last_log_reconstruction)
         _mark_provider_dispatch_invoked(session)
         try:
-            try:
-                r = request.method(outbound, **kwargs)
-            except TimeoutError as exc:
-                from pmharness.drivers.base import DriverResponse
-                r = DriverResponse(
-                    text="".join(visible_parts), error=repr(exc),
-                    meta={"stream_terminal": "error", "stream_started": bool(visible_parts)},
-                )
-            r = _recover_transport_timeout(session, r, request)
+            with stoppable_request(session) as abort:
+                if "is_cancelled" in params:
+                    # The next send clears the flag of the session. The state of
+                    # this request stays.
+                    cancel = getattr(session, "_cancel", None)
+                    kwargs["is_cancelled"] = (
+                        lambda: bool(looped) or abort.aborted
+                        or (cancel is not None and cancel.is_set())
+                    )
+                try:
+                    r = request.method(outbound, **kwargs)
+                except TimeoutError as exc:
+                    from pmharness.drivers.base import DriverResponse
+                    r = DriverResponse(
+                        text="".join(visible_parts), error=repr(exc),
+                        meta={"stream_terminal": "error", "stream_started": bool(visible_parts)},
+                    )
+                r = _recover_transport_timeout(session, r, request)
         finally:
             receipt.update(request.wire_receipt())
             session._last_log_reconstruction = dict(receipt)
