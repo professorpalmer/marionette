@@ -27,10 +27,12 @@ _CONTINUE_LINE = (
 # One character class for every part of a path, so a root such as "/", "~", "~me",
 # "$HOME" or "@scope" stays: without it the path names another file. Start only at
 # the start of a token (a start inside a long word made the scan quadratic: 6.5 s
-# for 4 x 20k characters). A URL or a handle ("//") holds no file path.
+# for 4 x 20k characters). A URL or a handle ("//") holds no file path,
+# and a token of only digits, such as the ratio 1/2.5, is none.
 _PATH_CHARS = r"[\w.~$@%+{}-]"
 PATH_RE = re.compile(
     rf"(?<!{_PATH_CHARS})(?<!{_PATH_CHARS}/)(?<!//)"
+    rf"(?![\d./]+(?!{_PATH_CHARS}|/))"
     rf"(?:(?:[A-Za-z]:|(?<![:/]))/(?:{_PATH_CHARS}+/)*|(?:{_PATH_CHARS}+/)+)"
     rf"{_PATH_CHARS}*\.[A-Za-z0-9]+"
 )

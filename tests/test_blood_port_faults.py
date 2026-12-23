@@ -433,11 +433,12 @@ def test_a_path_in_a_summary_keeps_its_root():
 
     text = ("see /etc/app/conf.yaml, ~/notes/a.md, C:/proj/a.txt, src/x/y.py, ./b/c.rs, ../d/e.go "
             "and (/tmp/z.log) at https://example.com/a/b.html openrouter:x/y.z /top.txt "
-            "$HOME/.config/app.toml ~me/n.md node_modules/@scope/p/i.js 'a/b.c' [d/e.f](g/h.i)")
+            "$HOME/.config/app.toml ~me/n.md node_modules/@scope/p/i.js 'a/b.c' [d/e.f](g/h.i) 1/2.5, 3/4.5. 2024/01.log log/app.log.1")
     assert _PATH_RE.findall(text) == [
         "/etc/app/conf.yaml", "~/notes/a.md", "C:/proj/a.txt", "src/x/y.py", "./b/c.rs", "../d/e.go",
         "/tmp/z.log", "x/y.z", "/top.txt",
-        "$HOME/.config/app.toml", "~me/n.md", "node_modules/@scope/p/i.js", "a/b.c", "d/e.f", "g/h.i"]
+        "$HOME/.config/app.toml", "~me/n.md", "node_modules/@scope/p/i.js", "a/b.c", "d/e.f", "g/h.i",
+        "2024/01.log", "log/app.log.1"]
     assert _ERROR_RE.findall("error\nall good here\n- Error: disk full") == ["- Error: disk full"]
     start = time.monotonic()
     assert _PATH_RE.findall("a/" * 20_000) == []
@@ -478,7 +479,7 @@ def test_the_story_of_a_summary_has_words_and_no_picture_data():
     assert compaction_vault.select_story_lines([{"role": "user", "content": parts}]) == [
         "Rotate the billing credentials every quarter"]
     assert compaction_vault.select_story_lines([{"role": "user", "content": parts[1:]}]) == []
-    prose = r"Use TCP/IP and/or Node.js for the bridge, match \d+ there"
+    prose = r"Use TCP/IP and/or Node.js for the bridge, match \d+ at 1/2.5 there"
     rows = [{"role": "user", "content": text} for text in (prose, "see src/a/b.py for it", "open C:\\work\\x now")]
     assert compaction_vault.select_story_lines(rows) == [prose]
     names = ["billing", "harbor", "window", "carpet", "lantern", "marble", "garden", "copper", "velvet",
