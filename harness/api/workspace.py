@@ -223,14 +223,14 @@ JsonPayload = Union[dict, list]
 
 def _git_branch(repo: str) -> str:
     """Name of the branch, ``HEAD`` when detached, empty when git has no answer."""
-    # Before the first commit HEAD is no revision, but it names the branch.
-    for args in (["rev-parse", "--abbrev-ref", "HEAD"], ["symbolic-ref", "--short", "HEAD"]):
+    # The full ref: git's short form is "heads/main" when a tag is also named "main".
+    for args in (["symbolic-ref", "HEAD"], ["rev-parse", "--abbrev-ref", "HEAD"]):
         proc = subprocess.run(
             ["git", "-C", repo, *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
         )
         if proc.returncode == 0:
-            return proc.stdout.strip()
+            return proc.stdout.strip().removeprefix("refs/heads/")
     return ""
 
 
@@ -243,11 +243,14 @@ def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPa
     is_git = False
     branch = ""
     try:
-        from ..paths import canonical_workspace_path, git_toplevel
-        canonical_repo = git_toplevel(target_repo)
-        if canonical_repo:
+        from ..paths import canonical_workspace_path, git_toplevel, same_workspace_path
+        canonical_repo = canonical_workspace_path(target_repo)
+        # After a link, ".." can lead to another folder than the text says.
+        if not same_workspace_path(canonical_repo, target_repo):
+            canonical_repo = os.path.realpath(target_repo)
+        target_repo = canonical_repo
+        if git_toplevel(target_repo):
             is_git = True
-            target_repo = canonical_workspace_path(target_repo)
             branch = _git_branch(target_repo)
     except Exception:
         pass
