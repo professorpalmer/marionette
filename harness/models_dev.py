@@ -84,7 +84,11 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
         )
         raw = urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT).read()
         parsed = json.loads(raw)
-        if isinstance(parsed, dict) and parsed:
+        # An error object with status 200 must not replace a good registry.
+        if isinstance(parsed, dict) and any(
+            isinstance(provider, dict) and isinstance(provider.get("models"), dict)
+            for provider in parsed.values()
+        ):
             _MEM = parsed
             _MEM_AT = now
             _write_disk({"fetched_at": now, "registry": parsed})
