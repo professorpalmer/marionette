@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Any, Callable, TypedDict
 
 from harness.egress_redact import SLACK_TOKEN
+from harness.secret_vault import mask_secret_values
 from pmharness.drivers.base import scrub_account_ids
 
 _REDACTED = "REDACTED"
@@ -210,12 +211,12 @@ _KEY_SHAPE_RE = re.compile(
 
 
 def redact_key_shapes(text: str) -> str:
-    """Mask only strings that have the shape of a provider key.
+    """Mask only submitted secrets and strings that have the shape of a provider key.
 
     For command output that the pilot reads. `redact_secret_text` also masks
     the value of each ``password = get_password()``, which damages source code.
     """
-    out = _KEY_SHAPE_RE.sub(lambda m: f"{m[1]}\n{_REDACTED}\n" if m[1] else _REDACTED, text or "")
+    out = _KEY_SHAPE_RE.sub(lambda m: f"{m[1]}\n{_REDACTED}\n" if m[1] else _REDACTED, mask_secret_values(text or ""))
     return _VENDOR_KEY_RE.sub(_REDACTED, out)
 
 

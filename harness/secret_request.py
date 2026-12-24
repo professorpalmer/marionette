@@ -81,12 +81,18 @@ def decide_secret_request(
     pending_map = getattr(session, "_pending_secret_requests", None) or {}
     pending = pending_map.get(key)
     if pending is None:
+        # After a restart, or for a second answer, only the card has the texts.
+        card = next((
+            row for row in getattr(session, "_display_transcript", None) or []
+            if isinstance(row, dict) and row.get("type") == "secret_request"
+            and secret_ref_key(row.get("connector") or "", row.get("field") or "") == key
+        ), {})
         pending = {
             "id": key,
-            "label": field,
+            "label": card.get("label") or field,
             "connector": connector,
             "field": field,
-            "description": "",
+            "description": card.get("description") or "",
             "session_id": getattr(session, "harness_session_id", "") or "default",
         }
     pending_map.pop(key, None)
@@ -106,7 +112,6 @@ def decide_secret_request(
         history.append({
             "role": "user",
             "content": json.dumps(payload, separators=(",", ":")),
-            "secret_request_resume": True,
         })
     return pending
 

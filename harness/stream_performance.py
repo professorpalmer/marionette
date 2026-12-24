@@ -229,6 +229,9 @@ class StreamTimingAccumulator:
             key = str(name or "").strip()
             if key not in PRE_REQUEST_PHASES:
                 return
+            if key in PER_ATTEMPT_PHASES and self._request_marked:
+                # A request went out already, so this is the setup of a new try.
+                self.reset_provider_attempt_marks()
             now = self._now()
             with self._lock:
                 if key in self._phase_open:

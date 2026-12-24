@@ -677,6 +677,7 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
         except Exception:
             cache_savings_gross_usd = float(cache_savings_usd or 0.0)
         spend_estimated = usage_cost_source != "provider"
+    live_fields = svc.tool_output_savings_fields(price_in, process_wide=True)
     response_data = {
         "session": {
             **({"read_status": "unavailable"} if usage_incomplete else {}),
@@ -727,7 +728,7 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
             "cache_saved_usd_swarm": round(cache_saved_usd_swarm, 6),
             "swarm_cache_savings_basis": swarm_cache_savings_basis,
             "swarm_cache_unpriced_tokens": int(swarm_cache_unpriced_tokens),
-            **svc.tool_output_savings_fields(price_in, process_wide=True),
+            **live_fields,
         },
         # Lifetime running total for the active chat session
         # (persisted meters + all-time session-stamped / workspace-
@@ -756,7 +757,12 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
         )
         if (fingerprints_available and not usage_incomplete and not session_incomplete
                 and identity_unchanged and cache_has_session_identity):
-            svc.usage_cache_put(usage_cache_key, copy.deepcopy(response_data))
+            # Each reply reads the live fields again. One that is gone, such as
+            # compaction_advice, must not come back from the cache.
+            cacheable = copy.deepcopy(response_data)
+            for key in live_fields:
+                cacheable["session"].pop(key, None)
+            svc.usage_cache_put(usage_cache_key, cacheable)
     except Exception:
         pass
     return 200, attach_billing_envelope(response_data)

@@ -6,6 +6,7 @@ Char-based L0 proxy; per-layer failures return empty counts for that layer only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -409,8 +410,11 @@ def latest_layer_snapshot(state_dir: str, session_id: str) -> dict[str, Any]:
                 snap = record.get("snapshot")
                 if not isinstance(snap, dict):
                     continue
-                ts = float(record.get("ts") or 0)
-                if ts >= newest_ts:
+                try:
+                    ts = float(record.get("ts") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(ts) and ts >= newest_ts:
                     newest_ts = ts
                     newest = snap
     except Exception:

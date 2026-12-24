@@ -369,7 +369,10 @@ def _finite_number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
         if math.isfinite(number):
             return number
         return None
@@ -391,7 +394,10 @@ def _finite_numeric_scalar(value: Any) -> Optional[float]:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return None
         if math.isfinite(number):
             return number
     return None
@@ -492,7 +498,7 @@ def _receipt_schema_version(value: Any) -> int:
     """Accept v1 reads; new writes use the current schema."""
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return RECEIPT_SCHEMA_VERSION
     if number == RECEIPT_SCHEMA_VERSION_V1:
         return RECEIPT_SCHEMA_VERSION_V1
@@ -902,7 +908,11 @@ class StreamPerformanceReceiptStore:
             return
 
     def patch_latest_receipt(self, session_id: str, **fields: Any) -> None:
-        """Best-effort in-place update of the newest receipt. Never raises."""
+        """Best-effort in-place update of the newest receipt. Never raises.
+
+        A receipt with ``assistant_done_emitted`` belongs to a turn that ended.
+        A Stop before the first receipt of the next turn must not change it.
+        """
         try:
             path = _usable_receipt_path(self.state_dir, session_id, create_dir=False)
             if not path:
@@ -911,7 +921,7 @@ class StreamPerformanceReceiptStore:
                 if _is_symlink(path) or _is_symlink(os.path.dirname(path)):
                     return
                 rows = _load_document(path)
-                if not rows:
+                if not rows or rows[-1].get("assistant_done_emitted"):
                     return
                 latest = dict(rows[-1])
                 latest.update(fields)

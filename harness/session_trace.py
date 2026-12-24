@@ -9,6 +9,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional
 
+from . import seal
+
 TRACE_FILENAME = "session_trace.json"
 _TRUTHY = ("1", "true", "yes", "on")
 
@@ -33,13 +35,17 @@ def _state_dir(session: Any) -> str:
     return str(getattr(cfg, "state_dir", "") or "")
 
 
+def _session_id(session: Any) -> str:
+    return str(getattr(session, "harness_session_id", "") or "")
+
+
 def build_session_trace(session: Any) -> Dict[str, Any]:
     goal = getattr(session, "_session_goal", None)
     goal_d = goal.to_dict() if goal is not None and hasattr(goal, "to_dict") else {}
     history = getattr(session, "_history", None) or []
     return {
         "exported_at": time.time(),
-        "session_id": str(getattr(session, "session_id", "") or ""),
+        "session_id": _session_id(session),
         "goal": goal_d,
         "history_len": len(history) if isinstance(history, list) else 0,
         "tokens_used": int(getattr(session, "_tokens_used", 0) or 0),
@@ -53,7 +59,8 @@ def build_session_trace(session: Any) -> Dict[str, Any]:
 
 def export_session_trace(session: Any) -> Optional[Dict[str, Any]]:
     """Write state_dir/session_trace.json when export is opted in. Default no-op."""
-    if not session_trace_export_enabled():
+    # The trace is plain text and has the goal: an encrypted session gets none.
+    if not session_trace_export_enabled() or seal.is_sealed(_session_id(session)):
         return None
     state_dir = _state_dir(session)
     if not state_dir:

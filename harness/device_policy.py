@@ -61,7 +61,7 @@ def enrollment_grants(items, endpoint_id, sessions_path):
 
 def resolve_request(method, target, endpoint_id):
     u = urlsplit(target)
-    if method != 'GET' or u.path not in ROUTES or u.fragment or u.netloc or u.scheme:
+    if method != 'GET' or u.path not in ROUTES or '#' in target or u.netloc or u.scheme:
         raise DeviceDenied()
     qs = parse_qs(u.query, keep_blank_values=True, strict_parsing=True) if u.query else {}
     op = ROUTES[u.path]

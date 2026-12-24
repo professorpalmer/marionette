@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from . import seal
 from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError
 from .mcp_http_client import HttpMcpClient
 from .secure_files import keep_unreadable, restrict_to_owner
@@ -57,6 +58,7 @@ CONFIG_PATH = CONFIG_DIR / "mcp.json"
 # harness state. Never store arguments/results/secrets — only tool, ok, error, at.
 _DEFAULT_INVOCATIONS_PATH = CONFIG_DIR / "state" / "mcp_invocations.json"
 _MAX_INVOCATION_ERROR_CHARS = 200
+_HIDDEN_ERROR = "The call failed. The error text is not kept, because encrypted sessions are set up."
 
 BREAKER_THRESHOLD = 3
 BREAKER_WINDOW_S = 60.0
@@ -97,8 +99,14 @@ def _sanitize_invocation_error(error: str) -> str:
     Uses the same token/key conventions as ``harness.api.redaction`` so
     Bearer/basic auth, sk-/ghp_/github_pat shapes, and generic key/token
     assignments never persist in invocation receipts.
+
+    All sessions share the manager and the file, and a call does not say which
+    session made it. An error often repeats the arguments, so a profile with
+    encrypted sessions keeps no error text.
     """
     text = _sanitize_lifecycle_error(error)
+    if text and seal.status()["configured"]:
+        return _HIDDEN_ERROR
     if len(text) > _MAX_INVOCATION_ERROR_CHARS:
         return text[: _MAX_INVOCATION_ERROR_CHARS - 3].rstrip() + "..."
     return text
@@ -301,6 +309,7 @@ class McpManager:
         if not isinstance(servers, dict):
             return
         loaded: Dict[str, dict] = {}
+        old_text = False
         for name, row in servers.items():
             if not isinstance(name, str) or not name.strip():
                 continue
@@ -311,6 +320,7 @@ class McpManager:
                 continue
             ok = bool(row.get("ok"))
             error = _sanitize_invocation_error(str(row.get("error") or ""))
+            old_text = old_text or (error == _HIDDEN_ERROR and row["error"] != error)
             at = row.get("at")
             if not isinstance(at, str) or not at.strip():
                 continue
@@ -333,6 +343,9 @@ class McpManager:
             loaded[name.strip()] = receipt
         with self._lock:
             self._last_invocations = loaded
+            if old_text:
+                # The file is from before encryption was set up.
+                self._persist_invocations_unlocked()
 
     def _persist_invocations_unlocked(self) -> None:
         """Best-effort write; never raise into the call path."""
@@ -378,6 +391,8 @@ class McpManager:
                 "mcp_server", server, None, original_error,
             )
             if auth is not None:
+                if sanitized_error == _HIDDEN_ERROR:
+                    auth["summary"] = _HIDDEN_ERROR
                 row["auth"] = auth
         with self._lock:
             self._last_invocations[server] = row

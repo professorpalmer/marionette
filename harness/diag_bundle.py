@@ -166,7 +166,12 @@ def collect_session_rows(
     try:
         from harness.sessions import SessionStore
 
-        store = SessionStore(path)
+        class ReadOnlyStore(SessionStore):
+            # The real one drops the rows of temporary folders and saves the list.
+            def _prune_ephemeral_rows(self) -> None:
+                pass
+
+        store = ReadOnlyStore(path)
         rows = store.list(include_preview=False)
     except Exception:
         rows = []

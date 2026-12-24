@@ -7,7 +7,9 @@ reports ok / warn / fail with an actionable hint. Exit 0 if no hard failures.
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 
 
 def _line(status, name, detail=""):
@@ -58,15 +60,18 @@ def run_doctor(argv) -> int:
         hard_fail = True
 
     # 2. Store works (create a temp store, round-trip a job)
+    probe = ""
     try:
-        import tempfile
         from puppetmaster.store_factory import create_store
-        store = create_store("sqlite", tempfile.mkdtemp(prefix="doctor-"))
+        probe = tempfile.mkdtemp(prefix="doctor-")
+        store = create_store("sqlite", probe)
         store.list_jobs()
         _line("ok", "durable state", "SQLite store read/write OK")
     except Exception as e:
         _line("fail", "durable state", f"store error: {e}")
         hard_fail = True
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
 
     # 3. Driver build + key presence
     try:
