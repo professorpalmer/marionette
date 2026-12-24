@@ -279,6 +279,8 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("jos\u00e9@example.com jose\u0301@example.com \u0438\u0432\u0430\u043d@example.com", []),
     ("@a.py\u314b\u314b @b.py\U00020000 @c.py\uff76\uff85 \u0e14\u0e39@d.py", ["a.py", "b.py", "c.py", "d.py"]),
     ("\u30b5\u30fc\u30d0\u30fc@a.py \u4eba\u3005@b.py @c.py\u30fc \uff8a\uff9e\uff70@d.py", ["a.py", "b.py", "c.py", "d.py"]),
+    ("\u05d3\u05e0@example.com \u0645\u062d\u0645\u062f@example.com \u092e\u094b\u0939\u0928@example.com bob\u0663@example.com", []),
+    ("@a.\u05e7\u05d5\u05d1\u05e5 @notes.txt\u05e9\u05dc", ["a.\u05e7\u05d5\u05d1\u05e5", "notes.txt\u05e9\u05dc"]),
     ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
@@ -320,25 +322,26 @@ def test_a_sentence_end_never_changes_a_mention():
             assert extract_mention_tokens("@" + name + end) == [token], (name, end)
 
 
-def test_the_rule_for_text_beside_a_mention_holds_for_each_letter_of_unicode():
-    unspaced = ("CJK UNIFIED", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA",
-                "HANGUL", "HALFWIDTH HANGUL", "THAI", "LAO", "KHMER", "MYANMAR", "IDEOGRAPHIC ITERATION",
-                "IDEOGRAPHIC NUMBER ZERO")
+def test_the_rule_for_text_beside_a_mention_holds_in_each_unicode_block():
+    # Thai and Lao, Burmese, Korean, Khmer, Japanese and Chinese. The code reads names, this test reads blocks.
+    unspaced = ((0xe00, 0xeff), (0x1000, 0x109f), (0x1100, 0x11ff), (0x1780, 0x17ff), (0x3040, 0x318f),
+                (0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xa960, 0xa97f), (0xac00, 0xd7ff), (0xf900, 0xfaff),
+                (0xff66, 0xffdc), (0x20000, 0x3ffff))
+    # Latin, Greek, Cyrillic, Hebrew, Arabic, the scripts of India, Georgian, Ethiopic, Cherokee, Mongolian.
+    spaced = ((0x80, 0xdff), (0x10a0, 0x10ff), (0x1200, 0x167f), (0x1800, 0x18af), (0x1e00, 0x1fff), (0xff10, 0xff5a))
     seen = {True: 0, False: 0}
-    for code in range(0x80, 0x110000):
-        char = chr(code)
-        if not char.isalnum() or char.isdecimal():
-            continue
-        if unicodedata.name(char, "").startswith(unspaced):
-            beside = True
-        elif char.upper() != char.lower():
-            beside = False
-        else:
-            continue
-        # Each letter gets the two rules. Whole messages, which are slower, take one letter in 40.
-        assert _unspaced(char) is beside and _in_address("x" + char) is not beside, hex(code)
-        seen[beside] += 1
-        if seen[beside] % 40 == 0 or not 0x3400 <= code <= 0xd7a3:
-            assert extract_mention_tokens(char + "@a.py") == (["a.py"] if beside else []), hex(code)
-            assert extract_mention_tokens("@a.py" + char) == ["a.py" if beside else "a.py" + char], hex(code)
-    assert seen[True] > 80_000 and seen[False] > 2_000
+    for beside, blocks in ((True, unspaced), (False, spaced)):
+        for code in (code for first, last in blocks for code in range(first, last + 1)):
+            char = chr(code)
+            if not char.isalnum():
+                continue
+            if char.isdecimal():  # A digit is part of an address or a name in each script.
+                assert not _unspaced(char) and _in_address("x" + char), hex(code)
+                continue
+            # Each letter gets the two rules. Whole messages, which are slower, take one letter in 40 of Chinese and Korean.
+            assert _unspaced(char) is beside and _in_address("x" + char) is not beside, hex(code)
+            seen[beside] += 1
+            if seen[beside] % 40 == 0 or not 0x3400 <= code:
+                assert extract_mention_tokens(char + "@a.py") == (["a.py"] if beside else []), hex(code)
+                assert extract_mention_tokens("@a.py" + char) == ["a.py" if beside else "a.py" + char], hex(code)
+    assert seen[True] > 80_000 and seen[False] > 3_000

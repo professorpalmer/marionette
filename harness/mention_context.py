@@ -53,17 +53,17 @@ _MENTION_TOKEN_RE = re.compile(
 )
 
 
-def _latin_like(char: str) -> bool:
-    """A letter of a script that puts spaces between words: Latin, or one with upper and lower case."""
-    if char < "\u05d0":  # The first script with no case, Hebrew, starts here.
-        return char.isalnum()
-    plain = unicodedata.normalize("NFKC", char)
-    return char.isalnum() and plain.upper() != plain.lower()
+# The first word of the Unicode name of a letter is its script. In these scripts the next word, or a Korean
+# particle, stands directly beside a name. Each other script puts a space there.
+_UNSPACED_SCRIPTS = (
+    "CJK ", "IDEOGRAPHIC ", "VERTICAL IDEOGRAPHIC ", "HIRAGANA ", "KATAKANA", "HALFWIDTH KATAKANA", "HENTAIGANA ",
+    "BOPOMOFO ", "HANGUL ", "HALFWIDTH HANGUL ", "THAI ", "LAO ", "KHMER ", "MYANMAR ",
+)
 
 
 def _unspaced(char: str) -> bool:
-    """A letter of a script such as Chinese, Japanese, Korean or Thai. Those put the next word directly beside a name."""
-    return char.isalnum() and not char.isdecimal() and not _latin_like(char)
+    """A letter, not a digit, of a script that writes the next word directly beside a name."""
+    return char.isalnum() and not char.isdecimal() and unicodedata.name(char, "").startswith(_UNSPACED_SCRIPTS)
 
 
 def _in_address(before: str) -> bool:
@@ -73,7 +73,7 @@ def _in_address(before: str) -> bool:
     while end and unicodedata.category(before[end - 1]).startswith("M"):
         end -= 1
     letter = before[end - 1:end]
-    return letter in tuple("_+%-") or _latin_like(letter)
+    return letter in tuple("_+%-") or (letter.isalnum() and not _unspaced(letter))
 
 
 def _without_sentence_end(word: str) -> str:
