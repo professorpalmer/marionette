@@ -546,8 +546,12 @@ def test_expert_never_opens_foreign_or_wrong_incarnation_bodies(case, monkeypatc
     assert selected['display']['kind'] == 'unavailable'
 
 
-def test_selected_economics_reads_exact_marionette_compaction_records(case):
+def test_selected_economics_reads_exact_marionette_compaction_records(case, monkeypatch):
+    from types import SimpleNamespace
+    from harness import job_expert_compaction
     from harness.tool_output_savings import ToolOutputSavingsLedger
+    # A busy computer uses up the short time budget, and the read then says "partial".
+    monkeypatch.setattr(job_expert_compaction, 'time', SimpleNamespace(monotonic=lambda: 0.0))
     store, job, _, _ = case
     expert_fixture(case, passed=True)
     ledger = ToolOutputSavingsLedger(str(store.root))
