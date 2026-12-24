@@ -31,15 +31,17 @@ from .mcp_client import (
     PROTOCOL_VERSION,
     CLIENT_INFO,
     MCP_MAX_RESPONSE_BYTES,
+    STOPPED,
     ToolsRevision,
     list_server_tools,
     remote_error,
 )
 from .text_clean import replace_lone_surrogates_in_json
 from .url_safety import normalize_url_for_request, redact_userinfo
+from pmharness.drivers.abort import RequestAborted, is_aborted
 # Reuse web_tools' mutable pin holder so 3xx hops update the shared IP the
 # transport handlers read (same DNS-rebinding / cross-host redirect fix).
-from .web_tools import _PinnedIP, connect_pinned
+from .web_tools import _PinnedIP, _PinnedIPHTTPHandler, _PinnedIPHTTPSHandler
 
 
 class _ThreadPin(threading.local):
@@ -175,77 +177,6 @@ def mcp_allow_private_urls() -> bool:
     if raw is None or str(raw).strip() == "":
         return True
     return _is_truthy_value(raw)
-
-
-class _PinnedIPHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection pinned to a specific IP (TOCTOU DNS-rebinding fix)."""
-
-    def __init__(self, *args, pinned_ip=None, **kwargs):
-        self._pinned_ip = pinned_ip
-        super().__init__(*args, **kwargs)
-
-    def connect(self):
-        if self._pinned_ip:
-            self.sock = connect_pinned(self)
-            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        else:
-            super().connect()
-
-
-class _PinnedIPHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPSConnection pinned to a specific IP (TOCTOU DNS-rebinding fix)."""
-
-    def __init__(self, *args, pinned_ip=None, **kwargs):
-        self._pinned_ip = pinned_ip
-        super().__init__(*args, **kwargs)
-
-    def connect(self):
-        # With a proxy, ``host`` is the proxy and the pin is the target.
-        if self._pinned_ip and not self._tunnel_host:
-            self.sock = connect_pinned(self)
-            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # Use the *original* hostname for TLS SNI / cert verification
-            self.sock = self._context.wrap_socket(
-                self.sock, server_hostname=self.host,
-            )
-        else:
-            super().connect()
-
-
-class _PinnedIPHTTPHandler(urllib.request.HTTPHandler):
-    """HTTPHandler that injects a pinned-IP transport via shared ``_PinnedIP``."""
-
-    def __init__(self, pin: Optional[_PinnedIP] = None, *args, **kwargs):
-        self._pin = pin if pin is not None else _PinnedIP()
-        super().__init__(*args, **kwargs)
-
-    def http_open(self, req):
-        # With a proxy, the connection goes to the proxy and not to the pin.
-        pinned_ip = None if req.has_proxy() else self._pin.ip
-        return self.do_open(
-            lambda *a, **kw: _PinnedIPHTTPConnection(
-                *a, pinned_ip=pinned_ip, **kw
-            ),
-            req,
-        )
-
-
-class _PinnedIPHTTPSHandler(urllib.request.HTTPSHandler):
-    """HTTPSHandler that injects a pinned-IP transport via shared ``_PinnedIP``."""
-
-    def __init__(self, pin: Optional[_PinnedIP] = None, *args, **kwargs):
-        self._pin = pin if pin is not None else _PinnedIP()
-        super().__init__(*args, **kwargs)
-
-    def https_open(self, req):
-        # Plain HTTP through an HTTPS proxy comes here with no tunnel.
-        pinned_ip = None if req.has_proxy() else self._pin.ip
-        return self.do_open(
-            lambda *a, **kw: _PinnedIPHTTPSConnection(
-                *a, pinned_ip=pinned_ip, **kw
-            ),
-            req,
-        )
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -460,6 +391,8 @@ class HttpMcpClient:
                 ctype = r.headers.get("Content-Type", "")
         except McpError:
             raise
+        except RequestAborted:
+            raise self._stopped() from None
         except urllib.error.HTTPError as e:
             # Application HTTP errors (4xx/5xx) do not clear liveness; the
             # server answered. Redirect/SSRF blocks also arrive as HTTPError.
@@ -484,13 +417,19 @@ class HttpMcpClient:
             # A 3xx here is a refused or unfollowed redirect: it fails the same way again.
             raise _transient(err) if e.code >= 500 and e.code != 501 else err
         except urllib.error.URLError as e:
+            if is_aborted():
+                raise self._stopped() from None
             # Transport failure → not alive (do not keep sticky init).
             self._initialized = False
             raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except (TimeoutError, OSError, socket.timeout) as e:
+            if is_aborted():
+                raise self._stopped() from None
             self._initialized = False
             raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except http.client.HTTPException as e:
+            if is_aborted():
+                raise self._stopped() from None
             # A body cut short (IncompleteRead) is a transport failure too.
             self._initialized = False
             raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e!r}"))
@@ -520,6 +459,10 @@ class HttpMcpClient:
         if not isinstance(msg, dict):
             raise McpError(f"MCP server '{self.name}': JSON response is not an object")
         return msg
+
+    def _stopped(self) -> McpError:
+        """The user stopped the turn. The server did nothing wrong, so it stays alive."""
+        return McpError(f"MCP server '{self.name}': {STOPPED}")
 
     def _call(self, method: str, params: dict) -> dict:
         return {"jsonrpc": "2.0", "id": self._next_id(), "method": method, "params": params}

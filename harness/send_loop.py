@@ -80,6 +80,8 @@ from .send_loop_phases import (
     resolve_emit_say_texts,
     StreamFaultWaits,
     run_auto_verify,
+    stoppable_request,
+    stoppable_steps,
     yield_dispatch_failure,
     yield_session_interrupted,
 )
@@ -1354,7 +1356,7 @@ class SendLoopMixin:
         reset_fresh_turn_state(self)
         yield from yield_timed_phase(
             timing, "task_profile",
-            emit_turn_task_profile(self, sent_message),
+            stoppable_steps(self, emit_turn_task_profile(self, sent_message)),
         )
         try:
             from .turn_budget import turn_budget_enabled
@@ -1371,7 +1373,7 @@ class SendLoopMixin:
         # then native image encode/append. user_append_ms is additive
         # around trailer + encode/append; suffix stays outside the clock.
         if self._resolve_append_only():
-            with timed_phase(timing, "user_append"):
+            with timed_phase(timing, "user_append"), stoppable_request(self):
                 processed_message = self._append_turn_context_trailer(
                     processed_message, sent_message, timing,
                 )
@@ -1432,9 +1434,15 @@ class SendLoopMixin:
                     # A new message replaces the turns that an edit took away.
                     self.clear_rewind_stash()
                 if input_id:
-                    from .input_receipts import publish_session_injected
-                    with timed_phase(timing, "turn_publish"):
-                        publish_session_injected(self, [input_id])
+                    from .input_receipts import InputReceiptError, publish_session_injected
+                    try:
+                        with timed_phase(timing, "turn_publish"):
+                            publish_session_injected(self, [input_id])
+                    except InputReceiptError:
+                        # A Stop retired the receipt while this turn still looked things up. The message
+                        # is in the saved chat, and the first step ends the turn as each stopped turn.
+                        if not self._cancel.is_set():
+                            raise
                     self._settle_started_input(input_id)
 
         if image_encode_error is not None:

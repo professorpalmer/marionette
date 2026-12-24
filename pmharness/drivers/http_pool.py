@@ -23,7 +23,6 @@ Safety rules:
 
 from __future__ import annotations
 
-import _socket
 import http.client
 import io
 import re
@@ -38,6 +37,10 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from .abort import attach, check_aborted
+from .stoppable_net import (
+    StoppableHTTPConnection, StoppableHTTPHandler, StoppableHTTPSConnection, StoppableHTTPSHandler,
+    shut as _shut,
+)
 
 _ORIGINAL_URLOPEN = urllib.request.urlopen
 _IDLE_MAX_S = 45.0
@@ -241,29 +244,9 @@ class _CredentialSafeRedirect(urllib.request.HTTPRedirectHandler):
         return new
 
 
-_redirect_safe_opener = urllib.request.build_opener(_CredentialSafeRedirect)
+_redirect_safe_opener = urllib.request.build_opener(
+    StoppableHTTPHandler, StoppableHTTPSHandler, _CredentialSafeRedirect)
 _redirect_handler = next(h for h in _redirect_safe_opener.handlers if isinstance(h, _CredentialSafeRedirect))
-
-
-def _shut(sock: Any) -> None:
-    """End a blocked read of another thread. ``close`` alone does not wake it.
-
-    ``SSLSocket.shutdown`` also drops the TLS object that the reader uses, so
-    the plain socket call is the one to make.
-    """
-    if sock is None:
-        return
-    # On Windows, select() does not report a shut-down socket, so a read that
-    # waits with a timeout goes on. The close of the raw handle ends it. The
-    # socket object then has no handle, so the reader cannot use a new one.
-    for end in (
-        lambda: socket.socket.shutdown(sock, socket.SHUT_RDWR),
-        lambda: _socket.socket.close(sock) if sys.platform == "win32" else None,
-    ):
-        try:
-            end()
-        except OSError:
-            pass
 
 
 def _raw_socket(resp: Any) -> Any:
@@ -382,9 +365,9 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
         reused = True
     else:
         if scheme == "https":
-            conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=_context())
+            conn = StoppableHTTPSConnection(host, port, timeout=timeout, context=_context())
         else:
-            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn = StoppableHTTPConnection(host, port, timeout=timeout)
         reused = False
     conn.response_class = _PooledResponse
     detach = None
@@ -394,6 +377,7 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
             conn.connect()
         sock = conn.sock
         detach = attach(lambda: _shut(sock))
+        conn.release_stop()  # The response detaches; the pool can give the connection to another turn.
         conn.request(req.get_method(), path, body=req.data, headers=_request_headers(req))
         resp = conn.getresponse()
     except BaseException:

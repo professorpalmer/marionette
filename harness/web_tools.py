@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import http.client
 import os
 import re
 import socket
@@ -18,6 +17,10 @@ from harness.url_safety import (
 )
 from harness.paths import is_safe_path
 from harness.text_clean import replace_lone_surrogates
+from pmharness.drivers.stoppable_net import (
+    StoppableHTTPConnection, StoppableHTTPHandler, StoppableHTTPSConnection, StoppableHTTPSHandler,
+    open_connection,
+)
 
 WEB_FETCH_LIMIT = 16000
 WEB_FETCH_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB
@@ -67,7 +70,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 # Module-level opener that re-checks redirect hops for SSRF safety. Used for all
 # outbound fetches instead of the bare urllib.request.urlopen.
-_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
+_SAFE_OPENER = urllib.request.build_opener(
+    StoppableHTTPHandler, StoppableHTTPSHandler, _SafeRedirectHandler)
 
 
 def connect_pinned(conn) -> socket.socket:
@@ -81,7 +85,7 @@ def connect_pinned(conn) -> socket.socket:
 
     pinned = conn._pinned_ip
     try:
-        return socket.create_connection((pinned, conn.port), conn.timeout, conn.source_address)
+        return open_connection((pinned, conn.port), conn.timeout, conn.source_address)
     except OSError:
         allow_private = not _check_ip(pinned, False)[0]
         try:
@@ -92,54 +96,36 @@ def connect_pinned(conn) -> socket.socket:
             if address == pinned or not _check_ip(address, allow_private)[0]:
                 continue
             try:
-                return socket.create_connection(
+                return open_connection(
                     (address, conn.port), conn.timeout, conn.source_address)
             except OSError:
                 continue
         raise
 
 
-class _PinnedIPHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection that connects to *pinned_ip* instead of the hostname.
+class _Pinned:
+    """Connects to *pinned_ip* and not to the address of the host name.
 
-    The original hostname is kept for the Host header (set automatically by
-    http.client based on ``self.host``).
+    The host name stays for the Host header, TLS SNI and the certificate.
     """
 
     def __init__(self, *args, pinned_ip=None, **kwargs):
         self._pinned_ip = pinned_ip
         super().__init__(*args, **kwargs)
 
-    def connect(self):
-        if self._pinned_ip:
-            self.sock = connect_pinned(self)
-            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        else:
-            super().connect()
-
-
-class _PinnedIPHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPSConnection that connects to *pinned_ip* instead of the hostname.
-
-    The original hostname is kept for the Host header (auto-set by http.client)
-    and for TLS SNI / certificate verification via *server_hostname*.
-    """
-
-    def __init__(self, *args, pinned_ip=None, **kwargs):
-        self._pinned_ip = pinned_ip
-        super().__init__(*args, **kwargs)
-
-    def connect(self):
+    def dial(self, address, timeout, source_address):
         # With a proxy, ``host`` is the proxy and the pin is the target.
         if self._pinned_ip and not self._tunnel_host:
-            self.sock = connect_pinned(self)
-            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # Use the *original* hostname for TLS SNI / cert verification
-            self.sock = self._context.wrap_socket(
-                self.sock, server_hostname=self.host,
-            )
-        else:
-            super().connect()
+            return connect_pinned(self)
+        return super().dial(address, timeout, source_address)
+
+
+class _PinnedIPHTTPConnection(_Pinned, StoppableHTTPConnection):
+    pass
+
+
+class _PinnedIPHTTPSConnection(_Pinned, StoppableHTTPSConnection):
+    pass
 
 
 class _PinnedIPHTTPHandler(urllib.request.HTTPHandler):

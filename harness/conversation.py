@@ -1104,6 +1104,7 @@ class ConversationalSession(
         # by SSE view detach (Phase A: detach drains; only interrupt cancels)
         # so run_auto halts promptly instead of burning budget for a gone client.
         self._cancel = threading.Event()
+        self._stop_scopes = set()  # Open requests that Stop ends (stoppable_request).
         from .cache_keep_warm import CacheKeepWarm
         self.retain_reasoning = False
         self.cache_keep_warm = CacheKeepWarm(self)
@@ -4018,10 +4019,9 @@ class ConversationalSession(
     def cancel(self) -> None:
         """Signal any in-flight run_auto/send to stop at the next checkpoint."""
         self._cancel.set()
-        # The flag comes first: a provider call that starts now reads it.
-        request = getattr(self, "_provider_abort", None)
-        if request is not None:
-            request.abort()
+        # The flag comes first: a request that starts now reads it.
+        for scope in list(getattr(self, "_stop_scopes", ())):
+            scope.abort()
         from .cache_keep_warm import stop_runner_cache
         stop_runner_cache(self, reason="Stopped with the session.", close=False)
         # interrupt()/_cancel: best-effort -- on interrupt, set a flag so completed-but-unfolded

@@ -173,12 +173,12 @@ def test_the_stop_flag_is_read_when_the_request_starts():
 def test_cancel_of_the_session_aborts_its_request():
     from harness.conversation import ConversationalSession
 
-    session = SimpleNamespace(_cancel=threading.Event(), _provider_abort=RequestAbort())
+    session = SimpleNamespace(_cancel=threading.Event(), _stop_scopes={RequestAbort(), RequestAbort()})
     try:
         ConversationalSession.cancel(session)
     except AttributeError:
         pass  # the rest of cancel() needs a real session
-    assert session._provider_abort.aborted
+    assert all(scope.aborted for scope in session._stop_scopes)
 
 
 def test_a_looped_reply_closes_its_request():

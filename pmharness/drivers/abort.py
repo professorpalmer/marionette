@@ -77,9 +77,17 @@ def request_scope(scope: RequestAbort) -> Iterator[RequestAbort]:
         _scope.reset(token)
 
 
-def check_aborted() -> None:
+def scope_open() -> bool:
+    return _scope.get() is not None
+
+
+def is_aborted() -> bool:
     scope = _scope.get()
-    if scope is not None and scope.aborted:
+    return scope is not None and scope.aborted
+
+
+def check_aborted() -> None:
+    if is_aborted():
         raise RequestAborted(ABORTED_MESSAGE)
 
 

@@ -22,6 +22,7 @@ from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTi
 from .mcp_http_client import HttpMcpClient
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
+from pmharness.drivers.abort import is_aborted
 
 
 def stdio_add_confirmation_error(*, name: str, command: str, confirm: bool):
@@ -742,6 +743,8 @@ class McpManager:
             b["half_open"] = True
 
     def _breaker_failure(self, server: str) -> None:
+        if is_aborted():
+            return  # The user stopped the call. The server did not fail.
         now = self._clock()
         with self._lock:
             b = self._breakers.setdefault(server, {"count": 0, "first_at": now})

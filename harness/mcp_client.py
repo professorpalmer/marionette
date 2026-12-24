@@ -35,6 +35,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from . import mcp_supervisor
 from .text_clean import replace_lone_surrogates_in_json, without_non_finite
+from pmharness.drivers.abort import RequestAborted, attach
 
 PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "pm-harness", "version": "0.1"}
@@ -159,6 +160,14 @@ class ToolsRevision:
         ):
             with self._lock:
                 self._value += 1
+
+
+# The reason of a call that the user ended with Stop.
+STOPPED = "stopped by the user"
+
+
+def _nothing() -> None:
+    pass
 
 
 class McpError(RuntimeError):
@@ -499,14 +508,14 @@ class StdioMcpClient:
         except Exception:
             pass
 
-    def _cancel_request(self, rid: int, method: str) -> None:
+    def _cancel_request(self, rid: int, method: str, reason: str) -> None:
         # MCP forbids a cancel of initialize.
         if method == "initialize":
             return
         try:
             self._notify(
                 "notifications/cancelled",
-                {"requestId": rid, "reason": f"timeout waiting for {method}"},
+                {"requestId": rid, "reason": reason},
             )
         except Exception:
             pass
@@ -531,16 +540,32 @@ class StdioMcpClient:
             except Exception:
                 self._pending.pop(rid, None)
                 raise
+        stopped = McpError(f"MCP server '{self.name}': {STOPPED}")
+
+        def stop() -> None:
+            try:
+                waiter.put_nowait(stopped)
+            except queue.Full:
+                pass  # The answer came first.
+
+        try:
+            detach = attach(stop)
+        except RequestAborted:
+            detach = _nothing  # attach() called stop() already.
         try:
             msg = waiter.get(timeout=timeout)
         except queue.Empty:
             with self._lock:
                 self._pending.pop(rid, None)
             # Tell the server to stop, so a slow call does not keep working.
-            self._cancel_request(rid, method)
+            self._cancel_request(rid, method, f"timeout waiting for {method}")
             raise McpTimeoutError(f"MCP server '{self.name}': timeout waiting for {method}")
+        finally:
+            detach()
         with self._lock:
             self._pending.pop(rid, None)
+        if msg is stopped:
+            self._cancel_request(rid, method, STOPPED)
         if isinstance(msg, BaseException):
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
         if msg.get("error") is not None:

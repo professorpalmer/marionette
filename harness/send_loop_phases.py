@@ -1185,14 +1185,42 @@ def _recover_transport_timeout(session: Any, resp: Any, request: FrozenRequest) 
 
 @contextmanager
 def stoppable_request(session: Any) -> Iterator[Any]:
-    """Scope of one provider call that Stop can end (``conversation.cancel``)."""
+    """Scope of requests that Stop can end (``conversation.cancel``)."""
     abort = RequestAbort()
-    session._provider_abort = abort
-    cancel = getattr(session, "_cancel", None)
-    if cancel is not None and cancel.is_set():
-        abort.abort()
-    with request_scope(abort):
-        yield abort
+    scopes = session.__dict__.setdefault("_stop_scopes", set())
+    scopes.add(abort)
+    try:
+        # After the add: a Stop from now on finds the scope, an older one is read here.
+        cancel = getattr(session, "_cancel", None)
+        if cancel is not None and cancel.is_set():
+            abort.abort()
+        with request_scope(abort):
+            yield abort
+    finally:
+        scopes.discard(abort)
+
+
+# These actions wait for a server in the thread of the turn. Work that goes on
+# after a Stop (background jobs, workers) must not run in the scope of a turn.
+WAITS_FOR_A_SERVER = frozenset({"web_search", "web_fetch", "read_pdf", "query_wiki", "call_mcp", "manage_mcp"})
+
+
+def stoppable_steps(session: Any, steps: Iterator[Any]) -> Iterator[Any]:
+    """Run the generator *steps* so that Stop ends a request inside of it.
+
+    The scope is a context variable, and a generator shares its context with
+    its caller. So the scope is open only while *steps* works, not at a yield.
+    """
+    try:
+        while True:
+            with stoppable_request(session):
+                try:
+                    event = next(steps)
+                except StopIteration as end:
+                    return end.value
+            yield event
+    finally:
+        steps.close()
 
 
 def dispatch_sync_pilot_chat(
@@ -1578,11 +1606,14 @@ def run_prefetch(
         elif kind == "search_files":
             return idx, invoke_do(session, act, lambda: session._do_search_files(act))
         elif kind == "web_search":
-            return idx, invoke_do(session, act, lambda: session._do_web_search(act))
+            with stoppable_request(session):
+                return idx, invoke_do(session, act, lambda: session._do_web_search(act))
         elif kind == "web_fetch":
-            return idx, invoke_do(session, act, lambda: session._do_web_fetch(act))
+            with stoppable_request(session):
+                return idx, invoke_do(session, act, lambda: session._do_web_fetch(act))
         elif kind == "read_pdf":
-            return idx, invoke_do(session, act, lambda: session._do_read_pdf(act))
+            with stoppable_request(session):
+                return idx, invoke_do(session, act, lambda: session._do_read_pdf(act))
         elif kind == "view_image":
             return idx, session._do_view_image(act)
         elif kind == "lsp":
