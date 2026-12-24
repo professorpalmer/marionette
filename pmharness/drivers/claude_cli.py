@@ -162,7 +162,8 @@ def consume_stream_json(
 ) -> Dict[str, Any]:
     """Parse Claude Code ``stream-json`` NDJSON into a DriverResponse-shaped dict."""
     text_parts: List[str] = []
-    streamed = ""
+    message_id = ""
+    message_text = ""
     session_id = ""
     model = ""
     usage: Dict[str, Any] = {}
@@ -189,16 +190,15 @@ def consume_stream_json(
                 chunk = _text_from_content(message.get("content"))
                 if not model:
                     model = str(message.get("model") or "").strip()
+                new_id = str(message.get("id") or "")
+                if not new_id or new_id != message_id:
+                    message_id, message_text = new_id, ""
             if chunk:
-                if streamed and chunk.startswith(streamed):
-                    addition = chunk[len(streamed):]
-                elif streamed and streamed.endswith(chunk):
-                    addition = ""
-                else:
-                    addition = chunk
+                # Only the same message can come again, with the same text or more.
+                addition = chunk[len(message_text):] if chunk.startswith(message_text) else chunk
                 if addition and on_delta:
                     on_delta(addition)
-                streamed += addition
+                message_text += addition
                 text_parts.append(addition)
             continue
         if kind == "result":
@@ -212,7 +212,7 @@ def consume_stream_json(
             if event.get("is_error") or str(event.get("subtype") or "") == "error":
                 error = result_text or str(event.get("errors") or "claude result error")
             continue
-    text = "".join(text_parts).strip() or streamed.strip()
+    text = "".join(text_parts).strip()
     tokens_in = 0
     tokens_out = 0
     try:
@@ -370,7 +370,7 @@ class ClaudeCliDriver:
             on_delta=on_delta,
         )
         err = parsed.get("error")
-        if proc.returncode not in (0, None) and not err and not parsed.get("text"):
+        if proc.returncode not in (0, None) and not err:
             err = (stderr or "").strip() or f"claude exited with code {proc.returncode}"
         native = str(parsed.get("session_id") or "").strip()
         if err and resume:

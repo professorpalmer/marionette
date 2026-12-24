@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Protocol
-from .error_classifier import retry_after_note
+from .error_classifier import quota_reset_seconds, retry_after_note
 from .reasoning_envelope import ReasoningEnvelope
 
 KNOWN_ASSISTANT_PHASES = frozenset(("commentary", "final_answer"))
@@ -180,7 +180,12 @@ def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 50
     secrets = [value for name, value in (headers or {}).items()
                if str(name).lower() in _CREDENTIAL_HEADERS]
     text = scrub_secrets(err.read().decode("utf-8", "replace"), secrets)
-    return text[:limit] + retry_after_note(getattr(err, "headers", None))
+    cut = text[:limit]
+    # A quota names its reset at the end of a long message.
+    stated = quota_reset_seconds(text)
+    if stated is not None and quota_reset_seconds(cut) != stated:
+        cut = f"Resets in {int(stated)}s. {cut}"
+    return cut + retry_after_note(getattr(err, "headers", None))
 
 
 @dataclass

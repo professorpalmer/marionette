@@ -649,7 +649,8 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
     # Providers that require a field receive a 32K fallback below.
     if max_tokens is None:
         max_tokens = requested_max_output_tokens()
-    if not spec.strip():
+    spec = spec.strip()
+    if not spec:
         raise ProviderError("No model is selected. Pick a model in the model menu.")
 
     preset_name = spec

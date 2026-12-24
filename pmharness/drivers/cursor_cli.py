@@ -772,49 +772,64 @@ def _cursor_usage_reports_cache_write(usage: Any) -> bool:
     return False
 
 
+# First line of the CodeGraph and Wiki text that the send loop puts in the system prompt.
+_INJECTED_BODY = ("Shared CodeGraph context for this task:", "### Wiki grounding (auto-injected)")
+# What the send loop can put after it. "PRODUCT WORKERS:" is always there.
+_AFTER_INJECTED_BODY = (
+    "WIKI HAS ALREADY BEEN QUERIED",
+    "COMPACTION VAULT HAS ALREADY BEEN QUERIED",
+    "## Connected MCP tools",
+    "output budget for this turn:",
+    "[system-reminder]",
+    "PILOT IDENTITY",
+    "PRODUCT WORKERS:",
+)
+
+
 def _system_for_cursor_agent(system: Optional[str]) -> str:
     """Kernel system + CodeGraph/Wiki / cache-matrix fair-protocol blocks.
 
     Strips arbitrary pilot skills/noise while preserving kernel behavior and
     the dedicated cache-matrix stable prefix + tool-manifest blocks.
     """
-    parts: list[str] = [_CURSOR_CLI_KERNEL_SYSTEM.strip()]
+    kernel = _CURSOR_CLI_KERNEL_SYSTEM.strip()
     if not system:
-        return parts[0]
+        return kernel
+    parts: list[str] = []
+    in_body = False
     for block in str(system).split("\n\n"):
         b = block.strip()
         if not b:
             continue
+        if in_body and not b.startswith(_AFTER_INJECTED_BODY):
+            # A blank line in source or in a note does not end the body.
+            parts[-1] += "\n\n" + block.rstrip()
+            continue
+        in_body = b.startswith(_INJECTED_BODY)
         head = b[:120].upper()
         if (
-            head.startswith("CODEGRAPH HAS ALREADY")
+            in_body
+            or head.startswith("CODEGRAPH HAS ALREADY")
             or head.startswith("WIKI HAS ALREADY")
             or "CODEGRAPH CONTEXT" in head
             or b.lstrip().startswith("## CodeGraph")
             or b.lstrip().startswith("## Wiki")
             or _is_cache_matrix_system_block(b)
         ):
-            if len(b) > 8_000:
-                b = b[:8_000] + "\n…[truncated]"
             parts.append(b)
-    return "\n\n".join(parts)
+    return "\n\n".join([kernel] + [
+        part if len(part) <= 8_000 else part[:8_000] + "\n…[truncated]" for part in parts
+    ])
 
 
 def _is_poison_history_message(role: str, text: str) -> bool:
     """Drop tool-result / invalid-tool spam so it does not re-enter the prompt."""
     if role in ("tool", "function"):
         return True
-    if role == "user":
-        # The result of a text-protocol call is a user row. A message of the
-        # user can hold the same words.
-        return (text.startswith("INVALID TOOL CALL")
-                and "Host guidance: This tool call failed." in text)
-    lower = text.lower()
-    if "invalid tool call" in lower:
-        return True
-    if "unknown native tool name" in lower:
-        return True
-    return False
+    # The result of a text-protocol call is a user row. An ordinary message of
+    # any role can hold the same words.
+    return (text.startswith("INVALID TOOL CALL")
+            and "Host guidance: This tool call failed." in text)
 
 
 def _messages_to_prompt(
@@ -1240,7 +1255,7 @@ class CursorCliDriver:
             )
 
             err = parsed.get("error")
-            if proc.returncode not in (0, None) and not err and not parsed.get("text"):
+            if proc.returncode not in (0, None) and not err:
                 err = stderr.strip() or f"agent exited with code {proc.returncode}"
 
             # Resume/session failures must not silently become a fresh chat

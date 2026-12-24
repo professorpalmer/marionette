@@ -1248,13 +1248,15 @@ class OpenAICompatDriver:
                 body[field] = value
         self._omitted_provider_controls.difference_update(body)
         try:
-            if self._is_openrouter_host():
+            # The two helpers find "openrouter.ai" anywhere in the address, also in a path.
+            openrouter_url = self.base_url if self._is_openrouter_host() else None
+            if openrouter_url:
                 # Ask OpenRouter for prompt_tokens_details (cached / cache_write).
                 body.setdefault("usage", {"include": True})
-            apply_openai_compat_cache_control(body, model=self.model, base_url=self.base_url)
+            apply_openai_compat_cache_control(body, model=self.model, base_url=openrouter_url)
             maybe_attach_openrouter_session_id(
                 body,
-                base_url=self.base_url,
+                base_url=openrouter_url,
                 session_id=session_id if session_id is not None else self.session_id,
                 messages=messages if messages is not None else body.get("messages"),
                 system=system,

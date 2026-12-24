@@ -183,7 +183,8 @@ class OpenAICompatVisionSidecar:
         try:
             text = raw["choices"][0]["message"]["content"] or ""
             if not isinstance(text, str):  # Some endpoints send a list of parts.
-                text = "".join(part.get("text") or "" for part in text)
+                # A reasoning part can have a "text" too.
+                text = "".join(part.get("text") or "" for part in text if part.get("type", "text") == "text")
         except (KeyError, IndexError, TypeError, AttributeError):
             return VisionResult("", error=f"bad VLM response: {scrub_secrets(str(raw), [_auth])[:200]}",
                                 latency_ms=(time.time()-t0)*1000, model=self.name)

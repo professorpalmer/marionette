@@ -170,11 +170,15 @@ def _usage_from_converse_usage(usage: Optional[dict]) -> dict:
     Preserves the provider blob under ``raw_usage``.
     """
     usage = usage or {}
-    from .token_usage import coerce_token_usage_record
+    from .token_usage import _as_int, coerce_token_usage_record
 
     detail = coerce_token_usage_record(usage)
+    tokens_in = int(detail.tokens_in)
+    if "inputTokens" in usage:
+        # Converse never counts the cached tokens here, also when there are few of them.
+        tokens_in = _as_int(usage["inputTokens"]) + int(detail.cache_read) + int(detail.cache_write)
     return {
-        "prompt_tokens": int(detail.tokens_in),
+        "prompt_tokens": tokens_in,
         "completion_tokens": int(detail.tokens_out),
         "cached_tokens": int(detail.cache_read),
         "cache_write_tokens": int(detail.cache_write),
@@ -385,15 +389,13 @@ class BedrockDriver:
 
         reasoning = extract_reasoning({"content": text})
         pure_text = strip_think_blocks(text)
-        from .token_usage import coerce_token_usage_record
-
-        # Shared seam covers both normalized Puppetmaster usage and raw
-        # Converse camelCase (cacheReadInputTokens / cacheReadInputTokenCount).
-        detail = coerce_token_usage_record(usage)
-        tokens_in = int(detail.tokens_in)
-        tokens_out = int(detail.tokens_out)
-        cache_read = int(detail.cache_read)
-        cache_write = int(detail.cache_write)
+        # Covers both normalized Puppetmaster usage and raw Converse camelCase
+        # (cacheReadInputTokens / cacheReadInputTokenCount).
+        fields = _usage_from_converse_usage(usage)
+        tokens_in = fields["prompt_tokens"]
+        tokens_out = fields["completion_tokens"]
+        cache_read = fields["cached_tokens"]
+        cache_write = fields["cache_write_tokens"]
         raw_usage = usage.get("raw_usage") if isinstance(usage.get("raw_usage"), dict) else usage
 
         return DriverResponse(

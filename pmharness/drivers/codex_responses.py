@@ -1397,9 +1397,9 @@ class CodexResponsesDriver(CacheRefreshDriver):
         # The address of one pool entry is not for the key of the next one.
         self.base_url = self._own_base_url
         try:
-            from harness.credential_pool import provider_for_env_var, resolve_entry
+            from harness.credential_pool import _turned_off, provider_for_env_var, resolve_entry
             prov = provider_for_env_var(self.api_key_env) or "openai-codex"
-            entry = resolve_entry(prov, self.model)
+            entry = None if _turned_off(prov) else resolve_entry(prov, self.model)
             if entry is not None and entry.runtime_token:
                 self._pool_provider = prov
                 self._pool_entry_id = entry.id

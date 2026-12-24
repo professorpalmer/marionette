@@ -26,6 +26,7 @@ from __future__ import annotations
 import _socket
 import http.client
 import io
+import re
 import socket
 import ssl
 import sys
@@ -309,6 +310,16 @@ def _check_headers(req: urllib.request.Request) -> None:
             raise ValueError(f"the {name} header has a character that HTTP cannot send")
 
 
+def _bad_address(url: str) -> bool:
+    """True when http.client cannot send *url*: its port, a space, or a path that is not ASCII."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        parts.port
+    except ValueError:
+        return True
+    return re.search(r"[\0-\x20\x7f]", url) is not None or not (parts.path + parts.query).isascii()
+
+
 def _open(req: urllib.request.Request, timeout: Optional[float]) -> Any:
     """urllib's error for a damaged proxy address repeats it, with its password."""
     parts = urllib.parse.urlsplit(req.full_url)
@@ -318,6 +329,8 @@ def _open(req: urllib.request.Request, timeout: Optional[float]) -> Any:
     except (ValueError, http.client.InvalidURL):
         if not proxied:
             raise
+    if _bad_address(req.full_url):
+        raise ValueError("the address of the request is not valid")
     raise ValueError("the proxy address in the environment is not valid")
 
 

@@ -181,6 +181,7 @@ def prepare_replacement(old, new, session_id, state_root, history, *, actions_sn
                  '_stop_holds_idle', '_cold_input_hold', '_interrupted_swarms',
                  '_input_upload_root', '_pending_steer_drop_notice', 'retain_reasoning',
                  '_pending_owned_command_orphan_notice', '_steer_boundary_drop_on_acquire',
+                 '_tool_results_aged',
                  # What the session learned, and what it still has to learn from.
                  '_first_objective', '_session_findings', '_corrections', '_turn_count',
                  '_total_tool_calls', '_has_tool_failure', '_error_then_recovery_seen',
