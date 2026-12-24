@@ -11,9 +11,7 @@ import json
 import os
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Set
-
-from .secure_files import keep_unreadable
+from typing import Any, Dict, List, Optional
 
 # Tunable gates (tests monkeypatch these).
 SCOPE_BYTES_THRESHOLD = 2_000_000_000
@@ -123,9 +121,6 @@ DEFAULT_ASSET_EXCLUDES = [
     "**/*.iso",
     "**/*.img",
 ]
-
-_LUA_INCLUDES = ["**/*.lua", "**/*.luau"]
-
 
 def _ext(name: str) -> str:
     _, ext = os.path.splitext(name)
@@ -323,49 +318,6 @@ def preflight_workspace(
     }
 
 
-def _default_config() -> Dict[str, Any]:
-    return {
-        "version": 1,
-        "include": list(_LUA_INCLUDES)
-        + [
-            "**/*.ts",
-            "**/*.tsx",
-            "**/*.js",
-            "**/*.jsx",
-            "**/*.py",
-            "**/*.go",
-            "**/*.rs",
-            "**/*.java",
-            "**/*.c",
-            "**/*.h",
-            "**/*.cpp",
-            "**/*.hpp",
-            "**/*.cs",
-            "**/*.rb",
-            "**/*.php",
-            "**/*.swift",
-            "**/*.kt",
-            "**/*.vue",
-            "**/*.svelte",
-        ],
-        "exclude": [
-            "**/.git/**",
-            "**/node_modules/**",
-            "**/vendor/**",
-            "**/dist/**",
-            "**/build/**",
-            "**/__pycache__/**",
-            "**/.venv/**",
-            "**/venv/**",
-        ],
-        "languages": [],
-        "frameworks": [],
-        "maxFileSize": 1048576,
-        "extractDocstrings": True,
-        "trackCallSites": True,
-    }
-
-
 def _atomic_write_json(path: str, data: Dict[str, Any]) -> None:
     parent = os.path.dirname(path)
     os.makedirs(parent, exist_ok=True)
@@ -374,6 +326,8 @@ def _atomic_write_json(path: str, data: Dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
+        # A project file has the mode that the user gave it, not that of a temporary file.
+        os.chmod(tmp, os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o644)
         os.replace(tmp, path)
     except Exception:
         try:
@@ -387,70 +341,28 @@ def merge_codegraph_excludes(
     root: str,
     extra_excludes: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Merge asset excludes + lua includes into ``.codegraph/config.json``."""
-    abs_root = os.path.abspath(root)
-    cg_dir = os.path.join(abs_root, ".codegraph")
-    cfg_path = os.path.join(cg_dir, "config.json")
-    os.makedirs(cg_dir, exist_ok=True)
+    """Add the excludes to ``codegraph.json`` in the project folder.
 
-    if os.path.isfile(cfg_path):
+    That is the only file that CodeGraph reads. It belongs to the user, so
+    every other key stays, and a file that does not parse is not written over.
+    """
+    path = os.path.join(os.path.abspath(root), "codegraph.json")
+    cfg: Dict[str, Any] = {}
+    if os.path.lexists(path):
         try:
-            with open(cfg_path, encoding="utf-8-sig") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 cfg = json.load(f)
-            if not isinstance(cfg, dict):
-                cfg = _default_config()
-        except Exception:
-            cfg = _default_config()
-    else:
-        cfg = _default_config()
-
-    for key in ("include", "exclude"):
-        if not isinstance(cfg.get(key) or [], list):
-            raise ValueError(f'"{key}" in {cfg_path} is not a list')
-    includes: List[str] = list(cfg.get("include") or [])
-    for glob in _LUA_INCLUDES:
-        if glob not in includes:
-            includes.append(glob)
-    cfg["include"] = includes
-
-    excludes: List[str] = list(cfg.get("exclude") or [])
-    seen: Set[str] = set(excludes)
-    for glob in (extra_excludes if extra_excludes is not None else DEFAULT_ASSET_EXCLUDES):
-        if glob not in seen:
-            excludes.append(glob)
-            seen.add(glob)
-    # Also exclude suggested top-level asset dirs as globs when passed as bare names
-    cfg["exclude"] = excludes
-
-    keep_unreadable(cfg_path)
-    _atomic_write_json(cfg_path, cfg)
+        except (OSError, ValueError) as e:
+            raise ValueError(f"cannot read {path}: {e}") from e
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("exclude") or [], list):
+            raise ValueError(f'"exclude" in {path} is not a list')
+    excludes = list(cfg.get("exclude") or [])
+    wanted = extra_excludes if extra_excludes is not None else DEFAULT_ASSET_EXCLUDES
+    new = [glob for glob in dict.fromkeys(wanted) if glob not in excludes]
+    if new:
+        cfg["exclude"] = excludes + new
+        _atomic_write_json(os.path.realpath(path), cfg)
     return cfg
-
-
-def ensure_lua_includes(root: str) -> bool:
-    """Add ``**/*.lua`` / ``**/*.luau`` to include if config exists. Return True if changed."""
-    abs_root = os.path.abspath(root)
-    cfg_path = os.path.join(abs_root, ".codegraph", "config.json")
-    if not os.path.isfile(cfg_path):
-        return False
-    try:
-        with open(cfg_path, encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
-        return False
-    if not isinstance(cfg, dict) or not isinstance(cfg.get("include") or [], list):
-        return False
-    includes = list(cfg.get("include") or [])
-    changed = False
-    for glob in _LUA_INCLUDES:
-        if glob not in includes:
-            includes.append(glob)
-            changed = True
-    if not changed:
-        return False
-    cfg["include"] = includes
-    _atomic_write_json(cfg_path, cfg)
-    return True
 
 
 def child_exclude_globs(child_names: List[str]) -> List[str]:

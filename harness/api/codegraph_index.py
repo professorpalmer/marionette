@@ -186,31 +186,21 @@ def codegraph_tail_log(max_chars: int = 800) -> str:
 
 
 def prepare_codegraph_scope(repo_path: str) -> dict:
-    """Run preflight; auto-apply asset excludes when scope is recommended.
+    """Run preflight and name the scope to use when the workspace is too wide.
 
     Returns the preflight dict and updates globals for API/UI. Does not start
     the indexer. Verdict ``unlikely`` means callers should NOT start a full
-    index; ``scope_recommended`` / ``ok`` may proceed (after excludes merge).
+    index; ``scope_recommended`` / ``ok`` may proceed. The excludes go into a
+    file of the user's project, so only the user's own press writes them.
     """
     global codegraph_status, codegraph_status_reason
     global codegraph_preflight, codegraph_suggested_action
-    from ..codegraph_preflight import (
-        child_exclude_globs,
-        ensure_lua_includes,
-        merge_codegraph_excludes,
-        preflight_workspace,
-    )
+    from ..codegraph_preflight import preflight_workspace
 
-    deps = _require_deps()
     pre = preflight_workspace(repo_path)
     codegraph_preflight = pre
     codegraph_suggested_action = None
     verdict = pre.get("verdict") or "ok"
-
-    try:
-        ensure_lua_includes(repo_path)
-    except Exception as e:
-        deps.diag("server.codegraph_lua_include", e)
 
     if verdict == "unlikely":
         codegraph_status = "needs_scope"
@@ -233,13 +223,8 @@ def prepare_codegraph_scope(repo_path: str) -> dict:
         return pre
 
     if verdict == "scope_recommended":
-        extra = child_exclude_globs(pre.get("suggested_excludes") or [])
-        try:
-            merge_codegraph_excludes(repo_path, extra_excludes=extra or None)
-        except Exception as e:
-            deps.diag("server.codegraph_merge_excludes", e)
         codegraph_status_reason = pre.get("reason") or (
-            "Large install detected; asset excludes applied before indexing."
+            "Large install detected. Apply the asset excludes to index only the source."
         )
         roots = pre.get("suggested_roots") or []
         if roots:
@@ -253,16 +238,9 @@ def prepare_codegraph_scope(repo_path: str) -> dict:
                 "kind": "write_excludes",
                 "excludes": pre.get("suggested_excludes") or [],
             }
-        # Still index after excludes — do not leave the user on needs_scope
-        # when we can recover automatically.
+        # Still index: do not leave the user on needs_scope.
         return pre
 
-    # ok
-    try:
-        # Ensure lua is graphable even on normal repos that already have config.
-        ensure_lua_includes(repo_path)
-    except Exception:
-        pass
     return pre
 
 

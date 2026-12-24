@@ -411,25 +411,15 @@ def test_a_slow_status_leaves_no_process_behind(repo, tmp_path, monkeypatch):
 
 
 def test_the_excludes_keep_what_the_user_wrote(repo):
-    config = repo / ".codegraph" / "config.json"
-    config.parent.mkdir()
+    config = repo / "codegraph.json"
     config.write_text(json.dumps({"include": ["src/**"], "exclude": []}), encoding="utf-8-sig")
-    assert "src/**" in codegraph_preflight.merge_codegraph_excludes(str(repo), ["a/**"])["include"]
+    assert codegraph_preflight.merge_codegraph_excludes(str(repo), ["a/**"]) == {"include": ["src/**"], "exclude": ["a/**"]}
 
-    damaged = '{"include": ["src/**",]}'
-    config.write_text(damaged, encoding="utf-8")
-    codegraph_preflight.merge_codegraph_excludes(str(repo), ["a/**"])
-    copies = glob.glob(f"{config}.unreadable-*")
-    assert len(copies) == 1
-    with open(copies[0], encoding="utf-8") as fh:
-        assert fh.read() == damaged
-
-    text = json.dumps({"include": "src/**"})
-    config.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError, match="not a list"):
-        codegraph_preflight.merge_codegraph_excludes(str(repo), ["a/**"])
-    assert codegraph_preflight.ensure_lua_includes(str(repo)) is False
-    assert config.read_text(encoding="utf-8") == text
+    for text, why in (('{"include": ["src/**",]}', "cannot read"), ('{"exclude": "src/**"}', "not a list")):
+        config.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match=why):
+            codegraph_preflight.merge_codegraph_excludes(str(repo), ["a/**"])
+        assert config.read_text(encoding="utf-8") == text
 
 
 # -- worktrees and checkpoints -----------------------------------------------

@@ -55,31 +55,26 @@ def test_unlikely_when_no_indexable(tmp_path: Path, monkeypatch):
     assert "almost no" in result["reason"].lower() or "huge" in result["reason"].lower()
 
 
-def test_merge_codegraph_excludes_adds_lua_and_assets(tmp_path: Path):
-    cfg = pf.merge_codegraph_excludes(str(tmp_path))
-    includes = cfg.get("include") or []
-    excludes = cfg.get("exclude") or []
-    assert "**/*.lua" in includes
-    assert "**/*.luau" in includes
-    assert "**/polplugins/**" in excludes
-    assert "**/*.DAT" in excludes
-
-    path = tmp_path / ".codegraph" / "config.json"
-    assert path.is_file()
-    on_disk = json.loads(path.read_text(encoding="utf-8"))
-    assert "**/*.lua" in on_disk["include"]
+def test_the_excludes_go_into_the_file_that_codegraph_reads(tmp_path: Path):
+    path = tmp_path / "codegraph.json"
+    path.write_text(json.dumps({"extensions": {".tpl": "php"}, "exclude": ["static/"]}), encoding="utf-8")
+    pf.merge_codegraph_excludes(str(tmp_path), extra_excludes=["static/", "**/assets/**"])
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "extensions": {".tpl": "php"}, "exclude": ["static/", "**/assets/**"]}
+    path.unlink()
+    pf.merge_codegraph_excludes(str(tmp_path))
+    assert "**/polplugins/**" in json.loads(path.read_text(encoding="utf-8"))["exclude"]
+    assert not (tmp_path / ".codegraph").exists()
 
 
-def test_ensure_lua_includes_idempotent(tmp_path: Path):
-    pf.merge_codegraph_excludes(str(tmp_path), extra_excludes=[])
-    assert pf.ensure_lua_includes(str(tmp_path)) is False
-    cfg_path = tmp_path / ".codegraph" / "config.json"
-    data = json.loads(cfg_path.read_text(encoding="utf-8"))
-    data["include"] = [g for g in data["include"] if "lua" not in g]
-    cfg_path.write_text(json.dumps(data), encoding="utf-8")
-    assert pf.ensure_lua_includes(str(tmp_path)) is True
-    data2 = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert "**/*.lua" in data2["include"]
+def test_only_the_press_of_the_user_writes_into_the_project(tmp_path: Path, monkeypatch):
+    from harness.api import codegraph_index
+
+    monkeypatch.setattr(pf, "preflight_workspace", lambda root: {
+        "verdict": "scope_recommended", "reason": "", "suggested_excludes": ["assets"], "suggested_roots": []})
+    assert codegraph_index.prepare_codegraph_scope(str(tmp_path))["verdict"] == "scope_recommended"
+    assert codegraph_index.codegraph_suggested_action == {"kind": "write_excludes", "excludes": ["assets"]}
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_child_exclude_globs():
