@@ -72,7 +72,9 @@ def test_backend_exits_when_its_parent_is_killed(tmp_path):
     )
     try:
         backend_pid = int(parent.stdout.readline().strip())
-        assert _wait_for(lambda: os.path.exists(marker + ".started"), 20)
+        # The file is there before its text is.
+        started = marker + ".started"
+        assert _wait_for(lambda: os.path.exists(started) and os.path.getsize(started) > 0, 20)
         with open(marker + ".started") as fh:
             assert fh.read() == "yes"
         assert not os.path.exists(marker)
