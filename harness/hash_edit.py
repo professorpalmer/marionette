@@ -121,8 +121,13 @@ def annotate_read_content(
     total_lines: int,
     start_line: Optional[int] = None,
     end_line: Optional[int] = None,
+    has_header: bool = True,
 ) -> str:
-    """Add hash anchor tags to read_file output when hash_edit is enabled."""
+    """Add hash anchor tags to read_file output when hash_edit is enabled.
+
+    ``has_header``: the first line of a part is the header of read_file. The
+    first line of a file can look the same.
+    """
     if not hash_edit_enabled():
         return content
 
@@ -130,10 +135,9 @@ def annotate_read_content(
     range_header = ""
     payload = norm
 
-    # The header of read_file names the range of this call. The first line of a
-    # file can look like a header too, and then it is text of the file.
-    header = start_line is not None and re.match(
-        rf"\[lines (?:{start_line}-{end_line} of {total_lines}\b|none: )[^\n]*\n", norm)
+    header = None
+    if has_header and start_line is not None:
+        header = re.match(r"\[lines [^\n]*\n", norm)
     if header:
         range_header = header.group()
         payload = norm[header.end():]

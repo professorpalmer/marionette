@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -298,8 +299,14 @@ def post_file_delete(body: dict, svc: FileServices) -> tuple[int, dict]:
 def _other_spelling(src: str, dst: str) -> bool:
     """True when ``dst`` finds ``src`` itself, because the disk does not tell
     small and large letters apart."""
+    def folded(path: str) -> str:
+        return unicodedata.normalize("NFC", os.path.basename(path).casefold())
+
     try:
+        # Two hard links are one file too, so the names must also agree.
         return (os.path.samestat(os.lstat(src), os.lstat(dst))
+                and folded(src) == folded(dst)
+                and os.path.samefile(os.path.dirname(src), os.path.dirname(dst))
                 and os.path.basename(dst) not in os.listdir(os.path.dirname(dst)))
     except OSError:
         return False

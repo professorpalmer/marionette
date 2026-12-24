@@ -483,13 +483,18 @@ def search_internal_uris(
     return body
 
 
+def _text_lines(text: str) -> list[str]:
+    """Lines with their ends. Newlines only: splitlines() also breaks a line at
+    a form feed."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
 def _apply_line_slice(
     resource: InternalResource,
     start_line: Optional[int],
     limit: Optional[int],
 ) -> InternalResource:
-    # Newlines only: splitlines() also breaks a line at a form feed.
-    lines = re.findall(r"[^\n]*\n|[^\n]+", resource.content)
+    lines = _text_lines(resource.content)
     total = len(lines)
     s_idx = max(0, (start_line or 1) - 1)
     e_idx = total if limit is None or limit < 1 else min(total, s_idx + limit)
@@ -548,6 +553,8 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
         return _json_resource(url, to_jsonable(job))
 
     section = parts[1]
+    if len(parts) > (4 if section == "events" else 3):
+        raise InternalUriError(f"unknown job path: {parsed.path}")
     if section == "tasks":
         if len(parts) == 2:
             tasks = [to_jsonable(t) for t in store.list_tasks(job_id)]
@@ -581,7 +588,9 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
 
     if section == "events":
         cursor = 0
-        if len(parts) >= 3 and parts[2] == "since":
+        if len(parts) > 2:
+            if parts[2] != "since":
+                raise InternalUriError(f"unknown job path: {parsed.path}")
             try:
                 cursor = int(parts[3])
             except (IndexError, ValueError) as exc:
@@ -825,14 +834,13 @@ def _parse_conflict_strategy(raw_uri: str) -> str:
 
 def _read_conflict_file(ctx: InternalUriContext, rel_path: str) -> str:
     """Text of a file in the repository, unless the privacy rules close it."""
-    from .privacy_paths import refuse_path
+    from .privacy_paths import closed_check
 
     repo = str(ctx.repo)
     _require_repo_relative_path(repo, rel_path)
     abs_path = os.path.join(repo, rel_path.replace("/", os.sep))
-    denied = refuse_path(abs_path, state_dir=ctx.state_dir or None)
-    if denied:
-        raise InternalUriError(denied)
+    if closed_check(repo, ctx.state_dir or None)(abs_path):
+        raise InternalUriError(f'Access denied: "{os.path.basename(abs_path)}" is blocked for security.')
     if not os.path.isfile(abs_path):
         raise InternalUriError(f"conflict file not found: {rel_path}")
     with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -851,30 +859,40 @@ def _conflict_resolution_dry_run(ctx: InternalUriContext, rel_path: str, strateg
     return header + resolved
 
 
+def _run_length(line: str, char: str) -> int:
+    """How often ``char`` stands at the start. All markers of one conflict have
+    one length; a conflict inside the base part of diff3 has longer ones."""
+    return len(line) - len(line.lstrip(char))
+
+
 def _apply_conflict_strategy(text: str, strategy: str) -> tuple[str, bool]:
     """Return (resolved_text, changed). Does not write to disk."""
     out: list[str] = []
     changed = False
     idx = 0
-    lines = text.splitlines(keepends=True)
+    lines = _text_lines(text)
 
     while idx < len(lines):
         line = lines[idx]
-        if line.startswith("<<<<<<<"):
+        size = _run_length(line, "<")
+        if size >= 7:
             changed = True
             idx += 1
             ours: list[str] = []
-            while idx < len(lines) and not lines[idx].startswith("======="):
-                ours.append(lines[idx])
+            in_base = False
+            while idx < len(lines) and _run_length(lines[idx], "=") != size:
+                in_base = in_base or _run_length(lines[idx], "|") == size
+                if not in_base:
+                    ours.append(lines[idx])
                 idx += 1
-            if idx >= len(lines) or not lines[idx].startswith("======="):
+            if idx >= len(lines):
                 raise InternalUriError("malformed conflict marker block (missing =======)")
             idx += 1
             theirs: list[str] = []
-            while idx < len(lines) and not lines[idx].startswith(">>>>>>>"):
+            while idx < len(lines) and _run_length(lines[idx], ">") != size:
                 theirs.append(lines[idx])
                 idx += 1
-            if idx >= len(lines) or not lines[idx].startswith(">>>>>>>"):
+            if idx >= len(lines):
                 raise InternalUriError("malformed conflict marker block (missing >>>>>>>)")
             idx += 1
             out.extend(ours if strategy == "ours" else theirs)
@@ -890,22 +908,23 @@ def _extract_conflict_regions(text: str) -> list[dict[str, Any]]:
     regions: list[dict[str, Any]] = []
     idx = 0
     line_no = 1
-    lines = text.splitlines(keepends=True)
+    lines = _text_lines(text)
     while idx < len(lines):
-        if lines[idx].startswith("<<<<<<<"):
+        size = _run_length(lines[idx], "<")
+        if size >= 7:
             start = line_no
             idx += 1
             line_no += 1
-            while idx < len(lines) and not lines[idx].startswith("======="):
+            while idx < len(lines) and _run_length(lines[idx], "=") != size:
                 idx += 1
                 line_no += 1
-            if idx < len(lines) and lines[idx].startswith("======="):
+            if idx < len(lines):
                 idx += 1
                 line_no += 1
-            while idx < len(lines) and not lines[idx].startswith(">>>>>>>"):
+            while idx < len(lines) and _run_length(lines[idx], ">") != size:
                 idx += 1
                 line_no += 1
-            if idx < len(lines) and lines[idx].startswith(">>>>>>>"):
+            if idx < len(lines):
                 idx += 1
                 line_no += 1
             regions.append({"start_line": start, "end_line": line_no - 1})

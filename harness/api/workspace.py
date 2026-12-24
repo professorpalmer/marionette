@@ -98,7 +98,8 @@ def _persistable_recent_path(path: str, is_app_install_root: Callable[[str], boo
 
 
 def record_recent_workspace(target_repo: str, *, as_active: bool = True) -> list:
-    """Append ``target_repo`` to workspace.json recents (cap 8, scrub ephemeral)."""
+    """Append ``target_repo`` to workspace.json recents (scrub ephemeral). Above
+    8 entries the oldest go, but never the target or the active project."""
     deps = _require_recent_deps()
     ws_json_path = deps.workspace_json_path()
     ws_read_path = deps.resolve_existing_state_file("workspace.json")
@@ -125,7 +126,6 @@ def record_recent_workspace(target_repo: str, *, as_active: bool = True) -> list
             if any(deps.paths_same_workspace(recent, kept) for kept in deduped):
                 continue
             deduped.append(recent)
-        recents = deduped[:8]
 
         # The "repo" key is what boot restores as the active workspace, so a
         # temp dir / app checkout here resurrects as a phantom project on next
@@ -139,6 +139,16 @@ def record_recent_workspace(target_repo: str, *, as_active: bool = True) -> list
             persisted_repo = ""
         else:
             persisted_repo = prior_repo if persistable(prior_repo) else ""
+
+        extra = len(deduped) - 8
+        recents = []
+        for recent in deduped:
+            if extra > 0 and not any(
+                deps.paths_same_workspace(recent, keep) for keep in (target_repo, persisted_repo)
+            ):
+                extra -= 1
+                continue
+            recents.append(recent)
 
         _write_workspace_json(ws_json_path, persisted_repo, recents)
         return recents
@@ -483,7 +493,8 @@ def get_workspace(svc: WorkspaceServices) -> tuple[int, JsonPayload]:
                 ["git", "-C", repo, "rev-parse", "--is-inside-work-tree"],
                 capture_output=True, text=True, timeout=5,
             )
-            if proc.returncode == 0:
+            # In a bare repository or a .git folder git prints "false" and exits 0.
+            if proc.returncode == 0 and proc.stdout.strip() == "true":
                 is_git = True
                 proc_branch = subprocess.run(
                     ["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"],

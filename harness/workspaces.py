@@ -60,7 +60,7 @@ def _dirty_tracked_paths(repo: str) -> list[str]:
     leading porcelain space (`` M README.md`` becomes ``M README.md``).
     """
     p = subprocess.run(
-        ["git", "-C", repo, *git_extra_args(), "status", "--porcelain", "-uno"],
+        ["git", "-C", repo, *git_extra_args(), "status", "--porcelain", "-z", "-uno"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -71,8 +71,10 @@ def _dirty_tracked_paths(repo: str) -> list[str]:
     if p.returncode != 0 or not (p.stdout or "").strip():
         return []
     paths: list[str] = []
-    for raw in p.stdout.splitlines():
-        line = raw.rstrip('\n\r')
+    # With -z git does not quote a path, and the old name of a rename is a
+    # field of its own after the new one.
+    fields = iter(p.stdout.split("\0"))
+    for line in fields:
         if len(line) < 4:
             continue
         code = line[:2]
@@ -82,12 +84,9 @@ def _dirty_tracked_paths(repo: str) -> list[str]:
         # Skip blank xy (should not appear with -uno, but be safe).
         if code.strip() == "":
             continue
-        path = line[3:].strip()
-        # Rename lines: "R  old -> new" — report the new path.
-        if " -> " in path:
-            path = path.split(" -> ", 1)[-1].strip()
-        if path:
-            paths.append(path)
+        if "R" in code or "C" in code:
+            next(fields, None)
+        paths.append(line[3:])
     return paths
 
 
