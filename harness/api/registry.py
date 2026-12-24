@@ -88,7 +88,7 @@ def post_roles(body: dict, svc: RegistryServices) -> tuple[int, JsonPayload]:
     current_data = {}
     if os.path.exists(dest_path):
         try:
-            with open(dest_path, encoding="utf-8", errors="replace") as f:
+            with open(dest_path, encoding="utf-8-sig", errors="replace") as f:
                 current_data = json.load(f)
         except Exception as e:
             svc.diag("server.routing_overrides_load", e)
@@ -152,7 +152,7 @@ def get_roles(svc: RegistryServices) -> tuple[int, JsonPayload]:
     policy = "balanced"
     if os.path.exists(path):
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
                 data = json.load(f)
                 overrides = data.get("overrides", {})
                 policy = data.get("routing_policy", "balanced")

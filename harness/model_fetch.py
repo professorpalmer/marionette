@@ -101,9 +101,15 @@ def _cache_path() -> str:
 def _read_cache() -> dict:
     try:
         with open(_cache_path(), encoding="utf-8", errors="replace") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def _is_fresh(entry: dict, now: float) -> bool:
+    fetched_at = entry.get("fetched_at")
+    return isinstance(fetched_at, (int, float)) and now - fetched_at < _CACHE_TTL
 
 
 def _write_cache(data: dict) -> None:
@@ -128,6 +134,15 @@ def _write_cache(data: dict) -> None:
             raise
     except Exception as e:
         _diag("model_fetch.cache_write", e)
+
+
+def without_key(exc: Exception) -> Exception:
+    """*exc*, or a plain error in the place of one that shows the key.
+
+    The error of Python for a header that it cannot send holds the whole header."""
+    if isinstance(exc, UnicodeEncodeError) or "Invalid header value" in str(exc):
+        return ValueError("The key has a character that a request header cannot hold")
+    return exc
 
 
 def _is_window(value: Any) -> bool:
@@ -376,6 +391,8 @@ def _fetch_opencode_records(provider, key: str) -> list[dict[str, Any]]:
         window = limit.get("context") if isinstance(limit, dict) else None
         if _is_window(window):
             record["context_length"] = window
+        if not isinstance(record.get("pricing"), dict):
+            record.pop("pricing", None)
         records.append(record)
     if not records:
         _LAST_ERROR[name] = f"{label} /models returned an empty or unusable catalog"
@@ -512,6 +529,7 @@ def _list_provider_models(provider, key: str) -> Optional[list[Any]]:
         # Preserve the cause: bad key, network down, and a changed provider
         # schema are very different problems and must not collapse to a silent
         # empty list. Callers still get [] and fall back to cache/curated.
+        e = without_key(e)
         _LAST_ERROR[name] = repr(e)
         _diag("model_fetch.fetch", e, msg=f"provider={name}")
         return []
@@ -550,7 +568,7 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
     entry = _read_cache().get(name)
     if not force:
         cached = _cached_records(entry, name, "live")
-        if cached and (now - entry.get("fetched_at", 0)) < _CACHE_TTL:
+        if cached and _is_fresh(entry, now):
             with _STORE_LOCK:
                 if _generation(name) == generation:
                     _RECORD_MEM[name] = cached
@@ -570,6 +588,7 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
         try:
             raw = _fetch_opencode_records(provider, key)
         except Exception as e:
+            e = without_key(e)
             _LAST_ERROR[name] = repr(e)
             _diag("model_fetch.fetch", e, msg=f"provider={name}")
             raw = []
@@ -749,10 +768,9 @@ def _fetch_openrouter_public_ids() -> list[str]:
     if os.environ.get("PMHARNESS_LIVE_MODELS", "1") == "0":
         return []
     now = time.time()
-    disk = _read_cache()
-    entry = disk.get(_OPENROUTER_PUBLIC_CACHE)
+    entry = _read_cache().get(_OPENROUTER_PUBLIC_CACHE)
     cached = _cached_records(entry)
-    if cached and (now - entry.get("fetched_at", 0)) < _CACHE_TTL:
+    if cached and _is_fresh(entry, now):
         return [record["id"] for record in cached if record.get("id")]
     try:
         data = _get(
@@ -770,8 +788,11 @@ def _fetch_openrouter_public_ids() -> list[str]:
             if record and _is_chat_model(record["id"])
         ]
         if fresh:
-            disk[_OPENROUTER_PUBLIC_CACHE] = {"fetched_at": now, "models": fresh}
-            _write_cache(disk)
+            with _STORE_LOCK:
+                # Read again: a provider can have stored its entry since.
+                disk = _read_cache()
+                disk[_OPENROUTER_PUBLIC_CACHE] = {"fetched_at": now, "models": fresh}
+                _write_cache(disk)
             return [record["id"] for record in fresh]
     except Exception as e:
         _diag("model_fetch.openrouter_public", e)

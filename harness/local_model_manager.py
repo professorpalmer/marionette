@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import urllib.error
 import urllib.request
 
+from .child_env import model_child_env
 from .local_models import (
     MANAGED_ENDPOINT_ID,
     _ip_kind,
@@ -1572,7 +1573,8 @@ class LocalModelManager:
                 self._last_release_monotonic = None
                 state["managed"]["process"] = None
                 self._emit("stale_pid_cleared", {"pid": pid})
-            saved = self._save(state)
+            # A look that found nothing new writes nothing.
+            saved = state if matched and identity == process else self._save(state)
             if healthy and self._idle_timer is None:
                 self._arm_idle_timer()
             return saved
@@ -1651,7 +1653,7 @@ class LocalModelManager:
             "--alias", alias,
             "-ngl", ngl,
         ]
-        env = os.environ.copy()
+        env = model_child_env()
         env["MARIONETTE_LOCAL_NONCE"] = nonce
         with self._lock:
             if not self._start_current(generation):
@@ -1913,8 +1915,13 @@ class LocalModelManager:
                 state["active_spec"] = ""
             self._save(state)
             try:
+                from .credential_pool import load_pool, remove_entry
                 from .keys import clear_api_key
-                clear_api_key(local_secret_reach(endpoint_id))
+                reach = local_secret_reach(endpoint_id)
+                clear_api_key(reach)
+                # set_api_key puts each key into the pool too.
+                for entry in list(load_pool(reach).entries()):
+                    remove_entry(reach, entry.id)
             except Exception:
                 pass
             self._emit("removed", {"endpoint_id": endpoint_id})

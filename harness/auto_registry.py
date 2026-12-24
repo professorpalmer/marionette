@@ -1163,8 +1163,10 @@ def sync_agentic_registry(force: bool = False) -> dict:
         existing_models = {"models": []}
         if os.path.exists(models_path):
             try:
-                with open(models_path, 'r', encoding="utf-8", errors="replace") as f:
-                    existing_models = json.load(f)
+                with open(models_path, 'r', encoding="utf-8-sig", errors="replace") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    existing_models = loaded
             except Exception as e:
                 _diag("auto_registry.read_existing", e)
         

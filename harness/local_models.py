@@ -19,6 +19,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from .api.redaction import redact_api_secrets
+from .secure_files import keep_unreadable
 from .url_safety import (
     _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, _ip_is_metadata, sanitize_url_for_display,
 )
@@ -148,7 +149,7 @@ def _atomic_write_json(path: str, payload: dict) -> None:
 def load_state(root: Optional[str] = None) -> dict:
     path = state_path(root)
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
             data = json.load(handle)
         if isinstance(data, dict):
             return migrate_state(data)
@@ -170,6 +171,7 @@ def save_state(data: dict, root: Optional[str] = None) -> dict:
     if isinstance(managed, dict) and "idle_timeout_minutes" in managed:
         validate_idle_timeout(managed["idle_timeout_minutes"])
     normalized = migrate_state(data)
+    keep_unreadable(state_path(root))
     _atomic_write_json(state_path(root), normalized)
     return normalized
 
