@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict, Optional
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
 
 CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -202,13 +202,8 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
                 s["error"] = err
         return {"status": "error", "error": err, "provider": "openai-codex"}
 
-    expires_in = tok.get("expires_in")
-    expires_at_ms = None
-    if expires_in is not None:
-        try:
-            expires_at_ms = int(time.time() * 1000) + int(expires_in) * 1000
-        except (TypeError, ValueError):
-            expires_at_ms = None
+    lifetime = lifetime_seconds(tok.get("expires_in"))
+    expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
 
     try:
         entry = add_oauth_entry(

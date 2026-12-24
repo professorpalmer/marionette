@@ -113,7 +113,8 @@ def keep_unreadable(path: str, kind=dict) -> str:
     except (ValueError, RecursionError):
         pass
     copy = f"{path}.unreadable-{hashlib.sha256(raw).hexdigest()[:8]}"
-    with open(copy, "wb") as fh:
+    # Owner-only from the first byte: the store can hold keys.
+    with open(copy, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as fh:
         fh.write(raw)
     restrict_to_owner(copy)
     from .diag import note

@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
 
 DEFAULT_NOUS_PORTAL_URL = "https://portal.nousresearch.com"
@@ -119,13 +119,8 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
         },
     )
     if status == 200 and payload.get("access_token"):
-        expires_in = payload.get("expires_in")
-        expires_at_ms = None
-        if expires_in is not None:
-            try:
-                expires_at_ms = int(time.time() * 1000) + int(expires_in) * 1000
-            except (TypeError, ValueError):
-                expires_at_ms = None
+        lifetime = lifetime_seconds(payload.get("expires_in"))
+        expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
         entry = add_oauth_entry(
             "nous",
             access_token=str(payload["access_token"]),

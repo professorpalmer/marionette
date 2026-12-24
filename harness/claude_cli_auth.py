@@ -24,6 +24,8 @@ from pmharness.drivers.claude_cli import (
     subscription_child_env,
 )
 
+from .child_env import model_child_env
+
 _STATUS_TIMEOUT = 8
 _STATUS_CACHE_TTL = 30.0
 _status_lock = threading.Lock()
@@ -84,7 +86,7 @@ def _run_claude(args: list[str], *, timeout: int = _STATUS_TIMEOUT) -> subproces
         "errors": "replace",
         "timeout": timeout,
         "stdin": subprocess.DEVNULL,
-        "env": subscription_child_env(),
+        "env": subscription_child_env(model_child_env()),
     }
     if sys.platform == "win32":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -192,7 +194,7 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
             "stdin": subprocess.DEVNULL,
-            "env": subscription_child_env(),
+            "env": subscription_child_env(model_child_env()),
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)

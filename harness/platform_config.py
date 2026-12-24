@@ -21,6 +21,7 @@ import tempfile
 from typing import Any, Optional
 
 from .diag import note as _diag
+from .secure_files import keep_unreadable
 
 # Tests pin an exact file; honored before any registry-derived resolution.
 TEST_PATH_ENV = "TEST_PLATFORM_JSON_PATH"
@@ -61,7 +62,7 @@ def read_platform_config(path: Optional[str] = None) -> dict:
     if not os.path.exists(target):
         return {}
     try:
-        with open(target, "r", encoding="utf-8", errors="replace") as f:
+        with open(target, "r", encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
     except Exception as exc:
         _diag("platform_config.read", exc, msg=target)
@@ -74,6 +75,7 @@ def write_platform_config_atomic(path: str, data: dict) -> None:
     dir_path = os.path.dirname(path)
     if dir_path:
         os.makedirs(dir_path, exist_ok=True)
+    keep_unreadable(path)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=dir_path or ".", prefix="platform_")
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="\n") as f:

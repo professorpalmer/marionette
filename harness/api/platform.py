@@ -44,7 +44,7 @@ def post_platform(body: dict, svc: PlatformServices) -> tuple[int, JsonPayload]:
     pdata = {}
     if os.path.exists(path_file):
         try:
-            with open(path_file, "r", encoding="utf-8") as f:
+            with open(path_file, "r", encoding="utf-8-sig") as f:
                 pdata = json.load(f)
         except Exception as e:
             svc.diag("server.platform_toggle_load", e)
@@ -97,7 +97,10 @@ def post_bedrock(body: dict) -> tuple[int, JsonPayload]:
                 "error": "bedrock credentials required "
                 "(AWS_BEARER_TOKEN_BEDROCK or access key + secret)"
             }
-        res = set_bedrock_credentials(patch)
+        try:
+            res = set_bedrock_credentials(patch)
+        except ValueError as e:
+            return 400, {"error": str(e)}
     from ..auto_registry import sync_agentic_registry_safe
     sync_agentic_registry_safe()
     return 200, {"ok": True, **res}
