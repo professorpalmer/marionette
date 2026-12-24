@@ -219,14 +219,15 @@ def github_fetch_candidates(url: str) -> list[str]:
     owner, repo = match.group(1), match.group(2)
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]
-    rest = match.group(3).rstrip("/")
+    rest = match.group(3)
+    page = re.split(r"[?#]", rest)[0]
 
     file_match = re.match(r"/(?:blob|raw)/([^/]+)/(.+)$", rest)
-    if file_match:
+    if file_match and not page.endswith("/"):  # A slash at the end: a folder.
         ref, path = file_match.group(1), file_match.group(2)
         return [f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}", url]
 
-    page = re.split(r"[?#]", rest)[0].rstrip("/")  # "/?tab=readme" is the repo too.
+    page = page.rstrip("/")  # "/?tab=readme" is the repo too.
     tree_match = re.match(r"/tree/([^/]+)$", page)
     if page and not tree_match:
         return [url]
@@ -311,6 +312,7 @@ class DDGParser(html.parser.HTMLParser):
 _LINE_TAGS = (
     "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li", "dt", "dd", "caption", "option",
 )
+_HEAD_TAGS = ("title", "base", "link", "meta", "script", "style", "noscript", "template")
 
 
 class HTMLToTextParser(html.parser.HTMLParser):
@@ -320,8 +322,13 @@ class HTMLToTextParser(html.parser.HTMLParser):
         self.ignore_stack = []
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "head", "noscript", "iframe"):
+        if self.ignore_stack == ["head"] and tag not in _HEAD_TAGS:
+            self.ignore_stack.pop()  # The page has no </head>: another tag ends the head.
+        if tag in ("script", "style", "head", "noscript", "iframe") or (
+                tag == "template" and self.ignore_stack):
             self.ignore_stack.append(tag)
+        elif self.ignore_stack:
+            return
         elif tag in _LINE_TAGS or tag == "br":
             self.text_parts.append("\n")
         elif tag in ("td", "th"):
@@ -334,7 +341,7 @@ class HTMLToTextParser(html.parser.HTMLParser):
     def handle_endtag(self, tag):
         if self.ignore_stack and self.ignore_stack[-1] == tag:
             self.ignore_stack.pop()
-        elif tag in _LINE_TAGS:
+        elif tag in _LINE_TAGS and not self.ignore_stack:
             self.text_parts.append("\n")
 
     def get_text(self) -> str:

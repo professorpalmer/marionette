@@ -273,7 +273,8 @@ def is_safe_url_pinned(
 # The idna codec of Python has the rules of 2003. It changes a sharp s, a final
 # sigma and a joiner, and that gives another host. In ASCII a joiner is noise.
 _IDNA_KEPT = re.compile(
-    "([ßς]|(?<=[^\\x00-\\x7f])[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}])")
+    "([ßς]|(?<=[^\\x00-\\x7f\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}])"
+    "[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]+)")
 
 
 def _ascii_host(parsed: urllib.parse.SplitResult) -> str:
@@ -412,12 +413,7 @@ def redact_sensitive_query_params(url: str) -> str:
     if not parsed.query:
         return url
 
-    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    redacted = [
-        (key, _REDACTED if _SENSITIVE_PARAM_RE.search(key) else value)
-        for key, value in pairs
-    ]
-    new_query = urllib.parse.urlencode(redacted)
+    new_query = _redact_query("?" + parsed.query)[1:]
     return urllib.parse.urlunsplit(
         (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
     )
@@ -436,17 +432,27 @@ def redact_userinfo(text: object) -> str:
     return re.sub(r"(:/+)\S*@", r"\1" + _REDACTED + "@", str(text))
 
 
+def _redact_query(text: str) -> str:
+    """*text* with each secret param, and the user of each nested address, hidden.
+    The rest keeps its bytes: to decode and encode it can give another address."""
+    text = re.sub(r"(:/+)[^\s/?#&]*@", r"\1" + _REDACTED + "@", text)
+    # The same for a nested address that is percent-encoded.
+    text = re.sub(
+        r"((?::|%3a)(?:/|%2f)+)(?:(?!%2f|%3f|%23|%26)[^\s/?#&])*(@|%40)",
+        r"\1" + _REDACTED + r"\2", text, flags=re.IGNORECASE)
+
+    def param(match):
+        secret = _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(match.group(1)))
+        return match.group(1) + (_REDACTED if secret else match.group(2))
+
+    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, text)
+
+
 def _redact_unparsed(url: str) -> str:
     # Before the query, a password can have a "/": the address is damaged. In the
     # query, only the plain user of a nested address is hidden.
     url = re.sub(r"(?<!\S)([^\s?#]*?:/+)[^\s?#]*@", r"\1" + _REDACTED + "@", url)
-    url = re.sub(r"(:/+)[^\s/?#&]*@", r"\1" + _REDACTED + "@", url)
-
-    def param(match):
-        secret = _SENSITIVE_PARAM_RE.search(match.group(1))
-        return match.group(1) + (_REDACTED if secret else match.group(2))
-
-    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, url)
+    return _redact_query(url)
 
 
 def sanitize_url_for_display(url: str) -> str:

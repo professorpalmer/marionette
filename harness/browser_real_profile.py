@@ -309,7 +309,9 @@ def _copy_local_state(src_file: Path, dst_file: Path, source_profile: str) -> No
 
     The copy holds *source_profile* under that name only.
     """
-    shutil.copy2(str(src_file), str(dst_file))
+    # Only the text: the copy of a read-only file must accept the change below.
+    _chmod_owner_only(dst_file)
+    shutil.copyfile(str(src_file), str(dst_file))
     try:
         state = json.loads(dst_file.read_text(encoding="utf-8"))
         profile = state.setdefault("profile", {})
@@ -409,6 +411,7 @@ def snapshot_real_profile(
                 continue
             dest = dst_profile / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
+            _chmod_owner_only(dest)  # The copy of a read-only file is read-only.
             try:
                 shutil.copy2(str(src_file), str(dest))
             except OSError:

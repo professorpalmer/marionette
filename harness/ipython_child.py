@@ -98,10 +98,13 @@ class _Runner:
             return compile(part, "<run_ipython>", mode, dont_inherit=True)
 
         try:
-            exec(compiled(exec_part, "exec"), self.ns)
-            if eval_part is None:
+            # Both before the first statement runs: a cell with a syntax error does nothing.
+            statements = compiled(exec_part, "exec")
+            last = None if eval_part is None else compiled(eval_part, "eval")
+            exec(statements, self.ns)
+            if last is None:
                 return True, "", ""
-            value = eval(compiled(eval_part, "eval"), self.ns)
+            value = eval(last, self.ns)
             if value is None:
                 return True, "", ""
             self.ns["_"] = value

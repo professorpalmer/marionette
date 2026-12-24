@@ -38,7 +38,8 @@ def finite_json(text: str) -> str:
     """JSON *text* with null for NaN and Infinity: Python writes them, and JSON.parse refuses them."""
     if "NaN" not in text and "Infinity" not in text:
         return text
-    return json.dumps(json.loads(text, parse_constant=lambda _name: None))
+    # A string matches first, so the same word inside it stays.
+    return re.sub(r'("(?:[^"\\]|\\.)*")|-?Infinity|NaN', lambda m: m.group(1) or "null", text)
 
 
 COMMON_PROSE_WORDS = {
