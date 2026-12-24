@@ -3245,8 +3245,7 @@ class ConversationalSession(
         except Exception:
             pass
         try:
-            from .codegraph_inject import index_in_scope, working_query, wrap_slice
-            from puppetmaster.codegraph import codegraph_context
+            from .codegraph_inject import index_in_scope, open_context, working_query, wrap_slice
 
             if not index_in_scope(self.config.repo):
                 return cg_section
@@ -3260,7 +3259,7 @@ class ConversationalSession(
                 if cached and self._in_user_history(cached):
                     return CG_SECTION_UNCHANGED
                 return cached
-            cg_slice = codegraph_context(task=query, cwd=self.config.repo)
+            cg_slice = open_context(query, self.config.repo, getattr(self, "state_dir", None))
             if cg_slice:
                 cg_section, symbols = wrap_slice(cg_slice)
             else:

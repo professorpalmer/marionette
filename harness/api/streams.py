@@ -450,6 +450,7 @@ def stream_chat(
                     continue
                 block = expand_codebase_mention(
                     repo, token, task_fallback=message,
+                    state_dir=getattr(turn_pilot, "state_dir", None),
                 )
                 read_size = len(block.encode("utf-8"))
                 if (

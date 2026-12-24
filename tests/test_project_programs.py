@@ -296,3 +296,87 @@ def test_the_note_about_the_time_limit_stays_after_a_long_output(session):
     passed, output = verify.run_verify(session.config.repo, _python(code), timeout=2)
     assert not passed and "[output truncated]" in output
     assert output.endswith("timed out after 2 seconds]")
+
+
+class _Pilot:
+    name = "recording-pilot"
+    base_url = "http://localhost:11434/v1"
+
+    def __init__(self):
+        self.seen = ""
+
+    def complete(self, prompt, *, system=None):
+        from pmharness.drivers.openai_compat import DriverResponse
+
+        self.seen += prompt + (system or "")
+        return DriverResponse(text=json.dumps({"say": "ok", "actions": []}), tokens_out=5, latency_ms=1.0)
+
+
+@pytest.mark.parametrize("append_only", ["on", "off"])
+def test_the_codegraph_block_of_a_turn_leaves_out_closed_files(session, monkeypatch, append_only):
+    monkeypatch.setenv("HARNESS_APPEND_ONLY_CONTEXT", append_only)
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_context", lambda task, cwd: CONTEXT)
+    session.pilot = _Pilot()
+    list(session.send("Inspect how openOne works and explain the design"))
+    assert "openOne" in session.pilot.seen and "openTwo" in session.pilot.seen
+    assert "closedOne" not in session.pilot.seen and "SECRET" not in session.pilot.seen
+
+
+def test_a_codebase_mention_leaves_out_closed_files(session, monkeypatch):
+    from harness.mention_context import expand_codebase_mention
+
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_available", lambda: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_ready", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_context", lambda task, cwd: CONTEXT)
+    block = expand_codebase_mention(session.config.repo, "codebase", state_dir=session.state_dir)
+    assert "openOne" in block and "closedOne" not in block and "SECRET" not in block
+
+
+def test_a_closed_entry_does_not_hide_the_source_of_an_open_file():
+    text = "constant    closedOne\n  secrets/a.ts:1\n  SECRET\n\n**`src/b.ts`** - openOne(function)\n```\n1\topenOne\n```"
+    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
+    assert "SECRET" not in shown and shown.endswith("```\n1\topenOne\n```")
+
+
+@pytest.mark.parametrize("body", [
+    "{\nSECRET\n  retries:3\n  SECRET2",
+    "{\n\nSECRET\n  src/b.ts:3\n  SECRET2",
+])
+def test_text_of_a_closed_entry_is_not_a_new_entry(body):
+    text = f"\nconstant    closedOne\n  secrets/a.ts:1\n  {body}\n\nfunction    openOne\n  src/b.ts:3\n  ()"
+    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
+    assert "SECRET" not in shown and shown.endswith("function    openOne\n  src/b.ts:3\n  ()")
+
+
+@pytest.mark.parametrize("line", ["1. key (keys/x.pem:3:5)", "error in keys/x.pem: bad key", "x.pem:3: bad key",
+                                  "1. key (app/[id]/x.pem:3)", "(group)/x.pem:3", "- [`app/(a)/x.pem`]", "1. key (my key.pem:3)",
+                                  "- see secret dir/a b.pem", "2. x (my app/[id]/k (1).pem:3:4), line"])
+def test_each_form_of_a_closed_path_is_dropped(line):
+    shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
+    assert shown == "open line"
+
+
+def test_a_closed_folder_with_a_dot_and_a_space_is_dropped():
+    closed = lambda path: path.startswith(".hidden dir/")
+    assert privacy_paths.drop_closed_codegraph("see .hidden dir/a.txt\nopen line", closed) == "open line"
+
+
+def test_a_folder_above_the_workspace_closes_nothing(tmp_path, monkeypatch):
+    repo = tmp_path / "secrets" / "proj"
+    (repo / "secrets").mkdir(parents=True)
+    (repo / "keys").mkdir()
+    (tmp_path / "secrets" / "outside.txt").write_text("x")
+    for name in ("a.py", "secrets/b.py", "keys/c.py"):
+        (repo / name).write_text("x")
+    state = tmp_path / "state"
+    state.mkdir()
+    privacy_paths.save_forbidden_patterns(["secrets/**", "keys/"], str(state))
+    closed = privacy_paths.closed_check(str(repo), str(state))
+    assert [closed(p) for p in ("a.py", str(repo / "a.py"), "./a.py")] == [False] * 3
+    assert [closed(p) for p in ("secrets/b.py", "keys/c.py", str(repo / "secrets" / "b.py"), "../outside.txt")] == [True] * 4
+    if os.name != "nt":
+        (repo / "link.py").symlink_to(repo / "secrets" / "b.py")
+        (repo / "out.txt").symlink_to(tmp_path / "secrets" / "outside.txt")
+        assert closed("link.py") and closed("out.txt")

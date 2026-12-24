@@ -18,6 +18,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import unicodedata
 from typing import Optional
 
 # Same noise dirs the workspace file listing skips.
@@ -37,20 +38,54 @@ SYMBOL_SNIPPET_CAP = 8 * 1024
 _MENTION_TOKEN_RE = re.compile(
     r"@"
     r"(?:"
-    r"(?P<codebase>codebase)(?::(?:"
-    r'"(?P<codebase_quoted>[^"]+)"'
-    r"|"
-    r"(?P<codebase_bare>[a-zA-Z0-9_\-\.\/]+)"
-    r"))?(?![a-zA-Z0-9_\-\.\/:])"
+    r'codebase:"(?P<codebase>[^"]+)"'
     r"|"
     r"(?P<prefix>(?:folder|symbol):)?"
     r"(?:"
     r'"(?P<quoted>[^"]+)"'
     r"|"
-    r"(?P<bare>[a-zA-Z0-9_\-\.\/:]+)"
+    r"(?P<bare>[\w\u0300-\u036f\-\.\/:]+)"
     r")"
     r")"
 )
+
+
+# Scripts with no spaces between words, by the start of the Unicode names of their letters. Chinese, Japanese and
+# Korean letters are the wide and halfwidth ones (old Korean vowels have neutral width).
+_UNSPACED_SCRIPTS = (
+    "THAI ", "LAO ", "KHMER ", "MYANMAR ", "TIBETAN ", "TAI ", "NEW TAI LUE ", "BALINESE ", "JAVANESE ", "HANGUL ",
+)
+
+
+def _unspaced(char: str) -> bool:
+    """A letter, not a digit, of a script that writes the next word (in Korean a particle) directly beside a name,
+    or a list number such as "①"."""
+    if "\u2460" <= char <= "\u33ff" and unicodedata.category(char) == "No":
+        return True
+    return char.isalnum() and not char.isdecimal() and (
+        unicodedata.east_asian_width(char) in ("W", "H")
+        or unicodedata.name(char, "").startswith(_UNSPACED_SCRIPTS))
+
+
+def _in_address(before: str) -> bool:
+    """True when "@" after this text is in an address: bob@example.com."""
+    # An accent or a vowel sign can stand after its letter as a mark of its own.
+    end = len(before)
+    while end and unicodedata.category(before[end - 1]).startswith("M"):
+        end -= 1
+    letter = before[end - 1:end]
+    return letter in tuple("_+%-") or (letter.isalnum() and not _unspaced(letter))
+
+
+def _without_sentence_end(word: str) -> str:
+    """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
+    word = re.sub(r":[.:]*$", "", word)  # A colon is in no name.
+    end = word.rstrip(".")
+    if not end or end.endswith("/"):
+        return word
+    # "a.py说明" names a.py, and "v1.2说明.md" is one name.
+    ending = re.fullmatch(r"(.*\.[A-Za-z0-9_-]*[A-Za-z0-9])([^A-Za-z0-9./][^./]*)", end)
+    return ending.group(1) if ending and _unspaced(ending.group(2)[0]) else end
 
 
 def extract_mention_tokens(message: str) -> list[str]:
@@ -64,16 +99,24 @@ def extract_mention_tokens(message: str) -> list[str]:
         return []
     out: list[str] = []
     for match in _MENTION_TOKEN_RE.finditer(message):
+        if _in_address(message[max(0, match.start() - 8):match.start()]):
+            continue
         if match.group("codebase") is not None:
-            query = match.group("codebase_quoted")
-            if query is None:
-                query = match.group("codebase_bare") or ""
-            out.append(f"codebase:{query}" if query else "codebase")
+            out.append(f"codebase:{match.group('codebase')}")
             continue
         prefix = match.group("prefix") or ""
         body = match.group("quoted")
         if body is None:
             body = match.group("bare") or ""
+            if body in ("folder:", "symbol:"):
+                continue  # Nothing is named yet.
+            body = _without_sentence_end(body)
+            if not prefix and body.startswith("codebase:"):
+                body = body.rstrip(".")
+            # "@codebase里的登录" is the codebase and then words. "codebase说明.md" is a file.
+            words = re.fullmatch(r"codebase([^./:]+)", body)
+            if words and not prefix and _unspaced(words.group(1)[0]):
+                body = "codebase"
         if not body:
             continue
         out.append(f"{prefix}{body}")
@@ -88,7 +131,7 @@ def is_codebase_mention(token: str) -> bool:
 def codebase_mention_query(token: str) -> str:
     """Optional filter from a codebase mention token (empty when bare)."""
     if token.startswith("codebase:"):
-        return token[len("codebase:"):]
+        return token[len("codebase:"):].strip()
     return ""
 
 
@@ -114,7 +157,8 @@ def resolve_repo_dir(repo: str, rel_or_token: str) -> Optional[str]:
         return None
     # Strip optional folder: prefix used by the composer token.
     token = rel_or_token[7:] if rel_or_token.startswith("folder:") else rel_or_token
-    token = token.strip().strip("/")
+    # An absolute path stays absolute: "/etc" is not the folder etc of the workspace.
+    token = token.strip().rstrip("/")
     if not token or ".." in token.split("/"):
         return None
     try:
@@ -150,7 +194,7 @@ def list_folder_entries(
             for name in files:
                 full = os.path.join(root, name)
                 rel = os.path.relpath(full, repo_real).replace(os.sep, "/")
-                if rel.startswith(".."):
+                if rel.startswith("../"):  # Not "..name", which is in the repository.
                     continue
                 found.append(rel)
     except OSError:
@@ -368,6 +412,7 @@ def expand_codebase_mention(
     token: str,
     *,
     task_fallback: str = "",
+    state_dir: Optional[str] = None,
 ) -> str:
     """Resolve @codebase via CodeGraph context with skip/failure honesty.
 
@@ -398,20 +443,20 @@ def expand_codebase_mention(
                 token,
                 reason="CodeGraph index not ready (run codegraph init / wait for indexing)",
             )
-        from .codegraph_inject import index_in_scope
+        from .codegraph_inject import _WRAP, index_in_scope, open_context, wrap_slice
 
         if not index_in_scope(repo):
             return format_codebase_mention_skip(
                 token,
                 reason="no CodeGraph index for this workspace (the nearest index covers a parent directory)",
             )
-        cg_slice = cg.codegraph_context(task=task, cwd=repo)
-        if not cg_slice:
+        cg_slice = open_context(task, repo, state_dir)
+        if not cg_slice.strip():
             return format_codebase_mention_skip(
                 token,
                 reason="CodeGraph returned no context for this query",
             )
-        section = cg.codegraph_prompt_section(cg_slice).strip()
+        section = wrap_slice(cg_slice)[0].removeprefix(_WRAP).strip()
         if not section:
             return format_codebase_mention_skip(
                 token,

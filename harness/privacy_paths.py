@@ -7,7 +7,7 @@ import json
 import os
 import posixpath
 import re
-from typing import Callable, Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence, Set
 
 from .secure_files import keep_unreadable, restrict_to_owner
 
@@ -219,16 +219,60 @@ def _refuse(path: str, patterns: Sequence[str]) -> Optional[str]:
 
 def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], bool]:
     """A test for many paths, which can be relative to *root*: True for a file
-    that the user closed. The patterns are read one time."""
+    that the user closed. The patterns are read one time. They are relative to
+    the workspace, so a folder above *root* with the name of a closed folder
+    closes nothing."""
     patterns = load_forbidden_patterns(state_dir)
     if not patterns:
         return lambda path: False
-    return lambda path: bool(_refuse(os.path.join(root, path), patterns))
+    top = os.path.abspath(root)
+    real_top = os.path.realpath(root)
+
+    def shut(full: str, base: str) -> bool:
+        try:
+            inside = os.path.commonpath([full, base]) == base
+        except ValueError:  # Another drive.
+            inside = False
+        return bool(forbidden_reason(os.path.relpath(full, base) if inside else full, patterns))
+
+    def closed(path: str) -> bool:
+        full = os.path.abspath(os.path.join(top, os.path.expanduser(path)))
+        try:
+            real = os.path.realpath(full)
+        except (OSError, ValueError):
+            return shut(full, top)
+        return shut(full, top) or shut(real, real_top)
+
+    return closed
 
 
 _CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
+_CODEGRAPH_HEAD = re.compile(r"^[a-z_]+ +(?<=^.{12})\S")  # The kind in 12 columns, then the name.
 _CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
+_PATH_WORDS = 8  # The most words of a path with spaces in it.
 _NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()\[\]\"'<>]+)")
+
+
+def _named_paths(line: str) -> Set[str]:
+    """Each text of *line* that can be a path. More than the real ones is fine."""
+    paths = set()
+    for quoted, word in _NAMED_PATH.findall(line):
+        if quoted or "/" in word or re.search(r":\d+:?$", word):
+            paths.add(quoted or word.rstrip(",;."))
+    # A name can have spaces and brackets: (my app/[id]/page.tsx:1).
+    words = line.split(" ")
+    for end, word in enumerate(words, 1):
+        if not re.search(r"[./]|:\d", word):
+            continue  # No path ends here.
+        for start in range(max(0, end - _PATH_WORDS), end):
+            text = " ".join(words[start:end]).lstrip("\"'`<>").rstrip("\"'`<>,;.")
+            if "/" in text or re.search(r":\d+[:)\]]*$", text):
+                paths.add(text)
+                if text[:1] in ("(", "["):
+                    paths.add(text[1:])
+                if text[-1:] in (")", "]"):
+                    paths |= {text[:-1], text[1:-1]}
+    return {re.sub(r"(:\d+){0,2}:?$", "", path) for path in paths}
 
 
 def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
@@ -255,15 +299,17 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
         skip_source, fenced = bool(source and closed(source.group(1))), False
         if skip_source:
             continue
-        if i in starts:
-            skip_entry = closed(starts[i])
+        if i in starts and closed(starts[i]):
+            skip_entry = True
+        elif i in starts and _CODEGRAPH_HEAD.match(line) and not "".join(lines[i - 1:i]).strip():
+            # Text of a closed file can look like an entry, so only the exact
+            # form ends the entry before it.
+            skip_entry = False
+        elif source:  # The header of an open file ends the entry before it.
+            skip_entry = False
         if skip_entry:
             continue
-        if not re.match(r"\d+\t", line) and any(
-            closed(re.sub(r":\d+$", "", quoted or word.rstrip(",;.")))
-            for quoted, word in _NAMED_PATH.findall(line)
-            if quoted or "/" in word or re.search(r":\d+$", word)
-        ):
+        if not re.match(r"\d+\t", line) and any(map(closed, _named_paths(line))):
             continue
         kept.append(line)
     return "\n".join(kept)

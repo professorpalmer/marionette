@@ -1003,6 +1003,8 @@ def _norm_path(path: str) -> str:
         p = p.replace("//", "/")
     # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
     # of one file on macOS or Windows only cost one more read.
+    if re.fullmatch(r"[A-Za-z]:/", p):
+        return p  # "C:" is the current folder of the drive, not its root.
     return p.rstrip("/") or p
 
 
@@ -1099,6 +1101,13 @@ def _swarm_model_key(act: Any) -> str:
     return _norm_whitespace(str(raw or "")).lower()
 
 
+_SEARCH_FILTERS = {
+    "search_state": ("scheme", "max_results"),
+    "search_archive": ("source", "max_results"),
+    "search_tools": ("limit",),
+}
+
+
 def normalize_action_args(kind: str, act: Any) -> str:
     """Canonical JSON key for near-duplicate detection."""
     args = getattr(act, "arguments", None) or {}
@@ -1144,6 +1153,10 @@ def normalize_action_args(kind: str, act: Any) -> str:
     elif kind == "run_command":
         # Exact text: spaces inside quotes make another command.
         payload["command"] = str(getattr(act, "command", "") or "").strip()
+        # More time, or a start in the background, is another call.
+        for field in ("timeout_s", "background"):
+            if getattr(act, field, None):
+                payload[field] = int(getattr(act, field))
     elif kind == "run_command_batch":
         # Fingerprint commands — never put raw shell text into the guard key.
         try:
@@ -1186,6 +1199,11 @@ def normalize_action_args(kind: str, act: Any) -> str:
                 payload["glob"] = glob
             if args.get("context_lines"):
                 payload["context_lines"] = _norm_optional_int(args.get("context_lines"))
+        # Another source or a longer list is another search. A call without
+        # them keeps its key.
+        for field in _SEARCH_FILTERS.get(kind, ()):
+            if args.get(field):
+                payload[field] = str(args[field]).strip()
         if kind == "search_codegraph":
             payload["kind_arg"] = (args.get("kind") or "search").strip().lower()
         if kind == "search_tools":
@@ -1231,6 +1249,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["run_id"] = (getattr(act, "run_id", "") or "").strip()
         payload["control"] = (getattr(act, "control", "") or "").strip()
         payload["answer"] = _norm_whitespace(getattr(act, "answer", "") or "")
+        if getattr(act, "extra_steps", 0):
+            payload["extra_steps"] = int(act.extra_steps)
     elif kind == "call_mcp":
         payload["tool"] = (getattr(act, "tool", "") or "").strip().lower()
         payload["arguments"] = args

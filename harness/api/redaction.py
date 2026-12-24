@@ -110,7 +110,9 @@ _KEY_TOKEN = (
 )
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|" + _KEY_TOKEN + r"|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
-_VENDOR_KEY_RE = re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
+_VENDOR_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-]))"
+)
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
 # that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with
 # its value after a space, curl -u user:pass, and URL user:password@.
@@ -124,7 +126,7 @@ _SECRET_ENV_ASSIGN_RE = re.compile(
 )
 _SECRET_FLAG_RE = re.compile(
     r"(?i)((?<![\w-])--?(?:[\w-]*-)?(?:password|passwd|passphrase|token|api[_-]?key|access[_-]?key|secret[_-]?key|secret)"
-    r"(?:=|[ \t]+(?!-)))(" + _KV_WORD + ")"
+    r"(?:=|[ \t]+(?!-)))((?:(?:bearer|basic|token)[ \t]+)?" + _KV_WORD + ")"
 )
 # A header in shell quotes ends at that quote. Any other one ends with its line.
 _COOKIE_RE = re.compile(
@@ -201,7 +203,8 @@ def redact_secret_text(text: str) -> str:
 
 # "sk-" also starts CSS class names, so such a key must be long and have a digit.
 _KEY_SHAPE_RE = re.compile(
-    r"\b(?:sk-(?=[\w-]*\d)[\w-]{20,}|" + _KEY_TOKEN + r")(?!\w)"
+    # A key can follow or precede an underscore (backup_ghp_...).
+    r"(?<![A-Za-z0-9])(?:sk-(?=[\w-]*\d)[\w-]{20,}|" + _KEY_TOKEN + r")(?![A-Za-z0-9])"
     r"|(-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----)[\s\S]+?(?=-----END|\Z)"
 )
 
