@@ -356,3 +356,8 @@ def test_text_of_a_closed_entry_is_not_a_new_entry(body):
 def test_each_form_of_a_closed_path_is_dropped(line):
     shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
     assert shown == "open line"
+
+
+def test_a_closed_folder_with_a_dot_and_a_space_is_dropped():
+    closed = lambda path: path.startswith(".hidden dir/")
+    assert privacy_paths.drop_closed_codegraph("see .hidden dir/a.txt\nopen line", closed) == "open line"

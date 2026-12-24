@@ -245,7 +245,7 @@ def _named_paths(line: str) -> Set[str]:
         if not re.search(r"[./]|:\d", word):
             continue  # No path ends here.
         for start in range(max(0, end - _PATH_WORDS), end):
-            text = " ".join(words[start:end]).strip("\"'`<>,;.")
+            text = " ".join(words[start:end]).lstrip("\"'`<>").rstrip("\"'`<>,;.")
             if "/" in text or re.search(r":\d+[:)\]]*$", text):
                 paths.add(text)
                 if text[:1] in ("(", "["):

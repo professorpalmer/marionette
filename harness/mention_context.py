@@ -37,11 +37,10 @@ SYMBOL_SNIPPET_CAP = 8 * 1024
 _MENTION_TOKEN_RE = re.compile(
     r"@"
     r"(?:"
-    r"(?P<codebase>codebase)(?::(?:"
-    r'"(?P<codebase_quoted>[^"]+)"'
+    r"(?P<codebase>codebase)(?:"
+    r':"(?P<codebase_quoted>[^"]+)"'
     r"|"
-    r"(?P<codebase_bare>[a-zA-Z0-9_\-\.\/]+)"
-    r"))?(?![a-zA-Z0-9_\-\.\/:])"
+    r"(?::(?P<codebase_bare>[a-zA-Z0-9_\-\.\/]+))?(?![a-zA-Z0-9_\-\.\/:]))"
     r"|"
     r"(?P<prefix>(?:folder|symbol):)?"
     r"(?:"
@@ -51,6 +50,12 @@ _MENTION_TOKEN_RE = re.compile(
     r")"
     r")"
 )
+
+
+def _without_sentence_end(word: str) -> str:
+    """"read @a.py." ends a sentence. "@.." and "@src/." stay."""
+    end = word.rstrip(".:")
+    return end if end and not end.endswith("/") else word
 
 
 def extract_mention_tokens(message: str) -> list[str]:
@@ -67,17 +72,13 @@ def extract_mention_tokens(message: str) -> list[str]:
         if match.group("codebase") is not None:
             query = match.group("codebase_quoted")
             if query is None:
-                query = match.group("codebase_bare") or ""
+                query = _without_sentence_end(match.group("codebase_bare") or "")
             out.append(f"codebase:{query}" if query else "codebase")
             continue
         prefix = match.group("prefix") or ""
         body = match.group("quoted")
         if body is None:
-            body = match.group("bare") or ""
-            # "read @a.py." ends a sentence. "@.." and "@src/." stay.
-            end = body.rstrip(".:")
-            if end and not end.endswith("/"):
-                body = end
+            body = _without_sentence_end(match.group("bare") or "")
         if not body:
             continue
         out.append(f"{prefix}{body}")
@@ -118,7 +119,8 @@ def resolve_repo_dir(repo: str, rel_or_token: str) -> Optional[str]:
         return None
     # Strip optional folder: prefix used by the composer token.
     token = rel_or_token[7:] if rel_or_token.startswith("folder:") else rel_or_token
-    token = token.strip().strip("/")
+    # An absolute path stays absolute: "/etc" is not the folder etc of the workspace.
+    token = token.strip().rstrip("/")
     if not token or ".." in token.split("/"):
         return None
     try:
@@ -403,7 +405,7 @@ def expand_codebase_mention(
                 token,
                 reason="CodeGraph index not ready (run codegraph init / wait for indexing)",
             )
-        from .codegraph_inject import index_in_scope, open_context
+        from .codegraph_inject import _WRAP, index_in_scope, open_context, wrap_slice
 
         if not index_in_scope(repo):
             return format_codebase_mention_skip(
@@ -416,7 +418,7 @@ def expand_codebase_mention(
                 token,
                 reason="CodeGraph returned no context for this query",
             )
-        section = cg.codegraph_prompt_section(cg_slice).strip()
+        section = wrap_slice(cg_slice)[0].removeprefix(_WRAP).strip()
         if not section:
             return format_codebase_mention_skip(
                 token,

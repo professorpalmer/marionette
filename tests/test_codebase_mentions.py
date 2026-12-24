@@ -266,8 +266,19 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
 @pytest.mark.parametrize("message,tokens", [
     ("please read @a.py.", ["a.py"]), ("see @src/a.py: it fails", ["src/a.py"]), ("ask @symbol:Foo.", ["symbol:Foo"]),
     ("list @.. and @src/.", ["..", "src/."]), ('open @"a b."', ["a b."]),
+    ("use @codebase:auth.", ["codebase:auth"]), ('use @codebase:"a b".', ["codebase:a b"]), ("use @codebase.", ["codebase"]),
+    ("open @codebase.py and @codebases", ["codebase.py", "codebases"]), ("use @codebase:", ["codebase"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
     from harness.mention_context import extract_mention_tokens
 
     assert extract_mention_tokens(message) == tokens
+
+
+def test_an_absolute_path_is_not_a_folder_of_the_workspace(tmp_path):
+    from harness.mention_context import resolve_repo_dir
+
+    (tmp_path / "etc").mkdir()
+    inside = os.path.realpath(tmp_path / "etc")
+    assert resolve_repo_dir(str(tmp_path), "/etc") is None
+    assert resolve_repo_dir(str(tmp_path), "etc/") == resolve_repo_dir(str(tmp_path), inside) == inside
