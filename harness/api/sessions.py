@@ -345,11 +345,16 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
     Updates ``workspace_root``/``repo``, records the target in recents, opens
     the workspace as active, and keeps the same session id / transcript file.
     """
+    from ..paths import opened_workspace_path
+
     target_repo = (body.get("workspace_root") or body.get("path") or body.get("repo") or "").strip()
     if not target_repo:
         return 400, {"ok": False, "error": "workspace_root is required"}
+    # The model names a folder from the open project. The folder of the program is another one.
+    target_repo = os.path.join(svc.cfg.repo or "", os.path.expanduser(target_repo))
     if not os.path.isdir(target_repo):
         return 400, {"ok": False, "error": f"path is not an existing directory: {target_repo}"}
+    target_repo = opened_workspace_path(target_repo)
     if svc.is_app_install_root(target_repo):
         return 400, {"ok": False, "error": "refusing to relocate into the Marionette app checkout"}
 

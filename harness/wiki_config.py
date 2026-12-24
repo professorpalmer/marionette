@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 from .secure_files import restrict_to_owner
@@ -125,11 +126,13 @@ def parse_wiki_connection_string(raw: str) -> dict:
     text = (raw or "").strip()
     if not text:
         return {"api_base": "", "owner_token": None}
+    # The base of a text that is no full address. A token after "?" is no part of it.
+    bare = re.split(r"[?#]", text, maxsplit=1)[0].rstrip("/")
     try:
         # urlparse takes ";x" off the last part of the path.
         u = urlsplit(text)
     except Exception:
-        return {"api_base": text.rstrip("/"), "owner_token": None}
+        return {"api_base": bare, "owner_token": None}
 
     host = (u.hostname or "").lower()
     path = (u.path or "").strip("/")
@@ -171,7 +174,7 @@ def parse_wiki_connection_string(raw: str) -> dict:
             api_base = f"{api_base}/{path}"
         return {"api_base": api_base.rstrip("/"), "owner_token": token}
 
-    return {"api_base": text.rstrip("/"), "owner_token": token}
+    return {"api_base": bare, "owner_token": token}
 
 
 def normalize_wiki_config(cfg: dict) -> dict:

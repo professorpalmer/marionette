@@ -284,9 +284,10 @@ class McpManager:
         """Raises ``ValueError`` for headers that no request can carry."""
         headers = server.get("headers")
         if headers is not None and not (isinstance(headers, dict) and all(
-                isinstance(value, str) and not re.search(r"[\0\r\n]", key + value)
+                re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
+                and isinstance(value, str) and not re.search(r"[\0\r\n]", value)
                 for key, value in headers.items())):
-            raise ValueError("each header needs a text value on one line")
+            raise ValueError("each header needs a name with no space and a text value on one line")
         data = {**self._read_config(), "mcpServers": self.load_config()}
         data["mcpServers"][name] = server
         self._write_config(data)

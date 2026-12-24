@@ -2,6 +2,8 @@
 import json
 import os
 
+import pytest
+
 import harness.server as srv
 from harness.sessions import SessionStore, save_transcript
 
@@ -214,11 +216,11 @@ def test_list_bank_archived_only_filters_before_the_limit(tmp_path):
     assert len(newer) == 3
 
 
-def test_handle_session_relocate_api(monkeypatch, tmp_path):
-    proj = tmp_path / "target"
-    proj.mkdir()
+@pytest.mark.parametrize("relative", [False, True])
+def test_handle_session_relocate_api(monkeypatch, tmp_path, relative):
     home = tmp_path / "home"
-    home.mkdir()
+    proj = home / "target"
+    proj.mkdir(parents=True)
 
     # Isolate session store
     store = SessionStore(str(tmp_path / "harness_sessions.json"))
@@ -237,7 +239,8 @@ def test_handle_session_relocate_api(monkeypatch, tmp_path):
 
     status, payload = srv._handle_session_relocate({
         "session_id": meta["id"],
-        "workspace_root": str(proj),
+        # A relative name starts at the open project, not at the folder of the program.
+        "workspace_root": "target" if relative else str(proj),
         "title": "In project",
     })
     assert status == 200

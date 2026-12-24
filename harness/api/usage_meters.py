@@ -26,7 +26,7 @@ from .cost_accounting import (
     _resolve_prices_for_runner,
     _session_cost_split,
 )
-from .cost import _cfg, _diag, _pilot, _runners, _sessions, _server_attr
+from .cost_deps import _cfg, _diag, _pilot, _runners, _sessions, _server_attr
 from .swarm_cost import _job_swarm_accounting
 
 _usage_response_cache: OrderedDict[str, Tuple[float, dict]] = OrderedDict()

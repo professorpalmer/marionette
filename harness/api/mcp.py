@@ -83,7 +83,7 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
     refusal = stdio_add_confirmation_error(
         name=name,
         command=str(server.get("command") or ""),
-        confirm=bool(body.get("confirm")),
+        confirm=body.get("confirm") is True,
     )
     if refusal is not None:
         return 200, refusal

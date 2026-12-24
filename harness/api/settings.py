@@ -261,7 +261,7 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
         ste_val = svc.parse_bool(body["session_trace_export"])
         _set_env_setting("HARNESS_SESSION_TRACE_EXPORT", "1" if ste_val else "0")
     if "verifyCommand" in body:
-        vc_val = str(body["verifyCommand"]).strip()
+        vc_val = str(body["verifyCommand"] or "").strip()
         cfg.verify_command = pilot_cfg.verify_command = vc_val
         _set_env_setting("HARNESS_VERIFY_COMMAND", vc_val)
     if "commandTimeout" in body:
@@ -270,18 +270,24 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
             _set_env_setting("HARNESS_COMMAND_TIMEOUT", "0")
         else:
             try:
-                _set_env_setting("HARNESS_COMMAND_TIMEOUT", str(max(1, int(raw))))
+                n = int(raw)
             except (ValueError, TypeError):
                 return 400, {"error": "Invalid commandTimeout"}
+            if n < 1:
+                return 400, {"error": "Invalid commandTimeout"}
+            _set_env_setting("HARNESS_COMMAND_TIMEOUT", str(n))
     if "maxPilotSteps" in body:
         raw = str(body["maxPilotSteps"]).strip().lower()
         if raw in ("0", "off", "none", "unlimited"):
             _set_env_setting("HARNESS_MAX_PILOT_STEPS", "0")
         else:
             try:
-                _set_env_setting("HARNESS_MAX_PILOT_STEPS", str(max(1, int(raw))))
+                n = int(raw)
             except (ValueError, TypeError):
                 return 400, {"error": "Invalid maxPilotSteps"}
+            if n < 1:
+                return 400, {"error": "Invalid maxPilotSteps"}
+            _set_env_setting("HARNESS_MAX_PILOT_STEPS", str(n))
     if "maxOutputTokens" in body:
         raw = str(body["maxOutputTokens"]).strip().lower()
         if raw in ("0", "off", "none", "unlimited"):

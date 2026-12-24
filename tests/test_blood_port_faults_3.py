@@ -1,6 +1,7 @@
 """Faults of the backend that its port to Blood found in v0.9.744."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
@@ -414,7 +415,7 @@ def test_one_damaged_worker_leaves_the_others_in_the_ledger():
     assert [(row.input_uncached, row.output) for row in rows] == [(0, 0), (0, 0), (7, 2)]
 
 
-@pytest.mark.parametrize("headers", [{"X": None}, 5, {"X": "a\0b"}, {"X": "a\nb"}, ["X"], {"X": 5}])
+@pytest.mark.parametrize("headers", [{"X": None}, 5, {"Bad Name:": "x"}, {"": "x"}, {"X": "a\0b"}, {"X": "a\nb"}, ["X"], {"X": 5}])
 def test_an_odd_mcp_header_is_not_saved(headers):
     from harness.mcp_manager import McpManager
 
@@ -498,3 +499,93 @@ def test_the_events_of_a_project_job_come_from_the_project(tmp_path, monkeypatch
     svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(tmp_path)),
                           get_session=lambda: SimpleNamespace(state=lambda: own))
     assert jobs.get_job_events({"job_id": [job.id]}, svc) == (200, {"events": ["seen"], "cursor": 1})
+
+
+# -- finds of the release audit ----------------------------------------------
+
+
+@pytest.mark.parametrize("module", ["cost", "cost_accounting", "usage_meters", "swarm_cost", "routing_savings"])
+def test_each_cost_module_loads_alone(module, tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "HARNESS_STATE_DIR": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-c", f"import harness.api.{module}"],
+                          env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("text", ["localhost:8000/wiki?t=secret", "http:///x?t=secret", "http://[x?t=secret"])
+def test_a_wiki_address_without_a_host_does_not_keep_the_token(text):
+    from harness.wiki_config import parse_wiki_connection_string
+
+    assert "secret" not in parse_wiki_connection_string(text)["api_base"]
+
+
+def test_a_failed_codegraph_query_does_not_name_a_closed_file(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from harness import lsp_code_intelligence as lsp
+
+    (tmp_path / "secret.py").write_text("KEY = 1\n", encoding="utf-8")
+    (tmp_path / "open.py").write_text("def other(): pass\n", encoding="utf-8")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "privacy.json").write_text(
+        json.dumps({"forbidden_patterns": ["secret.py"]}), encoding="utf-8")
+    out = "constant    KEY\n  secret.py:1\n  KEY = 1\n\nfunction    other\n  open.py:2\n"
+    monkeypatch.setattr(lsp.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout=out, returncode=3))
+    ok, text = lsp._codegraph_references(
+        "KEY", str(tmp_path), timeout_s=5, state_dir=str(tmp_path / "state"), repo=str(tmp_path))
+    assert not ok and "KEY" not in text and "open.py" in text
+
+
+def test_a_refused_field_of_another_name_leaves_reasoning_on():
+    from pmharness.drivers.openai_compat import OpenAICompatDriver
+
+    driver = OpenAICompatDriver(name="x", model="m", base_url="https://example.com/v1", api_key_env="X")
+    driver.enable_reasoning = True
+    body = {"reasoning": {"effort": "high"}, "temperature": 0}
+
+    def refused(param):
+        return driver._rejected_optional_field(400, json.dumps({"error": {
+            "param": param, "message": "unsupported with reasoning models"}}), body)
+
+    assert refused("temperature") is None
+    assert refused("reasoning.effort") == refused(None) == "reasoning"
+
+
+def test_a_plain_reply_that_ends_with_stop_keeps_its_whole_calls(monkeypatch):
+    from pmharness.drivers import openai_compat as oc
+
+    def terminal(arguments):
+        call = {"id": "1", "type": "function", "function": {"name": "look", "arguments": arguments}}
+        reply = json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "content": None, "tool_calls": [call]}}]}).encode()
+
+        class Reply(io.BytesIO):
+            headers, status = {}, 200
+
+        monkeypatch.setattr(oc.http_pool, "urlopen", lambda *_a, **_k: Reply(reply))
+        monkeypatch.setenv("X", "key")
+        driver = oc.OpenAICompatDriver(name="x", model="m", base_url="https://example.com/v1", api_key_env="X")
+        return driver.chat([{"role": "user", "content": "go"}])
+
+    whole = terminal('{"a": 1}')
+    assert whole.error is None and len(whole.meta["tool_calls"]) == 1
+    cut = terminal('{"a": ')
+    assert cut.error and not cut.meta["tool_calls"]
+
+
+def test_a_saved_loop_with_no_possible_time_does_not_run():
+    from harness.session_loop import SessionLoop
+
+    for seconds in (-5, 0, float("nan"), float("inf")):
+        loop = SessionLoop.from_dict({"enabled": True, "mode": "interval", "prompt": "go", "interval_seconds": seconds})
+        assert loop.interval_seconds is None and not loop.due(idle=True, now=1e12)
+
+
+def test_only_a_true_confirm_starts_a_local_mcp_program():
+    from types import SimpleNamespace
+
+    from harness.api.mcp import post_mcp_add
+
+    svc = SimpleNamespace(mcp=SimpleNamespace(save_server=lambda *_a: pytest.fail("it was saved")))
+    code, reply = post_mcp_add({"name": "x", "command": "echo", "confirm": "false"}, svc)
+    assert code == 200 and not reply["ok"]

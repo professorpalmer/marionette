@@ -184,7 +184,8 @@ class SessionLoop:
             loop.interval_seconds = None
         else:
             try:
-                loop.interval_seconds = float(raw_interval)
+                seconds = float(raw_interval)
+                loop.interval_seconds = seconds if math.isfinite(seconds) and seconds > 0 else None
             except (TypeError, ValueError, OverflowError):
                 loop.interval_seconds = None
         raw_until = data.get("until")

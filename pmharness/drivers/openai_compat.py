@@ -1151,7 +1151,9 @@ class OpenAICompatDriver:
             param = match.group(1) if match else None
         extra = isinstance(param, str) and param in self.extra_body and param in body
         # "reasoning_effort" has the word "reasoning" in it, so the exact name goes first.
-        if (not extra and body.get("reasoning") is not None
+        # An error that names another field is not about reasoning.
+        about_reasoning = not isinstance(param, str) or param.lower().startswith("reasoning")
+        if (not extra and body.get("reasoning") is not None and about_reasoning
                 and (param == "reasoning" or self._reasoning_unsupported(code, detail))):
             return "reasoning"
         if (self._is_llama_cpp_host() and "stream_options" in body
@@ -1706,7 +1708,8 @@ class OpenAICompatDriver:
             reasoning = extract_reasoning(message_obj)
             pure_text = strip_think_blocks(text)
             executable, incomplete_tools = _split_chat_tool_calls(tool_calls)
-            if _norm_chat_finish(finish_reason) not in _TOOL_CHAT_FINISH:
+            # A clean stop with whole calls counts, as in a stream (llama.cpp, Qwen).
+            if _norm_chat_finish(finish_reason) not in _TOOL_CHAT_FINISH | _SUCCESS_CHAT_FINISH:
                 executable, withheld = [], list(executable) + list(incomplete_tools)
                 incomplete_tools = withheld
             stream_terminal, chat_error = _openai_chat_terminal(

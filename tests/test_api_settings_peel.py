@@ -259,6 +259,8 @@ def test_post_settings_persists_env(key, value, env, expected):
         pytest.param("workerTokenBudget", "nope", id="worker_token_budget_text"),
         pytest.param("autoMaxTokens", "nope", id="auto_max_tokens_text"),
         pytest.param("autoMaxTokens", "-1", id="auto_max_tokens_negative"),
+        pytest.param("commandTimeout", "-5", id="command_timeout_negative"),
+        pytest.param("maxPilotSteps", "-5", id="max_pilot_steps_negative"),
     ],
 )
 def test_post_settings_rejects_bad_value(key, value):

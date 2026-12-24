@@ -31,7 +31,7 @@ def _server_attr(name: str, fallback: Any) -> Any:
 
 def _diag(tag: str, err: BaseException, **kwargs) -> None:
     try:
-        from .cost import _diag as cost_diag
+        from .cost_deps import _diag as cost_diag
 
         cost_diag(tag, err, **kwargs)
     except Exception:

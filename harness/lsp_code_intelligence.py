@@ -553,12 +553,11 @@ def _codegraph_references(
             text=True, encoding="utf-8", errors="replace",
             timeout=timeout_s,
         )
-        output = (p.stdout or "").strip()
+        output = drop_closed_codegraph(p.stdout or "", _closed_files(root, repo, state_dir)).strip()
         if p.returncode != 0:
             if "no module named" in output.lower() or p.returncode == 127:
                 return False, "CodeGraph unavailable"
             return False, output[:2000] or f"CodeGraph exit {p.returncode}"
-        output = drop_closed_codegraph(output, _closed_files(root, repo, state_dir)).strip()
         if not output:
             return False, "CodeGraph returned no matches"
         return True, output[:6000]

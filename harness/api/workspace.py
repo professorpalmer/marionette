@@ -244,12 +244,8 @@ def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPa
     is_git = False
     branch = ""
     try:
-        from ..paths import canonical_workspace_path, git_toplevel, same_workspace_path
-        canonical_repo = canonical_workspace_path(target_repo)
-        # After a link, ".." can lead to another folder than the text says.
-        if not same_workspace_path(canonical_repo, target_repo):
-            canonical_repo = os.path.realpath(target_repo)
-        target_repo = canonical_repo
+        from ..paths import git_toplevel, opened_workspace_path
+        target_repo = opened_workspace_path(target_repo)
         if git_toplevel(target_repo):
             is_git = True
             branch = _git_branch(target_repo)

@@ -20,7 +20,7 @@ from .store import UsageEvent
 def _num(value: Any) -> Optional[float]:
     try:
         out = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) and out >= 0 else None
 
