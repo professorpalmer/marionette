@@ -63,6 +63,20 @@ def fork_runner_config(session_id: str, rows: list, state_dir: str, config: Any)
     return config
 
 
+def view_runner_config(svc: AttachServices, session_id: str) -> Any:
+    """Config for a new runner of the active view, in the folder of that view.
+
+    ``cfg.repo`` is the live workspace, which can be another folder. The old
+    runner does not know the new folder after a move of an idle session.
+    """
+    from ..nested_sessions import run_repo
+
+    config = svc.runner_config_snapshot()
+    row = next((row for row in svc.sessions.rows() if row.get("id") == session_id), None)
+    config.repo = run_repo(row) or svc.runners.metadata_view.capture().repo or config.repo
+    return config
+
+
 def attach_view(
     session_id: str,
     svc: AttachServices,
@@ -403,7 +417,7 @@ def replace_failed_placeholder(svc: AttachServices, placeholder: Any) -> Any:
             raise RuntimeError("active session changed while recovering pilot")
         svc.sessions.pilot_preferences(session_id, updates={"driver": svc.cfg.driver})
         svc.apply_model_context_window()
-        config = replace(svc.runner_config_snapshot(), state_dir=placeholder.state_dir)
+        config = replace(view_runner_config(svc, session_id), state_dir=placeholder.state_dir)
         real = svc.build_conversational_pilot(config=config)
         real.harness_session_id = session_id
         if isinstance(real, ConversationalSession):
@@ -472,7 +486,7 @@ def rebuild_pilot_and_session(svc: AttachServices) -> None:
             new_session = Session(svc.cfg)
             new_pilot = ConversationalSession(
                 fork_runner_config(active_id or "", svc.sessions.rows(), svc.sessions_state_dir(),
-                                   svc.runner_config_snapshot()))
+                                   view_runner_config(svc, active_id or "")))
             new_session.state_dir = new_pilot.state_dir
             if ((svc.runners.active_view_id or svc.sessions.active) != active_id
                     or svc.get_pilot() is not old_pilot):

@@ -799,8 +799,10 @@ def _each_line_must_pass(command: str) -> str:
     """A verify command of many lines, made to stop at the first line that fails.
 
     ``set -e`` is the rule of CI systems. cmd.exe runs only the first line of a
-    text, so its lines become one.
+    text, so its lines become one. There a ``^`` at the end of a line continues it.
     """
+    if os.name == "nt":
+        command = re.sub(r"(?<!\^)((?:\^\^)*)\^(?:\r?\n|\Z)", r"\1", command)
     lines = [line for line in command.splitlines() if line.strip()]
     if len(lines) < 2:
         return command
@@ -4963,7 +4965,6 @@ class ConversationalSession(
     def _run_verification(self) -> tuple[bool, str]:
         import os
         import subprocess
-        import shlex
 
         verify_cmd = self.config.verify_cmd
         if not verify_cmd:
@@ -4981,38 +4982,20 @@ class ConversationalSession(
         # The command runs project code, so it gets no keys.
         env = model_child_env()
 
-        # Operator-provided command is safe to run with shell=True if needed
-        # (e.g., if it has shell metacharacters or piping), but prefer shlex.split
-        # where simple. Operator-provided config, not model-provided.
-        # Windows always uses the shell: shlex.split is POSIX-quoting-only and
-        # strips the backslashes out of paths like C:\...\python.exe.
+        # The operator wrote this command, not the model. It is shell text, so a shell runs it.
         verify_cmd = _each_line_must_pass(verify_cmd.strip())
-        has_meta = os.name == "nt" or any(c in verify_cmd for c in ";&|><$`*?~\n")
 
         try:
-            if has_meta:
-                res = subprocess.run(
-                    verify_cmd,
-                    shell=True,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True, encoding="utf-8", errors="replace",
-                    timeout=timeout
-                )
-            else:
-                args = shlex.split(verify_cmd)
-                res = subprocess.run(
-                    args,
-                    shell=False,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True, encoding="utf-8", errors="replace",
-                    timeout=timeout
-                )
+            res = subprocess.run(
+                verify_cmd,
+                shell=True,
+                cwd=cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=timeout
+            )
             passed = (res.returncode == 0)
             output = res.stdout or ""
         except subprocess.TimeoutExpired as te:

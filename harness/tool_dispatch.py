@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -229,6 +230,16 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
     if end_line < total_lines:
         header += f"; next start_line={end_line + 1}"
     return header + "]\n"
+
+
+def _count_places(text: str, part: str) -> int:
+    """How often *part* is in *text*. ``str.count`` skips a match that overlaps the one before."""
+    count = 0
+    at = text.find(part)
+    while at != -1:
+        count += 1
+        at = text.find(part, at + 1)
+    return count
 
 
 def _restore_text_file(target_path: str, original: Optional[str], existed: bool) -> None:
@@ -2733,12 +2744,18 @@ class ToolDispatchMixin:
             real_path = _link_target(target_path)
             target_dir = os.path.dirname(real_path)
             os.makedirs(target_dir, exist_ok=True)
-            fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
+            replaces_file = os.path.isfile(target_path)
+            if replaces_file:
+                fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
+            else:
+                # mkstemp makes the file 0600; a new file gets the mode of the umask.
+                temp_path = os.path.join(target_dir, f".tmp-{uuid.uuid4().hex}")
+                fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(act.content)
-                if existed and os.path.isfile(target_path):
-                    # mkstemp makes the file 0600; keep the mode of the file it replaces.
+                if replaces_file:
+                    # Keep the mode of the file it replaces.
                     shutil.copymode(target_path, temp_path)
                 os.replace(temp_path, real_path)
             except Exception:
@@ -2811,11 +2828,11 @@ class ToolDispatchMixin:
                     old_str = old_str.replace("\n", "\r\n")
                 if "\r" not in new_str:
                     new_str = new_str.replace("\n", "\r\n")
-            occurrences = original_content.count(old_str)
+            occurrences = _count_places(original_content, old_str)
             if not occurrences and "\r\n" in original_content and "\r" not in old_str:
                 # The pilot sends LF text; match it against the file's CRLF lines.
                 crlf_old = old_str.replace("\n", "\r\n")
-                crlf_count = original_content.count(crlf_old) if crlf_old != old_str else 0
+                crlf_count = _count_places(original_content, crlf_old) if crlf_old != old_str else 0
                 if crlf_count:
                     old_str, occurrences = crlf_old, crlf_count
                     if "\r" not in new_str:

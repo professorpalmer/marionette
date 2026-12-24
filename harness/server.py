@@ -8,6 +8,7 @@ stdlib http.server only -- no FastAPI/uvicorn needed, keeps the harness
 dependency-light and launchable anywhere.
 """
 
+import copy
 import json
 import os
 import sys
@@ -2411,7 +2412,7 @@ def _perform_pilot_swap(model: str) -> None:
     Reserves the idle runner through publication. Raises on busy/build failure.
     """
     global _pilot
-    from .api.attach import active_failed_placeholder, replace_failed_placeholder
+    from .api.attach import active_failed_placeholder, replace_failed_placeholder, view_runner_config
     from .pilot_replacement import LivePilotReplacement, prepare_replacement
 
     failed = active_failed_placeholder(_attach_services())
@@ -2444,7 +2445,7 @@ def _perform_pilot_swap(model: str) -> None:
                     prev_driver = running_driver
                 _cfg.driver = model
                 _apply_model_context_window()
-                config = _runner_config_snapshot()
+                config = view_runner_config(_attach_services(), active_id or "")
                 runtime_dir = getattr(old_pilot, "state_dir", None)
                 if isinstance(runtime_dir, str) and runtime_dir:
                     config = _dc_replace(config, state_dir=runtime_dir)
@@ -3670,9 +3671,13 @@ def _pilot_preflight():
     live = getattr(_pilot, "pilot", None)
     if isinstance(live, UnavailablePilotDriver):
         return live.chat([]).error
-    if not getattr(getattr(_session, "driver", None), "requires_api_key", True):
+    session = _session
+    if live is not None:
+        session = copy.copy(_session)
+        session.driver = live
+    if not getattr(getattr(session, "driver", None), "requires_api_key", True):
         return None  # a local server needs no key
-    return _session.preflight()
+    return session.preflight()
 
 
 def _available_pilots():

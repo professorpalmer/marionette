@@ -159,7 +159,10 @@ _EXPLORATION_COMMANDS = frozenset({
     "select-string",
     "gci",
 })
-_LEADING_SEGMENT_RE = re.compile(r"[;&|\n]")
+# One shell word with its quotes and substitutions, or the operators between two commands.
+_SHELL_PART_RE = re.compile(
+    r"""(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\([^()]*\)|[^\s;&|()])+|[;&|()\n]+"""
+)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 _BARE_DIR_PROBE_RE = re.compile(
@@ -1270,22 +1273,32 @@ def normalize_action_args(kind: str, act: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+def _simple_commands(command: str) -> list[list[str]]:
+    """The words of each simple command. Quoted text stays in its word."""
+    commands: list[list[str]] = [[]]
+    for part in _SHELL_PART_RE.findall(command):
+        if part[0] in ";&|()\n":
+            commands.append([])
+        else:
+            commands[-1].append(part)
+    return [words for words in commands if words]
+
+
 def is_local_handoff_command(command: str) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
-    cmd = _norm_whitespace(command)
-    if not cmd:
-        return False
-    return bool(_CLIPBOARD_SINK_RE.search(cmd))
+    for words in _simple_commands(str(command or "")):
+        if _words_explore(words):
+            # Its words are patterns and paths. Only a substitution runs a command.
+            words = [w for w in words if w[0] != "'" and ("$(" in w or "`" in w)]
+        if _CLIPBOARD_SINK_RE.search(re.sub(r"[$`()\"]", " ", " ".join(words))):
+            return True
+    return False
 
 
-def _leading_command_tokens(command: str) -> list[str]:
-    """First argv tokens of the first pipeline/simple command (ignore env assigns)."""
-    cmd = _norm_whitespace(command)
-    if not cmd:
-        return []
-    segment = _LEADING_SEGMENT_RE.split(cmd, 1)[0].strip()
+def _leading_command_tokens(words: list[str]) -> list[str]:
+    """First argv tokens of a simple command (ignore env assigns)."""
     tokens: list[str] = []
-    for raw in segment.split():
+    for raw in words:
         if _ENV_ASSIGN_RE.match(raw):
             continue
         name = raw.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
@@ -1297,15 +1310,8 @@ def _leading_command_tokens(command: str) -> list[str]:
     return tokens
 
 
-def is_exploration_command(command: str) -> bool:
-    cmd = _norm_whitespace(command)
-    if not cmd:
-        return False
-    if is_local_handoff_command(cmd):
-        return False
-    if _BARE_DIR_PROBE_RE.match(cmd):
-        return True
-    tokens = _leading_command_tokens(cmd)
+def _words_explore(words: list[str]) -> bool:
+    tokens = _leading_command_tokens(words)
     if not tokens:
         return False
     lead = tokens[0]
@@ -1314,6 +1320,18 @@ def is_exploration_command(command: str) -> bool:
     if lead == "git" and len(tokens) > 1 and tokens[1] == "grep":
         return True
     return lead in _EXPLORATION_COMMANDS
+
+
+def is_exploration_command(command: str) -> bool:
+    cmd = _norm_whitespace(command)
+    if not cmd:
+        return False
+    if is_local_handoff_command(command):
+        return False
+    if _BARE_DIR_PROBE_RE.match(cmd):
+        return True
+    commands = _simple_commands(cmd)
+    return bool(commands) and _words_explore(commands[0])
 
 
 def is_puppetmaster_cli_command(command: str) -> bool:
