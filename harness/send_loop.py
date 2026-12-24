@@ -53,7 +53,7 @@ from .pilot_tool_recovery import (
 from .display_rows import assistant_message_row, card_result
 from .local_models import local_send_stale_seconds
 from .send_image_prep import prepare_turn_images
-from .send_loop_actions import execute_turn_actions
+from .send_loop_actions import execute_turn_actions, refuse_unreadable_calls
 from .send_loop_dispatch import DISPATCH_ACTION_KINDS
 from .terminal_empty_recovery import (
     last_batch_had_error,
@@ -1867,6 +1867,7 @@ class SendLoopMixin:
                 envelope_retried = False
 
             turn, tool_calls = _synthesis_only_turn(synthesis_nudge_active or step_limit_close, turn, tool_calls)
+            refuse_unreadable_calls(turn)
             apply_invalid_only_streak(self, turn)
 
             # 2. Emit the pilot's prose to the user.

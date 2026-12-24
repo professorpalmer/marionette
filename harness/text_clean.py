@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 
 
@@ -19,6 +20,25 @@ def replace_lone_surrogates_in_json(value):
     text = json.dumps(value, ensure_ascii=False)
     clean = replace_lone_surrogates(text)
     return value if clean is text else json.loads(clean)
+
+
+def without_non_finite(value):
+    """A parsed JSON *value* without each field and item that is NaN or infinite."""
+    def bad(item) -> bool:
+        return isinstance(item, float) and not math.isfinite(item)
+
+    if isinstance(value, dict):
+        return {key: without_non_finite(item) for key, item in value.items() if not bad(item)}
+    if isinstance(value, list):
+        return [without_non_finite(item) for item in value if not bad(item)]
+    return value
+
+
+def finite_json(text: str) -> str:
+    """JSON *text* with null for NaN and Infinity: Python writes them, and JSON.parse refuses them."""
+    if "NaN" not in text and "Infinity" not in text:
+        return text
+    return json.dumps(json.loads(text, parse_constant=lambda _name: None))
 
 
 COMMON_PROSE_WORDS = {

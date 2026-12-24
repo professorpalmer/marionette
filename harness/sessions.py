@@ -29,6 +29,7 @@ from typing import Optional, Any, List
 from . import seal
 from .job_scoping import cwd_under_repo, _norm_path
 from .paths import same_workspace_path
+from .text_clean import without_non_finite
 
 # Cap bytes read from a transcript when building list previews (OMP-style
 # cheap listing — avoid hydrating multi-MB histories for the sidebar).
@@ -220,8 +221,11 @@ class SessionStore:
         if os.path.exists(self.path):
             try:
                 with open(self.path, encoding="utf-8") as f:
-                    data = json.load(f)
-                self._sessions = data.get("sessions", [])
+                    data = without_non_finite(json.load(f))
+                self._sessions = [
+                    row for row in data.get("sessions") or []
+                    if isinstance(row, dict) and row.get("id")
+                ]
                 self._active = data.get("active")
             except Exception:
                 self._sessions, self._active = [], None

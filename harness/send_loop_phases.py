@@ -1739,7 +1739,7 @@ def action_display_goal(act: PilotAction) -> Any:
     elif act.kind == "read_archived_chat":
         act_goal = act.path or (act.arguments or {}).get("chat_id") or ""
     elif act.kind == "session_bank":
-        act_goal = (act.arguments or {}).get("session_id") or act.query or "list"
+        act_goal = str((act.arguments or {}).get("session_id") or act.query or "list")
     elif act.kind == "nested_session":
         _n = act.arguments or {}
         act_goal = " ".join(str(v) for v in (_n.get("action") or "list", _n.get("name") or "") if v)

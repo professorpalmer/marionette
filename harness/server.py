@@ -58,6 +58,7 @@ from .autobudget import AutoBudget  # noqa: F401
 from ._exec import _puppetmaster_python, _puppetmaster_available, _puppetmaster_cmd, _ensure_node_on_path
 from .diag import note as _diag
 from .secure_files import restrict_dir_to_owner, restrict_install_root, restrict_to_owner
+from .text_clean import finite_json
 # SSE ring + pump/write live in harness.api.sse; stream bodies in
 # harness.api.streams. Re-export historical names so Handler methods and
 # tests keep importing harness.server.
@@ -3193,7 +3194,10 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _send(self, code, body, ctype="application/json"):
-        data = body.encode() if isinstance(body, str) else body
+        if isinstance(body, str):
+            data = (finite_json(body) if ctype == "application/json" else body).encode()
+        else:
+            data = body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))

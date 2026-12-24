@@ -28,6 +28,7 @@ from ..sessions import (
     session_visible_for_workspace,
 )
 from ..seal import SealLocked
+from ..text_clean import finite_json
 from ..session_runners import LeaseExhaustedError
 from .codegraph_index import codegraph_indexed
 from .sse import sse_ring_position
@@ -964,7 +965,7 @@ def get_sessions_export(qs: dict, svc: SessionServices) -> Optional[SessionExpor
             data=body.encode("utf-8"),
         )
 
-    body = json.dumps(export_data, indent=2)
+    body = finite_json(json.dumps(export_data, indent=2))
     return SessionExportAttachment(
         content_type="application/json",
         filename=session_export_filename(title, sid, "json"),
