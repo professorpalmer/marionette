@@ -243,6 +243,7 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
     ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
     ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
+    ("ls: cannot access 'it'\\''s.txt': No such file or directory", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: \"it's.txt\"", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: 'gone.txt'", "gone.txt"),
     ("ok\nls: cannot access \u2018x y\u2019: No such file or directory", "x y"),
@@ -263,6 +264,10 @@ def test_a_comment_after_an_escaped_space_in_another_command():
 @pytest.mark.parametrize("command,known", [
     ("FOO=$(case $X in a) echo 1;; (b|c) echo ')';; esac) pytest -q", True), ("FOO=$(echo a # )\n) pytest -q", True),
     ("FOO=$(cat <<EOF\n) pytest\nEOF\n) pytest -q", True), ("pytest -q 2> >(grep x | cat)", True),
+    ("FOO=$(case x in a) case y in b) p;; esac;; c) p;; esac) pytest -q", True), ("FOO=1\u00a0pytest -q", False),
+    ("FOO=$(time case x in a) :;; esac) pytest -q", True), ("x=$(case \"a;b\" in a) echo;; esac); pytest -q", True),
+    ("x=$(case $(a|b) in a) echo;; esac); pytest -q", True), ("cat <<$'EO\\x46'\npytest\nEOF", False),
+    ("x=$(echo case x in; ls) && pytest -q", True), ("x=$(if case a in a) :;; esac; then p; fi) pytest -q", True),
     ("X=a\\\\ pytest -q", True), ("FOO=$( (case $X in a) (echo 1);; esac) ) pytest -q", True),
     ("FOO=\"$(echo case; echo \"in )\")\" pytest -q", True), ("diff <(pytest | sort) b", False),
     ("cat <<$'EOF'\npytest\nEOF", False), ("cat <<$\"EOF\"\npytest\nEOF", False), ("echo $(pytest; ls)", False),
@@ -283,3 +288,8 @@ def test_a_long_command_is_read_fast(command):
     start = time.monotonic()
     is_check_command(command), check_exit_known(command), command_hints.exit_status_program(command)
     assert time.monotonic() - start < 10  # About 0.2 s. A text read again at each word took 14 to 49 s.
+
+
+def test_a_missing_interpreter_is_not_a_missing_path():
+    hint = command_hints.command_failure_hint("./x.sh", 126, "bash: ./x.sh: /bin/bash^M: bad interpreter: No such file or directory")
+    assert "'/bin/bash^M'" in hint and "LF" in hint

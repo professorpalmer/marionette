@@ -111,11 +111,31 @@ def _program(token: str) -> str:
 _HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\])+)""")
 
 
+# What separates the words of a shell. A no-break space is a letter of a word. cmd.exe also takes a CR.
+_BLANKS = " \t\n\r" if os.name == "nt" else " \t\n"
+_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _ansi_c(text: str) -> str:
+    """The inside of $'...' as the shell reads it."""
+    def one(match) -> str:
+        code = match[1]
+        if code[0] in "xu" and len(code) > 1:
+            return chr(int(code[1:], 16))
+        return chr(int(code, 8) & 255) if code[0] in "01234567" else _ESCAPES.get(code, code if code in "\\'\"?" else match[0])
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|.)", one, text, flags=re.S)
+
+
 def _unquoted(word: str) -> str:
     """A here-document word as the shell compares it: 'a\\b' keeps its backslash, and \\EOF loses it."""
-    return re.sub(
-        r"""\$?'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)""",
-        lambda m: m[1] if m[1] is not None else re.sub(r'\\([$`"\\])', r"\1", m[2]) if m[2] is not None else m[3], word)
+    def one(match) -> str:
+        ansi, single, double, escaped = match.groups()
+        if ansi is not None:
+            return _ansi_c(ansi)
+        if double is not None:
+            return re.sub(r'\\([$`"\\])', r"\1", double)
+        return single if single is not None else escaped
+    return re.sub(r"""\$'((?:[^'\\]|\\.)*)'|'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)""", one, word)
 
 
 def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
@@ -129,20 +149,24 @@ def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
     return start
 
 
-_CASE = re.compile(r"case\s[^;&|]{0,500}?\sin(?=[\s(]|$)")
-_ESAC = re.compile(r"esac(?![\w.-])")
-_COMMAND_NEXT = re.compile(r"(?:^|[(;&|{!]|(?<![\w-])(?:if|then|elif|else|while|until|do))$")
+# The words after which a command starts, as at the start of a line.
+_COMMAND_NEXT = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "-p"})
+_WORD = re.compile(r"[\w!{}.-]+")
 
 
-def _starts_command(text: str, start: int, i: int) -> bool:
-    """True when a command, and not an argument, starts at `i` of the list that starts at `start`."""
-    word = i
-    while i > start and text[i - 1].isspace():
-        if text[i - 1] == "\n":
-            return True
-        i -= 1
-    before = _COMMAND_NEXT.search(text[max(start, i - 8):i])
-    return before is not None and (i < word or not before.group().isalpha())
+def _case_body(text: str, i: int, level: int = 0) -> int:
+    """The index after the "in" of a "case WORD in" that starts at `i`, or 0."""
+    if not re.compile(r"case[ \t\n]").match(text, i):
+        return 0
+    i += 4
+    while i < len(text) and text[i] in _BLANKS:
+        i += 1
+    while i < len(text) and text[i] not in _BLANKS:
+        if text[i] in ";&|()":
+            return 0
+        i = max(i + 1, _item_end(text, i, False, level + 1))
+    found = re.compile(r"\s+in(?=[\s(]|$)").match(text, i)
+    return found.end() if found else 0
 
 
 def _list_end(text: str, i: int, level: int) -> int:
@@ -150,40 +174,41 @@ def _list_end(text: str, i: int, level: int) -> int:
     start = i
     cases = [0]  # For each open "(": the `case` blocks in it. Their patterns end with a ")" that closes nothing.
     waiting: List[tuple] = []
+    command = True  # The next word is a command, not an argument.
     while i < len(text):
         ch = text[i]
-        end = _item_end(text, i, False, level + 1)
-        if end > i:
-            i = end
-            continue
-        if ch == "(":
-            cases.append(0)
-        elif ch == ")" and not cases[-1]:
-            cases.pop()
-            if not cases:
-                return i + 1
-        elif ch == "#" and (i == start or text[i - 1] in " \t\n;&|()"):
+        if ch == "#" and (i == start or text[i - 1] in " \t\n;&|()"):
             i = text.find("\n", i)
             if i < 0:
                 return len(text)
-            continue
+        elif ch == "\n" and waiting:
+            i, waiting, command = _after_heredocs(text, i + 1, waiting), [], True
         elif ch == "<" and not text.startswith("<<<", i) and _HEREDOC.match(text, i):
             here = _HEREDOC.match(text, i)
             waiting.append(here.groups())
             i = here.end()
-            continue
-        elif ch == "\n" and waiting:
-            i = _after_heredocs(text, i + 1, waiting)
-            waiting = []
-            continue
-        elif ch in "ce" and text.startswith(("case", "esac"), i) and (
-                _starts_command(text, start, i) and (_CASE.match(text, i) or _ESAC.match(text, i))):
-            cases[-1] = max(0, cases[-1] + (1 if ch == "c" else -1))
-            i = (_CASE.match(text, i) or _ESAC.match(text, i)).end()
-            continue
         elif text.startswith("<<<", i):
-            i += 2
-        i += 1
+            i += 3
+        elif ch == ")" and not cases[-1]:
+            cases.pop()
+            if not cases:
+                return i + 1
+            i, command = i + 1, False
+        elif ch in ";&|()\n":
+            if ch == "(":
+                cases.append(0)
+            i, command = i + 1, True
+        elif ch in _BLANKS:
+            i += 1
+        elif command and _case_body(text, i, level):
+            cases[-1] += 1
+            i = _case_body(text, i, level)
+        else:
+            word = _WORD.match(text, i) if command else None
+            if word and word.group() == "esac":
+                cases[-1] = max(0, cases[-1] - 1)
+            command = word is not None and word.group() in _COMMAND_NEXT
+            i = word.end() if word else max(i + 1, _item_end(text, i, False, level + 1))
     return len(text)
 
 
@@ -248,7 +273,7 @@ def _split(command: str) -> List[tuple]:
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
             part.append(ch)
-        elif ch == "#" and (not part or part[-1].isspace()):
+        elif ch == "#" and (not part or part[-1] in _BLANKS):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
@@ -306,7 +331,7 @@ def _tokens(text: str) -> List[str]:
                 word.append(ch)
         elif not quote and text.startswith("$'", i):
             end = _item_end(text, i)
-            word.append(text[i + 2:end - 1])
+            word.append(_ansi_c(text[i + 2:end - 1]))
             started = True
             i = end
             continue
@@ -330,7 +355,7 @@ def _tokens(text: str) -> List[str]:
         elif ch in "'\"":
             quote = ch
             started = True
-        elif ch.isspace():
+        elif ch in _BLANKS:
             if started or word:
                 words.append("".join(word))
             word, started = [], False

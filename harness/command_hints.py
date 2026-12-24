@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-from .exec_report import _ENV_ASSIGN, _WRAPPERS, _item_end, _segments, _skip_wrapper, _split, _tokens
+from .exec_report import _ENV_ASSIGN, _WRAPPERS, _case_body, _item_end, _segments, _skip_wrapper, _split, _tokens
 from .exec_report import _program as _program_name
 
 # Error headers appear early; scanning further only adds false positives.
@@ -55,7 +55,6 @@ _GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--wor
 # The words that open or continue a block stand before a command. The words that close one are no command.
 _BEFORE_COMMAND = re.compile(r"(?:\s+|\(|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
 _CASE_PATTERN = re.compile(r"""\s*\(?(?:[^()'"\\]|'[^']*'|"[^"]*"|\\.)*\)""", re.S)
-_CASE_IN = re.compile(r"case\s.{0,500}?\sin(?=[\s(]|$)", re.S)
 _BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 
 
@@ -116,12 +115,12 @@ def _last_words(command: str) -> list[str]:
                     text = ""  # The "b" of "b|c) grep y": the pattern goes on.
                     break
                 text = text[pattern.end():]
-            start = _CASE_IN.match(text, _BEFORE_COMMAND.match(text).end())
+            start = _case_body(text, _BEFORE_COMMAND.match(text).end())
             if not start:
                 break
             cases += 1
             pattern_next = True
-            text = text[start.end():]
+            text = text[start:]
         words = _words(text)
         if words[:1] == ["esac"]:
             cases -= 1
@@ -272,8 +271,14 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'.
-    match = (re.search(r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019)"
+    interpreter = re.search(r"([^\n]*?([^\s:]+)): bad interpreter: No such file or directory", output)
+    if interpreter:
+        return (
+            f"The first line of the script names '{interpreter.group(2)}', which does not exist. Correct that line. "
+            "A ^M at its end means Windows line ends: convert the file to LF."
+        )
+    # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'. 'it'\\''s' is it's.
+    match = (re.search(r"(?:'((?:'\\''|[^'\n])+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019)"
                        r": (?:\[Errno 2\] )?No such file or directory", output)
              or re.search(r"No such file or directory[^\n]*?(?:'([^'\n]+)'|\"([^\"\n]+)\")", output)
              # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ...",
@@ -282,8 +287,9 @@ def _hint_no_such_file(command: str, output: str) -> Optional[str]:
                           r": No such file or directory", output, re.M))
     if not match:
         return None
+    name = next(filter(None, match.groups())).replace("'\\''", "'")
     return (
-        f"'{next(filter(None, match.groups()))}' does not exist relative to the reported cwd. "
+        f"'{name}' does not exist relative to the reported cwd. "
         "Confirm the path with list_dir before retrying — the working "
         "directory is the workspace root, not the last directory you cd'd to."
     )
