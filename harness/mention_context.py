@@ -53,17 +53,21 @@ _MENTION_TOKEN_RE = re.compile(
 )
 
 
-# The first word of the Unicode name of a letter is its script. In these scripts the next word, or a Korean
-# particle, stands directly beside a name. Each other script puts a space there.
+# Scripts with no spaces between words, by the start of the Unicode names of their letters. Chinese, Japanese and
+# Korean letters are the wide and halfwidth ones (old Korean vowels have neutral width).
 _UNSPACED_SCRIPTS = (
-    "CJK ", "IDEOGRAPHIC ", "VERTICAL IDEOGRAPHIC ", "HIRAGANA ", "KATAKANA", "HALFWIDTH KATAKANA", "HENTAIGANA ",
-    "BOPOMOFO ", "HANGUL ", "HALFWIDTH HANGUL ", "THAI ", "LAO ", "KHMER ", "MYANMAR ",
+    "THAI ", "LAO ", "KHMER ", "MYANMAR ", "TIBETAN ", "TAI ", "NEW TAI LUE ", "BALINESE ", "JAVANESE ", "HANGUL ",
 )
 
 
 def _unspaced(char: str) -> bool:
-    """A letter, not a digit, of a script that writes the next word directly beside a name."""
-    return char.isalnum() and not char.isdecimal() and unicodedata.name(char, "").startswith(_UNSPACED_SCRIPTS)
+    """A letter, not a digit, of a script that writes the next word (in Korean a particle) directly beside a name,
+    or a list number such as "①"."""
+    if "\u2460" <= char <= "\u33ff" and unicodedata.category(char) == "No":
+        return True
+    return char.isalnum() and not char.isdecimal() and (
+        unicodedata.east_asian_width(char) in ("W", "H")
+        or unicodedata.name(char, "").startswith(_UNSPACED_SCRIPTS))
 
 
 def _in_address(before: str) -> bool:
