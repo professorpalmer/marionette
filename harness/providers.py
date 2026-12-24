@@ -649,7 +649,8 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
     # Providers that require a field receive a 32K fallback below.
     if max_tokens is None:
         max_tokens = requested_max_output_tokens()
-    spec = spec.strip()
+    # "anthropic: claude-opus-4-8" means "anthropic:claude-opus-4-8".
+    spec = ":".join(part.strip() for part in spec.split(":", 1))
     if not spec:
         raise ProviderError("No model is selected. Pick a model in the model menu.")
 

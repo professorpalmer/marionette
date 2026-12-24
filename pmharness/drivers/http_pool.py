@@ -326,10 +326,12 @@ def _open(req: urllib.request.Request, timeout: Optional[float]) -> Any:
     proxied = _proxied(parts.scheme.lower(), parts.hostname or "")
     try:
         return _redirect_safe_opener.open(req, timeout=timeout)
-    except (ValueError, http.client.InvalidURL):
+    except (ValueError, http.client.InvalidURL) as err:
         if not proxied:
             raise
-    if _bad_address(req.full_url):
+        # A proxy can need the host in ASCII. A damaged proxy port is another error.
+        bad_host = isinstance(err, UnicodeError) and not parts.netloc.isascii()
+    if bad_host or _bad_address(req.full_url):
         raise ValueError("the address of the request is not valid")
     raise ValueError("the proxy address in the environment is not valid")
 

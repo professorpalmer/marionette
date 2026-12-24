@@ -191,7 +191,9 @@ class OpenAICompatVisionSidecar:
         usage = raw.get("usage", {}) or {}
         report_usage(name=self.name, model=self.model, base_url=self.base_url,
                      usage=usage, started_at=t0, purpose="vision")
+        # A reply with no text is a failure, so that the next sidecar gets the image.
         return VisionResult(text=text, tokens_out=int(usage.get("completion_tokens", 0) or 0),
+                            error=None if text.strip() else "the vision model sent no text",
                             latency_ms=(time.time()-t0)*1000, model=self.name)
 
 
@@ -302,6 +304,7 @@ class AnthropicVisionSidecar:
         report_usage(name=self.name, model=self.model, base_url=self.base_url,
                      usage=usage, started_at=t0, purpose="vision")
         return VisionResult(text=text, tokens_out=int(usage.get("output_tokens", 0) or 0),
+                            error=None if text.strip() else "the vision model sent no text",
                             latency_ms=(time.time()-t0)*1000, model=self.name)
 
 

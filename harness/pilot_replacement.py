@@ -186,7 +186,7 @@ def prepare_replacement(old, new, session_id, state_root, history, *, actions_sn
                  '_first_objective', '_session_findings', '_corrections', '_turn_count',
                  '_total_tool_calls', '_has_tool_failure', '_error_then_recovery_seen',
                  '_distilled_findings_hwm', '_distilled_tool_calls_hwm', '_distilled_corrections_hwm',
-                 '_pending_reviews'):
+                 '_wiki_prepared_hwm', '_pending_reviews'):
         if hasattr(old, name):
             setattr(new, name, copy.deepcopy(getattr(old, name)))
     # The Python of the session goes on: its variables belong to the session, not to the model.

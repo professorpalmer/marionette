@@ -8,6 +8,7 @@ harness's job, identically for every model.
 
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Protocol
 from .error_classifier import quota_reset_seconds, retry_after_note
@@ -182,8 +183,9 @@ def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 50
     text = scrub_secrets(err.read().decode("utf-8", "replace"), secrets)
     cut = text[:limit]
     # A quota names its reset at the end of a long message.
-    stated = quota_reset_seconds(text)
-    if stated is not None and quota_reset_seconds(cut) != stated:
+    now = time.time()
+    stated = quota_reset_seconds(text, now=now)
+    if stated is not None and quota_reset_seconds(cut, now=now) != stated:
         cut = f"Resets in {int(stated)}s. {cut}"
     return cut + retry_after_note(getattr(err, "headers", None))
 
