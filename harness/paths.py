@@ -50,7 +50,12 @@ def _resolve(path: str) -> str:
 
     All path normalization inside this module must go through ``_resolve`` — never
     call bare ``os.path.realpath`` on caller-supplied paths (they may not exist).
+
+    Raises ``ValueError`` for a path that has no safe end: a zero byte, or a
+    circle of links that never settles.
     """
+    if "\0" in path:
+        raise ValueError("Access denied: path has a zero byte")
     if os.name == "nt":
         normalized = os.path.normpath(os.path.abspath(path))
         # Plain abspath keeps 8.3 short names (e.g. RUNNER~1 on CI), which
@@ -74,9 +79,16 @@ def _resolve(path: str) -> str:
             return os.path.normpath(os.path.join(resolved, *reversed(tail)))
         return resolved
     try:
-        return os.path.realpath(path)
-    except Exception:
+        # realpath follows no more links after a circle: with "g" -> ".git",
+        # "circle/../g" gives "g". So repeat until nothing changes.
+        for _ in range(40):
+            real = os.path.realpath(path)
+            if real == path:
+                return real
+            path = real
+    except OSError:
         return os.path.normpath(os.path.abspath(path))
+    raise ValueError("Access denied: path has a circle of links")
 
 
 def _git_toplevel_cache_get(key: str) -> tuple[bool, Optional[str]]:
@@ -213,12 +225,8 @@ def _strip_file_uri(raw: str) -> str:
     if not text.lower().startswith("file:"):
         return text
     rest = text[5:]
-    if rest.startswith("///"):
-        rest = rest[3:]
-    elif rest.startswith("//"):
+    if rest.startswith("//"):
         rest = rest[2:]
-    elif rest.startswith("/"):
-        rest = rest[1:]
     # file:///C:/foo → C:/foo (keep leading slash for POSIX /home/...)
     if len(rest) >= 2 and rest[1] == ":" and rest[0] == "/":
         rest = rest[1:]
@@ -373,6 +381,19 @@ def resolve_workspace_path(repo: str, user_path: str) -> tuple[str, str]:
     if rel_posix == ".":
         rel_posix = ""
     return abs_path, rel_posix
+
+
+def resolve_workspace_entry(repo: str, user_path: str) -> tuple[str, str]:
+    """``resolve_workspace_path`` for a delete or a rename: a link at the end of
+    the path is the link itself, not its target."""
+    raw = _strip_file_uri(user_path)
+    if raw and repo:
+        full = raw if _looks_absolute(raw) else os.path.join(_resolve(repo), raw.replace("\\", "/"))
+        parent, name = os.path.split(full.rstrip("/"))
+        if name not in ("", ".", "..") and os.path.islink(os.path.join(_resolve(parent), name)):
+            parent_abs, parent_rel = resolve_workspace_path(repo, parent)
+            return os.path.join(parent_abs, name), f"{parent_rel}/{name}".lstrip("/")
+    return resolve_workspace_path(repo, user_path)
 
 
 def open_regular_file(path: str, mode: str = "rb", encoding: Optional[str] = None, errors: Optional[str] = None):

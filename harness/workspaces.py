@@ -300,7 +300,9 @@ def switch_workspace(repo: str, name: str, *, allow_dirty: bool = False) -> dict
     held = _worktree_holding_branch(repo, name)
     if held:
         return _friendly_worktree_busy_error(name, held)
-    rc, out, err = _git(repo, "checkout", name)
+    # Without "--", git takes a name that is no branch as a path, and undoes
+    # the changes in that file.
+    rc, out, err = _git(repo, "checkout", name, "--")
     if rc != 0:
         msg = err or out
         # Fallback when porcelain detection missed (stale worktree metadata).

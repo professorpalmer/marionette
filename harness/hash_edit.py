@@ -129,25 +129,19 @@ def annotate_read_content(
     norm = normalize_newlines(content)
     range_header = ""
     payload = norm
-    parsed_start = start_line
-    parsed_end = end_line
 
-    if payload.startswith("[lines "):
-        nl = payload.find("\n")
-        if nl >= 0:
-            range_header = payload[: nl + 1]
-            payload = payload[nl + 1 :]
-            # Parse "[lines 3-6 of 10]", tolerating a trailing continuation
-            # note such as "; next start_line=7".
-            m = re.match(r"\[lines (\d+)-(\d+) of \d+", range_header.strip())
-            if m:
-                parsed_start = int(m.group(1))
-                parsed_end = int(m.group(2))
+    # The header of read_file names the range of this call. The first line of a
+    # file can look like a header too, and then it is text of the file.
+    header = start_line is not None and re.match(
+        rf"\[lines (?:{start_line}-{end_line} of {total_lines}\b|none: )[^\n]*\n", norm)
+    if header:
+        range_header = header.group()
+        payload = norm[header.end():]
 
     lines = split_lines(payload)
-    s = parsed_start if parsed_start is not None else 1
-    e = parsed_end if parsed_end is not None else total_lines
-    kind = "range" if (parsed_start is not None or parsed_end is not None) else "file"
+    s = start_line if start_line is not None else 1
+    e = end_line if end_line is not None else total_lines
+    kind = "range" if (start_line is not None or end_line is not None) else "file"
     if kind == "file":
         h = compute_file_hash(lines) if lines else content_hash("")
     else:

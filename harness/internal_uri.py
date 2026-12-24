@@ -555,7 +555,10 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
             return _json_resource(url, lines, is_directory=True)
         task_id = parts[2]
         _require_safe_id(task_id, "task id")
-        task = store.get_task_by_id(task_id)
+        try:
+            task = store.get_task_by_id(task_id)
+        except FileNotFoundError as exc:
+            raise InternalUriError(str(exc)) from exc
         if task.job_id != job_id:
             raise InternalUriError(f"task {task_id} does not belong to job {job_id}")
         return _json_resource(url, to_jsonable(task))
@@ -790,7 +793,7 @@ def _resolve_conflict(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Int
             raise InternalUriError("conflict://resolve/<path> requires a file path")
         rel_path = "/".join(parts[1:])
         strategy = _parse_conflict_strategy(parsed.raw)
-        preview = _conflict_resolution_dry_run(repo, rel_path, strategy)
+        preview = _conflict_resolution_dry_run(ctx, rel_path, strategy)
         notes = [f"dry-run only; no files were modified (strategy={strategy})"]
         return InternalResource(
             url=url,
@@ -800,15 +803,7 @@ def _resolve_conflict(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Int
         )
 
     rel_path = parsed.path
-    _require_repo_relative_path(repo, rel_path)
-    abs_path = os.path.join(repo, rel_path.replace("/", os.sep))
-    if not os.path.isfile(abs_path):
-        raise InternalUriError(f"conflict file not found: {rel_path}")
-
-    with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
-        text = fh.read()
-
-    regions = _extract_conflict_regions(text)
+    regions = _extract_conflict_regions(_read_conflict_file(ctx, rel_path))
     payload = {
         "path": rel_path,
         "unmerged": rel_path in _git_unmerged_files(repo),
@@ -828,15 +823,24 @@ def _parse_conflict_strategy(raw_uri: str) -> str:
     return "ours"
 
 
-def _conflict_resolution_dry_run(repo: str, rel_path: str, strategy: str) -> str:
+def _read_conflict_file(ctx: InternalUriContext, rel_path: str) -> str:
+    """Text of a file in the repository, unless the privacy rules close it."""
+    from .privacy_paths import refuse_path
+
+    repo = str(ctx.repo)
     _require_repo_relative_path(repo, rel_path)
     abs_path = os.path.join(repo, rel_path.replace("/", os.sep))
+    denied = refuse_path(abs_path, state_dir=ctx.state_dir or None)
+    if denied:
+        raise InternalUriError(denied)
     if not os.path.isfile(abs_path):
         raise InternalUriError(f"conflict file not found: {rel_path}")
-
     with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
-        original = fh.read()
+        return fh.read()
 
+
+def _conflict_resolution_dry_run(ctx: InternalUriContext, rel_path: str, strategy: str) -> str:
+    original = _read_conflict_file(ctx, rel_path)
     resolved, changed = _apply_conflict_strategy(original, strategy)
     header = (
         f"# conflict resolution dry-run\n"

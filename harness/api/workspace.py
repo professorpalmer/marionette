@@ -42,6 +42,43 @@ def _require_recent_deps() -> WorkspaceRecentDeps:
     return _recent_deps
 
 
+def _read_workspace_json(path: str) -> tuple[str, list]:
+    """``(repo, recents)``, empty for a file that does not parse. An entry that
+    is no text is left out."""
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return "", []
+    if not isinstance(data, dict):
+        return "", []
+    repo, recents = data.get("repo"), data.get("recents")
+    return (
+        repo if isinstance(repo, str) else "",
+        [r for r in recents if isinstance(r, str)] if isinstance(recents, list) else [],
+    )
+
+
+def _write_workspace_json(path: str, repo: str, recents: list) -> None:
+    from ..secure_files import keep_unreadable
+
+    deps = _require_recent_deps()
+    keep_unreadable(path)
+    fd, temp_path = _tf.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"repo": repo, "recents": recents}, f)
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+    if not deps.restrict_to_owner(path):
+        deps.diag("secure_files.restrict_failed", msg=path)
+
+
 def _persistable_recent_path(path: str, is_app_install_root: Callable[[str], bool]) -> bool:
     """True when ``path`` may be written into workspace.json recents/repo."""
     if not path:
@@ -67,16 +104,7 @@ def record_recent_workspace(target_repo: str, *, as_active: bool = True) -> list
     ws_read_path = deps.resolve_existing_state_file("workspace.json")
     try:
         os.makedirs(os.path.dirname(ws_json_path), exist_ok=True)
-        recents = []
-        prior_repo = ""
-        if os.path.exists(ws_read_path):
-            try:
-                with open(ws_read_path, encoding="utf-8", errors="replace") as f:
-                    ws_data = json.load(f)
-                    recents = ws_data.get("recents", []) or []
-                    prior_repo = ws_data.get("repo", "") or ""
-            except Exception:
-                recents = []
+        prior_repo, recents = _read_workspace_json(ws_read_path)
 
         def persistable(path: str) -> bool:
             return _persistable_recent_path(path, deps.is_app_install_root)
@@ -112,90 +140,35 @@ def record_recent_workspace(target_repo: str, *, as_active: bool = True) -> list
         else:
             persisted_repo = prior_repo if persistable(prior_repo) else ""
 
-        target_dir = os.path.dirname(ws_json_path)
-        fd, temp_path = _tf.mkstemp(dir=target_dir, prefix=".tmp-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                json.dump({"repo": persisted_repo, "recents": recents}, f)
-            os.replace(temp_path, ws_json_path)
-        except Exception as exc:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
-            raise exc
-
-        if not deps.restrict_to_owner(ws_json_path):
-            deps.diag("secure_files.restrict_failed", msg=ws_json_path)
+        _write_workspace_json(ws_json_path, persisted_repo, recents)
         return recents
     except Exception:
-        try:
-            if os.path.exists(ws_json_path):
-                with open(ws_json_path, encoding="utf-8", errors="replace") as f:
-                    return json.load(f).get("recents", []) or []
-        except Exception:
-            pass
-        return []
+        return _read_workspace_json(ws_json_path)[1]
 
 
 def forget_recent_workspace(forget_path: str) -> list:
-    """Remove ``forget_path`` from workspace.json recents (all path spellings)."""
+    """Remove ``forget_path`` from workspace.json recents (all path spellings).
+
+    Raises when the list cannot be saved: the folder would come back.
+    """
     deps = _require_recent_deps()
     ws_json_path = deps.workspace_json_path()
-    ws_read_path = deps.resolve_existing_state_file("workspace.json")
-    try:
-        os.makedirs(os.path.dirname(ws_json_path), exist_ok=True)
-        recents = []
+    os.makedirs(os.path.dirname(ws_json_path), exist_ok=True)
+    repo, recents = _read_workspace_json(deps.resolve_existing_state_file("workspace.json"))
+
+    # Drop every slash/case spelling of forget_path (exact == left siblings).
+    recents = [r for r in recents if not deps.paths_same_workspace(r, forget_path)]
+    recents = [r for r in recents if _persistable_recent_path(r, deps.is_app_install_root)]
+    recents = recents[:8]
+
+    # Forgetting the active workspace must clear the boot-restore repo key,
+    # otherwise buildProjectsList re-appends currentRepo and the row sticks
+    # as a phantom after Remove from list.
+    if repo and deps.paths_same_workspace(repo, forget_path):
         repo = ""
-        if os.path.exists(ws_read_path):
-            try:
-                with open(ws_read_path, encoding="utf-8", errors="replace") as f:
-                    data = json.load(f)
-                    recents = data.get("recents", []) or []
-                    repo = data.get("repo", "")
-            except Exception:
-                recents = []
 
-        def persistable(path: str) -> bool:
-            return _persistable_recent_path(path, deps.is_app_install_root)
-
-        # Drop every slash/case spelling of forget_path (exact == left siblings).
-        recents = [r for r in recents if not deps.paths_same_workspace(r, forget_path)]
-        recents = [r for r in recents if persistable(r)]
-        recents = recents[:8]
-
-        # Forgetting the active workspace must clear the boot-restore repo key,
-        # otherwise buildProjectsList re-appends currentRepo and the row sticks
-        # as a phantom after Remove from list.
-        if repo and deps.paths_same_workspace(repo, forget_path):
-            repo = ""
-
-        target_dir = os.path.dirname(ws_json_path)
-        fd, temp_path = _tf.mkstemp(dir=target_dir, prefix=".tmp-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                json.dump({"repo": repo, "recents": recents}, f)
-            os.replace(temp_path, ws_json_path)
-        except Exception as exc:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except Exception:
-                    pass
-            raise exc
-
-        if not deps.restrict_to_owner(ws_json_path):
-            deps.diag("secure_files.restrict_failed", msg=ws_json_path)
-        return recents
-    except Exception:
-        try:
-            if os.path.exists(ws_json_path):
-                with open(ws_json_path, encoding="utf-8", errors="replace") as f:
-                    return json.load(f).get("recents", []) or []
-        except Exception:
-            pass
-        return []
+    _write_workspace_json(ws_json_path, repo, recents)
+    return recents
 
 
 @dataclass
@@ -376,8 +349,9 @@ def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPa
     except Exception as e:
         svc.diag("server.record_recent_workspace", e)
 
-    has_codegraph = os.path.isdir(os.path.join(target_repo, ".codegraph"))
-    if not has_codegraph:
+    from .codegraph_index import codegraph_indexed
+
+    if not codegraph_indexed(target_repo):
         # Set indexing before spawn/preflight so the open response and
         # immediate polls never flash unsupported.
         if svc.puppetmaster_available and svc.puppetmaster_available():
@@ -413,6 +387,7 @@ def post_workspace_forget(body: dict, svc: WorkspaceServices) -> tuple[int, Json
         return 400, {"error": "Path is required"}
     cleared_active = False
     try:
+        recents = svc.forget_recent_workspace(target_repo)
         repo = svc.cfg.repo
         # Clear live process state when forgetting the open workspace so
         # the rail does not keep re-appending currentRepo after forget.
@@ -423,7 +398,6 @@ def post_workspace_forget(body: dict, svc: WorkspaceServices) -> tuple[int, Json
             os.environ.pop("HARNESS_REPO", None)
             cleared_active = True
             svc.clear_active_codegraph()
-        recents = svc.forget_recent_workspace(target_repo)
     except Exception as e:
         return 500, {"error": str(e)}
     return 200, {
@@ -526,14 +500,7 @@ def get_workspace(svc: WorkspaceServices) -> tuple[int, JsonPayload]:
         except Exception:
             pass
     cg_status = svc.get_codegraph_status(repo) if repo else "none"
-    recents = []
-    try:
-        ws_path = svc.workspace_json_path()
-        if os.path.exists(ws_path):
-            with open(ws_path, encoding="utf-8", errors="replace") as f:
-                recents = json.load(f).get("recents", []) or []
-    except Exception:
-        recents = []
+    _, recents = _read_workspace_json(svc.workspace_json_path())
     from ..paths import path_within
 
     tmproot = _tf.gettempdir()
@@ -591,7 +558,8 @@ def get_workspace_symbols(query: str, svc: WorkspaceServices) -> tuple[int, Json
     except Exception:
         return 200, {"symbols": [], "status": "unsupported"}
 
-    q = (query or "").strip()
+    # A word with "-" before it would be an option of the CodeGraph program.
+    q = (query or "").strip().lstrip("-").strip()
     if len(q) < 1:
         return 200, {"symbols": [], "status": "ready"}
 

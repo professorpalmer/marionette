@@ -317,6 +317,23 @@ def _taskkill_tree(pid: int) -> None:
         pass
 
 
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _leads_group(pid: int) -> bool:
+    try:
+        return os.getpgid(pid) == pid
+    except OSError:
+        return False
+
+
 def reap_worktree_processes(path: str) -> int:
     """Terminate registered Marionette worker/indexer trees for this worktree.
 
@@ -347,9 +364,15 @@ def reap_worktree_processes(path: str) -> int:
                     continue
             clear_worktree_process_registry(wt_key)
             return signaled
+        # An indexer leads its own group, and the real program is its child.
+        groups = {pid for pid in targets if _leads_group(pid)}
+
+        def send(pid: int, sig: int) -> None:
+            (os.killpg if pid in groups else os.kill)(pid, sig)
+
         for pid in targets:
             try:
-                os.kill(pid, _signal.SIGTERM)
+                send(pid, _signal.SIGTERM)
                 signaled += 1
             except Exception:
                 continue
@@ -357,11 +380,13 @@ def reap_worktree_processes(path: str) -> int:
             _time.sleep(0.6)
             survivors = set(_registered_pids_for_worktree(wt_key))
             for pid in targets:
-                if pid not in survivors:
+                # A group can outlive its leader. While it does, the system
+                # gives its number to no new process.
+                if pid not in survivors and (pid not in groups or _pid_exists(pid)):
                     continue
                 try:
-                    os.kill(pid, 0)          # still alive?
-                    os.kill(pid, _signal.SIGKILL)
+                    send(pid, 0)          # still alive?
+                    send(pid, _signal.SIGKILL)
                 except Exception:
                     continue
         clear_worktree_process_registry(wt_key)

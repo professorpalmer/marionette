@@ -333,13 +333,22 @@ def index_codegraph_bg(repo_path: str):
         # Invalidate any cached status for this repo so the panel does not show
         # stale "ready" stats while a fresh (re)index is running.
         codegraph_status_cache.pop(repo_path, None)
-        codegraph_fail_until.pop(repo_path, None)
+        failed_before = codegraph_fail_until.pop(repo_path, None) is not None
+        # "init" does nothing in a folder that has an index. "sync" reads the
+        # changed files. After a failure, "index" makes a whole new one.
+        if not codegraph_indexed(repo_path):
+            command = ("init", "--index")
+        else:
+            command = ("index",) if failed_before else ("sync",)
         log_path = codegraph_index_log_path()
         try:
             import subprocess
             log_f = open(log_path, "a", encoding="utf-8", errors="replace")
-            log_f.write(f"\n--- codegraph init --index @ {repo_path} ---\n")
+            log_f.write(f"\n--- codegraph {' '.join(command)} @ {repo_path} ---\n")
             log_f.flush()
+            # A new folder changes the time of the project. Make it before the
+            # start time, or the new index counts as old at once.
+            os.makedirs(os.path.join(repo_path, ".codegraph"), exist_ok=True)
             index_started = time.time()
             popen_kwargs: dict = {
                 "cwd": repo_path,
@@ -358,7 +367,7 @@ def index_codegraph_bg(repo_path: str):
             else:
                 popen_kwargs["start_new_session"] = True
             proc = subprocess.Popen(
-                deps.puppetmaster_cmd("codegraph", "init", "--index"),
+                deps.puppetmaster_cmd("codegraph", *command),
                 **popen_kwargs,
             )
             codegraph_index_proc = (repo_path, proc)
@@ -372,6 +381,7 @@ def index_codegraph_bg(repo_path: str):
         except Exception as e:
             codegraph_status = "unsupported"
             codegraph_status_reason = f"failed to start indexer: {e}"
+            codegraph_fail_until[repo_path] = time.monotonic() + 120.0
             return
 
     # After scope/excludes, allow a longer run; still a backstop so a wedged
@@ -398,6 +408,7 @@ def index_codegraph_bg(repo_path: str):
                     "Indexer exited 0 but no codegraph.db was written. "
                     + (codegraph_tail_log(max_chars=400) or "See codegraph-index.log.")
                 )
+                codegraph_fail_until[repo_path] = time.monotonic() + 120.0
             else:
                 codegraph_status = "unsupported"
                 # One clean failure line — do not dump the whole repeated log.

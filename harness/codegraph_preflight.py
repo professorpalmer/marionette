@@ -13,6 +13,8 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Set
 
+from .secure_files import keep_unreadable
+
 # Tunable gates (tests monkeypatch these).
 SCOPE_BYTES_THRESHOLD = 2_000_000_000
 SCOPE_FILES_THRESHOLD = 15_000
@@ -393,7 +395,7 @@ def merge_codegraph_excludes(
 
     if os.path.isfile(cfg_path):
         try:
-            with open(cfg_path, encoding="utf-8") as f:
+            with open(cfg_path, encoding="utf-8-sig") as f:
                 cfg = json.load(f)
             if not isinstance(cfg, dict):
                 cfg = _default_config()
@@ -402,6 +404,9 @@ def merge_codegraph_excludes(
     else:
         cfg = _default_config()
 
+    for key in ("include", "exclude"):
+        if not isinstance(cfg.get(key) or [], list):
+            raise ValueError(f'"{key}" in {cfg_path} is not a list')
     includes: List[str] = list(cfg.get("include") or [])
     for glob in _LUA_INCLUDES:
         if glob not in includes:
@@ -417,6 +422,7 @@ def merge_codegraph_excludes(
     # Also exclude suggested top-level asset dirs as globs when passed as bare names
     cfg["exclude"] = excludes
 
+    keep_unreadable(cfg_path)
     _atomic_write_json(cfg_path, cfg)
     return cfg
 
@@ -432,7 +438,7 @@ def ensure_lua_includes(root: str) -> bool:
             cfg = json.load(f)
     except Exception:
         return False
-    if not isinstance(cfg, dict):
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("include") or [], list):
         return False
     includes = list(cfg.get("include") or [])
     changed = False

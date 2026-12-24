@@ -289,8 +289,10 @@ class CheckpointStore:
         return [checkpoint_id, self._write_worktree_tree()]
 
     def _add_all(self, env: dict) -> None:
-        """``git add -A`` into the temp index. A new repository inside this one,
-        with no commit yet, stays out: git refuses to add it."""
+        """``git add -A`` into the temp index. Two things stay out, because git
+        refuses to add them: a new repository inside this one with no commit
+        yet, and an untracked file that the user cannot read. A tracked file
+        that the user cannot read is an error: a restore would write over it."""
         def add(*args: str, check: bool = True) -> Any:
             return subprocess.run(
                 ["git", *git_extra_args(), "add", "-A", *args],
@@ -304,14 +306,21 @@ class CheckpointStore:
         try:
             add()
         except subprocess.CalledProcessError:
-            nested = re.findall(
-                rb"^error: '(.+?)/' does not have a commit checked out$",
-                add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n"), re.MULTILINE | re.DOTALL,
+            errors = add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n")
+            refused = re.findall(
+                rb"^error: '(.+?)/' does not have a commit checked out$", errors, re.MULTILINE | re.DOTALL,
             )
-            if not nested:
+            closed = re.findall(
+                rb'^error: open\("(.+?)"\): Permission denied$', errors, re.MULTILINE | re.DOTALL,
+            )
+            if closed and not self._git_names(
+                "ls-files", "-z", "--", *(":(top,literal)" + os.fsdecode(name) for name in closed), env=env,
+            ):
+                refused += closed
+            if not refused:
                 raise
             # Again with a check: another error must still fail.
-            add("--", ":/", *(":(top,exclude,literal)" + os.fsdecode(name) for name in nested))
+            add("--", ":/", *(":(top,exclude,literal)" + os.fsdecode(name) for name in refused))
 
     def _add_unfiltered(self, names: frozenset, env: dict) -> None:
         """Store the bytes on disk of each file that a disabled filter handles.
@@ -534,6 +543,17 @@ class CheckpointStore:
             # 2. Get list of files in checkpoint and in current state
             checkpoint_files = set(self._ls_files(checkpoint_id))
             current_files = set(self._ls_files(auto_snapshot_id))
+
+            # The auto-snapshot has no copy of a file that the user cannot read,
+            # so a restore over that file has no way back.
+            for f_rel in sorted(checkpoint_files - current_files):
+                abs_path = os.path.join(self.repo, f_rel)
+                if os.path.isfile(abs_path) and not os.access(abs_path, os.R_OK):
+                    return {
+                        "ok": False,
+                        "error": f"Cannot read {_shown(f_rel)}, so a restore would lose its text",
+                        "auto_snapshot_id": auto_snapshot_id,
+                    }
 
             # 3. Delete files created since the checkpoint (untracked/new)
             to_delete = current_files - checkpoint_files
