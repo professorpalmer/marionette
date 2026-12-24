@@ -43,6 +43,7 @@ failure and does not paint a user-facing apology.
 """
 
 import codecs
+import getopt
 import json
 import os
 import re
@@ -179,8 +180,19 @@ _CLIPBOARD_COMMANDS = frozenset({
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
 # The options with a value: "bash -euo pipefail -c TEXT", "powershell -ExecutionPolicy Bypass TEXT".
 _SHELL_VALUED_RE = re.compile(r"[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file)")
-_POWERSHELL_VALUED = frozenset({"-executionpolicy", "-ep", "-ex", "-version", "-v", "-windowstyle", "-w",
-                                "-workingdirectory", "-wd", "-inputformat", "-outputformat"})
+# The name of each option of PowerShell with a value, and its short form (CommandLineParameterParser.cs).
+_POWERSHELL_VALUED = (
+    ("version", "v"), ("configurationfile", "configurationfile"), ("configurationname", "config"),
+    ("custompipename", "cus"), ("windowstyle", "w"), ("outputformat", "o"), ("of", "o"), ("inputformat", "inp"),
+    ("if", "if"), ("executionpolicy", "ex"), ("ep", "ep"), ("encodedcommand", "e"), ("ec", "e"),
+    ("encodedarguments", "encodeda"), ("ea", "ea"), ("settingsfile", "settings"), ("workingdirectory", "wo"),
+    ("wd", "wd"), ("token", "to"), ("utctimestamp", "utc"), ("psconsolefile", "psc"),
+)
+# The options of fish (fish.rs).
+_FISH_SHORT = "hPilNnvc:C:p:d:f:D:o:"
+_FISH_LONG = ["command=", "init-command=", "features=", "debug=", "debug-output=", "debug-stack-frames=", "interactive",
+              "login", "no-config", "no-execute", "print-rusage-self", "print-debug-categories", "profile=",
+              "profile-startup=", "private", "help", "version"]
 _REDIRECT_RE = re.compile(r"(?:&>|[<>](?!\())[<>&|]*[ \t]*")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
@@ -1321,19 +1333,34 @@ def _substitutions(text: str, quoted: bool = False, level: int = 0) -> list[str]
     return found
 
 
+def _is_switch(key: str, *names: tuple[str, str]) -> bool:
+    """PowerShell reads each start of an option name that is as long as the short form."""
+    return any(name.startswith(key) and key.startswith(short) for name, short in names)
+
+
 def _powershell_script(args: list[str]) -> list[str]:
     is_value = False
     for i, arg in enumerate(args):
-        low = arg.lower()
-        if is_value or low in _POWERSHELL_VALUED:
-            is_value = not is_value
-        elif low in ("-c", "-command"):
-            return [" ".join(args[i + 1:])]
-        elif low in ("-f", "-file"):
-            return []
-        elif not arg.startswith("-"):
+        key = arg.lower().lstrip("-/")
+        if is_value:
+            is_value = False
+        elif not arg.startswith(("-", "/")):
             return [" ".join(args[i:])]
+        elif _is_switch(key, ("command", "c"), ("commandwithargs", "commandwithargs"), ("cwa", "cwa")):
+            return [" ".join(args[i + 1:])]
+        elif _is_switch(key, ("file", "f")):
+            return []
+        else:
+            is_value = _is_switch(key, *_POWERSHELL_VALUED)
     return []
+
+
+def _fish_script(args: list[str]) -> list[str]:
+    try:  # fish runs the text of each "-c", and of each "-C" before it.
+        options, _ = getopt.getopt(args, _FISH_SHORT, _FISH_LONG)
+    except getopt.GetoptError:
+        return []
+    return [text for name, text in options if name in ("-c", "-C", "--command", "--init-command")]
 
 
 def _shell_script(program: str, args: list[str]) -> list[str]:
@@ -1342,18 +1369,18 @@ def _shell_script(program: str, args: list[str]) -> list[str]:
         return [" ".join(args[i + 1:]) for i, arg in enumerate(args) if arg.lower() in ("/c", "/k")][:1]
     if program in ("powershell", "pwsh"):
         return _powershell_script(args)
+    if program == "fish":
+        return _fish_script(args)
     is_value = is_text = False
     for i, arg in enumerate(args):
         if is_value:
             is_value = False
         elif arg == "--":
             return args[i + 1:i + 2] if is_text else []
-        elif arg.startswith("--command="):
-            return [arg[len("--command="):]]
         elif not arg.startswith(("-", "+")):  # The text with "-c", else the file of a script.
             return [arg] if is_text else []
         else:
-            is_text = is_text or arg == "--command" or bool(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg))
+            is_text = is_text or bool(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg))
             is_value = bool(_SHELL_VALUED_RE.fullmatch(arg))
     return []
 
