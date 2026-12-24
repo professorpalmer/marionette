@@ -188,6 +188,11 @@ _POWERSHELL_VALUED = (
     ("encodedarguments", "encodeda"), ("ea", "ea"), ("settingsfile", "settings"), ("workingdirectory", "wo"),
     ("wd", "wd"), ("token", "to"), ("utctimestamp", "utc"), ("psconsolefile", "psc"),
 )
+_POWERSHELL_PLAIN = (
+    ("help", "h"), ("?", "?"), ("login", "l"), ("noexit", "noe"), ("noprofile", "nop"), ("nologo", "nol"),
+    ("noninteractive", "noni"), ("interactive", "i"), ("noprofileloadtime", "noprofileloadtime"), ("sta", "sta"),
+    ("mta", "mta"),
+)
 # The options of fish (fish.rs).
 _FISH_SHORT = "hPilNnvc:C:p:d:f:D:o:"
 _FISH_LONG = ["command=", "init-command=", "features=", "debug=", "debug-output=", "debug-stack-frames=", "interactive",
@@ -1350,8 +1355,11 @@ def _powershell_script(args: list[str]) -> list[str]:
             return [" ".join(args[i + 1:])]
         elif _is_switch(key, ("file", "f")):
             return []
-        else:
-            is_value = _is_switch(key, *_POWERSHELL_VALUED)
+        elif _is_switch(key, *_POWERSHELL_VALUED):
+            is_value = True
+        elif not _is_switch(key, *_POWERSHELL_PLAIN):
+            # The first option that PowerShell does not know starts the text. "-Command:x" is one: it reads no ":".
+            return [" ".join(args[i:])]
     return []
 
 

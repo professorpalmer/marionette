@@ -243,6 +243,8 @@ def test_a_named_folder_has_no_end_of_the_sentence(end):
     ("pwsh -SettingsFile s.json -Command Get-Clipboard", True),
     ("pwsh -config clip -comm ls", False),
     ("powershell -NoP -W Hidden Get-Clipboard", True),
+    ("pwsh -NoLogo -NonI -Sta -Command Get-Clipboard", True),
+    ("pwsh -Command:Get-Clipboard", False),
     ("fish -C 'set x 1' -c pbcopy", True),
     ("fish -lc pbpaste", True),
     ("fish --command=pbpaste", True),
