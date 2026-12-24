@@ -275,7 +275,7 @@ def _hint_no_such_file(command: str, output: str) -> Optional[str]:
     # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'.
     match = (re.search(r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019)"
                        r": (?:\[Errno 2\] )?No such file or directory", output)
-             or re.search(r"No such file or directory[^\n]*?'([^'\n]+)'", output)
+             or re.search(r"No such file or directory[^\n]*?(?:'([^'\n]+)'|\"([^\"\n]+)\")", output)
              # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ...",
              # "tar: foo.tgz: Cannot open: No such ..."
              or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ )?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+)?"

@@ -191,6 +191,7 @@ def _shell_line(rng, depth=0):
     """A random shell command. The program pN ends with exit code N, so ``$?`` names the last one."""
     if depth > 2 or rng.random() < 0.35:
         return "%sp%d%s" % (rng.choice(["", "", "", "A=1 ", "A+=x ", "A='x y' B=$(p1) ", "A=\"$(p1 ')')\" "]), rng.randint(1, 9), rng.choice([
+            " <(p1 | p2; p3)", " $(p1 # )\n)", " \\\\\\\\ a", ' "$(p1; (p2) ; p3 ")")"', " <<$'E'\np1)\nE\n", " 2> >(cat | cat)",
             " $'a\\'b)'", " ${x:-)}", ' "${x:-)}"', ' "$(p1 ")" "(")"', ' `p1 ")"`', " a\\>", " \\' \\\"",
             " $((1+(2<<1)))", " \\#", " a#b", " 'a'\"b\"\\;", ' "`p1`)"', " \"a\\\"b)\"", " <<\"a\\\"b\"\np1)\na\"b\n",
             "", " a", " 'x; p1'", ' ")"', " a\\ b", " \\)", " --q", " # p1; p2\n", " $(p1; p2)", " 2>&1", " <<< p1",
@@ -241,6 +242,7 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
     ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
     ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
+    ("FileNotFoundError: [Errno 2] No such file or directory: \"it's.txt\"", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: 'gone.txt'", "gone.txt"),
     ("ok\nls: cannot access \u2018x y\u2019: No such file or directory", "x y"),
 ])
@@ -255,3 +257,16 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     assert is_check_command("echo a\\>& pytest") and not is_check_command("echo a>& pytest")
     assert not is_check_command("echo " + "$(" * 5000 + "pytest")
     assert not is_check_command("cat <<'a\\b'\nx\npytest\na\\b\n")
+
+
+@pytest.mark.parametrize("command,known", [
+    ("FOO=$(case $X in a) echo 1;; (b|c) echo ')';; esac) pytest -q", True), ("FOO=$(echo a # )\n) pytest -q", True),
+    ("FOO=$(cat <<EOF\n) pytest\nEOF\n) pytest -q", True), ("pytest -q 2> >(grep x | cat)", True),
+    ("X=a\\\\ pytest -q", True), ("FOO=$( (case $X in a) (echo 1);; esac) ) pytest -q", True),
+    ("FOO=\"$(echo case; echo \"in )\")\" pytest -q", True), ("diff <(pytest | sort) b", False),
+    ("cat <<$'EOF'\npytest\nEOF", False), ("cat <<$\"EOF\"\npytest\nEOF", False), ("echo $(pytest; ls)", False),
+])
+def test_a_check_beside_a_substitution(command, known):
+    from harness.exec_report import check_exit_known, is_check_command
+
+    assert is_check_command(command) is known and check_exit_known(command) is known

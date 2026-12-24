@@ -114,7 +114,7 @@ _HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\
 def _unquoted(word: str) -> str:
     """A here-document word as the shell compares it: 'a\\b' keeps its backslash, and \\EOF loses it."""
     return re.sub(
-        r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)""",
+        r"""\$?'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)""",
         lambda m: m[1] if m[1] is not None else re.sub(r'\\([$`"\\])', r"\1", m[2]) if m[2] is not None else m[3], word)
 
 
@@ -129,35 +129,77 @@ def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
     return start
 
 
+_CASE = re.compile(r"case\s[^;&|]*?\sin(?=[\s(]|$)")
+_ESAC = re.compile(r"esac(?![\w.-])")
+_COMMAND_NEXT = re.compile(r"(?:^|[(;&|\n{!]|\b(?:if|then|elif|else|while|until|do))\s*$")
+
+
+def _list_end(text: str, i: int, level: int) -> int:
+    """The index after the ")" that closes the commands which start at `i`: the inside of $(...) and <(...)."""
+    start = i
+    cases = [0]  # For each open "(": the `case` blocks in it. Their patterns end with a ")" that closes nothing.
+    waiting: List[tuple] = []
+    while i < len(text):
+        ch = text[i]
+        end = _item_end(text, i, False, level + 1)
+        if end > i:
+            i = end
+            continue
+        if ch == "(":
+            cases.append(0)
+        elif ch == ")" and not cases[-1]:
+            cases.pop()
+            if not cases:
+                return i + 1
+        elif ch == "#" and (i == start or text[i - 1] in " \t\n;&|()"):
+            i = text.find("\n", i)
+            if i < 0:
+                return len(text)
+            continue
+        elif ch == "<" and not text.startswith("<<<", i) and _HEREDOC.match(text, i):
+            here = _HEREDOC.match(text, i)
+            waiting.append(here.groups())
+            i = here.end()
+            continue
+        elif ch == "\n" and waiting:
+            i = _after_heredocs(text, i + 1, waiting)
+            waiting = []
+            continue
+        elif ch in "ce" and (_CASE.match(text, i) or _ESAC.match(text, i)) and _COMMAND_NEXT.search(text[start:i]):
+            cases[-1] = max(0, cases[-1] + (1 if ch == "c" else -1))
+            i = (_CASE.match(text, i) or _ESAC.match(text, i)).end()
+            continue
+        elif text.startswith("<<<", i):
+            i += 2
+        i += 1
+    return len(text)
+
+
 def _item_end(text: str, i: int, quoted: bool = False, level: int = 0) -> int:
     """The index after the quoted or escaped text or the expansion that starts at `i`: \\x, 'x', $'x', "x", `x`,
-    $(x), ${x}. It is `i` when none starts there. In double quotes (`quoted`) a single quote is a plain character."""
+    $(x), ${x}, <(x), >(x). It is `i` when none starts there. In double quotes (`quoted`) a single quote and "<(" are
+    plain text."""
     ch = text[i]
+    if ch not in "\\'\"`$<>":
+        return i
     if level > 50:  # No real command is that deep.
         return len(text)
     if ch == "\\":
         return min(i + 2, len(text))
     if ch == "'" and not quoted:
         return text.find("'", i + 1) + 1 or len(text)
-    if ch == '"' or ch == "`" or (text.startswith("$'", i) and not quoted):
-        end = "'" if ch == "$" else ch
+    if text.startswith("$(", i) or (text.startswith(("<(", ">("), i) and not quoted):
+        return _list_end(text, i + 2, level)
+    if ch == '"' or ch == "`" or (text.startswith("$'", i) and not quoted) or text.startswith("${", i):
+        end = {"$'": "'", "${": "}"}.get(text[i:i + 2], ch)
         j = i + (2 if ch == "$" else 1)
         while j < len(text) and text[j] != end:
-            # An expansion inside "..." has its own quotes. `...` and $'...' have escapes only.
-            inner = ch == '"' and text[j] in "$`"
-            j = max(j + 1, _item_end(text, j, True, level + 1)) if inner or text[j] == "\\" else j + 1
+            # `...` and $'...' have escapes only. An expansion inside "..." has its own quotes, and "${x:-it's}" has none.
+            if text[j] == "\\" or (end == '"' and text[j] in "$`"):
+                j = max(j + 1, _item_end(text, j, True, level + 1))
+            else:
+                j = max(j + 1, _item_end(text, j, quoted, level + 1)) if end == "}" else j + 1
         return min(j + 1, len(text))
-    if text.startswith(("$(", "${"), i):
-        opening, closing = ("(", ")") if text[i + 1] == "(" else ("{", "}")
-        # "$(...)" starts a new context, so its quotes are its own. "${x:-it's}" inside "..." has none.
-        inside = quoted and opening == "{"
-        depth, j = 1, i + 2
-        while j < len(text):
-            depth += (text[j] == opening == "(") - (text[j] == closing)
-            if not depth:
-                return j + 1
-            j = max(j + 1, _item_end(text, j, inside, level + 1))
-        return len(text)
     return i
 
 
@@ -256,11 +298,11 @@ def _tokens(text: str) -> List[str]:
             started = True
             i = end
             continue
-        elif not quote and ch == "\\" and text[i + 1:i + 2] and text[i + 1] in " \t'\"`$":
+        elif not quote and ch == "\\" and text[i + 1:i + 2] and text[i + 1] in " \t'\"`$\\":
             word.append(text[i:i + 2])  # An escaped space or quote does not end a word or open a quote.
             i += 2
             continue
-        elif ch == "`" or text.startswith(("$(", "${"), i):
+        elif ch == "`" or text.startswith(("$(", "${"), i) or (not quote and text.startswith(("<(", ">("), i)):
             end = _item_end(text, i, bool(quote))
             word.append(text[i:end])
             i = end
