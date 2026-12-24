@@ -629,3 +629,15 @@ def test_resolve_local_endpoint_carries_model_sampling():
     }]
     assert lm.resolve_local_endpoint(state, "local:openai-compatible-host/kimi")["sampling"] == {"temperature": 0.6}
     assert lm.resolve_local_endpoint(state, "local:openai-compatible-host/glm")["sampling"] == {}
+
+
+def test_overlay_network_address_is_a_lan_host():
+    from harness.local_models import _ip_kind, _kind_from_host
+    from harness.url_safety import is_safe_url_pinned
+
+    assert _kind_from_host("100.101.102.103") == "lan"
+    assert _ip_kind("100.128.0.1") == "public"
+    # Alibaba Cloud metadata is in the same range.
+    assert _ip_kind("100.100.100.200") == "metadata"
+    assert not is_safe_url_pinned("http://100.100.100.200/", allow_private=True)[0]
+    assert not is_safe_url_pinned("http://100.101.102.103/")[0]

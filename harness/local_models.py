@@ -18,7 +18,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from .api.redaction import redact_api_secrets
-from .url_safety import METADATA_HOSTS, METADATA_IPS, sanitize_url_for_display
+from .url_safety import _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, sanitize_url_for_display
 
 STATE_VERSION = 1
 MANAGED_ENDPOINT_ID = "managed"
@@ -866,7 +866,9 @@ def _ip_kind(host: str) -> str:
         return "metadata"
     if ip.is_link_local:
         return "link_local"
-    if ip.is_private:
+    # Tailscale and other overlay networks give hosts carrier-grade NAT
+    # addresses (idea from OpenClaw 66592ad53ab, MIT).
+    if ip.is_private or (ip.version == 4 and ip in _CGNAT_NETWORK):
         return "lan"
     return "public"
 

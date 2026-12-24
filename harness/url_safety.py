@@ -47,6 +47,7 @@ METADATA_HOSTS = {
 METADATA_IPS = {
     "169.254.169.254",
     "fd00:ec2::254",
+    "100.100.100.200",  # Alibaba Cloud, inside the CGNAT range
 }
 
 # RFC 6598 Carrier-Grade NAT. Python's ipaddress does not classify this as
