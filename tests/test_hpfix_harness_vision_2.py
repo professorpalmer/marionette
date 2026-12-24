@@ -58,5 +58,5 @@ def test_single_text_block_is_unchanged(monkeypatch, tmp_path):
 
 def test_no_text_block_gives_empty_text(monkeypatch, tmp_path):
     res = _transcribe(monkeypatch, tmp_path, [])
-    assert res.error is None
+    assert res.error == "the vision model sent no text"
     assert res.text == ""

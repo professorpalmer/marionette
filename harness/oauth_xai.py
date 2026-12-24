@@ -40,15 +40,17 @@ def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tupl
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        # An odd 200 reply can hold a token, so the error does not show it.
+        payload = {"error": "the reply is not a JSON object" if status == 200 else raw[:300]}
+    return status, payload
 
 
 def _token_endpoint() -> str:

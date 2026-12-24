@@ -29,6 +29,7 @@ from ..sessions import (
 )
 from ..seal import SealLocked
 from ..text_clean import finite_json
+from .workspace import _git_branch
 from ..session_runners import LeaseExhaustedError
 from .codegraph_index import codegraph_indexed
 from .sse import sse_ring_position
@@ -349,13 +350,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
 
     branch = ""
     try:
-        import subprocess
-        proc = subprocess.run(
-            ["git", "-C", target_repo, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-        )
-        if proc.returncode == 0:
-            branch = (proc.stdout or "").strip()
+        branch = _git_branch(target_repo)
     except Exception:
         pass
 
@@ -452,19 +447,8 @@ def post_sessions_create(body: dict, svc: SessionServices) -> tuple[int, dict]:
         repo = svc.ensure_home_workspace()
     branch = ""
     if repo and os.path.isdir(repo):
-        import subprocess
         try:
-            proc = subprocess.run(
-                ["git", "-C", repo, "rev-parse", "--is-inside-work-tree"],
-                capture_output=True, text=True, timeout=5
-            )
-            if proc.returncode == 0:
-                proc_branch = subprocess.run(
-                    ["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True, text=True, timeout=5
-                )
-                if proc_branch.returncode == 0:
-                    branch = proc_branch.stdout.strip()
+            branch = _git_branch(repo)
         except Exception:
             pass
     with svc.pilot_swap_lock or nullcontext():

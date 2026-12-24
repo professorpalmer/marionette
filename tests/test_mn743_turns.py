@@ -540,8 +540,8 @@ def test_a_local_model_is_ready_with_no_key(monkeypatch):
     monkeypatch.setattr(srv, "_available_pilots", lambda: [])
 
     def ready(base_url):
-        monkeypatch.setattr(srv._session, "driver", OpenAICompatDriver(
-            name="local:a/b", model="b", base_url=base_url, api_key_env="LOCAL_MODEL_API_KEY"))
+        monkeypatch.setattr(srv, "_pilot", SimpleNamespace(pilot=OpenAICompatDriver(
+            name="local:a/b", model="b", base_url=base_url, api_key_env="LOCAL_MODEL_API_KEY")))
         return srv._get_settings_dict()["preflight_ok"]
 
     assert ready("http://127.0.0.1:9/v1") is True
