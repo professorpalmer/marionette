@@ -312,7 +312,7 @@ def test_a_check_beside_a_substitution(command, known):
 @pytest.mark.parametrize("command", [
     "$(" + "case x in a) p;; esac; " * 4000 + ")", "$(" + "x " * 30000 + " case" * 9000 + ")", "$(" + "\ncase x" * 9000 + ")", "$(case x" + "\n#" * 20000 + ")",
     '"$(' * 20000, "`\"" * 30000, "cat <<E\nx\nE\n" * 5000, "$(cat <<E\n" * 8000, "echo a b; " * 12000,
-])
+], ids=lambda command: "%d characters" % len(command))
 def test_a_long_command_is_read_fast(command):
     from harness.exec_report import check_exit_known, is_check_command
 
