@@ -209,6 +209,42 @@ def budget_for_context_window(context_length: Optional[int]) -> BudgetConfig:
     )
 
 
+_ERROR_LINE = re.compile(
+    r"^[ \t]*(?:(?:E  |error\b|fatal\b|panic\b|FAILED\b|FAIL\b|Traceback \(most recent)"
+    r"|[\w.]*(?:Error|Exception):"
+    r"|(?:[A-Z]:)?[^\s:]+(?::\d+(?::\d+)?:?|\(\d+(?:,\d+)?\):) (?:fatal )?error\b).*",
+    re.MULTILINE | re.IGNORECASE,
+)
+
+
+def hidden_error_lines(text: str, start: int, end: int, max_chars: int = 600) -> str:
+    """The first and last error lines of ``text[start:end]`` with line numbers, or "".
+
+    A preview keeps the head and the tail of command output. A compiler or a
+    test runner can print the cause between them (idea from OpenClaw, MIT).
+    """
+    keep = min(5, (max_chars - 60) // 30)
+    if keep < 1 or start >= end:
+        return ""
+    # Whole lines: an offset in a line would cut a word, and "errors" is no "error".
+    start = text.rfind("\n", 0, start) + 1
+    first: List[Any] = []
+    last: List[Any] = []
+    for match in _ERROR_LINE.finditer(text, start):
+        if match.start() >= end:
+            break
+        if len(first) < min(3, keep):
+            first.append(match)
+        elif keep > 1:
+            last = [*last, match][-max(1, keep - 3):]
+    if not first:
+        return ""
+    shown = first[:keep - len(last)] + last
+    room = (max_chars - 60) // len(shown) - 10
+    rows = [f"{text.count(chr(10), 0, m.start()) + 1}: {m.group().strip()[:room]}" for m in shown]
+    return "Error lines in the omitted part (line: text):\n" + "\n".join(rows)
+
+
 def generate_preview(
     content: str,
     max_chars: int = 1500,
@@ -238,18 +274,29 @@ def generate_preview(
     tail = min(tail, max_chars)
     head_budget = max_chars - tail
 
-    head = content[:head_budget]
-    head_nl = head.rfind("\n")
-    if head_nl > head_budget // 2:
-        head = head[:head_nl + 1]
+    def cut_head(budget: int) -> str:
+        head = content[:budget]
+        head_nl = head.rfind("\n")
+        return head[:head_nl + 1] if head_nl > budget // 2 else head
+
+    room = head_budget // 2
+    head = cut_head(head_budget)
+    errors = hidden_error_lines(content, len(head), len(content) - tail, room)
+    if errors:
+        # The error lines take their room from the head, which then hides more.
+        head = cut_head(head_budget - room)
+        errors = hidden_error_lines(content, len(head), len(content) - tail, room)
 
     tail_part = content[-tail:] if tail > 0 else ""
     tail_nl = tail_part.find("\n")
-    if 0 <= tail_nl < tail // 2:
+    # A window that starts at a line start has no cut line to drop.
+    if 0 <= tail_nl < tail // 2 and content[-tail - 1] != "\n":
         tail_part = tail_part[tail_nl + 1:]
 
     omitted = len(content) - len(head) - len(tail_part)
     marker = f"\n... [omitted {omitted:,} characters] ...\n"
+    if errors:
+        marker += errors + "\n...\n"
     return head + marker + tail_part, True
 
 

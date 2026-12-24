@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -12,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args
+from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, local_filters_off
 
 logger = logging.getLogger("pmharness.checkpoints")
 
@@ -269,6 +270,71 @@ class CheckpointStore:
                     timeout=CHECKPOINT_GIT_TIMEOUT,
                 )
 
+    def _filters_off(self, checkpoint_id: str) -> dict:
+        """Variables that turn repository filters off for this checkpoint.
+
+        A checkpoint of an older version has filter output in it, so it needs
+        the filter to become file text again.
+        """
+        if not (self._find_checkpoint(checkpoint_id) or {}).get("raw_bytes"):
+            return {}
+        return local_filters_off(self.repo, CHECKPOINT_GIT_TIMEOUT)[1]
+
+    def _diff_revisions(self, checkpoint_id: str) -> list[str]:
+        """Arguments of ``git diff`` for the checkpoint against the files on disk.
+
+        Two trees. With one revision git trusts the index: it does not see an
+        untracked file, a file marked "assume unchanged", or filter output.
+        """
+        return [checkpoint_id, self._write_worktree_tree()]
+
+    def _add_all(self, env: dict) -> None:
+        """``git add -A`` into the temp index. A new repository inside this one,
+        with no commit yet, stays out: git refuses to add it."""
+        def add(*args: str, check: bool = True) -> Any:
+            return subprocess.run(
+                ["git", *git_extra_args(), "add", "-A", *args],
+                cwd=self.repo,
+                capture_output=True,
+                env={**env, "LC_ALL": "C"},
+                check=check,
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            )
+
+        try:
+            add()
+        except subprocess.CalledProcessError:
+            nested = re.findall(
+                rb"^error: '(.+?)/' does not have a commit checked out$",
+                add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n"), re.MULTILINE | re.DOTALL,
+            )
+            if not nested:
+                raise
+            # Again with a check: another error must still fail.
+            add("--", ":/", *(":(top,exclude,literal)" + os.fsdecode(name) for name in nested))
+
+    def _add_unfiltered(self, names: frozenset, env: dict) -> None:
+        """Store the bytes on disk of each file that a disabled filter handles.
+
+        The copied index has the filter output for a file that did not change,
+        and ``add -A`` does not read such a file again.
+        """
+        top = self._git_names("rev-parse", "--show-toplevel")[0].rstrip("\r\n")
+        run = dict(cwd=top, capture_output=True, env=env, check=True, timeout=CHECKPOINT_GIT_TIMEOUT)
+        files = subprocess.run(["git", *git_extra_args(), "ls-files", "-z"], **run).stdout
+        attrs = subprocess.run(
+            ["git", *git_extra_args(), "check-attr", "-z", "--stdin", "filter"], input=files, **run,
+        ).stdout.split(b"\0")
+        filtered = [
+            path for path, value in zip(attrs[::3], attrs[2::3]) if os.fsdecode(value) in names
+        ]
+        if filtered:
+            subprocess.run(
+                ["git", "--literal-pathspecs", *git_extra_args(), "add", "--renormalize",
+                 "--pathspec-from-file=-", "--pathspec-file-nul"],
+                input=b"\0".join(filtered) + b"\0", **run,
+            )
+
     def _write_worktree_tree(self) -> str:
         """Write the files on disk as one git tree. The index does not change.
 
@@ -288,6 +354,8 @@ class CheckpointStore:
         index_path = os.path.join(git_dir, f"index.checkpoint.{uuid.uuid4().hex}")
         env = os.environ.copy()
         env["GIT_INDEX_FILE"] = index_path
+        filters, filters_off = local_filters_off(self.repo, CHECKPOINT_GIT_TIMEOUT)
+        env.update(filters_off)
         try:
             # A copy of the index knows which tracked files did not change, so git
             # does not read them again. copy2 keeps the time of the index: git
@@ -298,14 +366,9 @@ class CheckpointStore:
                 pass  # A new repository has no index.
             else:
                 self._clear_index_flags(env)
-            subprocess.run(
-                ["git", *git_extra_args(), "add", "-A"],
-                cwd=self.repo,
-                capture_output=True,
-                env=env,
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
+            self._add_all(env)
+            if filters:
+                self._add_unfiltered(filters, env)
             return subprocess.run(
                 ["git", *git_extra_args(), "write-tree"],
                 cwd=self.repo,
@@ -490,10 +553,12 @@ class CheckpointStore:
             # 4. Git checkout files from the checkpoint commit directly to worktree.
             # A checkpoint with no files has nothing to check out, and git
             # calls that an error.
+            env = {**os.environ, **self._filters_off(checkpoint_id)}
             if checkpoint_files:
                 checkout_res = subprocess.run(
                     ["git", *git_extra_args(), "checkout", checkpoint_id, "--", "."],
                     cwd=self.repo,
+                    env=env,
                     capture_output=True,
                     text=True, encoding="utf-8", errors="replace",
                     timeout=CHECKPOINT_GIT_TIMEOUT,
@@ -509,6 +574,7 @@ class CheckpointStore:
             subprocess.run(
                 ["git", *git_extra_args(), "reset"],
                 cwd=self.repo,
+                env=env,
                 capture_output=True,
                 timeout=CHECKPOINT_GIT_TIMEOUT,
             )
@@ -645,6 +711,7 @@ class CheckpointStore:
                 "timestamp": int(time.time()),
                 "head": head_sha,
                 "repo_hash": self._repo_hash,
+                "raw_bytes": True,
             }
             sid = self._resolve_session_id(session_id)
             if sid:

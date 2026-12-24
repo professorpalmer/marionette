@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
+import posixpath
+import re
 import subprocess
 import threading
 import time
@@ -12,8 +15,8 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from . import session_files
-from .checkpoints import CHECKPOINT_GIT_TIMEOUT, CheckpointStore, _within
-from .diffreview import parse_unified_diff
+from .checkpoints import CHECKPOINT_GIT_TIMEOUT, CheckpointStore, _shown, _within
+from .diffreview import hunk_content_fingerprint, parse_unified_diff
 from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args
 
 logger = logging.getLogger("pmharness.checkpoint_hunks")
@@ -22,11 +25,11 @@ SourceKind = Literal["agent", "external"]
 HunkKind = Literal["added", "removed", "modified"]
 DecisionKind = Literal["pending", "accepted", "reverted"]
 _SEALED_PURPOSE = "checkpoint-hunks"
+# Git status letters. "T" is a file that became a link, or the reverse.
+_CHANGES = {"A": "added", "D": "removed", "T": "replaced"}
 
 
 def _parse_hunk_header(header: str) -> Optional[dict[str, int]]:
-    import re
-
     m = re.match(r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s@@", header.strip())
     if not m:
         return None
@@ -57,7 +60,7 @@ def _hunk_kind(hunk: dict[str, Any]) -> HunkKind:
     return "modified"
 
 
-def _hunk_new_line_numbers(hunk: dict[str, Any]) -> list[int]:
+def _hunk_added_line_numbers(hunk: dict[str, Any]) -> list[int]:
     header = _parse_hunk_header(hunk.get("header") or "")
     if not header:
         return []
@@ -66,12 +69,8 @@ def _hunk_new_line_numbers(hunk: dict[str, Any]) -> list[int]:
     for line in hunk.get("lines") or []:
         if line.startswith("+"):
             nums.append(cursor)
+        if line.startswith(("+", " ")):
             cursor += 1
-        elif line.startswith(" "):
-            nums.append(cursor)
-            cursor += 1
-        elif line.startswith("-"):
-            continue
     return nums
 
 
@@ -81,28 +80,12 @@ def _classify_source(
     line_authorship: dict[str, dict[str, str]],
     write_sources: dict[str, str],
 ) -> SourceKind:
-    path_map = line_authorship.get(path) or {}
-    nums = _hunk_new_line_numbers(hunk)
-    if nums:
-        agent_hits = sum(1 for n in nums if path_map.get(str(n)) == "agent")
-        external_hits = sum(1 for n in nums if path_map.get(str(n)) == "external")
-        if agent_hits and not external_hits:
-            return "agent"
-        if external_hits and not agent_hits:
-            return "external"
-        if agent_hits >= external_hits and agent_hits:
-            return "agent"
-        if external_hits:
-            return "external"
-    kind = _hunk_kind(hunk)
-    if kind == "removed":
-        src = write_sources.get(path)
-        if src in ("agent", "external"):
-            return src  # type: ignore[return-value]
-    src = write_sources.get(path)
-    if src == "agent":
-        return "agent"
-    return "external"
+    marks = line_authorship.get(path) or {}
+    owners = [marks.get(str(n)) for n in _hunk_added_line_numbers(hunk)]
+    agent, external = owners.count("agent"), owners.count("external")
+    if agent != external:
+        return "agent" if agent > external else "external"
+    return "agent" if write_sources.get(path) == "agent" else "external"
 
 
 def _update_line_authorship(
@@ -111,90 +94,80 @@ def _update_line_authorship(
     source: SourceKind,
     existing: dict[str, str],
 ) -> dict[str, str]:
-    old_lines = old_text.splitlines()
-    new_lines = new_text.splitlines()
-    out = dict(existing)
-    import difflib
-
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag in ("replace", "insert"):
-            for j in range(j1, j2):
-                out[str(j + 1)] = source
-        elif tag == "delete":
-            # Drop authorship for deleted new-side lines above the deletion.
-            for key in list(out.keys()):
-                try:
-                    ln = int(key)
-                except ValueError:
-                    continue
-                if ln > j1:
-                    out.pop(key, None)
-    # Re-index after structural edits so line numbers stay aligned with file.
-    if old_lines != new_lines:
-        remapped: dict[str, str] = {}
-        for j, line in enumerate(new_lines):
-            ln = j + 1
-            if str(ln) in out:
-                remapped[str(ln)] = out[str(ln)]
-            elif j < len(old_lines) and old_lines[j] == line and str(ln) in existing:
-                remapped[str(ln)] = existing[str(ln)]
-        # Preserve explicit marks from this write on changed rows.
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag in ("replace", "insert"):
-                for j in range(j1, j2):
-                    remapped[str(j + 1)] = source
-        out = remapped
+    """``existing`` marks (line number to source) moved to the lines of ``new_text``."""
+    out: dict[str, str] = {}
+    old, new = _git_lines(old_text), _git_lines(new_text)
+    # The common start and end go first: the matcher is slow on repeated lines,
+    # and its fast mode (autojunk) does not match them.
+    head = 0
+    while head < min(len(old), len(new)) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    middle = old[head:len(old) - tail], new[head:len(new) - tail]
+    fast = len(middle[0]) * len(middle[1]) > 4_000_000
+    blocks = [(0, 0, head)]
+    blocks += [
+        (head + i, head + j, size)
+        for i, j, size in difflib.SequenceMatcher(None, *middle, autojunk=fast).get_matching_blocks()
+    ]
+    blocks.append((len(old) - tail, len(new) - tail, tail))
+    marks = {new_at + n: existing.get(str(old_at + n + 1)) for old_at, new_at, size in blocks for n in range(size)}
+    for n in range(len(new)):
+        mark = marks.get(n, source)
+        if mark:
+            out[str(n + 1)] = mark
     return out
+
+
+def _git_lines(text: str) -> list[str]:
+    """Lines with the numbers that git gives them: only a newline ends a line."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text.replace("\r\n", "\n"))
 
 
 def _read_repo_file(repo: str, rel_path: str) -> str:
     abs_path = os.path.join(repo, rel_path)
+    if os.path.islink(abs_path):
+        # Git stores the target of a link, not the text behind it.
+        return os.readlink(abs_path)
     if not os.path.isfile(abs_path):
         return ""
-    with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+    with open(abs_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         return f.read()
 
 
 def _git_show_file(repo: str, commit_sha: str, rel_path: str) -> Optional[str]:
     try:
         res = subprocess.run(
-            ["git", *git_extra_args(), "show", f"{commit_sha}:{rel_path}"],
+            ["git", *git_extra_args(), "show", f"{commit_sha}:./{rel_path}"],
             cwd=repo,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=CHECKPOINT_GIT_TIMEOUT,
         )
         if res.returncode == 0:
-            return res.stdout
+            return res.stdout.decode("utf-8", "replace")
     except Exception:
         pass
     return None
 
 
-def _revert_hunk_in_text(current: str, hunk: dict[str, Any]) -> str:
-    header = _parse_hunk_header(hunk.get("header") or "")
-    if not header:
-        return current
-    lines = current.splitlines()
-    old_chunk: list[str] = []
-    for raw in hunk.get("lines") or []:
-        if not raw:
-            continue
-        if raw.startswith("-") or raw.startswith(" "):
-            old_chunk.append(raw[1:].rstrip("\n"))
-        elif raw.startswith("+"):
-            continue
-    start = max(0, header["new_start"] - 1)
-    end = start + header["new_count"]
-    new_lines = lines[:start] + old_chunk + lines[end:]
-    trailing_newline = current.endswith("\n")
-    out = "\n".join(new_lines)
-    if trailing_newline:
-        out += "\n"
-    return out
+def _revert_hunk_in_bytes(current: bytes, baseline: bytes, header: dict[str, int]) -> bytes:
+    """``current`` with the lines of one hunk taken from ``baseline`` again.
+
+    Git ends a line at a newline only. A count of 0 puts the hunk after its line.
+    """
+    def lines_of(data: bytes) -> list[bytes]:
+        return re.findall(rb"[^\n]*\n|[^\n]+", data)
+
+    def span(start: int, count: int) -> tuple[int, int]:
+        first = start - 1 if count else start
+        return first, first + count
+
+    old_from, old_to = span(header["old_start"], header["old_count"])
+    new_from, new_to = span(header["new_start"], header["new_count"])
+    lines = lines_of(current)
+    return b"".join(lines[:new_from] + lines_of(baseline)[old_from:old_to] + lines[new_to:])
 
 
 class CheckpointHunkTracker:
@@ -288,7 +261,7 @@ class CheckpointHunkTracker:
     def _record_write(self, rel_path: str, source: SourceKind) -> None:
         if not self._enabled or not rel_path:
             return
-        rel = rel_path.replace("\\", "/").lstrip("./")
+        rel = posixpath.normpath(rel_path.replace("\\", "/"))
         repo = self._repo
         if not repo:
             return
@@ -330,16 +303,7 @@ class CheckpointHunkTracker:
         repo = self._repo
         assert repo is not None
         try:
-            diff_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", *GIT_DIFF_CONTENT_ARGS, baseline_id, "--", "."],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-            diff_text = diff_res.stdout or ""
+            diff_text, changes = self._diff(baseline_id)
         except Exception as exc:
             return {"ok": False, "error": f"Failed to diff baseline: {exc}"}
 
@@ -349,159 +313,64 @@ class CheckpointHunkTracker:
         decisions: dict[str, str] = state.get("decisions") or {}
 
         files_out: list[dict[str, Any]] = []
-        parsed = parse_unified_diff(diff_text)
-        for f in parsed:
-            path = f.get("path") or ""
-            if not path:
-                continue
-            hunks_out: list[dict[str, Any]] = []
-            for h in f.get("hunks") or []:
-                hid = str(h.get("id") or "")
-                status = decisions.get(hid, "pending")
-                if status == "reverted":
-                    continue
-                source = _classify_source(path, h, line_auth, write_sources)
+        for path, change, hunks in changes:
+            hunks_out = []
+            for h in hunks:
+                # The key comes from the content and the baseline lines. A revert
+                # of another hunk changes neither.
+                hid = hunk_content_fingerprint(path, h["header"].split(" +")[0], h.get("key") or h["lines"])
                 hunks_out.append(
                     {
                         "id": hid,
                         "header": h.get("header") or "",
                         "lines": h.get("lines") or [],
-                        "kind": _hunk_kind(h),
-                        "source": source,
-                        "status": status,
+                        "kind": change if change in ("added", "removed") else _hunk_kind(h),
+                        "source": _classify_source(path, h, line_auth, write_sources),
+                        "status": "accepted" if decisions.get(hid) == "accepted" else "pending",
                     }
                 )
-            if hunks_out:
-                files_out.append({"path": path, "hunks": hunks_out})
+            files_out.append({"path": path, "change": change, "hunks": hunks_out})
 
-        # Whole-file adds/removes not represented as hunks still surface via diff names.
-        try:
-            names_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", "--name-status", baseline_id, "--", "."],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-        except Exception:
-            names_res = None
-        listed_paths = {f["path"] for f in files_out}
-        if names_res and names_res.returncode == 0:
-            file_index = len(parsed)
-            hunk_index = 0
-            for line in names_res.stdout.splitlines():
-                parts = line.split("\t", 1)
-                if len(parts) != 2:
-                    continue
-                code, path = parts[0].strip(), parts[1].strip()
-                if path in listed_paths:
-                    continue
-                if code.startswith("A"):
-                    hid = f"{file_index}:{hunk_index}"
-                    file_index += 1
-                    source = write_sources.get(path, "external")
-                    if (line_auth.get(path) or {}) and all(
-                        v == "agent" for v in (line_auth.get(path) or {}).values()
-                    ):
-                        source = "agent"
-                    status = decisions.get(hid, "pending")
-                    if status != "reverted":
-                        files_out.append(
-                            {
-                                "path": path,
-                                "hunks": [
-                                    {
-                                        "id": hid,
-                                        "header": "@@ file added @@",
-                                        "lines": [],
-                                        "kind": "added",
-                                        "source": source,
-                                        "status": status,
-                                    }
-                                ],
-                            }
-                        )
-                elif code.startswith("D"):
-                    hid = f"{file_index}:{hunk_index}"
-                    file_index += 1
-                    source = write_sources.get(path, "external")
-                    status = decisions.get(hid, "pending")
-                    if status != "reverted":
-                        files_out.append(
-                            {
-                                "path": path,
-                                "hunks": [
-                                    {
-                                        "id": hid,
-                                        "header": "@@ file removed @@",
-                                        "lines": [],
-                                        "kind": "removed",
-                                        "source": source,
-                                        "status": status,
-                                    }
-                                ],
-                            }
-                        )
-
-        files_out.sort(key=lambda row: row.get("path") or "")
-        # Untracked adds do not appear in `git diff <commit>` — surface them explicitly.
-        try:
-            status_res = subprocess.run(
-                ["git", *git_extra_args(), "status", "--porcelain", "-u", "--", "."],
-                cwd=repo,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
-        except Exception:
-            status_res = None
-        listed_paths = {f["path"] for f in files_out}
-        if status_res and status_res.returncode == 0:
-            file_index = len(parsed) + len(listed_paths)
-            hunk_index = 0
-            for line in status_res.stdout.splitlines():
-                if not line.startswith("?? "):
-                    continue
-                path = line[3:].strip()
-                if not path or path in listed_paths:
-                    continue
-                hid = f"{file_index}:{hunk_index}"
-                file_index += 1
-                source = write_sources.get(path, "external")
-                path_lines = line_auth.get(path) or {}
-                if path_lines and all(v == "agent" for v in path_lines.values()):
-                    source = "agent"
-                status = decisions.get(hid, "pending")
-                if status == "reverted":
-                    continue
-                files_out.append(
-                    {
-                        "path": path,
-                        "hunks": [
-                            {
-                                "id": hid,
-                                "header": "@@ file added @@",
-                                "lines": [],
-                                "kind": "added",
-                                "source": source,
-                                "status": status,
-                            }
-                        ],
-                    }
-                )
-                listed_paths.add(path)
-
-        files_out.sort(key=lambda row: row.get("path") or "")
+        files_out.sort(key=lambda row: row["path"])
         return {
             "ok": True,
             "baseline_id": baseline_id,
             "files": files_out,
             "diff": diff_text,
         }
+
+    def _diff(self, baseline_id: str) -> tuple[str, list[tuple[str, str, list[dict[str, Any]]]]]:
+        """The diff text, and ``(path, change, hunks)`` for each changed file.
+
+        ``change`` is a value of ``_CHANGES`` or "modified". Raises on an error.
+        """
+        revisions = self._store._diff_revisions(baseline_id)
+        options = [*GIT_DIFF_CONTENT_ARGS, "--no-renames", "--relative"]
+        diff_text = subprocess.run(
+            ["git", *git_extra_args(), "diff", *options, *revisions],
+            cwd=self._repo,
+            capture_output=True,
+            check=True,
+            timeout=CHECKPOINT_GIT_TIMEOUT,
+        ).stdout.decode("utf-8", "replace")
+        parsed = parse_unified_diff(diff_text)
+        # The names come from here: the diff text quotes and cuts some of them.
+        fields = iter(self._store._git_names("diff", *options, "--name-status", "-z", *revisions))
+        listed = [(_CHANGES.get(status, "modified"), _shown(name)) for status, name in zip(fields, fields)]
+        # The text has a removal and an addition for a file that became a link.
+        parts = [n for n, (change, _) in enumerate(listed) for _ in range(1 + (change == "replaced"))]
+        if len(parts) != len(parsed):
+            raise ValueError("the diff text and the file list do not agree")
+        texts = dict(zip(parts, parsed))
+        changes = []
+        for n, (change, path) in enumerate(listed):
+            hunks = [] if change == "replaced" else texts[n]["hunks"]
+            # An empty or a binary file, or a new mode, has no text hunk. The
+            # headers name the content, so a later change gets another key.
+            changes.append((path, change, hunks or [
+                {"header": f"@@ file {change} @@", "lines": [], "key": texts[n]["headers"]}
+            ]))
+        return diff_text, changes
 
     def accept_hunk(self, hunk_id: str) -> dict[str, Any]:
         if not self._enabled:
@@ -525,67 +394,56 @@ class CheckpointHunkTracker:
         live = self.recompute()
         if not live.get("ok"):
             return live
-        target: Optional[dict[str, Any]] = None
-        target_path = ""
-        for f in live.get("files") or []:
-            for h in f.get("hunks") or []:
-                if h.get("id") == hid:
-                    target = h
-                    target_path = f.get("path") or ""
-                    break
-            if target:
-                break
-        if target is None or not target_path:
+        found = next(
+            ((f, h) for f in live["files"] for h in f["hunks"] if h["id"] == hid), None,
+        )
+        if found is None:
             return {"ok": False, "error": f"Hunk {hid} not found"}
+        row, target = found
+        target_path = row["path"]
 
         repo = self._repo
         assert repo is not None
-        baseline_id = str(live.get("baseline_id") or "")
-        kind = target.get("kind")
+        abs_path = os.path.join(repo, target_path)
+        if not _within(repo, os.path.realpath(os.path.dirname(abs_path))):
+            return {"ok": False, "error": "Path escapes workspace"}
+        baseline_id = str(live["baseline_id"])
         try:
-            if kind == "added":
-                abs_path = os.path.join(repo, target_path)
-                if _within(repo, abs_path) and os.path.isfile(abs_path):
-                    os.unlink(abs_path)
-            elif kind == "removed":
-                baseline_text = _git_show_file(repo, baseline_id, target_path)
-                if baseline_text is None:
-                    return {"ok": False, "error": "Baseline file missing for revert"}
-                abs_path = os.path.join(repo, target_path)
-                if not _within(repo, abs_path):
-                    return {"ok": False, "error": "Path escapes workspace"}
-                os.makedirs(os.path.dirname(abs_path), exist_ok=True)
-                with open(abs_path, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(baseline_text)
+            if row["change"] == "added":
+                os.unlink(abs_path)
+            elif row["change"] != "modified" or not target["lines"] or os.path.islink(abs_path):
+                self._git_file("restore", f"--source={baseline_id}", "--worktree", "--", target_path,
+                               baseline_id=baseline_id)
             else:
-                current = _read_repo_file(repo, target_path)
-                baseline_text = _git_show_file(repo, baseline_id, target_path) or ""
-                if target.get("header") == "@@ file added @@":
-                    abs_path = os.path.join(repo, target_path)
-                    if _within(repo, abs_path) and os.path.isfile(abs_path):
-                        os.unlink(abs_path)
-                else:
-                    reverted = _revert_hunk_in_text(current, target)
-                    abs_path = os.path.join(repo, target_path)
-                    if not _within(repo, abs_path):
-                        return {"ok": False, "error": "Path escapes workspace"}
-                    with open(abs_path, "w", encoding="utf-8", newline="\n") as f:
-                        f.write(reverted)
-                # Refresh snapshot cache for subsequent attribution.
-                with self._lock:
-                    state = self._load_state()
-                    snapshots: dict[str, str] = state.setdefault("snapshots", {})
-                    snapshots[target_path] = _read_repo_file(repo, target_path)
-                    self._save_state(state)
+                header = _parse_hunk_header(target["header"])
+                if header is None:
+                    return {"ok": False, "error": f"Hunk {hid} has no position"}
+                baseline = self._git_file("cat-file", "--filters", f"{baseline_id}:./{target_path}",
+                                          baseline_id=baseline_id)
+                with open(abs_path, "rb") as f:
+                    current = f.read()
+                with open(abs_path, "wb") as f:
+                    f.write(_revert_hunk_in_bytes(current, baseline, header))
         except Exception as exc:
             return {"ok": False, "error": f"Revert failed: {exc}"}
 
+        # Refresh the snapshot cache for later attribution.
         with self._lock:
             state = self._load_state()
-            decisions: dict[str, str] = state.setdefault("decisions", {})
-            decisions[hid] = "reverted"
+            state.setdefault("snapshots", {})[target_path] = _read_repo_file(repo, target_path)
             self._save_state(state)
         return {"ok": True, "hunk_id": hid, "status": "reverted", "path": target_path}
+
+    def _git_file(self, *args: str, baseline_id: str) -> bytes:
+        """Output of a git command that makes a file from the baseline."""
+        return subprocess.run(
+            ["git", "--literal-pathspecs", *git_extra_args(), *args],
+            cwd=self._repo,
+            capture_output=True,
+            env={**os.environ, **self._store._filters_off(baseline_id)},
+            check=True,
+            timeout=CHECKPOINT_GIT_TIMEOUT,
+        ).stdout
 
 
 def hunk_tracker_for_store(

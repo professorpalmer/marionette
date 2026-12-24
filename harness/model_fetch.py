@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -36,6 +37,15 @@ _FAILED_AT: dict[str, tuple[float, str]] = {}
 # Last failure reason per provider, so an empty picker can explain WHY (bad key
 # vs network vs schema change) instead of looking like the account has no models.
 _LAST_ERROR: dict[str, str] = {}
+# Guards the store of a result. Each invalidation starts a new generation, and
+# a fetch of an older one stores nothing (idea from Codex afce0bf442, Apache-2.0).
+_STORE_LOCK = threading.RLock()
+_ALL = ""
+_GENERATIONS: dict[str, int] = {}
+
+
+def _generation(name: str) -> tuple[int, int]:
+    return _GENERATIONS.get(_ALL, 0), _GENERATIONS.get(name, 0)
 
 
 def last_fetch_error(provider_name: str) -> Optional[str]:
@@ -54,23 +64,25 @@ def invalidate_models_cache(provider_name: Optional[str] = None) -> None:
     Best-effort: never raises.
     """
     try:
-        if provider_name:
-            _MEM.pop(provider_name, None)
-            _RECORD_MEM.pop(provider_name, None)
-            _MEM_AT.pop(provider_name, None)
-            _FAILED_AT.pop(provider_name, None)
-            _LAST_ERROR.pop(provider_name, None)
-            disk = _read_cache()
-            if provider_name in disk:
-                disk.pop(provider_name, None)
-                _write_cache(disk)
-            return
-        _MEM.clear()
-        _RECORD_MEM.clear()
-        _MEM_AT.clear()
-        _FAILED_AT.clear()
-        _LAST_ERROR.clear()
-        _write_cache({})
+        with _STORE_LOCK:
+            _GENERATIONS[provider_name or _ALL] = _GENERATIONS.get(provider_name or _ALL, 0) + 1
+            if provider_name:
+                _MEM.pop(provider_name, None)
+                _RECORD_MEM.pop(provider_name, None)
+                _MEM_AT.pop(provider_name, None)
+                _FAILED_AT.pop(provider_name, None)
+                _LAST_ERROR.pop(provider_name, None)
+                disk = _read_cache()
+                if provider_name in disk:
+                    disk.pop(provider_name, None)
+                    _write_cache(disk)
+                return
+            _MEM.clear()
+            _RECORD_MEM.clear()
+            _MEM_AT.clear()
+            _FAILED_AT.clear()
+            _LAST_ERROR.clear()
+            _write_cache({})
     except Exception as e:
         _diag("model_fetch.invalidate", e)
 
@@ -242,7 +254,7 @@ def _normalize_openrouter_record(
 _PRICE_UNIT = "usd_per_mtok"
 
 
-def _cached_records(entry: Any, provider_name: str = "") -> list[dict[str, Any]]:
+def _cached_records(entry: Any, provider_name: str = "", source: str = "stale-live") -> list[dict[str, Any]]:
     if not isinstance(entry, dict) or not isinstance(entry.get("models"), list):
         return []
     old_anthropic_units = provider_name == "anthropic" and entry.get("price_unit") != _PRICE_UNIT
@@ -253,7 +265,7 @@ def _cached_records(entry: Any, provider_name: str = "") -> list[dict[str, Any]]
         if isinstance(item, dict):
             record = _normalize_openrouter_record(
                 item,
-                source="stale-live",
+                source=source,
                 pricing_per_mtok=bool(item.get("source") or item.get("status")),
             )
             if record:
@@ -520,19 +532,21 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
     name = provider.name
     if os.environ.get("PMHARNESS_LIVE_MODELS", "1") == "0":
         return []
+    generation = _generation(name)
     now = time.time()
     if not force and name in _RECORD_MEM and (
         time.monotonic() - _MEM_AT.get(name, 0)
     ) < _CACHE_TTL:
         return _RECORD_MEM[name]
-    disk = _read_cache()
-    entry = disk.get(name)
+    entry = _read_cache().get(name)
     if not force:
-        cached = _cached_records(entry, name)
+        cached = _cached_records(entry, name, "live")
         if cached and (now - entry.get("fetched_at", 0)) < _CACHE_TTL:
-            _RECORD_MEM[name] = cached
-            _MEM[name] = [record["id"] for record in cached]
-            _MEM_AT[name] = time.monotonic()
+            with _STORE_LOCK:
+                if _generation(name) == generation:
+                    _RECORD_MEM[name] = cached
+                    _MEM[name] = [record["id"] for record in cached]
+                    _MEM_AT[name] = time.monotonic()
             return cached
     key_mark = hashlib.sha256((key or "").encode("utf-8")).hexdigest()[:16]
     failed = _FAILED_AT.get(name)
@@ -571,22 +585,25 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
                 fresh.append({
                     "id": item, "source": "live", "status": "available",
                 })
-    if fresh:
-        _FAILED_AT.pop(name, None)
-        disk[name] = {"fetched_at": now, "models": fresh, "price_unit": _PRICE_UNIT}
-        _write_cache(disk)
-        _RECORD_MEM[name] = fresh
-        _MEM[name] = [record["id"] for record in fresh]
-        _MEM_AT[name] = time.monotonic()
-        return fresh
-    stale = _cached_records(entry, name)
-    if stale:
-        _RECORD_MEM[name] = stale
-        _MEM[name] = [record["id"] for record in stale]
-        _MEM_AT[name] = time.monotonic()
-        return stale
-    _FAILED_AT[name] = (time.monotonic(), key_mark)
-    return []
+    with _STORE_LOCK:
+        if _generation(name) != generation:
+            return fresh
+        if fresh:
+            _FAILED_AT.pop(name, None)
+            # Read again: another provider can have stored its entry since.
+            disk = _read_cache()
+            disk[name] = {"fetched_at": now, "models": fresh, "price_unit": _PRICE_UNIT}
+            _write_cache(disk)
+        records = fresh or _cached_records(entry, name)
+        if not records:
+            _FAILED_AT[name] = (time.monotonic(), key_mark)
+            return []
+        _RECORD_MEM[name] = records
+        _MEM[name] = [record["id"] for record in records]
+        # Old records are a stopgap: ask the provider again after a short wait.
+        early = 0 if fresh else max(0, _CACHE_TTL - _FAILED_RETRY_SECONDS)
+        _MEM_AT[name] = time.monotonic() - early
+        return records
 
 
 def model_metadata(provider_name: str, slug: str) -> dict[str, Any] | None:

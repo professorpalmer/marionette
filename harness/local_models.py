@@ -13,12 +13,15 @@ import os
 import platform
 import re
 import shutil
+import socket
 import threading
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from .api.redaction import redact_api_secrets
-from .url_safety import METADATA_HOSTS, METADATA_IPS, sanitize_url_for_display
+from .url_safety import (
+    _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, _ip_is_metadata, sanitize_url_for_display,
+)
 
 STATE_VERSION = 1
 MANAGED_ENDPOINT_ID = "managed"
@@ -846,27 +849,45 @@ def _is_metadata_host(host: str) -> bool:
     if folded in METADATA_HOSTS or folded in METADATA_IPS:
         return True
     try:
-        return str(ipaddress.ip_address(folded)) in METADATA_IPS
+        return _ip_is_metadata(_ip_address(folded))
     except ValueError:
         return False
 
 
+def _ip_address(host: str) -> Any:
+    """The address of a literal host, or ValueError.
+
+    The system resolver also takes the old forms ``2852039166``,
+    ``0xa9fea9fe`` and ``127.1``.
+    """
+    if re.fullmatch(r"\d[0-9a-fA-FxX.]*", host):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            pass
+    return ipaddress.ip_address(host)
+
+
 def _ip_kind(host: str) -> str:
     try:
-        ip = ipaddress.ip_address(host)
+        ip = _ip_address(host)
     except ValueError:
         if host.lower().rstrip(".") in LOOPBACK_NAMES:
             return "loopback"
         return "name"
+    # First: an IPv6 form can carry a metadata address and look private.
+    if _ip_is_metadata(ip):
+        return "metadata"
+    ip = getattr(ip, "ipv4_mapped", None) or getattr(ip, "sixtofour", None) or ip
     if ip.is_loopback:
         return "loopback"
     if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         return "blocked"
-    if str(ip) in METADATA_IPS:
-        return "metadata"
     if ip.is_link_local:
         return "link_local"
-    if ip.is_private:
+    # Tailscale and other overlay networks give hosts carrier-grade NAT
+    # addresses (idea from OpenClaw 66592ad53ab, MIT).
+    if ip.is_private or (ip.version == 4 and ip in _CGNAT_NETWORK):
         return "lan"
     return "public"
 

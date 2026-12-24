@@ -2,18 +2,41 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, MutableMapping
 
 
+def _unquote(name: str) -> str:
+    """A name as git prints it: in quotes, with C escapes, when it has odd bytes."""
+    if len(name) < 2 or name[0] != '"' or name[-1] != '"':
+        return name
+    data = re.sub(
+        rb"\\([0-7]{3}|.)",
+        lambda m: bytes([int(m[1], 8) & 255]) if len(m[1]) == 3 else _C_ESCAPES.get(m[1], m[1]),
+        name[1:-1].encode("utf-8", "replace"), flags=re.DOTALL,
+    )
+    return data.decode("utf-8", "replace")
+
+
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
 def extract_path(line: str, prefix: str) -> str:
-    p = line[len(prefix):].strip()
-    if p.startswith("a/") or p.startswith("b/"):
-        p = p[2:]
-    elif p.startswith("\"a/") or p.startswith("\"b/"):
-        p = p[3:]
-    if p.endswith("\""):
-        p = p[:-1]
-    return p
+    # A tab ends the name: git writes one after a name with a space.
+    p = _unquote(line[len(prefix):].rstrip("\r\n").split("\t")[0])
+    return p[2:] if p.startswith(("a/", "b/")) else p
+
+
+def _header_path(line: str) -> str:
+    """The path in ``diff --git a/NAME b/NAME``. A binary file has no other line with it."""
+    names = line[len("diff --git "):].rstrip("\r\n")
+    if names.endswith('"'):
+        quoted = re.search(r'"(?:\\.|[^"\\])*"$', names)
+        return extract_path(quoted[0], "") if quoted else ""
+    half = names[len(names) // 2 + 1:]
+    if names != f"a/{half[2:]} {half}":
+        return names.rpartition(" b/")[2] if " b/" in names else ""  # a rename
+    return half[2:]
 
 
 def hunk_content_fingerprint(path: str, header: str, lines: Any) -> str:
@@ -104,7 +127,8 @@ def parse_unified_diff(diff_text: str) -> list:
     current_file = None
     current_hunk = None
 
-    lines = diff_text.splitlines(keepends=True)
+    # Only a newline ends a line: a form feed or U+2028 is text of the line.
+    lines = re.findall(r"[^\n]*\n|[^\n]+", diff_text)
 
     file_index = -1
     hunk_index = -1
@@ -117,12 +141,7 @@ def parse_unified_diff(diff_text: str) -> list:
             file_index += 1
             hunk_index = -1
 
-            path = ""
-            parts = line.split(" ")
-            if len(parts) >= 4:
-                b_part = parts[3]
-                if b_part.startswith("b/") or b_part.startswith("\"b/"):
-                    path = extract_path(b_part, "b/") if b_part.startswith("b/") else extract_path(b_part, "\"b/")
+            path = _header_path(line)
 
             current_file = {
                 "path": path,

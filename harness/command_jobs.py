@@ -19,9 +19,10 @@ import shlex
 import shutil
 import subprocess
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
-from harness.api.redaction import redact_secret_text
+from harness.api.redaction import redact_key_shapes, redact_secret_text
+from harness.context_budget import hidden_error_lines
 from harness.job_scoping import ACCOUNTING_SCOPE_MARIONETTE
 
 COMMAND_TERMINAL_STATES = frozenset({
@@ -904,6 +905,7 @@ def spill_oversized_command_output(
     session: Any,
     result_id: str,
     output: str,
+    redact: Callable[[str], str] = redact_secret_text,
 ) -> Dict[str, Any]:
     """Persist command output above the inline cap; return secret-free metadata.
 
@@ -926,7 +928,7 @@ def spill_oversized_command_output(
     if len(text) <= _INLINE_OUTPUT_CAP:
         return meta
 
-    persisted = redact_secret_text(text)
+    persisted = redact(text)
     meta["output_preview"] = _bounded_preview(persisted)
 
     state_dir = (
@@ -961,10 +963,17 @@ def spill_oversized_command_output(
     return meta
 
 
+def _hidden_errors(text: str, kept: int) -> str:
+    """Error lines between the first and the last ``kept`` characters, as a block."""
+    errors = hidden_error_lines(text, kept, len(text) - kept)
+    return f"{errors}\n...\n" if errors else ""
+
+
 def _bounded_preview(text: str) -> str:
-    if len(text) <= 8192:
-        return text[:4096]
-    return text[:2048] + "\n...\n" + text[-2048:]
+    if len(text) <= 4096:
+        return text
+    errors = _hidden_errors(text, 2048)
+    return text[:2048] + "\n...\n" + errors + text[-2048:]
 
 
 def _bound_or_spill_output(
@@ -976,14 +985,16 @@ def _bound_or_spill_output(
     text = output if isinstance(output, str) else str(output or "")
     meta = spill_oversized_command_output(session, f"{job_id}-stdout", text)
     if len(text) <= _INLINE_OUTPUT_CAP:
-        return text, meta
+        return redact_key_shapes(text), meta
     if meta.get("spill_uri") or meta.get("spill_path"):
         return meta["output_preview"], meta
     # Nothing durable to point at: keep a hard-capped head+tail excerpt only.
+    text = redact_secret_text(text)
     head = text[:4096]
     tail = text[-4096:]
     return (
-        f"{head}\n\n... (middle omitted; {len(text):,} chars, no spill) ...\n\n{tail}",
+        f"{head}\n\n... (middle omitted; {len(text):,} chars, no spill) ...\n\n"
+        f"{_hidden_errors(text, 4096)}{tail}",
         meta,
     )
 

@@ -44,6 +44,9 @@ _IDLE_PER_ORIGIN = 4
 # Body tail read at close: about the size of "data: [DONE]" plus framing.
 _TAIL_BYTES = 64
 _TAIL_SECONDS = 0.1
+# An error body is a short message. The status and headers are known before it.
+_ERROR_BODY_BYTES = 1024 * 1024
+_ERROR_BODY_SECONDS = 5.0
 
 _lock = threading.Lock()
 _idle: dict[tuple[str, str, int], list[tuple[float, http.client.HTTPConnection]]] = {}
@@ -140,6 +143,13 @@ class _PooledResponse(http.client.HTTPResponse):
         except Exception:
             self._broken = True
             raise
+
+    def read1(self, n: int = -1) -> bytes:
+        # Python 3.9 does not release fp when read1 gets the last byte.
+        part = super().read1(n)
+        if self.fp is not None and self.length == 0:
+            self._close_conn()
+        return part
 
     def close(self) -> None:
         detach, self._abort_detach = self._abort_detach, None
@@ -255,11 +265,51 @@ def _shut(sock: Any) -> None:
             pass
 
 
+def _raw_socket(resp: Any) -> Any:
+    return getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+
+
+def _read_error_body(resp: Any, sock: Any, timeout: Optional[float]) -> bytes:
+    """What a peer sends of an error body. A cut or stalled body does not raise.
+
+    The status and ``Retry-After`` decide what the caller does next. A read
+    error here would replace them with a plain connection fault (idea from
+    Codex 7ada251c7e, Apache-2.0).
+    """
+    limit = _ERROR_BODY_SECONDS if timeout is None else min(timeout, _ERROR_BODY_SECONDS)
+    deadline = time.monotonic() + limit
+    parts = []
+    size = 0
+    try:
+        while size < _ERROR_BODY_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if sock is not None:
+                sock.settimeout(remaining)
+            part = resp.read1(64 * 1024)
+            if not part:
+                break
+            parts.append(part)
+            size += len(part)
+    except http.client.IncompleteRead as exc:
+        parts.append(exc.partial)
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    check_aborted()
+    return b"".join(parts)[:_ERROR_BODY_BYTES]
+
+
 def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:
-    resp = _redirect_safe_opener.open(req, timeout=timeout)
+    try:
+        resp = _redirect_safe_opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as err:
+        with err:
+            body = _read_error_body(err, _raw_socket(err.fp), timeout)
+        raise urllib.error.HTTPError(err.url, err.code, err.msg, err.headers, io.BytesIO(body)) from None
     # The scope lives for one provider call, so nothing takes this one out.
     try:
-        attach(lambda: _shut(getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)))
+        attach(lambda: _shut(_raw_socket(resp)))
     except BaseException:
         resp.close()
         raise
@@ -326,7 +376,9 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
             raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, fp)
         return follow
     if resp.status >= 400:
-        body = resp.read()
-        resp.close()
+        try:
+            body = _read_error_body(resp, sock, timeout)
+        finally:
+            resp.close()
         raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason, resp.headers, io.BytesIO(body))
     return resp

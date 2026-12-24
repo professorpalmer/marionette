@@ -34,6 +34,7 @@ conversation from the token-heavy investigation.
 import json
 import logging
 import re
+import sys
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -1026,6 +1027,18 @@ def _run_swarm_model_pin_description() -> str:
         )
 
 
+def _shell_text() -> str:
+    """Name the shell where it is not a POSIX one: ``shell=True`` is cmd.exe there."""
+    from .task_container import active
+
+    if sys.platform != "win32" or active():
+        return ""
+    return (
+        "The shell is Windows cmd.exe: quote with double quotes, chain with &&, "
+        "and use dir, type, findstr and del, not ls, cat, grep and rm. "
+    )
+
+
 def _foreground_limit_text() -> str:
     from .command_policy import effective_command_timeout
 
@@ -1346,6 +1359,7 @@ def build_tools_schema(
                 "wrapper does not establish that every check inside it passed. "
                 "Each call starts a fresh shell in the workspace root: a cd does "
                 "not carry over, so chain `cd dir && ...` in one command. "
+                + _shell_text()
                 + _foreground_limit_text()
             ),
             "parameters": {
