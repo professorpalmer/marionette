@@ -230,8 +230,8 @@ def set_wiki_config(api_base: str = None, owner_token: str = None) -> dict:
     elif url_token:
         # Personal LLM URL pasted into the base field alone is enough.
         cur["owner_token"] = url_token
-    elif api_base is not None and prev_base and new_base and prev_base != new_base:
-        # Origin/base changed with no new token. Keeping the old secret would
+    elif prev_base and prev_base != new_base:
+        # Base changed or cleared with no new token. Keeping the old secret would
         # send it to the new host on the next WikiClient fetch (deep-link or
         # mis-config exfil). Clear unless a replacement token was supplied.
         cur.pop("owner_token", None)
@@ -264,11 +264,14 @@ def _persist_cfg(p: str, cfg: dict) -> None:
     """Write wiki.json. Raises OSError: a caller must not report a save that failed."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+    # Owner-only from the first byte: the file can hold the owner token.
+    with open(tmp, "w", encoding="utf-8", newline="\n",
+              opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+        # A temp file that a crash left keeps its old mode, and Windows needs an ACL.
+        if not restrict_to_owner(tmp):
+            _diag("secure_files.restrict_failed", msg=tmp)
         json.dump(cfg, f)
     os.replace(tmp, p)
-    if not restrict_to_owner(p):
-        _diag("secure_files.restrict_failed", msg=p)
 
 
 def load_wiki_config_on_startup():
@@ -282,21 +285,18 @@ def load_wiki_config_on_startup():
             return
         normalized = normalize_wiki_config(cfg)
         _apply_to_env(normalized)
+        preferred = (
+            os.path.join(os.environ["HARNESS_STATE_DIR"], "wiki.json")
+            if os.environ.get("HARNESS_STATE_DIR")
+            else _DEFAULT_STATE_WIKI
+        )
+        legacy = os.path.normpath(p) != os.path.normpath(preferred)
         # Rewrite when frontend tenant URLs or personal LLM URLs need migration
-        # to api.portablellm.wiki/t/<tenant>.
-        if normalized != cfg:
-            try:
-                _persist_cfg(p, normalized)
-            except OSError:
-                pass
-            # If we read the legacy path, also seed the preferred state path so
-            # future boots do not depend on the migration branch.
-            preferred = (
-                os.path.join(os.environ["HARNESS_STATE_DIR"], "wiki.json")
-                if os.environ.get("HARNESS_STATE_DIR")
-                else _DEFAULT_STATE_WIKI
-            )
-            if os.path.normpath(p) != os.path.normpath(preferred):
-                _persist_cfg(preferred, normalized)
+        # to api.portablellm.wiki/t/<tenant>, or when we read the legacy path.
+        if legacy or normalized != cfg:
+            _persist_cfg(preferred, normalized)
+        if legacy:
+            # A copy here would keep the token after a disconnect.
+            os.remove(p)
     except Exception:
         pass

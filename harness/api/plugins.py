@@ -81,7 +81,11 @@ def _stop_plugin_mcp(svc: PluginServices, plugin_id: str) -> None:
     # Ask the manager what runs: the files can be changed or replaced by now, and
     # then they do not name the servers that the old ones started.
     prefix = portable_skill_namespace(plugin_id) + "__"
-    running = {name for name in list(mcp._clients) if name.startswith(prefix)}
+    # The namespace of another plugin can start with this prefix.
+    others = tuple(record.namespace + "__" for record in discover_plugins()
+                   if record.namespace.startswith(prefix))
+    running = {name for name in list(mcp._clients)
+               if name.startswith(prefix) and not name.startswith(others)}
     for name in sorted(running.union(namespaced_mcp_ids_for_plugin(plugin_id))):
         try:
             mcp.stop_server(name)

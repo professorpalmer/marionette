@@ -254,6 +254,8 @@ def post_wiki_ingest_prepared(body: dict, svc: WikiServices) -> tuple[int, dict]
             pilot = pilot.ensure_ready()
         except (TimeoutError, RuntimeError) as exc:
             return 409, {"ok": False, "error": str(exc), "code": "pilot_not_ready"}
+    if pilot is None:
+        return 409, {"ok": False, "error": "no active session", "code": "pilot_not_ready"}
     count = pilot.ingest_prepared_pages(pages)
     # Same cache bust as connect/disconnect -- ingested pages change the
     # tenant graph/status the UI polls.

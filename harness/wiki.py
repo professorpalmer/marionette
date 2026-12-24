@@ -485,16 +485,17 @@ class WikiClient:
                         res = r.read().decode("utf-8", "replace")
                         try:
                             data = json.loads(res)
-                            # Extract answer from response
-                            if isinstance(data, dict):
-                                answer = (data.get("answer") or data.get("response") or 
-                                          data.get("result") or data.get("content"))
-                                if answer:
-                                    return self._prepend_tier_caveat(str(answer)[:4000])
-                        except Exception:
-                            pass
-                        # If raw string returned, return it
-                        return self._prepend_tier_caveat(res[:4000])
+                        except ValueError:
+                            data = res
+                        if isinstance(data, dict):
+                            answer = (data.get("answer") or data.get("response") or
+                                      data.get("result") or data.get("content"))
+                        else:
+                            # If raw string returned, return it
+                            answer = data and res
+                        # No answer: the next endpoint can have one.
+                        if answer and str(answer).strip():
+                            return self._prepend_tier_caveat(str(answer)[:4000])
             except Exception:
                 continue
 

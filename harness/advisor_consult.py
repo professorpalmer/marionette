@@ -94,6 +94,8 @@ class AdviceStore:
                 return receipt
             if receipt["status"] == "cancelling" and fields.get("status") in ("succeeded", "failed"):
                 fields.update(status="cancelled", answer="")
+            elif receipt["status"] == "cancelling" and fields.get("status") == "running":
+                del fields["status"]
             receipt.update(fields, updated_at=time.time())
             db.execute("UPDATE advice SET payload = ? WHERE request_id = ?", (self._pack(receipt), request_id))
         return receipt
