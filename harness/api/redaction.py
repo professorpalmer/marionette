@@ -58,9 +58,14 @@ _VENDOR_KEY_RE = re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
 # that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with
 # its value after a space, curl -u user:pass, and URL user:password@.
+# The rest of a word in quotes, when the quote ends the word. The quote itself stays.
+_IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&),}\]:]|$))"
+_IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&),}\]:]|$))'
+_ENV_NAME = r"[A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)="
 _SECRET_ENV_ASSIGN_RE = re.compile(
-    r"\b([A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)=)"
-    r"(" + _KV_WORD + ")")
+    "(?<=')(" + _ENV_NAME + ")" + _IN_SQ + '|(?<=")(' + _ENV_NAME + ")" + _IN_DQ
+    + r"|\b(" + _ENV_NAME + r")(?:(?i:bearer|basic|token)[ \t]+)?" + _KV_WORD
+)
 _SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
 # A header in shell quotes ends at that quote. Any other one ends with its line.
 _COOKIE_RE = re.compile(
@@ -68,15 +73,14 @@ _COOKIE_RE = re.compile(
     r"|((?<![\w'\"-])(?:set-)?cookie:)[^\r\n]*"
 )
 _HEADER_NAME = r"[\w-]*(?:authorization|api[_-]?key|token|secret|password):[ \t]*"
-# The rest of a word in quotes, when the quote ends the word. The quote itself stays.
-_IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&)]|$))"
-_IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&)]|$))'
 _CURL_USER_RE = re.compile(
     # curl also takes -ubob:x and -sSu bob:x. Other programs have their own -u.
-    r"((?:\bcurl\b(?:[^\r\n]|\\\r?\n){0,400}?[ \t]-[A-Za-z0-9]{0,8}u[ \t]*"
+    r"(\bcurl\b(?:[^\r\n]|\\\r?\n){0,400}?[ \t]-[A-Za-z0-9]{0,8}u[ \t]*"
     # docker run -u 1000:1000 has two numbers and no password.
-    r"|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)(?!\d+:\d+(?:\s|$))))(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
-    + r"|([^\s:]*:)" + _KV_WORD + ")"
+    r"|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)(?!\d+:\d+(?:\s|$)))"
+    # The word has a colon, in quotes or not.
+    r"(?=(?:'[^':\r\n]*'|\"[^\":\r\n]*\"|\\[^\r\n]|[^\s:'\"\\])*(?::|'[^':\r\n]*:|\"[^\":\r\n]*:))("
+    + _KV_WORD + ")"
 )
 # curl -H "Authorization: Bearer x" URL: the URL is not a part of the value.
 _QUOTED_HEADER_RE = re.compile(
@@ -103,7 +107,14 @@ class AuthFailureAttribution(TypedDict, total=False):
 
 
 def _redact_curl_user(match: "re.Match[str]") -> str:
-    return match.group(1) + (match.group(2) or match.group(3) or match.group(4)) + _REDACTED
+    """Mask all of the shell word after its first colon, joined parts included."""
+    user, _, _ = match.group(2).partition(":")
+    closing = user[0] if user[:1] in ("'", '"') and user.count(user[0]) % 2 else ""
+    return match.group(1) + user + ":" + _REDACTED + closing
+
+
+def _redact_env(match: "re.Match[str]") -> str:
+    return (match.group(1) or match.group(2) or match.group(3)) + _REDACTED
 
 
 def _redact_string(text: str) -> str:
@@ -111,7 +122,7 @@ def _redact_string(text: str) -> str:
         return text
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
-    out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
+    out = _SECRET_ENV_ASSIGN_RE.sub(_redact_env, out)
     out = _QUOTED_HEADER_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + _REDACTED, out)
     out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
@@ -150,7 +161,7 @@ def redact_stored_output(text: str) -> str:
     ``user:x@host``). A ``name = value`` line of source code stays.
     """
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", redact_key_shapes(text))
-    return _CURL_USER_RE.sub(_redact_curl_user, _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out))
+    return _CURL_USER_RE.sub(_redact_curl_user, _SECRET_ENV_ASSIGN_RE.sub(_redact_env, out))
 
 
 def redact_api_secrets(value: Any) -> Any:

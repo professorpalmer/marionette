@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import os
+import random
+import shlex
 import subprocess
 import time
 import types
@@ -365,6 +367,13 @@ def test_an_escaped_space_is_part_of_a_password():
     ('curl --user "bob:hunter2 \\" hunter2" http://h', 'curl --user "bob:REDACTED" http://h'),
     ("curl -u bob:hunter2 http://h", "curl -u bob:REDACTED http://h"),
     ("curl -u :hunter2 http://h", "curl -u :REDACTED http://h"),
+    ("curl -u 'bob:hunter2 hunter2'x http://h", "curl -u 'bob:REDACTED' http://h"),
+    ("curl -u 'bob:hunter2'\\''hunter2 hunter2' http://h", "curl -u 'bob:REDACTED' http://h"),
+    ("curl -u 'bob smith':hunter2 http://h", "curl -u 'bob smith':REDACTED http://h"),
+    ('{"cmd": "API_KEY=hunter2", "x": 1}', '{"cmd": "API_KEY=REDACTED", "x": 1}'),
+    ("docker run -e 'API_KEY=hunter2 hunter2' img", "docker run -e 'API_KEY=REDACTED' img"),
+    ('"API_KEY=hunter2"hunter2 x', '"API_KEY=REDACTED'),
+    ("API_TOKEN=Bearer hunter2 x", "API_TOKEN=REDACTED x"),
     ("curl -ubob:hunter2 http://h", "curl -ubob:REDACTED http://h"),
     ("curl -s -sSu 'bob:hunter2' http://h", "curl -s -sSu 'bob:REDACTED' http://h"),
     ("curl --user=bob:hunter2 http://h", "curl --user=bob:REDACTED http://h"),
@@ -467,3 +476,22 @@ def test_ipv4_address_in_ipv6_form():
     assert _ip_kind("1.example") == "name"
     assert _ip_kind("2002:808:808::") == "public"
     assert _ip_kind("::ffff:8.8.8.8") == "public"
+
+
+def test_random_shell_words_lose_the_whole_password_and_nothing_else():
+    # shlex is the reference for where a word ends.
+    rng = random.Random(740)
+    parts = ["PW", "'PW'", '"PW"', "'PW PW'", '"PW PW"', "\\ ", "PW\\'", '"PW\\" PW"', "'PW:PW'"]
+    users = ["bob:", "'bob:'", '"bob:"', ":", "'b'ob:", "b\\ ob:"]
+    for _ in range(3000):
+        word = rng.choice(users) + "".join(rng.choice(parts) for _ in range(rng.randint(1, 5)))
+        if rng.random() < 0.3:
+            word = "'bob:PW PW'" + rng.choice(["", "PW", "'PW PW'", '"PW PW"'])
+        for before, after in (("curl -u ", " http://h"), ("curl -sSu ", " -L http://h"), ("curl --user=", " http://h")):
+            assert len(shlex.split(before + word + after)) == len(shlex.split(before + "x" + after))
+            for redact in (redact_stored_output, redact_secret_text):
+                shown = redact(before + word + after)
+                assert "PW" not in shown, word
+                assert shown.startswith(before) and shown.endswith(after), (word, shown)
+        for redact in (redact_stored_output, redact_secret_text):
+            assert redact("API_TOKEN=" + word.replace("bob:", "PW") + " next") == "API_TOKEN=REDACTED next"
