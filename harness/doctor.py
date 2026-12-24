@@ -7,7 +7,9 @@ reports ok / warn / fail with an actionable hint. Exit 0 if no hard failures.
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 
 
 def _line(status, name, detail=""):
@@ -58,15 +60,18 @@ def run_doctor(argv) -> int:
         hard_fail = True
 
     # 2. Store works (create a temp store, round-trip a job)
+    probe = ""
     try:
-        import tempfile
         from puppetmaster.store_factory import create_store
-        store = create_store("sqlite", tempfile.mkdtemp(prefix="doctor-"))
+        probe = tempfile.mkdtemp(prefix="doctor-")
+        store = create_store("sqlite", probe)
         store.list_jobs()
         _line("ok", "durable state", "SQLite store read/write OK")
     except Exception as e:
         _line("fail", "durable state", f"store error: {e}")
         hard_fail = True
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
 
     # 3. Driver build + key presence
     try:
@@ -106,7 +111,7 @@ def run_doctor(argv) -> int:
     except Exception as e:
         _line("warn", "bedrock", f"could not resolve: {e}")
 
-    # 3b. Swarm adapter -- agentic (default with repo), openai, or demo (no-repo /
+    # 3b. Swarm adapter -- agentic (default with repo), openai, cursor, or demo (no-repo /
     # explicit ALLOW_DEMO only). A live repo must never silently sit on demo.
     repo = os.environ.get("HARNESS_REPO", "").strip()
     try:
@@ -125,8 +130,13 @@ def run_doctor(argv) -> int:
         sa = os.environ.get("HARNESS_SWARM_ADAPTER", "demo").lower()
     import os.path as _op
     _indexed = bool(repo) and _op.isdir(_op.join(repo, ".codegraph"))
-    if sa in ("agentic", "openai") and repo:
-        label = "agentic (standalone, your provider keys)" if sa == "agentic" else "openai (OpenRouter-routed)"
+    labels = {
+        "agentic": "agentic (standalone, your provider keys)",
+        "openai": "openai (OpenRouter-routed)",
+        "cursor": "agentic (cursor is accepted, but product swarms run on agentic)",
+    }
+    if sa in labels and repo:
+        label = labels[sa]
         if _indexed:
             _line("ok", "swarm adapter", f"{label} -- REAL analysis of {repo}, CodeGraph indexed")
         else:
@@ -135,7 +145,7 @@ def run_doctor(argv) -> int:
                   f"BLIND (~30% vs ~81% accuracy). Run: python -m puppetmaster codegraph init --index")
         # ChatGPT Codex / Cursor OAuth can pilot the UI while agentic workers
         # still have zero HTTP keys — surface that before the first red swarm.
-        if sa == "agentic":
+        if sa in ("agentic", "cursor"):
             try:
                 from .registry_wizard import get_provider_key
                 from .providers import PROVIDERS
@@ -158,7 +168,7 @@ def run_doctor(argv) -> int:
                           "so SESSION COST routing/cache savings can accumulate.")
             except Exception as e:
                 _line("warn", "agentic credentials", f"could not resolve: {e}")
-    elif sa in ("agentic", "openai") and not repo:
+    elif sa in labels:
         _line("warn", "swarm adapter", f"{sa} set but HARNESS_REPO empty -- open a project before running swarms")
     else:
         _line("warn", "swarm adapter", "demo is eval-only; product swarms use agentic (set HARNESS_ALLOW_DEMO_SWARM=1 only for benches)")
@@ -170,6 +180,8 @@ def run_doctor(argv) -> int:
         engine = select_edit_engine(cfg)
         if engine == "agentic":
             _line("ok", "edit engine", "agentic (standalone, keys-only -- no external CLI needed)")
+        elif engine == "cursor":
+            _line("ok", "edit engine", "cursor (platform Cursor SDK workers, CURSOR_API_KEY)")
         elif agentic_available():
             _line("ok", "edit engine", "native pilot (agentic available; HARNESS_EDIT_ENGINE=agentic to prefer keys-only)")
         else:
@@ -183,8 +195,7 @@ def run_doctor(argv) -> int:
     wc = WikiClient()
     if wc.configured:
         if wc.health():
-            auto = os.environ.get("HARNESS_WIKI_AUTO", "").strip() in ("1","true","yes")
-            _line("ok", "wiki", f"connected ({wc.base_url}), auto-ingest={'on' if auto else 'off'}")
+            _line("ok", "wiki", f"connected ({wc.base_url}), auto-ingest={'on' if cfg.wiki_auto else 'off'}")
         else:
             _line("warn", "wiki", f"configured ({wc.base_url}) but unreachable")
     else:
@@ -244,7 +255,6 @@ def run_doctor(argv) -> int:
                 get_repo=lambda: cfg.repo,
             )
             print(f"diagnostics bundle: {zip_path}")
-            return 0
         except Exception as e:
             _line("fail", "bundle", f"could not write diagnostics archive: {e}")
             return 1

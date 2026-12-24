@@ -121,33 +121,35 @@ def annotate_read_content(
     total_lines: int,
     start_line: Optional[int] = None,
     end_line: Optional[int] = None,
+    has_header: bool = True,
 ) -> str:
-    """Add hash anchor tags to read_file output when hash_edit is enabled."""
+    """Add hash anchor tags to read_file output when hash_edit is enabled.
+
+    ``has_header``: the first line of a part is the header of read_file. The
+    first line of a file can look the same.
+    """
     if not hash_edit_enabled():
         return content
 
     norm = normalize_newlines(content)
     range_header = ""
     payload = norm
-    parsed_start = start_line
-    parsed_end = end_line
 
-    if payload.startswith("[lines "):
-        nl = payload.find("\n")
-        if nl >= 0:
-            range_header = payload[: nl + 1]
-            payload = payload[nl + 1 :]
-            # Parse "[lines 3-6 of 10]", tolerating a trailing continuation
-            # note such as "; next start_line=7".
-            m = re.match(r"\[lines (\d+)-(\d+) of \d+", range_header.strip())
-            if m:
-                parsed_start = int(m.group(1))
-                parsed_end = int(m.group(2))
+    header = None
+    if has_header and start_line is not None:
+        header = re.match(r"\[lines [^\n]*\n", norm)
+    if header:
+        range_header = header.group()
+        payload = norm[header.end():]
 
     lines = split_lines(payload)
-    s = parsed_start if parsed_start is not None else 1
-    e = parsed_end if parsed_end is not None else total_lines
-    kind = "range" if (parsed_start is not None or parsed_end is not None) else "file"
+    s = start_line if start_line is not None else 1
+    e = end_line if end_line is not None else total_lines
+    if not lines and e < s:
+        if total_lines:
+            return norm  # The part starts past the end: there is no line to edit.
+        s = e = 0  # An empty file takes only an insert with after_line=0.
+    kind = "range" if (start_line is not None or end_line is not None) else "file"
     if kind == "file":
         h = compute_file_hash(lines) if lines else content_hash("")
     else:

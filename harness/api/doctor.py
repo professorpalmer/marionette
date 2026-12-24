@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Union
@@ -38,17 +40,19 @@ def _build_checks(svc: DoctorServices) -> list[dict[str, str]]:
         hard_fail = True
         checks.append(_check_row("fail", "puppetmaster seam", f"cannot import: {exc}"))
 
+    probe = ""
     try:
-        import tempfile
-
         from puppetmaster.store_factory import create_store
 
-        store = create_store("sqlite", tempfile.mkdtemp(prefix="diag-"))
+        probe = tempfile.mkdtemp(prefix="diag-")
+        store = create_store("sqlite", probe)
         store.list_jobs()
         checks.append(_check_row("ok", "durable state", "SQLite store read/write OK"))
     except Exception as exc:
         hard_fail = True
         checks.append(_check_row("fail", "durable state", f"store error: {exc}"))
+    finally:
+        shutil.rmtree(probe, ignore_errors=True)
 
     driver = (svc.get_driver() or "").strip() or "unknown"
     reach = (svc.get_reach() or "").strip()

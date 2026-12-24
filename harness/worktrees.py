@@ -259,6 +259,9 @@ def _safe_branch_name(branch: str) -> str:
     safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', branch)
     return safe.strip('._-')
 
+_HALF_MADE_ENTRY = re.compile(r"failed to read \S*worktrees\S*commondir")
+
+
 def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str] = None) -> dict:
     if not _is_repo(repo):
         raise RuntimeError("No git repository configured or invalid repository")
@@ -287,14 +290,19 @@ def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str]
     if not _is_confined(path, managed_dir):
         raise ValueError("Path traversal detected or path outside managed directory")
             
-    if _branch_exists(repo, branch):
-        args = ["worktree", "add", path, branch]
-    else:
-        args = ["worktree", "add", "-b", branch, path, base]
-        
-    rc, out, err = _git(repo, *args)
-    if rc != 0:
-        raise RuntimeError(err or out)
+    for pause in (0.05, 0.1, 0.2, 0.4, 0.8, None):
+        # Checked each time: a try that failed can have made the branch.
+        if _branch_exists(repo, branch):
+            args = ["worktree", "add", path, branch]
+        else:
+            args = ["worktree", "add", "-b", branch, path, base]
+        rc, out, err = _git(repo, *args)
+        if rc == 0:
+            break
+        # git also reads the entries of the other worktrees, and fails on one that another git makes at this moment.
+        if pause is None or not _HALF_MADE_ENTRY.search(err or ""):
+            raise RuntimeError(err or out)
+        time.sleep(pause)
 
     try:
         cleanup_old_worktrees(
@@ -315,6 +323,23 @@ def _taskkill_tree(pid: int) -> None:
         )
     except Exception:
         pass
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _leads_group(pid: int) -> bool:
+    try:
+        return os.getpgid(pid) == pid
+    except OSError:
+        return False
 
 
 def reap_worktree_processes(path: str) -> int:
@@ -347,9 +372,15 @@ def reap_worktree_processes(path: str) -> int:
                     continue
             clear_worktree_process_registry(wt_key)
             return signaled
+        # An indexer leads its own group, and the real program is its child.
+        groups = {pid for pid in targets if _leads_group(pid)}
+
+        def send(pid: int, sig: int) -> None:
+            (os.killpg if pid in groups else os.kill)(pid, sig)
+
         for pid in targets:
             try:
-                os.kill(pid, _signal.SIGTERM)
+                send(pid, _signal.SIGTERM)
                 signaled += 1
             except Exception:
                 continue
@@ -357,11 +388,13 @@ def reap_worktree_processes(path: str) -> int:
             _time.sleep(0.6)
             survivors = set(_registered_pids_for_worktree(wt_key))
             for pid in targets:
-                if pid not in survivors:
+                # A group can outlive its leader. While it does, the system
+                # gives its number to no new process.
+                if pid not in survivors and (pid not in groups or _pid_exists(pid)):
                     continue
                 try:
-                    os.kill(pid, 0)          # still alive?
-                    os.kill(pid, _signal.SIGKILL)
+                    send(pid, 0)          # still alive?
+                    send(pid, _signal.SIGKILL)
                 except Exception:
                     continue
         clear_worktree_process_registry(wt_key)

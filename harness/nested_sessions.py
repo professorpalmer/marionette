@@ -399,6 +399,8 @@ class NestedSupervisor:
         # session id -> token of the turn ``_begin`` started that has not ended.
         self._in_flight: Dict[str, int] = {}
         self._tokens = 0
+        # Sessions this process started a turn for. The boot pass skips them.
+        self._begun: set = set()
         # Parents with a delivery retry thread.
         self._retrying: set = set()
 
@@ -457,11 +459,14 @@ class NestedSupervisor:
         if history is not None:
             nest.update(context="fork", forked_messages=len(history))
         try:
-            row = sessions.create_child(
-                parent_id, title=(title or "").strip() or slug, nest=nest,
-                workspace_root=root or tree_root, pilot_preferences=prefs,
-                history=history, state_dir=self.svc.state_dir() if history is not None else "",
-            )
+            # The row says "working" before its turn begins: the worktree comes first.
+            with self._lock:
+                row = sessions.create_child(
+                    parent_id, title=(title or "").strip() or slug, nest=nest,
+                    workspace_root=root or tree_root, pilot_preferences=prefs,
+                    history=history, state_dir=self.svc.state_dir() if history is not None else "",
+                )
+                self._begun.add(row["id"])
         except (ValueError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
         sid = row["id"]
@@ -549,17 +554,18 @@ class NestedSupervisor:
         sid = row["id"]
         runner = self.svc.get_runner(sid)
         busy = self.svc.runner_status(sid) in ("running", "attaching")
+        steer = busy and runner is not None and hasattr(runner, "enqueue_steer")
         with self._lock:
-            starting = sid in self._in_flight and not busy
-        if starting:
-            return {"ok": False, "error": "The child is starting a turn. Send the message again in a few seconds."}
-        if busy and runner is not None and hasattr(runner, "enqueue_steer"):
+            if sid in self._in_flight and not busy:
+                return {"ok": False, "error": "The child is starting a turn. Send the message again in a few seconds."}
+            if not steer:
+                self._begin(sid, text.strip(), driver="parent")
+        if steer:
             try:
                 runner.enqueue_steer(text.strip())
                 return {"ok": True, "session_id": sid, "delivered": "steer"}
             except Exception as exc:
                 return {"ok": False, "error": f"steer failed: {exc}"}
-        self._begin(sid, text.strip(), driver="parent")
         bump_rev()
         return {"ok": True, "session_id": sid, "delivered": "turn"}
 
@@ -717,6 +723,7 @@ class NestedSupervisor:
             self._tokens += 1
             token = self._tokens
             self._parent_driven[sid] = True
+            self._begun.add(sid)
             self._in_flight[sid] = token
         if self.svc.sessions.nest_of(sid) is not None:
             self.svc.sessions.update_nest(sid, status="working", updated=time.time())
@@ -945,13 +952,21 @@ class NestedSupervisor:
         The resume is counted on the row before it runs, so a resume that
         takes the app down again cannot loop over restarts: after
         ``BOOT_RESUME_LIMIT`` resumes in a row the child fails with one note.
+        The pass runs some seconds after the start. A child with a turn from
+        this process, or with a turn the user started, was not cut.
         """
+        with self._lock:
+            return self._resume_cut_children()
+
+    def _resume_cut_children(self) -> List[str]:
         resumed, gave_up = [], False
         for row in self.svc.sessions.nested_rows():
             nest = row.get("nest") or {}
             if not nest.get("parent_id") or nest.get("status") != "working":
                 continue
             sid = row["id"]
+            if sid in self._begun or self.svc.runner_status(sid) == "running":
+                continue
             now = time.time()
             if os.environ.get("HARNESS_NESTED_RESUME_ON_BOOT", "1") == "0":
                 self.svc.sessions.update_nest(sid, status="stopped", updated=now)

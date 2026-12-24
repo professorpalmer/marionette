@@ -105,8 +105,8 @@ def test_embedded_electron_not_treated_as_available(monkeypatch, tmp_path):
         "PM_BROWSER_CHROME",
         "/Applications/Marionette.app/Contents/MacOS/Marionette",
     )
-    browser._ENGINE_ERR = ""
-    browser._engine = SimpleNamespace(__name__="puppetmaster.browser_cdp")
+    monkeypatch.setattr(browser, "_ENGINE_ERR", "")
+    monkeypatch.setattr(browser, "_engine", SimpleNamespace(__name__="puppetmaster.browser_cdp"))
     browser._chrome_probe_cache.clear()
     payload = build_environment_readiness(root=str(tmp_path), refresh=True)
     assert payload["browser"]["available"] is False
@@ -206,8 +206,8 @@ def test_readiness_cache_invalidates_when_pm_browser_chrome_changes(
         "harness.lsp_code_intelligence.discover_lsp_tools",
         counting_discover,
     )
-    browser._ENGINE_ERR = ""
-    browser._engine = SimpleNamespace(__name__="puppetmaster.browser_cdp")
+    monkeypatch.setattr(browser, "_ENGINE_ERR", "")
+    monkeypatch.setattr(browser, "_engine", SimpleNamespace(__name__="puppetmaster.browser_cdp"))
     browser._chrome_probe_cache.clear()
 
     root = str(tmp_path)
@@ -259,8 +259,8 @@ def test_standalone_chrome_path_reuses_cached_probe(monkeypatch, tmp_path):
     monkeypatch.delenv("PM_BROWSER_CHROME", raising=False)
     monkeypatch.setattr(browser, "_find_standalone_chrome", counting_find)
     browser._chrome_probe_cache.clear()
-    browser._ENGINE_ERR = ""
-    browser._engine = SimpleNamespace(__name__="puppetmaster.browser_cdp")
+    monkeypatch.setattr(browser, "_ENGINE_ERR", "")
+    monkeypatch.setattr(browser, "_engine", SimpleNamespace(__name__="puppetmaster.browser_cdp"))
 
     assert browser.standalone_browser_available(refresh=True) is True
     assert finds["n"] == 1

@@ -16,7 +16,7 @@ from typing import Any, Iterator
 
 from .answer_keys import answer_key_refusal
 from .diag import note as _diag_note
-from .pilot import is_invalid_action
+from .pilot import InvalidAction, is_invalid_action
 from .pilot_guards import (
     DELEGATION_KINDS,
     apply_session_pending_swarm_mandate,
@@ -27,6 +27,7 @@ from .pilot_guards import (
     cli_redirect_enabled,
     dedupe_dispatch_actions,
     guards_active,
+    normalize_action_args,
     record_action_execution,
     record_loop_refusal,
     reuse_or_new_turn_guard_state,
@@ -83,6 +84,29 @@ def _session_action_id(session: Any, base: str) -> str:
         aid = f"{base}~{n}"
     used.add(aid)
     return aid
+
+
+def refuse_unreadable_calls(turn: Any) -> None:
+    """Make an invalid call of each one with arguments of a wrong type.
+
+    The card label and the guards read the arguments before the dispatch, so
+    its catch-all does not see their errors. As an invalid call the model gets
+    the error as the result, and the cap on such steps counts it.
+    """
+    for idx, act in enumerate(turn.actions):
+        if is_invalid_action(act):
+            continue
+        try:
+            action_display_goal(act)
+            normalize_action_args(act.kind, act)
+        except Exception as e:
+            turn.actions[idx] = InvalidAction(
+                tool=act.kind,
+                tool_call_id=act.tool_call_id,
+                content=(f"INVALID TOOL CALL '{act.kind}': {e}. Re-issue the tool call "
+                         "with arguments of the types in its schema."),
+            )
+
 
 def execute_turn_actions(session: Any, **kwargs: Any) -> Iterator[Any]:
     """Run one step's actions, then give the model its meter line."""

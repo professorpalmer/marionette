@@ -19,6 +19,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from .api.redaction import redact_api_secrets
+from .secure_files import keep_unreadable
 from .url_safety import (
     _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, _ip_is_metadata, sanitize_url_for_display,
 )
@@ -148,7 +149,7 @@ def _atomic_write_json(path: str, payload: dict) -> None:
 def load_state(root: Optional[str] = None) -> dict:
     path = state_path(root)
     try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
             data = json.load(handle)
         if isinstance(data, dict):
             return migrate_state(data)
@@ -170,6 +171,7 @@ def save_state(data: dict, root: Optional[str] = None) -> dict:
     if isinstance(managed, dict) and "idle_timeout_minutes" in managed:
         validate_idle_timeout(managed["idle_timeout_minutes"])
     normalized = migrate_state(data)
+    keep_unreadable(state_path(root))
     _atomic_write_json(state_path(root), normalized)
     return normalized
 
@@ -244,7 +246,7 @@ def _normalize_process(raw: dict) -> dict:
         "create_time": raw.get("create_time"),
         "start_key": str(raw.get("start_key") or ""),
         "healthy": bool(raw.get("healthy")),
-        "context_length": int(raw["context_length"]) if _is_intlike(raw.get("context_length")) else None,
+        "context_length": positive_int(raw.get("context_length")),
     }
 
 
@@ -261,7 +263,7 @@ def _normalize_external(raw: dict) -> dict:
         "base_url": str(raw.get("base_url") or "").rstrip("/"),
         "models": models,
         "selected_model": str(raw.get("selected_model") or (models[0] if models else "")),
-        "context_length": int(raw["context_length"]) if _is_intlike(raw.get("context_length")) else None,
+        "context_length": positive_int(raw.get("context_length")),
         "has_key": bool(raw.get("has_key")),
         "lan_accepted": bool(raw.get("lan_accepted")),
         "remote_accepted": bool(raw.get("remote_accepted")),
@@ -457,8 +459,14 @@ def _is_intlike(value: Any) -> bool:
     try:
         int(value)
         return True
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
+
+
+def positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not _is_intlike(value) or int(value) <= 0:
+        return None
+    return int(value)
 
 
 def _kind_from_host(host: str) -> str:
@@ -1165,14 +1173,13 @@ def parse_sampling(raw: Any) -> dict:
         if integer_only:
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError("%s must be an integer" % key)
-            number = value
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("%s must be a number" % key)
-            number = float(value)
-        if number > high or number < low or (number == low and not low_inclusive):
+        if value > high or value < low or (value == low and not low_inclusive):
             raise ValueError("%s is out of range" % key)
-        out[key] = value if integer_only else number
+        # After the range check: float() of a very large integer raises OverflowError.
+        out[key] = value if integer_only else float(value)
     return out
 
 
@@ -1192,8 +1199,7 @@ def parse_command(body: Any) -> dict:
         )
         command["model"] = str(body.get("model") or "").strip()
         command["name"] = str(body.get("name") or "").strip()
-        if _is_intlike(body.get("context_length")):
-            command["context_length"] = int(body["context_length"])
+        command["context_length"] = positive_int(body.get("context_length"))
     elif command_type in {"install", "cancel"}:
         target = str(body.get("target") or "all").strip() or "all"
         if target not in INSTALL_TARGETS:
@@ -1203,6 +1209,8 @@ def parse_command(body: Any) -> dict:
             command["model_id"] = str(body.get("model_id") or "").strip()
     elif command_type == "remove":
         target = str(body.get("target") or "all").strip() or "all"
+        if target not in REMOVE_TARGETS:
+            raise ValueError("remove target must be model, runtime, or all")
         command["target"] = target
         command["endpoint_id"] = str(body.get("endpoint_id") or "").strip()
     elif command_type == "activate":

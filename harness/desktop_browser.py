@@ -1,6 +1,7 @@
 """Authenticated, bounded client for the currently attached Electron shell."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import urllib.error
 import urllib.request
 from collections import OrderedDict
 from typing import Optional, Tuple
+
+from .text_clean import replace_lone_surrogates
 
 _endpoint: Optional[Tuple[int, str]] = None
 MAX_RESPONSE_BYTES = 262144
@@ -113,10 +116,10 @@ def call(session_id: str, action: str, arguments: Optional[dict] = None) -> str:
         body = json.loads(raw.decode("utf-8"))
         if not isinstance(body, dict) or body.get("ok") is not True:
             error = body.get("error", "invalid response") if isinstance(body, dict) else "invalid response"
-            return "desktop browser bridge failed: %s" % error
+            return replace_lone_surrogates("desktop browser bridge failed: %s" % error)
         result = body.get("result")
         if action == "screenshot" or (action == "computer" and (arguments or {}).get("operation") in ("snapshot", "click", "type", "keypress", "scroll")):
             _remember_screenshot(session_id, result)
-        return result if isinstance(result, str) else json.dumps(result, separators=(",", ":"))
-    except (urllib.error.URLError, ValueError, OSError) as exc:
+        return replace_lone_surrogates(result) if isinstance(result, str) else json.dumps(result, separators=(",", ":"))
+    except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as exc:
         return "desktop browser bridge failed: %s. Inspect the page before retrying an action." % exc

@@ -223,11 +223,9 @@ def _copy_auth_db(
     told the user to quit Chrome for errors Chrome did not cause.
     """
     dst_file.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if dst_file.exists():
-            dst_file.unlink()
-    except OSError:
-        pass
+    # The earlier copy stays until the new one is complete.
+    part_file = dst_file.with_name(dst_file.name + ".part")
+    _unlink_quietly(part_file)
     limit = AUTH_DB_COPY_TIMEOUT_S if timeout_s is None else float(timeout_s)
     if limit <= 0:
         limit = 0.05
@@ -243,13 +241,14 @@ def _copy_auth_db(
     try:
         source = sqlite3.connect(uri, uri=True, timeout=min(1.0, limit))
         try:
-            dest = sqlite3.connect(str(dst_file))
+            dest = sqlite3.connect(str(part_file))
             try:
                 source.backup(dest, pages=50, sleep=0.05, progress=_progress)
             finally:
                 dest.close()
         finally:
             source.close()
+        os.replace(part_file, dst_file)
         return None
     except (_CopyDeadline, PermissionError):
         return _PROFILE_LOCKED
@@ -260,6 +259,15 @@ def _copy_auth_db(
         return _copy_failed(src_file, exc)
     except (sqlite3.Error, OSError) as exc:
         return _copy_failed(src_file, exc)
+    finally:
+        _unlink_quietly(part_file)
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _copy_failed(src_file: Path, exc: BaseException) -> str:
@@ -296,6 +304,35 @@ def _chmod_owner_only(path: Path) -> None:
         pass
 
 
+def _copy_local_state(src_file: Path, dst_file: Path, source_profile: str) -> None:
+    """Copy ``Local State``, with ``Default`` as the only profile.
+
+    The copy holds *source_profile* under that name only.
+    """
+    # Only the text: the copy of a read-only file must accept the change below.
+    _chmod_owner_only(dst_file)
+    shutil.copyfile(str(src_file), str(dst_file))
+    try:
+        state = json.loads(dst_file.read_text(encoding="utf-8"))
+        profile = state.setdefault("profile", {})
+        profile.update(last_used="Default", last_active_profiles=["Default"])
+        if "profiles_order" in profile:
+            profile["profiles_order"] = ["Default"]
+        if "info_cache" in profile:
+            info = profile["info_cache"].get(source_profile)
+            profile["info_cache"] = {} if info is None else {"Default": info}
+    except (ValueError, AttributeError):
+        return  # Damaged: there is no profile name to correct.
+    dst_file.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _earlier_copy_or(browser: str, error: str) -> Tuple[Optional[str], Optional[str]]:
+    copy_dir = existing_real_profile_copy(browser)
+    if copy_dir and Path(copy_dir, "Default").is_dir():
+        return copy_dir, None
+    return None, error
+
+
 def snapshot_real_profile(
     browser: str = "chrome",
     src: Optional[Path] = None,
@@ -303,6 +340,7 @@ def snapshot_real_profile(
     """Copy last-used profile auth into the Marionette-owned copy dir.
 
     Returns ``(copy_dir, None)`` on success or ``(None, error)`` on failure.
+    When a login file cannot be copied, an earlier complete copy is a success.
     The error for a locked cookie DB always starts with ``profile locked:``.
     """
     if not real_profile_enabled():
@@ -323,66 +361,76 @@ def snapshot_real_profile(
     last_used = _last_used_profile(src_path)
     locked = _lock_error(src_path, last_used)
     if locked:
-        return None, locked
+        return _earlier_copy_or(browser, locked)
 
     copy_dir = real_profile_copy_dir(browser)
+    part_profile = copy_dir / "Default.part"
     try:
         copy_dir.mkdir(parents=True, exist_ok=True)
         parent = copy_dir.parent
         _chmod_owner_only(parent)
         _chmod_owner_only(copy_dir)
 
-        local_state = src_path / "Local State"
-        if local_state.is_file():
-            shutil.copy2(str(local_state), str(copy_dir / "Local State"))
-
         marker = copy_dir / _SNAPSHOT_DONE_MARKER
-        if not marker.is_file():
+        has_copy = marker.is_file()
+        dst_default = dst_profile = copy_dir / "Default"
+        if not has_copy or marker.read_text(encoding="utf-8", errors="replace") != last_used:
+            # Built beside the copy of another profile: a failure keeps that one whole.
+            dst_profile = part_profile
             src_profile = src_path / last_used
-            dst_default = copy_dir / "Default"
             if not src_profile.is_dir():
                 return None, (
                     "profile directory for %r was not found (%s). Launch that "
                     "browser at least once, or turn off Use my Chrome login."
                     % (browser, src_profile)
                 )
-            shutil.rmtree(str(dst_default), ignore_errors=True)
+            shutil.rmtree(str(dst_profile), ignore_errors=True)
             try:
                 shutil.copytree(
                     str(src_profile),
-                    str(dst_default),
+                    str(dst_profile),
                     symlinks=False,
                     ignore=shutil.ignore_patterns(*_COPYTREE_IGNORES),
-                    ignore_dangling_symlinks=True,
                     dirs_exist_ok=True,
                 )
             except shutil.Error:
+                # A dangling link or an unreadable file. The rest is copied.
+                # ignore_dangling_symlinks would also skip a good relative link.
                 pass
 
-        dst_default = copy_dir / "Default"
         for rel in _AUTH_DB_RELS:
             src_file = src_path / last_used / rel
             if not src_file.is_file():
                 continue
-            copy_error = _copy_auth_db(src_file, dst_default / rel)
+            copy_error = _copy_auth_db(src_file, dst_profile / rel)
             if copy_error is not None:
-                if marker.is_file() and dst_default.is_dir():
-                    return str(copy_dir), None
-                return None, copy_error
+                return _earlier_copy_or(browser, copy_error)
         for rel in _AUTH_PLAIN_RELS:
             src_file = src_path / last_used / rel
             if not src_file.is_file():
                 continue
-            dest = dst_default / rel
+            dest = dst_profile / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
+            _chmod_owner_only(dest)  # The copy of a read-only file is read-only.
             try:
                 shutil.copy2(str(src_file), str(dest))
             except OSError:
-                return None, (
+                return _earlier_copy_or(
+                    browser,
                     "could not copy login data from the %r profile. Fully quit "
                     "the browser and retry, or turn off Use my Chrome login."
-                    % browser
+                    % browser,
                 )
+
+        if dst_profile != dst_default:
+            _unlink_quietly(marker)
+            shutil.rmtree(str(dst_default), ignore_errors=True)
+            os.replace(dst_profile, dst_default)
+
+        # After the profile: an earlier copy that stays keeps its own state.
+        local_state = src_path / "Local State"
+        if local_state.is_file():
+            _copy_local_state(local_state, copy_dir / "Local State", last_used)
 
         for leftover in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
             try:
@@ -397,6 +445,8 @@ def snapshot_real_profile(
             copy_dir,
             e,
         )
+    finally:
+        shutil.rmtree(str(part_profile), ignore_errors=True)
     return str(copy_dir), None
 
 

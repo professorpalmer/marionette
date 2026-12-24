@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from ..prompt_queue import ORIGINAL_TEXT_UNSET
 from ..pilot_replacement import input_admission, input_projection
+from ..text_clean import finite_json
 
 import json
 import os
@@ -69,7 +70,7 @@ def should_force_transcript_checkpoint(ev: Any) -> bool:
 def _encode_run_sse_frame(ev: Any) -> bytes:
     """SessionEvent /run frame: includes ``turn`` (chat frames omit it)."""
     frame: StreamEventDict = {"kind": ev.kind, "turn": ev.turn, "data": ev.data}
-    return f"data: {json.dumps(frame)}\n\n".encode()
+    return f"data: {finite_json(json.dumps(frame))}\n\n".encode()
 
 
 def _encode_chat_sse_frame(ev: Any) -> bytes:
@@ -81,7 +82,7 @@ def _encode_chat_sse_frame(ev: Any) -> bytes:
         frame["cursor"] = cursor
     if isinstance(generation, int):
         frame["generation"] = generation
-    return f"data: {json.dumps(frame)}\n\n".encode()
+    return f"data: {finite_json(json.dumps(frame))}\n\n".encode()
 
 
 @dataclass

@@ -10,13 +10,27 @@ from __future__ import annotations
 from typing import Any, Iterable, Iterator, Optional
 
 
+_ENDED_STATUSES = frozenset({"complete", "failed", "cancelled"})
+
+
+def _ended_status(store: Any, job_id: str) -> str:
+    """The status of a job that is over, else ""."""
+    try:
+        status = store.get_job(job_id).status
+    except Exception:
+        return ""
+    status = str(getattr(status, "value", status) or "").lower()
+    return status if status in _ENDED_STATUSES else ""
+
+
 def mark_store_job_cancelled(store: Any, job_id: str) -> bool:
     """Best-effort mark ``job_id`` cancelled on a durable store.
 
     Tries ``cancel_job`` / ``set_job_status`` / ``update_job_status`` in that
-    order. Returns True when any method succeeds.
+    order. Returns True when any method succeeds. A job that is over keeps its
+    status and end time, and the result is False.
     """
-    if store is None or not job_id:
+    if store is None or not job_id or _ended_status(store, job_id):
         return False
     for meth in ("cancel_job", "set_job_status", "update_job_status"):
         fn = getattr(store, meth, None)
@@ -66,6 +80,14 @@ def store_knows_job(store: Any, job_id: str, list_jobs=None) -> bool:
     return False
 
 
+def _cancel_known_job(store: Any, job_id: str) -> dict:
+    ended = _ended_status(store, job_id)
+    if ended:
+        return {"ok": False, "job_id": job_id, "durable": True, "marked": False, "status": ended}
+    return {"ok": True, "job_id": job_id, "durable": True,
+            "marked": mark_store_job_cancelled(store, job_id)}
+
+
 def cancel_job_dual_store(
     job_id: str,
     *,
@@ -78,7 +100,8 @@ def cancel_job_dual_store(
     Membership-gated (HTTP cancel): only the store that lists the job is
     written. Sibling project stores are resolved and ownership-checked by
     ``post_swarm_cancel``, not here. Returns ``{ok, job_id, durable, marked}``
-    or None if unknown in these two stores.
+    or None if unknown in these two stores. For a job that is over, ``ok`` is
+    False and ``status`` says how it ended.
     """
     job_id = (job_id or "").strip()
     if not job_id:
@@ -88,24 +111,14 @@ def cancel_job_dual_store(
     if harness_store is not None and store_knows_job(
         harness_store, job_id, harness_list_jobs
     ):
-        return {
-            "ok": True,
-            "job_id": job_id,
-            "durable": True,
-            "marked": mark_store_job_cancelled(harness_store, job_id),
-        }
+        return _cancel_known_job(harness_store, job_id)
 
     for store in iter_dual_stores(None, repo_root=repo_root):
         if store is harness_store:
             continue
         if not store_knows_job(store, job_id):
             continue
-        return {
-            "ok": True,
-            "job_id": job_id,
-            "durable": True,
-            "marked": mark_store_job_cancelled(store, job_id),
-        }
+        return _cancel_known_job(store, job_id)
     return None
 
 

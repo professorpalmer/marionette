@@ -1127,6 +1127,7 @@ def sync_agentic_registry(force: bool = False) -> dict:
         # Build agentic specs for each live provider
         new_agentic_specs = []
         synced_providers = []
+        used_ids = set()
         _reset_live_price_stats()
         for provider_name, agentic_name, key in live_providers:
             models = _get_provider_models_from_discovery(
@@ -1149,6 +1150,10 @@ def sync_agentic_registry(force: bool = False) -> dict:
                 # Add each model as an agentic spec
                 for model_name, tier, slug in models:
                     spec = _build_agentic_spec(agentic_name, model_name, tier, slug)
+                    if spec["id"].lower() in used_ids:
+                        # Another provider serves the same slug (Z.AI and OpenCode Go).
+                        spec["id"] = f"agentic/{agentic_name}/{slug}"
+                    used_ids.add(spec["id"].lower())
                     new_agentic_specs.append(spec)
 
         _diag(
@@ -1163,8 +1168,10 @@ def sync_agentic_registry(force: bool = False) -> dict:
         existing_models = {"models": []}
         if os.path.exists(models_path):
             try:
-                with open(models_path, 'r', encoding="utf-8", errors="replace") as f:
-                    existing_models = json.load(f)
+                with open(models_path, 'r', encoding="utf-8-sig", errors="replace") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    existing_models = loaded
             except Exception as e:
                 _diag("auto_registry.read_existing", e)
         

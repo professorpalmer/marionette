@@ -29,6 +29,7 @@ MIT License text: https://github.com/NousResearch/hermes-agent (LICENSE).
 
 import os
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Optional
 
 from . import opencode_go as _opencode_go
@@ -648,7 +649,9 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
     # Providers that require a field receive a 32K fallback below.
     if max_tokens is None:
         max_tokens = requested_max_output_tokens()
-    if not spec.strip():
+    # "anthropic: claude-opus-4-8" means "anthropic:claude-opus-4-8".
+    spec = ":".join(part.strip() for part in spec.split(":", 1))
+    if not spec:
         raise ProviderError("No model is selected. Pick a model in the model menu.")
 
     preset_name = spec
@@ -745,15 +748,16 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
     if provider.api_mode == "opencode_go":
         # Go's protocol is per model, not per provider: the driver (and the
         # output ceiling) come from the endpoint table, not this profile.
-        return _finalize_driver(
-            _opencode_go.build_driver(
-                spec=spec,
-                model=model,
-                api_key_env=key_env or _opencode_go.API_KEY_ENV,
-                max_tokens=max_tokens,
-                base_url=provider.base_url,
-            )
+        driver = _opencode_go.build_driver(
+            spec=spec,
+            model=model,
+            api_key_env=key_env or _opencode_go.API_KEY_ENV,
+            max_tokens=max_tokens,
+            base_url=provider.base_url,
         )
+        if isinstance(driver, OpenAICompatDriver):
+            driver.effort_fields = partial(_opencode_go.reasoning_body_extras, go_relay=True)
+        return _finalize_driver(driver)
     if provider.api_mode == "opencode_zen":
         return _finalize_driver(
             _opencode_zen.build_driver(
@@ -814,8 +818,10 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
             )
         )
     extra_body = None
+    effort_fields = None
     bare = (model or "").lower().replace("_", "-")
     if any(tok in bare for tok in ("glm-5.3", "glm-5-3", "glm-5p3")):
+        effort_fields = _opencode_go.reasoning_body_extras
         extra_body = _opencode_go.reasoning_body_extras(model) or None
     timeout = 90
     base_url = provider.resolved_base_url()
@@ -886,17 +892,17 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
                 allow_keyless=not requires_key,
             )
         )
-    return _finalize_driver(
-        OpenAICompatDriver(
-            name=driver_name,
-            model=model,
-            base_url=base_url,
-            api_key_env=key_env,
-            max_tokens=max_tokens,
-            extra_body=extra_body,
-            timeout=timeout,
-        )
+    driver = OpenAICompatDriver(
+        name=driver_name,
+        model=model,
+        base_url=base_url,
+        api_key_env=key_env,
+        max_tokens=max_tokens,
+        extra_body=extra_body,
+        timeout=timeout,
     )
+    driver.effort_fields = effort_fields
+    return _finalize_driver(driver)
 
 
 def build_doctor_driver(spec: str, *, reach: str = ""):

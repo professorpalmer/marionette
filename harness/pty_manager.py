@@ -18,14 +18,16 @@ import struct
 import threading
 import time
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Mapping, Optional, Tuple
 
+from harness.child_env import model_child_env
 from harness.diag import note as _diag_note
+from harness.offload_policy import _env_int
 
 # Concurrent interactive terminals are rare (one dock pane). Cap + idle TTL
 # bound leaks when a client opens sessions without an explicit kill.
-MAX_PTY_SESSIONS = max(1, int(os.environ.get("HARNESS_MAX_PTY_SESSIONS", "8")))
-PTY_IDLE_TTL_S = max(60, int(os.environ.get("HARNESS_PTY_IDLE_TTL_S", "3600")))
+MAX_PTY_SESSIONS = max(1, _env_int("HARNESS_MAX_PTY_SESSIONS", 8))
+PTY_IDLE_TTL_S = max(60, _env_int("HARNESS_PTY_IDLE_TTL_S", 3600))
 
 # ---------------------------------------------------------------------------
 # Platform availability
@@ -196,6 +198,16 @@ else:
 # ---------------------------------------------------------------------------
 
 _BUFFER_CAP = 262144
+# The shell waits for a client that is this many bytes behind. The rest of the
+# buffer takes the next read.
+_CLIENT_LAG = _BUFFER_CAP // 2
+# A client that took nothing for this time does not hold the shell. A quiet
+# stream reads one time per second, so this must be longer.
+_CLIENT_STALL_S = 2.0
+# zsh writes its history and ends its jobs in this time after SIGHUP. On a busy
+# machine that can take more than a second. Only a shell that ignores SIGHUP
+# uses all of it.
+_HANGUP_GRACE_S = 3.0
 
 
 # These variables name the terminal that started the app. A shell that gets them
@@ -209,9 +221,10 @@ _TERMINAL_IDENTITY_PREFIXES = ("WARP_", "ITERM_", "KITTY_", "KONSOLE_", "WEZTERM
 
 
 def _shell_env() -> Dict[str, str]:
-    """The environment of a terminal shell: ours, with the identity of this terminal."""
+    """The environment of a terminal shell: ours with no key of the app, and
+    with the identity of this terminal. A login shell sets the user's own keys."""
     env = {
-        name: value for name, value in os.environ.items()
+        name: value for name, value in model_child_env().items()
         if name not in _TERMINAL_IDENTITY_NAMES and not name.startswith(_TERMINAL_IDENTITY_PREFIXES)
     }
     env["TERM"] = "xterm-256color"
@@ -337,6 +350,9 @@ def _win_check(result, msg: str) -> None:
 class PtySession:
     """Pseudo-terminal session with a unified API on Unix and Windows."""
 
+    # Thread of a client -> (offset that it asked for, time). Replaced, never changed.
+    _clients: Mapping[int, Tuple[int, float]] = {}
+
     def __init__(self, cwd: str = None, cols: int = 80, rows: int = 24):
         if not PTY_AVAILABLE:
             if os.name == "nt":
@@ -379,6 +395,10 @@ class PtySession:
             except Exception:
                 pass
             try:
+                # Python ignores SIGPIPE, and nohup ignores SIGHUP. A shell
+                # keeps that and cannot trap them.
+                for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGPIPE):
+                    signal.signal(sig, signal.SIG_DFL)
                 os.execvpe(shell, [shell, "-l"], env)
             except Exception:
                 os._exit(1)
@@ -402,6 +422,7 @@ class PtySession:
             # Read the flag before the wait. Output of an exited shell is in
             # the PTY before the exit, so an empty wait after it means no more.
             exited = self._exited
+            self._wait_for_clients()
             try:
                 r, _, _ = select.select([self.fd], [], [], 0.2)
                 if self.fd in r:
@@ -418,32 +439,44 @@ class PtySession:
         self._notify_output()
 
     def _kill_unix(self) -> None:
+        # A shell that gets SIGHUP saves its history and ends its jobs.
+        self._signal_unix(signal.SIGHUP)
+        # The number of a closed fd can come back for another file.
+        fd, self.fd = self.fd, -1
         try:
-            os.kill(self.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            os.close(self.fd)
+            os.close(fd)
         except OSError:
             pass
         # kill() clears _alive, so _alive_unix never waits on this pid again:
         # reap it here or every closed terminal stays a zombie for good.
-        deadline = time.monotonic() + 1.0
-        while True:
-            try:
-                pid, _ = os.waitpid(self.pid, os.WNOHANG)
-            except OSError:
-                return
-            if pid == self.pid or time.monotonic() >= deadline:
-                return
-            time.sleep(0.01)
+        if not self._reap_unix(_HANGUP_GRACE_S):
+            self._signal_unix(signal.SIGKILL)
+            self._reap_unix(1.0)
 
-    def _alive_unix(self) -> bool:
+    def _signal_unix(self, sig: int) -> None:
+        # The pid of a reaped shell can belong to another program.
         if not self._exited:
+            try:
+                os.kill(self.pid, sig)
+            except OSError:
+                pass
+
+    def _reap_unix(self, timeout: float) -> bool:
+        """Wait for the end of the shell. True when it ended."""
+        deadline = time.monotonic() + timeout
+        while not self._exited:
             try:
                 self._exited = os.waitpid(self.pid, os.WNOHANG)[0] == self.pid
             except OSError:
                 self._exited = True
+            if not self._exited:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.01)
+        return True
+
+    def _alive_unix(self) -> bool:
+        self._reap_unix(0)
         return self._alive
 
     # ----- Windows ConPTY ---------------------------------------------------
@@ -568,6 +601,7 @@ class PtySession:
         # The reader owns the end of the session, as on Unix. The pipe ends
         # only after _close_pseudoconsole: see _alive_conpty and kill().
         while self._alive:
+            self._wait_for_clients()
             buf = ctypes.create_string_buffer(65536)
             nread = wintypes.DWORD(0)
             ok = kernel32.ReadFile(
@@ -644,6 +678,20 @@ class PtySession:
                 del self._buffer[:len(self._buffer) - _BUFFER_CAP]
             self._output_ready.notify_all()
 
+    def _wait_for_clients(self) -> None:
+        """Hold the shell while a client that reads is far behind.
+
+        Without this, fast output is cut from the buffer before a client on
+        the same machine has it.
+        """
+        with self._lock:
+            while self._alive:
+                oldest = time.monotonic() - _CLIENT_STALL_S
+                if not any(self._total_output - offset > _CLIENT_LAG and at > oldest
+                           for offset, at in self._clients.values()):
+                    return
+                self._output_ready.wait(0.1)
+
     def _notify_output(self) -> None:
         with self._lock:
             self._output_ready.notify_all()
@@ -671,6 +719,12 @@ class PtySession:
             elif offset < retained_start:
                 offset, reason = retained_start, "trimmed"
             data = bytes(self._buffer[offset - retained_start:])
+            # The client has all bytes before the offset that it asks for.
+            now = time.monotonic()
+            clients = {k: v for k, v in self._clients.items() if v[1] > now - _CLIENT_STALL_S}
+            clients[threading.get_ident()] = (offset, now)
+            self._clients = clients
+            self._output_ready.notify_all()
             if data:
                 self.last_activity = time.time()
             return data, total, offset, reason
@@ -750,22 +804,23 @@ class PtyManager:
         self._sessions = {}
         self._lock = threading.Lock()
 
-    def _evict_oldest_locked(self) -> None:
-        """Kill and drop the least-recently-active session (lock held)."""
-        if not self._sessions:
-            return
-        oldest = min(
-            self._sessions.values(),
-            key=lambda s: getattr(s, "last_activity", 0.0),
-        )
-        self._sessions.pop(oldest.id, None)
-        try:
-            oldest.kill()
-        except Exception as exc:
-            _diag_note("pty_manager.evict_kill", exc)
+    # A shell that ignores SIGHUP takes seconds to end, and the other terminals
+    # need the lock in that time. So the caller ends the dropped sessions with
+    # _end after it gives the lock back.
 
-    def _reap_locked(self) -> None:
-        """Drop dead and idle-expired sessions (lock held)."""
+    def _drop_oldest_locked(self) -> List[PtySession]:
+        """Drop the least-recently-active sessions until a new one has room."""
+        dropped = []
+        while len(self._sessions) >= MAX_PTY_SESSIONS:
+            oldest = min(
+                self._sessions.values(),
+                key=lambda s: getattr(s, "last_activity", 0.0),
+            )
+            dropped.append(self._sessions.pop(oldest.id))
+        return dropped
+
+    def _drop_stale_locked(self) -> List[PtySession]:
+        """Drop dead and idle-expired sessions."""
         now = time.time()
         stale = []
         for sid, s in self._sessions.items():
@@ -777,26 +832,25 @@ class PtyManager:
             idle = (now - getattr(s, "last_activity", now)) >= PTY_IDLE_TTL_S
             if dead or idle:
                 stale.append(sid)
-        for sid in stale:
-            s = self._sessions.pop(sid, None)
-            if s is None:
-                continue
+        return [self._sessions.pop(sid) for sid in stale]
+
+    @staticmethod
+    def _end(dropped: List[PtySession]) -> None:
+        for s in dropped:
             try:
                 s.kill()
             except Exception as exc:
-                _diag_note("pty_manager.reap_kill", exc)
+                _diag_note("pty_manager.end_kill", exc)
 
     def create(self, cwd: str = None, cols: int = 80, rows: int = 24) -> PtySession:
         with self._lock:
-            self._reap_locked()
-            while len(self._sessions) >= MAX_PTY_SESSIONS:
-                self._evict_oldest_locked()
+            dropped = self._drop_stale_locked() + self._drop_oldest_locked()
+        self._end(dropped)
         s = PtySession(cwd=cwd, cols=cols, rows=rows)
         with self._lock:
-            self._reap_locked()
-            while len(self._sessions) >= MAX_PTY_SESSIONS:
-                self._evict_oldest_locked()
+            dropped = self._drop_stale_locked() + self._drop_oldest_locked()
             self._sessions[s.id] = s
+        self._end(dropped)
         return s
 
     def get(self, sid: str):
@@ -811,4 +865,5 @@ class PtyManager:
 
     def reap(self):
         with self._lock:
-            self._reap_locked()
+            dropped = self._drop_stale_locked()
+        self._end(dropped)

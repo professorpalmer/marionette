@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import time
 import urllib.request
@@ -26,7 +27,7 @@ import zlib
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from . import http_pool
-from .base import DriverResponse, SYSTEM_PROMPT
+from .base import DriverResponse, SYSTEM_PROMPT, scrub_secrets
 from .retry import with_retry
 from pmharness.reasoning import extract_reasoning, strip_think_blocks
 from .metering import metered
@@ -169,11 +170,15 @@ def _usage_from_converse_usage(usage: Optional[dict]) -> dict:
     Preserves the provider blob under ``raw_usage``.
     """
     usage = usage or {}
-    from .token_usage import coerce_token_usage_record
+    from .token_usage import _as_int, coerce_token_usage_record
 
     detail = coerce_token_usage_record(usage)
+    tokens_in = int(detail.tokens_in)
+    if "inputTokens" in usage:
+        # Converse never counts the cached tokens here, also when there are few of them.
+        tokens_in = _as_int(usage["inputTokens"]) + int(detail.cache_read) + int(detail.cache_write)
     return {
-        "prompt_tokens": int(detail.tokens_in),
+        "prompt_tokens": tokens_in,
         "completion_tokens": int(detail.tokens_out),
         "cached_tokens": int(detail.cache_read),
         "cache_write_tokens": int(detail.cache_write),
@@ -188,6 +193,30 @@ def _safe_callback(cb: Optional[Callable], *args) -> None:
         cb(*args)
     except Exception:
         pass
+
+
+def _text_parts(content: Any) -> List[dict]:
+    """The non-blank text of a history row as Converse blocks."""
+    if not isinstance(content, list):
+        content = [content]
+    texts = [part.get("text") if isinstance(part, dict) else part for part in content]
+    return [{"text": text} for text in texts if isinstance(text, str) and text.strip()]
+
+
+def _provider_error_text(error: Any) -> str:
+    """``str`` of a ProviderError is only ``HTTP 400``. AWS says why in the body."""
+    from puppetmaster.bedrock import resolve_bedrock_credentials
+
+    body = str(getattr(error, "body", "") or "").strip()
+    if not body:
+        return str(error)
+    creds = resolve_bedrock_credentials(os.environ)
+    body = scrub_secrets(body, (
+        creds.bearer_token, creds.access_key_id, creds.secret_access_key, creds.session_token,
+    ) if creds else ())
+    # An ARN in the message holds the number of the AWS account.
+    body = re.sub(r"(arn:aws[\w-]*:[\w-]*:[\w-]*:)\d+", r"\1REDACTED", body)
+    return f"{error}: {body[:500]}"
 
 
 @metered
@@ -264,6 +293,18 @@ class BedrockDriver:
             pass
         return extra
 
+    def _request_extra(self) -> dict:
+        """``_extra`` for a request. Converse always gets an output cap: with none
+        set, Puppetmaster sends 4096, and Bedrock refuses a cap below the thinking
+        budget."""
+        from harness.reasoning_effort import anthropic_thinking_budget
+
+        extra = self._extra()
+        thinking = (extra.get("additionalModelRequestFields") or {}).get("thinking") or {}
+        if "max_tokens" not in extra and thinking.get("type") in ("enabled", "adaptive"):
+            extra["max_tokens"] = (anthropic_thinking_budget() or 0) + 4096
+        return extra
+
     def _stamp_thinking_fields(self, body: dict) -> dict:
         """Attach Claude extended thinking onto a Converse body (PM passthrough gap).
 
@@ -292,11 +333,33 @@ class BedrockDriver:
     def _wire_messages(
         self, messages: list, system: Optional[str]
     ) -> list:
-        wire = list(messages or [])
-        if system:
-            wire = [{"role": "system", "content": system}] + [
-                m for m in wire if m.get("role") != "system"
-            ]
+        """Rows for ``build_converse_body``, which writes one message per row.
+
+        Converse refuses that shape: it wants the results of parallel tool calls
+        (and the user text after them) in one user message, and no blank text.
+        """
+        wire = [{"role": "system", "content": system}] if system else []
+        for msg in messages or []:
+            role = msg.get("role")
+            if role == "system":
+                if not system:
+                    wire.append(msg)
+                continue
+            parts = _text_parts(msg.get("content"))
+            if role == "assistant":
+                if not parts and not msg.get("tool_calls"):
+                    continue
+                wire.append({**msg, "content": parts})
+                continue
+            if role == "tool":
+                parts = [{"toolResult": {
+                    "toolUseId": str(msg.get("tool_call_id") or ""),
+                    "content": parts or [{"text": "(no output)"}],
+                }}]
+            if wire and wire[-1].get("role") == "user":
+                wire[-1]["content"].extend(parts)
+            else:
+                wire.append({"role": "user", "content": parts or [{"text": "(empty message)"}]})
         return wire
 
     def _turn_to_response(self, turn: Any, *, latency_ms: float) -> DriverResponse:
@@ -326,15 +389,13 @@ class BedrockDriver:
 
         reasoning = extract_reasoning({"content": text})
         pure_text = strip_think_blocks(text)
-        from .token_usage import coerce_token_usage_record
-
-        # Shared seam covers both normalized Puppetmaster usage and raw
-        # Converse camelCase (cacheReadInputTokens / cacheReadInputTokenCount).
-        detail = coerce_token_usage_record(usage)
-        tokens_in = int(detail.tokens_in)
-        tokens_out = int(detail.tokens_out)
-        cache_read = int(detail.cache_read)
-        cache_write = int(detail.cache_write)
+        # Covers both normalized Puppetmaster usage and raw Converse camelCase
+        # (cacheReadInputTokens / cacheReadInputTokenCount).
+        fields = _usage_from_converse_usage(usage)
+        tokens_in = fields["prompt_tokens"]
+        tokens_out = fields["completion_tokens"]
+        cache_read = fields["cached_tokens"]
+        cache_write = fields["cache_write_tokens"]
         raw_usage = usage.get("raw_usage") if isinstance(usage.get("raw_usage"), dict) else usage
 
         return DriverResponse(
@@ -373,7 +434,7 @@ class BedrockDriver:
                 model=self.model,
                 messages=messages,
                 tools=tools,
-                extra=self._extra(),
+                extra=self._request_extra(),
                 timeout=self.timeout,
                 on_delta=on_delta,
             )
@@ -381,7 +442,7 @@ class BedrockDriver:
             return DriverResponse(
                 text="",
                 model=self.name,
-                error=str(e),
+                error=_provider_error_text(e),
                 latency_ms=(time.time() - t0) * 1000.0,
             )
         except Exception as e:
@@ -528,7 +589,7 @@ class BedrockDriver:
             "model": self.model,
             "messages": wire,
             "tools": tools,
-            "extra": self._extra(),
+            "extra": self._request_extra(),
             "timeout": self.timeout,
             "on_delta": _pm_on_delta,
         }  # type: dict
@@ -583,7 +644,7 @@ class BedrockDriver:
         url_base = bedrock_runtime_base_url(region).rstrip("/")
         model_id = require_bedrock_model_id(self.model)
         body = self._stamp_thinking_fields(
-            build_converse_body(messages=wire, tools=tools, extra=self._extra())
+            build_converse_body(messages=wire, tools=tools, extra=self._request_extra())
         )
         url = _converse_stream_url(url_base, model_id)
         payload = json.dumps(body).encode("utf-8")

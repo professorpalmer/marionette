@@ -20,7 +20,7 @@ from typing import Any, Callable, Optional
 
 DEFAULT_SESSION_LIMIT = 20
 MAX_SESSION_LIMIT = 200
-PIN_FALLBACK = "puppetmaster-ai==1.57.1"
+PIN_FALLBACK = "puppetmaster-ai==1.57.3"
 _PIN_RE = re.compile(r"puppetmaster-ai==[0-9]+(?:\.[0-9]+)*")
 _SECRET_KEY_FRAGMENTS = (
     "api_key",
@@ -166,7 +166,12 @@ def collect_session_rows(
     try:
         from harness.sessions import SessionStore
 
-        store = SessionStore(path)
+        class ReadOnlyStore(SessionStore):
+            # The real one drops the rows of temporary folders and saves the list.
+            def _prune_ephemeral_rows(self) -> None:
+                pass
+
+        store = ReadOnlyStore(path)
         rows = store.list(include_preview=False)
     except Exception:
         rows = []

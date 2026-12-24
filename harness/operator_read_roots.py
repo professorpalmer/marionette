@@ -17,9 +17,9 @@ _ABS_PATH_RE = re.compile(
     r"(?:"
     r"~(?:/[^\s\"'`]+)+"
     r"|"
-    r"/(?:Users|home|Volumes)/[^\s\"'`]+"
+    r"(?<![A-Za-z0-9_.~-])/(?:Users|home|Volumes)/[^\s\"'`]+"
     r"|"
-    r"[A-Za-z]:[\\/][^\s\"'`]+"
+    r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+"
     r")"
 )
 
@@ -51,7 +51,7 @@ def extract_named_paths(text: str) -> List[str]:
     found: List[str] = []
     seen = set()
     for match in _ABS_PATH_RE.finditer(text or ""):
-        raw = match.group(0).rstrip(".,;:)")
+        raw = match.group(0).rstrip(".,;:!?)]}>\"'`*")
         key = raw
         if key in seen:
             continue

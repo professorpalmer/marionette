@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
 
 DEFAULT_NOUS_PORTAL_URL = "https://portal.nousresearch.com"
@@ -23,7 +23,7 @@ _lock = threading.RLock()
 _pending: Dict[str, Dict[str, Any]] = {}
 
 
-def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tuple[int, Any]:
+def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tuple[int, Dict[str, Any]]:
     body = urllib.parse.urlencode(form).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -37,15 +37,17 @@ def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tupl
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        # An odd 200 reply can hold a token, so the error does not show it.
+        payload = {"error": "the reply is not a JSON object" if status == 200 else raw[:300]}
+    return status, payload
 
 
 def start_nous_device_login(*, label: str = "") -> Dict[str, Any]:
@@ -119,13 +121,8 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
         },
     )
     if status == 200 and payload.get("access_token"):
-        expires_in = payload.get("expires_in")
-        expires_at_ms = None
-        if expires_in is not None:
-            try:
-                expires_at_ms = int(time.time() * 1000) + int(expires_in) * 1000
-            except (TypeError, ValueError):
-                expires_at_ms = None
+        lifetime = lifetime_seconds(payload.get("expires_in"))
+        expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
         entry = add_oauth_entry(
             "nous",
             access_token=str(payload["access_token"]),
@@ -156,10 +153,8 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
             "label": entry.label,
         }
 
-    err_code = str((payload or {}).get("error") or "")
-    if err_code in ("authorization_pending", "slow_down") or status in (400, 401, 403):
-        if err_code in ("authorization_pending", "slow_down", ""):
-            return {"status": "pending", "provider": "nous", "user_code": user_code}
+    if payload.get("error") in ("authorization_pending", "slow_down"):
+        return {"status": "pending", "provider": "nous", "user_code": user_code}
 
     err = f"Nous token poll failed (HTTP {status}): {payload}"
     with _lock:

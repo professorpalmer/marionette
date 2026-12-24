@@ -23,19 +23,18 @@ import traceback
 
 
 def _split_last_expression(source):
-    """Return (exec_source, eval_source_or_None) to show the last expression."""
+    """Return (exec_part, eval_part_or_None) to show the last expression.
+
+    The two parts are syntax trees: they keep the line numbers of the cell.
+    """
     try:
         tree = ast.parse(source, mode="exec")
     except SyntaxError:
         return source, None
-    if not tree.body or not isinstance(tree.body[-1], ast.Expr) or not hasattr(ast, "unparse"):
+    if not tree.body or not isinstance(tree.body[-1], ast.Expr):
         return source, None
-    try:
-        body = tree.body[:-1]
-        exec_src = ast.unparse(ast.Module(body=body, type_ignores=[])) if body else ""
-        return exec_src, ast.unparse(tree.body[-1].value)
-    except Exception:
-        return source, None
+    last = tree.body.pop()
+    return tree, ast.Expression(last.value)
 
 
 def _combine(*parts):
@@ -92,22 +91,29 @@ class _Runner:
         return True, display, ""
 
     def _run_stdlib(self, source, stderr):
-        exec_src, eval_src = _split_last_expression(source)
+        exec_part, eval_part = _split_last_expression(source)
+
+        def compiled(part, mode):
+            # dont_inherit: the __future__ import of this file is not for the cell.
+            return compile(part, "<run_ipython>", mode, dont_inherit=True)
+
         try:
-            if eval_src is None:
-                exec(compile(source, "<run_ipython>", "exec"), self.ns)
+            # Both before the first statement runs: a cell with a syntax error does nothing.
+            statements = compiled(exec_part, "exec")
+            last = None if eval_part is None else compiled(eval_part, "eval")
+            exec(statements, self.ns)
+            if last is None:
                 return True, "", ""
-            if exec_src.strip():
-                exec(compile(exec_src, "<run_ipython>", "exec"), self.ns)
-            value = eval(compile(eval_src, "<run_ipython>", "eval"), self.ns)
+            value = eval(last, self.ns)
+            if value is None:
+                return True, "", ""
+            self.ns["_"] = value
+            # Inside the try: a repr can fail, as for a very large int.
+            return True, repr(value), ""
         except KeyboardInterrupt:
             raise
         except BaseException:
             return False, "", traceback.format_exc().strip()
-        if value is None:
-            return True, "", ""
-        self.ns["_"] = value
-        return True, repr(value), ""
 
 
 def _exit_with_parent(parent_pid):
@@ -164,12 +170,16 @@ def main():
             reply = runner.run(str(request.get("code") or ""))
         except KeyboardInterrupt:
             reply = {"ok": False, "output": "", "error": "", "interrupted": True}
+        except BaseException:
+            # An error here must not end the process: the variables live in it.
+            reply = {"ok": False, "output": "", "error": traceback.format_exc().strip()}
         finally:
             interrupts.running = False
         cap = int(request.get("cap") or 0)
         if cap:
-            reply["output"] = reply["output"][: cap * 2]
-            reply["error"] = reply["error"][: cap * 2]
+            for key in ("output", "error"):
+                reply[key + "_cut"] = max(0, len(reply[key]) - cap * 2)
+                reply[key] = reply[key][: cap * 2]
         reply["id"] = request.get("id")
         replies.write(json.dumps(reply) + "\n")
         replies.flush()

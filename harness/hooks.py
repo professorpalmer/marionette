@@ -23,16 +23,21 @@ _HOOK_TIMEOUT = 15
 _SECRET_ENV_NAMES = {"password", "secret", "token", "api_key", "access_token", "refresh_token", "authorization", "cookie"}
 
 
+def _read_document() -> tuple[dict, list]:
+    """The whole hooks.json and its rows. ({}, []) when it cannot be read."""
+    try:
+        with open(_HOOKS_JSON, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except Exception:
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, []
+    rows = data.get("hooks")
+    return data, rows if isinstance(rows, list) else []
+
+
 def get_hooks() -> list[dict]:
-    if os.path.exists(_HOOKS_JSON):
-        try:
-            with open(_HOOKS_JSON, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-            hooks = data.get("hooks", []) if isinstance(data, dict) else []
-            return [h for h in hooks if isinstance(h, dict)] if isinstance(hooks, list) else []
-        except Exception:
-            return []
-    return []
+    return [h for h in _read_document()[1] if isinstance(h, dict)]
 
 
 def normalize_hook_command(command: Any) -> list[str]:
@@ -84,19 +89,27 @@ def _migrate_string_commands(hooks: list[dict]) -> list[dict]:
 
 
 def save_hooks(hooks: list[dict]) -> None:
+    """Save the hooks. Raises OSError when the disk does not take them.
+
+    What ``get_hooks`` leaves out (other keys, rows that are no object) stays
+    in the file.
+    """
     hooks = _migrate_string_commands(hooks)
     os.makedirs(os.path.dirname(_HOOKS_JSON), exist_ok=True)
+    keep_unreadable(_HOOKS_JSON)
+    data, rows = _read_document()
+    data["hooks"] = hooks + [row for row in rows if not isinstance(row, dict)]
+    temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(_HOOKS_JSON))
     try:
-        keep_unreadable(_HOOKS_JSON)
-        temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(_HOOKS_JSON))
         with os.fdopen(temp_fd, "w", encoding="utf-8", newline="\n") as f:
-            json.dump({"hooks": hooks}, f)
+            json.dump(data, f)
         os.replace(temp_path, _HOOKS_JSON)
-        if not restrict_to_owner(_HOOKS_JSON):
-            _diag("secure_files.restrict_failed", msg=_HOOKS_JSON)
-        remember_hooks(_HOOKS_JSON, hooks)
-    except Exception:
-        logger.error("Failed to save hooks")
+    except BaseException:
+        os.unlink(temp_path)
+        raise
+    if not restrict_to_owner(_HOOKS_JSON):
+        _diag("secure_files.restrict_failed", msg=_HOOKS_JSON)
+    remember_hooks(_HOOKS_JSON, hooks)
 
 
 def _valid_record(hook: Any, event: str) -> bool:
@@ -118,7 +131,17 @@ def _safe_context(context: Any) -> str:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
     except Exception:
         encoded = "{}"
-    return encoded[:_MAX_CONTEXT]
+    if len(encoded) <= _MAX_CONTEXT:
+        return encoded
+    # Cut the texts and not the JSON, so that a hook can parse it.
+    fields = json.loads(encoded)
+    if isinstance(fields, dict):
+        for limit in range(_MAX_CONTEXT, 0, -512):
+            short = {k: v[:limit] if isinstance(v, str) else v for k, v in fields.items()}
+            encoded = json.dumps({**short, "truncated": True}, ensure_ascii=False, separators=(",", ":"))
+            if len(encoded) <= _MAX_CONTEXT:
+                return encoded
+    return '{"truncated":true}'
 
 
 def _environment(event: str, context_json: str) -> dict[str, str]:
@@ -172,10 +195,11 @@ def run_hooks(event: str, context: dict) -> list[dict[str, str]]:
                 shell=False,
                 env=env,
                 timeout=_HOOK_TIMEOUT,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                # Nobody reads the output. With a pipe, a program that the
+                # hook leaves behind would hold the turn until the timeout.
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             status = "executed" if completed.returncode == 0 else "error"
         except subprocess.TimeoutExpired:

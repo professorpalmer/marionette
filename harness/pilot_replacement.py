@@ -179,10 +179,19 @@ def prepare_replacement(old, new, session_id, state_root, history, *, actions_sn
         new._history = copy.deepcopy(history)
     for name in ('_display_transcript', '_session_job_ids', '_flow_runs', '_auto_distill',
                  '_stop_holds_idle', '_cold_input_hold', '_interrupted_swarms',
-                 '_input_upload_root', '_pending_steer_drop_notice',
-                 '_pending_owned_command_orphan_notice', '_steer_boundary_drop_on_acquire'):
+                 '_input_upload_root', '_pending_steer_drop_notice', 'retain_reasoning',
+                 '_pending_owned_command_orphan_notice', '_steer_boundary_drop_on_acquire',
+                 '_tool_results_aged',
+                 # What the session learned, and what it still has to learn from.
+                 '_first_objective', '_session_findings', '_corrections', '_turn_count',
+                 '_total_tool_calls', '_has_tool_failure', '_error_then_recovery_seen',
+                 '_distilled_findings_hwm', '_distilled_tool_calls_hwm', '_distilled_corrections_hwm',
+                 '_wiki_prepared_hwm', '_pending_reviews'):
         if hasattr(old, name):
             setattr(new, name, copy.deepcopy(getattr(old, name)))
+    # The Python of the session goes on: its variables belong to the session, not to the model.
+    if getattr(old, '_ipython_kernel', None) is not None:
+        new._ipython_kernel = old._ipython_kernel
     # Do not call load_history: its cold-attach hold semantics are intentional
     # for a restart, but this is the same live receipt-store incarnation.
     if owner is not None:

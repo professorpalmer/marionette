@@ -42,6 +42,8 @@ paid swarm until the user continues. Applied-without-a-stamp is not
 failure and does not paint a user-facing apology.
 """
 
+import codecs
+import getopt
 import json
 import os
 import re
@@ -49,18 +51,22 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .command_hints import _GIT_VALUED_OPTIONS, _command_text, _without_cases, _words as _program_words
+from .sqlite_journal import is_database_name
+from .exec_report import _arithmetic_end, _item_end, _split, _tokens
 from .task_profile import is_conversational_followup
 
-# Thresholds (override via env for tuning in the field).
+# Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
+# settings come into the environment after this import.
 # Identical calls allowed per turn (1 real run + CAP-1 cached replays) before
 # a hard STOP refusal. A replay hands back the same bytes and spends a step.
-LOOP_REPEAT_CAP = int(os.environ.get("HARNESS_LOOP_REPEAT_CAP", "2"))
-DELEGATE_THRESHOLD = int(os.environ.get("HARNESS_DELEGATE_THRESHOLD", "8"))
-SWARM_GATE_READ_ALLOWANCE = int(os.environ.get("HARNESS_SWARM_GATE_READ_ALLOWANCE", "2"))
+LOOP_REPEAT_CAP = 2
+DELEGATE_THRESHOLD = 8
+SWARM_GATE_READ_ALLOWANCE = 2
 # How many full swarm-gate redirect messages to emit per turn before switching
 # to a short cached replay (stops broad-intent turns burning N unique SUPPRESSED
 # payloads on list_dir/search_files/grep before the model finally calls run_swarm).
-SWARM_GATE_FULL_REDIRECT_CAP = int(os.environ.get("HARNESS_SWARM_GATE_FULL_REDIRECT_CAP", "1"))
+SWARM_GATE_FULL_REDIRECT_CAP = 1
 # Literal default — never bake HARNESS_PILOT_TOOL_BUDGET at import time.
 # Ambient Marionette Settings (budget=0) would otherwise poison pytest hermeticity
 # after conftest delenv; read the env only inside _explicit_or_default_tool_budget.
@@ -99,11 +105,11 @@ EDIT_FIRST_BLOCKED_KINDS = frozenset({
 })
 # How many consecutive identical (normalized prose + action fingerprint) steps
 # may run before the send-loop stagnation governor ends the turn calmly.
-STAGNATION_STREAK_CAP = int(os.environ.get("HARNESS_STAGNATION_STREAK_CAP", "3"))
+STAGNATION_STREAK_CAP = 3
 LIVE_STAGNATION_STREAK_CAP = 10
 # How many keep-alive resume chains are allowed for the same normalized
 # failed/degraded objective before further pilot_resume events are suppressed.
-FAILED_OBJECTIVE_RESUME_CAP = int(os.environ.get("HARNESS_FAILED_OBJECTIVE_RESUME_CAP", "2"))
+FAILED_OBJECTIVE_RESUME_CAP = 2
 
 # Pilot tools that hand work to Puppetmaster workers. Hidden under
 # no_delegation / no worker route and counted against the swarm budget.
@@ -157,7 +163,6 @@ _EXPLORATION_COMMANDS = frozenset({
     "select-string",
     "gci",
 })
-_LEADING_SEGMENT_RE = re.compile(r"[;&|\n]")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 _BARE_DIR_PROBE_RE = re.compile(
@@ -167,16 +172,33 @@ _BARE_DIR_PROBE_RE = re.compile(
 
 # Local clipboard / handoff sinks — not codebase exploration. ``echo hello``
 # stays an exploration probe; ``echo … | pbcopy`` is a handoff.
-_CLIPBOARD_SINK_RE = re.compile(
-    r"(?:"
-    r"\bpbcopy\b|\bpbpaste\b|"
-    r"\bclip\.exe\b|(?:^|[\s|&;])clip(?:\s|$)|"
-    r"\bwl-copy\b|\bwl-paste\b|"
-    r"\bxclip\b|\bxsel\b|"
-    r"Set-Clipboard|Get-Clipboard"
-    r")",
-    re.IGNORECASE,
+_CLIPBOARD_COMMANDS = frozenset({
+    "pbcopy", "pbpaste", "clip", "wl-copy", "wl-paste", "xclip", "xsel",
+    "set-clipboard", "get-clipboard",
+})
+# Their arguments can hold a command line.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
+# The options with a value: "bash -euo pipefail -c TEXT", "powershell -ExecutionPolicy Bypass TEXT".
+_SHELL_VALUED_RE = re.compile(r"[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file)")
+# The name of each option of PowerShell with a value, and its short form (CommandLineParameterParser.cs).
+_POWERSHELL_VALUED = (
+    ("version", "v"), ("configurationfile", "configurationfile"), ("configurationname", "config"),
+    ("custompipename", "cus"), ("windowstyle", "w"), ("outputformat", "o"), ("of", "o"), ("inputformat", "inp"),
+    ("if", "if"), ("executionpolicy", "ex"), ("ep", "ep"), ("encodedcommand", "e"), ("ec", "e"),
+    ("encodedarguments", "encodeda"), ("ea", "ea"), ("settingsfile", "settings"), ("workingdirectory", "wo"),
+    ("wd", "wd"), ("token", "to"), ("utctimestamp", "utc"), ("psconsolefile", "psc"),
 )
+_POWERSHELL_PLAIN = (
+    ("help", "h"), ("?", "?"), ("login", "l"), ("noexit", "noe"), ("noprofile", "nop"), ("nologo", "nol"),
+    ("noninteractive", "noni"), ("interactive", "i"), ("noprofileloadtime", "noprofileloadtime"), ("sta", "sta"),
+    ("mta", "mta"),
+)
+# The options of fish (fish.rs).
+_FISH_SHORT = "hPilNnvc:C:p:d:f:D:o:"
+_FISH_LONG = ["command=", "init-command=", "features=", "debug=", "debug-output=", "debug-stack-frames=", "interactive",
+              "login", "no-config", "no-execute", "print-rusage-self", "print-debug-categories", "profile=",
+              "profile-startup=", "private", "help", "version"]
+_REDIRECT_RE = re.compile(r"(?:&>|[<>](?!\())[<>&|]*[ \t]*")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
 # plumbing-only swarm is not kernel recovery (that stays on the thrash path).
@@ -621,7 +643,10 @@ def workspace_source_stats(repo_path: str) -> tuple[int, int]:
             for name in filenames:
                 path = os.path.join(dirpath, name)
                 ext = os.path.splitext(name)[1].lower()
-                if ext in _TINY_BINARY_EXTENSIONS:
+                if ext in _TINY_BINARY_EXTENSIONS or is_database_name(name):
+                    continue
+                # An open of a named pipe waits for a writer, for ever.
+                if not os.path.isfile(path):
                     continue
                 if ext and ext not in _TINY_SOURCE_EXTENSIONS:
                     # Unknown extension: only count if it looks like text.
@@ -662,7 +687,8 @@ def _file_looks_like_text(path: str) -> bool:
     if b"\x00" in sample:
         return False
     try:
-        sample.decode("utf-8")
+        # The end of the sample can cut a character of a longer file in two.
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(sample) < 8192)
         return True
     except UnicodeDecodeError:
         return False
@@ -998,7 +1024,7 @@ def clear_session_pending_swarm_mandate(session: Any) -> None:
 
 
 def _norm_path(path: str) -> str:
-    p = (path or "").strip().replace("\\", "/")
+    p = str(path or "").strip().replace("\\", "/")
     while "//" in p:
         p = p.replace("//", "/")
     # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
@@ -1018,7 +1044,7 @@ def _norm_optional_int(value: Any) -> Any:
 
 
 def _norm_whitespace(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip())
+    return re.sub(r"\s+", " ", str(text or "").strip())
 
 
 def normalize_objective_key(goal: str) -> str:
@@ -1144,11 +1170,11 @@ def normalize_action_args(kind: str, act: Any) -> str:
             getattr(act, "path", "") or getattr(act, "repo", "")
             or args.get("workspace_root", "") or args.get("path", "") or ""
         )
-        payload["session_id"] = (args.get("session_id") or args.get("id") or "").strip()
+        payload["session_id"] = str(args.get("session_id") or args.get("id") or "").strip()
         payload["title"] = _norm_whitespace(args.get("title", "") or "")
     elif kind == "session_bank":
         payload["query"] = _norm_whitespace(getattr(act, "query", "") or args.get("query", "") or "")
-        payload["session_id"] = (args.get("session_id") or args.get("id") or "").strip()
+        payload["session_id"] = str(args.get("session_id") or args.get("id") or "").strip()
         payload["limit"] = _norm_optional_int(args.get("limit") if "limit" in args else getattr(act, "limit", None))
     elif kind == "run_command":
         # Exact text: spaces inside quotes make another command.
@@ -1264,23 +1290,136 @@ def normalize_action_args(kind: str, act: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
-def is_local_handoff_command(command: str) -> bool:
-    """True for clipboard copy/paste — local I/O, not codebase exploration."""
-    cmd = _norm_whitespace(command)
-    if not cmd:
-        return False
-    return bool(_CLIPBOARD_SINK_RE.search(cmd))
+def _shell_text(command: Any) -> str:
+    return str(command or "").replace("\r\n", "\n")
 
 
-def _leading_command_tokens(command: str) -> list[str]:
-    """First argv tokens of the first pipeline/simple command (ignore env assigns)."""
-    cmd = _norm_whitespace(command)
-    if not cmd:
+def _without_redirects(text: str) -> str:
+    """*text* of a simple command without 2>&1, >"a b.txt" or <<EOF."""
+    kept: list[str] = []
+    i = 0
+    while i < len(text):
+        redirect = _REDIRECT_RE.match(text, i)
+        end = i if redirect else max(i + 1, _item_end(text, i))
+        kept.append(text[i:end])
+        if redirect:
+            kept[:] = [re.sub(r"(?<!\S)\d+$", "", "".join(kept)), " "]  # The 2 of "2>".
+            end = redirect.end()
+            while end < len(text) and not text[end].isspace() and (
+                    text[end] not in "<>" or text.startswith(("<(", ">("), end)):
+                end = max(end + 1, _item_end(text, end))
+        i = end
+    return "".join(kept).strip()
+
+
+def _command_texts(command: str) -> list[str]:
+    """The text of each simple command, without its redirects: ">a.txt ls" and "ls>a.txt" are ls."""
+    return [_without_redirects(_command_text(text)) for text in _without_cases(command) if text.strip()]
+
+
+def _substitutions(text: str, quoted: bool = False, level: int = 0) -> list[str]:
+    """The inside of each `...`, $(...) and <(...) that the shell runs. In *quoted* text, such as a here-document,
+    a quote is a plain character."""
+    found: list[str] = []
+    in_quotes = quoted
+    i = 0
+    while i < len(text):
+        if text[i] == '"':
+            in_quotes, i = quoted or not in_quotes, i + 1
+            continue
+        end = _item_end(text, i, in_quotes)
+        arithmetic = _arithmetic_end(text, i + 3) if text.startswith("$((", i) else 0
+        if arithmetic or text.startswith("${", i):  # They can hold one: ${x:-$(pbpaste)}.
+            inner = text[i + (3 if arithmetic else 2):end - (2 if arithmetic else 1)]
+            found += _substitutions(inner, in_quotes or bool(arithmetic), level + 1) if level < 20 else []
+        elif end > i and text[i] in "`$<>" and text[i:i + 2] != "$'":
+            found.append(text[i + (1 if text[i] == "`" else 2):end - 1])
+        i = max(i + 1, end)
+    return found
+
+
+def _is_switch(key: str, *names: tuple[str, str]) -> bool:
+    """PowerShell reads each start of an option name that is as long as the short form."""
+    return any(name.startswith(key) and key.startswith(short) for name, short in names)
+
+
+def _powershell_script(args: list[str]) -> list[str]:
+    is_value = False
+    for i, arg in enumerate(args):
+        key = arg.lower().lstrip("-/")
+        if is_value:
+            is_value = False
+        elif not arg.startswith(("-", "/")):
+            return [" ".join(args[i:])]
+        elif _is_switch(key, ("command", "c"), ("commandwithargs", "commandwithargs"), ("cwa", "cwa")):
+            return [" ".join(args[i + 1:])]
+        elif _is_switch(key, ("file", "f")):
+            return []
+        elif _is_switch(key, *_POWERSHELL_VALUED):
+            is_value = True
+        elif not _is_switch(key, *_POWERSHELL_PLAIN):
+            # The first option that PowerShell does not know starts the text. "-Command:x" is one: it reads no ":".
+            return [" ".join(args[i:])]
+    return []
+
+
+def _fish_script(args: list[str]) -> list[str]:
+    try:  # fish runs the text of each "-c", and of each "-C" before it.
+        options, _ = getopt.getopt(args, _FISH_SHORT, _FISH_LONG)
+    except getopt.GetoptError:
         return []
-    segment = _LEADING_SEGMENT_RE.split(cmd, 1)[0].strip()
+    return [text for name, text in options if name in ("-c", "-C", "--command", "--init-command")]
+
+
+def _shell_script(program: str, args: list[str]) -> list[str]:
+    """The command text that a shell gets in its arguments: "bash -lc TEXT", "cmd /c TEXT". Not the arguments of a script."""
+    if program == "cmd":
+        return [" ".join(args[i + 1:]) for i, arg in enumerate(args) if arg.lower() in ("/c", "/k")][:1]
+    if program in ("powershell", "pwsh"):
+        return _powershell_script(args)
+    if program == "fish":
+        return _fish_script(args)
+    is_value = is_text = False
+    for i, arg in enumerate(args):
+        if is_value:
+            is_value = False
+        elif arg == "--":
+            return args[i + 1:i + 2] if is_text else []
+        elif not arg.startswith(("-", "+")):  # The text with "-c", else the file of a script.
+            return [arg] if is_text else []
+        else:
+            is_text = is_text or bool(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg))
+            is_value = bool(_SHELL_VALUED_RE.fullmatch(arg))
+    return []
+
+
+def is_local_handoff_command(command: str, level: int = 0) -> bool:
+    """True for clipboard copy/paste — local I/O, not codebase exploration."""
+    command = _shell_text(command)
+    bodies: list[str] = []
+    inner = [part for _, text in _split(command, bodies) for part in _substitutions(text)]
+    inner += [part for text in bodies for part in _substitutions(text, quoted=True)]
+    for text in _command_texts(command):
+        program, *args = _program_words(text) or [""]
+        if program.lower() in _CLIPBOARD_COMMANDS:
+            return True
+        if program.lower() == "eval":
+            inner.append(" ".join(args))
+        elif program.lower() in _SHELLS:
+            inner += _shell_script(program.lower(), args)
+    return level < 20 and any(is_local_handoff_command(part, level + 1) for part in inner)  # No real command is that deep.
+
+
+def _leading_command_tokens(words: list[str]) -> list[str]:
+    """The name of a simple command and its first argument, for git its verb."""
     tokens: list[str] = []
-    for raw in segment.split():
-        if _ENV_ASSIGN_RE.match(raw):
+    is_value = False
+    for raw in words:
+        if not tokens and _ENV_ASSIGN_RE.match(raw):
+            continue
+        raw = raw.replace('"', "").replace("'", "")
+        if tokens == ["git"] and (is_value or raw.startswith("-")):
+            is_value = not is_value and raw in _GIT_VALUED_OPTIONS
             continue
         name = raw.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
         if name.endswith(".exe"):
@@ -1291,15 +1430,8 @@ def _leading_command_tokens(command: str) -> list[str]:
     return tokens
 
 
-def is_exploration_command(command: str) -> bool:
-    cmd = _norm_whitespace(command)
-    if not cmd:
-        return False
-    if is_local_handoff_command(cmd):
-        return False
-    if _BARE_DIR_PROBE_RE.match(cmd):
-        return True
-    tokens = _leading_command_tokens(cmd)
+def _words_explore(words: list[str]) -> bool:
+    tokens = _leading_command_tokens(words)
     if not tokens:
         return False
     lead = tokens[0]
@@ -1308,6 +1440,18 @@ def is_exploration_command(command: str) -> bool:
     if lead == "git" and len(tokens) > 1 and tokens[1] == "grep":
         return True
     return lead in _EXPLORATION_COMMANDS
+
+
+def is_exploration_command(command: str) -> bool:
+    cmd = _norm_whitespace(command)
+    if not cmd:
+        return False
+    if is_local_handoff_command(command):
+        return False
+    if _BARE_DIR_PROBE_RE.match(cmd):
+        return True
+    commands = _command_texts(_shell_text(command))
+    return bool(commands) and _words_explore(_tokens(commands[0]))
 
 
 def is_puppetmaster_cli_command(command: str) -> bool:
@@ -1688,12 +1832,21 @@ def is_swarm_gate_blocked_exploration(state: TurnGuardState, kind: str, act: Any
         return False
 
     if kind == "read_file":
-        return state.read_file_count >= SWARM_GATE_READ_ALLOWANCE
+        return state.read_file_count >= _env_int_cap(
+            "HARNESS_SWARM_GATE_READ_ALLOWANCE", SWARM_GATE_READ_ALLOWANCE)
     if kind in ("list_dir", "search_files"):
         return True
     if kind == "run_command" and is_exploration_command(getattr(act, "command", "") or ""):
         return True
     return False
+
+
+def _loop_repeat_cap() -> int:
+    return _env_int_cap("HARNESS_LOOP_REPEAT_CAP", LOOP_REPEAT_CAP)
+
+
+def _delegate_threshold() -> int:
+    return _env_int_cap("HARNESS_DELEGATE_THRESHOLD", DELEGATE_THRESHOLD)
 
 
 def _loop_suppress_message(kind: str, repeat_count: int) -> str:
@@ -1702,12 +1855,12 @@ def _loop_suppress_message(kind: str, repeat_count: int) -> str:
         f"times this turn — change approach. The result will not change: it was "
         f"not executed again. Use the earlier result already in context, or try "
         f"something different (other arguments, another tool, search_codegraph, "
-        f"run_swarm/run_implement for broad work). Loop guard cap={LOOP_REPEAT_CAP}."
+        f"run_swarm/run_implement for broad work). Loop guard cap={_loop_repeat_cap()}."
     )
 
 
 def _loop_replay_message(cached: str, repeat_count: int) -> str:
-    final = repeat_count + 1 >= LOOP_REPEAT_CAP
+    final = repeat_count + 1 >= _loop_repeat_cap()
     note = " (the next identical call will be refused)" if final else ""
     return f"[cached repeat of identical call #{repeat_count + 1}{note}]\n{cached}"
 
@@ -1784,7 +1937,7 @@ def _swarm_gate_replay_message(
 def _delegate_suppress_message(kind: str, exploration_count: int) -> str:
     return (
         f"(SUPPRESSED: native exploration {kind} — {exploration_count} exploration call(s) "
-        f"already made this turn without delegating (threshold={DELEGATE_THRESHOLD}). "
+        f"already made this turn without delegating (threshold={_delegate_threshold()}). "
         f"Use search_codegraph for codebase structure, or dispatch run_swarm for broad "
         f"analysis / run_implement for multi-file edits instead of more grep/read/list "
         f"sweeps.)"
@@ -2224,7 +2377,7 @@ def check_loop_guard(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
     # turn (1 original + up to CAP-1 cached replays). The (CAP+1)th identical
     # call hard-suppresses with the existing error -- so the cap finally means
     # something (previously every repeat was suppressed immediately).
-    if prior >= LOOP_REPEAT_CAP:
+    if prior >= _loop_repeat_cap():
         return GuardVerdict(
             suppress=True,
             reason="loop",
@@ -2363,7 +2516,7 @@ def check_swarm_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
     # clear "stop exploring, call run_swarm now" signal. Further identical-class
     # suppressions reuse a short cached replay (loop-guard style) so broad-intent
     # turns cannot burn many unique SUPPRESSED payloads before dispatch.
-    if prior < SWARM_GATE_FULL_REDIRECT_CAP:
+    if prior < _env_int_cap("HARNESS_SWARM_GATE_FULL_REDIRECT_CAP", SWARM_GATE_FULL_REDIRECT_CAP):
         return GuardVerdict(
             suppress=True,
             reason="swarm_gate",
@@ -2392,10 +2545,13 @@ def check_delegate_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerd
     if not is_native_exploration(kind, act):
         return GuardVerdict(False)
 
+    if kind == "read_file" and _is_durable_recall_read(act, state):
+        return GuardVerdict(False)
+
     if state.delegation_seen or state.kernel_recovery:
         return GuardVerdict(False)
 
-    if state.exploration_count >= DELEGATE_THRESHOLD:
+    if state.exploration_count >= _delegate_threshold():
         return GuardVerdict(
             suppress=True,
             reason="delegate",
@@ -2552,7 +2708,8 @@ def record_action_execution(state: TurnGuardState, kind: str, act: Any) -> None:
         state.run_command_epochs[key] = state.run_command_context_epoch
     state.execution_counts[key] = state.execution_counts.get(key, 0) + 1
 
-    if kind in SWARM_DISPATCH_KINDS:
+    # One worker is not the swarm that the user asked for by name.
+    if kind in SWARM_DISPATCH_KINDS and not (state.explicit_swarm and kind == "run_implement"):
         state.swarm_dispatched = True
 
     if kind in EDIT_FIRST_WRITE_KINDS:

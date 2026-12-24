@@ -76,30 +76,9 @@ def _slugify(text: str, maxlen: int = 80) -> str:
 
 def _extract_json(text: str) -> Optional[dict]:
     """Pull the first balanced JSON object out of a model response."""
-    if not text:
-        return None
-    # strip code fences if present
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    candidate = fenced.group(1) if fenced else None
-    if candidate is None:
-        start = text.find("{")
-        if start < 0:
-            return None
-        depth = 0
-        for i in range(start, len(text)):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    candidate = text[start:i + 1]
-                    break
-    if not candidate:
-        return None
-    try:
-        return json.loads(candidate)
-    except Exception:
-        return None
+    from .pilot import _extract_json_object
+
+    return _extract_json_object(text or "")
 
 
 def prepare_pages(
@@ -151,9 +130,9 @@ def prepare_pages(
     for p in raw_pages[:max_pages]:
         if not isinstance(p, dict):
             continue
-        kind = (p.get("kind") or "").strip().lower()
-        title = (p.get("title") or "").strip()
-        body = (p.get("body") or "").strip()
+        kind, title, body = (
+            value.strip() if isinstance(value, str) else "" for value in map(p.get, ("kind", "title", "body")))
+        kind = kind.lower()
         if kind not in _VALID_KINDS or not title or not body:
             continue
         slug = _slugify(title)

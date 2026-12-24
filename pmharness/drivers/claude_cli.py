@@ -15,13 +15,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from .abort import RequestAborted, attach
+from .abort import RequestAborted
 from .base import SYSTEM_PROMPT, DriverResponse
+from .cli_process import current_turn_text, end_tree, group_kwargs, owned
 from .metering import metered
 
 DEFAULT_CLAUDE_CLI_MODELS = (
@@ -94,6 +94,17 @@ def subscription_child_env(base: Optional[dict] = None) -> dict:
     return env
 
 
+def _child_env() -> dict:
+    """The environment of the program: no key of Marionette, only its own sign-in."""
+    from harness.child_env import model_child_env
+
+    env = subscription_child_env(model_child_env())
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    return env
+
+
 def resolve_permission_mode(*, plan: bool = False, explicit: str | None = None) -> str:
     env = (os.environ.get("HARNESS_CLAUDE_CLI_PERMISSION") or "").strip()
     if env:
@@ -105,6 +116,15 @@ def resolve_permission_mode(*, plan: bool = False, explicit: str | None = None) 
     return "plan" if plan else "acceptEdits"
 
 
+def _message_text(msg: dict) -> str:
+    content = msg.get("content")
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        ).strip()
+    return str(content or "").strip()
+
+
 def _messages_to_prompt(messages: list, system: str | None) -> str:
     chunks: List[str] = []
     kernel = (system or "").strip() or _KERNEL_SYSTEM
@@ -113,15 +133,7 @@ def _messages_to_prompt(messages: list, system: str | None) -> str:
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "user")
-        content = msg.get("content")
-        if isinstance(content, list):
-            text = " ".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict)
-            ).strip()
-        else:
-            text = str(content or "").strip()
+        text = _message_text(msg)
         if not text:
             continue
         if role == "system":
@@ -129,24 +141,6 @@ def _messages_to_prompt(messages: list, system: str | None) -> str:
             continue
         chunks.append(f"{role.upper()}: {text}")
     return "\n\n".join(chunks).strip()
-
-
-def _current_turn_prompt(messages: list) -> str:
-    for msg in reversed(messages or []):
-        if not isinstance(msg, dict) or msg.get("role") != "user":
-            continue
-        content = msg.get("content")
-        if isinstance(content, list):
-            text = " ".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict)
-            ).strip()
-        else:
-            text = str(content or "").strip()
-        if text:
-            return text
-    return ""
 
 
 def _text_from_content(content: Any) -> str:
@@ -168,7 +162,8 @@ def consume_stream_json(
 ) -> Dict[str, Any]:
     """Parse Claude Code ``stream-json`` NDJSON into a DriverResponse-shaped dict."""
     text_parts: List[str] = []
-    streamed = ""
+    message_id = ""
+    message_text = ""
     session_id = ""
     model = ""
     usage: Dict[str, Any] = {}
@@ -195,16 +190,15 @@ def consume_stream_json(
                 chunk = _text_from_content(message.get("content"))
                 if not model:
                     model = str(message.get("model") or "").strip()
+                new_id = str(message.get("id") or "")
+                if not new_id or new_id != message_id:
+                    message_id, message_text = new_id, ""
             if chunk:
-                if streamed and chunk.startswith(streamed):
-                    addition = chunk[len(streamed):]
-                elif streamed and streamed.endswith(chunk):
-                    addition = ""
-                else:
-                    addition = chunk
+                # Only the same message can come again, with the same text or more.
+                addition = chunk[len(message_text):] if chunk.startswith(message_text) else chunk
                 if addition and on_delta:
                     on_delta(addition)
-                streamed += addition
+                message_text += addition
                 text_parts.append(addition)
             continue
         if kind == "result":
@@ -218,7 +212,7 @@ def consume_stream_json(
             if event.get("is_error") or str(event.get("subtype") or "") == "error":
                 error = result_text or str(event.get("errors") or "claude result error")
             continue
-    text = "".join(text_parts).strip() or streamed.strip()
+    text = "".join(text_parts).strip()
     tokens_in = 0
     tokens_out = 0
     try:
@@ -324,7 +318,7 @@ class ClaudeCliDriver:
         if harness_sid and harness_sid == self._harness_session_id:
             resume = self._native_session_id
         if resume:
-            prompt = _current_turn_prompt(messages)
+            prompt = current_turn_text(messages, _message_text)
         else:
             prompt = _messages_to_prompt(messages, system)
         try:
@@ -340,13 +334,12 @@ class ClaudeCliDriver:
             "stderr": subprocess.PIPE,
             "stdin": subprocess.PIPE,
             "cwd": workspace or self.cwd or None,
-            "env": subscription_child_env(),
+            "env": _child_env(),
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        popen_kwargs.update(group_kwargs())
         try:
             proc = subprocess.Popen(cmd, **popen_kwargs)
         except OSError as e:
@@ -355,33 +348,33 @@ class ClaudeCliDriver:
                 latency_ms=(time.time() - t0) * 1000.0,
             )
         try:
-            detach = attach(proc.kill)
+            with owned(proc):
+                stdout, stderr = proc.communicate(prompt, timeout=self.timeout)
         except RequestAborted as e:
             proc.communicate()
             return DriverResponse(
                 text="", model=self.name, error=str(e),
                 latency_ms=(time.time() - t0) * 1000.0,
             )
-        try:
-            stdout, stderr = proc.communicate(prompt, timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
+            end_tree(proc)
+            stdout, _ = proc.communicate()
             return DriverResponse(
-                text="", model=self.name,
+                text=str(consume_stream_json((stdout or "").split("\n"), on_delta=on_delta).get("text") or ""),
+                model=self.name,
                 error=f"claude timed out after {self.timeout}s",
                 latency_ms=(time.time() - t0) * 1000.0,
             )
-        finally:
-            detach()
         parsed = consume_stream_json(
-            (stdout or "").splitlines(),
+            (stdout or "").split("\n"),  # splitlines also cuts at U+2028, which JSON leaves in a text.
             on_delta=on_delta,
         )
         err = parsed.get("error")
-        if proc.returncode not in (0, None) and not err and not parsed.get("text"):
+        if proc.returncode not in (0, None) and not err:
             err = (stderr or "").strip() or f"claude exited with code {proc.returncode}"
         native = str(parsed.get("session_id") or "").strip()
+        if err and resume:
+            self._native_session_id = None  # Its own copy can be gone. The next turn sends the whole talk.
         if harness_sid and native and not err:
             self._harness_session_id = harness_sid
             self._native_session_id = native

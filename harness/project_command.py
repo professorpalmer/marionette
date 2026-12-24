@@ -8,6 +8,7 @@ from typing import Optional
 
 from . import command_policy
 from .child_env import model_child_env
+from .secret_vault import mask_secret_values
 
 
 def run_project_command(
@@ -32,7 +33,7 @@ def run_project_command(
             try:
                 output, _ = proc.communicate(timeout=0.1)
                 stopped = cancel_event is not None and cancel_event.is_set() and proc.returncode != 0
-                return proc.returncode, output or "", "stopped" if stopped else "ok"
+                return proc.returncode, mask_secret_values(output or ""), "stopped" if stopped else "ok"
             except subprocess.TimeoutExpired:
                 stopped = cancel_event is not None and cancel_event.is_set()
                 if not stopped and time.monotonic() < deadline:
@@ -45,6 +46,6 @@ def run_project_command(
                 output = late.output or ""
                 if isinstance(output, bytes):
                     output = output.decode("utf-8", errors="replace")
-            return None, output or "", "stopped" if stopped else "timeout"
+            return None, mask_secret_values(output or ""), "stopped" if stopped else "timeout"
     finally:
         command_policy.unregister_owned_command_proc(cancel_event, proc)

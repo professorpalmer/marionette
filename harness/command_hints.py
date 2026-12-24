@@ -19,9 +19,9 @@ Design rules, in the order they matter:
 from __future__ import annotations
 
 import re
-from typing import Callable, Optional
+from typing import Iterator, Callable, Optional
 
-from .exec_report import _ENV_ASSIGN, _WRAPPERS, _case_body, _item_end, _segments, _skip_wrapper, _split, _tokens
+from .exec_report import _ENV_ASSIGN, _WRAPPERS, _arithmetic_end, _case_body, _item_end, _segments, _skip_wrapper, _split, _tokens
 from .exec_report import _program as _program_name
 
 # Error headers appear early; scanning further only adds false positives.
@@ -49,11 +49,12 @@ _GIT_ANSWERS = frozenset({"check-ignore", "grep"})
 _GIT_QUIET_ANSWERS = frozenset({
     "diff", "diff-files", "diff-index", "diff-tree", "rev-parse", "show-ref", "symbolic-ref",
 })
-_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"})
+_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+                                 "--attr-source"})
 
 
 # The words that open or continue a block, and "f()", stand before a command. The words that close one are no command.
-_BEFORE_COMMAND = re.compile(r"(?:\s+|\(|[\w.-]+\s*\(\s*\)|function\s+[\w.-]+(?=[\s(])|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
+_BEFORE_COMMAND = re.compile(r"(?:\s+|\(|[\w.-]+\s*\(\s*\)|function\s+[\w.-]+(?:\s*\(\s*\))?(?=[\s({])|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
 _CASE_PATTERN = re.compile(r"""\s*\(?(?:[^()'"\\]|'[^']*'|"[^"]*"|\\.)*\)""", re.S)
 _BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 
@@ -70,7 +71,11 @@ def _in_group(text: str) -> str:
 
 
 def _command_text(segment: str) -> str:
-    return _in_group(segment[_BEFORE_COMMAND.match(segment).end():])
+    start = _BEFORE_COMMAND.match(segment).end()
+    sums = segment.find("((", 0, start)
+    if sums >= 0 and _arithmetic_end(segment, sums + 2):
+        start = sums  # "((n + 1))" is a sum, not a command in two groups.
+    return _in_group(segment[start:])
 
 
 def _words(segment: str) -> list[str]:
@@ -102,14 +107,13 @@ def _program(segment: str) -> str:
     return next(iter(_words(segment)), "")
 
 
-def _last_words(command: str) -> list[str]:
-    """The words of the command that sets the exit status: the last one, also inside a group, an if or a loop."""
-    found: list[str] = []
+def _without_cases(command: str) -> Iterator[str]:
+    """The text of each simple command, with no "case x in" and no pattern before it."""
     cases = 0
     pattern_next = False  # After "case $x in" and after ";;" stands a pattern: "a|b) grep y" or "(b) grep y".
     last = ("", "")
     head = ""  # A "case WORD" whose "in" is on a later line.
-    for before, text in _split(command or ""):
+    for before, text in _split(command):
         # ";;", ";&" and ";;&" end a branch: an empty command between two separators.
         pattern_next = pattern_next or (cases > 0 and last == (";", "") and before in (";", "&"))
         last = (before, text)
@@ -130,11 +134,19 @@ def _last_words(command: str) -> list[str]:
             cases += 1
             pattern_next = True
             text = text[start:]
-        words = _words(text)
-        if words[:1] == ["esac"]:
+        if _words(text)[:1] == ["esac"]:
             cases -= 1
             pattern_next = False
-        elif words and words[0] not in _BLOCK_ENDS:
+        else:
+            yield text
+
+
+def _last_words(command: str) -> list[str]:
+    """The words of the command that sets the exit status: the last one, also inside a group, an if or a loop."""
+    found: list[str] = []
+    for text in _without_cases(command or ""):
+        words = _words(text)
+        if words and words[0] not in _BLOCK_ENDS:
             found = words
     return found
 

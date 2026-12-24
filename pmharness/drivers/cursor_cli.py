@@ -15,11 +15,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from .abort import RequestAborted
 from .base import SYSTEM_PROMPT, DriverResponse
+from .cli_process import current_turn_text, end_tree, group_kwargs, owned
 from .cursor_identity import (
     IDENTITY_MISMATCH,
     cursor_identity_mismatch_message,
@@ -32,6 +35,8 @@ from .metering import metered
 # temp file when the packed transcript exceeds this budget — never blanket
 # on win32 (that made every turn a "read this huge file" tool chase).
 _SAFE_ARGV_PROMPT_MAX = 18_000
+# Room for the note about the spill file beside the message.
+_INLINE_MESSAGE_MAX = 16_000
 _VERSION_DIR_RE = re.compile(
     r"^\d{4}\.\d{1,2}\.\d{1,2}(-\d{2}-\d{2}-\d{2})?-[a-f0-9]+$"
 )
@@ -117,7 +122,8 @@ swarm/audit succeeded when you only have routing/verification plumbing and
 no FINDING/RISK/DECISION content.
 
 Your user message is already in this prompt. Never treat OS temp files
-(pmh-cursor-cli-*.txt or similar) as codebase tasks — do not read/grep them.
+(pmh-cursor-cli-*.txt or similar) as codebase tasks — do not read/grep them,
+except the one file this prompt names for the rest of a long message.
 """
 
 
@@ -127,8 +133,20 @@ def _agent_child_env() -> dict:
     Cursor Agent Shell tools inherit this env. Without the harness venv first,
     ``python -m puppetmaster swarm`` resolves to a stale system install that
     predates the ``swarm`` verb (invalid choice) and the pilot thrash-loops.
+
+    The Agent CLI gets its own key and no other credential of Marionette.
+    ``HARNESS_CHILD_ENV_PASS`` keeps more names.
     """
-    env = dict(os.environ)
+    from harness.child_env import model_child_env
+
+    env = model_child_env()
+    # Settings may store a pasted Cursor key on CURSOR_CLI_LOGIN (dummy name).
+    # The Agent CLI only reads CURSOR_API_KEY / `agent login` — forward it.
+    login = (os.environ.get("CURSOR_CLI_LOGIN") or "").strip()
+    key = (os.environ.get("CURSOR_API_KEY") or "").strip() or (
+        "" if _cursor_cli_login_is_sentinel(login) else login)
+    if key:
+        env["CURSOR_API_KEY"] = key
     # The folder of the venv python, not of the interpreter that its symlink
     # points to: only the venv folder has the harness packages and scripts.
     scripts = os.path.dirname(os.path.abspath(sys.executable))
@@ -147,12 +165,6 @@ def _agent_child_env() -> dict:
     # (prompt-only bans are not enough — Agent calls MCP directly). Shell swarm
     # + cli_job_merge remain the trackable path. Puppetmaster reads this flag.
     env["MARIONETTE_TRACKABLE_SWARMS"] = "1"
-    # Settings may store a pasted Cursor key on CURSOR_CLI_LOGIN (dummy name).
-    # The Agent CLI only reads CURSOR_API_KEY / `agent login` — forward it.
-    if not (env.get("CURSOR_API_KEY") or "").strip():
-        extra = (env.get("CURSOR_CLI_LOGIN") or "").strip()
-        if extra and not _cursor_cli_login_is_sentinel(extra):
-            env["CURSOR_API_KEY"] = extra
     return env
 
 
@@ -287,23 +299,13 @@ def resolve_agent_exec(binary: Optional[str] = None) -> List[str]:
     return [str(p)]
 
 
-def _latest_user_utterance(prompt: str) -> str:
-    """Best-effort last ``User:`` block from a packed transcript."""
-    marker = "\nUser:\n"
-    idx = prompt.rfind(marker)
-    if idx >= 0:
-        return prompt[idx + len(marker) :].strip()
-    if prompt.startswith("User:\n"):
-        return prompt[len("User:\n") :].strip()
-    return prompt.strip()
-
-
-def _prompt_via_temp_file(prompt: str) -> Tuple[str, Optional[str]]:
+def _prompt_via_temp_file(prompt: str, message: str) -> Tuple[str, Optional[str]]:
     """Spill oversized transcript to a UTF-8 temp file; keep the ask on argv.
 
-    Argv carries the latest user utterance plus a hard rule: do not tool-read
+    Argv carries the whole user *message* plus a hard rule: do not tool-read
     the spill file. Asking the model to "read the UTF-8 file" made Cursor Agent
-    grep/chunk its own prompt for 40s on trivial questions.
+    grep/chunk its own prompt for 40s on trivial questions. Only a message that
+    does not fit on argv is read from the file: its end would be lost.
     """
     fd, path = tempfile.mkstemp(prefix="pmh-cursor-cli-", suffix=".txt")
     try:
@@ -317,12 +319,16 @@ def _prompt_via_temp_file(prompt: str) -> Tuple[str, Optional[str]]:
         raise
     # Forward slashes avoid quoting pain on Windows argv.
     path_arg = path.replace("\\", "/")
-    latest = _latest_user_utterance(prompt)
-    # Cap inline ask so argv stays well under CreateProcess limits.
-    if len(latest) > 4_000:
-        latest = latest[:4_000] + "\n…[truncated]"
+    if len(message) > _INLINE_MESSAGE_MAX:
+        return (
+            f"{message[:4_000]}\n…[continued in the file]\n\n"
+            f"[Marionette] The user message above is only the start: the whole "
+            f"message does not fit on a command line. It is the last part of "
+            f"{path_arg} (UTF-8). Read that file to its end first, then answer "
+            f"the whole message. Do not modify or delete the file."
+        ), path
     pointer = (
-        f"{latest}\n\n"
+        f"{message}\n\n"
         f"[Marionette] Prior system+transcript for this turn is already written "
         f"to {path_arg} (UTF-8). Answer the user message above immediately. "
         f"Do NOT use read/grep/search/shell tools on that path — it is not a "
@@ -766,44 +772,64 @@ def _cursor_usage_reports_cache_write(usage: Any) -> bool:
     return False
 
 
+# First line of the CodeGraph and Wiki text that the send loop puts in the system prompt.
+_INJECTED_BODY = ("Shared CodeGraph context for this task:", "### Wiki grounding (auto-injected)")
+# What the send loop can put after it. "PRODUCT WORKERS:" is always there.
+_AFTER_INJECTED_BODY = (
+    "WIKI HAS ALREADY BEEN QUERIED",
+    "COMPACTION VAULT HAS ALREADY BEEN QUERIED",
+    "## Connected MCP tools",
+    "output budget for this turn:",
+    "[system-reminder]",
+    "PILOT IDENTITY",
+    "PRODUCT WORKERS:",
+)
+
+
 def _system_for_cursor_agent(system: Optional[str]) -> str:
     """Kernel system + CodeGraph/Wiki / cache-matrix fair-protocol blocks.
 
     Strips arbitrary pilot skills/noise while preserving kernel behavior and
     the dedicated cache-matrix stable prefix + tool-manifest blocks.
     """
-    parts: list[str] = [_CURSOR_CLI_KERNEL_SYSTEM.strip()]
+    kernel = _CURSOR_CLI_KERNEL_SYSTEM.strip()
     if not system:
-        return parts[0]
+        return kernel
+    parts: list[str] = []
+    in_body = False
     for block in str(system).split("\n\n"):
         b = block.strip()
         if not b:
             continue
+        if in_body and not b.startswith(_AFTER_INJECTED_BODY):
+            # A blank line in source or in a note does not end the body.
+            parts[-1] += "\n\n" + block.rstrip()
+            continue
+        in_body = b.startswith(_INJECTED_BODY)
         head = b[:120].upper()
         if (
-            head.startswith("CODEGRAPH HAS ALREADY")
+            in_body
+            or head.startswith("CODEGRAPH HAS ALREADY")
             or head.startswith("WIKI HAS ALREADY")
             or "CODEGRAPH CONTEXT" in head
             or b.lstrip().startswith("## CodeGraph")
             or b.lstrip().startswith("## Wiki")
             or _is_cache_matrix_system_block(b)
         ):
-            if len(b) > 8_000:
-                b = b[:8_000] + "\n…[truncated]"
             parts.append(b)
-    return "\n\n".join(parts)
+    return "\n\n".join([kernel] + [
+        part if len(part) <= 8_000 else part[:8_000] + "\n…[truncated]" for part in parts
+    ])
 
 
 def _is_poison_history_message(role: str, text: str) -> bool:
     """Drop tool-result / invalid-tool spam so it does not re-enter the prompt."""
     if role in ("tool", "function"):
         return True
-    lower = text.lower()
-    if "invalid tool call" in lower:
-        return True
-    if "unknown native tool name" in lower:
-        return True
-    return False
+    # The result of a text-protocol call is a user row. An ordinary message of
+    # any role can hold the same words.
+    return (text.startswith("INVALID TOOL CALL")
+            and "Host guidance: This tool call failed." in text)
 
 
 def _messages_to_prompt(
@@ -834,10 +860,13 @@ def _messages_to_prompt(
         normalized.append((role, text))
 
     if lean and normalized:
-        latest_role, latest_text = normalized[-1]
-        kept: list[tuple[str, str]] = [(latest_role, latest_text)]
+        # The current turn stays whole: it can be more than one user message.
+        start = len(normalized) - 1
+        while start and normalized[start][0] == normalized[start - 1][0] == "user":
+            start -= 1
+        kept: list[tuple[str, str]] = normalized[start:][::-1]
         budget = _ASK_HISTORY_CHAR_BUDGET
-        for role, text in reversed(normalized[:-1]):
+        for role, text in reversed(normalized[:start]):
             if budget <= 0:
                 break
             if len(text) > budget:
@@ -860,20 +889,14 @@ def _current_turn_prompt(messages: list) -> str:
     cache/usage comparisons. Empty or unexpected message shapes return a
     safe placeholder — never raise.
     """
+    def text_of(msg: dict) -> str:
+        text = _message_text(msg)
+        return "" if _is_poison_history_message("user", text) else text
+
     try:
-        for msg in reversed(messages or []):
-            if not isinstance(msg, dict):
-                continue
-            role = str(msg.get("role") or "user")
-            if role != "user":
-                continue
-            text = _message_text(msg).strip()
-            if not text or _is_poison_history_message(role, text):
-                continue
-            return text
+        return current_turn_text(messages, text_of) or "hello"
     except Exception:
         return "hello"
-    return "hello"
 
 
 # Markers Cursor Agent / our wrappers emit when --resume cannot bind a chat.
@@ -937,6 +960,16 @@ def _cursor_cli_success_terminal_meta(parsed: dict) -> dict:
     if last:
         out["last_provider_event"] = last
     return out
+
+
+def _read_stderr(stream: Any, head: List[str]) -> None:
+    """Read *stream* to its end and keep the first 500 characters in *head*."""
+    try:
+        head.append(stream.read(500))
+        while stream.read(65536):
+            pass
+    except (OSError, ValueError):
+        pass
 
 
 @metered
@@ -1113,9 +1146,12 @@ class CursorCliDriver:
         try:
             argv_prompt = prompt
             if use_file:
-                argv_prompt, prompt_file = _prompt_via_temp_file(prompt)
+                argv_prompt, prompt_file = _prompt_via_temp_file(
+                    prompt, _current_turn_prompt(messages))
             cmd = self._build_cmd(argv_prompt, resume_chat_id=resume_chat_id)
         except RuntimeError as e:
+            if prompt_file:
+                os.unlink(prompt_file)
             return DriverResponse(
                 text="", model=self.name, error=str(e),
                 latency_ms=(time.time() - t0) * 1000.0,
@@ -1137,13 +1173,12 @@ class CursorCliDriver:
             "encoding": "utf-8",
             "errors": "replace",
         }
-        if sys.platform == "win32":
-            # Hide the top-level `agent` console. CREATE_NO_WINDOW does NOT
-            # propagate to Cursor Agent's Node grandchildren (MCP servers the
-            # agent spawns). Those flashes require upstream Cursor to pass
-            # windowsHide / CREATE_NO_WINDOW when launching MCP children —
-            # Marionette cannot fix that from Python alone.
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # On Windows this hides the top-level `agent` console. CREATE_NO_WINDOW
+        # does NOT propagate to Cursor Agent's Node grandchildren (MCP servers
+        # the agent spawns). Those flashes require upstream Cursor to pass
+        # windowsHide / CREATE_NO_WINDOW when launching MCP children —
+        # Marionette cannot fix that from Python alone.
+        popen_kwargs.update(group_kwargs())
 
         # Leave the composer on the thinking spinner until real model/tool
         # events arrive — no synthetic "cold start" status chrome.
@@ -1161,19 +1196,34 @@ class CursorCliDriver:
                 latency_ms=(time.time() - t0) * 1000.0,
             )
 
+        timed_out = threading.Event()
+
+        def time_out() -> None:
+            timed_out.set()
+            end_tree(proc)
+
+        timer = threading.Timer(self.timeout, time_out)
+        timer.daemon = True
+        # Read beside stdout: a full pipe would stop the program for ever.
+        stderr_head: List[str] = []
+        stderr_reader = threading.Thread(
+            target=_read_stderr, args=(proc.stderr, stderr_head), daemon=True)
         try:
-            assert proc.stdout is not None
-            parsed = consume_stream_json(
-                proc.stdout,
-                on_delta=on_delta,
-                on_reasoning_delta=on_reasoning_delta,
-                on_tool_hint=on_tool_hint,
-                expect_partial=True,
-            )
-            try:
-                proc.wait(timeout=self.timeout)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            timer.start()
+            stderr_reader.start()
+            with owned(proc):
+                parsed = consume_stream_json(
+                    proc.stdout,
+                    on_delta=on_delta,
+                    on_reasoning_delta=on_reasoning_delta,
+                    on_tool_hint=on_tool_hint,
+                    expect_partial=True,
+                )
+                try:
+                    proc.wait(timeout=self.timeout)
+                except subprocess.TimeoutExpired:
+                    time_out()
+            if timed_out.is_set():
                 return DriverResponse(
                     text=parsed.get("text") or "",
                     model=self.name,
@@ -1192,12 +1242,9 @@ class CursorCliDriver:
                     },
                 )
 
-            stderr = ""
-            if proc.stderr is not None:
-                try:
-                    stderr = proc.stderr.read()[:500]
-                except Exception:
-                    stderr = ""
+            # A child that outlives the program can hold the pipe open.
+            stderr_reader.join(timeout=2)
+            stderr = "".join(stderr_head)
 
             latency = (time.time() - t0) * 1000.0
             from .token_usage import attach_modality_fields, coerce_token_usage_record
@@ -1208,7 +1255,7 @@ class CursorCliDriver:
             )
 
             err = parsed.get("error")
-            if proc.returncode not in (0, None) and not err and not parsed.get("text"):
+            if proc.returncode not in (0, None) and not err:
                 err = stderr.strip() or f"agent exited with code {proc.returncode}"
 
             # Resume/session failures must not silently become a fresh chat
@@ -1309,7 +1356,15 @@ class CursorCliDriver:
                 error=err,
                 meta=meta,
             )
+        except RequestAborted as e:
+            return DriverResponse(
+                text="", model=self.name, error=str(e),
+                latency_ms=(time.time() - t0) * 1000.0,
+            )
         finally:
+            timer.cancel()
+            if proc.returncode is None:
+                end_tree(proc)
             if prompt_file:
                 try:
                     os.unlink(prompt_file)

@@ -29,6 +29,8 @@ from typing import Optional, Any, List
 from . import seal
 from .job_scoping import cwd_under_repo, _norm_path
 from .paths import same_workspace_path
+from .secure_files import keep_unreadable
+from .text_clean import without_non_finite
 
 # Cap bytes read from a transcript when building list previews (OMP-style
 # cheap listing — avoid hydrating multi-MB histories for the sidebar).
@@ -219,9 +221,14 @@ class SessionStore:
     def _load(self) -> None:
         if os.path.exists(self.path):
             try:
-                with open(self.path, encoding="utf-8") as f:
-                    data = json.load(f)
-                self._sessions = data.get("sessions", [])
+                # The next save writes the whole file. A damaged one stays beside it as a copy.
+                keep_unreadable(self.path)
+                with open(self.path, encoding="utf-8-sig") as f:
+                    data = without_non_finite(json.load(f))
+                self._sessions = [
+                    row for row in data.get("sessions") or []
+                    if isinstance(row, dict) and row.get("id")
+                ]
                 self._active = data.get("active")
             except Exception:
                 self._sessions, self._active = [], None
@@ -867,6 +874,19 @@ class SessionStore:
                     "estimated_cost_usd": float(s.get("estimated_cost_usd", 0.0) or 0.0),
                 }
             return None
+
+    def undo_relocate(self, before: dict) -> None:
+        """Put the place and title of a session back. *before* is its old row."""
+        with self._lock:
+            for s in self._sessions:
+                if s["id"] != before["id"]:
+                    continue
+                for key in ("workspace_root", "repo", "branch", "title"):
+                    if key in before:
+                        s[key] = before[key]
+                    else:
+                        s.pop(key, None)
+                self._save(immediate=True)
 
     def list_bank(
         self,

@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict, Optional
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
 
 XAI_OAUTH_ISSUER = "https://auth.x.ai"
@@ -40,15 +40,17 @@ def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tupl
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        # An odd 200 reply can hold a token, so the error does not show it.
+        payload = {"error": "the reply is not a JSON object" if status == 200 else raw[:300]}
+    return status, payload
 
 
 def _token_endpoint() -> str:
@@ -138,13 +140,8 @@ def poll_xai_device_login(session_id: str) -> Dict[str, Any]:
         },
     )
     if status == 200 and payload.get("access_token"):
-        expires_in = payload.get("expires_in")
-        expires_at_ms = None
-        if expires_in is not None:
-            try:
-                expires_at_ms = int(time.time() * 1000) + int(expires_in) * 1000
-            except (TypeError, ValueError):
-                expires_at_ms = None
+        lifetime = lifetime_seconds(payload.get("expires_in"))
+        expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
         entry = add_oauth_entry(
             "xai-oauth",
             access_token=str(payload["access_token"]),

@@ -28,6 +28,8 @@ from pmharness.drivers.cursor_cli import (
     resolve_agent_exec,
 )
 
+from .child_env import model_child_env
+
 _STATUS_TIMEOUT = 8
 _STATUS_CACHE_TTL = 30.0
 _status_lock = threading.Lock()
@@ -70,6 +72,15 @@ def _refresh_status_in_background() -> None:
     threading.Thread(target=run, name="cursor-cli-status", daemon=True).start()
 
 
+def _agent_env() -> Dict[str, str]:
+    """No token of Marionette and no key of another provider, only the Cursor key."""
+    env = model_child_env()
+    key = _cursor_cli_api_key()
+    if key:
+        env["CURSOR_API_KEY"] = key
+    return env
+
+
 def _run_agent(args: list[str], *, timeout: int = _STATUS_TIMEOUT) -> subprocess.CompletedProcess:
     no_keychain = keychain_missing_reason()
     if no_keychain:
@@ -87,6 +98,7 @@ def _run_agent(args: list[str], *, timeout: int = _STATUS_TIMEOUT) -> subprocess
         "errors": "replace",
         "timeout": timeout,
         "stdin": subprocess.DEVNULL,
+        "env": _agent_env(),
     }
     if sys.platform == "win32":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -409,10 +421,14 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
     launched = False
     launch_error = None
     try:
+        no_keychain = keychain_missing_reason()
+        if no_keychain:
+            raise FileNotFoundError(no_keychain)
         kwargs: Dict[str, Any] = {
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
             "stdin": subprocess.DEVNULL,
+            "env": _agent_env(),
         }
         if sys.platform == "win32":
             # Hide the agent console; browser OAuth still opens normally.
@@ -423,11 +439,11 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
         subprocess.Popen(cmd, **kwargs)
         launched = True
     except Exception as e:
-        launch_error = str(e)
+        launch_error = f"Could not start `agent login`: {e}. Run it in a terminal."
 
     ws = _resolve_workspace(workspace)
     return {
-        "ok": True,
+        "ok": launched,
         "launched": launched,
         "command": " ".join(cmd),
         "provider": "cursor-cli",
@@ -437,7 +453,7 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
             "Complete Sign-in in the browser window that opens, then wait — "
             "Marionette polls `agent status`, then trusts the open project for "
             "headless Agent CLI (Cursor account, not an API key pool)."
-        ),
+        ) if launched else launch_error,
         "error": launch_error,
         "poll_interval": 3,
         "expires_in": 900,
@@ -545,15 +561,11 @@ def list_models(*, live: bool = False) -> List[str]:
         # JSON array or {models: [...]} (if a future CLI supports it)
         try:
             data = json.loads(out)
-            if isinstance(data, list):
-                ids = [str(x.get("id") or x.get("name") or x) for x in data if x]
-                ids = _filter_cursor_cli_models(ids)
-                if ids:
-                    return ids
             if isinstance(data, dict):
-                models = data.get("models") or data.get("data") or []
+                data = data.get("models") or data.get("data")
+            if isinstance(data, list):
                 ids = []
-                for m in models:
+                for m in data:
                     if isinstance(m, dict):
                         mid = m.get("id") or m.get("name")
                         if mid:

@@ -53,7 +53,7 @@ from .pilot_tool_recovery import (
 from .display_rows import assistant_message_row, card_result
 from .local_models import local_send_stale_seconds
 from .send_image_prep import prepare_turn_images
-from .send_loop_actions import execute_turn_actions
+from .send_loop_actions import execute_turn_actions, refuse_unreadable_calls
 from .send_loop_dispatch import DISPATCH_ACTION_KINDS
 from .terminal_empty_recovery import (
     last_batch_had_error,
@@ -394,9 +394,12 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
 _CORRECTION_RE = re.compile(
     r"(?i)\bno,|(?<![\w-])(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)(?![\w-])"
 )
+_FAULT_NOUN = r"(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
+# A singular word counts only in a list that ends with "or": "no errors, fix the title" asks for work.
 _NOTHING_WRONG_RE = re.compile(
-    r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
-    r"(?:(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
+    r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?" + _FAULT_NOUN
+    + r"(?:(?:,\s*" + _FAULT_NOUN + r")*,?\s+(?:or|nor)\s+(?:no\s+)?" + _FAULT_NOUN
+    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
@@ -957,17 +960,6 @@ class SendLoopMixin:
                                     yield ConvEvent("wiki_prepared", w)
                             except Exception:
                                 pass
-                        # Autopilot keeps verify_cmd; quality gate only if opted in.
-                        try:
-                            from .quality_gate import maybe_run_quality_gates
-
-                            gate_result = maybe_run_quality_gates(
-                                self, auto_mode=True,
-                            )
-                            if gate_result is not None and gate_result.outcome != "disabled":
-                                yield ConvEvent("quality_gate", gate_result.event_data())
-                        except Exception:
-                            pass
                     else:
                         # Interactive: emit non-blocking memory Save/Skip cards
                         # AFTER the final answer (never mid-tool-loop).
@@ -1020,6 +1012,16 @@ class SendLoopMixin:
                                     or 0
                                 )
                                 goal.record_turn_usage(tokens=tokens)
+                                if not goal.is_active():  # the budget is used up
+                                    self._persist_session_goal()
+                                    yield ConvEvent("notice", {
+                                        "message": (
+                                            "Session goal paused: token_budget "
+                                            "reached (%s / %s)."
+                                            % (goal.token_count, goal.token_budget)
+                                        ),
+                                        "reason": "token_budget",
+                                    })
                             if (
                                 goal is not None and goal.is_active()
                                 and (ev.data or {}).get("stop_cause") == "cancelled"
@@ -1050,15 +1052,6 @@ class SendLoopMixin:
                                             "to continue." % (NO_PROGRESS_LIMIT, stalled)
                                         ),
                                         "reason": "goal_no_progress",
-                                    })
-                                if getattr(goal, "budget_exceeded", False):
-                                    yield ConvEvent("notice", {
-                                        "message": (
-                                            "Session goal paused: token_budget "
-                                            "reached (%s / %s)."
-                                            % (goal.token_count, goal.token_budget)
-                                        ),
-                                        "reason": "token_budget",
                                     })
                                 maybe_enqueue_session_goal_continuation(
                                     self, gate_blocks_idle=gate_blocks_idle,
@@ -1442,6 +1435,7 @@ class SendLoopMixin:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):
                         publish_session_injected(self, [input_id])
+                    self._settle_started_input(input_id)
 
         if image_encode_error is not None:
             if input_id:
@@ -1873,6 +1867,7 @@ class SendLoopMixin:
                 envelope_retried = False
 
             turn, tool_calls = _synthesis_only_turn(synthesis_nudge_active or step_limit_close, turn, tool_calls)
+            refuse_unreadable_calls(turn)
             apply_invalid_only_streak(self, turn)
 
             # 2. Emit the pilot's prose to the user.

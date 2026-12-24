@@ -1004,7 +1004,13 @@ def _coerce_actions(raw_actions) -> list:
         tool = a.get("tool") or ""
         if tool and kind in ("run_swarm",) and ("goal" not in a and "instruction" not in a):
             kind = "call_mcp"
-        actions.append(from_wire(str(kind), a, tool_call_id=str(a.get("tool_call_id") or "")))
+        try:
+            actions.append(from_wire(str(kind), a, tool_call_id=str(a.get("tool_call_id") or "")))
+        except PilotError:
+            raise
+        except Exception as e:
+            # A field of a wrong type. The turn loop gives a PilotError back to the model.
+            raise PilotError(f"{kind}: {e}") from e
     return actions
 
 

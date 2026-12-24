@@ -424,6 +424,12 @@ class _OpenAIChatSseAccumulator:
                     self.on_reasoning_delta(piece)
 
         content_delta = delta.get("content") or ""
+        if isinstance(content_delta, list):  # Parts, as in a request: [{"type": "text", "text": "..."}]
+            content_delta = "".join(
+                part["text"] for part in content_delta
+                if isinstance(part, dict) and isinstance(part.get("text"), str))
+        elif not isinstance(content_delta, str):
+            content_delta = str(content_delta)
         if content_delta:
             piece = absorb_stream_snapshot(self.full_text, content_delta)
             self.stream_started = True
@@ -755,6 +761,9 @@ class OpenAICompatDriver:
     # Network driver: never accept implicit JSON-envelope natural. Stamp an
     # explicit finish / stream_terminal or fail closed.
     requires_explicit_terminal = True
+    # model -> the effort fields in the provider's own dialect. Asked for each
+    # request: the effort of the session is known only during a send.
+    effort_fields: Callable[[str], dict] | None = None
 
     def __init__(
         self,
@@ -1163,6 +1172,10 @@ class OpenAICompatDriver:
         else:
             self.extra_body.pop(field, None)
         self._omitted_provider_controls.add(field)
+        # A frozen request runs on a copy. The driver of the session must learn it too.
+        parent = getattr(self, "_cache_parent", None)
+        if parent is not None:
+            parent._drop_optional_field(field)
 
     def _attach_omitted_provider_controls(
         self, response: DriverResponse, dispatched_body: dict | None,
@@ -1226,6 +1239,14 @@ class OpenAICompatDriver:
 
         Best-effort: never raises; automatic-cache models are left untouched.
         """
+        if self.effort_fields is not None:
+            fresh = self.effort_fields(self.model)
+            self.extra_body = {
+                **{k: v for k, v in self.extra_body.items()
+                   if k not in ("thinking", "reasoning_effort")},
+                **{k: v for k, v in fresh.items()
+                   if k not in self._omitted_provider_controls},
+            }
         for field, value in self.extra_body.items():
             # Conversation shape and streaming are the caller's; extras only add
             # provider-dialect knobs on top.
@@ -1233,13 +1254,15 @@ class OpenAICompatDriver:
                 body[field] = value
         self._omitted_provider_controls.difference_update(body)
         try:
-            if self._is_openrouter_host():
+            # The two helpers find "openrouter.ai" anywhere in the address, also in a path.
+            openrouter_url = self.base_url if self._is_openrouter_host() else None
+            if openrouter_url:
                 # Ask OpenRouter for prompt_tokens_details (cached / cache_write).
                 body.setdefault("usage", {"include": True})
-            apply_openai_compat_cache_control(body, model=self.model, base_url=self.base_url)
+            apply_openai_compat_cache_control(body, model=self.model, base_url=openrouter_url)
             maybe_attach_openrouter_session_id(
                 body,
-                base_url=self.base_url,
+                base_url=openrouter_url,
                 session_id=session_id if session_id is not None else self.session_id,
                 messages=messages if messages is not None else body.get("messages"),
                 system=system,

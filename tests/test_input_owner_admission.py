@@ -398,3 +398,25 @@ def test_late_stop_and_checkpoint_cannot_recreate_deleted_owner(session, monkeyp
         session.retire_input_receipts_after_stop()
     assert not writes
     assert session.input_receipts() == []
+
+
+def test_a_change_of_the_model_keeps_what_the_session_learned(session):
+    kernel = object()
+    learned = {
+        '_first_objective': 'port it', '_session_findings': [{'headline': 'a fault'}],
+        '_corrections': ['no, the other file'], '_turn_count': 3, '_total_tool_calls': 9,
+        '_has_tool_failure': True, '_error_then_recovery_seen': True, '_distilled_findings_hwm': 1,
+        '_distilled_tool_calls_hwm': 8, '_distilled_corrections_hwm': 1,
+        '_pending_reviews': {'rev-1': {'id': 'rev-1', 'files': []}},
+    }
+    for name, value in learned.items():
+        setattr(session, name, value)
+    session._ipython_kernel = kernel
+    new = type(session)(session.config)
+    with LivePilotReplacement(session) as replacement:
+        prepare_replacement(session, new, session.harness_session_id, session.state_dir,
+                            session._history, actions_snapshot=replacement.actions_snapshot)
+        replacement.commit()
+    assert {name: getattr(new, name) for name in learned} == learned
+    assert new._session_findings is not session._session_findings
+    assert new._ipython_kernel is kernel

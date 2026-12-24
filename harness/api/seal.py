@@ -22,7 +22,7 @@ def get_seal_status(svc: SealServices) -> tuple[int, dict]:
 def post_seal_unlock(body: dict, svc: SealServices) -> tuple[int, dict]:
     """POST /api/seal/unlock — Electron main posts the master key after setup,
     recovery, or adoption of a backend it did not spawn."""
-    encoded = body.pop("master_key", None)
+    encoded = body.pop("master_key", None) if isinstance(body, dict) else None
     if not isinstance(encoded, str) or not encoded:
         return 400, {"ok": False, "error": "master_key is required"}
     try:

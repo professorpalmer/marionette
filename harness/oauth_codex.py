@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict, Optional
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
 
 CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -36,7 +36,7 @@ def _http_json(
     data: Any = None,
     form: Optional[Dict[str, str]] = None,
     timeout: float = 20.0,
-) -> tuple[int, Any]:
+) -> tuple[int, Dict[str, Any]]:
     headers = {"Accept": "application/json", "User-Agent": "marionette-oauth/1"}
     body = None
     if form is not None:
@@ -48,15 +48,16 @@ def _http_json(
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        payload = {"error": raw[:300]}
+    return status, payload
 
 
 def start_codex_device_login(*, label: str = "") -> Dict[str, Any]:
@@ -138,19 +139,15 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             "verification_uri": CODEX_DEVICE_URL,
         }
     if status != 200:
-        detail = ""
-        if isinstance(payload, dict):
-            detail = str(
-                payload.get("error_description")
-                or payload.get("detail")
-                or payload.get("message")
-                or payload.get("error")
-                or payload
-            )[:400]
-        err = f"Device auth poll failed (HTTP {status})"
-        if detail:
-            err = f"{err}: {detail}"
-        low = (detail or "").lower()
+        detail = str(
+            payload.get("error_description")
+            or payload.get("detail")
+            or payload.get("message")
+            or payload.get("error")
+            or payload
+        )[:400]
+        err = f"Device auth poll failed (HTTP {status}): {detail}"
+        low = detail.lower()
         if any(
             s in low
             for s in (
@@ -194,7 +191,9 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
         },
     )
     if tok_status != 200 or not tok.get("access_token"):
-        err = f"Token exchange failed (HTTP {tok_status}): {tok}"
+        # An odd 200 reply can hold a token, so the error does not show it.
+        detail = "no access_token in the reply" if tok_status == 200 else tok
+        err = f"Token exchange failed (HTTP {tok_status}): {detail}"
         with _lock:
             s = _pending.get(session_id)
             if s is not None:
@@ -202,13 +201,8 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
                 s["error"] = err
         return {"status": "error", "error": err, "provider": "openai-codex"}
 
-    expires_in = tok.get("expires_in")
-    expires_at_ms = None
-    if expires_in is not None:
-        try:
-            expires_at_ms = int(time.time() * 1000) + int(expires_in) * 1000
-        except (TypeError, ValueError):
-            expires_at_ms = None
+    lifetime = lifetime_seconds(tok.get("expires_in"))
+    expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
 
     try:
         entry = add_oauth_entry(

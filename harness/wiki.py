@@ -171,6 +171,15 @@ def _wiki_safe_urlopen(req: urllib.request.Request, timeout: float):
     return opener.open(req, timeout=timeout)
 
 
+def _first_text(row: dict, *keys: str) -> str:
+    """Text of the first field that is not null or blank, or an empty string."""
+    for key in keys:
+        value = row.get(key)
+        if value and str(value).strip():
+            return str(value)
+    return ""
+
+
 def search_hit_snippet(hit):
     """Map a /wiki/search row to Marionette's internal snippet.
 
@@ -179,14 +188,7 @@ def search_hit_snippet(hit):
     """
     if not isinstance(hit, dict):
         return ""
-    raw = (
-        hit.get("snippet")
-        or hit.get("excerpt")
-        or hit.get("description")
-        or hit.get("body")
-        or ""
-    )
-    return str(raw).strip()
+    return _first_text(hit, "snippet", "excerpt", "description", "body").strip()
 
 
 _WINDOW_STOP = frozenset({
@@ -282,6 +284,10 @@ class WikiClient:
         if extra:
             headers.update(extra)
         if self.token:
+            # http.client puts a value that it refuses in the text of its error.
+            if not re.fullmatch(r"[ -~]+", self.token):
+                raise ValueError(
+                    "the wiki token has a character that is not allowed in a header; save it again")
             headers["Authorization"] = f"Bearer {self.token}"
             headers["X-Share-Token"] = self.token
         return headers
@@ -373,11 +379,11 @@ class WikiClient:
             "slug": _safe_slug(slug), "content": content, "subdir": self.subdir,
             "note": note, "run_orchestrator": bool(run_orchestrator),
         }).encode()
-        req = urllib.request.Request(
-            f"{self.base_url}/owner/ingest", data=body, method="POST",
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {self.token}"})
         try:
+            req = urllib.request.Request(
+                f"{self.base_url}/owner/ingest", data=body, method="POST",
+                headers={"Content-Type": "application/json",
+                         "Authorization": self._auth_headers()["Authorization"]})
             with _wiki_safe_urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode())
             return WikiResult(True, rel_path=data.get("rel_path", ""), status=r.status)
@@ -470,28 +476,27 @@ class WikiClient:
 
         for path, method, payload in endpoints:
             url = f"{self.base_url}{path}"
-            headers = self._auth_headers(extra={
-                "Content-Type": "application/json",
-            })
-
             body = json.dumps(payload).encode()
-            req = urllib.request.Request(url, data=body, method=method, headers=headers)
             try:
+                headers = self._auth_headers(extra={
+                    "Content-Type": "application/json",
+                })
+                req = urllib.request.Request(url, data=body, method=method, headers=headers)
                 with _wiki_safe_urlopen(req, timeout=query_timeout) as r:
                     if r.status == 200:
                         res = r.read().decode("utf-8", "replace")
                         try:
                             data = json.loads(res)
-                            # Extract answer from response
-                            if isinstance(data, dict):
-                                answer = (data.get("answer") or data.get("response") or 
-                                          data.get("result") or data.get("content"))
-                                if answer:
-                                    return self._prepend_tier_caveat(str(answer)[:4000])
-                        except Exception:
-                            pass
-                        # If raw string returned, return it
-                        return self._prepend_tier_caveat(res[:4000])
+                        except ValueError:
+                            data = res
+                        if isinstance(data, dict):
+                            answer = _first_text(data, "answer", "response", "result", "content")
+                        else:
+                            # If raw string returned, return it
+                            answer = data and res
+                        # No answer: the next endpoint can have one.
+                        if answer and str(answer).strip():
+                            return self._prepend_tier_caveat(str(answer)[:4000])
             except Exception:
                 continue
 
@@ -509,8 +514,8 @@ class WikiClient:
                         lines = ["Wiki search results:"]
                         for hit in results[:8]:
                             if isinstance(hit, dict):
-                                title = hit.get("title") or hit.get("slug", "")
-                                slug = hit.get("slug", "")
+                                title = _first_text(hit, "title", "slug")
+                                slug = _first_text(hit, "slug")
                                 snip = search_hit_snippet(hit)
                                 lines.append(f"- {title} ({slug}): {snip}")
                         return self._prepend_tier_caveat("\n".join(lines)[:4000])
@@ -525,13 +530,13 @@ class WikiClient:
             with _wiki_safe_urlopen(req, timeout=self.timeout) as r:
                 if r.status == 200:
                     manifest = json.loads(r.read().decode("utf-8", "replace"))
-                    pages = manifest.get("pages", []) if isinstance(manifest, dict) else []
+                    pages = (manifest.get("pages") or []) if isinstance(manifest, dict) else []
                     summary_lines = ["No direct wiki query endpoint succeeded. Fallback wiki index summary:"]
                     for p in pages[:15]:
                         if isinstance(p, dict):
-                            slug = p.get("slug", "")
-                            title = p.get("title", slug)
-                            desc = p.get("description") or p.get("note") or ""
+                            slug = _first_text(p, "slug")
+                            title = _first_text(p, "title", "slug")
+                            desc = _first_text(p, "description", "note")
                             summary_lines.append(f"- {title} ({slug}): {desc}")
                     return self._prepend_tier_caveat("\n".join(summary_lines)[:4000])
         except Exception as e:

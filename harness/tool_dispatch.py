@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -53,6 +54,15 @@ _READ_FILE_LARGE_BYTE_TRIGGER = 100_000
 _READ_FILE_LARGE_LINE_TRIGGER = 2000
 _READ_FILE_DEFAULT_WINDOW_LINES = 2000
 _READ_FILE_BYTE_CEILING = 200 * 1024
+
+
+# read_pdf returns a failure as text. With these full phrases a document that
+# starts with "Error:" is still a success.
+_READ_PDF_FAILURES = (
+    "Refused to fetch PDF: ", "Error downloading/reading remote PDF: ",
+    "Error: pypdf library is not installed.", "Error: File not found: ",
+    "Error: Path is a directory: ", "Error extracting PDF: ",
+)
 
 
 def _strip_ansi(text: str) -> str:
@@ -151,7 +161,7 @@ def _file_tool_write_denial(requested_path: str, workspace: str, target_path: st
 
 # Directories that never carry searchable source in the Python fallback.
 _SEARCH_SKIP_DIRS = frozenset({
-    ".git", "node_modules", "results", "build", "dist", "__pycache__",
+    ".git", "node_modules", "results", "build", "dist", "__pycache__", ".venv",
 })
 # Zero-match probes only need to prove existence, not enumerate everything.
 _PROBE_MATCH_CAP = 50
@@ -222,6 +232,16 @@ def _slice_header(start_line: int, end_line: int, total_lines: int) -> str:
     return header + "]\n"
 
 
+def _count_places(text: str, part: str) -> int:
+    """How often *part* is in *text*. ``str.count`` skips a match that overlaps the one before."""
+    count = 0
+    at = text.find(part)
+    while at != -1:
+        count += 1
+        at = text.find(part, at + 1)
+    return count
+
+
 def _restore_text_file(target_path: str, original: Optional[str], existed: bool) -> None:
     """Put ``target_path`` back after a failed post-write verify.
 
@@ -252,6 +272,11 @@ def _restore_text_file(target_path: str, original: Optional[str], existed: bool)
             except OSError:
                 pass
         raise
+
+
+def _link_target(path: str) -> str:
+    """The file to replace for a write to *path*: os.replace on a link destroys the link."""
+    return os.path.realpath(path) if os.path.islink(path) else path
 
 
 def _restore_failure_note(display_path: str, target_path: str, original: Optional[str], existed: bool) -> str:
@@ -735,8 +760,10 @@ def _open_search_text(file_path: str):
 
 def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
     """Yield text-file paths under ``root``, skipping vendor dirs and binaries."""
+    from .sqlite_journal import is_database_name
+
     if os.path.isfile(root):
-        if _forbidden_tool_result(root, state_dir):
+        if is_database_name(os.path.basename(root)) or _forbidden_tool_result(root, state_dir):
             return
         try:
             with open(root, "rb") as f:
@@ -749,7 +776,7 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
         dirs[:] = [d for d in dirs if d not in _SEARCH_SKIP_DIRS]
         for name in files:
             file_path = os.path.join(current, name)
-            if _forbidden_tool_result(file_path, state_dir):
+            if is_database_name(name) or _forbidden_tool_result(file_path, state_dir):
                 continue
             try:
                 with open(file_path, "rb") as f:
@@ -1073,6 +1100,7 @@ class ToolDispatchMixin:
                     total_lines=total_lines,
                     start_line=s_idx + 1 if part else None,
                     end_line=e_idx if part else None,
+                    has_header=ranged,
                 )
             # The notes are not file text, so they stay outside the anchor.
             return True, "success", content + notes
@@ -1115,7 +1143,10 @@ class ToolDispatchMixin:
                 return True, "native_image", target_path
             if desktop_image:
                 return False, "vision_unavailable", "This pilot cannot receive screenshot pixels. Use accessibility text from computer_use snapshot or choose a vision-capable pilot. Desktop screenshots are not sent to a separate vision provider."
-            results = transcribe_images([target_path])
+            from .send_loop_phases import stoppable_request
+
+            with stoppable_request(self):
+                results = transcribe_images([target_path])
             if not results:
                 return False, "error", "view_image failed: no transcription returned"
             r = results[0]
@@ -1202,12 +1233,14 @@ class ToolDispatchMixin:
         if not is_remote:
             if not self.config.repo:
                 return False, "repo_not_open", "No workspace directory (config.repo) is open."
-            target, refused = self._read_target(act.path)
+            target, refused = self._read_target(target)
             if refused is not None:
                 return refused
 
         try:
             result_text = read_pdf(target)
+            if result_text.startswith(_READ_PDF_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
@@ -2110,14 +2143,21 @@ class ToolDispatchMixin:
             return False, "error", str(exc)
 
     def _do_show_kernel(self, act: PilotAction) -> tuple[bool, str, str]:
-        from .session_repl import SessionReplError, serialize_bindings
+        from .session_repl import SessionReplError, list_bindings, serialize_bindings
 
         args = act.arguments or {}
-        raw = (act.path or args.get("names") or args.get("name") or "").strip()
+        raw = act.path or args.get("names") or args.get("name") or ""
+        raw = ",".join(map(str, raw)) if isinstance(raw, list) else str(raw).strip()
         names = [n.strip() for n in raw.split(",") if n.strip()] if raw else None
         try:
-            text = serialize_bindings(self, names)
-            return True, "success", text
+            bound = [row["name"] for row in list_bindings(self)]
+            missing = [n for n in names or [] if n not in bound]
+            if not bound or not missing:
+                return True, "success", serialize_bindings(self, names)
+            note = f"no kernel binding named {', '.join(missing)}; bindings: {', '.join(bound)}"
+            if len(missing) == len(names):
+                return False, "not_found", note
+            return True, "success", f"{serialize_bindings(self, names)}\n\n({note})"
         except SessionReplError as exc:
             return False, "error", str(exc)
 
@@ -2205,7 +2245,7 @@ class ToolDispatchMixin:
                 f"current compaction_generation={generation}"
             )
 
-        # Prefer durable on-disk transcript; fall back to live export.
+        # Load both the on-disk transcript and the live export; pick one below.
         # Unattached sessions often have an empty harness_session_id; transcripts
         # are still persisted under "default" in that case.
         sid = (getattr(self, "harness_session_id", None) or "").strip() or "default"
@@ -2243,8 +2283,21 @@ class ToolDispatchMixin:
             )
         except (OSError, ValueError):
             return False, "archive_unavailable", "Compaction archive unavailable or corrupt"
-        residual = (live_messages or disk_messages) if archive_total else (disk_messages or live_messages)
-        residual = [m for m in residual if isinstance(m, dict) and (
+        from .conversation import _is_stub_tool_result
+
+        # The calls of this step have no result yet. Their stubs are no history.
+        open_calls = getattr(self, "_tool_call_starts", None) or {}
+
+        def settled(rows: list) -> list:
+            return [m for m in rows if isinstance(m, dict) and not (
+                m.get("role") == "tool" and str(m.get("tool_call_id") or "") in open_calls
+                and _is_stub_tool_result(m)
+            )]
+
+        live_messages, disk_messages = settled(live_messages), settled(disk_messages)
+        # The file is behind the session by a step, so it wins only with more rows.
+        use_live = live_messages and (archive_total or len(live_messages) >= len(disk_messages))
+        residual = [m for m in (live_messages if use_live else disk_messages) if (
             not role_filter or str(m.get("role") or "").lower() == role_filter
         )]
         slice_msgs = archive_page
@@ -2436,7 +2489,7 @@ class ToolDispatchMixin:
             return False, "invalid_arguments", "job_findings requires job_id"
         try:
             max_bytes = int(args.get("max_bytes") if args.get("max_bytes") is not None else 32768)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_bytes = 32768
         max_bytes = max(1024, min(64 * 1024, max_bytes))
         wanted = {"finding", "risk", "decision", "bug"}
@@ -2507,7 +2560,7 @@ class ToolDispatchMixin:
                 notes.append("local_event=1" if local_ok else "local_event=0")
         store = None
         try:
-            store = self.state().store
+            store = self.durable.store
         except Exception:
             store = None
         repo = str(getattr(getattr(self, "config", None), "repo", "") or "")
@@ -2530,6 +2583,8 @@ class ToolDispatchMixin:
             notes.append("durable=unknown")
         if local_ok or (durable and durable.get("ok")):
             return True, "success", f"cancelled {job_id} ({'; '.join(notes) or 'ok'})"
+        if durable and durable.get("status"):
+            return False, "job_over", f"cancel_job: {job_id} is over (status={durable['status']})"
         if job_id.startswith("local-") and not local_ok:
             return False, "not_found", f"cancel_job: local job {job_id} not cancellable"
         return False, "not_found", f"cancel_job: {job_id} not found ({'; '.join(notes) or 'no store hit'})"
@@ -2666,7 +2721,11 @@ class ToolDispatchMixin:
         denial = _file_tool_write_denial(act.path, self.config.repo, target_path)
         if denial is not None:
             return False, "path_traversal", denial
-        if os.path.isdir(target_path):
+        forbidden = _forbidden_tool_result(target_path, getattr(self, "state_dir", None))
+        if forbidden is not None:
+            return forbidden
+        # "a/b/" and "a/b/." name a directory, also when it does not exist.
+        if os.path.isdir(target_path) or os.path.basename(target_path) in ("", ".", ".."):
             return False, "is_directory", f"write_file: path is a directory: {act.path}"
         if not write:
             return True, "success", 0
@@ -2684,16 +2743,23 @@ class ToolDispatchMixin:
             except OSError:
                 original = None
         try:
-            target_dir = os.path.dirname(target_path)
+            real_path = _link_target(target_path)
+            target_dir = os.path.dirname(real_path)
             os.makedirs(target_dir, exist_ok=True)
-            fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
+            replaces_file = os.path.isfile(target_path)
+            if replaces_file:
+                fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
+            else:
+                # mkstemp makes the file 0600; a new file gets the mode of the umask.
+                temp_path = os.path.join(target_dir, f".tmp-{uuid.uuid4().hex}")
+                fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                     f.write(act.content)
-                if existed and os.path.isfile(target_path):
-                    # mkstemp makes the file 0600; keep the mode of the file it replaces.
+                if replaces_file:
+                    # Keep the mode of the file it replaces.
                     shutil.copymode(target_path, temp_path)
-                os.replace(temp_path, target_path)
+                os.replace(temp_path, real_path)
             except Exception:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
@@ -2702,7 +2768,7 @@ class ToolDispatchMixin:
 
             mismatch = verify_written_text(target_path, act.content)
             if mismatch:
-                mismatch += _restore_failure_note(act.path, target_path, original, existed)
+                mismatch += _restore_failure_note(act.path, real_path, original, existed)
                 return False, "verification_failed", mismatch
             bytes_written = len(act.content.encode("utf-8"))
             note = getattr(self, "note_working_path", None)
@@ -2728,6 +2794,9 @@ class ToolDispatchMixin:
         denial = _file_tool_write_denial(act.path, self.config.repo, target_path)
         if denial is not None:
             return False, "path_traversal", denial
+        forbidden = _forbidden_tool_result(target_path, getattr(self, "state_dir", None))
+        if forbidden is not None:
+            return forbidden
 
         try:
             if not os.path.exists(target_path):
@@ -2761,11 +2830,11 @@ class ToolDispatchMixin:
                     old_str = old_str.replace("\n", "\r\n")
                 if "\r" not in new_str:
                     new_str = new_str.replace("\n", "\r\n")
-            occurrences = original_content.count(old_str)
+            occurrences = _count_places(original_content, old_str)
             if not occurrences and "\r\n" in original_content and "\r" not in old_str:
                 # The pilot sends LF text; match it against the file's CRLF lines.
                 crlf_old = old_str.replace("\n", "\r\n")
-                crlf_count = original_content.count(crlf_old) if crlf_old != old_str else 0
+                crlf_count = _count_places(original_content, crlf_old) if crlf_old != old_str else 0
                 if crlf_count:
                     old_str, occurrences = crlf_old, crlf_count
                     if "\r" not in new_str:
@@ -2812,7 +2881,8 @@ class ToolDispatchMixin:
             if refused is not None:
                 return refused
 
-            target_dir = os.path.dirname(target_path)
+            real_path = _link_target(target_path)
+            target_dir = os.path.dirname(real_path)
             os.makedirs(target_dir, exist_ok=True)
             fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
             try:
@@ -2820,14 +2890,14 @@ class ToolDispatchMixin:
                     f.write(new_content)
                 # mkstemp makes the file 0600; keep the mode of the file being edited.
                 shutil.copymode(target_path, temp_path)
-                os.replace(temp_path, target_path)
+                os.replace(temp_path, real_path)
             except Exception:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
                 raise
             mismatch = verify_written_text(target_path, new_content)
             if mismatch:
-                mismatch += _restore_failure_note(act.path, target_path, original_content, True)
+                mismatch += _restore_failure_note(act.path, real_path, original_content, True)
                 return False, "verification_failed", mismatch
             note = getattr(self, "note_working_path", None)
             if callable(note):

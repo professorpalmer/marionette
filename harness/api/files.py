@@ -9,7 +9,8 @@ and thin path delegates. Path containment and preview modes are unchanged.
 from __future__ import annotations
 
 import os
-import tempfile
+import shutil
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,14 +32,16 @@ class FileServices:
 # Path / mime helpers (historical server names re-exported with leading _)
 # ---------------------------------------------------------------------------
 
-def resolve_editor_path(repo: str, user_path: str) -> tuple[str, str]:
+def resolve_editor_path(repo: str, user_path: str, *, entry: bool = False) -> tuple[str, str]:
     """Resolve an editor/API path under ``repo`` → ``(abs_path, rel_posix)``.
 
+    ``entry`` names a link itself and not its target (a delete, a rename).
     Raises ``ValueError`` with a user-facing message on missing/escaped/.git paths.
     """
-    from ..paths import is_git_restricted_path, resolve_workspace_path
+    from ..paths import is_git_restricted_path, resolve_workspace_entry, resolve_workspace_path
 
-    abs_path, rel_posix = resolve_workspace_path(repo, user_path)
+    resolve = resolve_workspace_entry if entry else resolve_workspace_path
+    abs_path, rel_posix = resolve(repo, user_path)
     if is_git_restricted_path(rel_posix):
         raise ValueError("Access denied: .git files are restricted")
     return abs_path, rel_posix
@@ -111,6 +114,10 @@ def parse_multipart_files(body: bytes, content_type: str) -> list:
     if not message.is_multipart():
         return files
     for part in message.get_payload():
+        # A browser sends the name as UTF-8 bytes, and the parser reads ASCII.
+        for key, value in list(part.raw_items()):
+            if key.lower() == "content-disposition":
+                part.replace_header(key, value.encode("ascii", "surrogateescape").decode("utf-8", "replace"))
         filename = part.get_filename()
         if not filename:
             continue
@@ -156,7 +163,12 @@ def external_preview_path(user_path: str) -> str | None:
         raw = os.path.expanduser(raw)
     if not os.path.isabs(raw):
         return None
-    full = os.path.realpath(raw)
+    from ..paths import _resolve
+
+    try:
+        full = _resolve(raw)
+    except ValueError:
+        return None
     if not os.path.isfile(full):
         return None
     home = os.path.realpath(os.path.expanduser("~"))
@@ -168,7 +180,8 @@ def external_preview_path(user_path: str) -> str | None:
         parts = rel.replace("\\", "/").split("/")
         if parts[0] == ".." or rel == ".":
             continue
-        if any(p.startswith(".") for p in parts) or (root == home and parts[0] == "Library"):
+        if any(p.startswith(".") for p in parts) or (
+                root == home and parts[0].casefold() == "library"):
             return None
         break
     else:
@@ -226,9 +239,12 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
 
         target_dir = os.path.dirname(target_path)
         os.makedirs(target_dir, exist_ok=True)
-        fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
+        # Not mkstemp: its mode 0600 would become the mode of the saved file.
+        temp_path = os.path.join(target_dir, f".tmp-{uuid.uuid4().hex}")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            with open(temp_path, "x", encoding="utf-8", newline="\n") as f:
+                if os.name != "nt" and os.path.exists(target_path):
+                    shutil.copymode(target_path, temp_path)
                 f.write(content)
             os.replace(temp_path, target_path)
         except Exception as e:
@@ -255,20 +271,18 @@ def post_file_delete(body: dict, svc: FileServices) -> tuple[int, dict]:
     if not rel_path:
         return 400, {"error": "Missing path parameter"}
     try:
-        target_path, rel_posix = resolve_editor_path(repo, rel_path)
+        target_path, rel_posix = resolve_editor_path(repo, rel_path, entry=True)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
     # Never delete the workspace root itself.
-    repo_abs = os.path.realpath(repo)
-    if os.path.realpath(target_path) == repo_abs:
+    if not rel_posix:
         return 400, {"error": "Cannot delete workspace root"}
-    if not os.path.exists(target_path):
+    if not os.path.lexists(target_path):
         return 404, {"error": "Path not found", "path": rel_posix}
     try:
-        import shutil as _shutil
         if os.path.isdir(target_path) and not os.path.islink(target_path):
-            _shutil.rmtree(target_path)
+            shutil.rmtree(target_path)
         else:
             os.remove(target_path)
         try:
@@ -280,6 +294,22 @@ def post_file_delete(body: dict, svc: FileServices) -> tuple[int, dict]:
         return 200, {"ok": True, "path": rel_posix}
     except Exception as e:
         return 500, {"error": f"Failed to delete: {e}"}
+
+
+def _other_spelling(src: str, dst: str) -> bool:
+    """True when ``dst`` finds ``src`` itself, because the disk does not tell
+    small and large letters apart."""
+    def folded(path: str) -> str:
+        return unicodedata.normalize("NFC", os.path.basename(path).casefold())
+
+    try:
+        # Two hard links are one file too, so the names must also agree.
+        return (os.path.samestat(os.lstat(src), os.lstat(dst))
+                and folded(src) == folded(dst)
+                and os.path.samefile(os.path.dirname(src), os.path.dirname(dst))
+                and os.path.basename(dst) not in os.listdir(os.path.dirname(dst)))
+    except OSError:
+        return False
 
 
 def post_file_rename(body: dict, svc: FileServices) -> tuple[int, dict]:
@@ -302,24 +332,24 @@ def post_file_rename(body: dict, svc: FileServices) -> tuple[int, dict]:
         if "/" in new_name or "\\" in new_name or new_name in (".", ".."):
             return 400, {"error": "Invalid new_name"}
     try:
-        src_path, src_rel = resolve_editor_path(repo, src_raw)
+        src_path, src_rel = resolve_editor_path(repo, src_raw, entry=True)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
-    if not os.path.exists(src_path):
+    if not os.path.lexists(src_path):
         return 404, {"error": "Path not found", "path": src_rel}
     if new_name:
         dst_raw = "/".join(
             p for p in (*(src_rel.split("/")[:-1] if src_rel else ()), new_name) if p
         )
     try:
-        dst_path, dst_rel = resolve_editor_path(repo, dst_raw)
+        dst_path, dst_rel = resolve_editor_path(repo, dst_raw, entry=True)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
-    if os.path.realpath(src_path) == os.path.realpath(repo):
+    if not src_rel:
         return 400, {"error": "Cannot rename workspace root"}
-    if os.path.exists(dst_path):
+    if os.path.lexists(dst_path) and not _other_spelling(src_path, dst_path):
         return 409, {"error": "Destination already exists", "path": dst_rel}
     try:
         dst_parent = os.path.dirname(dst_path)
@@ -500,6 +530,8 @@ def save_upload(body: bytes, content_type: str, upload_dir: str) -> tuple[int, d
         if ext not in _UPLOAD_EXTS:
             skipped.append(filename or "unnamed")
             continue
+        # The system can empty its temporary folder while the app runs.
+        os.makedirs(upload_dir, mode=0o700, exist_ok=True)
         path = os.path.join(upload_dir, f"{uuid.uuid4().hex}{ext}")
         codec = seal.upload_codec()
         if codec is not None:

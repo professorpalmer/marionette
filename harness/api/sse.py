@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Deque, Dict, Optional, Tuple, TypedDict, Union
 
 from harness.diag import note as _diag_note
+from harness.text_clean import finite_json
 
 # Terminal kinds that end a live ring watch (match webapp isTerminalStreamKind).
 _CHAT_EVENTS_WATCH_TERMINAL_KINDS = frozenset({
@@ -404,7 +405,7 @@ def _encode_chat_events_watch_frame(ev: dict) -> bytes:
     turn = ev.get("turn")
     if turn is not None:
         frame["turn"] = turn
-    return f"data: {json.dumps(frame)}\n\n".encode()
+    return f"data: {finite_json(json.dumps(frame))}\n\n".encode()
 
 
 def stream_chat_events(

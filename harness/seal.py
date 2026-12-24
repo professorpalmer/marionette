@@ -212,7 +212,7 @@ def unlock(master_key: bytes) -> None:
     expected = str(read_config().get("key_id") or "")
     if not expected:
         raise SealError("sealing is not set up")
-    if not hmac.compare_digest(key_id(master_key).hex(), expected):
+    if not hmac.compare_digest(key_id(master_key).hex().encode("utf-8"), expected.encode("utf-8")):
         raise SealError("master key does not match this profile")
     with _LOCK:
         _master = master_key

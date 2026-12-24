@@ -34,7 +34,9 @@ from .state import DurableState, normalize_event_include
 SUPPORTED_SCHEMES = frozenset({"job", "artifact", "agent", "conflict", "spill"})
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
-_CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})")
+# Git always writes a label after the first and the last marker. A line of only
+# "<" is a divider in the text.
+_CONFLICT_MARKER = re.compile(r"(?:<{7,}|>{7,})(?= )|(?:={7,}|\|{7,})(?=\s|$)")
 
 _LINE_SELECTOR = re.compile(r":(\d+)(?:-(\d+))?$")
 
@@ -483,13 +485,18 @@ def search_internal_uris(
     return body
 
 
+def _text_lines(text: str) -> list[str]:
+    """Lines with their ends. Newlines only: splitlines() also breaks a line at
+    a form feed."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
 def _apply_line_slice(
     resource: InternalResource,
     start_line: Optional[int],
     limit: Optional[int],
 ) -> InternalResource:
-    # Newlines only: splitlines() also breaks a line at a form feed.
-    lines = re.findall(r"[^\n]*\n|[^\n]+", resource.content)
+    lines = _text_lines(resource.content)
     total = len(lines)
     s_idx = max(0, (start_line or 1) - 1)
     e_idx = total if limit is None or limit < 1 else min(total, s_idx + limit)
@@ -548,6 +555,8 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
         return _json_resource(url, to_jsonable(job))
 
     section = parts[1]
+    if len(parts) > (4 if section == "events" else 3):
+        raise InternalUriError(f"unknown job path: {parsed.path}")
     if section == "tasks":
         if len(parts) == 2:
             tasks = [to_jsonable(t) for t in store.list_tasks(job_id)]
@@ -555,7 +564,10 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
             return _json_resource(url, lines, is_directory=True)
         task_id = parts[2]
         _require_safe_id(task_id, "task id")
-        task = store.get_task_by_id(task_id)
+        try:
+            task = store.get_task_by_id(task_id)
+        except FileNotFoundError as exc:
+            raise InternalUriError(str(exc)) from exc
         if task.job_id != job_id:
             raise InternalUriError(f"task {task_id} does not belong to job {job_id}")
         return _json_resource(url, to_jsonable(task))
@@ -578,7 +590,9 @@ def _resolve_job(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Internal
 
     if section == "events":
         cursor = 0
-        if len(parts) >= 3 and parts[2] == "since":
+        if len(parts) > 2:
+            if parts[2] != "since":
+                raise InternalUriError(f"unknown job path: {parsed.path}")
             try:
                 cursor = int(parts[3])
             except (IndexError, ValueError) as exc:
@@ -790,7 +804,7 @@ def _resolve_conflict(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Int
             raise InternalUriError("conflict://resolve/<path> requires a file path")
         rel_path = "/".join(parts[1:])
         strategy = _parse_conflict_strategy(parsed.raw)
-        preview = _conflict_resolution_dry_run(repo, rel_path, strategy)
+        preview = _conflict_resolution_dry_run(ctx, rel_path, strategy)
         notes = [f"dry-run only; no files were modified (strategy={strategy})"]
         return InternalResource(
             url=url,
@@ -800,15 +814,7 @@ def _resolve_conflict(parsed: ParsedInternalUri, ctx: InternalUriContext) -> Int
         )
 
     rel_path = parsed.path
-    _require_repo_relative_path(repo, rel_path)
-    abs_path = os.path.join(repo, rel_path.replace("/", os.sep))
-    if not os.path.isfile(abs_path):
-        raise InternalUriError(f"conflict file not found: {rel_path}")
-
-    with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
-        text = fh.read()
-
-    regions = _extract_conflict_regions(text)
+    regions = _extract_conflict_regions(_read_conflict_file(ctx, rel_path))
     payload = {
         "path": rel_path,
         "unmerged": rel_path in _git_unmerged_files(repo),
@@ -828,15 +834,23 @@ def _parse_conflict_strategy(raw_uri: str) -> str:
     return "ours"
 
 
-def _conflict_resolution_dry_run(repo: str, rel_path: str, strategy: str) -> str:
+def _read_conflict_file(ctx: InternalUriContext, rel_path: str) -> str:
+    """Text of a file in the repository, unless the privacy rules close it."""
+    from .privacy_paths import closed_check
+
+    repo = str(ctx.repo)
     _require_repo_relative_path(repo, rel_path)
     abs_path = os.path.join(repo, rel_path.replace("/", os.sep))
+    if closed_check(repo, ctx.state_dir or None)(abs_path):
+        raise InternalUriError(f'Access denied: "{os.path.basename(abs_path)}" is blocked for security.')
     if not os.path.isfile(abs_path):
         raise InternalUriError(f"conflict file not found: {rel_path}")
-
     with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
-        original = fh.read()
+        return fh.read()
 
+
+def _conflict_resolution_dry_run(ctx: InternalUriContext, rel_path: str, strategy: str) -> str:
+    original = _read_conflict_file(ctx, rel_path)
     resolved, changed = _apply_conflict_strategy(original, strategy)
     header = (
         f"# conflict resolution dry-run\n"
@@ -847,30 +861,42 @@ def _conflict_resolution_dry_run(repo: str, rel_path: str, strategy: str) -> str
     return header + resolved
 
 
+def _marker_length(line: str, char: str) -> int:
+    """Length of the conflict marker of ``char`` at the start, 0 for other text.
+    All markers of one conflict have one length; a conflict inside the base part
+    of diff3 has longer ones."""
+    marker = _CONFLICT_MARKER.match(line)
+    return marker.end() if marker and line.startswith(char) else 0
+
+
 def _apply_conflict_strategy(text: str, strategy: str) -> tuple[str, bool]:
     """Return (resolved_text, changed). Does not write to disk."""
     out: list[str] = []
     changed = False
     idx = 0
-    lines = text.splitlines(keepends=True)
+    lines = _text_lines(text)
 
     while idx < len(lines):
         line = lines[idx]
-        if line.startswith("<<<<<<<"):
+        size = _marker_length(line, "<")
+        if size >= 7:
             changed = True
             idx += 1
             ours: list[str] = []
-            while idx < len(lines) and not lines[idx].startswith("======="):
-                ours.append(lines[idx])
+            in_base = False
+            while idx < len(lines) and _marker_length(lines[idx], "=") != size:
+                in_base = in_base or _marker_length(lines[idx], "|") == size
+                if not in_base:
+                    ours.append(lines[idx])
                 idx += 1
-            if idx >= len(lines) or not lines[idx].startswith("======="):
+            if idx >= len(lines):
                 raise InternalUriError("malformed conflict marker block (missing =======)")
             idx += 1
             theirs: list[str] = []
-            while idx < len(lines) and not lines[idx].startswith(">>>>>>>"):
+            while idx < len(lines) and _marker_length(lines[idx], ">") != size:
                 theirs.append(lines[idx])
                 idx += 1
-            if idx >= len(lines) or not lines[idx].startswith(">>>>>>>"):
+            if idx >= len(lines):
                 raise InternalUriError("malformed conflict marker block (missing >>>>>>>)")
             idx += 1
             out.extend(ours if strategy == "ours" else theirs)
@@ -886,22 +912,23 @@ def _extract_conflict_regions(text: str) -> list[dict[str, Any]]:
     regions: list[dict[str, Any]] = []
     idx = 0
     line_no = 1
-    lines = text.splitlines(keepends=True)
+    lines = _text_lines(text)
     while idx < len(lines):
-        if lines[idx].startswith("<<<<<<<"):
+        size = _marker_length(lines[idx], "<")
+        if size >= 7:
             start = line_no
             idx += 1
             line_no += 1
-            while idx < len(lines) and not lines[idx].startswith("======="):
+            while idx < len(lines) and _marker_length(lines[idx], "=") != size:
                 idx += 1
                 line_no += 1
-            if idx < len(lines) and lines[idx].startswith("======="):
+            if idx < len(lines):
                 idx += 1
                 line_no += 1
-            while idx < len(lines) and not lines[idx].startswith(">>>>>>>"):
+            while idx < len(lines) and _marker_length(lines[idx], ">") != size:
                 idx += 1
                 line_no += 1
-            if idx < len(lines) and lines[idx].startswith(">>>>>>>"):
+            if idx < len(lines):
                 idx += 1
                 line_no += 1
             regions.append({"start_line": start, "end_line": line_no - 1})

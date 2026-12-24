@@ -20,7 +20,6 @@ from typing import Any, Dict, List, Optional
 from pmharness.drivers.error_classifier import is_quota_message, quota_reset_seconds
 
 from .diag import note as _diag
-from .secure_files import keep_unreadable, restrict_to_owner
 
 AUTH_TYPE_OAUTH = "oauth"
 AUTH_TYPE_API_KEY = "api_key"
@@ -78,8 +77,10 @@ API_KEY_PROVIDERS = frozenset({
 _lock = threading.RLock()
 _pools: Dict[str, "CredentialPool"] = {}
 # Entry ids this process removed, so a merge with the disk copy does not
-# bring them back.
+# bring them back. The pool file has them too, for the other processes.
 _removed_ids: set = set()
+# True while a change is only in the memory, because the last save failed.
+_save_failed = False
 _rr_index: Dict[str, int] = {}
 _strategies: Dict[str, str] = {}
 
@@ -135,7 +136,24 @@ class PooledCredential:
 
     def to_store_dict(self) -> Dict[str, Any]:
         d = asdict(self)
+        d["last_error_message"] = self._message_for_disk()
         return d
+
+    def _message_for_disk(self) -> Optional[str]:
+        """The failure text, without the provider's words when sessions are encrypted.
+
+        A provider can repeat the text of the user in a refusal, and the pool
+        does not know which session sent the request. The stated reset stays,
+        because the cooldown is read from this text.
+        """
+        message = self.last_error_message
+        if not message or message in (SIGN_IN_AGAIN, SIGN_IN_EXPIRED):
+            return message
+        from .seal import read_config
+        if not read_config().get("key_id"):
+            return message
+        stated = quota_reset_seconds(message, now=self.last_status_at)
+        return REFUSED + (f" Resets in {int(stated)}s" if stated is not None else "")
 
     @classmethod
     def from_store_dict(cls, provider: str, payload: Dict[str, Any]) -> "PooledCredential":
@@ -164,6 +182,19 @@ class PooledCredential:
         )
 
 
+def lifetime_seconds(expires_in: Any) -> Optional[int]:
+    """Seconds of an ``expires_in`` field, or None for an odd value.
+
+    Never raises: the server already spent the code or the refresh token, so
+    an error here would lose the new sign-in.
+    """
+    try:
+        seconds = int(expires_in)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return seconds if seconds > 0 else None
+
+
 def _is_subscription_token(provider: str, token: str) -> bool:
     """True for a plan sign-in token (Claude Max OAuth) stored as a plain key."""
     if provider != "anthropic":
@@ -188,6 +219,18 @@ def _exhausted_ttl(error_code: Optional[int], message: Optional[str] = None,
     if error_code == 429:
         return EXHAUSTED_TTL_429
     return EXHAUSTED_TTL_DEFAULT
+
+
+def _short_message(message: str, now: float) -> str:
+    """The first part of a failure text. A reset that the cut would lose goes first."""
+    short = message[:500]
+    stated = quota_reset_seconds(message, now=now)
+    if stated is not None and quota_reset_seconds(short, now=now) != stated:
+        return f"Resets in {int(stated)}s. {short}"
+    # A cut inside a word can make a reset: "resets in 5 m|onths".
+    while stated is None and quota_reset_seconds(short, now=now) is not None:
+        short = short.rsplit(None, 1)[0]
+    return short
 
 
 def _model_cooling(entry: PooledCredential, model: Optional[str], now: float) -> bool:
@@ -259,7 +302,8 @@ class CredentialPool:
             return True
         return False
 
-    def select(self, model: Optional[str] = None) -> Optional[PooledCredential]:
+    def select(self, model: Optional[str] = None, *, take: bool = True) -> Optional[PooledCredential]:
+        """The entry for the next request. ``take=False`` only looks: it counts no use."""
         with _lock:
             now = time.time()
             healthy = [
@@ -272,13 +316,15 @@ class CredentialPool:
             strategy = _strategies.get(self.provider, STRATEGY_FILL_FIRST)
             if strategy == STRATEGY_ROUND_ROBIN:
                 idx = _rr_index.get(self.provider, 0) % len(healthy)
-                _rr_index[self.provider] = idx + 1
+                if take:
+                    _rr_index[self.provider] = idx + 1
                 chosen = healthy[idx]
             elif strategy == STRATEGY_RANDOM:
                 chosen = random.choice(healthy)
             else:
                 chosen = _fixed_order_pick(healthy, strategy)
-            chosen.request_count += 1
+            if take:
+                chosen.request_count += 1
             return chosen
 
     def mark_exhausted_and_rotate(
@@ -288,8 +334,9 @@ class CredentialPool:
         error_code: Optional[int] = None,
         message: str = "",
         immediate: bool = False,
+        model: Optional[str] = None,
     ) -> Optional[PooledCredential]:
-        """Mark ``entry_id`` exhausted and return the next healthy credential."""
+        """Mark ``entry_id`` exhausted and return the next credential for ``model``."""
         with _lock:
             now = time.time()
             for e in self._entries:
@@ -297,10 +344,10 @@ class CredentialPool:
                     e.last_status = STATUS_EXHAUSTED
                     e.last_status_at = now
                     e.last_error_code = error_code
-                    e.last_error_message = (message or "")[:500]
+                    e.last_error_message = _short_message(message or "", now)
                     break
             _persist_all()
-            return self.select()
+            return self.select(model, take=False)
 
     def mark_model_cooldown_and_rotate(
         self,
@@ -323,7 +370,7 @@ class CredentialPool:
                     e.extra = {**e.extra, MODEL_COOLDOWNS: cooling}
                     break
             _persist_all()
-            return self.select(model)
+            return self.select(model, take=False)
 
     def reset_cooldowns(self) -> None:
         with _lock:
@@ -350,30 +397,58 @@ def _load_store() -> Dict[str, Any]:
     return {"version": 1, "pools": {}, "strategies": {}}
 
 
-def _merge_disk_entries(pool: CredentialPool, stored: List[Any]) -> None:
-    """Add entries that another process saved and this process has not seen.
+def _take_newer_token(entry: PooledCredential, stored: Dict[str, Any]) -> bool:
+    """Take the token of the disk copy when another process renewed it later.
 
-    An entry this process removed stays removed.
+    The server takes a refresh token one time, so the older copy in this
+    process is of no use, also when the newer token is expired by now.
     """
-    known = {e.id for e in pool.entries()}
+    token = str(stored.get("access_token") or "").strip()
+    expires = stored.get("expires_at_ms")
+    mine = entry.expires_at_ms if isinstance(entry.expires_at_ms, int) else 0
+    if not token or token == entry.access_token or not isinstance(expires, int) or expires <= mine:
+        return False
+    old = entry.access_token
+    entry.access_token = token
+    entry.refresh_token = stored.get("refresh_token") or entry.refresh_token
+    entry.expires_at_ms = expires
+    entry.last_status = stored.get("last_status") or STATUS_OK
+    entry.last_status_at = stored.get("last_status_at")
+    entry.last_error_code = stored.get("last_error_code")
+    entry.last_error_message = stored.get("last_error_message")
+    _replace_mirrored_token(entry.provider, old, token)
+    if entry.last_status == STATUS_DEAD:
+        _drop_dead_copies(entry)
+    return True
+
+
+def _merge_disk_entries(pool: CredentialPool, stored: List[Any]) -> None:
+    """Take what another process saved: new entries, newer tokens and removals."""
+    pool._entries = [e for e in pool._entries if e.id not in _removed_ids]
+    known = {e.id: e for e in pool.entries()}
     for raw in stored:
         if not isinstance(raw, dict):
             continue
         entry_id = str(raw.get("id") or "")
-        if not entry_id or entry_id in known or entry_id in _removed_ids:
+        if entry_id in known:
+            _take_newer_token(known[entry_id], raw)
             continue
-        pool._entries.append(PooledCredential.from_store_dict(pool.provider, raw))
-        known.add(entry_id)
+        if not entry_id or entry_id in _removed_ids:
+            continue
+        known[entry_id] = PooledCredential.from_store_dict(pool.provider, raw)
+        pool._entries.append(known[entry_id])
 
 
 def _persist_all(strategy_for: str = "") -> None:
     """Write every pool. Each process writes the whole file, so pools this
     process did not load and entries another process added are kept. So is each
     saved strategy, except the one of ``strategy_for``, which this call sets."""
-    path = _pool_path()
+    global _save_failed
     try:
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         disk = _load_store()
+        removed = disk.get("removed")
+        if isinstance(removed, list):
+            _removed_ids.update(i for i in removed if isinstance(i, str))
         pools = {
             prov: list(entries)
             for prov, entries in (disk.get("pools") or {}).items()
@@ -387,16 +462,14 @@ def _persist_all(strategy_for: str = "") -> None:
             k: v for k, v in (disk.get("strategies") or {}).items()
             if v in SUPPORTED_STRATEGIES and k != strategy_for
         })
-        payload = {"version": 1, "pools": pools, "strategies": strategies}
-        keep_unreadable(path)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(payload, f, indent=2)
-        os.replace(tmp, path)
-        # Same hardening as keys.json: pool file holds raw access/refresh tokens.
-        if not restrict_to_owner(path):
-            _diag("secure_files.restrict_failed", msg=path)
+        payload = {"version": 1, "pools": pools, "strategies": strategies,
+                   "removed": sorted(_removed_ids)}
+        # The pool file holds raw access/refresh tokens, like keys.json.
+        from .keys import _write_keys_file
+        _write_keys_file(_pool_path(), payload)
+        _save_failed = False
     except Exception as e:
+        _save_failed = True
         _diag("credential_pool.persist", e)
 
 
@@ -550,6 +623,19 @@ def remove_entry(provider: str, entry_id: str) -> bool:
         return True
 
 
+def remove_saved_key(provider: str, tokens: List[str]) -> None:
+    """Remove the entries of a key that the user cleared in Settings.
+
+    ``set_api_key`` makes a "manual" entry, and the seed copies the key from
+    the env or keys.json. Sign-ins and the other keys of the pool stay.
+    """
+    with _lock:
+        for entry in load_pool(provider).entries():
+            if (entry.source.startswith(("env:", "keys.json"))
+                    or (entry.source == "manual" and entry.runtime_token in tokens)):
+                remove_entry(provider, entry.id)
+
+
 def list_all_pools_public() -> Dict[str, Any]:
     """Public snapshot of every pool that holds a credential."""
     with _lock:
@@ -654,6 +740,13 @@ _OAUTH_REFRESH_MARGIN_MS = 60_000
 # credential lookups for every provider.
 _OAUTH_REFRESH_RETRY_SECONDS = 60.0
 _refresh_retry_at: Dict[str, float] = {}
+# When a 401 renewed an entry (monotonic). A provider can refuse the new token
+# too: a second 401 inside the cooldown rests the entry like a refused key.
+_renewed_after_401: Dict[str, float] = {}
+# ``last`` is the (entry id, token) that this thread took last. A driver reports
+# a refusal in the thread that took the key, but it does not say which token.
+_taken = threading.local()
+REFUSED = "The provider refused this key."
 SIGN_IN_AGAIN = "Sign-in expired: the refresh token was rejected. Sign in again."
 SIGN_IN_EXPIRED = "Sign-in expired: this token has no refresh token. Sign in again."
 
@@ -666,33 +759,46 @@ def _oauth_refresher(provider: str):
     return None
 
 
-def _adopt_newer_disk_token(entry: PooledCredential, now_ms: int) -> bool:
-    """Take a token that another process already refreshed for this entry.
+def _adopt_newer_disk_token(entry: PooledCredential) -> bool:
+    """Take a token that another process already refreshed. True when it still works.
 
-    Each process writes the whole pool file. Without this, two processes can
-    spend the same refresh token, and the server can reject the second use.
+    Without this, two processes can spend the same refresh token, and the
+    server can reject the second use.
     """
     raw = (_load_store().get("pools") or {}).get(entry.provider) or []
     for stored in raw:
-        if not isinstance(stored, dict) or stored.get("id") != entry.id:
-            continue
-        token = str(stored.get("access_token") or "").strip()
-        expires = stored.get("expires_at_ms")
-        if (token and token != entry.access_token and isinstance(expires, int)
-                and expires > now_ms + _OAUTH_REFRESH_MARGIN_MS):
-            entry.access_token = token
-            entry.refresh_token = stored.get("refresh_token") or entry.refresh_token
-            entry.expires_at_ms = expires
-            return True
+        if isinstance(stored, dict) and stored.get("id") == entry.id:
+            return (_take_newer_token(entry, stored)
+                    and entry.last_status != STATUS_DEAD and not _expires_soon(entry))
     return False
+
+
+def _env_names_with(provider: str, token: str) -> List[str]:
+    """The env vars of ``provider`` that hold ``token``."""
+    names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ())]
+    return [name for name in names if name and os.environ.get(name) == token]
+
+
+def _drop_dead_copies(entry: PooledCredential) -> None:
+    """Take a dead token out of the env and keys.json.
+
+    A driver reads the env when the pool has no key, so a copy that stays is
+    sent again. The next healthy token of the pool takes its place.
+    """
+    token = entry.runtime_token
+    following = peek_token(entry.provider)
+    if following:
+        _replace_mirrored_token(entry.provider, token, following)
+        return
+    for env_name in _env_names_with(entry.provider, token):
+        del os.environ[env_name]
+    _forget_stored_token(entry.provider, token)
 
 
 def _replace_mirrored_token(provider: str, old: str, new: str) -> None:
     """Point env vars and keys.json that held the old access token at the new one."""
-    env_names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ())]
-    for env_name in env_names:
-        if env_name and os.environ.get(env_name) == old:
-            os.environ[env_name] = new
+    for env_name in _env_names_with(provider, old):
+        os.environ[env_name] = new
     try:
         from .keys import _read_keys, _write_keys
         keys = _read_keys()
@@ -714,13 +820,9 @@ def _renew_from_server(entry: PooledCredential, refresher, now_ms: int) -> bool:
         result = refresher(entry.refresh_token)
     except RefreshTokenRejected:
         # Another process can spend and rotate the token first.
-        if _adopt_newer_disk_token(entry, now_ms):
+        if _adopt_newer_disk_token(entry):
             return True
-        entry.last_status = STATUS_DEAD
-        entry.last_status_at = time.time()
-        entry.last_error_code = 401
-        entry.last_error_message = SIGN_IN_AGAIN
-        _persist_all()
+        _mark_sign_in_expired(entry, SIGN_IN_AGAIN)
         return False
     if not result:
         _refresh_retry_at[entry.id] = time.monotonic() + _OAUTH_REFRESH_RETRY_SECONDS
@@ -728,7 +830,10 @@ def _renew_from_server(entry: PooledCredential, refresher, now_ms: int) -> bool:
     entry.access_token = result["access_token"]
     if result.get("refresh_token"):
         entry.refresh_token = result["refresh_token"]
-    entry.expires_at_ms = now_ms + int(result["expires_in"]) * 1000
+    # _take_newer_token knows the newer token by its later end. A renewal that
+    # states a short life must not look older than the token it replaced.
+    before = entry.expires_at_ms if isinstance(entry.expires_at_ms, int) else 0
+    entry.expires_at_ms = max(now_ms + int(result["expires_in"]) * 1000, before + 1)
     return True
 
 
@@ -740,7 +845,7 @@ def refresh_oauth_entry(entry: PooledCredential) -> bool:
     with _lock:
         old = entry.access_token
         now_ms = int(time.time() * 1000)
-        if not (_adopt_newer_disk_token(entry, now_ms)
+        if not (_adopt_newer_disk_token(entry)
                 or _renew_from_server(entry, refresher, now_ms)):
             return False
         _refresh_retry_at.pop(entry.id, None)
@@ -769,6 +874,7 @@ def _mark_sign_in_expired(entry: PooledCredential, message: str) -> None:
     entry.last_error_code = 401
     entry.last_error_message = (message or SIGN_IN_EXPIRED)[:500]
     _persist_all()
+    _drop_dead_copies(entry)
 
 
 def _expires_soon(entry: PooledCredential) -> bool:
@@ -779,10 +885,19 @@ def _expires_soon(entry: PooledCredential) -> bool:
 
 def resolve_entry(provider: str, model: Optional[str] = None) -> Optional[PooledCredential]:
     with _lock:
-        entry = load_pool(provider).select(model)
-        if entry is not None and entry.auth_type == AUTH_TYPE_OAUTH and _expires_soon(entry):
-            refresh_oauth_entry(entry)
-        return entry
+        if _save_failed:
+            _persist_all()
+        pool = load_pool(provider)
+        while True:
+            entry = pool.select(model)
+            if entry is None:
+                return None
+            if entry.auth_type == AUTH_TYPE_OAUTH and _expires_soon(entry):
+                refresh_oauth_entry(entry)
+            # A refused refresh token makes the entry dead: take the next one.
+            if pool._healthy(entry, time.time()):
+                _taken.last = (entry.id, entry.access_token)
+                return entry
 
 
 def report_failure(
@@ -815,12 +930,21 @@ def report_failure(
             for entry in load_pool(provider).entries():
                 if entry.id != entry_id:
                     continue
-                if refresh_oauth_entry(entry):
+                taken_id, refused = getattr(_taken, "last", ("", ""))
+                if (taken_id == entry_id and refused != entry.access_token
+                        and load_pool(provider)._healthy(entry, time.time())):
+                    # Another call renewed the entry while this one ran.
+                    return entry.runtime_token
+                now = time.monotonic()
+                renewed = _renewed_after_401.get(entry_id)
+                if ((renewed is None or now - renewed >= EXHAUSTED_TTL_401)
+                        and refresh_oauth_entry(entry)):
+                    _renewed_after_401[entry_id] = now
                     return entry.runtime_token
                 if _cannot_recover(entry):
                     if entry.last_status != STATUS_DEAD:
                         _mark_sign_in_expired(entry, SIGN_IN_EXPIRED)
-                    nxt = load_pool(provider).select(model)
+                    nxt = load_pool(provider).select(model, take=False)
                     return nxt.runtime_token if nxt else None
     immediate = False
     if status_code in (402,):
@@ -842,6 +966,7 @@ def report_failure(
             error_code=status_code,
             message=message,
             immediate=immediate,
+            model=model,
         )
         return nxt.runtime_token if nxt else None
 
@@ -903,7 +1028,11 @@ def _seed_from_env_and_keys(pool: CredentialPool) -> None:
 
 def clear_pools_for_tests() -> None:
     """Test helper: drop in-memory state (does not delete disk)."""
+    global _save_failed
     with _lock:
+        _save_failed = False
+        _renewed_after_401.clear()
+        _taken.last = ("", "")
         _pools.clear()
         _rr_index.clear()
         _strategies.clear()

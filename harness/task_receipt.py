@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, List, Optional
 
+from . import seal
+
 JSONL_FILENAME = "task_receipts.jsonl"
 PROMPT_HASH_LEN = 16
 GIT_TIMEOUT_S = 5
@@ -133,7 +135,8 @@ def append_receipt(state_dir: str, receipt: Any) -> None:
             payload = build_receipt(**receipt)
         else:
             return
-        if not payload:
+        # A line has the hash of the message and the names of files, in plain text.
+        if not payload or seal.is_sealed(str(payload.get("task_id") or "")):
             return
         root = os.path.abspath(str(state_dir))
         os.makedirs(root, exist_ok=True)

@@ -51,7 +51,9 @@ def _sync_worker_catalog_after_picker_change() -> None:
 def post_models_toggle(body: dict, svc: ProviderServices) -> tuple[int, dict]:
     """POST /api/models/toggle — enable/disable one provider:model spec."""
     from .. import model_visibility as _mv
-    spec = body.get("spec", "")
+    spec = body.get("spec", "") if isinstance(body, dict) else None
+    if not isinstance(spec, str):
+        return 400, {"error": "spec must be a string"}
     on = svc.parse_bool(body.get("enabled", True))
     enabled = _mv.toggle(spec, on)
     _sync_worker_catalog_after_picker_change()
@@ -67,7 +69,10 @@ def post_models_toggle(body: dict, svc: ProviderServices) -> tuple[int, dict]:
 def post_models_set(body: dict, svc: ProviderServices) -> tuple[int, dict]:
     """POST /api/models/set — replace the enabled model set."""
     from .. import model_visibility as _mv
-    enabled = _mv.set_enabled(body.get("enabled") or [])
+    specs = body.get("enabled") if isinstance(body, dict) else None
+    if not isinstance(specs, list):
+        return 400, {"error": "enabled must be a list"}
+    enabled = _mv.set_enabled(specs)
     _sync_worker_catalog_after_picker_change()
     sync = svc.resync_driver_after_model_curation()
     return 200, {

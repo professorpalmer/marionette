@@ -39,23 +39,19 @@ def _trust_path(hooks_json: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(hooks_json)), "hook_trust.json")
 
 
-def load_trust_map(hooks_json: str) -> Dict[str, str]:
-    path = _trust_path(hooks_json)
-    if not os.path.isfile(path):
-        return {}
+def load_trust_map(hooks_json: str) -> Optional[Dict[str, str]]:
+    """The saved digests, {} when no file is there, None when it is damaged."""
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(_trust_path(hooks_json), "r", encoding="utf-8") as handle:
             data = json.load(handle)
+    except FileNotFoundError:
+        return {}
     except Exception:
-        return {}
+        return None
     rows = data.get("hooks") if isinstance(data, dict) else None
-    if not isinstance(rows, dict):
-        return {}
-    out: Dict[str, str] = {}
-    for key, digest in rows.items():
-        if isinstance(key, str) and key and isinstance(digest, str) and digest:
-            out[key] = digest
-    return out
+    if not isinstance(rows, dict) or not all(isinstance(d, str) and d for d in rows.values()):
+        return None
+    return rows
 
 
 def save_trust_map(hooks_json: str, mapping: Mapping[str, str]) -> None:
@@ -101,13 +97,17 @@ def evaluate_hook_trust(
 
     Missing entries are seeded on first evaluate so existing hooks.json
     records keep running after upgrade. A later command edit without
-    save_hooks is stale_digest.
+    save_hooks is stale_digest. A damaged trust file trusts no hook, because
+    it does not say which command the user saved. The next save_hooks makes
+    the file new.
     """
     key = trust_key(str(hook.get("id") or ""))
     if not key:
         return UNKNOWN
     digest = hook_command_digest(hook)
     current = dict(trust_map) if trust_map is not None else load_trust_map(hooks_json)
+    if current is None:
+        return UNKNOWN
     remembered = current.get(key)
     if remembered is None:
         if not seed_unknown:

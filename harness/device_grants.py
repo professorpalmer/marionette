@@ -33,11 +33,16 @@ def storage_supported():
     return os.name == 'posix'
 
 
+def _checked_digest(digest):
+    if not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None:
+        raise DeviceUnavailable()
+    return digest
+
+
 def _metadata(revision, digest, encoded_grants):
     if type(revision) is not int or revision < 1:
         raise DeviceUnavailable()
-    if not isinstance(digest, str) or re.fullmatch(r'[0-9a-f]{64}', digest) is None:
-        raise DeviceUnavailable()
+    _checked_digest(digest)
     try:
         items = json.loads(encoded_grants)
         if not isinstance(items, list) or not 1 <= len(items) <= 64:
@@ -114,12 +119,12 @@ class DeviceGrantStore:
         if match is None:
             raise DeviceDenied()
         row = db.execute('SELECT endpoint,revoked,revision,digest,grants FROM devices WHERE id=?', (match[1],)).fetchone()
-        if row is None or row[0] != self.endpoint_id or row[1] is not None:
+        known = row is not None and row[0] == self.endpoint_id and row[1] is None
+        # An unknown device gets the same work, so the time does not show which ids exist.
+        digest = _checked_digest(row[3]) if known else '0' * 64
+        if not hmac.compare_digest(digest, _digest(match[2])) or not known:
             raise DeviceDenied()
-        grants = _metadata(row[2], row[3], row[4])
-        if not hmac.compare_digest(row[3], _digest(match[2])):
-            raise DeviceDenied()
-        return RequestPrincipal(match[1], row[0], row[2], grants)
+        return RequestPrincipal(match[1], row[0], row[2], _metadata(row[2], digest, row[4]))
 
     def list(self, db):
         return [{'device_id': r[0], 'label': r[1], 'created_at': r[2], 'revoked_at': r[3],

@@ -71,6 +71,8 @@ class CodegraphServices:
 
 JsonPayload = Union[dict, list]
 
+STATUS_TIMEOUT_S = 20
+
 
 def _empty_panel(
     *,
@@ -233,21 +235,30 @@ def get_codegraph(svc: CodegraphServices) -> tuple[int, JsonPayload]:
 
     try:
         import subprocess
+        from ..command_policy import kill_process_group
         # 20s (not 5s): codegraph status on a large indexed repo
         # (e.g. 60k+ nodes) takes ~5s in the packaged/frozen binary --
         # right at a 5s limit, which intermittently tripped a timeout
         # and showed "UNSUPPORTED" in the panel even though the repo is
         # fully indexed. The 30s status cache means this slower call is
         # only paid on a cache miss, so the panel stays responsive.
-        proc = subprocess.run(
+        # Its own group: Puppetmaster starts the real program, and a timeout
+        # must end both.
+        proc = subprocess.Popen(
             svc.puppetmaster_cmd("codegraph", "status", "--json"),
             cwd=repo,
-            capture_output=True,
-            text=True,
-            timeout=20,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=os.name != "nt",
         )
+        try:
+            stdout, _ = proc.communicate(timeout=STATUS_TIMEOUT_S)
+        except BaseException:
+            kill_process_group(proc)
+            proc.stdout.close()
+            raise
         if proc.returncode == 0:
-            data = json.loads(proc.stdout)
+            data = json.loads(stdout)
             initialized = data.get("initialized", False)
             status_val = "ready" if initialized else "unsupported"
             cg_payload = {

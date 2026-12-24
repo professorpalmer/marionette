@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Any, Callable, TypedDict
 
 from harness.egress_redact import SLACK_TOKEN
+from harness.secret_vault import mask_secret_values
 from pmharness.drivers.base import scrub_account_ids
 
 _REDACTED = "REDACTED"
@@ -111,7 +112,7 @@ _KEY_TOKEN = (
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|" + _KEY_TOKEN + r"|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
 _VENDOR_KEY_RE = re.compile(
-    r"(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-]))"
+    r"(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z])"
 )
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
 # that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with
@@ -210,12 +211,12 @@ _KEY_SHAPE_RE = re.compile(
 
 
 def redact_key_shapes(text: str) -> str:
-    """Mask only strings that have the shape of a provider key.
+    """Mask only submitted secrets and strings that have the shape of a provider key.
 
     For command output that the pilot reads. `redact_secret_text` also masks
     the value of each ``password = get_password()``, which damages source code.
     """
-    out = _KEY_SHAPE_RE.sub(lambda m: f"{m[1]}\n{_REDACTED}\n" if m[1] else _REDACTED, text or "")
+    out = _KEY_SHAPE_RE.sub(lambda m: f"{m[1]}\n{_REDACTED}\n" if m[1] else _REDACTED, mask_secret_values(text or ""))
     return _VENDOR_KEY_RE.sub(_REDACTED, out)
 
 

@@ -30,6 +30,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from .text_clean import replace_lone_surrogates
+
 DEFAULT_TIMEOUT_SEC = 60.0
 DEFAULT_OUTPUT_CAP = 64 * 1024
 MAX_IPYTHON_DEPTH = 2
@@ -39,6 +41,8 @@ _CHILD_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ipytho
 _START_TIMEOUT_SEC = 30.0
 # Time a cell gets to stop after the interrupt before the child is ended.
 _INTERRUPT_GRACE_SEC = 3.0
+# How often a wait for a cell looks at Stop.
+_STOP_POLL_SEC = 0.1
 # Start of the history text of a cell that ended with no error
 # (``send_loop_phases``). A failed cell is "(run_ipython <status>: <error>)".
 CELL_RESULT_PREFIX = "(run_ipython ["
@@ -63,13 +67,19 @@ class KernelResult:
     timed_out: bool = False
 
 
-def _clamp(text: str, cap: int = DEFAULT_OUTPUT_CAP) -> str:
-    if not text:
-        return ""
-    if len(text) <= cap:
+def _clamp(text: str, cap: int, already_cut: int) -> str:
+    """*already_cut* is the count of chars that the child removed from the end."""
+    omitted = max(0, len(text) - cap) + already_cut
+    if not omitted:
         return text
-    omitted = len(text) - cap
     return text[:cap] + f"\n… [truncated {omitted} chars]"
+
+
+def _reply_text(reply: dict, key: str, cap: int) -> str:
+    from .secret_vault import mask_secret_values
+
+    text = mask_secret_values(replace_lone_surrogates(str(reply.get(key) or "")))
+    return _clamp(text, cap, int(reply.get(key + "_cut") or 0))
 
 
 def _end_child(proc: "subprocess.Popen[str]") -> None:
@@ -115,17 +125,14 @@ class _Child:
             name="marionette-ipython-reader", daemon=True,
         ).start()
         self._finalizer = weakref.finalize(self, _end_child, self.proc)
-        ready = self.next_reply(_START_TIMEOUT_SEC)
+        try:
+            ready = self.replies.get(timeout=_START_TIMEOUT_SEC)
+        except queue.Empty:
+            ready = None
         if not ready or not ready.get("ready"):
             self.end()
             raise RuntimeError("python kernel did not start")
         self.backend = str(ready.get("backend") or "stdlib")
-
-    def next_reply(self, timeout: float) -> Optional[dict]:
-        try:
-            return self.replies.get(timeout=max(0.1, timeout))
-        except queue.Empty:
-            return None
 
     def send(self, request: dict) -> None:
         self.proc.stdin.write(json.dumps(request) + "\n")
@@ -161,6 +168,8 @@ class PersistentPythonKernel:
         # since then said that the kernel lost them. ``had_state`` is for a
         # kernel that replaces the one of an earlier backend process.
         self._has_state = bool(had_state)
+        # The Stop of the session. A set event interrupts the running cell.
+        self.cancel: Optional[threading.Event] = None
 
     @property
     def backend(self) -> str:
@@ -220,54 +229,91 @@ class PersistentPythonKernel:
                 error="python kernel exited and its variables are gone; run the cell again",
                 backend=self._backend,
             )
-        reply = self._reply_for(child, request_id, timeout)
-        if reply is None and child.alive():
-            interrupted = child.interrupt()
-            reply = self._reply_for(child, request_id, _INTERRUPT_GRACE_SEC) if interrupted else None
-            if reply is None:
-                self._drop_child()
-                return KernelResult(
-                    ok=False, output="",
-                    error=(
-                        f"Stopped at the {timeout:g} s limit. The cell did not stop on "
-                        "the interrupt, so the kernel restarted and its variables are gone."
-                    ),
-                    backend=self._backend, timed_out=True,
-                )
-            self._has_state = True
-            return KernelResult(
-                ok=False, output=_clamp(reply.get("output") or "", cap),
-                error=f"Interrupted at the {timeout:g} s limit. Variables are kept.",
-                backend=self._backend, timed_out=True,
-            )
+        try:
+            reply = self._reply_for(child, request_id, timeout, self.cancel)
+        except queue.Empty:
+            if child.alive():
+                return self._interrupt_cell(child, request_id, timeout, cap)
+            reply = None
         if reply is None:
-            self._drop_child()
-            return KernelResult(
-                ok=False, output="",
-                error="python kernel exited during the cell; variables are gone",
-                backend=self._backend,
-            )
+            return self._exited()
         self._has_state = True
         if reply.get("interrupted"):
             return KernelResult(
-                ok=False, output=_clamp(reply.get("output") or "", cap),
+                ok=False, output=_reply_text(reply, "output", cap),
                 error="interrupted", backend=self._backend,
             )
+        return self._finished(reply, cap)
+
+    def _exited(self) -> KernelResult:
+        self._drop_child()
         return KernelResult(
-            ok=bool(reply.get("ok")),
-            output=_clamp(reply.get("output") or "", cap),
-            error=_clamp(reply.get("error") or "", cap),
+            ok=False, output="",
+            error="python kernel exited during the cell; variables are gone",
             backend=self._backend,
         )
 
-    def _reply_for(self, child: _Child, request_id: int, timeout: float) -> Optional[dict]:
+    def _finished(self, reply: dict, cap: int) -> KernelResult:
+        return KernelResult(
+            ok=bool(reply.get("ok")),
+            output=_reply_text(reply, "output", cap),
+            error=_reply_text(reply, "error", cap),
+            backend=self._backend,
+        )
+
+    def _interrupt_cell(
+        self, child: _Child, request_id: int, timeout: float, cap: int,
+    ) -> KernelResult:
+        """End a cell at its time limit or at Stop."""
+        stopped = self.cancel is not None and self.cancel.is_set()
+        grace = _INTERRUPT_GRACE_SEC if child.interrupt() else 0
+        try:
+            reply = self._reply_for(child, request_id, grace)
+        except queue.Empty:
+            if not child.alive():
+                return self._exited()
+            self._drop_child()
+            why = "Stopped by the user." if stopped else f"Stopped at the {timeout:g} s limit."
+            return KernelResult(
+                ok=False, output="",
+                error=(
+                    f"{why} The cell did not stop on "
+                    "the interrupt, so the kernel restarted and its variables are gone."
+                ),
+                backend=self._backend, timed_out=not stopped,
+            )
+        if reply is None:
+            return self._exited()
+        self._has_state = True
+        if not reply.get("interrupted"):
+            # The cell ended just at the limit, or it handled the interrupt.
+            return self._finished(reply, cap)
+        return KernelResult(
+            ok=False, output=_reply_text(reply, "output", cap),
+            error=(
+                "interrupted" if stopped
+                else f"Interrupted at the {timeout:g} s limit. Variables are kept."
+            ),
+            backend=self._backend, timed_out=not stopped,
+        )
+
+    def _reply_for(
+        self, child: _Child, request_id: int, timeout: float,
+        cancel: Optional[threading.Event] = None,
+    ) -> Optional[dict]:
+        """The reply, or None when the child ended. ``queue.Empty`` at the time
+        limit or when *cancel* is set."""
         deadline = time.monotonic() + timeout
         while True:
-            reply = child.next_reply(deadline - time.monotonic())
+            left = deadline - time.monotonic()
+            try:
+                reply = child.replies.get(timeout=max(0.01, min(left, _STOP_POLL_SEC)))
+            except queue.Empty:
+                if left <= 0 or (cancel is not None and cancel.is_set()):
+                    raise
+                continue
             if reply is None or reply.get("id") == request_id:
                 return reply
-            if time.monotonic() >= deadline:
-                return None
 
     def _live_child(self) -> _Child:
         if self._child is None or not self._child.alive():
@@ -318,6 +364,7 @@ def _history_has_cells(session: Any) -> bool:
 def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
     """Lazy session attribute ``_ipython_kernel``."""
     existing = getattr(session, "_ipython_kernel", None)
+    cancel = getattr(session, "_cancel", None)
     if isinstance(existing, PersistentPythonKernel) and not existing._closed:
         # Retarget cwd if workspace moved.
         config = getattr(session, "config", None)
@@ -328,6 +375,7 @@ def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
         )
         if cwd and os.path.realpath(str(cwd)) != existing.cwd:
             existing.cwd = os.path.realpath(str(cwd))
+        existing.cancel = cancel
         return existing
     config = getattr(session, "config", None)
     cwd = (
@@ -336,6 +384,7 @@ def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
         or os.getcwd()
     )
     kernel = PersistentPythonKernel(str(cwd), had_state=_history_has_cells(session))
+    kernel.cancel = cancel
     try:
         setattr(session, "_ipython_kernel", kernel)
     except Exception:

@@ -365,7 +365,8 @@ def apply_marionette_router_ladder(path: Optional[str] = None) -> dict[str, Any]
                     report["updated"].append(row_id)
     if changed:
         try:
-            p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            from .registry_wizard import write_json_atomic
+            write_json_atomic(str(p), data)
         except Exception as exc:
             _diag("marionette_registry.write", exc)
             report["error"] = str(exc)
@@ -447,7 +448,8 @@ def reconcile_shared_models(path: Optional[str] = None) -> dict[str, Any]:
     ]
     data["models"] = non_agentic + shared_non_agentic + agentic
     try:
-        dest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        from .registry_wizard import write_json_atomic
+        write_json_atomic(str(dest), data)
     except Exception as exc:
         _diag("marionette_registry.reconcile_write", exc)
         report["error"] = str(exc)

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..privacy_paths import (
+    damage_reason,
     load_forbidden_patterns,
     normalize_pattern,
     save_forbidden_patterns,
@@ -18,6 +19,9 @@ def _state_dir(svc: Any) -> str:
 
 
 def get_privacy(_qs: Any, svc: Any) -> tuple[int, dict]:
+    damaged = damage_reason(_state_dir(svc))
+    if damaged:
+        return 200, {"ok": False, "forbidden_patterns": [], "error": damaged}
     patterns = load_forbidden_patterns(_state_dir(svc))
     return 200, {"ok": True, "forbidden_patterns": patterns}
 
@@ -28,6 +32,9 @@ def post_privacy(body: dict, svc: Any) -> tuple[int, dict]:
     state_dir = _state_dir(svc)
     current = load_forbidden_patterns(state_dir)
     action = str(body.get("action") or "set").strip().lower()
+    damaged = damage_reason(state_dir) if action in ("add", "remove") else None
+    if damaged:  # The rules to change are not known. Only a whole new list can take their place.
+        return 200, {"ok": False, "forbidden_patterns": [], "error": damaged}
     try:
         if action == "add":
             current.append(normalize_pattern(body.get("pattern")))

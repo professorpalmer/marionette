@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from typing import Any, Dict, Optional
 
-from .credential_pool import add_oauth_entry
+from .credential_pool import add_oauth_entry, lifetime_seconds
 from .keys import forget_stored_sign_in_token
 from .diag import note as _diag
 
@@ -136,6 +136,9 @@ def refresh_anthropic_tokens(refresh_token: str) -> Optional[Dict[str, Any]]:
         except Exception as exc:
             _diag("oauth_anthropic.token_refresh", exc)
             continue
+        if not isinstance(result, dict):
+            _diag("oauth_anthropic.token_refresh", msg="the reply is no JSON object")
+            continue
         access_token = str(result.get("access_token") or "")
         if not access_token:
             _diag("oauth_anthropic.token_refresh", msg="no access_token in response")
@@ -143,7 +146,7 @@ def refresh_anthropic_tokens(refresh_token: str) -> Optional[Dict[str, Any]]:
         rotated = result.get("refresh_token")
         return {
             "access_token": access_token,
-            "expires_in": int(result.get("expires_in") or 3600),
+            "expires_in": lifetime_seconds(result.get("expires_in")) or 3600,
             "refresh_token": rotated if isinstance(rotated, str) and rotated else None,
         }
     if rejected:
@@ -196,11 +199,10 @@ def complete_anthropic_pkce_login(session_id: str, auth_code: str) -> Dict[str, 
         expected_state = sess["state"]
         label = sess.get("label") or ""
 
-    raw = (auth_code or "").strip()
-    if not raw:
-        return {"status": "error", "error": "authorization code required", "provider": "anthropic"}
-    splits = raw.split("#")
+    splits = (auth_code or "").split("#")
     code = splits[0].strip()
+    if not code:
+        return {"status": "error", "error": "authorization code required", "provider": "anthropic"}
     received_state = splits[1].strip() if len(splits) > 1 else ""
     if received_state and received_state != expected_state:
         return {"status": "error", "error": "OAuth state mismatch", "provider": "anthropic"}
@@ -229,8 +231,11 @@ def complete_anthropic_pkce_login(session_id: str, auth_code: str) -> Dict[str, 
         )
         try:
             with urllib.request.urlopen(req, timeout=20) as resp:
-                result = json.loads(resp.read().decode("utf-8"))
-            break
+                reply = json.loads(resp.read().decode("utf-8"))
+            if isinstance(reply, dict):
+                result = reply
+                break
+            last_err = "the reply is no JSON object"
         except urllib.error.HTTPError as exc:
             _diag("oauth_anthropic.token_exchange", exc)
             last_err = _http_error_text(exc)
@@ -253,7 +258,7 @@ def complete_anthropic_pkce_login(session_id: str, auth_code: str) -> Dict[str, 
 
     access_token = str(result.get("access_token") or "")
     refresh_token = result.get("refresh_token")
-    expires_in = int(result.get("expires_in") or 3600)
+    expires_in = lifetime_seconds(result.get("expires_in")) or 3600
     if not access_token:
         return {"status": "error", "error": "No access_token in response", "provider": "anthropic"}
 

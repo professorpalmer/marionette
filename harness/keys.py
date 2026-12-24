@@ -44,6 +44,19 @@ def is_placeholder_credential(value: Optional[str]) -> bool:
         return False
     return _PLACEHOLDER_CREDENTIAL_RE.match(text) is not None
 
+
+_UNUSABLE_KEY = "The value has a character that a key cannot have. Copy it again."
+
+
+def _env_can_hold(value: str) -> bool:
+    """False for a NUL character or half of a surrogate pair: os.environ raises on them."""
+    try:
+        os.fsencode(value)
+    except UnicodeEncodeError:
+        return False
+    return "\0" not in value
+
+
 _KEYS_FILE = os.path.join(os.path.expanduser("~/.pmharness"), "keys.json")
 
 
@@ -147,7 +160,7 @@ def hydrate_reach_key(reach: str) -> bool:
     stored = _read_keys().get(reach, "")
     if not isinstance(stored, str) or not stored.strip():
         return False
-    if is_placeholder_credential(stored):
+    if is_placeholder_credential(stored) or not _env_can_hold(stored):
         return False
     env_var = get_env_var_for_reach(reach)
     if not env_var:
@@ -177,13 +190,13 @@ def _normalize_bedrock_creds(raw) -> dict:
     """Coerce a keys.json bedrock value into a flat env-field dict."""
     if not isinstance(raw, dict):
         # Legacy / accidental string: treat as bearer token.
-        if isinstance(raw, str) and raw.strip():
+        if isinstance(raw, str) and raw.strip() and _env_can_hold(raw):
             return {"AWS_BEARER_TOKEN_BEDROCK": raw.strip()}
         return {}
     out = {}
     for field in BEDROCK_ENV_FIELDS:
         val = raw.get(field)
-        if isinstance(val, str) and val.strip():
+        if isinstance(val, str) and val.strip() and _env_can_hold(val):
             out[field] = val.strip()
     return out
 
@@ -321,6 +334,7 @@ def _apply_bedrock_to_env(creds: dict, *, clear_absent_secrets: bool = True) -> 
     """
     if not isinstance(creds, dict):
         creds = {}
+    old_model = os.environ.get("BEDROCK_MODEL_ID")
     for field in BEDROCK_SECRET_FIELDS:
         val = (creds.get(field) or "").strip()
         if val and not is_placeholder_credential(val):
@@ -337,8 +351,12 @@ def _apply_bedrock_to_env(creds: dict, *, clear_absent_secrets: bool = True) -> 
     # Optional default inference-profile also helps Claude Code / PM paths that
     # read ANTHROPIC_MODEL when Bedrock billing is enabled.
     model = (creds.get("BEDROCK_MODEL_ID") or "").strip()
-    if model:
-        os.environ.setdefault("ANTHROPIC_MODEL", model)
+    # A value that the user set for something else stays.
+    if os.environ.get("ANTHROPIC_MODEL") in (None, "", old_model):
+        if model:
+            os.environ["ANTHROPIC_MODEL"] = model
+        elif "BEDROCK_MODEL_ID" in creds:
+            os.environ.pop("ANTHROPIC_MODEL", None)
 
 
 def set_bedrock_credentials(fields: dict) -> dict:
@@ -351,7 +369,8 @@ def set_bedrock_credentials(fields: dict) -> dict:
     cur = _normalize_bedrock_creds(keys.get("bedrock"))
     if not isinstance(fields, dict):
         fields = {}
-    cleared_config: list[str] = []
+    old_model = cur.get("BEDROCK_MODEL_ID")
+    cleared_config: dict[str, str] = {}
     for field in BEDROCK_ENV_FIELDS:
         if field not in fields:
             continue
@@ -359,30 +378,34 @@ def set_bedrock_credentials(fields: dict) -> dict:
         if val is None:
             continue
         text = str(val).strip()
+        if not _env_can_hold(text):
+            raise ValueError(_UNUSABLE_KEY)
         if text:
             cur[field] = text
         else:
             cur.pop(field, None)
             if field in BEDROCK_CONFIG_FIELDS:
-                cleared_config.append(field)
+                cleared_config[field] = ""
     if cur:
         keys["bedrock"] = cur
-    elif "bedrock" in keys:
-        del keys["bedrock"]
-    _write_keys(keys)
+        _write_keys(keys)
+    else:
+        _delete_stored_key("bedrock")
+    # A value that the user replaced or cleared must not come back.
+    for field, val in fields.items():
+        if val is not None:
+            _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
     unmark_disconnected("bedrock")
-    _apply_bedrock_to_env(cur)
-    for field in cleared_config:
-        os.environ.pop(field, None)
+    # While Bedrock is off its model is not in the env, but the copy can be.
+    if old_model:
+        os.environ.setdefault("BEDROCK_MODEL_ID", old_model)
+    _apply_bedrock_to_env({**cur, **cleared_config})
     return get_bedrock_status()
 
 
 def clear_bedrock_credentials() -> dict:
     """Remove stored Bedrock credentials and scrub related env vars."""
-    keys = _read_keys()
-    if "bedrock" in keys:
-        del keys["bedrock"]
-        _write_keys(keys)
+    _delete_stored_key("bedrock")
     _scrub_provider_env("bedrock")
     mark_disconnected("bedrock")
     return get_bedrock_status()
@@ -496,9 +519,9 @@ def get_disconnected() -> set:
     if not os.path.exists(path):
         return set()
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
-        return set(data) if isinstance(data, list) else set()
+        return {n for n in data if isinstance(n, str)} if isinstance(data, list) else set()
     except Exception:
         return set()
 
@@ -506,6 +529,7 @@ def get_disconnected() -> set:
 def _write_disconnected(names: set) -> None:
     path = _disconnected_file_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    keep_unreadable(path, list)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="disc_")
     try:
         with os.fdopen(tmp_fd, "w", encoding="utf-8", newline="\n") as f:
@@ -517,6 +541,7 @@ def _write_disconnected(names: set) -> None:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+        raise
 
 
 # Snapshot of provider keys seen in the environment (shell-exported and
@@ -569,6 +594,12 @@ def provider_has_env(reach: str) -> bool:
     return False
 
 
+def _restore_cached_env(reach: str) -> None:
+    for ev, val in _ENV_KEY_CACHE.get(reach, {}).items():
+        if not is_placeholder_credential(val):
+            os.environ[ev] = val
+
+
 def set_provider_enabled(reach: str, enabled: bool) -> None:
     """Enable/disable a provider without destroying its key.
 
@@ -579,16 +610,16 @@ def set_provider_enabled(reach: str, enabled: bool) -> None:
     """
     if enabled:
         unmark_disconnected(reach)
-        stored = _read_keys().get(reach, "")
         if reach == "bedrock":
-            creds = _normalize_bedrock_creds(stored)
-            if creds:
+            creds = _normalize_bedrock_creds(_read_keys().get(reach))
+            if _bedrock_secret_fields_usable(creds):
                 _apply_bedrock_to_env(creds)
             else:
-                for ev, val in _ENV_KEY_CACHE.get(reach, {}).items():
-                    os.environ[ev] = val
-        elif stored and isinstance(stored, str):
-            os.environ[get_env_var_for_reach(reach)] = stored
+                # The key is from the shell. The file can still name the region.
+                _restore_cached_env(reach)
+                config = {f: creds[f] for f in BEDROCK_CONFIG_FIELDS if f in creds}
+                _apply_bedrock_to_env(config, clear_absent_secrets=False)
+        elif hydrate_reach_key(reach):
             if reach == "zai":
                 try:
                     from .providers import ensure_zai_worker_base_url
@@ -596,8 +627,7 @@ def set_provider_enabled(reach: str, enabled: bool) -> None:
                 except Exception:
                     pass
         else:
-            for ev, val in _ENV_KEY_CACHE.get(reach, {}).items():
-                os.environ[ev] = val
+            _restore_cached_env(reach)
     else:
         snapshot_env_keys()
         mark_disconnected(reach)
@@ -704,6 +734,8 @@ def set_api_key(reach: str, value: str):
         else:
             clear_bedrock_credentials()
         return
+    if value and not _env_can_hold(value):
+        raise ValueError(_UNUSABLE_KEY)
     keys = _read_keys()
     if value:
         keys[reach] = value
@@ -734,17 +766,43 @@ def set_api_key(reach: str, value: str):
     else:
         clear_api_key(reach)
 
+
+def _delete_stored_key(reach: str) -> None:
+    """Remove the key of ``reach`` from each place that can bring it back.
+
+    ``_read_keys`` folds the legacy file in, and ``set_provider_enabled``
+    restores from the env cache.
+    """
+    keys = _read_keys()
+    if reach in keys:
+        del keys[reach]
+        _write_keys(keys)
+    legacy_path = legacy_keys_file_path()
+    legacy = _read_keys_file(legacy_path)
+    if reach in legacy:
+        del legacy[reach]
+        _write_keys_file(legacy_path, legacy)
+    _ENV_KEY_CACHE.pop(reach, None)
+
+
+def _stored_values(reach: str) -> list[str]:
+    """The key of ``reach`` in the state file and in the legacy file."""
+    files = (_read_keys(), _read_keys_file(legacy_keys_file_path()))
+    return [keys[reach] for keys in files if isinstance(keys.get(reach), str)]
+
+
 def forget_stored_key(reach: str, token: str) -> None:
     """Remove ``token`` as the stored key of ``reach`` from each keys file.
 
     ``_read_keys`` reads the legacy file under the state file. A copy that
     stays in the legacy file is the stored key again on the next read.
     """
-    keys = _read_keys()
-    if not token or keys.get(reach) != token:
+    if not token:
         return
-    del keys[reach]
-    _write_keys(keys)
+    keys = _read_keys()
+    if keys.get(reach) == token:
+        del keys[reach]
+        _write_keys(keys)
     legacy_path = legacy_keys_file_path()
     legacy = _read_keys_file(legacy_path)
     if legacy.get(reach) == token:
@@ -757,31 +815,30 @@ def forget_stored_sign_in_token(reach: str) -> bool:
 
     Only a token of sign-in shape is dropped. A real API key stays.
     """
-    keys = _read_keys()
-    value = keys.get(reach)
-    if not isinstance(value, str) or not value.strip():
+    if reach != "anthropic":
         return False
     from .oauth_anthropic import is_anthropic_oauth_token
-    if reach != "anthropic" or not is_anthropic_oauth_token(value.strip()):
-        return False
-    del keys[reach]
-    _write_keys(keys)
-    _ENV_KEY_CACHE.pop(reach, None)
-    return True
+    # The two files can hold different tokens.
+    found = [value for value in _stored_values(reach) if is_anthropic_oauth_token(value.strip())]
+    for value in found:
+        forget_stored_key(reach, value)
+    if found:
+        _ENV_KEY_CACHE.pop(reach, None)
+    return bool(found)
 
 
 def clear_api_key(reach: str):
     if reach == "bedrock":
         clear_bedrock_credentials()
         return
-    keys = _read_keys()
-    if reach in keys:
-        del keys[reach]
-        _write_keys(keys)
+    from .credential_pool import remove_saved_key
+    cleared = [value.strip() for value in _stored_values(reach)]
+    # This drops the pre-scrub cache too, so Settings stops treating this as
+    # env-backed and can show a paste field for a replacement key.
+    _delete_stored_key(reach)
+    # Before the scrub: the pool can put its next key into the env.
+    remove_saved_key(reach, cleared)
     _scrub_provider_env(reach)
-    # Drop the pre-scrub cache so Settings stops treating this as env-backed
-    # and can show a paste field for a replacement key.
-    _ENV_KEY_CACHE.pop(reach, None)
     # Record the disconnect so it survives restarts even when the user's shell
     # exports this provider's key (which the login-shell env capture re-injects).
     mark_disconnected(reach)
@@ -862,12 +919,15 @@ def persist_env_api_keys() -> list[str]:
 def load_api_keys_on_startup(reach: str):
     _KEY_BOOTSTRAP_ISSUES.clear()
     _keyfile = os.environ.get("HARNESS_KEY_FILE", "")
+    _live_key = ""
     if _keyfile and os.path.exists(_keyfile):
         _envvar = get_env_var_for_reach(reach)
         if _envvar:
             try:
                 with open(_keyfile, encoding="utf-8", errors="replace") as _kf:
-                    os.environ[_envvar] = _kf.read().strip()
+                    _text = _kf.read().strip()
+                if _text and not is_placeholder_credential(_text):
+                    os.environ[_envvar] = _live_key = _text
             except Exception as exc:
                 record_key_bootstrap_issue("load_keyfile", exc)
     # Fold pre-state-dir keys into the canonical file before anything reads it,
@@ -893,11 +953,14 @@ def load_api_keys_on_startup(reach: str):
                 _apply_bedrock_to_env(creds)
             continue
         if isinstance(value, str) and value.strip():
-            if is_placeholder_credential(value):
+            if is_placeholder_credential(value) or not _env_can_hold(value):
                 continue
             env_var = get_env_var_for_reach(name)
             if env_var:
                 os.environ[env_var] = value
+    # The key file names the live key, so it wins over a stored key.
+    if _live_key:
+        os.environ[_envvar] = _live_key
     if any(
         isinstance(value, str) and value.strip() and not is_placeholder_credential(value)
         for name, value in keys.items()

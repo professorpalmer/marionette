@@ -13,6 +13,7 @@ the store is empty (which would let the next save clobber recoverable data).
 
 import json
 import os
+import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -21,6 +22,11 @@ SCRATCH_FILENAME = "session_scratch.json"
 MAX_SCRATCH_KEYS = 64
 MAX_SCRATCH_VALUE_CHARS = 8_000
 MAX_SCRATCH_TOTAL_CHARS = 32_000
+
+
+# The sessions of the process share one file, so a change is read, made and
+# written under one lock. Reads take it too: Windows cannot replace an open file.
+_LOCK = threading.Lock()
 
 
 class ScratchStoreError(ValueError):
@@ -103,6 +109,8 @@ class SessionScratchStore:
         if not self.path or not os.path.isfile(self.path):
             return ""
         stamp = int(time.time())
+        while os.path.exists(f"{self.path}.corrupt.{stamp}"):
+            stamp += 1
         dest = f"{self.path}.corrupt.{stamp}"
         try:
             os.replace(self.path, dest)
@@ -122,11 +130,13 @@ class SessionScratchStore:
                 write_json(self.path, data, owner, "scratch")
                 return
             os.makedirs(self.state_dir, exist_ok=True)
+            # Encoded first: half of a surrogate pair fails before a file is made.
+            raw = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
             tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(data, indent=2, ensure_ascii=False))
+            with open(tmp, "wb") as fh:
+                fh.write(raw)
             os.replace(tmp, self.path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ScratchStoreError(
                 f"failed to persist scratch store at {self.path}: {exc}"
             ) from exc
@@ -139,7 +149,8 @@ class SessionScratchStore:
         cleaned = (key or "").strip()
         if not cleaned:
             return None
-        return self._load_raw().get(cleaned)
+        with _LOCK:
+            return self._load_raw().get(cleaned)
 
     def set(self, key: str, value: str) -> None:
         cleaned = (key or "").strip()
@@ -151,36 +162,39 @@ class SessionScratchStore:
                 f"scratch value exceeds {MAX_SCRATCH_VALUE_CHARS} chars "
                 f"(got {len(text)})"
             )
-        data = self._load_raw()
-        replacing = cleaned in data
-        if not replacing and len(data) >= MAX_SCRATCH_KEYS:
-            raise ScratchStoreError(
-                f"scratch store is full ({MAX_SCRATCH_KEYS} keys max)"
-            )
-        trial = dict(data)
-        trial[cleaned] = text
-        total = self._total_chars(trial)
-        if total > MAX_SCRATCH_TOTAL_CHARS:
-            raise ScratchStoreError(
-                f"scratch store would exceed {MAX_SCRATCH_TOTAL_CHARS} total chars "
-                f"(got {total})"
-            )
-        self._save_raw(trial)
+        with _LOCK:
+            data = self._load_raw()
+            replacing = cleaned in data
+            if not replacing and len(data) >= MAX_SCRATCH_KEYS:
+                raise ScratchStoreError(
+                    f"scratch store is full ({MAX_SCRATCH_KEYS} keys max)"
+                )
+            trial = dict(data)
+            trial[cleaned] = text
+            total = self._total_chars(trial)
+            if total > MAX_SCRATCH_TOTAL_CHARS:
+                raise ScratchStoreError(
+                    f"scratch store would exceed {MAX_SCRATCH_TOTAL_CHARS} total chars "
+                    f"(got {total})"
+                )
+            self._save_raw(trial)
 
     def delete(self, key: str) -> bool:
         cleaned = (key or "").strip()
         if not cleaned:
             return False
-        data = self._load_raw()
-        if cleaned not in data:
-            return False
-        del data[cleaned]
-        self._save_raw(data)
+        with _LOCK:
+            data = self._load_raw()
+            if cleaned not in data:
+                return False
+            del data[cleaned]
+            self._save_raw(data)
         return True
 
     def list(self) -> List[Tuple[str, int]]:
         """Return ``(key, value_char_len)`` pairs sorted by key."""
-        data = self._load_raw()
+        with _LOCK:
+            data = self._load_raw()
         return sorted((k, len(v)) for k, v in data.items())
 
     def clear(self) -> int:
@@ -189,25 +203,27 @@ class SessionScratchStore:
         If the on-disk file is corrupt, quarantine it and reset to empty
         (recovery path — the only write allowed against a corrupt store).
         """
-        try:
-            data = self._load_raw()
-        except ScratchStoreCorrupt as exc:
-            quarantined = self._quarantine_corrupt()
-            if not quarantined and self.path and os.path.isfile(self.path):
-                raise ScratchStoreError(
-                    f"scratch store corrupt and could not quarantine "
-                    f"({self.path}); refusing to overwrite: {exc}"
-                ) from exc
-            self._save_raw({})
-            return 0
-        self.last_quarantine_path = ""
-        n = len(data)
-        if n or (self.path and os.path.isfile(self.path)):
-            self._save_raw({})
-        return n
+        with _LOCK:
+            try:
+                data = self._load_raw()
+            except ScratchStoreCorrupt as exc:
+                quarantined = self._quarantine_corrupt()
+                if not quarantined and self.path and os.path.isfile(self.path):
+                    raise ScratchStoreError(
+                        f"scratch store corrupt and could not quarantine "
+                        f"({self.path}); refusing to overwrite: {exc}"
+                    ) from exc
+                self._save_raw({})
+                return 0
+            self.last_quarantine_path = ""
+            n = len(data)
+            if n or (self.path and os.path.isfile(self.path)):
+                self._save_raw({})
+            return n
 
     def to_dict(self) -> Dict[str, Any]:
-        data = self._load_raw()
+        with _LOCK:
+            data = self._load_raw()
         return {
             "keys": sorted(data.keys()),
             "count": len(data),

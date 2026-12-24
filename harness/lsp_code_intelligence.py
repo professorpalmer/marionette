@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Optional
 from .child_env import model_child_env
 from .paths import is_safe_path
 from .privacy_paths import closed_check, drop_closed_codegraph
+from .sqlite_journal import is_database_name
 
 # Bounded workspace search: enough for layouts like webapp/ or packages/foo/,
 # without crawling into dependency trees.
@@ -485,6 +486,8 @@ def _text_scan_references(
     """Fallback reference search: word-boundary scan over text files."""
     if not symbol.strip() or max_results <= 0:
         return []
+    from .tool_dispatch import _open_search_text, _text_encoding
+
     closed = closed_check(root, state_dir)
     real_root = os.path.realpath(root)
     patterns = {flag: _word_boundary_pattern(symbol, dollar_in_names=flag) for flag in (True, False)}
@@ -496,19 +499,18 @@ def _text_scan_references(
             file_path = os.path.join(dir_root, filename)
             real_path = os.path.realpath(file_path)
             # Not a pipe (it blocks), not a link out of the folder, not a closed file.
-            if (not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
-                    or closed(file_path)):
+            if (is_database_name(filename) or not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
+                    or closed(os.path.abspath(file_path))):
                 continue
             pattern = patterns[filename.lower().endswith(_DOLLAR_NAME_SUFFIXES)]
             try:
                 with open(file_path, "rb") as fh:
-                    chunk = fh.read(8000)
-                    if b"\x00" in chunk:
+                    if not _text_encoding(fh.read(8000)):
                         continue
             except OSError:
                 continue
             try:
-                with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+                with _open_search_text(file_path) as fh:
                     for line_num, line in enumerate(fh, 1):
                         if pattern.search(line):
                             rel_path = os.path.relpath(file_path, root).replace(os.sep, "/")

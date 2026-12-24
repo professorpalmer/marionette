@@ -36,6 +36,7 @@ def test_reap_no_matches_returns_zero(tmp_path, monkeypatch):
 
 def test_reap_posix_signals_only_registered_pids(tmp_path, monkeypatch):
     monkeypatch.setattr(wt.os, "name", "posix")
+    monkeypatch.setattr(wt, "_leads_group", lambda pid: False)  # Windows has no getpgid.
     wtpath = os.path.realpath(_managed_worktree_path(tmp_path))
     me = os.getpid()
     parent = os.getppid()

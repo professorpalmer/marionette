@@ -11,22 +11,46 @@ approved. JSON-backed (rules are short; no need for markdown files).
 
 import json
 import os
-import re
 import time
 import threading
-from dataclasses import dataclass, asdict
+import re
+import unicodedata
+from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from typing import List, Optional
 
 from .secure_files import keep_unreadable
-from .skill_store import _slug as _filename_slug
+from .skill_store import _ascii_words, _digest, _slug as _filename_slug
+from .text_clean import COMMON_PROSE_WORDS, replace_lone_surrogates_in_json
 
 RULES_PATH = Path(os.path.expanduser("~/.pmharness/rules.json"))
 STATES = ("pending", "active", "archived")
 
 
+def _plain(text: str) -> str:
+    """The text without the case, the spacing and the characters that nobody sees."""
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold()).split())
+
+
 def _slug(text: str) -> str:
-    return _filename_slug(text, fallback="rule")
+    slug = _filename_slug(text, fallback="rule")
+    plain = _plain(text).rstrip(".!")
+    if plain.replace(" ", "-") != _ascii_words(plain):
+        # The slug lost a symbol: "use C++" and "use C#" are two rules.
+        slug = f"{slug}-{_digest(plain)}"
+    return slug
+
+
+def _words(text: str) -> tuple[set[str], set[str]]:
+    """The long words of a rule in any script, and the short ones that can name
+    a thing, such as "C++" and "Go". Words such as "to" and "the" are not in the short ones."""
+    text = re.sub("['\u2019]", "", _plain(text))  # "don't" is one word.
+    words = set("".join(
+        c if c in "+#" or unicodedata.category(c)[0] in "LMN" else " " for c in text).split())
+    words = {word for word in words if word.strip("+#")}
+    short = {word for word in words if len(word.rstrip("+#")) < 3}
+    return words - short, short - (COMMON_PROSE_WORDS - {"go"})
 
 
 @dataclass
@@ -42,6 +66,20 @@ class Rule:
         return _slug(self.text)
 
 
+_FIELDS = frozenset(f.name for f in fields(Rule))
+
+
+def _row_slug(row: object) -> Optional[str]:
+    """The slug of a row of the file, or None for a row that is no rule."""
+    text = row.get("text") if isinstance(row, dict) else None
+    return _slug(text) if isinstance(text, str) else None
+
+
+def _rule(row: dict) -> Rule:
+    """The rule of a row. A field of a later version stays in the file only."""
+    return Rule(**{key: value for key, value in row.items() if key in _FIELDS})
+
+
 class RuleStore:
     def __init__(self, path: Optional[str] = None):
         self.path = Path(path) if path else RULES_PATH
@@ -52,7 +90,8 @@ class RuleStore:
         if not self.path.exists():
             return []
         try:
-            return json.loads(self.path.read_text(encoding="utf-8-sig")) or []
+            rows = json.loads(self.path.read_text(encoding="utf-8-sig"))
+            return replace_lone_surrogates_in_json(rows) if isinstance(rows, list) else []
         except Exception:
             return []
 
@@ -68,7 +107,7 @@ class RuleStore:
         os.replace(tmp, self.path)
 
     def list(self, state: Optional[str] = None) -> List[Rule]:
-        out = [Rule(**r) for r in self._load()]
+        out = [_rule(r) for r in self._load() if _row_slug(r)]
         return [r for r in out if (state is None or r.state == state)]
 
     def add(self, rule: Rule) -> Rule:
@@ -80,8 +119,9 @@ class RuleStore:
         if not rule.created_at:
             rule.created_at = time.time()
         # replace by slug if present
-        rules = [r for r in rules if _slug(r.get("text", "")) != rule.slug]
-        rules.append(asdict(rule))
+        old = next((r for r in rules if _row_slug(r) == rule.slug), {})
+        rules = [r for r in rules if _row_slug(r) != rule.slug]
+        rules.append({**old, **asdict(rule)})
         self._save(rules)
         return rule
 
@@ -95,7 +135,7 @@ class RuleStore:
         rules = self._load()
         hit = False
         for r in rules:
-            if _slug(r.get("text", "")) == slug:
+            if _row_slug(r) == slug:
                 r["state"] = state
                 hit = True
         if hit:
@@ -103,22 +143,26 @@ class RuleStore:
         return hit
 
     def exists_similar(self, text: str, threshold: float = 0.6) -> Optional[str]:
-        ctoks = set(re.findall(r"[a-z0-9]{3,}", text.lower()))
-        if not ctoks:
+        plain = _plain(text)
+        if not plain:
             return None
-        for r in self._load():
-            stoks = set(re.findall(r"[a-z0-9]{3,}", r.get("text", "").lower()))
-            if not stoks:
+        ctoks, cshort = _words(text)
+        for r in self.list():
+            if _plain(r.text) == plain:
+                return r.slug
+            stoks, sshort = _words(r.text)
+            if cshort - sshort and sshort - cshort:
+                # Each names another thing: "use C" and "use Go".
                 continue
             inter = len(ctoks & stoks); union = len(ctoks | stoks)
             if union and inter / union >= threshold:
-                return _slug(r.get("text", ""))
+                return r.slug
         return None
 
     def remove(self, slug: str) -> bool:
         with self._lock:
             rules = self._load()
-            kept = [r for r in rules if _slug(r.get("text", "")) != slug]
+            kept = [r for r in rules if _row_slug(r) != slug]
             if len(kept) == len(rules):
                 return False
             self._save(kept)
@@ -130,7 +174,7 @@ class RuleStore:
             rules = self._load()
             hit = None
             for r in rules:
-                if _slug(r.get("text", "")) == slug:
+                if _row_slug(r) == slug:
                     if text is not None:
                         r["text"] = text.strip() or r.get("text", "")
                     if scope is not None:
@@ -142,10 +186,10 @@ class RuleStore:
                         rules = [
                             rr for rr in rules
                             if not (
-                                _slug(rr.get("text", "")) == new_slug and rr is not r
+                                _row_slug(rr) == new_slug and rr is not r
                             )
                         ]
-                    hit = Rule(**r)
+                    hit = _rule(r)
                     break
             if not hit:
                 return None

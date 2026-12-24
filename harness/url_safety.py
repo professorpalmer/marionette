@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 import urllib.parse
+from encodings.idna import dots, nameprep
 from typing import Optional, Tuple
 
 _DNS_CACHE: dict[str, tuple[float, list]] = {}
@@ -208,6 +209,7 @@ def _ip_is_blocked_range(ip: ipaddress._BaseAddress) -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or getattr(ip, "is_site_local", False)  # fec0::/10; IPv4 has no such flag
         or _ip_is_cgnat(ip)
     )
 
@@ -268,6 +270,26 @@ def is_safe_url_pinned(
     return _is_safe_url_impl(url, use_dns_cache=False, allow_private=allow_private)
 
 
+# The idna codec of Python has the rules of 2003. It changes a sharp s, a final
+# sigma and a joiner, and that gives another host. In ASCII a joiner is noise.
+_IDNA_KEPT = re.compile(
+    "([ßς]|(?<=[^\\x00-\\x7f\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}])"
+    "[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}]+)")
+
+
+def _ascii_host(parsed: urllib.parse.SplitResult) -> str:
+    """The host as a browser asks for it. UnicodeError: it has no such form."""
+    # hostname is in lower case, which can make a final sigma of a capital one.
+    host = parsed._replace(netloc=parsed.netloc.replace("Σ", "σ")).hostname
+    labels = dots.split(host or "")
+    for i, label in enumerate(labels):
+        parts = _IDNA_KEPT.split(label)
+        if len(parts) > 1:
+            parts[::2] = [nameprep(part) for part in parts[::2]]
+            labels[i] = "xn--" + "".join(parts).encode("punycode").decode("ascii")
+    return ".".join(labels).encode("idna").decode("ascii")
+
+
 def _is_safe_url_impl(
     url: str, *, use_dns_cache: bool, allow_private: Optional[bool] = None
 ) -> Tuple[bool, str, Optional[str]]:
@@ -281,7 +303,9 @@ def _is_safe_url_impl(
         parsed = urllib.parse.urlsplit(url.strip())
         parsed.port
     except ValueError as exc:
-        return False, f"URL is not valid: {exc}", None
+        # One text of urllib repeats the host part, with its password.
+        detail = "its host part cannot be read" if "@" in str(exc) else exc
+        return False, f"URL is not valid: {detail}", None
     # Python ends the authority only at / ? #. A browser also ends it at a
     # backslash, so http://169.254.169.254\@example.com/ names two hosts.
     # Idea from hermes-agent url_safety (MIT).
@@ -323,7 +347,7 @@ def _is_safe_url_impl(
 
     # Resolve the hostname and check every resolved address.
     try:
-        infos = _cached_getaddrinfo(host, parsed.port, use_cache=use_dns_cache)
+        infos = _cached_getaddrinfo(_ascii_host(parsed), parsed.port, use_cache=use_dns_cache)
     except (socket.gaierror, socket.error, UnicodeError) as exc:
         return False, f"hostname {host_lc!r} could not be resolved: {exc}", None
 
@@ -346,13 +370,16 @@ def normalize_url_for_request(url: str) -> str:
     """Normalize an IRI to a URI-safe form for an HTTP request.
 
     Encodes non-ASCII host labels via IDNA and percent-encodes non-ASCII path,
-    query, and fragment characters. Best-effort: returns the input unchanged if
-    it cannot be parsed.
+    query, and fragment characters. The user and the password go away: urllib
+    puts them in the Host header and reads the password as a port. An IPv6 host
+    keeps its brackets. Best-effort: returns the input unchanged if it cannot
+    be parsed.
     """
     if not url or not isinstance(url, str):
         return url
     try:
         parsed = urllib.parse.urlsplit(url.strip())
+        port_number = parsed.port
     except ValueError:
         return url
 
@@ -360,14 +387,13 @@ def normalize_url_for_request(url: str) -> str:
     netloc = parsed.netloc
     if host:
         try:
-            encoded_host = host.encode("idna").decode("ascii")
+            encoded_host = _ascii_host(parsed)
         except (UnicodeError, ValueError):
             encoded_host = host
-        userinfo = ""
-        if "@" in netloc:
-            userinfo = netloc.rsplit("@", 1)[0] + "@"
-        port = f":{parsed.port}" if parsed.port else ""
-        netloc = f"{userinfo}{encoded_host}{port}"
+        if ":" in encoded_host:
+            encoded_host = f"[{encoded_host}]"
+        port = f":{port_number}" if port_number is not None else ""
+        netloc = f"{encoded_host}{port}"
 
     path = urllib.parse.quote(parsed.path, safe="/%:@!$&'()*+,;=~-._")
     query = urllib.parse.quote(parsed.query, safe="=&%:@!$'()*+,;/?~-._")
@@ -377,24 +403,20 @@ def normalize_url_for_request(url: str) -> str:
 
 
 def redact_sensitive_query_params(url: str) -> str:
-    """Return the URL with the values of sensitive query params redacted."""
+    """Return the URL with the values of sensitive params redacted, in the query and after the "#" (OAuth)."""
     if not url or not isinstance(url, str):
         return url
     try:
         parsed = urllib.parse.urlsplit(url)
     except ValueError:
         return url
-    if not parsed.query:
+    if not parsed.query and not parsed.fragment:
         return url
 
-    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    redacted = [
-        (key, _REDACTED if _SENSITIVE_PARAM_RE.search(key) else value)
-        for key, value in pairs
-    ]
-    new_query = urllib.parse.urlencode(redacted)
+    new_query = _redact_query("?" + parsed.query)[1:]
+    new_fragment = _redact_query("?" + parsed.fragment)[1:]
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
+        (parsed.scheme, parsed.netloc, parsed.path, new_query, new_fragment)
     )
 
 
@@ -405,25 +427,79 @@ def _strip_zone_id(ip: str) -> str:
     return ip.split("%")[0]
 
 
+def redact_userinfo(text: object) -> str:
+    """*text* with the user and password of each address in it hidden. For an
+    error text, or an address that urllib cannot parse."""
+    return re.sub(r"(:/+)\S*@", r"\1" + _REDACTED + "@", str(text))
+
+
+def _redact_query(text: str) -> str:
+    """*text* with each secret param, and the user of each nested address, hidden.
+    The rest keeps its bytes: to decode and encode it can give another address."""
+    text = re.sub(r"(:/+)[^\s/?#&]*@", r"\1" + _REDACTED + "@", text)
+    # The same for a nested address that is percent-encoded, once or more. In one that is encoded
+    # once, a "%252F" is a "/" of the password.
+    for mark in ("%", "%25", "%2525"):
+        text = re.sub(
+            rf"((?::|{mark}3a)(?:/|{mark}2f)+)(?:(?!{mark}(?:2f|3f|23|26))[^\s/?#&])*(@|{mark}40)",
+            r"\1" + _REDACTED + r"\2", text, flags=re.IGNORECASE)
+
+    shown: list[str] = []
+    done = 0
+    while True:
+        name = _QUERY_NAME_RE.search(text, done)
+        if name is None:
+            return "".join(shown) + text[done:]
+        shown.append(text[done:name.end()])
+        done = name.end()
+        if _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(urllib.parse.unquote(name.group("name")))):
+            # In a value, an encoded "&" is a character. In an encoded address, it ends the value.
+            # One that is encoded once more than the "=" is a character again.
+            ends = rf"%(?:25){{0,{name.group('eq').count('25')}}}(?:26|23)"
+            value = r"[^&#]*" if name.group("eq") == "=" else rf"(?:(?!{ends})[^&#])*"
+            done = re.compile(value, re.IGNORECASE).match(text, done).end()
+            shown.append(_REDACTED)
+
+
+# A name in a query, also in a nested address: "?next=http://b/?token=x", "?next=http%3A%2F%2Fb%2F%3Ftoken%3Dx".
+_QUERY_NAME_RE = re.compile(
+    r"(?:[?&#]|%(?:25)*(?:3f|26|23))(?P<name>(?:(?!%(?:25)*(?:3f|26|23|3d))[^=&#?])*)(?P<eq>=|%(?:25)*3d)", re.IGNORECASE)
+
+
+def _redact_unparsed(url: str) -> str:
+    # Before the query, a password can have a "/": the address is damaged. In the
+    # query, only the plain user of a nested address is hidden.
+    url = re.sub(r"(?<!\S)([^\s?#]*?:/+)[^\s?#]*@", r"\1" + _REDACTED + "@", url)
+    return _redact_query(url)
+
+
 def sanitize_url_for_display(url: str) -> str:
     """Return a URL safe to echo in transcripts and action results.
 
-    Redacts URL userinfo passwords and sensitive query parameter values.
+    Redacts URL userinfo passwords, a user name with no password (it can be a
+    token) and sensitive query parameter values.
     Does not alter the URL used for fetching — display only.
     """
     if not url or not isinstance(url, str):
         return url
+    # A browser drops a tab or a line end inside an address, and reads "http:/me:word@host" as "http://me:word@host".
+    url = re.sub(r"[\t\r\n]", "", url.strip())
+    start = re.match(r"https?:[\\/]*", url, re.IGNORECASE)
+    if start and start.group().lower() not in ("http://", "https://"):
+        shown = sanitize_url_for_display("http://" + url[start.end():])
+        return start.group() + shown[len("http://"):]
     try:
-        parsed = urllib.parse.urlsplit(url.strip())
+        parsed = urllib.parse.urlsplit(url)
+        # No number after the ":" is no port: "http://me:pass/word@host" has a password with a "/".
+        parsed.port
     except ValueError:
-        return url
+        return _redact_unparsed(url)
 
     netloc = parsed.netloc
     if "@" in netloc:
         userinfo, hostport = netloc.rsplit("@", 1)
-        if ":" in userinfo:
-            user, _password = userinfo.split(":", 1)
-            userinfo = f"{user}:{_REDACTED}"
+        user, _, password = userinfo.partition(":")
+        userinfo = f"{user}:{_REDACTED}" if password else _REDACTED
         netloc = f"{userinfo}@{hostport}"
 
     without_secrets = urllib.parse.urlunsplit(

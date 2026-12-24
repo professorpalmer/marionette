@@ -85,3 +85,61 @@ def model_child_env(base: Optional[Mapping[str, str]] = None) -> dict:
         k: v for k, v in source.items()
         if k in keep or not (k in drop or _LOCAL_ENDPOINT_KEY.match(k))
     }
+
+
+class SubmittedSecretMask:
+    """``secret_vault.mask_secret_values`` for output that arrives in parts.
+
+    The program gets the secret, but its output goes to the model, to the
+    transcript and to the disk.
+    """
+
+    def __init__(self) -> None:
+        from . import secret_vault
+
+        with secret_vault._LOCK:
+            values = [v for v in secret_vault._values_locked() if len(v) >= secret_vault._MIN_MASKED_CHARS]
+        self._values = sorted(values, key=len, reverse=True)
+        # The lookahead finds the longest secret at each start, also inside another secret.
+        self._pattern = re.compile("(?=(" + "|".join(map(re.escape, self._values)) + "))")
+        self._held = ""
+
+    def feed(self, text: str) -> str:
+        """``text`` with no secret. An end that can start a secret waits."""
+        if not self._values:
+            return text
+        text = self._held + text
+        # Start of a secret -> its index in _values. A lower index goes first.
+        found = {m.start(): self._values.index(m[1]) for m in self._pattern.finditer(text)}
+        for i in range(max(0, len(text) - len(self._values[0]) + 1), len(text)):
+            for rank, value in enumerate(self._values):
+                if len(value) > len(text) - i and value.startswith(text[i:]):
+                    found[i] = rank  # not complete yet
+                    break
+        starts = sorted(found)
+        out, done, wait, n = [], 0, len(text), 0
+        while n < len(starts):
+            first = start = starts[n]
+            end = start + len(self._values[found[start]])
+            n += 1
+            while n < len(starts) and starts[n] < end:
+                if found[starts[n]] < found[start]:
+                    start = starts[n]
+                    end = start + len(self._values[found[start]])
+                n += 1
+            if end > len(text):
+                wait = first
+                break
+            out += [self._mask(text[done:start]), "REDACTED"]
+            done = end
+        self._held = text[wait:]
+        return "".join(out) + text[done:wait]
+
+    def finish(self) -> str:
+        held, self._held = self._held, ""
+        return self._mask(held)
+
+    def _mask(self, text: str) -> str:
+        for value in self._values:
+            text = text.replace(value, "REDACTED")
+        return text

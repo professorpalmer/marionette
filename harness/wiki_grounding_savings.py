@@ -83,14 +83,16 @@ def aggregate_records(
         sid = str(rec.get("session_id") or "")
         if session_id is not None and sid != session_id:
             continue
+        try:
+            row_chars, row_tokens, row_pages = (int(rec.get(k) or 0) for k in ("chars", "tokens_fed", "pages"))
+            row_reinfer = int(rec.get("estimated_reinference_tokens") or estimated_reinference_tokens(row_pages))
+        except (TypeError, ValueError, OverflowError):
+            continue  # One odd row does not hide the others.
         count += 1
-        chars += int(rec.get("chars") or 0)
-        tokens += int(rec.get("tokens_fed") or 0)
-        pages += int(rec.get("pages") or 0)
-        reinfer += int(
-            rec.get("estimated_reinference_tokens")
-            or estimated_reinference_tokens(int(rec.get("pages") or 0))
-        )
+        chars += row_chars
+        tokens += row_tokens
+        pages += row_pages
+        reinfer += row_reinfer
     return WikiGroundingSummary(
         record_count=count,
         chars_fed=chars,

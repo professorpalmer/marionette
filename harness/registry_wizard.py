@@ -12,7 +12,7 @@ from pmharness.drivers.http_pool import urlopen_once
 
 from .providers import Provider, PROVIDERS, get_provider
 from .keys import _read_keys
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 
 # Define paths
@@ -63,6 +63,7 @@ def get_provider_key(p: Provider) -> Optional[str]:
 # Helpers for atomic file writes
 def write_json_atomic(path: str, data: dict, chmod_mode: Optional[int] = None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    keep_unreadable(path)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="atomic_")
     try:
         with os.fdopen(tmp_fd, 'w', encoding='utf-8', newline='\n') as f:
@@ -156,8 +157,9 @@ def probe_provider(p: Provider, key: Optional[str]) -> dict:
         }
 
     headers["User-Agent"] = "pm-harness/0.1.0"
-    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
+        # Raises for a provider with no base URL (claude-code, cursor-cli, local).
+        req = urllib.request.Request(url, headers=headers, method="GET")
         with urlopen_once(req, timeout=15) as response:
             res_data = response.read()
             parsed = json.loads(res_data.decode("utf-8"))
@@ -174,7 +176,8 @@ def probe_provider(p: Provider, key: Optional[str]) -> dict:
                     }
             raise ValueError("Unexpected response format from provider models endpoint")
     except Exception as e:
-        err_msg = str(e)
+        from .model_fetch import without_key
+        err_msg = str(without_key(e))
         if isinstance(e, urllib.error.HTTPError):
             try:
                 err_body = e.read().decode("utf-8")

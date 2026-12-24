@@ -48,6 +48,11 @@ _SECRET_ENV_NAMES = frozenset(
 )
 
 
+# Vault path -> the secret values that this process has. Only in memory.
+_VALUES: dict[str, set[str]] = {}
+_MIN_MASKED_CHARS = 8
+
+
 def _state_dir() -> str:
     explicit = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
     if explicit:
@@ -149,7 +154,10 @@ def _read_store() -> dict:
         return _empty_store()
     store, changed = _presence_only(data)
     if changed:
-        _write_store(store)
+        try:
+            _write_store(store)
+        except OSError:
+            return store  # A read-only folder: the names still count, and the next read tries again.
     _destroy_legacy_key()
     return store
 
@@ -172,6 +180,31 @@ def _write_store(store: dict) -> None:
         raise
 
 
+def _values_locked() -> set[str]:
+    path = vault_path()
+    if path not in _VALUES:
+        agents = _read_store()["agents"]
+        # The app put the values of earlier starts into the environment.
+        _VALUES[path] = {
+            os.environ.get(name, "")
+            for by_agent in agents.values()
+            for connector, fields in by_agent.items()
+            for field in fields
+            for name, literal in env_bindings(connector, field, "").items()
+            if not literal
+        }
+    return _VALUES[path]
+
+
+def mask_secret_values(text: str) -> str:
+    """Mask each secret that the user submitted, wherever a command printed it."""
+    with _LOCK:
+        values = [value for value in _values_locked() if len(value) >= _MIN_MASKED_CHARS]
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "REDACTED")
+    return text
+
+
 def put_secret(
     agent_id: str,
     connector: str,
@@ -189,11 +222,18 @@ def put_secret(
     secret = (value or "").strip()
     if not secret:
         raise ValueError("secret value is required")
+    try:
+        usable = b"\0" not in os.fsencode(secret)
+    except UnicodeEncodeError:
+        usable = False
+    if not usable:
+        raise ValueError("secret value cannot go into the environment")
     with _LOCK:
         store = _read_store()
         by_conn = store["agents"].setdefault(agent_id, {}).setdefault(connector, {})
         by_conn[field] = {"present": True, "at": time.time()}
         _write_store(store)
+        _values_locked().add(secret)
     target = os.environ if environ is None else environ
     for env_name, env_val in env_bindings(connector, field, secret).items():
         target[env_name] = env_val

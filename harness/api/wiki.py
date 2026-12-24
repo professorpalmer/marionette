@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import quote as _quote
 
+from ..deferred_attach import is_deferred_placeholder
 from ..wiki_config import (
     clear_wiki_config,
     get_wiki_config,
@@ -247,7 +248,15 @@ def handle_wiki_connect(qs: dict) -> tuple[int, str, str]:
 def post_wiki_ingest_prepared(body: dict, svc: WikiServices) -> tuple[int, dict]:
     """One-click approve: file locally-orchestrated pages into the wiki."""
     pages = body.get("pages") or []
-    count = svc.get_pilot().ingest_prepared_pages(pages)
+    pilot = svc.get_pilot()
+    if is_deferred_placeholder(pilot):
+        try:
+            pilot = pilot.ensure_ready()
+        except (TimeoutError, RuntimeError) as exc:
+            return 409, {"ok": False, "error": str(exc), "code": "pilot_not_ready"}
+    if pilot is None:
+        return 409, {"ok": False, "error": "no active session", "code": "pilot_not_ready"}
+    count = pilot.ingest_prepared_pages(pages)
     # Same cache bust as connect/disconnect -- ingested pages change the
     # tenant graph/status the UI polls.
     clear_wiki_graph_cache()
@@ -257,16 +266,22 @@ def post_wiki_ingest_prepared(body: dict, svc: WikiServices) -> tuple[int, dict]
 def post_wiki_config(body: dict) -> tuple[int, dict]:
     api_base = body.get("api_base")
     owner_token = body.get("owner_token")
-    res = set_wiki_config(
-        api_base=api_base if api_base is not None else None,
-        owner_token=owner_token if owner_token is not None else None,
-    )
+    try:
+        res = set_wiki_config(
+            api_base=api_base if api_base is not None else None,
+            owner_token=owner_token if owner_token is not None else None,
+        )
+    except OSError as exc:
+        return 500, {"error": f"The wiki settings were not saved: {exc}", **get_wiki_config()}
     clear_wiki_graph_cache()
     return 200, res
 
 
 def post_wiki_disconnect() -> tuple[int, dict]:
-    res = clear_wiki_config()
+    try:
+        res = clear_wiki_config()
+    except OSError as exc:
+        return 500, {"error": f"The wiki is still connected: {exc}", **get_wiki_config()}
     clear_wiki_graph_cache()
     return 200, res
 

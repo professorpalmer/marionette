@@ -71,7 +71,7 @@ from .pilot import (
 )
 from .wiki import WikiClient
 from .history_display import display_from_history
-from .text_clean import clean_say
+from .text_clean import clean_say, replace_lone_surrogates, replace_lone_surrogates_in_json
 from .checkpoints import CheckpointStore
 from .tool_dispatch import (
     ToolDispatchMixin,
@@ -795,6 +795,22 @@ _MISSING_TOOL = re.compile(
 _MAX_ERROR_ROUNDS = 3
 
 
+def _each_line_must_pass(command: str) -> str:
+    """A verify command of many lines, made to stop at the first line that fails.
+
+    ``set -e`` is the rule of CI systems. cmd.exe runs only the first line of a
+    text, so its lines become one. There a ``^`` at the end of a line continues it.
+    """
+    if os.name == "nt":
+        command = re.sub(r"(?<!\^)((?:\^\^)*)\^(?:\r?\n|\Z)", r"\1", command)
+    lines = [line for line in command.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return command
+    if os.name == "nt":
+        return " && ".join(f"({line})" for line in lines)
+    return "set -e\n" + command
+
+
 class ConversationalSession(
     PromptQueueMixin,
     SteerMixin,
@@ -832,12 +848,9 @@ class ConversationalSession(
         self.context_budget_config = budget_for_context_window(config.max_context_tokens)
         self.state_dir = config.state_dir or tempfile.mkdtemp(prefix="pilot-")
         try:
-            from .privacy_paths import (
-                export_forbidden_patterns_env,
-                load_forbidden_patterns,
-            )
+            from .privacy_paths import hand_over_rules
 
-            export_forbidden_patterns_env(load_forbidden_patterns(self.state_dir))
+            hand_over_rules(self.state_dir)
         except Exception:
             pass
         try:
@@ -1098,7 +1111,7 @@ class ConversationalSession(
         # completion (still human-gated for approval). On by default.
         env_val = os.environ.get("HARNESS_AUTO_DISTILL", "").strip().lower()
         if env_val:
-            self._auto_distill = env_val not in ("0", "false", "no")
+            self._auto_distill = env_val not in ("0", "false", "no", "off")
         else:
             self._auto_distill = True
 
@@ -1721,8 +1734,10 @@ class ConversationalSession(
                     del session
 
         thread = threading.Thread(target=_tick, name="approval-sweep", daemon=True)
-        thread.start()
-        self._approval_sweeper = thread
+        # The thread clears the field under this lock, so it cannot do that before the field is set.
+        with self._command_approval_lock_guard():
+            thread.start()
+            self._approval_sweeper = thread
 
     def _sweep_expired_approvals(self) -> None:
         now = time.time()
@@ -2451,6 +2466,8 @@ class ConversationalSession(
             "display": list(display),
             "job_ids": list(self._session_job_ids or []),
             "flow_runs": copy.deepcopy(getattr(self, "_flow_runs", None) or {}),
+            "cache_preferences": {"retain_reasoning": getattr(self, "retain_reasoning", False)},
+            "tool_results_aged": sorted(getattr(self, "_tool_results_aged", None) or ()),
             "display_index": display_index,
             "user_ordinal": resolved_ordinal,
             "prefill": prefill,
@@ -2463,6 +2480,10 @@ class ConversationalSession(
             system_prompt = self._history[0] if self._history else {"role": "system", "content": ""}
             self._history = [system_prompt] + list(self._history[1:cut_hist])
         self._sanitize_tool_pairs()
+        # A pilot program (claude, cursor) resumes its own copy of the talk,
+        # which still has the old text. With no id it starts from our history.
+        if getattr(self.pilot, "_harness_session_id", None):
+            self.pilot._harness_session_id = None
 
         removed = len(display) - display_index
         if workspace.get("workspace_restored"):
@@ -2539,6 +2560,8 @@ class ConversationalSession(
             "display": stash.get("display") or [],
             "job_ids": stash.get("job_ids") or [],
             "flow_runs": stash.get("flow_runs") or {},
+            "cache_preferences": stash.get("cache_preferences"),
+            "tool_results_aged": stash.get("tool_results_aged"),
         })
         workspace_restored = False
         auto_id = stash.get("workspace_auto_snapshot_id")
@@ -2631,7 +2654,10 @@ class ConversationalSession(
         if not raw or "://" in raw:
             return False
         root = os.path.join(os.path.realpath(self._state_dir_or_tempdir), "pmharness-results")
-        return os.path.realpath(os.path.expanduser(raw)).startswith(root + os.sep)
+        try:
+            return os.path.realpath(os.path.expanduser(raw)).startswith(root + os.sep)
+        except ValueError:  # a zero byte in the path
+            return False
 
     def _read_elision_key(self, act: Any) -> Optional[str]:
         """Key under which a newer identical read supersedes an older one.
@@ -3367,12 +3393,9 @@ class ConversationalSession(
             except Exception:
                 pass
             try:
-                from .privacy_paths import (
-                    export_forbidden_patterns_env,
-                    load_forbidden_patterns,
-                )
+                from .privacy_paths import hand_over_rules
 
-                export_forbidden_patterns_env(load_forbidden_patterns(self.state_dir))
+                hand_over_rules(self.state_dir)
             except Exception:
                 pass
             try:
@@ -3705,10 +3728,12 @@ class ConversationalSession(
             getattr(self, '_display_transcript', None) or (),
             str(getattr(getattr(self, 'config', None), 'driver', '') or ''),
         )
+        # These fields are ours. A strict server refuses a field that it does not know.
+        private = ('input_id', 'input_ids', 'source', 'secret_request_resume')
         outbound = [{key: value for key, value in message.items()
-                     if key not in ('input_id', 'input_ids') and not str(key).startswith('_')}
+                     if key not in private and not str(key).startswith('_')}
                     for message in outbound]
-        return canonicalize_outbound_tool_call_ids(outbound)
+        return canonicalize_outbound_tool_call_ids(replace_lone_surrogates_in_json(outbound))
 
     def _grounded_wiki_answer(self, question: str, raw: str) -> str:
         """Grounded synthesis over a raw wiki query result.
@@ -3820,6 +3845,7 @@ class ConversationalSession(
     ) -> None:
         from pmharness.drivers.base import tool_result_semantics
 
+        content = replace_lone_surrogates(content)
         semantics = tool_result_semantics(content, ok=ok)
         tc_id = getattr(act, "tool_call_id", None) or aid
         if force_inline:
@@ -4935,7 +4961,6 @@ class ConversationalSession(
     def _run_verification(self) -> tuple[bool, str]:
         import os
         import subprocess
-        import shlex
 
         verify_cmd = self.config.verify_cmd
         if not verify_cmd:
@@ -4953,37 +4978,20 @@ class ConversationalSession(
         # The command runs project code, so it gets no keys.
         env = model_child_env()
 
-        # Operator-provided command is safe to run with shell=True if needed
-        # (e.g., if it has shell metacharacters or piping), but prefer shlex.split
-        # where simple. Operator-provided config, not model-provided.
-        # Windows always uses the shell: shlex.split is POSIX-quoting-only and
-        # strips the backslashes out of paths like C:\...\python.exe.
-        has_meta = os.name == "nt" or any(c in verify_cmd for c in ";&|><$`*?~")
-        
+        # The operator wrote this command, not the model. It is shell text, so a shell runs it.
+        verify_cmd = _each_line_must_pass(verify_cmd.strip())
+
         try:
-            if has_meta:
-                res = subprocess.run(
-                    verify_cmd,
-                    shell=True,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True, encoding="utf-8", errors="replace",
-                    timeout=timeout
-                )
-            else:
-                args = shlex.split(verify_cmd)
-                res = subprocess.run(
-                    args,
-                    shell=False,
-                    cwd=cwd,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True, encoding="utf-8", errors="replace",
-                    timeout=timeout
-                )
+            res = subprocess.run(
+                verify_cmd,
+                shell=True,
+                cwd=cwd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=timeout
+            )
             passed = (res.returncode == 0)
             output = res.stdout or ""
         except subprocess.TimeoutExpired as te:
@@ -4996,6 +5004,9 @@ class ConversationalSession(
             passed = False
             output = f"Verification failed to run: {e}"
 
+        from .secret_vault import mask_secret_values
+
+        output = mask_secret_values(output)
         if len(output) > 4000:
             output = output[:4000] + "\n[Output truncated...]"
         return passed, output
@@ -5179,6 +5190,17 @@ class ConversationalSession(
             if tripped:
                 yield from self._auto_halt_close(objective, budget, tripped)
                 return
+
+            # Autopilot keeps verify_cmd; quality gate only if opted in. It runs
+            # here, because the loop above leaves send() at assistant_done.
+            try:
+                from .quality_gate import maybe_run_quality_gates
+
+                gate_result = maybe_run_quality_gates(self, auto_mode=True)
+            except Exception:
+                gate_result = None
+            if gate_result is not None:
+                yield ConvEvent("quality_gate", gate_result.event_data())
 
             # Immediately reset loop_msg to default for subsequent cycles, unless overridden by verification failure.
             loop_msg = "(continue toward the objective, or finish if met)"

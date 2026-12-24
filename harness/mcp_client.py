@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
 from . import mcp_supervisor
+from .text_clean import replace_lone_surrogates_in_json, without_non_finite
 
 PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "pm-harness", "version": "0.1"}
@@ -189,7 +190,8 @@ def list_server_tools(name: str, capabilities: object, request) -> List[McpTool]
         if exc.code == -32601 and isinstance(capabilities, dict) and "tools" not in capabilities:
             return []
         raise
-    return mcp_tools_from_list_result(name, result)
+    # A provider request cannot hold "maximum": Infinity, so one such tool ends each turn.
+    return mcp_tools_from_list_result(name, without_non_finite(result))
 
 
 class McpTimeoutError(McpError):
@@ -541,10 +543,10 @@ class StdioMcpClient:
             self._pending.pop(rid, None)
         if isinstance(msg, BaseException):
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
-        if "error" in msg:
+        if msg.get("error") is not None:
             raise remote_error(method, msg["error"])
         result = msg.get("result")
-        return result if isinstance(result, dict) else {}
+        return replace_lone_surrogates_in_json(result) if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

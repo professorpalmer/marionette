@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Collection, Dict, List, Optional, Tuple
 
 _BROWSER_HINTS = ("chrome", "chromium", "msedge", "brave", "google chrome")
 _TEMP_PROFILE_PREFIX = "pm-cdp-"
@@ -62,8 +62,8 @@ def profile_ownership(
 ) -> Optional[str]:
     """``"home"`` for this HOME's profiles, ``"temp"`` for a pm-cdp-* profile.
 
-    Every install shares the pm-cdp-* name, so the caller reaps a temp profile
-    only when the owner chain allows (see ``_temp_profile_reapable``).
+    Another Marionette on this machine can use either one, so the caller reaps
+    a browser only when the owner chain allows (see ``_reapable``).
     """
     low = (cmdline or "").lower()
     if not any(name in low for name in _BROWSER_HINTS):
@@ -81,11 +81,16 @@ def profile_ownership(
     return None
 
 
-def _temp_profile_reapable(pid: int, parents: Dict[int, int], self_pid: int) -> bool:
+def _reapable(pid: int, parents: Dict[int, int], self_pid: int, browsers: Collection[int]) -> bool:
     """Ours when this process is an ancestor; orphaned when the parent is gone.
 
     A live foreign parent means another Marionette instance still drives it.
+    A helper of a browser follows its browser.
     """
+    seen_browsers = set()
+    while parents.get(pid, 0) in browsers and pid not in seen_browsers:
+        seen_browsers.add(pid)
+        pid = parents[pid]
     parent = parents.get(pid, 0)
     if parent <= 1 or parent not in parents:
         return True
@@ -179,12 +184,8 @@ def reap_targets(
 ) -> List[int]:
     parents = {pid: ppid for pid, ppid, _ in rows}
     me = os.getpid() if self_pid is None else self_pid
-    targets: List[int] = []
-    for pid, _, cmd in rows:
-        kind = profile_ownership(cmd, home, platform)
-        if kind == "home" or (kind == "temp" and _temp_profile_reapable(pid, parents, me)):
-            targets.append(pid)
-    return targets
+    browsers = [pid for pid, _, cmd in rows if profile_ownership(cmd, home, platform)]
+    return [pid for pid in browsers if _reapable(pid, parents, me, frozenset(browsers))]
 
 
 def _signal_pid(pid: int, sig: int) -> bool:

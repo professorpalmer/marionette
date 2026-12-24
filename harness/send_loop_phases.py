@@ -1721,7 +1721,7 @@ def action_display_goal(act: PilotAction) -> Any:
         act_goal = sanitize_url_for_display(act.url) if act.url else act.url
     elif act.kind == "read_pdf":
         target = act.path or act.url
-        if target and str(target).startswith(("http://", "https://")):
+        if target and str(target).lower().startswith(("http://", "https://")):
             act_goal = sanitize_url_for_display(str(target))
         else:
             act_goal = target
@@ -1739,7 +1739,7 @@ def action_display_goal(act: PilotAction) -> Any:
     elif act.kind == "read_archived_chat":
         act_goal = act.path or (act.arguments or {}).get("chat_id") or ""
     elif act.kind == "session_bank":
-        act_goal = (act.arguments or {}).get("session_id") or act.query or "list"
+        act_goal = str((act.arguments or {}).get("session_id") or act.query or "list")
     elif act.kind == "nested_session":
         _n = act.arguments or {}
         act_goal = " ".join(str(v) for v in (_n.get("action") or "list", _n.get("name") or "") if v)
@@ -1755,6 +1755,8 @@ def action_display_goal(act: PilotAction) -> Any:
                 else ""
             )
         )
+        if act_goal.lower().startswith(("http://", "https://")):
+            act_goal = sanitize_url_for_display(act_goal)
     elif act.kind in ("job_findings", "cancel_job"):
         _p = act.arguments or {}
         act_goal = str(_p.get("job_id") or act.path or act.goal or "").strip()
@@ -1764,7 +1766,7 @@ def action_display_goal(act: PilotAction) -> Any:
         act_goal = act.arguments.get("question") or ""
     elif act.kind.startswith("browser_"):
         _b = act.arguments or {}
-        act_goal = _b.get("url") or _b.get("ref") or _b.get("direction") or act.kind
+        act_goal = sanitize_url_for_display(_b.get("url")) or _b.get("ref") or _b.get("direction") or act.kind
     return act_goal
 
 
@@ -3106,7 +3108,8 @@ def drain_idle_turn(
                     yield ConvEvent("vision", {
                         "count": len(q_images), "status": "transcribing",
                     })
-                    results = transcribe_images(q_images)
+                    with stoppable_request(session):
+                        results = transcribe_images(q_images)
                     blocks = []
                     for path, r in zip(q_images, results):
                         if getattr(r, "error", None):
@@ -3152,6 +3155,7 @@ def drain_idle_turn(
             if queued.get('input_id'):
                 from .input_receipts import publish_session_injected
                 publish_session_injected(session, [queued['input_id']])
+                session._settle_started_input(queued['input_id'])
         # Refresh the "current user message" reference so downstream
         # per-turn hooks (compaction, ingest, budget) attribute work
         # to the newly-running queued prompt instead of the previous
@@ -3242,16 +3246,10 @@ def dispatch_readonly_action(
             note = (
                 f"(view_image {act.path}): native pixels attached for vision pilot."
             )
-            yield ConvEvent("action_result", {
-                "id": aid, "num": 1, "types": ["image"], "adapter": "local", "mode": "tool",
-                "artifacts": [{"type": "image", "headline": f"Viewed image {act.path}"}],
-            })
             try:
                 native_content = native_multimodal_user_content(
                     f"[native vision: contents of {act.path}]", [val],
                 )
-                session._append_action_result(act, aid, note, is_native, ok=True)
-                session._history.append({"role": "user", "content": native_content})
             except Exception as e:
                 error = f"native image attach failed: {e}"
                 yield ConvEvent("action_result", {
@@ -3261,6 +3259,13 @@ def dispatch_readonly_action(
                     act, aid, f"(view_image {act.path} failed: {error})",
                     is_native, ok=False,
                 )
+                return
+            yield ConvEvent("action_result", {
+                "id": aid, "num": 1, "types": ["image"], "adapter": "local", "mode": "tool",
+                "artifacts": [{"type": "image", "headline": f"Viewed image {act.path}"}],
+            })
+            session._append_action_result(act, aid, note, is_native, ok=True)
+            session._history.append({"role": "user", "content": native_content})
         elif ok:
             text = val
             yield ConvEvent("action_result", {
@@ -3280,7 +3285,8 @@ def dispatch_readonly_action(
             ok, status, val = session._do_list_dir(act)
 
         if ok:
-            count, result_text = val
+            # A listing of an internal address (job://) is text only.
+            count, result_text = (len(val.splitlines()), val) if isinstance(val, str) else val
             yield ConvEvent("action_result", {
                 "id": aid, "num": 1, "types": ["dir"], "adapter": "local", "mode": "tool",
                 "artifacts": [{"type": "dir", "headline": f"Listed {count} items in {act.path or '/'}"}],
@@ -3715,16 +3721,17 @@ def dispatch_local_action(
     # ---- relocate_session branch ----------------------------------
     if act.kind == "relocate_session":
         args = act.arguments or {}
-        target_repo = (
+        target_repo = str(
             (act.path or "").strip()
             or (act.repo or "").strip()
             or (args.get("workspace_root") or args.get("path") or args.get("repo") or "")
         ).strip()
-        sid = (args.get("session_id") or args.get("id") or "").strip()
+        sid = str(args.get("session_id") or args.get("id") or "").strip()
+        own_sid = str(getattr(session, "harness_session_id", "") or "").strip()
         if not sid:
             # Empty id must move THIS turn, not store.active. Mid-turn view
             # switch used to relocate the other chat and hide the owner.
-            sid = str(getattr(session, "harness_session_id", "") or "").strip()
+            sid = own_sid
         title = args.get("title")
         if not target_repo:
             err_msg = "Error: workspace_root is required for relocate_session"
@@ -3748,12 +3755,19 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {"id": aid, "error": err_msg})
             session._append_action_result(act, aid, err_msg, is_native, ok=False)
             return
-        # Keep this runner's config.repo aligned with the server.
-        try:
-            session.config.repo = target_repo
-            os.environ["HARNESS_REPO"] = target_repo
-        except Exception:
-            pass
+        # Keep this runner's config.repo aligned with the server. A move of
+        # another session leaves the folder of this turn as it is.
+        if not own_sid or sid == own_sid:
+            try:
+                session.config.repo = target_repo
+                os.environ["HARNESS_REPO"] = target_repo
+                # Snapshots go to the new folder, and earlier reads are of the old one.
+                session._checkpoint_store_for_repo()
+                guard_state = getattr(session, "_turn_guard_state", None)
+                if guard_state is not None:
+                    record_native_workspace_mutation(guard_state)
+            except Exception:
+                pass
         abs_target = os.path.abspath(target_repo)
         basename = os.path.basename(abs_target) or "Workspace"
         headline = f"Moved conversation into {basename}"
@@ -3860,8 +3874,8 @@ def dispatch_local_action(
     # ---- session_bank branch --------------------------------------
     if act.kind == "session_bank":
         args = act.arguments or {}
-        query = (act.query or args.get("query") or "").strip()
-        sid = (args.get("session_id") or args.get("id") or "").strip()
+        query = str(act.query or args.get("query") or "").strip()
+        sid = str(args.get("session_id") or args.get("id") or "").strip()
         try:
             limit = int(args.get("limit") if args.get("limit") is not None else (act.limit or 20))
         except (TypeError, ValueError):
@@ -4187,9 +4201,20 @@ def dispatch_local_action(
             secret_free_command_preview,
             start_background_run_command,
         )
+        from harness import task_container
         from harness._exec import _puppetmaster_cmd
 
-        indexing_command = codegraph_index_runtime_command(
+        # A background job runs on this machine. A command of the task belongs in its container.
+        in_container = task_container.active()
+        if in_container and is_background_run_command(act):
+            error_msg = ("background=true does not work in this task container. Start the command with "
+                         "nohup <command> > /tmp/out.log 2>&1 & and read the log.")
+            yield ConvEvent("action_result", {
+                "id": aid, "error": error_msg, "kind": "run_command", "command": command, "status": "error",
+            })
+            session._append_action_result(act, aid, f"(run_command {aid} NOT RUN: {error_msg})", is_native, ok=False)
+            return
+        indexing_command = None if in_container else codegraph_index_runtime_command(
             command,
             _puppetmaster_cmd("codegraph", for_shell=True),
         )
@@ -4622,7 +4647,8 @@ def dispatch_local_action(
         else:
             err = val
             if isinstance(val, dict):
-                err = val.get("error") or val.get("output") or val
+                # What the cell printed before the error is a part of the answer.
+                err = "\n".join(str(t) for t in (val.get("output"), val.get("error")) if t) or val
             yield ConvEvent("action_result", {
                 "id": aid, "error": err, "kind": "run_ipython", "status": status,
             })
@@ -4756,7 +4782,7 @@ def dispatch_local_action(
             elif act.kind == "browser_click":
                 res = _browser.browser_click(bargs.get("ref") or "", session_id=browser_session_id)
             elif act.kind == "browser_type":
-                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or act.text or "", session_id=browser_session_id)
+                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or bargs.get("value") or act.text or "", session_id=browser_session_id)
             elif act.kind == "browser_scroll":
                 res = _browser.browser_scroll(bargs.get("direction") or "down", session_id=browser_session_id)
             elif act.kind == "browser_back":

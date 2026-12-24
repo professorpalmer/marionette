@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import copy
+import hashlib
 import os
 import re
 import secrets
@@ -26,7 +27,11 @@ from ..sessions import (
     session_stored_root,
     session_visible_for_workspace,
 )
+from ..seal import SealLocked
+from ..text_clean import finite_json
+from .workspace import _git_branch
 from ..session_runners import LeaseExhaustedError
+from .codegraph_index import codegraph_indexed
 from .sse import sse_ring_position
 
 
@@ -129,6 +134,11 @@ def sweep_orphan_session_files(state_dir: str, known_ids, *, now: Optional[float
         stem = name.split('.', 1)[0]
         if len(stem) == 64 and stem not in known_hashes:
             groups.setdefault('q:' + stem, []).append(os.path.join(queues, name))
+    advice = os.path.join(root, 'session_advice')
+    for name in (os.listdir(advice) if os.path.isdir(advice) else ()):
+        stem = name.split('.', 1)[0]
+        if len(stem) == 64 and stem not in known_hashes:
+            groups.setdefault('a:' + stem, []).append(os.path.join(advice, name))
     trans = os.path.join(root, 'transcripts')
     for name in (os.listdir(trans) if os.path.isdir(trans) else ()):
         for suffix in ('.inputs.json.lock', '.inputs.json', '.input-originals'):
@@ -227,6 +237,13 @@ def remove_session_transcript(
         remove_session_performance_receipts(state_dir, safe_sid)
     except Exception as e:
         diag("server.session_delete_stream_performance", e, msg=f"sid={safe_sid}")
+    # Second opinions hold a copy of the chat. AdviceStore names the file so.
+    advice = os.path.join(state_dir, "session_advice", hashlib.sha256(sid.encode()).hexdigest() + ".sqlite")
+    try:
+        if os.path.exists(advice):
+            os.remove(advice)
+    except OSError as e:
+        diag("server.session_delete_advice", e, msg=f"sid={safe_sid}")
     # Last: with the key gone, every sealed copy left anywhere (inputs, spills,
     # SQLite pages, backups) is unreadable. A late writer then fails closed.
     from .. import seal
@@ -292,6 +309,18 @@ def handle_session_delete(sid: str, svc: SessionServices) -> tuple[int, dict]:
     return 200, {"ok": True, "active": new_active}
 
 
+def _restore_active(prev_active: Optional[str], svc: SessionServices, diag_key: str) -> None:
+    """Put the active session back after a refused attach. It can be none."""
+    try:
+        with svc.pilot_swap_lock or nullcontext():
+            if prev_active:
+                svc.sessions.switch(prev_active)
+            else:
+                svc.sessions.clear_active()
+    except Exception as e:
+        svc.diag(diag_key, e)
+
+
 def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict]:
     """Move an existing session into a project workspace (no new blank session).
 
@@ -321,18 +350,13 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
 
     branch = ""
     try:
-        import subprocess
-        proc = subprocess.run(
-            ["git", "-C", target_repo, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=5,
-        )
-        if proc.returncode == 0:
-            branch = (proc.stdout or "").strip()
+        branch = _git_branch(target_repo)
     except Exception:
         pass
 
     with svc.pilot_swap_lock or nullcontext():
         metadata_transition = svc.runners.metadata_view.invalidate()
+        before = next((row for row in svc.sessions.rows() if row["id"] == sid), None)
         relocated = svc.sessions.relocate(
             sid,
             target_repo,
@@ -341,6 +365,10 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             title=title if isinstance(title, str) else None,
             make_active=True,
         )
+        if relocated and not branch:
+            # relocate() keeps the old branch, which the new folder does not have.
+            svc.sessions.stamp_session(sid, target_repo, "")
+            relocated["branch"] = ""
     if not relocated:
         svc.runners.metadata_view.restore(metadata_transition)
         return 404, {"ok": False, "error": "unknown session"}
@@ -364,7 +392,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
     except Exception as e:
         svc.diag("server.session_relocate_record_recent", e)
 
-    has_codegraph = os.path.isdir(os.path.join(target_repo, ".codegraph"))
+    has_codegraph = codegraph_indexed(target_repo)
     if not has_codegraph:
         if svc.puppetmaster_available():
             svc.set_codegraph_status("indexing", None)
@@ -378,13 +406,9 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
 
     try:
         svc.attach_view(sid, view_repo=target_repo)
-    except LeaseExhaustedError as e:
-        if prev_active:
-            try:
-                with svc.pilot_swap_lock or nullcontext():
-                    svc.sessions.switch(prev_active)
-            except Exception as roll_e:
-                svc.diag("server.session_relocate_lease_rollback", roll_e)
+    except (LeaseExhaustedError, SealLocked) as e:
+        svc.sessions.undo_relocate(before)
+        _restore_active(prev_active, svc, "server.session_relocate_lease_rollback")
         if svc.cfg.repo != prev_repo:
             svc.cfg.repo = prev_repo
             if prev_env_repo is None:
@@ -392,6 +416,8 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             else:
                 os.environ["HARNESS_REPO"] = prev_env_repo
         svc.runners.metadata_view.restore(metadata_transition)
+        if isinstance(e, SealLocked):
+            raise
         return 409, svc.lease_exhausted_body(e)
 
     return 200, {
@@ -421,19 +447,8 @@ def post_sessions_create(body: dict, svc: SessionServices) -> tuple[int, dict]:
         repo = svc.ensure_home_workspace()
     branch = ""
     if repo and os.path.isdir(repo):
-        import subprocess
         try:
-            proc = subprocess.run(
-                ["git", "-C", repo, "rev-parse", "--is-inside-work-tree"],
-                capture_output=True, text=True, timeout=5
-            )
-            if proc.returncode == 0:
-                proc_branch = subprocess.run(
-                    ["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True, text=True, timeout=5
-                )
-                if proc_branch.returncode == 0:
-                    branch = proc_branch.stdout.strip()
+            branch = _git_branch(repo)
         except Exception:
             pass
     with svc.pilot_swap_lock or nullcontext():
@@ -539,7 +554,7 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
             except Exception as e:
                 svc.diag("server.session_switch_record_recent", e)
 
-            has_codegraph = os.path.isdir(os.path.join(target_repo, ".codegraph"))
+            has_codegraph = codegraph_indexed(target_repo)
             if not has_codegraph:
                 if svc.puppetmaster_available():
                     svc.set_codegraph_status("indexing", None)
@@ -555,13 +570,8 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
             from ..nested_sessions import run_repo
             svc.attach_view(target_id, defer_cold_build=True,
                             view_repo=run_repo(target_sess) or view_repo)
-        except LeaseExhaustedError as e:
-            if prev_active:
-                try:
-                    with svc.pilot_swap_lock or nullcontext():
-                        svc.sessions.switch(prev_active)
-                except Exception as roll_e:
-                    svc.diag("server.session_switch_lease_rollback", roll_e)
+        except (LeaseExhaustedError, SealLocked) as e:
+            _restore_active(prev_active, svc, "server.session_switch_lease_rollback")
             if svc.cfg.repo != prev_repo:
                 svc.cfg.repo = prev_repo
                 if prev_env_repo is None:
@@ -569,6 +579,8 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
                 else:
                     os.environ["HARNESS_REPO"] = prev_env_repo
             svc.runners.metadata_view.restore(metadata_transition)
+            if isinstance(e, SealLocked):
+                raise
             return 409, svc.lease_exhausted_body(e)
 
         res["repo"] = svc.cfg.repo
@@ -937,7 +949,7 @@ def get_sessions_export(qs: dict, svc: SessionServices) -> Optional[SessionExpor
             data=body.encode("utf-8"),
         )
 
-    body = json.dumps(export_data, indent=2)
+    body = finite_json(json.dumps(export_data, indent=2))
     return SessionExportAttachment(
         content_type="application/json",
         filename=session_export_filename(title, sid, "json"),
@@ -996,7 +1008,10 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "session id required"}
     target = next((row for row in svc.sessions.rows() if row.get("id") == target_id), {})
     from ..nested_sessions import run_repo
-    view_repo = run_repo(target) or session_stored_root(target) or svc.cfg.repo or ""
+    stored_root = session_stored_root(target)
+    if not os.path.isdir(stored_root):
+        stored_root = ""
+    view_repo = run_repo(target) or stored_root or svc.cfg.repo or ""
     svc.save_active_transcript()
     previous_active = svc.sessions.active
     with svc.pilot_swap_lock or nullcontext():
@@ -1007,7 +1022,7 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
         return 404, res
     try:
         svc.attach_view(target_id, defer_cold_build=True, view_repo=view_repo)
-    except LeaseExhaustedError as exc:
+    except (LeaseExhaustedError, SealLocked) as exc:
         if previous_active:
             with svc.pilot_swap_lock or nullcontext():
                 svc.sessions.switch(previous_active)
@@ -1016,6 +1031,8 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
                 svc.sessions._active = None
                 svc.sessions._save(immediate=True)
         svc.runners.metadata_view.restore(metadata_transition)
+        if isinstance(exc, SealLocked):
+            raise
         return 409, svc.lease_exhausted_body(exc)
     transcript = svc.attach_view_transcript_payload(svc.get_pilot(), target_id)
     return 200, {

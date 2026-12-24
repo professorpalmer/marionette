@@ -223,14 +223,16 @@ def account_rows() -> List[Dict[str, Any]]:
 def credential_billing(provider, declared: str) -> str:
     """"plan" when the credential the pilot uses is a plan sign-in token.
 
-    Same order as the driver: a healthy pool entry, then the env. An
-    expired sign-in is still a plan account, so the env copy counts.
+    Same order as the driver: a healthy pool entry, then the env. With no
+    usable key, an expired sign-in in the pool is still a plan account.
     """
     from .oauth_anthropic import is_anthropic_oauth_token
     for env_name in provider.env_vars:
         token = cp.peek_token_for_env(env_name) or os.environ.get(env_name, "")
         if token.strip():
             return "plan" if is_anthropic_oauth_token(token.strip()) else declared
+    if any(is_anthropic_oauth_token(e.runtime_token) for e in _pool_entries(provider.name)):
+        return "plan"
     return declared
 
 

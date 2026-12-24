@@ -13,6 +13,7 @@ write into a failure, matching how callers already treated os.chmod errors.
 """
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -105,7 +106,7 @@ def keep_unreadable(path: str, kind=dict) -> str:
             raw = fh.read()
     except FileNotFoundError:
         return ""
-    if not raw.strip():
+    if not raw.removeprefix(codecs.BOM_UTF8).strip():
         return ""
     try:
         if isinstance(json.loads(raw.decode("utf-8-sig")), kind):
@@ -113,7 +114,8 @@ def keep_unreadable(path: str, kind=dict) -> str:
     except (ValueError, RecursionError):
         pass
     copy = f"{path}.unreadable-{hashlib.sha256(raw).hexdigest()[:8]}"
-    with open(copy, "wb") as fh:
+    # Owner-only from the first byte: the store can hold keys.
+    with open(copy, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as fh:
         fh.write(raw)
     restrict_to_owner(copy)
     from .diag import note

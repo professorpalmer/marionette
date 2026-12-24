@@ -171,10 +171,12 @@ def test_cancel_after_partial_effect_does_not_restart_siblings(tmp_path):
     sess = _Session(str(tmp_path), str(tmp_path))
     command = effect_command(pause=True)
     first = start_command_batch(sess, [command, effect_command(0)], 'cancel', max_concurrency=1)
-    deadline = time.monotonic() + 3
-    while not (tmp_path / 'effect').exists() and time.monotonic() < deadline:
+    # The file is there before its text is.
+    effect = tmp_path / 'effect'
+    deadline = time.monotonic() + 10
+    while not (effect.exists() and effect.read_text()) and time.monotonic() < deadline:
         time.sleep(.01)
-    assert (tmp_path / 'effect').read_text() == 'x'
+    assert effect.read_text() == 'x'
     cancel_command_batch(sess, first['batch_id'])
     batch = _wait_batch_terminal(sess, first['batch_id'])
     replay = start_command_batch(sess, [command, effect_command(0)], 'cancel')

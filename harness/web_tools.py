@@ -14,8 +14,10 @@ from harness.url_safety import (
     _strip_zone_id,
     is_safe_url_pinned,
     normalize_url_for_request,
+    redact_userinfo,
 )
 from harness.paths import is_safe_path
+from harness.text_clean import replace_lone_surrogates
 
 WEB_FETCH_LIMIT = 16000
 WEB_FETCH_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB
@@ -148,9 +150,11 @@ class _PinnedIPHTTPHandler(urllib.request.HTTPHandler):
         super().__init__(*args, **kwargs)
 
     def http_open(self, req):
+        # With a proxy, the connection goes to the proxy and not to the pin.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -164,9 +168,11 @@ class _PinnedIPHTTPSHandler(urllib.request.HTTPSHandler):
         super().__init__(*args, **kwargs)
 
     def https_open(self, req):
+        # Plain HTTP through an HTTPS proxy comes here with no tunnel.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPSConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -198,28 +204,45 @@ def _safe_urlopen(req, timeout, pinned_ip=None):
     return _SAFE_OPENER.open(req, timeout=timeout)
 
 
+# The first part of a github.com address that is a page of GitHub and no owner.
+_GITHUB_PAGES = frozenset({
+    "about", "account", "advisories", "apps", "codespaces", "collections", "contact", "customer-stories", "dashboard",
+    "discussions", "enterprise", "events", "explore", "features", "issues", "join", "login", "logout", "marketplace",
+    "new", "notifications", "organizations", "orgs", "password_reset", "pricing", "pulls", "readme", "resources",
+    "search", "security", "sessions", "settings", "signup", "site", "solutions", "sponsors", "stars", "team", "topics",
+    "trending", "users", "watching", "why-github",
+})
+
+
 def github_fetch_candidates(url: str) -> list[str]:
     """Rewrite a GitHub web-UI URL to raw.githubusercontent.com candidates.
 
     The github.com HTML pages are almost entirely navigation chrome, so fetching
     them for their text yields noise and blows the truncation budget. The raw
     host returns the actual file, which is what a fetch of a repo/file wants.
+    Another page (an issue, a pull request, a subfolder) has no raw file.
     Returns an ordered list to try; the original URL is always the last fallback.
     """
-    match = re.match(r"https?://github\.com/([^/]+)/([^/]+)(/.*)?$", url)
+    match = re.match(r"https?://github\.com/([^/?#]+)/([^/?#]+)(.*)$", url, re.IGNORECASE)
     if not match:
         return [url]
     owner, repo = match.group(1), match.group(2)
+    if owner.lower() in _GITHUB_PAGES:
+        return [url]
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]
-    rest = (match.group(3) or "").rstrip("/")
+    rest = match.group(3)
+    page = re.split(r"[?#]", rest)[0]
 
     file_match = re.match(r"/(?:blob|raw)/([^/]+)/(.+)$", rest)
-    if file_match:
+    if file_match and not page.endswith("/"):  # A slash at the end: a folder.
         ref, path = file_match.group(1), file_match.group(2)
         return [f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}", url]
 
-    tree_match = re.match(r"/tree/([^/]+)/?$", rest)
+    page = page.rstrip("/")  # "/?tab=readme" is the repo too.
+    tree_match = re.match(r"/tree/([^/]+)$", page)
+    if page and not tree_match:
+        return [url]
     refs = [tree_match.group(1)] if tree_match else ["main", "master"]
     candidates = [
         f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/README.md" for ref in refs
@@ -267,7 +290,7 @@ class DDGParser(html.parser.HTMLParser):
             return
         
         for tag, attrs in reversed(self.stack):
-            cls = attrs.get("class", "")
+            cls = attrs.get("class") or ""
             if tag == "a" and ("result__a" in cls.split() or "result-link" in cls.split()):
                 self.current_result["_title_chunks"].append(data)
                 break
@@ -276,15 +299,17 @@ class DDGParser(html.parser.HTMLParser):
                 break
 
     def handle_endtag(self, tag):
-        if self.stack:
-            self.stack.pop()
+        # A void tag such as <br> has no end tag: it goes with its parent.
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                return
 
     def get_results(self):
-        if self.current_result and self.current_result not in self.results:
-            self.results.append(self.current_result)
-        
+        last = [self.current_result] if self.current_result else []
+
         final_results = []
-        for r in self.results:
+        for r in self.results + last:
             title = "".join(r.get("_title_chunks", [])).strip()
             snippet = "".join(r.get("_snippet_chunks", [])).strip()
             if title or r.get("url"):
@@ -296,28 +321,47 @@ class DDGParser(html.parser.HTMLParser):
         return final_results
 
 
+_LINE_TAGS = (
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li", "dt", "dd", "caption", "option",
+)
+_HEAD_TAGS = ("title", "base", "link", "meta", "script", "style", "noscript", "template")
+
+
 class HTMLToTextParser(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
         self.text_parts = []
         self.ignore_stack = []
 
+    def _end_open_head(self, tag):
+        """A page can leave out </head>. Then a tag of the body, or plain text, ends the head."""
+        if self.ignore_stack == ["head"] and tag not in _HEAD_TAGS:
+            self.ignore_stack.pop()
+
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "head", "noscript", "iframe"):
+        self._end_open_head(tag)
+        if tag in ("script", "style", "head", "noscript", "iframe", "template") or (
+                tag == "title" and self.ignore_stack):
             self.ignore_stack.append(tag)
-        elif tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li"):
+        elif self.ignore_stack:
+            return
+        elif tag in _LINE_TAGS or tag == "br":
             self.text_parts.append("\n")
-        elif tag == "br":
-            self.text_parts.append("\n")
+        elif tag in ("td", "th"):
+            self.text_parts.append(" ")
 
     def handle_data(self, data):
+        if data.strip():
+            self._end_open_head(None)
         if not self.ignore_stack:
             self.text_parts.append(data)
 
     def handle_endtag(self, tag):
         if self.ignore_stack and self.ignore_stack[-1] == tag:
             self.ignore_stack.pop()
-        elif tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li"):
+            return
+        self._end_open_head(tag)
+        if tag in _LINE_TAGS and not self.ignore_stack:
             self.text_parts.append("\n")
 
     def get_text(self) -> str:
@@ -366,7 +410,7 @@ def web_search(query: str, timeout: int = 10) -> str:
             lines.append("")
         return "\n".join(lines).strip()
     except Exception as e:
-        return f"Error searching the web: {e}"
+        return f"Error searching the web: {redact_userinfo(e)}"
 
 
 def _truncate(text: str, source_url: str) -> str:
@@ -391,7 +435,7 @@ def _fetch_one(url: str, timeout: int) -> str:
     with _safe_urlopen(req, timeout, pinned_ip=pinned_ip) as response:
         content_type = response.headers.get("Content-Type", "").lower()
 
-        if "application/pdf" in content_type or url.lower().split("?")[0].endswith(".pdf"):
+        if "application/pdf" in content_type or urllib.parse.urlsplit(url).path.lower().endswith(".pdf"):
             # Cap the read to WEB_FETCH_MAX_BYTES to prevent memory exhaustion.
             pdf_data = response.read(WEB_FETCH_MAX_BYTES + 1)
             if len(pdf_data) > WEB_FETCH_MAX_BYTES:
@@ -439,7 +483,7 @@ def web_fetch(url: str, timeout: int = 12) -> str:
                 return text
         except Exception as e:  # try the next candidate (e.g. 404 on main -> master)
             last_error = e
-    return f"Error fetching web page: {last_error}" if last_error else "Error fetching web page: empty response"
+    return f"Error fetching web page: {redact_userinfo(last_error)}" if last_error else "Error fetching web page: empty response"
 
 
 def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
@@ -448,7 +492,7 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
         if not ok:
             return f"Refused to fetch PDF: unsafe URL ({reason})."
         try:
-            req = urllib.request.Request(path_or_url, headers={
+            req = urllib.request.Request(normalize_url_for_request(path_or_url), headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
             })
             with _safe_urlopen(req, 12, pinned_ip=pinned_ip) as response:
@@ -467,7 +511,7 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
                     os.remove(tmp_path)
             return text
         except Exception as e:
-            return f"Error downloading/reading remote PDF: {e}"
+            return f"Error downloading/reading remote PDF: {redact_userinfo(e)}"
 
     if workspace_repo:
         target_path = path_or_url
@@ -490,21 +534,17 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
 
         reader = pypdf.PdfReader(path_or_url)
         text_parts = []
-        total_chars = 0
-        is_truncated = False
-        for i, page in enumerate(reader.pages):
+        total_chars = -1  # The first page has no newline before it.
+        for page in reader.pages:
             page_text = page.extract_text() or ""
-            if total_chars + len(page_text) > 12000:
-                allowed_len = 12000 - total_chars
-                text_parts.append(page_text[:allowed_len])
-                is_truncated = True
-                break
             text_parts.append(page_text)
-            total_chars += len(page_text)
-        
+            total_chars += 1 + len(page_text)
+            if total_chars > 12000:
+                break
+
         extracted = "\n".join(text_parts)
-        if is_truncated:
-            extracted += "\n\n... (PDF content truncated to 12000 characters) ..."
-        return extracted
+        if total_chars > 12000:
+            extracted = extracted[:12000] + "\n\n... (PDF content truncated to 12000 characters) ..."
+        return replace_lone_surrogates(extracted)
     except Exception as e:
         return f"Error extracting PDF: {e}"

@@ -54,12 +54,26 @@ def _pilot_lock(svc: AttachServices):
     return nullcontext() if getattr(svc, "lock_already_held", False) else svc.pilot_swap_lock
 
 
-def _fork_runner_config(session_id: str, svc: AttachServices, config: Any) -> Any:
-    rows = svc.sessions.rows()
+def fork_runner_config(session_id: str, rows: list, state_dir: str, config: Any) -> Any:
+    """``config`` with the own state folder of a forked session."""
     if any(row.get("id") == session_id and row.get("forked_from") for row in rows):
-        runtime_dir = os.path.join(svc.sessions_state_dir(), "fork_runtimes", session_id)
+        runtime_dir = os.path.join(state_dir, "fork_runtimes", session_id)
         os.makedirs(runtime_dir, exist_ok=True)
         return replace(config, state_dir=runtime_dir)
+    return config
+
+
+def view_runner_config(svc: AttachServices, session_id: str) -> Any:
+    """Config for a new runner of the active view, in the folder of that view.
+
+    ``cfg.repo`` is the live workspace, which can be another folder. The old
+    runner does not know the new folder after a move of an idle session.
+    """
+    from ..nested_sessions import run_repo
+
+    config = svc.runner_config_snapshot()
+    row = next((row for row in svc.sessions.rows() if row.get("id") == session_id), None)
+    config.repo = run_repo(row) or svc.runners.metadata_view.capture().repo or config.repo
     return config
 
 
@@ -147,7 +161,7 @@ def attach_view(
     if want_defer:
         config = svc.runner_config_snapshot()
         config.repo = view_repo
-        config = _fork_runner_config(session_id, svc, config)
+        config = fork_runner_config(session_id, svc.sessions.rows(), svc.sessions_state_dir(), config)
         placeholder = DeferredPilotPlaceholder(
             session_id=session_id,
             state_dir=config.state_dir,
@@ -268,7 +282,7 @@ def attach_view(
             config = svc.runner_config_snapshot()
             config.repo = view_repo
             runner = svc.build_conversational_pilot(
-                config=_fork_runner_config(session_id, svc, config))
+                config=fork_runner_config(session_id, svc.sessions.rows(), svc.sessions_state_dir(), config))
         if isinstance(runner, ConversationalSession):
             runner.bind_prompt_queue(svc.sessions_state_dir(), session_id)
         return runner
@@ -403,7 +417,7 @@ def replace_failed_placeholder(svc: AttachServices, placeholder: Any) -> Any:
             raise RuntimeError("active session changed while recovering pilot")
         svc.sessions.pilot_preferences(session_id, updates={"driver": svc.cfg.driver})
         svc.apply_model_context_window()
-        config = replace(svc.runner_config_snapshot(), state_dir=placeholder.state_dir)
+        config = replace(view_runner_config(svc, session_id), state_dir=placeholder.state_dir)
         real = svc.build_conversational_pilot(config=config)
         real.harness_session_id = session_id
         if isinstance(real, ConversationalSession):
@@ -471,7 +485,8 @@ def rebuild_pilot_and_session(svc: AttachServices) -> None:
             svc.apply_model_context_window()
             new_session = Session(svc.cfg)
             new_pilot = ConversationalSession(
-                _fork_runner_config(active_id or "", svc, svc.runner_config_snapshot()))
+                fork_runner_config(active_id or "", svc.sessions.rows(), svc.sessions_state_dir(),
+                                   view_runner_config(svc, active_id or "")))
             new_session.state_dir = new_pilot.state_dir
             if ((svc.runners.active_view_id or svc.sessions.active) != active_id
                     or svc.get_pilot() is not old_pilot):

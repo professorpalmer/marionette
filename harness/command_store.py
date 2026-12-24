@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import io
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
+
+# The first quote closes before the end and a later one opens, as in: "Fix" and
+# "Test". Without the later one it is an apostrophe: 'The users' changes'.
+_QUOTE_CLOSES_EARLY = re.compile(r"""(["'])(?:\w\1(?=\w)|(?!\1).)*(?<!\s)\1(?=\W)(?:.*\W)?\1\S""")
+
 
 @dataclass
 class CommandTemplate:
@@ -28,10 +34,11 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
         return []
     templates = []
     try:
-        for p in directory.glob("*.md"):
+        # Two files can give one name: the last one in this order counts.
+        for p in sorted(directory.glob("*.md"), key=lambda p: p.name):
             if p.is_file():
                 try:
-                    content = p.read_text(encoding="utf-8", errors="replace")
+                    content = p.read_text(encoding="utf-8-sig", errors="replace")
                 except Exception:
                     continue
                 
@@ -39,7 +46,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                 if not name:
                     continue
                 
-                lines = content.splitlines()
+                lines = list(io.StringIO(content))  # A form feed ends no line.
                 first_idx = -1
                 for i, line in enumerate(lines):
                     if line.strip():
@@ -54,10 +61,10 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                     m = re.match(r"^(?:#\s*)*description:\s*(.*)$", first_line, re.IGNORECASE)
                     if m:
                         description = m.group(1).strip()
-                        if (description.startswith('"') and description.endswith('"')) or (description.startswith("'") and description.endswith("'")):
+                        if (len(description) > 1 and description[0] == description[-1] and description[0] in "\"'"
+                                and not _QUOTE_CLOSES_EARLY.match(description)):
                             description = description[1:-1].strip()
-                        body_lines = lines[first_idx + 1:]
-                        body = "\n".join(body_lines).strip()
+                        body = "".join(lines[first_idx + 1:]).strip()
                     else:
                         description = first_line[:80].strip()
                         body = content.strip()
@@ -132,17 +139,18 @@ class CommandStore:
         has_arguments_token = "$ARGUMENTS" in body
         has_positional_token = bool(re.search(r"\$\d+", body))
         
-        rendered = body.replace("$ARGUMENTS", args)
         words = args.split()
-        
-        def replace_pos(match: re.Match) -> str:
-            num = int(match.group(1))
-            idx = num - 1
+
+        def replace_token(match: re.Match) -> str:
+            if match.group(1) is None:
+                return args
+            idx = int(match.group(1)) - 1
             if 0 <= idx < len(words):
                 return words[idx]
             return ""
-            
-        rendered = re.sub(r"\$(\d+)", replace_pos, rendered)
+
+        # One pass: a "$5" in the words of the user is no token.
+        rendered = re.sub(r"\$ARGUMENTS|\$(\d+)", replace_token, body)
         
         if not has_arguments_token and not has_positional_token and args.strip():
             rendered = rendered + "\n\n" + args

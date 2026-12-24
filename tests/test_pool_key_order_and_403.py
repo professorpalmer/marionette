@@ -18,6 +18,7 @@ import pytest
 from harness import accounts
 from harness import credential_pool as cp
 from harness import keys as keys_mod
+from harness.api import providers as api
 from pmharness.drivers import error_classifier as ec
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
@@ -238,7 +239,6 @@ def test_the_go_check_sends_a_chat_request_because_models_accepts_a_dead_account
 def test_one_more_key_through_the_api_goes_last_and_keeps_the_key_file(state):
     from types import SimpleNamespace
 
-    from harness.api import providers as api
 
     svc = SimpleNamespace(diag=lambda *a, **k: None)
     code, first = api.post_auth_pools_add(
@@ -254,7 +254,6 @@ def test_one_more_key_through_the_api_goes_last_and_keeps_the_key_file(state):
 
 
 def test_the_pool_listing_names_the_providers_that_take_one_more_key(state):
-    from harness.api import providers as api
 
     code, listing = api.get_auth_pools()
 
@@ -267,7 +266,6 @@ def test_the_pool_listing_names_the_providers_that_take_one_more_key(state):
 
 
 def test_the_check_route_returns_the_answer_and_the_pool(state, monkeypatch):
-    from harness.api import providers as api
 
     dead = cp.add_api_key("opencode-go", "sk-dead-aaaaaaaaaaaa")
     monkeypatch.setattr(accounts, "_probe_request", lambda provider, token: (403, "no plan"))
@@ -360,7 +358,6 @@ def test_a_forgotten_key_leaves_the_legacy_key_file_too(tmp_path, monkeypatch):
 def test_the_first_zai_key_through_the_api_is_also_the_key_file_key(state, monkeypatch):
     from types import SimpleNamespace
 
-    from harness.api import providers as api
 
     for name in ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"):
         monkeypatch.delenv(name, raising=False)

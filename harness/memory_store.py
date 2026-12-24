@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from .secure_files import keep_unreadable
+from .text_clean import replace_lone_surrogates, replace_lone_surrogates_in_json
 
 MEMORY_PATH = Path(os.path.expanduser("~/.pmharness/memory.json"))
 MEMORY_CHAR_LIMIT = 4000
@@ -71,7 +72,7 @@ class MemoryStore:
         try:
             val = json.loads(self.path.read_text(encoding="utf-8-sig"))
             if isinstance(val, list):
-                return val
+                return replace_lone_surrogates_in_json(val)
             return []
         except Exception:
             return []
@@ -86,7 +87,8 @@ class MemoryStore:
 
     def list(self) -> List[MemoryEntry]:
         with self._lock:
-            return [_entry_from_mapping(e) for e in self._load() if isinstance(e, dict)]
+            return [_entry_from_mapping(e) for e in self._load()
+                    if isinstance(e, dict) and isinstance(e.get("text"), str)]
 
     def add(
         self,
@@ -96,11 +98,13 @@ class MemoryStore:
         origin: str = "",
         workspace: str = "",
     ) -> MemoryEntry:
+        text = replace_lone_surrogates(text)
         normalized_text = text.strip().lower()
         with self._lock:
             entries = self._load()
             for e in entries:
-                if isinstance(e, dict) and e.get("text", "").strip().lower() == normalized_text:
+                if (isinstance(e, dict) and isinstance(e.get("text"), str)
+                        and e["text"].strip().lower() == normalized_text):
                     return _entry_from_mapping(e)
 
             entry = MemoryEntry(
@@ -118,25 +122,28 @@ class MemoryStore:
             return entry
 
     def remove(self, entry_id: str) -> bool:
+        if not entry_id:
+            # Old entries can have no id. An empty id names none of them.
+            return False
         with self._lock:
             entries = self._load()
             orig_len = len(entries)
-            entries = [e for e in entries if e.get("id") != entry_id]
+            entries = [e for e in entries if not isinstance(e, dict) or e.get("id") != entry_id]
             if len(entries) < orig_len:
                 self._save(entries)
                 return True
             return False
 
     def update(self, entry_id: str, text: str) -> bool:
-        normalized = text.strip()
-        if not normalized:
-            # Whitespace-only text is a no-op: nothing to save, return False.
+        normalized = replace_lone_surrogates(text.strip())
+        if not normalized or not entry_id:
+            # Whitespace-only text or an empty id is a no-op: nothing to save, return False.
             return False
         with self._lock:
             entries = self._load()
             hit = False
             for e in entries:
-                if e.get("id") == entry_id:
+                if isinstance(e, dict) and e.get("id") == entry_id:
                     clipped = normalized[:MEMORY_CHAR_LIMIT]
                     e["text"] = clipped
                     e["content_sha256"] = _content_digest(clipped)
@@ -293,14 +300,6 @@ class SessionMemory(MemoryStore):
         if self._sealed_store is None:
             self._sealed_store = SealedMemoryStore()
         return self._sealed_store
-
-    # Raw snapshot and rollback (harness_refine) act on plain memory only:
-    # refine is off in sealed sessions.
-    def _load(self) -> List[dict]:
-        return self._plain._load()
-
-    def _save(self, entries: List[dict]) -> None:
-        self._plain._save(entries)
 
     def render_block(self, workspace: str = "") -> str:
         # The system prompt block is plain memory. Sealed memory gets its own

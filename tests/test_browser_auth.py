@@ -34,6 +34,10 @@ def test_handoff_uses_engine_and_never_returns_cookies(monkeypatch, tmp_path):
 
     monkeypatch.setenv("PM_BROWSER_USER_DATA_DIR", str(tmp_path / "profile"))
     monkeypatch.setenv("PM_BROWSER_CDP_PORT", "9333")
+    chrome = tmp_path / "chrome-bin"
+    chrome.write_text("#!/bin/sh\n", encoding="utf-8")
+    chrome.chmod(0o755)
+    monkeypatch.setenv("PM_BROWSER_CHROME", str(chrome))
     captured = {}
     prev_engine = browser._engine
     prev_err = browser._ENGINE_ERR

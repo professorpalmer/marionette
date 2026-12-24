@@ -34,7 +34,10 @@ def _body(handler):
     raw = handler.rfile.read(int(size))
     if len(raw) != int(size):
         raise ValueError()
-    body = json.loads(raw, object_pairs_hook=_object)
+    try:
+        body = json.loads(raw, object_pairs_hook=_object)
+    except RecursionError as exc:
+        raise ValueError() from exc
     if not isinstance(body, dict):
         raise ValueError()
     return body
@@ -50,6 +53,9 @@ def handle(handler, store_factory, identity_factory, sessions_path, ring_lookup)
     handler._device_no_store = True
     try:
         if device:
+            # http.server reads "//api" as "/api". Only the exact path is a device route.
+            if handler.path not in handler.requestline.split():
+                raise DeviceDenied()
             # Unknown routes fail before initialization, authentication or resource access.
             op, rid, since, generation = resolve_request(handler.command, handler.path, '')
             if 'Transfer-Encoding' in handler.headers or handler.headers.get('Content-Length', '0') != '0':

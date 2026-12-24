@@ -836,7 +836,14 @@ def _run_cancellable_wait(
     def _current_timeout():
         return live.timeout() if live is not None else timeout
 
+    from harness.child_env import SubmittedSecretMask
+
+    mask = SubmittedSecretMask()
+
     def _keep(chunk) -> None:
+        _keep_masked(mask.feed(chunk))
+
+    def _keep_masked(chunk) -> None:
         if not chunk:
             return
         output_chunks.append(chunk)
@@ -954,6 +961,7 @@ def _run_cancellable_wait(
             MAX_CAPTURED_OUTPUT + 1 - total_read, _time.monotonic() + 0.1)
         _keep(pipe.finish())
         proc.stdout.close()
+    _keep_masked(mask.finish())
 
     # External Stop may have group-killed us while we slept in poll_interval.
     # Honor a clear->set cancel that outlived the child even if the loop

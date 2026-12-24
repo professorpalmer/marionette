@@ -33,6 +33,8 @@ Timezone / DST:
 
 import calendar
 import hashlib
+import math
+import re
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -134,6 +136,7 @@ def should_prepend_continuity(schedule: "Schedule") -> bool:
 
 
 CONTINUITY_PURPOSE = "schedule-continuity"
+RESULT_PURPOSE = "schedule-result"
 
 
 def _open_digest(value: str) -> str:
@@ -143,6 +146,19 @@ def _open_digest(value: str) -> str:
     if not seal.is_sealed_text(value):
         return value
     return seal.memory_codec().open_text(CONTINUITY_PURPOSE, value)
+
+
+def open_result_text(value: str) -> str:
+    """The answer of a run for its reader. A sealed one that this process
+    cannot open gives the reason, so the history still lists the run."""
+    from . import seal
+
+    if not seal.is_sealed_text(value):
+        return value
+    try:
+        return seal.memory_codec().open_text(RESULT_PURPOSE, value)
+    except (seal.SealError, seal.SealLocked) as exc:
+        return str(exc)
 
 
 def continuity_block(schedule: "Schedule") -> str:
@@ -400,7 +416,8 @@ def validate_timezone(name: str) -> str:
     if cleaned:
         try:
             ZoneInfo(cleaned)
-        except (ZoneInfoNotFoundError, ValueError):
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            # OSError: the name is a folder ("America"), or too long for a path.
             raise ValueError("Unknown IANA timezone %r; use e.g. America/Chicago or UTC. "
                              "The host must have timezone data installed." % cleaned)
     return cleaned
@@ -566,6 +583,10 @@ def due_fire_plan(
     )
     if not schedule.enabled:
         return [], empty
+    try:
+        validate_recurrence(schedule.cron, schedule.interval_seconds)
+    except ValueError:
+        return [], empty
     if schedule.interval_seconds:
         step = schedule.interval_seconds
         anchor = schedule.enabled_at or schedule.created_at
@@ -580,14 +601,11 @@ def due_fire_plan(
         return [datetime.fromtimestamp(latest, tz=now.tzinfo)], MissedFireOutcome(
             policy="once", slots_considered=considered, slots_fired=1, skipped=False,
         )
-    try:
-        cron = CronExpr.parse(schedule.cron)
-    except ValueError:
-        return [], empty
+    cron = CronExpr.parse(schedule.cron)
 
     try:
         now_min = schedule_wall(schedule, now)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):
         return [], empty
     first = _first_missed_fire(schedule, cron, now_min)
     if first is None:
@@ -658,66 +676,27 @@ def due_fire_at(schedule: "Schedule", now: datetime) -> Optional[datetime]:
     return slots[0]
 
 
-# Production successful auto_halt reasons (exact prefix, case-insensitive).
-# Substring matching is intentionally rejected so negative phrases that merely
-# contain "objective met" cannot be recorded as ok.
-_OK_HALT_PREFIXES = (
-    "objective met and verified",
-    "pilot reports objective met",
+# The start of each auto_halt reason, and its status. Only the start counts: the rest can be a path or
+# the text of a provider, with any word in it ("REFUSED: /work/cancelled has no index").
+_HALT_STATUS = (
+    (re.compile(r"objective met and verified|pilot reports objective met|analysis findings submitted"), "ok"),
+    (re.compile(r"cancell?ed\b"), "cancelled"),
+    (re.compile(r"killswitch\b"), "killswitch"),
+    (re.compile(r"refused\b"), "refused"),
+    (re.compile(r"token ceiling\b"), "token_ceiling"),
+    (re.compile(r"time ceiling\b"), "time_ceiling"),
+    (re.compile(r"swarm ceiling\b"), "swarm_ceiling"),
+    (re.compile(r"(?:idle|stall)"), "idle_ceiling"),
+    (re.compile(r"turn ceiling\b"), "turn_ceiling"),
+    (re.compile(r"budget\b"), "budget"),
+    (re.compile(r"(?:\d+ rounds in a row ended with an )?error\b"), "error"),
 )
 
 
 def status_from_halt_reason(reason: str) -> str:
-    """Map an auto_halt reason to a truthful terminal schedule status.
-
-    ``ok`` is reserved for genuine successful objective completion via an
-    exact/prefix allowlist of production halt reasons. Ceilings, cancellation,
-    killswitch, refusal, and failures stay non-ok.
-    """
-    raw = (reason or "").strip()
-    low = raw.lower()
-    if not low:
-        return "failed"
-    if any(low.startswith(prefix) for prefix in _OK_HALT_PREFIXES):
-        return "ok"
-    # Prefer cancelled/canceled word forms; reject "failure to cancel" style
-    # negatives that merely contain the substring "cancel".
-    if (
-        ("cancelled" in low or "canceled" in low or low.startswith("cancel "))
-        and not any(
-            neg in low
-            for neg in (
-                "failure",
-                "failed to",
-                "could not",
-                "cannot",
-                "can't",
-                "unable",
-            )
-        )
-    ):
-        return "cancelled"
-    if "killswitch" in low:
-        return "killswitch"
-    if "refused" in low:
-        return "refused"
-    if "token ceiling" in low or ("token" in low and "ceiling" in low):
-        return "token_ceiling"
-    if "time ceiling" in low or ("time ceiling" in low) or (
-        "seconds" in low and "ceiling" in low
-    ):
-        return "time_ceiling"
-    if "swarm ceiling" in low or ("swarm" in low and "ceiling" in low):
-        return "swarm_ceiling"
-    if "idle" in low or "stall" in low:
-        return "idle_ceiling"
-    if "turn" in low and "ceiling" in low:
-        return "turn_ceiling"
-    if "budget" in low:
-        return "budget"
-    if "error" in low or "exception" in low:
-        return "error"
-    return "failed"
+    """Map an auto_halt reason to a truthful terminal schedule status. A text that no table row knows is ``failed``."""
+    low = (reason or "").strip().lower()
+    return next((status for start, status in _HALT_STATUS if start.match(low)), "failed")
 
 
 # Ordered field names for row round-tripping and store schema (persistent cols).
@@ -736,6 +715,15 @@ SCHEDULE_FIELDS = [
     "failure_deliver",
     "interval_seconds",
 ]
+
+
+def _row_number(row: Dict[str, object], key: str, kind=float):
+    """A number of a row; 0 for a value that is no finite number."""
+    try:
+        value = kind(row.get(key) or 0)
+        return value if math.isfinite(value) else kind(0)
+    except (TypeError, ValueError, OverflowError):
+        return kind(0)
 
 
 @dataclass
@@ -805,21 +793,21 @@ class Schedule:
             name=str(row["name"]),
             objective=str(row["objective"]),
             cron=str(row["cron"]),
-            interval_seconds=int(row.get("interval_seconds") or 0),
+            interval_seconds=_row_number(row, "interval_seconds", int),
             repo=str(row.get("repo") or ""),
             swarm_adapter=str(row.get("swarm_adapter") or "agentic"),
             driver=str(row.get("driver") or ""),
             enabled=bool(row.get("enabled", 1)),
-            max_tokens=int(row.get("max_tokens") or 0),
-            max_seconds=int(row.get("max_seconds") or 0),
-            max_swarms=int(row.get("max_swarms") or 0),
-            created_at=float(row.get("created_at") or 0.0),
-            enabled_at=float(row.get("enabled_at") or 0.0),
-            last_run_at=float(row.get("last_run_at") or 0.0),
-            last_fire_at=float(row.get("last_fire_at") or 0.0),
+            max_tokens=_row_number(row, "max_tokens", int),
+            max_seconds=_row_number(row, "max_seconds", int),
+            max_swarms=_row_number(row, "max_swarms", int),
+            created_at=_row_number(row, "created_at"),
+            enabled_at=_row_number(row, "enabled_at"),
+            last_run_at=_row_number(row, "last_run_at"),
+            last_fire_at=_row_number(row, "last_fire_at"),
             last_status=str(row.get("last_status") or ""),
             timezone=str(row.get("timezone") or ""),
-            revision=int(row.get("revision") or 0),
+            revision=_row_number(row, "revision", int),
             delivery_mode=str(row.get("delivery_mode") or ""),
             missed_policy=parse_missed_policy(row.get("missed_policy")),
             continuity_digest=str(row.get("continuity_digest") or ""),
@@ -827,9 +815,9 @@ class Schedule:
             monitor_mode=bool(row.get("monitor_mode", 0)),
             failure_deliver=parse_failure_deliver(row.get("failure_deliver")),
             claim_owner=str(row.get("claim_owner") or ""),
-            claim_at=float(row.get("claim_at") or 0.0),
-            claim_lease_until=float(row.get("claim_lease_until") or 0.0),
-            claim_fire_at=float(row.get("claim_fire_at") or 0.0),
+            claim_at=_row_number(row, "claim_at"),
+            claim_lease_until=_row_number(row, "claim_lease_until"),
+            claim_fire_at=_row_number(row, "claim_fire_at"),
             claim_run_id=str(row.get("claim_run_id") or ""),
             cancel_requested=bool(row.get("cancel_requested", 0)),
         )
