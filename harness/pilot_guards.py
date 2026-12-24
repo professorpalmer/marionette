@@ -51,16 +51,17 @@ from typing import Any, Optional
 
 from .task_profile import is_conversational_followup
 
-# Thresholds (override via env for tuning in the field).
+# Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
+# settings come into the environment after this import.
 # Identical calls allowed per turn (1 real run + CAP-1 cached replays) before
 # a hard STOP refusal. A replay hands back the same bytes and spends a step.
-LOOP_REPEAT_CAP = int(os.environ.get("HARNESS_LOOP_REPEAT_CAP", "2"))
-DELEGATE_THRESHOLD = int(os.environ.get("HARNESS_DELEGATE_THRESHOLD", "8"))
-SWARM_GATE_READ_ALLOWANCE = int(os.environ.get("HARNESS_SWARM_GATE_READ_ALLOWANCE", "2"))
+LOOP_REPEAT_CAP = 2
+DELEGATE_THRESHOLD = 8
+SWARM_GATE_READ_ALLOWANCE = 2
 # How many full swarm-gate redirect messages to emit per turn before switching
 # to a short cached replay (stops broad-intent turns burning N unique SUPPRESSED
 # payloads on list_dir/search_files/grep before the model finally calls run_swarm).
-SWARM_GATE_FULL_REDIRECT_CAP = int(os.environ.get("HARNESS_SWARM_GATE_FULL_REDIRECT_CAP", "1"))
+SWARM_GATE_FULL_REDIRECT_CAP = 1
 # Literal default — never bake HARNESS_PILOT_TOOL_BUDGET at import time.
 # Ambient Marionette Settings (budget=0) would otherwise poison pytest hermeticity
 # after conftest delenv; read the env only inside _explicit_or_default_tool_budget.
@@ -99,11 +100,11 @@ EDIT_FIRST_BLOCKED_KINDS = frozenset({
 })
 # How many consecutive identical (normalized prose + action fingerprint) steps
 # may run before the send-loop stagnation governor ends the turn calmly.
-STAGNATION_STREAK_CAP = int(os.environ.get("HARNESS_STAGNATION_STREAK_CAP", "3"))
+STAGNATION_STREAK_CAP = 3
 LIVE_STAGNATION_STREAK_CAP = 10
 # How many keep-alive resume chains are allowed for the same normalized
 # failed/degraded objective before further pilot_resume events are suppressed.
-FAILED_OBJECTIVE_RESUME_CAP = int(os.environ.get("HARNESS_FAILED_OBJECTIVE_RESUME_CAP", "2"))
+FAILED_OBJECTIVE_RESUME_CAP = 2
 
 # Pilot tools that hand work to Puppetmaster workers. Hidden under
 # no_delegation / no worker route and counted against the swarm budget.
@@ -623,6 +624,9 @@ def workspace_source_stats(repo_path: str) -> tuple[int, int]:
                 ext = os.path.splitext(name)[1].lower()
                 if ext in _TINY_BINARY_EXTENSIONS:
                     continue
+                # An open of a named pipe waits for a writer, for ever.
+                if not os.path.isfile(path):
+                    continue
                 if ext and ext not in _TINY_SOURCE_EXTENSIONS:
                     # Unknown extension: only count if it looks like text.
                     if not _file_looks_like_text(path):
@@ -998,7 +1002,7 @@ def clear_session_pending_swarm_mandate(session: Any) -> None:
 
 
 def _norm_path(path: str) -> str:
-    p = (path or "").strip().replace("\\", "/")
+    p = str(path or "").strip().replace("\\", "/")
     while "//" in p:
         p = p.replace("//", "/")
     # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
@@ -1018,7 +1022,7 @@ def _norm_optional_int(value: Any) -> Any:
 
 
 def _norm_whitespace(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip())
+    return re.sub(r"\s+", " ", str(text or "").strip())
 
 
 def normalize_objective_key(goal: str) -> str:
@@ -1144,11 +1148,11 @@ def normalize_action_args(kind: str, act: Any) -> str:
             getattr(act, "path", "") or getattr(act, "repo", "")
             or args.get("workspace_root", "") or args.get("path", "") or ""
         )
-        payload["session_id"] = (args.get("session_id") or args.get("id") or "").strip()
+        payload["session_id"] = str(args.get("session_id") or args.get("id") or "").strip()
         payload["title"] = _norm_whitespace(args.get("title", "") or "")
     elif kind == "session_bank":
         payload["query"] = _norm_whitespace(getattr(act, "query", "") or args.get("query", "") or "")
-        payload["session_id"] = (args.get("session_id") or args.get("id") or "").strip()
+        payload["session_id"] = str(args.get("session_id") or args.get("id") or "").strip()
         payload["limit"] = _norm_optional_int(args.get("limit") if "limit" in args else getattr(act, "limit", None))
     elif kind == "run_command":
         # Exact text: spaces inside quotes make another command.
@@ -1688,12 +1692,21 @@ def is_swarm_gate_blocked_exploration(state: TurnGuardState, kind: str, act: Any
         return False
 
     if kind == "read_file":
-        return state.read_file_count >= SWARM_GATE_READ_ALLOWANCE
+        return state.read_file_count >= _env_int_cap(
+            "HARNESS_SWARM_GATE_READ_ALLOWANCE", SWARM_GATE_READ_ALLOWANCE)
     if kind in ("list_dir", "search_files"):
         return True
     if kind == "run_command" and is_exploration_command(getattr(act, "command", "") or ""):
         return True
     return False
+
+
+def _loop_repeat_cap() -> int:
+    return _env_int_cap("HARNESS_LOOP_REPEAT_CAP", LOOP_REPEAT_CAP)
+
+
+def _delegate_threshold() -> int:
+    return _env_int_cap("HARNESS_DELEGATE_THRESHOLD", DELEGATE_THRESHOLD)
 
 
 def _loop_suppress_message(kind: str, repeat_count: int) -> str:
@@ -1702,12 +1715,12 @@ def _loop_suppress_message(kind: str, repeat_count: int) -> str:
         f"times this turn — change approach. The result will not change: it was "
         f"not executed again. Use the earlier result already in context, or try "
         f"something different (other arguments, another tool, search_codegraph, "
-        f"run_swarm/run_implement for broad work). Loop guard cap={LOOP_REPEAT_CAP}."
+        f"run_swarm/run_implement for broad work). Loop guard cap={_loop_repeat_cap()}."
     )
 
 
 def _loop_replay_message(cached: str, repeat_count: int) -> str:
-    final = repeat_count + 1 >= LOOP_REPEAT_CAP
+    final = repeat_count + 1 >= _loop_repeat_cap()
     note = " (the next identical call will be refused)" if final else ""
     return f"[cached repeat of identical call #{repeat_count + 1}{note}]\n{cached}"
 
@@ -1784,7 +1797,7 @@ def _swarm_gate_replay_message(
 def _delegate_suppress_message(kind: str, exploration_count: int) -> str:
     return (
         f"(SUPPRESSED: native exploration {kind} — {exploration_count} exploration call(s) "
-        f"already made this turn without delegating (threshold={DELEGATE_THRESHOLD}). "
+        f"already made this turn without delegating (threshold={_delegate_threshold()}). "
         f"Use search_codegraph for codebase structure, or dispatch run_swarm for broad "
         f"analysis / run_implement for multi-file edits instead of more grep/read/list "
         f"sweeps.)"
@@ -2224,7 +2237,7 @@ def check_loop_guard(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
     # turn (1 original + up to CAP-1 cached replays). The (CAP+1)th identical
     # call hard-suppresses with the existing error -- so the cap finally means
     # something (previously every repeat was suppressed immediately).
-    if prior >= LOOP_REPEAT_CAP:
+    if prior >= _loop_repeat_cap():
         return GuardVerdict(
             suppress=True,
             reason="loop",
@@ -2363,7 +2376,7 @@ def check_swarm_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict
     # clear "stop exploring, call run_swarm now" signal. Further identical-class
     # suppressions reuse a short cached replay (loop-guard style) so broad-intent
     # turns cannot burn many unique SUPPRESSED payloads before dispatch.
-    if prior < SWARM_GATE_FULL_REDIRECT_CAP:
+    if prior < _env_int_cap("HARNESS_SWARM_GATE_FULL_REDIRECT_CAP", SWARM_GATE_FULL_REDIRECT_CAP):
         return GuardVerdict(
             suppress=True,
             reason="swarm_gate",
@@ -2395,7 +2408,7 @@ def check_delegate_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerd
     if state.delegation_seen or state.kernel_recovery:
         return GuardVerdict(False)
 
-    if state.exploration_count >= DELEGATE_THRESHOLD:
+    if state.exploration_count >= _delegate_threshold():
         return GuardVerdict(
             suppress=True,
             reason="delegate",

@@ -3152,6 +3152,7 @@ def drain_idle_turn(
             if queued.get('input_id'):
                 from .input_receipts import publish_session_injected
                 publish_session_injected(session, [queued['input_id']])
+                session._settle_started_input(queued['input_id'])
         # Refresh the "current user message" reference so downstream
         # per-turn hooks (compaction, ingest, budget) attribute work
         # to the newly-running queued prompt instead of the previous
@@ -3280,7 +3281,8 @@ def dispatch_readonly_action(
             ok, status, val = session._do_list_dir(act)
 
         if ok:
-            count, result_text = val
+            # A listing of an internal address (job://) is text only.
+            count, result_text = (len(val.splitlines()), val) if isinstance(val, str) else val
             yield ConvEvent("action_result", {
                 "id": aid, "num": 1, "types": ["dir"], "adapter": "local", "mode": "tool",
                 "artifacts": [{"type": "dir", "headline": f"Listed {count} items in {act.path or '/'}"}],
@@ -3715,16 +3717,17 @@ def dispatch_local_action(
     # ---- relocate_session branch ----------------------------------
     if act.kind == "relocate_session":
         args = act.arguments or {}
-        target_repo = (
+        target_repo = str(
             (act.path or "").strip()
             or (act.repo or "").strip()
             or (args.get("workspace_root") or args.get("path") or args.get("repo") or "")
         ).strip()
-        sid = (args.get("session_id") or args.get("id") or "").strip()
+        sid = str(args.get("session_id") or args.get("id") or "").strip()
+        own_sid = str(getattr(session, "harness_session_id", "") or "").strip()
         if not sid:
             # Empty id must move THIS turn, not store.active. Mid-turn view
             # switch used to relocate the other chat and hide the owner.
-            sid = str(getattr(session, "harness_session_id", "") or "").strip()
+            sid = own_sid
         title = args.get("title")
         if not target_repo:
             err_msg = "Error: workspace_root is required for relocate_session"
@@ -3748,12 +3751,19 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {"id": aid, "error": err_msg})
             session._append_action_result(act, aid, err_msg, is_native, ok=False)
             return
-        # Keep this runner's config.repo aligned with the server.
-        try:
-            session.config.repo = target_repo
-            os.environ["HARNESS_REPO"] = target_repo
-        except Exception:
-            pass
+        # Keep this runner's config.repo aligned with the server. A move of
+        # another session leaves the folder of this turn as it is.
+        if not own_sid or sid == own_sid:
+            try:
+                session.config.repo = target_repo
+                os.environ["HARNESS_REPO"] = target_repo
+                # Snapshots go to the new folder, and earlier reads are of the old one.
+                session._checkpoint_store_for_repo()
+                guard_state = getattr(session, "_turn_guard_state", None)
+                if guard_state is not None:
+                    record_native_workspace_mutation(guard_state)
+            except Exception:
+                pass
         abs_target = os.path.abspath(target_repo)
         basename = os.path.basename(abs_target) or "Workspace"
         headline = f"Moved conversation into {basename}"
@@ -3860,8 +3870,8 @@ def dispatch_local_action(
     # ---- session_bank branch --------------------------------------
     if act.kind == "session_bank":
         args = act.arguments or {}
-        query = (act.query or args.get("query") or "").strip()
-        sid = (args.get("session_id") or args.get("id") or "").strip()
+        query = str(act.query or args.get("query") or "").strip()
+        sid = str(args.get("session_id") or args.get("id") or "").strip()
         try:
             limit = int(args.get("limit") if args.get("limit") is not None else (act.limit or 20))
         except (TypeError, ValueError):

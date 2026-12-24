@@ -957,17 +957,6 @@ class SendLoopMixin:
                                     yield ConvEvent("wiki_prepared", w)
                             except Exception:
                                 pass
-                        # Autopilot keeps verify_cmd; quality gate only if opted in.
-                        try:
-                            from .quality_gate import maybe_run_quality_gates
-
-                            gate_result = maybe_run_quality_gates(
-                                self, auto_mode=True,
-                            )
-                            if gate_result is not None and gate_result.outcome != "disabled":
-                                yield ConvEvent("quality_gate", gate_result.event_data())
-                        except Exception:
-                            pass
                     else:
                         # Interactive: emit non-blocking memory Save/Skip cards
                         # AFTER the final answer (never mid-tool-loop).
@@ -1020,6 +1009,16 @@ class SendLoopMixin:
                                     or 0
                                 )
                                 goal.record_turn_usage(tokens=tokens)
+                                if not goal.is_active():  # the budget is used up
+                                    self._persist_session_goal()
+                                    yield ConvEvent("notice", {
+                                        "message": (
+                                            "Session goal paused: token_budget "
+                                            "reached (%s / %s)."
+                                            % (goal.token_count, goal.token_budget)
+                                        ),
+                                        "reason": "token_budget",
+                                    })
                             if (
                                 goal is not None and goal.is_active()
                                 and (ev.data or {}).get("stop_cause") == "cancelled"
@@ -1050,15 +1049,6 @@ class SendLoopMixin:
                                             "to continue." % (NO_PROGRESS_LIMIT, stalled)
                                         ),
                                         "reason": "goal_no_progress",
-                                    })
-                                if getattr(goal, "budget_exceeded", False):
-                                    yield ConvEvent("notice", {
-                                        "message": (
-                                            "Session goal paused: token_budget "
-                                            "reached (%s / %s)."
-                                            % (goal.token_count, goal.token_budget)
-                                        ),
-                                        "reason": "token_budget",
                                     })
                                 maybe_enqueue_session_goal_continuation(
                                     self, gate_blocks_idle=gate_blocks_idle,
@@ -1442,6 +1432,7 @@ class SendLoopMixin:
                     from .input_receipts import publish_session_injected
                     with timed_phase(timing, "turn_publish"):
                         publish_session_injected(self, [input_id])
+                    self._settle_started_input(input_id)
 
         if image_encode_error is not None:
             if input_id:

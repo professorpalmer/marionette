@@ -690,6 +690,9 @@ def get_session_context_at(
 def get_session_swarm_results(svc: SessionControlServices) -> tuple[int, JsonPayload]:
     """GET /api/session/swarm-results."""
     pilot = svc.get_pilot()
+    if pilot is None:
+        # The last session was deleted.
+        return 200, {"results": []}
     results = []
     for ev in pilot.drain_swarm_results():
         results.append({"kind": ev.kind, "data": ev.data})
@@ -970,6 +973,8 @@ def post_session_steer(body: dict, svc: SessionControlServices, pilot=None) -> t
             return 200, _input_admission_response(pilot, {'ok': True, 'input_id': receipt['id'], 'status': receipt['status'], 'held': True})
     # RecoverTurn is admit(kind=recover) on this same endpoint — not a new UI.
     if _is_recover_turn(body):
+        if receipt is not None:
+            text, _ = session_input_store(pilot).delivery_content(receipt['id'], text)
         try:
             if hasattr(pilot, "admit_session_action"):
                 action = pilot.admit_session_action(

@@ -119,9 +119,12 @@ class SteerMixin:
                 receipts = session_input_store(self)
                 known = {r['id']: r for r in receipts.list()}
                 for action in list(store):
+                    if action.kind is ActionKind.START:
+                        continue
                     if action.id in known and known[action.id]['status'] not in ('injected', 'dropped'):
                         receipts.transition(action.id, 'dropped', 'stop')
-            dropped = store.clear()
+            # A start is an item of the prompt queue, which decides about it.
+            dropped = [action for action in store.clear() if action.kind is not ActionKind.START]
         try:
             self._steer_pending = False
         except Exception:
@@ -305,17 +308,23 @@ class SteerMixin:
     def _drain_ready_input_actions(self, policy, kinds):
         with self._steer_lock:
             store = self._action_store()
-            ready = [a for a in store if a.kind in kinds and a.delivery is policy]
-            if hasattr(self, '_queue_lock'):
+            # The store can keep some for the next boundary. Those stay accepted.
+            ready = store.drain_ready(policy, kinds=kinds)
+            if ready and hasattr(self, '_queue_lock'):
                 from .input_receipts import session_input_store
-                receipts = session_input_store(self)
-                known = {r['id']: r for r in receipts.list()}
-                for action in ready:
-                    if action.id not in known:
-                        receipts.admit(action.text, images=action.images, input_id=action.id,
-                                       upload_root=getattr(self, '_input_upload_root', None))
-                    receipts.transition(action.id, 'delivering')
-            return store.drain_ready(policy, kinds=kinds)
+                try:
+                    receipts = session_input_store(self)
+                    known = {r['id']: r for r in receipts.list()}
+                    for action in ready:
+                        if action.id not in known:
+                            receipts.admit(action.text, images=action.images, input_id=action.id,
+                                           upload_root=getattr(self, '_input_upload_root', None))
+                    # One write: a receipt that moved alone could not be drained again.
+                    receipts.transition([action.id for action in ready], 'delivering')
+                except Exception:
+                    store.requeue_front(ready)
+                    raise
+            return ready
 
     def has_pending_steer(self) -> bool:
         """True when a user steer waits for the next boundary. Does not consume it.
@@ -324,7 +333,7 @@ class SteerMixin:
         """
         with self._steer_lock:
             return any(
-                a.kind is ActionKind.STEER and a.delivery is DeliveryPolicy.NEXT_TURN_BOUNDARY
+                a.kind in (ActionKind.STEER, ActionKind.RECOVER) and a.delivery is DeliveryPolicy.NEXT_TURN_BOUNDARY
                 for a in self._action_store()
             )
 
@@ -360,9 +369,9 @@ class SteerMixin:
                 transcript = getattr(self, '_display_transcript', None)
                 if display and transcript is not None:
                     from .input_receipts import user_display_row
-                    from .session_actions import ActionKind
                     transcript.append(user_display_row(
-                        self, action.text, action.id, steer=action.kind == ActionKind.STEER))
+                        self, action.text, action.id,
+                        steer=action.kind in (ActionKind.STEER, ActionKind.RECOVER)))
             if receipts is not None:
                 from .input_receipts import publish_session_injected
                 publish_session_injected(self, [a.id for a in actions])
@@ -388,6 +397,11 @@ class SteerMixin:
         if not session_supports_native_images(self):
             return content
         return native_multimodal_user_content(content, images)
+
+    def _settle_started_input(self, input_id: str) -> None:
+        """The turn of a start began, so the start waits no more."""
+        with self._steer_lock:
+            self._action_store().settle(input_id)
 
     def _settle_input_actions(self, actions) -> None:
         store = self._action_store()
@@ -505,7 +519,8 @@ class SteerMixin:
             # the action loop to abandon remaining tools so the next step can
             # inject at a safe boundary — do NOT insert a user row between
             # assistant tool_use and tool_result.
-            self._steer_pending = True
+            if self.has_pending_steer():
+                self._steer_pending = True
             return
         actions = self._drain_steer_actions()
         if not actions:

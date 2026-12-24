@@ -203,8 +203,12 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
         try:
             b_val = int(budget)
             cfg.budget = max(1, min(50, b_val))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return 400, {"error": "Invalid budget value"}
+
+    # A new key or driver above made a new pilot.
+    pilot = svc.get_pilot()
+    pilot_cfg = getattr(pilot, "config", cfg)
 
     def _set_env_setting(env_var: str, value: str) -> None:
         os.environ[env_var] = value
@@ -236,7 +240,8 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
             os.environ.pop("PM_BROWSER_USER_DATA_DIR", None)
     if "autoVerify" in body:
         av_val = svc.parse_bool(body["autoVerify"])
-        cfg.auto_verify = av_val
+        # The open session has its own copy of the config.
+        cfg.auto_verify = pilot_cfg.auto_verify = av_val
         _set_env_setting("HARNESS_AUTO_VERIFY", "true" if av_val else "false")
     if "hash_edit_enabled" in body:
         he_val = svc.parse_bool(body["hash_edit_enabled"])
@@ -249,7 +254,7 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
         _set_env_setting("HARNESS_SESSION_TRACE_EXPORT", "1" if ste_val else "0")
     if "verifyCommand" in body:
         vc_val = str(body["verifyCommand"]).strip()
-        cfg.verify_command = vc_val
+        cfg.verify_command = pilot_cfg.verify_command = vc_val
         _set_env_setting("HARNESS_VERIFY_COMMAND", vc_val)
     if "commandTimeout" in body:
         raw = str(body["commandTimeout"]).strip().lower()

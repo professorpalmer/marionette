@@ -57,7 +57,7 @@ _KIND_DEFAULTS: Dict[ActionKind, Tuple[DeliveryPolicy, WakePolicy]] = {
     ActionKind.RECOVER: (DeliveryPolicy.NEXT_TURN_BOUNDARY, WakePolicy.ON_ADMIT),
 }
 
-_INJECTABLE_KINDS = (ActionKind.STEER, ActionKind.MAILBOX)
+_INJECTABLE_KINDS = (ActionKind.STEER, ActionKind.RECOVER, ActionKind.MAILBOX)
 _COMMAND_GATED_KINDS = (ActionKind.START, ActionKind.REDIRECT, ActionKind.RECOVER)
 SETTLED_LRU = 64
 MAILBOX_DRAIN_LIMIT = 20
@@ -375,6 +375,8 @@ class SessionActionStore:
         """Put previously drained actions back at the front (inject defer)."""
         if not actions:
             return
+        for action in actions:
+            self._inflight.pop(action.id, None)
         self._actions = list(actions) + self._actions
 
     def admit_front(
@@ -442,7 +444,7 @@ class SessionActionStore:
                 self._settled[action.id] = action
 
 
-def injectable_kinds() -> Tuple[ActionKind, ActionKind]:
+def injectable_kinds() -> Tuple[ActionKind, ...]:
     return _INJECTABLE_KINDS
 
 

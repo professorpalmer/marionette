@@ -2205,7 +2205,7 @@ class ToolDispatchMixin:
                 f"current compaction_generation={generation}"
             )
 
-        # Prefer durable on-disk transcript; fall back to live export.
+        # Load both the on-disk transcript and the live export; pick one below.
         # Unattached sessions often have an empty harness_session_id; transcripts
         # are still persisted under "default" in that case.
         sid = (getattr(self, "harness_session_id", None) or "").strip() or "default"
@@ -2243,8 +2243,21 @@ class ToolDispatchMixin:
             )
         except (OSError, ValueError):
             return False, "archive_unavailable", "Compaction archive unavailable or corrupt"
-        residual = (live_messages or disk_messages) if archive_total else (disk_messages or live_messages)
-        residual = [m for m in residual if isinstance(m, dict) and (
+        from .conversation import _is_stub_tool_result
+
+        # The calls of this step have no result yet. Their stubs are no history.
+        open_calls = getattr(self, "_tool_call_starts", None) or {}
+
+        def settled(rows: list) -> list:
+            return [m for m in rows if isinstance(m, dict) and not (
+                m.get("role") == "tool" and str(m.get("tool_call_id") or "") in open_calls
+                and _is_stub_tool_result(m)
+            )]
+
+        live_messages, disk_messages = settled(live_messages), settled(disk_messages)
+        # The file is behind the session by a step, so it wins only with more rows.
+        use_live = live_messages and (archive_total or len(live_messages) >= len(disk_messages))
+        residual = [m for m in (live_messages if use_live else disk_messages) if (
             not role_filter or str(m.get("role") or "").lower() == role_filter
         )]
         slice_msgs = archive_page
@@ -2507,7 +2520,7 @@ class ToolDispatchMixin:
                 notes.append("local_event=1" if local_ok else "local_event=0")
         store = None
         try:
-            store = self.state().store
+            store = self.durable.store
         except Exception:
             store = None
         repo = str(getattr(getattr(self, "config", None), "repo", "") or "")
@@ -2530,6 +2543,8 @@ class ToolDispatchMixin:
             notes.append("durable=unknown")
         if local_ok or (durable and durable.get("ok")):
             return True, "success", f"cancelled {job_id} ({'; '.join(notes) or 'ok'})"
+        if durable and durable.get("status"):
+            return False, "job_over", f"cancel_job: {job_id} is over (status={durable['status']})"
         if job_id.startswith("local-") and not local_ok:
             return False, "not_found", f"cancel_job: local job {job_id} not cancellable"
         return False, "not_found", f"cancel_job: {job_id} not found ({'; '.join(notes) or 'no store hit'})"
@@ -2666,6 +2681,9 @@ class ToolDispatchMixin:
         denial = _file_tool_write_denial(act.path, self.config.repo, target_path)
         if denial is not None:
             return False, "path_traversal", denial
+        forbidden = _forbidden_tool_result(target_path, getattr(self, "state_dir", None))
+        if forbidden is not None:
+            return forbidden
         if os.path.isdir(target_path):
             return False, "is_directory", f"write_file: path is a directory: {act.path}"
         if not write:
@@ -2728,6 +2746,9 @@ class ToolDispatchMixin:
         denial = _file_tool_write_denial(act.path, self.config.repo, target_path)
         if denial is not None:
             return False, "path_traversal", denial
+        forbidden = _forbidden_tool_result(target_path, getattr(self, "state_dir", None))
+        if forbidden is not None:
+            return forbidden
 
         try:
             if not os.path.exists(target_path):

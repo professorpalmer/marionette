@@ -26,6 +26,7 @@ import uuid
 from dataclasses import replace as _dc_replace
 
 from .config import HarnessConfig
+from .output_style import WORKER_OUTPUT_STYLE_ENV
 from .session import Session
 from .conversation import ConversationalSession
 from .mcp_manager import McpManager
@@ -568,8 +569,12 @@ def _load_env_settings() -> None:
             data = json.load(f)
         if isinstance(data, dict):
             for k, v in data.items():
-                if isinstance(k, str) and k.startswith("HARNESS_") and isinstance(v, str):
+                if isinstance(v, str) and isinstance(k, str) and (
+                        k.startswith("HARNESS_") or k == WORKER_OUTPUT_STYLE_ENV):
                     os.environ.setdefault(k, v)
+        # _cfg was made before this file was read.
+        saved = HarnessConfig.from_env()
+        _cfg.auto_verify, _cfg.verify_command = saved.auto_verify, saved.verify_command
     except Exception as e:
         _diag("server.load_env_settings", e)
 
@@ -3051,6 +3056,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
 
+    def send_error(self, code, message=None, explain=None):
+        # The text of the standard library repeats the request line, with a token in it.
+        super().send_error(code)
+
     def send_response(self, code, message=None):
         self._response_started = True
         self._cache_control_sent = False
@@ -3081,6 +3090,7 @@ class Handler(BaseHTTPRequestHandler):
             headers = getattr(self, 'headers', {}) or {}
             redact_query = (
                 '?' in raw_path
+                or not getattr(self, 'command', None)  # a line that did not parse
                 or 'X-Harness-Device-Token' in headers
                 or raw_path.startswith('/api/device')
             )
@@ -3628,6 +3638,8 @@ def _jobs_snapshot() -> list:
 
 
 def _pilot_preflight():
+    if not getattr(getattr(_session, "driver", None), "requires_api_key", True):
+        return None  # a local server needs no key
     return _session.preflight()
 
 
@@ -3703,7 +3715,7 @@ def _get_settings_dict():
 
     reach = _cfg.reach
     status = get_api_key_status(reach)
-    preflight_ok = (_session.preflight() is None)
+    preflight_ok = _pilot_preflight() is None
     models = _available_pilots()
     try:
         from .model_visibility import picker_model_labels, compute_reasoning_support

@@ -628,23 +628,26 @@ class InputReceiptStore:
             row['attachments'] = [{k: v for k, v in a.items() if k != 'base64'} for a in row['attachments']]
         return rows
 
-    def transition(self, input_id, status, reason=''):
+    def transition(self, input_ids, status, reason=''):
+        """Move one input, or a list of them in one write: all or none."""
         if status not in ('delivering', 'dropped', 'uncertain'):
             raise InputReceiptError('input_transition_invalid', 'Injection requires strict transcript publication.')
         with self.transaction():
             data = self._read()
-            row = next((r for r in data['inputs'] if r['id'] == input_id), None)
-            if row is None:
-                raise InputReceiptError('input_unknown', 'Unknown input receipt.')
-            if row['status'] == status and status == 'dropped':
-                return
-            if row['status'] in ('injected', 'dropped'):
-                raise InputReceiptError('input_terminal', 'This input has already reached a terminal state.')
-            if status == 'delivering' and (row['status'] != 'accepted' or row['owner_instance'] != self.instance):
-                raise InputReceiptError('input_held', 'Old or attempted input is held for review; copy to a new draft.')
-            row.update(status=status, reason=reason)
-            if status == 'delivering':
-                row['transcript_digest'] = self._transcript_digest()
+            rows = {r['id']: r for r in data['inputs']}
+            for input_id in [input_ids] if isinstance(input_ids, str) else input_ids:
+                row = rows.get(input_id)
+                if row is None:
+                    raise InputReceiptError('input_unknown', 'Unknown input receipt.')
+                if row['status'] == status and status == 'dropped':
+                    continue
+                if row['status'] in ('injected', 'dropped'):
+                    raise InputReceiptError('input_terminal', 'This input has already reached a terminal state.')
+                if status == 'delivering' and (row['status'] != 'accepted' or row['owner_instance'] != self.instance):
+                    raise InputReceiptError('input_held', 'Old or attempted input is held for review; copy to a new draft.')
+                row.update(status=status, reason=reason)
+                if status == 'delivering':
+                    row['transcript_digest'] = self._transcript_digest()
             self._write(data)
 
     @staticmethod

@@ -868,6 +868,19 @@ class SessionStore:
                 }
             return None
 
+    def undo_relocate(self, before: dict) -> None:
+        """Put the place and title of a session back. *before* is its old row."""
+        with self._lock:
+            for s in self._sessions:
+                if s["id"] != before["id"]:
+                    continue
+                for key in ("workspace_root", "repo", "branch", "title"):
+                    if key in before:
+                        s[key] = before[key]
+                    else:
+                        s.pop(key, None)
+                self._save(immediate=True)
+
     def list_bank(
         self,
         query: str = "",

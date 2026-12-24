@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import copy
+import hashlib
 import os
 import re
 import secrets
@@ -26,6 +27,7 @@ from ..sessions import (
     session_stored_root,
     session_visible_for_workspace,
 )
+from ..seal import SealLocked
 from ..session_runners import LeaseExhaustedError
 from .sse import sse_ring_position
 
@@ -227,6 +229,13 @@ def remove_session_transcript(
         remove_session_performance_receipts(state_dir, safe_sid)
     except Exception as e:
         diag("server.session_delete_stream_performance", e, msg=f"sid={safe_sid}")
+    # Second opinions hold a copy of the chat. AdviceStore names the file so.
+    advice = os.path.join(state_dir, "session_advice", hashlib.sha256(sid.encode()).hexdigest() + ".sqlite")
+    try:
+        if os.path.exists(advice):
+            os.remove(advice)
+    except OSError as e:
+        diag("server.session_delete_advice", e, msg=f"sid={safe_sid}")
     # Last: with the key gone, every sealed copy left anywhere (inputs, spills,
     # SQLite pages, backups) is unreadable. A late writer then fails closed.
     from .. import seal
@@ -333,6 +342,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
 
     with svc.pilot_swap_lock or nullcontext():
         metadata_transition = svc.runners.metadata_view.invalidate()
+        before = next((row for row in svc.sessions.rows() if row["id"] == sid), None)
         relocated = svc.sessions.relocate(
             sid,
             target_repo,
@@ -378,7 +388,8 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
 
     try:
         svc.attach_view(sid, view_repo=target_repo)
-    except LeaseExhaustedError as e:
+    except (LeaseExhaustedError, SealLocked) as e:
+        svc.sessions.undo_relocate(before)
         if prev_active:
             try:
                 with svc.pilot_swap_lock or nullcontext():
@@ -392,6 +403,8 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             else:
                 os.environ["HARNESS_REPO"] = prev_env_repo
         svc.runners.metadata_view.restore(metadata_transition)
+        if isinstance(e, SealLocked):
+            raise
         return 409, svc.lease_exhausted_body(e)
 
     return 200, {
@@ -555,7 +568,7 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
             from ..nested_sessions import run_repo
             svc.attach_view(target_id, defer_cold_build=True,
                             view_repo=run_repo(target_sess) or view_repo)
-        except LeaseExhaustedError as e:
+        except (LeaseExhaustedError, SealLocked) as e:
             if prev_active:
                 try:
                     with svc.pilot_swap_lock or nullcontext():
@@ -569,6 +582,8 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
                 else:
                     os.environ["HARNESS_REPO"] = prev_env_repo
             svc.runners.metadata_view.restore(metadata_transition)
+            if isinstance(e, SealLocked):
+                raise
             return 409, svc.lease_exhausted_body(e)
 
         res["repo"] = svc.cfg.repo
@@ -1007,7 +1022,7 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
         return 404, res
     try:
         svc.attach_view(target_id, defer_cold_build=True, view_repo=view_repo)
-    except LeaseExhaustedError as exc:
+    except (LeaseExhaustedError, SealLocked) as exc:
         if previous_active:
             with svc.pilot_swap_lock or nullcontext():
                 svc.sessions.switch(previous_active)
@@ -1016,6 +1031,8 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
                 svc.sessions._active = None
                 svc.sessions._save(immediate=True)
         svc.runners.metadata_view.restore(metadata_transition)
+        if isinstance(exc, SealLocked):
+            raise
         return 409, svc.lease_exhausted_body(exc)
     transcript = svc.attach_view_transcript_payload(svc.get_pilot(), target_id)
     return 200, {

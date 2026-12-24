@@ -71,7 +71,7 @@ from .pilot import (
 )
 from .wiki import WikiClient
 from .history_display import display_from_history
-from .text_clean import clean_say
+from .text_clean import clean_say, replace_lone_surrogates, replace_lone_surrogates_in_json
 from .checkpoints import CheckpointStore
 from .tool_dispatch import (
     ToolDispatchMixin,
@@ -1098,7 +1098,7 @@ class ConversationalSession(
         # completion (still human-gated for approval). On by default.
         env_val = os.environ.get("HARNESS_AUTO_DISTILL", "").strip().lower()
         if env_val:
-            self._auto_distill = env_val not in ("0", "false", "no")
+            self._auto_distill = env_val not in ("0", "false", "no", "off")
         else:
             self._auto_distill = True
 
@@ -2451,6 +2451,8 @@ class ConversationalSession(
             "display": list(display),
             "job_ids": list(self._session_job_ids or []),
             "flow_runs": copy.deepcopy(getattr(self, "_flow_runs", None) or {}),
+            "cache_preferences": {"retain_reasoning": getattr(self, "retain_reasoning", False)},
+            "tool_results_aged": sorted(getattr(self, "_tool_results_aged", None) or ()),
             "display_index": display_index,
             "user_ordinal": resolved_ordinal,
             "prefill": prefill,
@@ -2463,6 +2465,10 @@ class ConversationalSession(
             system_prompt = self._history[0] if self._history else {"role": "system", "content": ""}
             self._history = [system_prompt] + list(self._history[1:cut_hist])
         self._sanitize_tool_pairs()
+        # A pilot program (claude, cursor) resumes its own copy of the talk,
+        # which still has the old text. With no id it starts from our history.
+        if getattr(self.pilot, "_harness_session_id", None):
+            self.pilot._harness_session_id = None
 
         removed = len(display) - display_index
         if workspace.get("workspace_restored"):
@@ -2539,6 +2545,8 @@ class ConversationalSession(
             "display": stash.get("display") or [],
             "job_ids": stash.get("job_ids") or [],
             "flow_runs": stash.get("flow_runs") or {},
+            "cache_preferences": stash.get("cache_preferences"),
+            "tool_results_aged": stash.get("tool_results_aged"),
         })
         workspace_restored = False
         auto_id = stash.get("workspace_auto_snapshot_id")
@@ -2631,7 +2639,10 @@ class ConversationalSession(
         if not raw or "://" in raw:
             return False
         root = os.path.join(os.path.realpath(self._state_dir_or_tempdir), "pmharness-results")
-        return os.path.realpath(os.path.expanduser(raw)).startswith(root + os.sep)
+        try:
+            return os.path.realpath(os.path.expanduser(raw)).startswith(root + os.sep)
+        except ValueError:  # a zero byte in the path
+            return False
 
     def _read_elision_key(self, act: Any) -> Optional[str]:
         """Key under which a newer identical read supersedes an older one.
@@ -3705,10 +3716,12 @@ class ConversationalSession(
             getattr(self, '_display_transcript', None) or (),
             str(getattr(getattr(self, 'config', None), 'driver', '') or ''),
         )
+        # These fields are ours. A strict server refuses a field that it does not know.
+        private = ('input_id', 'input_ids', 'source', 'secret_request_resume')
         outbound = [{key: value for key, value in message.items()
-                     if key not in ('input_id', 'input_ids') and not str(key).startswith('_')}
+                     if key not in private and not str(key).startswith('_')}
                     for message in outbound]
-        return canonicalize_outbound_tool_call_ids(outbound)
+        return canonicalize_outbound_tool_call_ids(replace_lone_surrogates_in_json(outbound))
 
     def _grounded_wiki_answer(self, question: str, raw: str) -> str:
         """Grounded synthesis over a raw wiki query result.
@@ -3820,6 +3833,7 @@ class ConversationalSession(
     ) -> None:
         from pmharness.drivers.base import tool_result_semantics
 
+        content = replace_lone_surrogates(content)
         semantics = tool_result_semantics(content, ok=ok)
         tc_id = getattr(act, "tool_call_id", None) or aid
         if force_inline:
@@ -4996,6 +5010,9 @@ class ConversationalSession(
             passed = False
             output = f"Verification failed to run: {e}"
 
+        from .secret_vault import mask_secret_values
+
+        output = mask_secret_values(output)
         if len(output) > 4000:
             output = output[:4000] + "\n[Output truncated...]"
         return passed, output
@@ -5179,6 +5196,17 @@ class ConversationalSession(
             if tripped:
                 yield from self._auto_halt_close(objective, budget, tripped)
                 return
+
+            # Autopilot keeps verify_cmd; quality gate only if opted in. It runs
+            # here, because the loop above leaves send() at assistant_done.
+            try:
+                from .quality_gate import maybe_run_quality_gates
+
+                gate_result = maybe_run_quality_gates(self, auto_mode=True)
+            except Exception:
+                gate_result = None
+            if gate_result is not None:
+                yield ConvEvent("quality_gate", gate_result.event_data())
 
             # Immediately reset loop_msg to default for subsequent cycles, unless overridden by verification failure.
             loop_msg = "(continue toward the objective, or finish if met)"

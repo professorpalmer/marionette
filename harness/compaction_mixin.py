@@ -1100,7 +1100,9 @@ class CompactionContextMixin:
                 summary = summary.rstrip() + "\n" + pad
             if len(summary) > char_budget:
                 summary = self._clip_text(summary, char_budget)
-        return self._pin_selected_story(summary, middle_block, char_budget)
+        from harness.api.redaction import redact_secret_text
+
+        return self._pin_selected_story(redact_secret_text(summary), middle_block, char_budget)
 
     def _pin_selected_story(
         self,
@@ -1665,11 +1667,11 @@ class CompactionContextMixin:
                 resp = box.get("resp")
 
                 if resp and not getattr(resp, "error", None) and getattr(resp, "text", None):
-                    summary = resp.text.strip()
+                    from harness.api.redaction import redact_secret_text
+
+                    summary = redact_secret_text(resp.text.strip())
                     summarizer_ok = True
                     if residual_mode == RESIDUAL_HYBRID:
-                        from harness.api.redaction import redact_secret_text
-
                         from .compaction_residual import append_handle_index
 
                         # Judge the LLM body alone so a stems/handle appendix
