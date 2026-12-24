@@ -198,6 +198,9 @@ def _shell_line(rng, depth=0):
             "", " a", " 'x; p1'", ' ")"', " a\\ b", " \\)", " --q", " # p1; p2\n", " $(p1; p2)", " 2>&1", " <<< p1",
             " <<E\np1; p2\nE\n", " <<-'a\\b'\n\tp1 | p2\n\ta\\b\n", " <<A <<\\B\n)\nA\nfi\nB\n"]))
     inner = _shell_line(rng, depth + 1)
+    if rng.random() < 0.25:
+        return rng.choice(["A=$(%s\n) p%d", "p1 \"$(%s\n)\" ; p%d", "A=\"x$(%s\n)\" p%d", "p9 <(%s\n); p%d", "p9 $(%s\n)#c; p%d", "p4 $(%s\n) | p%d",
+                           "A=$((1)) B=$( (%s\n) )#d p%d", "A=$(%s\n)$(p1)\"$(p2)\" p%d"]) % (inner, rng.randint(1, 9))
     if rng.random() < 0.3:
         return inner + rng.choice(["; ", " | ", "\n"] if not inner.endswith("\n") else [""]) + _shell_line(rng, depth + 1)
     end = "" if inner.endswith("\n") else ";"
@@ -242,6 +245,7 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("sh: 1: cannot open a b: No such file or directory", "a b"), ("ls: cannot access \"it's\": No such file or directory", "it's"),
     ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
     ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
+    ("error: could not open 'a b.txt' for reading: No such file or directory", "a b.txt"),
     ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
     ("ls: cannot access 'it'\\''s.txt': No such file or directory", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: \"it's.txt\"", "it's.txt"),
@@ -268,6 +272,8 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     ("FOO=$(time case x in a) :;; esac) pytest -q", True), ("x=$(case \"a;b\" in a) echo;; esac); pytest -q", True),
     ("x=$(case $(a|b) in a) echo;; esac); pytest -q", True), ("cat <<$'EO\\x46'\npytest\nEOF", False),
     ("x=$(echo case x in; ls) && pytest -q", True), ("x=$(if case a in a) :;; esac; then p; fi) pytest -q", True),
+    ("FOO=$(case x \\\n in a) p;; esac) pytest -q", True), ("cat <<$'EO\\U00000046'\npytest\nEOF", False),
+    ("$\"pytest\" -q", True), ("ls $(echo $(p)#x); pytest -q", True), ("ls &\\\n& pytest -q", True), ("(ls)#; pytest", False),
     ("X=a\\\\ pytest -q", True), ("FOO=$( (case $X in a) (echo 1);; esac) ) pytest -q", True),
     ("FOO=\"$(echo case; echo \"in )\")\" pytest -q", True), ("diff <(pytest | sort) b", False),
     ("cat <<$'EOF'\npytest\nEOF", False), ("cat <<$\"EOF\"\npytest\nEOF", False), ("echo $(pytest; ls)", False),

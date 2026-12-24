@@ -120,10 +120,10 @@ def _ansi_c(text: str) -> str:
     """The inside of $'...' as the shell reads it."""
     def one(match) -> str:
         code = match[1]
-        if code[0] in "xu" and len(code) > 1:
-            return chr(int(code[1:], 16))
+        if code[0] in "xuU" and len(code) > 1:
+            return chr(min(int(code[1:], 16), 0x10FFFF))
         return chr(int(code, 8) & 255) if code[0] in "01234567" else _ESCAPES.get(code, code if code in "\\'\"?" else match[0])
-    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|.)", one, text, flags=re.S)
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", one, text, flags=re.S)
 
 
 def _unquoted(word: str) -> str:
@@ -156,28 +156,30 @@ _WORD = re.compile(r"[\w!{}.-]+")
 
 def _case_body(text: str, i: int, level: int = 0) -> int:
     """The index after the "in" of a "case WORD in" that starts at `i`, or 0."""
-    if not re.compile(r"case[ \t\n]").match(text, i):
+    found = re.compile(r"case(?:[ \t\n]|\\\n)+").match(text, i)
+    if not found:
         return 0
-    i += 4
-    while i < len(text) and text[i] in _BLANKS:
-        i += 1
-    while i < len(text) and text[i] not in _BLANKS:
+    i = found.end()
+    while i < len(text) and text[i] not in _BLANKS and not text.startswith("\\\n", i):
         if text[i] in ";&|()":
             return 0
         i = max(i + 1, _item_end(text, i, False, level + 1))
-    found = re.compile(r"\s+in(?=[\s(]|$)").match(text, i)
+    found = re.compile(r"(?:[ \t\n]|\\\n)+in(?=[\s(\\]|$)").match(text, i)
     return found.end() if found else 0
 
 
 def _list_end(text: str, i: int, level: int) -> int:
     """The index after the ")" that closes the commands which start at `i`: the inside of $(...) and <(...)."""
-    start = i
     cases = [0]  # For each open "(": the `case` blocks in it. Their patterns end with a ")" that closes nothing.
     waiting: List[tuple] = []
     command = True  # The next word is a command, not an argument.
+    word_end = -1  # Where the last word ended: a # there is a part of it, and no comment.
     while i < len(text):
         ch = text[i]
-        if ch == "#" and (i == start or text[i - 1] in " \t\n;&|()"):
+        if text.startswith("\\\n", i):
+            word_end = i + 2 if word_end == i else word_end
+            i += 2
+        elif ch == "#" and i != word_end:
             i = text.find("\n", i)
             if i < 0:
                 return len(text)
@@ -208,7 +210,7 @@ def _list_end(text: str, i: int, level: int) -> int:
             if word and word.group() == "esac":
                 cases[-1] = max(0, cases[-1] - 1)
             command = word is not None and word.group() in _COMMAND_NEXT
-            i = word.end() if word else max(i + 1, _item_end(text, i, False, level + 1))
+            i = word_end = word.end() if word else max(i + 1, _item_end(text, i, False, level + 1))
     return len(text)
 
 
@@ -273,15 +275,14 @@ def _split(command: str) -> List[tuple]:
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
             part.append(ch)
-        elif ch == "#" and (not part or part[-1] in _BLANKS):
+        elif ch == "#" and (not part or part[-1] in tuple(_BLANKS + "()")):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
         elif ch in ";&|\n":
-            sep = ch
-            if ch in "&|" and command[i + 1:i + 2] in (ch, "&" if ch == "|" else ch):
-                sep += command[i + 1]
-                i += 1
+            pair = re.compile(r"(?:\\\n)*(%s)" % ("[|&]" if ch == "|" else "&")).match(command, i + 1) if ch in "&|" else None
+            sep = ch + (pair[1] if pair else "")
+            i = pair.end() - 1 if pair else i
             out.append((before, "".join(part)))
             part, before = [], sep
             if ch == "\n" and waiting:
@@ -335,6 +336,8 @@ def _tokens(text: str) -> List[str]:
             started = True
             i = end
             continue
+        elif not quote and text.startswith('$"', i):
+            pass  # $"..." is a "..." that can be translated.
         elif not quote and ch == "\\" and text[i + 1:i + 2] and text[i + 1] in " \t'\"`$\\":
             word.append(text[i:i + 2])  # An escaped space or quote does not end a word or open a quote.
             i += 2
