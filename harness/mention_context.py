@@ -59,9 +59,9 @@ _WORDS_AFTER_NAME = re.compile(r"(?<=\.)([A-Za-z0-9]{1,8})(?![\u0300-\u036f])[^\
 
 def _without_sentence_end(word: str) -> str:
     """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
-    word = _WORDS_AFTER_NAME.sub(r"\1", word).rstrip(":")
+    word = word.rstrip(":")
     end = word.rstrip(".:")
-    return end if end and not end.endswith("/") else word
+    return _WORDS_AFTER_NAME.sub(r"\1", end) if end and not end.endswith("/") else word
 
 
 def extract_mention_tokens(message: str) -> list[str]:
