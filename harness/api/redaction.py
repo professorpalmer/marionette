@@ -51,11 +51,13 @@ def _open_quote(text: str, quote: str = "", prose: bool = False) -> str:
     """
     for found in re.finditer(r"\\[^\r\n]|['\"\r\n]", text):
         char = found.group()
+        if quote == "'" and len(char) == 2:
+            char = char[1]  # A backslash in single quotes is a plain character.
         if char in "\r\n":
             quote = ""
         elif char == quote:
             quote = ""
-        elif len(char) == 1 and not quote and not (prose and re.match(r"\w", text[found.start() - 1:found.start()])):
+        elif char in ("'", '"') and not quote and not (prose and re.match(r"\w", text[found.start() - 1:found.start()])):
             quote = char
     return quote
 
@@ -78,10 +80,14 @@ def _sub_words(pattern: "re.Pattern[str]", text: str, mask: Callable[["re.Match[
         start = match.end() - len(value)
         quote = _open_quote(text[pos:start], quote, prose=True)
         if quote:
-            for part in re.finditer(_KV_PART, value):
-                if part.group()[0] == quote and re.match(r"[\s;|&),}\]:]|$", text[start + part.start() + 1:][:1]):
+            # In an open quote, the other quote is a plain character.
+            for part in re.finditer(quote if quote == "'" else r'\\[^\r\n]|"', value):
+                if part.group() == quote and re.match(r"[\s;|&),}\]:]|$", text[start + part.end():][:1]):
                     value = value[:part.start()]
                     break
+        # "TOKEN=x; ls": the ";" ends the command.
+        if value.endswith(";") and [part.group() for part in re.finditer(_KV_PART, value)][-1] == ";":
+            value = value.rstrip(";")
         end = start + len(value)
         quote = _open_quote(value, quote)
         out += [text[pos:match.start()], mask(match, value)]

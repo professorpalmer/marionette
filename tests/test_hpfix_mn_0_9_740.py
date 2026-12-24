@@ -379,6 +379,10 @@ def test_an_escaped_space_is_part_of_a_password():
     ('curl -u bo"b:hunter2" http://h', 'curl -u bo"b:REDACTED" http://h'),
     ("sh -c 'T=1; TOKEN=hunter2'; ls", "sh -c 'T=1; TOKEN=REDACTED'; ls"),
     ("sh -c 'X=1 TOKEN=hunter2' && PASSWORD='hunter2 hunter2' ls", "sh -c 'X=1 TOKEN=REDACTED' && PASSWORD=REDACTED ls"),
+    ("curl -u bob:hunter2; ls", "curl -u bob:REDACTED; ls"),
+    ("export TOKEN='hunter2;'; ls", "export TOKEN=REDACTED; ls"),
+    ('"cmd --password hunter2\'hunter2" next --token hunter2', '"cmd --password REDACTED" next --token REDACTED'),
+    ("echo 'a\\' ; TOKEN=hunter2'hunter2 hunter2'", "echo 'a\\' ; TOKEN=REDACTED"),
     ("don't use TOKEN=a'hunter2 hunter2' x", "don't use TOKEN=REDACTED x"),
     ("curl -ubob:hunter2 http://h", "curl -ubob:REDACTED http://h"),
     ("curl -s -sSu 'bob:hunter2' http://h", "curl -s -sSu 'bob:REDACTED' http://h"),
@@ -495,15 +499,16 @@ def test_random_commands_in_a_quoted_script_keep_their_quotes(quote):
     parts = ["PW", "PWx", f"{other}PW PW{other}", f"{other}PW{other}"]
     heads = ["TOKEN=", "curl -u bob:", "mysql --password ", "curl -sSu bob:"]
     for _ in range(2000):
-        inner = "X=1"
+        inner = shown_inner = "X=1"
         for _ in range(rng.randint(1, 3)):
-            inner += rng.choice(["; ", " && ", " "]) + rng.choice(heads) + "".join(rng.choices(parts, k=rng.randint(1, 3)))
-        text = f"sh -c {quote}{inner}{quote} tail"
+            start = rng.choice(["; ", " && ", " ", " | "]) + rng.choice(heads)
+            inner += start + "".join(rng.choices(parts, k=rng.randint(1, 3)))
+            shown_inner += start + "REDACTED"
+        end = rng.choice(["", ";", " x"])
         for redact in (redact_stored_output, redact_secret_text):
-            shown = redact(text)
-            assert "PW" not in shown, (text, shown)
-            assert shown.endswith(quote + " tail"), (text, shown)
-            assert len(shlex.split(shlex.split(shown)[2])) == len(shlex.split(inner)), (text, shown)
+            # Only the secrets change.
+            assert redact(f"sh -c {quote}{inner}{end}{quote} tail") == f"sh -c {quote}{shown_inner}{end}{quote} tail"
+            assert redact(inner + end) == shown_inner + end
 
 
 def test_random_shell_words_lose_the_whole_password_and_nothing_else():
