@@ -41,17 +41,18 @@ def _next_fire_previews(schedule: Schedule, count: int = 3) -> List[str]:
     """Wall time with UTC offset for IANA schedules; empty when paused/invalid."""
     if not schedule.enabled:
         return []
-    if schedule.interval_seconds:
-        anchor = schedule.enabled_at or schedule.created_at
-        step = schedule.interval_seconds
-        index = max(1, int((max(time.time(), schedule.last_fire_at) - anchor) // step) + 1)
-        return [datetime.fromtimestamp(anchor + (index + i) * step).isoformat(sep=" ", timespec="seconds")
-                for i in range(count)]
     try:
+        validate_recurrence(schedule.cron, schedule.interval_seconds)
+        if schedule.interval_seconds:
+            anchor = schedule.enabled_at or schedule.created_at
+            step = schedule.interval_seconds
+            index = max(1, int((max(time.time(), schedule.last_fire_at) - anchor) // step) + 1)
+            return [datetime.fromtimestamp(anchor + (index + i) * step).isoformat(sep=" ", timespec="seconds")
+                    for i in range(count)]
         cron = CronExpr.parse(schedule.cron)
         validate_timezone(schedule.timezone)
         cur = schedule_wall(schedule, datetime.now())
-    except ValueError:
+    except (ValueError, OverflowError, OSError):  # a time in no year
         return []
     out: List[str] = []
     for _ in range(count):

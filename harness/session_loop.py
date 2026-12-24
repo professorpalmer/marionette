@@ -7,6 +7,7 @@ Uses SessionActionStore WakePolicy.on_idle. No TUI chrome.
 """
 
 import hashlib
+import math
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -92,15 +93,17 @@ class SessionLoop:
                     "interval_requires_seconds",
                     "interval loop requires interval_seconds",
                 )
-            if interval <= 0:
+            if not math.isfinite(interval) or interval <= 0:
                 raise SessionLoopError(
                     "interval_requires_seconds",
-                    "interval_seconds must be > 0",
+                    "interval_seconds must be a finite number > 0",
                 )
         deadline = None
         if until not in (None, ""):
             try:
                 deadline = float(until)
+                if not math.isfinite(deadline):
+                    raise ValueError(until)
             except (TypeError, ValueError):
                 raise SessionLoopError(
                     "invalid_until",

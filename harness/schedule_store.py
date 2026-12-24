@@ -40,6 +40,7 @@ from .schedule_core import (
     SCHEDULE_FIELDS,
     Schedule,
     clip_notepad,
+    open_result_text,
     parse_failure_deliver,
     parse_missed_policy,
     validate_recurrence,
@@ -321,11 +322,14 @@ class ScheduleStore:
                     f"ALTER TABLE schedule_runs ADD COLUMN {col} {decl}"
                 )
 
-        # Backfill fire identity from wall-clock last_run when absent.
-        self._conn.execute(
-            "UPDATE schedules SET last_fire_at = last_run_at "
-            "WHERE last_fire_at = 0 AND last_run_at > 0"
-        )
+        # Backfill fire identity from wall-clock last_run, only for a file that
+        # had no such column. In a newer file 0 means that no slot fired: a
+        # run-now sets last_run_at alone, and a copy of it skips a missed slot.
+        if "last_fire_at" not in sched_cols:
+            self._conn.execute(
+                "UPDATE schedules SET last_fire_at = last_run_at "
+                "WHERE last_run_at > 0"
+            )
         self._conn.execute(
             "UPDATE schedules SET enabled_at = created_at "
             "WHERE enabled_at = 0 AND created_at > 0 AND enabled = 1"
@@ -902,11 +906,13 @@ class ScheduleStore:
                             cancel_requested = 0,
                             last_status = ?,
                             last_run_at = ?,
-                            last_fire_at = CASE
-                                WHEN ? > last_fire_at THEN ? ELSE last_fire_at END
+                            last_fire_at = ?
                         WHERE id = ? AND claim_run_id = ?
                         """,
-                        (status, end_ts, fire_ts, fire_ts, schedule_id, run_id),
+                        # max() in Python: SQL puts the text of a damaged row
+                        # above each number, so its slot would fire for ever.
+                        (status, end_ts, max(fire_ts, sched.last_fire_at),
+                         schedule_id, run_id),
                     )
                 else:
                     cur = self._conn.execute(
@@ -944,38 +950,44 @@ class ScheduleStore:
                 raise
 
     def release_claim(self, schedule_id: str, run_id=None) -> bool:
-        """Clear this schedule live claim so another daemon can take over.
+        """End this schedule's live claim so another daemon can take over.
 
+        Its run becomes ``interrupted``: no later claim knows this run id, so
+        the row would stay ``running`` for ever. The pending wake stays.
         If run_id is set, only the matching claim_run_id is released.
         """
-        with self._lock:
-            if run_id:
-                cur = self._conn.execute(
-                    """
-                    UPDATE schedules SET
-                        claim_owner = '',
-                        claim_at = 0,
-                        claim_lease_until = 0,
-                        claim_fire_at = 0,
-                        claim_run_id = ''
-                    WHERE id = ? AND claim_run_id = ? AND claim_owner != ''
-                    """,
-                    (schedule_id, run_id),
-                )
-            else:
-                cur = self._conn.execute(
-                    """
-                    UPDATE schedules SET
-                        claim_owner = '',
-                        claim_at = 0,
-                        claim_lease_until = 0,
-                        claim_fire_at = 0,
-                        claim_run_id = ''
-                    WHERE id = ? AND claim_owner != ''
-                    """,
-                    (schedule_id,),
-                )
-            self._conn.commit()
+        where = "id = ? AND claim_owner != ''"
+        args = [schedule_id]
+        if run_id:
+            where += " AND claim_run_id = ?"
+            args.append(run_id)
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"""
+                UPDATE schedule_runs SET
+                    status = 'interrupted',
+                    ended_at = ?,
+                    halt_reason = 'scheduler stopped'
+                WHERE status = 'running'
+                  AND id = (SELECT claim_run_id FROM schedules WHERE {where})
+                """,
+                [time.time(), *args],
+            )
+            cur = self._conn.execute(
+                f"""
+                UPDATE schedules SET
+                    claim_owner = '',
+                    claim_at = 0,
+                    claim_lease_until = 0,
+                    claim_fire_at = 0,
+                    claim_run_id = '',
+                    last_status = CASE
+                        WHEN last_status = 'running' THEN 'interrupted'
+                        ELSE last_status END
+                WHERE {where}
+                """,
+                args,
+            )
             return cur.rowcount > 0
 
     def request_cancel(self, schedule_id: str) -> bool:
@@ -1010,7 +1022,11 @@ class ScheduleStore:
             ).fetchall()
         runs = [dict(r) for r in rows]
         for run in runs:
-            run["usage_receipt"] = json.loads(run["usage_receipt"])
+            run["result_text"] = open_result_text(run["result_text"])
+            try:
+                run["usage_receipt"] = json.loads(run["usage_receipt"])
+            except (TypeError, ValueError):
+                run["usage_receipt"] = None
         return runs
 
     def list_pending_wakes(self) -> List[dict]:

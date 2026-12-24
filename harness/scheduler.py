@@ -44,6 +44,7 @@ from typing import Callable, List, Optional
 
 from .schedule_core import (
     CONTINUITY_PURPOSE,
+    RESULT_PURPOSE,
     CronExpr,
     MissedFireOutcome,
     Schedule,
@@ -195,8 +196,64 @@ def _continuity_digest_for_ok(schedule: Schedule, status: str, result_text: str)
 
     if seal.enabled():
         # The digest is model output: the plain schedule store keeps it sealed.
-        return seal.memory_codec().seal_text(CONTINUITY_PURPOSE, digest)
+        try:
+            return seal.memory_codec().seal_text(CONTINUITY_PURPOSE, digest)
+        except seal.SealLocked:
+            return None  # locked in the run: the run must end, with the old digest
     return digest
+
+
+def _stored_result(text: str) -> str:
+    """The answer as the plain schedule store keeps it: sealed with encryption on."""
+    from . import seal
+
+    if not text or not seal.enabled():
+        return text
+    try:
+        return seal.memory_codec().seal_text(RESULT_PURPOSE, text)
+    except seal.SealLocked:
+        return ""
+
+
+def _save_run_transcript(session: object, session_id: str) -> None:
+    """Nothing else saves a scheduled session. It is in no list, so no index."""
+    from .sessions import persist_live_transcript, save_transcript
+
+    state_dir = getattr(session, "state_dir", "")
+    if not state_dir:
+        return
+    try:
+        persist_live_transcript(
+            session, state_dir, session_id,
+            writer=lambda d, s, data: save_transcript(d, s, data, index=False),
+        )
+    except Exception as exc:
+        print(f"schedule transcript {session_id} not saved: {type(exc).__name__}: {exc}")
+
+
+def _session_usage_receipt(session: object) -> dict:
+    """Tokens and cost from the meters of the session: it sends no usage event."""
+    unknown = {"source": "unknown", "cost_usd": None}
+    tokens_in = getattr(session, "_tokens_in", 0)
+    tokens_out = getattr(session, "_tokens_out", 0)
+    if not (tokens_in or tokens_out):
+        return unknown
+    from .api import cost_accounting as cost
+
+    try:
+        source = cost._cost_source_label(session)
+        price_in, price_out, price_source = cost._resolve_prices_for_runner_with_source(session)
+        priced = source == "provider" or price_source in (
+            cost.PRICE_SOURCE_LIVE, cost.PRICE_SOURCE_STATIC,
+        )
+        return {
+            "source": source,
+            "cost_usd": cost._session_cost_split(session, price_in, price_out) if priced else None,
+            "tokens_in": int(tokens_in),
+            "tokens_out": int(tokens_out),
+        }
+    except Exception:
+        return unknown
 
 
 class LogNotifier(Notifier):
@@ -240,20 +297,29 @@ def _default_session_factory(schedule: Schedule):
     """Build a real ConversationalSession configured for this schedule."""
     from .config import HarnessConfig
     from .conversation import ConversationalSession
+    from .swarm_adapter import normalize_swarm_adapter
 
     cfg = HarnessConfig.from_env()
     cfg.repo = schedule.repo
     if schedule.swarm_adapter:
-        cfg.swarm_adapter = schedule.swarm_adapter
+        # A row keeps the text of the user ("OpenAI"); the session publishes and
+        # compares the plain name.
+        cfg.swarm_adapter = normalize_swarm_adapter(schedule.swarm_adapter)
     if schedule.driver:
         cfg.driver = schedule.driver
-    # Schedule rows default swarm_adapter=demo; never leave that on a live repo.
+    # The adapter of a row is for this run only. The session corrects a demo
+    # adapter and publishes the result to the process env, where other sessions
+    # take their default: put the old value back, but keep one that another
+    # thread published in the meantime.
+    published = os.environ.get("HARNESS_SWARM_ADAPTER")
     try:
-        from .swarm_adapter import ensure_repo_swarm_adapter
-        ensure_repo_swarm_adapter(cfg)
-    except Exception:
-        pass
-    session = ConversationalSession(cfg)
+        session = ConversationalSession(cfg)
+    finally:
+        if os.environ.get("HARNESS_SWARM_ADAPTER") == cfg.swarm_adapter:
+            if published is None:
+                os.environ.pop("HARNESS_SWARM_ADAPTER", None)
+            else:
+                os.environ["HARNESS_SWARM_ADAPTER"] = published
     session_id = "routine-" + uuid.uuid4().hex
     from . import seal
 
@@ -382,47 +448,50 @@ def redeliver_pending_wakes(
     results: List[dict] = []
     for wake in store.list_pending_wakes():
         sid = str(wake.get("schedule_id") or "")
-        fire_at = float(wake.get("fire_at") or 0.0)
         if not sid:
             continue
-        sched = store.get(sid)
-        if sched is None:
-            store.delete_pending_wake(sid, fire_at)
-            continue
-        if sched.claim_owner and sched.claim_lease_until > now_ts:
-            continue
-        if sched.last_fire_at and fire_at <= sched.last_fire_at:
-            store.delete_pending_wake(sid, fire_at)
-            continue
-        outcome = MissedFireOutcome(
-            policy=parse_missed_policy(getattr(sched, "missed_policy", None)),
-            slots_considered=1,
-            slots_fired=1,
-            skipped=False,
-        )
-        run = _run_one(
-            sched,
-            store,
-            notifier,
-            session_factory,
-            budget_factory,
-            fire_at=fire_at,
-            owner=owner,
-            active_schedule_holder=active_schedule_holder,
-            missed_outcome=outcome,
-        )
-        results.append(run)
-        refreshed = store.get(sid)
-        if refreshed is not None and refreshed.last_fire_at and fire_at <= refreshed.last_fire_at:
-            store.delete_pending_wake(sid, fire_at)
-        elif run.get("status") == "blocked":
-            live = (
-                refreshed is not None
-                and refreshed.claim_owner
-                and refreshed.claim_lease_until > now_ts
-            )
-            if not live:
+        try:
+            fire_at = float(wake.get("fire_at") or 0.0)
+            sched = store.get(sid)
+            if sched is None:
                 store.delete_pending_wake(sid, fire_at)
+                continue
+            if sched.claim_owner and sched.claim_lease_until > now_ts:
+                continue
+            if sched.last_fire_at and fire_at <= sched.last_fire_at:
+                store.delete_pending_wake(sid, fire_at)
+                continue
+            outcome = MissedFireOutcome(
+                policy=parse_missed_policy(getattr(sched, "missed_policy", None)),
+                slots_considered=1,
+                slots_fired=1,
+                skipped=False,
+            )
+            run = _run_one(
+                sched,
+                store,
+                notifier,
+                session_factory,
+                budget_factory,
+                fire_at=fire_at,
+                owner=owner,
+                active_schedule_holder=active_schedule_holder,
+                missed_outcome=outcome,
+            )
+            results.append(run)
+            refreshed = store.get(sid)
+            if refreshed is not None and refreshed.last_fire_at and fire_at <= refreshed.last_fire_at:
+                store.delete_pending_wake(sid, fire_at)
+            elif run.get("status") == "blocked":
+                live = (
+                    refreshed is not None
+                    and refreshed.claim_owner
+                    and refreshed.claim_lease_until > now_ts
+                )
+                if not live:
+                    store.delete_pending_wake(sid, fire_at)
+        except Exception as exc:  # one damaged wake must not stop the others
+            print(f"wake of schedule {sid} skipped: {type(exc).__name__}: {exc}")
     return results
 
 
@@ -453,13 +522,11 @@ def run_due(
     for schedule in store.list(enabled_only=True):
         if active_schedule_holder is not None and active_schedule_holder.get("stopping"):
             break
-        _mark_invalid_cron(store, schedule)
-        slots, outcome = due_fire_plan(schedule, now)
-        if not slots:
-            continue
-        for fire in slots:
-            results.append(
-                _run_one(
+        try:
+            _mark_invalid_cron(store, schedule)
+            slots, outcome = due_fire_plan(schedule, now)
+            for fire in slots:
+                run = _run_one(
                     schedule,
                     store,
                     notifier,
@@ -470,7 +537,13 @@ def run_due(
                     active_schedule_holder=active_schedule_holder,
                     missed_outcome=outcome,
                 )
-            )
+                results.append(run)
+                if run["status"] in ("blocked", "superseded"):
+                    # A later slot moves last_fire_at past this one, which is
+                    # then lost. The next tick plans both again.
+                    break
+        except Exception as exc:  # one damaged row must not stop the others
+            print(f"schedule {schedule.id} skipped: {type(exc).__name__}: {exc}")
     return results
 
 
@@ -599,6 +672,7 @@ def _run_one(
         swarms_used = 0
         cancel_invoked = False
         ownership_lost = False
+        session = None
         session_id = ""
         result_text = ""
         usage_receipt = {"source": "unknown", "cost_usd": None}
@@ -713,12 +787,10 @@ def _run_one(
                     break
 
                 data = getattr(ev, "data", None) or {}
-                if getattr(ev, "kind", "") == "assistant":
-                    result_text = str(data.get("text") or data.get("say") or result_text)
-                if getattr(ev, "kind", "") == "usage":
-                    usage_receipt = dict(data)
-                    usage_receipt.setdefault("cost_usd", None)
-                    usage_receipt["source"] = "session_usage"
+                if getattr(ev, "kind", "") == "message" and data.get("role") == "assistant":
+                    # Half of a surrogate pair cannot go into the database.
+                    result_text = str(data.get("text") or result_text).encode(
+                        "utf-8", "replace").decode("utf-8")
                 if getattr(ev, "kind", "") == "auto_status":
                     snap = data.get("snapshot") or {}
                     if snap:
@@ -768,6 +840,9 @@ def _run_one(
             status = "error"
             halt_reason = f"{type(exc).__name__}: {exc}"
 
+        if session is not None:
+            _save_run_transcript(session, session_id)
+            usage_receipt = _session_usage_receipt(session)
         ended_at = time.time()
         run = {
             "schedule_id": schedule.id,
@@ -799,7 +874,7 @@ def _run_one(
             fire_at=fire_at,
             advance_last_fire=not force_claim,
             session_id=session_id,
-            result_text=result_text,
+            result_text=_stored_result(result_text),
             usage_receipt=usage_receipt,
             continuity_digest=_continuity_digest_for_ok(
                 schedule, status, result_text or halt_reason,
