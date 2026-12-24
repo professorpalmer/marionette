@@ -24,7 +24,11 @@ def serve():
         def run():
             conn, _ = listener.accept()
             with conn:
-                conn.recv(65536)
+                # Headers and body can come in two parts. On Windows a close with
+                # unread bytes resets the connection and the reply is lost.
+                got = b""
+                while not got.endswith(b"\r\n\r\n{}"):
+                    got += conn.recv(65536) or b"\r\n\r\n{}"
                 conn.sendall(reply)
                 if stall:
                     release.wait(30)
