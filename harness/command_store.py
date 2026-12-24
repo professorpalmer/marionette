@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
 
+# The first quote closes before the end and a later one opens, as in: "Fix" and
+# "Test". Without the later one it is an apostrophe: 'The users' changes'.
+_QUOTE_CLOSES_EARLY = re.compile(r"""(["'])(?:\w\1(?=\w)|(?!\1).)*(?<!\s)\1(?=\W)(?:.*\W)?\1\S""")
+
+
 @dataclass
 class CommandTemplate:
     name: str
@@ -55,7 +60,8 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                     m = re.match(r"^(?:#\s*)*description:\s*(.*)$", first_line, re.IGNORECASE)
                     if m:
                         description = m.group(1).strip()
-                        if len(description) > 1 and description[0] == description[-1] and description[0] in "\"'":
+                        if (len(description) > 1 and description[0] == description[-1] and description[0] in "\"'"
+                                and not _QUOTE_CLOSES_EARLY.match(description)):
                             description = description[1:-1].strip()
                         body_lines = lines[first_idx + 1:]
                         body = "\n".join(body_lines).strip()

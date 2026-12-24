@@ -54,12 +54,13 @@ def workspace_fingerprint(cwd: str) -> str:
     Do NOT use environment_fingerprint here — it omits mtime by design.
     When git is unavailable, fall back to a bounded shallow walk so tests and
     non-git workspaces still observe mtime changes.
+    Without a folder there is nothing to compare: the result is "", and a
+    failed gate runs again.
     """
     repo = (cwd or "").strip()
-    h = hashlib.sha256()
     if not repo or not os.path.isdir(repo):
-        h.update(b"no-repo")
-        return h.hexdigest()
+        return ""
+    h = hashlib.sha256()
 
     porcelain = ""
     paths: List[str] = []
