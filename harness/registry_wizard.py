@@ -138,21 +138,18 @@ def probe_provider(p: Provider, key: Optional[str]) -> dict:
         }
 
     if p.api_mode == "anthropic_messages":
+        # With no limit, Anthropic lists the first 20 models only.
+        url = f"{p.base_url.rstrip('/')}/v1/models?limit=100"
         if "anthropic" in p.base_url:
-            url = f"{p.base_url.rstrip('/')}/v1/models"
-            headers = {
-                "x-api-key": key,
-                "anthropic-version": "2023-06-01",
-                "Accept": "application/json"
-            }
+            from .model_fetch import anthropic_headers
+            headers = {**anthropic_headers(key), "Accept": "application/json"}
         else:
-            url = f"{p.base_url.rstrip('/')}/v1/models"
             headers = {
                 "x-api-key": key,
                 "Accept": "application/json"
             }
     else:
-        url = f"{p.base_url.rstrip('/')}/models"
+        url = f"{p.resolved_base_url().rstrip('/')}/models"
         headers = {
             "Authorization": f"Bearer {key}",
             "Accept": "application/json"

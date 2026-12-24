@@ -59,8 +59,8 @@ def _words(segment: str) -> list[str]:
     """
     words = _tokens(segment.lstrip(" \t\r\n("))
     while words:
-        head = _program_name(words[0])
-        if _ENV_ASSIGN.match(words[0]) or head == "!":
+        head = _program_name(words[0].rstrip(")"))
+        if _ENV_ASSIGN.match(words[0]) or head in ("!", "{"):
             words = words[1:]
         elif head in _WRAPPERS:
             words = _skip_wrapper(head, words)
@@ -81,14 +81,22 @@ def _program(segment: str) -> str:
     return next(iter(_words(segment)), "")
 
 
+def _last_words(command: str) -> list[str]:
+    """The words of the command that sets the exit status. The end of a group, "}" or ")", is no command."""
+    for segment in reversed(_segments(command or "")):
+        words = _words(segment)
+        if words and words[0] not in ("}", ""):
+            return words
+    return []
+
+
 def exit_status_program(command: str) -> str:
     """Return the program whose exit code the shell reports for ``command``.
 
     In a pipeline or ``&&`` chain the *last* segment sets ``$?``, so that is
     the segment worth classifying.
     """
-    segments = _segments(command or "")
-    return _program(segments[-1]) if segments else ""
+    return next(iter(_last_words(command)), "")
 
 
 def is_informational_exit(command: str, exit_code: int) -> bool:
@@ -99,7 +107,7 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
     """
     if exit_code != 1:
         return False
-    words = _words((_segments(command or "") or [""])[-1])
+    words = _last_words(command)
     if words[:1] != ["git"]:
         return bool(words) and words[0] in _EXIT_ONE_IS_INFORMATIONAL
     args = words[1:]
@@ -223,7 +231,7 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    match = re.search(r"cannot[^\n]*?'([^']+)'(?![^\n]*Permission denied)", output)
+    match = re.search(r"cannot[^\n]*?'([^']+)'[^\n]*No such file or directory", output)
     if not match:
         match = re.search(r"No such file or directory[^\n]*?'([^']+)'", output)
     if not match:

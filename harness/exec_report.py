@@ -78,7 +78,7 @@ _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # the real command ("timeout -k 5 600 pytest" has one: the duration).
 _WRAPPERS = {
     "npx": (frozenset({"-p", "--package", "-c", "--call"}), 0),
-    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"}), 0),
     "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
                         "-t", "--type",
                         "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T",
@@ -107,11 +107,27 @@ def _program(token: str) -> str:
     return name[:-4] if name.lower().endswith(".exe") else name
 
 
+# "<<EOF", "<<-EOF", "<< 'EOF'". "<<<" is one word of input and has no body.
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\])+)""")
+
+
+def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
+    """The index after the here-document bodies that begin at the line ``start``. A body with no end is no body."""
+    for tabs, word in waiting:
+        end = re.compile(r"^%s%s$" % ("\t*" if tabs else "", re.escape(re.sub(r"[\\'\"]", "", word))), re.M)
+        found = end.search(command, start)
+        if found is None:
+            break
+        start = min(found.end() + 1, len(command))
+    return start
+
+
 def _split(command: str) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
     |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
     separators. A comment (# at the start of a word) runs to the line end and is not a command. A command
-    substitution ($(...) or `...`) stays inside the command that holds it."""
+    substitution ($(...) or `...`) stays inside the command that holds it. The body of a here-document is input, not
+    a command."""
     out: List[tuple] = []
     part: List[str] = []
     before = ""
@@ -119,6 +135,7 @@ def _split(command: str) -> List[tuple]:
     # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
     # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
     opened: List[str] = []
+    waiting: List[tuple] = []  # The here-documents whose bodies start at the next line.
     escaped_at = -1  # len(part) right after an escaped character: an escaped space does not end a word
     i = 0
     while i < len(command):
@@ -157,6 +174,15 @@ def _split(command: str) -> List[tuple]:
             elif ch == ")":
                 quote = opened.pop()
             part.append(ch)
+        elif command.startswith("<<<", i):
+            part.append("<<<")
+            i += 2
+        elif ch == "<" and _HEREDOC.match(command, i):
+            here = _HEREDOC.match(command, i)
+            waiting.append(here.groups())
+            part.append(here.group())
+            i = here.end()
+            continue
         elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
@@ -172,6 +198,9 @@ def _split(command: str) -> List[tuple]:
                 i += 1
             out.append((before, "".join(part)))
             part, before = [], sep
+            if ch == "\n" and waiting:
+                i = _after_heredocs(command, i + 1, waiting) - 1
+                waiting = []
         else:
             part.append(ch)
         i += 1

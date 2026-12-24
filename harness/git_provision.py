@@ -64,6 +64,10 @@ class GitProvisioner:
         try:
             with urlopen_once(req, timeout=10) as response:
                 res_data = json.loads(response.read().decode("utf-8"))
+                if not res_data.get("device_code"):
+                    # GitHub reports a refused client with status 200.
+                    return {"error": str(res_data.get("error_description") or res_data.get("error")
+                                         or "GitHub gave no device code")}
                 return {
                     "device_code": res_data.get("device_code"),
                     "user_code": res_data.get("user_code"),

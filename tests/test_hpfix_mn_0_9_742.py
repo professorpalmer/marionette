@@ -105,3 +105,80 @@ def test_a_link_to_a_place_outside_is_a_write_of_the_agent(tracker):
     os.symlink("/two", repo / "link")
     hunks.record_agent_write("link")
     assert list(_sources(hunks).values()) == ["agent"]
+
+
+@pytest.mark.parametrize("command,program", [
+    ("grep x <<EOF\nab; pytest\nEOF", "grep"), ("grep x <<EOF\nab\nEOF\n", "grep"),
+    ("cat <<'E F' | grep x\npytest | sh\nE F\n", "grep"), ("cat <<-EOF\n\tpytest\n\tEOF\ngrep x", "grep"),
+    ("cat <<A <<B\na\nA\npytest\nB\ngrep x f", "grep"), ("cat <<\\EOF && grep x f\npytest\nEOF", "grep"),
+    ("cat <<< EOF\ngrep x", "grep"), ("cat << EOF\nno end\ngrep x", "grep"), ("echo '<<EOF'\ngrep x", "grep"),
+    ("{ grep x f; }", "grep"), ("cd a && { ls; grep x f; } 2>&1", "grep"), ("(cd a; grep)", "grep"),
+    ("env -P /usr/bin grep x", "grep"), ("cat <<EOF\ngrep x\nEOF", "cat"),
+])
+def test_the_program_that_sets_the_exit_status(command, program):
+    assert command_hints.exit_status_program(command) == program
+    assert command_hints.is_informational_exit(command, 1) is (program == "grep")
+
+
+def test_the_body_of_a_here_document_is_no_check():
+    from harness.exec_report import check_exit_known, is_check_command
+
+    assert not is_check_command("cat > run.sh <<EOF\npytest -q\nEOF")
+    assert not is_check_command("cat <<'EOF' > a\nmake\npytest\nEOF\necho done")
+    assert is_check_command("cat > a <<EOF\nx\nEOF\npytest -q") and check_exit_known("cat > a <<EOF\nx\nEOF\npytest -q")
+    assert is_check_command("env -P /usr/bin pytest -q")
+    assert check_exit_known("pytest -q - <<EOF\n; true\nEOF")
+
+
+@pytest.mark.parametrize("output,named", [
+    ("mkdir: cannot create directory 'out': File exists", False), ("rm: cannot remove 'd': Is a directory", False),
+    ("ls: cannot access 'gone': No such file or directory", True), ("cat: gone: No such file or directory", True),
+])
+def test_only_a_missing_path_does_not_exist(output, named):
+    hint = command_hints.command_failure_hint("x", 2, output) or ""
+    assert ("does not exist" in hint) is named
+
+
+class _Reply:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def test_a_refused_github_client_is_an_error(monkeypatch):
+    from harness import git_provision
+
+    reply = b'{"error": "incorrect_client_credentials", "error_description": "The client_id is not valid."}'
+    monkeypatch.setattr(git_provision, "urlopen_once", lambda *a, **k: _Reply(reply))
+    assert git_provision.GitProvisioner().device_flow_start("bad") == {"error": "The client_id is not valid."}
+    monkeypatch.setattr(git_provision, "urlopen_once", lambda *a, **k: _Reply(b'{"device_code": "d", "user_code": "u"}'))
+    assert git_provision.GitProvisioner().device_flow_start("good")["user_code"] == "u"
+
+
+def test_the_model_check_asks_the_address_of_the_user_and_for_each_model(monkeypatch):
+    from harness import registry_wizard
+    from harness.providers import get_provider
+
+    seen = []
+
+    def answer(req, timeout=None):
+        seen.append((req.full_url, {k.lower(): v for k, v in req.header_items()}))
+        return _Reply(b'{"data": [{"id": "m"}]}')
+
+    monkeypatch.setattr(registry_wizard, "urlopen_once", answer)
+    monkeypatch.setenv("ZAI_BASE_URL", "https://zai.example/v4")
+    assert registry_wizard.probe_provider(get_provider("zai"), "k")["source"] == "live"
+    registry_wizard.probe_provider(get_provider("anthropic"), "sk-ant-api03-x")
+    registry_wizard.probe_provider(get_provider("anthropic"), "sk-ant-oat01-x")
+    assert seen[0][0] == "https://zai.example/v4/models"
+    assert [url for url, _ in seen[1:]] == ["https://api.anthropic.com/v1/models?limit=100"] * 2
+    assert seen[1][1]["x-api-key"] == "sk-ant-api03-x" and "x-api-key" not in seen[2][1]
+    assert seen[2][1]["authorization"] == "Bearer sk-ant-oat01-x"
