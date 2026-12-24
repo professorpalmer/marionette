@@ -359,6 +359,9 @@ def test_an_escaped_space_is_part_of_a_password():
     ("curl -ubob:hunter2 http://h", "curl -ubob:REDACTED http://h"),
     ("curl -s -sSu 'bob:hunter2' http://h", "curl -s -sSu 'bob:REDACTED' http://h"),
     ("curl --user=bob:hunter2 http://h", "curl --user=bob:REDACTED http://h"),
+    ("curl -4u bob:hunter2 http://h", "curl -4u bob:REDACTED http://h"),
+    ("curl -s \\\n  -Lu bob:hunter2 http://h", "curl -s \\\n  -Lu bob:REDACTED http://h"),
+    ("docker run -u 1000:1000 img", "docker run -u 1000:1000 img"),
     ("rsync -avu host:/a /b; curl -sS http://h:80/", "rsync -avu host:/a /b; curl -sS http://h:80/"),
     ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----",
      "-----BEGIN PGP PRIVATE KEY BLOCK-----\nREDACTED\n-----END PGP PRIVATE KEY BLOCK-----"),
@@ -373,6 +376,8 @@ def test_a_credential_goes_and_the_rest_of_the_command_stays(text, shown):
     ('curl -H "Authorization: Bearer hunter2" http://h', 'curl -H "Authorization: REDACTED" http://h'),
     ("curl -H 'X-Api-Key: hunter2' http://h", "curl -H 'X-Api-Key: REDACTED' http://h"),
     ("curl -H 'Authorization: Basic hunter2'; ls", "curl -H 'Authorization: REDACTED'; ls"),
+    ('Authorization: Digest username="bob", response="hunter2"\nnext', "Authorization: REDACTED\nnext"),
+    ("curl -H 'Authorization: Digest hunter2' http://h", "curl -H 'Authorization: REDACTED' http://h"),
     ('{"password": "hunter2", "b": 1}', '{"password": "REDACTED", "b": 1}'),
 ])
 def test_a_quoted_header_ends_at_its_quote(text, shown):

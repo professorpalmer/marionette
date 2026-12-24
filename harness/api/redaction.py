@@ -72,12 +72,16 @@ _IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&)]|$))"
 _IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&)]|$))'
 _CURL_USER_RE = re.compile(
     # curl also takes -ubob:x and -sSu bob:x. Other programs have their own -u.
-    r"((?:\bcurl\b[^\r\n]{0,400}?[ \t]-[A-Za-z]{0,8}u[ \t]*|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)))(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
+    r"((?:\bcurl\b(?:[^\r\n]|\\\r?\n){0,400}?[ \t]-[A-Za-z0-9]{0,8}u[ \t]*"
+    # docker run -u 1000:1000 has two numbers and no password.
+    r"|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)(?!\d+:\d+(?:\s|$))))(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
     + r"|([^\s:]*:)" + _KV_WORD + ")"
 )
 # curl -H "Authorization: Bearer x" URL: the URL is not a part of the value.
 _QUOTED_HEADER_RE = re.compile(
     r"(?i)(?<=')(" + _HEADER_NAME + ")" + _IN_SQ + r'|(?<=")(' + _HEADER_NAME + ")" + _IN_DQ
+    # The value of these schemes has more than one word.
+    + r"|(authorization:[ \t]*)(?:digest|negotiate|ntlm|oauth|hawk|aws4-hmac-sha256)[ \t][^\r\n]*"
 )
 # The last "@" of the authority ends the password ("p@ss" is one password).
 _URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]*:)([^/\s?#]+)(@)")
@@ -107,7 +111,7 @@ def _redact_string(text: str) -> str:
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
     out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
-    out = _QUOTED_HEADER_RE.sub(lambda m: (m.group(1) or m.group(2)) + _REDACTED, out)
+    out = _QUOTED_HEADER_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + _REDACTED, out)
     out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
     out = _COOKIE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + " " + _REDACTED, out)
