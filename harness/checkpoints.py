@@ -18,8 +18,12 @@ logger = logging.getLogger("pmharness.checkpoints")
 
 CHECKPOINT_GIT_TIMEOUT = 30
 # After a timeout, the edits of this time get no checkpoint. Without this, each
-# edit in a very large folder waits for the full timeout.
+# edit in a very large folder waits for the full timeout. The time belongs to
+# the folder: each write makes new store objects.
 CHECKPOINT_RETRY_AFTER = 600
+_TOO_SLOW_UNTIL: dict[str, float] = {}
+# The user waits for these, so they always try.
+_ASKED_TRIGGERS = ("manual", "restore_checkpoint")
 RECENT_LIMIT = 50
 STORED_LIMIT = 500
 
@@ -87,7 +91,6 @@ class CheckpointStore:
         self.repo = os.path.realpath(os.path.abspath(repo_path)) if repo_path else None
         self.session_id = (session_id or "").strip() or None
         self._enabled = False
-        self._too_slow_until = 0.0
         self._repo_hash: Optional[str] = None
 
         if self.repo and os.path.exists(self.repo):
@@ -175,7 +178,7 @@ class CheckpointStore:
         """
         if not self._enabled:
             return None
-        if user_ordinal is not None and time.monotonic() < self._too_slow_until:
+        if trigger not in _ASKED_TRIGGERS and time.monotonic() < _TOO_SLOW_UNTIL.get(self.repo, 0.0):
             return None
 
         try:
@@ -230,7 +233,7 @@ class CheckpointStore:
         except Exception as e:
             import sys
             if isinstance(e, subprocess.TimeoutExpired):
-                self._too_slow_until = time.monotonic() + CHECKPOINT_RETRY_AFTER
+                _TOO_SLOW_UNTIL[self.repo] = time.monotonic() + CHECKPOINT_RETRY_AFTER
             print(f"Checkpoint error during snapshot: {e}", file=sys.stderr)
             return None
 

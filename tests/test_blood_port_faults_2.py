@@ -649,22 +649,35 @@ def test_a_checkpoint_during_a_merge_conflict_has_the_file_on_disk(store):
     assert _files(store, store.snapshot("a", "test"))["a.txt"].replace("\r", "") == text.replace("\r", "")
 
 
-def test_a_folder_that_is_too_slow_does_not_stop_each_edit(store, monkeypatch):
-    real, calls = subprocess.run, []
+def test_a_folder_that_is_too_slow_stops_only_the_first_edit(store, monkeypatch):
+    from harness import checkpoint_hunks, checkpoints
+
+    monkeypatch.setattr(checkpoints, "_TOO_SLOW_UNTIL", {})
+    real, calls, slow = subprocess.run, [], [True]
 
     def run(cmd, **k):
         if "add" in cmd:
             calls.append(cmd)
-            raise subprocess.TimeoutExpired(cmd, 30)
+            if slow[0]:
+                raise subprocess.TimeoutExpired(cmd, 30)
         return real(cmd, **k)
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert store.snapshot("a", "write_file", user_ordinal=1) is None
-    assert store.snapshot("a", "write_file", user_ordinal=1) is None
+    for name in ("a.txt", "b.txt"):
+        # The steps of one edit in a turn. The second one makes its own store.
+        assert store.snapshot("a", "write_file", user_ordinal=1) is None
+        _write(store, name, "x")
+        checkpoint_hunks.record_agent_write(store.repo, name, "s")
+    checkpoint_hunks.fs_notify(store.repo, "a.txt", "s")
     assert len(calls) == 1
+
     # A checkpoint that the user asks for tries again.
     assert store.snapshot("a", "manual") is None
     assert len(calls) == 2
+    # The pause ends, and it is for this folder only.
+    slow[0] = False
+    monkeypatch.setattr(checkpoints, "_TOO_SLOW_UNTIL", {store.repo: 1.0, "/other": float("inf")})
+    assert store.snapshot("a", "write_file", user_ordinal=1)
 
 
 def test_the_hunks_of_a_checkpoint_store_go_beside_its_checkpoints(store):
