@@ -213,7 +213,7 @@ def github_fetch_candidates(url: str) -> list[str]:
     Another page (an issue, a pull request, a subfolder) has no raw file.
     Returns an ordered list to try; the original URL is always the last fallback.
     """
-    match = re.match(r"https?://github\.com/([^/?#]+)/([^/?#]+)(.*)$", url)
+    match = re.match(r"https?://github\.com/([^/?#]+)/([^/?#]+)(.*)$", url, re.IGNORECASE)
     if not match:
         return [url]
     owner, repo = match.group(1), match.group(2)
@@ -308,6 +308,11 @@ class DDGParser(html.parser.HTMLParser):
         return final_results
 
 
+_LINE_TAGS = (
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li", "dt", "dd", "caption", "option",
+)
+
+
 class HTMLToTextParser(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
@@ -317,10 +322,10 @@ class HTMLToTextParser(html.parser.HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style", "head", "noscript", "iframe"):
             self.ignore_stack.append(tag)
-        elif tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li"):
+        elif tag in _LINE_TAGS or tag == "br":
             self.text_parts.append("\n")
-        elif tag == "br":
-            self.text_parts.append("\n")
+        elif tag in ("td", "th"):
+            self.text_parts.append(" ")
 
     def handle_data(self, data):
         if not self.ignore_stack:
@@ -329,7 +334,7 @@ class HTMLToTextParser(html.parser.HTMLParser):
     def handle_endtag(self, tag):
         if self.ignore_stack and self.ignore_stack[-1] == tag:
             self.ignore_stack.pop()
-        elif tag in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "li"):
+        elif tag in _LINE_TAGS:
             self.text_parts.append("\n")
 
     def get_text(self) -> str:

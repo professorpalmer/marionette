@@ -236,12 +236,7 @@ class PersistentPythonKernel:
                 return self._interrupt_cell(child, request_id, timeout, cap)
             reply = None
         if reply is None:
-            self._drop_child()
-            return KernelResult(
-                ok=False, output="",
-                error="python kernel exited during the cell; variables are gone",
-                backend=self._backend,
-            )
+            return self._exited()
         self._has_state = True
         if reply.get("interrupted"):
             return KernelResult(
@@ -249,6 +244,14 @@ class PersistentPythonKernel:
                 error="interrupted", backend=self._backend,
             )
         return self._finished(reply, cap)
+
+    def _exited(self) -> KernelResult:
+        self._drop_child()
+        return KernelResult(
+            ok=False, output="",
+            error="python kernel exited during the cell; variables are gone",
+            backend=self._backend,
+        )
 
     def _finished(self, reply: dict, cap: int) -> KernelResult:
         return KernelResult(
@@ -263,13 +266,12 @@ class PersistentPythonKernel:
     ) -> KernelResult:
         """End a cell at its time limit or at Stop."""
         stopped = self.cancel is not None and self.cancel.is_set()
-        reply = None
-        if child.interrupt():
-            try:
-                reply = self._reply_for(child, request_id, _INTERRUPT_GRACE_SEC)
-            except queue.Empty:
-                pass
-        if reply is None:
+        grace = _INTERRUPT_GRACE_SEC if child.interrupt() else 0
+        try:
+            reply = self._reply_for(child, request_id, grace)
+        except queue.Empty:
+            if not child.alive():
+                return self._exited()
             self._drop_child()
             why = "Stopped by the user." if stopped else f"Stopped at the {timeout:g} s limit."
             return KernelResult(
@@ -280,6 +282,8 @@ class PersistentPythonKernel:
                 ),
                 backend=self._backend, timed_out=not stopped,
             )
+        if reply is None:
+            return self._exited()
         self._has_state = True
         if not reply.get("interrupted"):
             # The cell ended just at the limit, or it handled the interrupt.

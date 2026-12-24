@@ -14,6 +14,7 @@ import socket
 import threading
 import time
 import urllib.parse
+from encodings.idna import dots, nameprep
 from typing import Optional, Tuple
 
 _DNS_CACHE: dict[str, tuple[float, list]] = {}
@@ -269,6 +270,25 @@ def is_safe_url_pinned(
     return _is_safe_url_impl(url, use_dns_cache=False, allow_private=allow_private)
 
 
+# The idna codec of Python has the rules of 2003. It changes a sharp s, a final
+# sigma and a joiner, and that gives another host. In ASCII a joiner is noise.
+_IDNA_KEPT = re.compile(
+    "([ßς]|(?<=[^\\x00-\\x7f])[\N{ZERO WIDTH NON-JOINER}\N{ZERO WIDTH JOINER}])")
+
+
+def _ascii_host(parsed: urllib.parse.SplitResult) -> str:
+    """The host as a browser asks for it. UnicodeError: it has no such form."""
+    # hostname is in lower case, which can make a final sigma of a capital one.
+    host = parsed._replace(netloc=parsed.netloc.replace("Σ", "σ")).hostname
+    labels = dots.split(host or "")
+    for i, label in enumerate(labels):
+        parts = _IDNA_KEPT.split(label)
+        if len(parts) > 1:
+            parts[::2] = [nameprep(part) for part in parts[::2]]
+            labels[i] = "xn--" + "".join(parts).encode("punycode").decode("ascii")
+    return ".".join(labels).encode("idna").decode("ascii")
+
+
 def _is_safe_url_impl(
     url: str, *, use_dns_cache: bool, allow_private: Optional[bool] = None
 ) -> Tuple[bool, str, Optional[str]]:
@@ -326,7 +346,7 @@ def _is_safe_url_impl(
 
     # Resolve the hostname and check every resolved address.
     try:
-        infos = _cached_getaddrinfo(host, parsed.port, use_cache=use_dns_cache)
+        infos = _cached_getaddrinfo(_ascii_host(parsed), parsed.port, use_cache=use_dns_cache)
     except (socket.gaierror, socket.error, UnicodeError) as exc:
         return False, f"hostname {host_lc!r} could not be resolved: {exc}", None
 
@@ -366,7 +386,7 @@ def normalize_url_for_request(url: str) -> str:
     netloc = parsed.netloc
     if host:
         try:
-            encoded_host = host.encode("idna").decode("ascii")
+            encoded_host = _ascii_host(parsed)
         except (UnicodeError, ValueError):
             encoded_host = host
         if ":" in encoded_host:
@@ -417,9 +437,10 @@ def redact_userinfo(text: object) -> str:
 
 
 def _redact_unparsed(url: str) -> str:
-    # An "@" in the query is not of a user. One after a "/" can be: a damaged
-    # address can have a "/" in its password.
-    url = re.sub(r"(:/+)[^\s?#]*@", r"\1" + _REDACTED + "@", url)
+    # Before the query, a password can have a "/": the address is damaged. In the
+    # query, only the plain user of a nested address is hidden.
+    url = re.sub(r"(?<!\S)([^\s?#]*?:/+)[^\s?#]*@", r"\1" + _REDACTED + "@", url)
+    url = re.sub(r"(:/+)[^\s/?#&]*@", r"\1" + _REDACTED + "@", url)
 
     def param(match):
         secret = _SENSITIVE_PARAM_RE.search(match.group(1))
@@ -437,8 +458,14 @@ def sanitize_url_for_display(url: str) -> str:
     """
     if not url or not isinstance(url, str):
         return url
+    url = url.strip()
+    # A browser reads "http:/me:word@host" as "http://me:word@host".
+    start = re.match(r"https?:[\\/\t\r\n]*", url, re.IGNORECASE)
+    if start and start.group().lower() not in ("http://", "https://"):
+        shown = sanitize_url_for_display("http://" + url[start.end():])
+        return start.group() + shown[len("http://"):]
     try:
-        parsed = urllib.parse.urlsplit(url.strip())
+        parsed = urllib.parse.urlsplit(url)
     except ValueError:
         return _redact_unparsed(url)
 

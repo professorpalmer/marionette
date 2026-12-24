@@ -304,19 +304,31 @@ def _chmod_owner_only(path: Path) -> None:
         pass
 
 
-def _copy_local_state(src_file: Path, dst_file: Path) -> None:
-    """Copy ``Local State``, with ``Default`` as the profile to open.
+def _copy_local_state(src_file: Path, dst_file: Path, source_profile: str) -> None:
+    """Copy ``Local State``, with ``Default`` as the only profile.
 
-    The copy holds the last-used profile under that name only.
+    The copy holds *source_profile* under that name only.
     """
     shutil.copy2(str(src_file), str(dst_file))
     try:
         state = json.loads(dst_file.read_text(encoding="utf-8"))
-        state.setdefault("profile", {}).update(
-            last_used="Default", last_active_profiles=["Default"])
+        profile = state.setdefault("profile", {})
+        profile.update(last_used="Default", last_active_profiles=["Default"])
+        if "profiles_order" in profile:
+            profile["profiles_order"] = ["Default"]
+        if "info_cache" in profile:
+            info = profile["info_cache"].get(source_profile)
+            profile["info_cache"] = {} if info is None else {"Default": info}
     except (ValueError, AttributeError):
         return  # Damaged: there is no profile name to correct.
     dst_file.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _earlier_copy_or(browser: str, error: str) -> Tuple[Optional[str], Optional[str]]:
+    copy_dir = existing_real_profile_copy(browser)
+    if copy_dir and Path(copy_dir, "Default").is_dir():
+        return copy_dir, None
+    return None, error
 
 
 def snapshot_real_profile(
@@ -326,6 +338,7 @@ def snapshot_real_profile(
     """Copy last-used profile auth into the Marionette-owned copy dir.
 
     Returns ``(copy_dir, None)`` on success or ``(None, error)`` on failure.
+    When a login file cannot be copied, an earlier complete copy is a success.
     The error for a locked cookie DB always starts with ``profile locked:``.
     """
     if not real_profile_enabled():
@@ -346,7 +359,7 @@ def snapshot_real_profile(
     last_used = _last_used_profile(src_path)
     locked = _lock_error(src_path, last_used)
     if locked:
-        return None, locked
+        return _earlier_copy_or(browser, locked)
 
     copy_dir = real_profile_copy_dir(browser)
     part_profile = copy_dir / "Default.part"
@@ -355,10 +368,6 @@ def snapshot_real_profile(
         parent = copy_dir.parent
         _chmod_owner_only(parent)
         _chmod_owner_only(copy_dir)
-
-        local_state = src_path / "Local State"
-        if local_state.is_file():
-            _copy_local_state(local_state, copy_dir / "Local State")
 
         marker = copy_dir / _SNAPSHOT_DONE_MARKER
         has_copy = marker.is_file()
@@ -393,9 +402,7 @@ def snapshot_real_profile(
                 continue
             copy_error = _copy_auth_db(src_file, dst_profile / rel)
             if copy_error is not None:
-                if has_copy and dst_default.is_dir():
-                    return str(copy_dir), None
-                return None, copy_error
+                return _earlier_copy_or(browser, copy_error)
         for rel in _AUTH_PLAIN_RELS:
             src_file = src_path / last_used / rel
             if not src_file.is_file():
@@ -405,16 +412,22 @@ def snapshot_real_profile(
             try:
                 shutil.copy2(str(src_file), str(dest))
             except OSError:
-                return None, (
+                return _earlier_copy_or(
+                    browser,
                     "could not copy login data from the %r profile. Fully quit "
                     "the browser and retry, or turn off Use my Chrome login."
-                    % browser
+                    % browser,
                 )
 
         if dst_profile != dst_default:
             _unlink_quietly(marker)
             shutil.rmtree(str(dst_default), ignore_errors=True)
             os.replace(dst_profile, dst_default)
+
+        # After the profile: an earlier copy that stays keeps its own state.
+        local_state = src_path / "Local State"
+        if local_state.is_file():
+            _copy_local_state(local_state, copy_dir / "Local State", last_used)
 
         for leftover in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
             try:

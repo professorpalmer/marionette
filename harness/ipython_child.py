@@ -23,19 +23,18 @@ import traceback
 
 
 def _split_last_expression(source):
-    """Return (exec_source, eval_source_or_None) to show the last expression."""
+    """Return (exec_part, eval_part_or_None) to show the last expression.
+
+    The two parts are syntax trees: they keep the line numbers of the cell.
+    """
     try:
         tree = ast.parse(source, mode="exec")
     except SyntaxError:
         return source, None
-    if not tree.body or not isinstance(tree.body[-1], ast.Expr) or not hasattr(ast, "unparse"):
+    if not tree.body or not isinstance(tree.body[-1], ast.Expr):
         return source, None
-    try:
-        body = tree.body[:-1]
-        exec_src = ast.unparse(ast.Module(body=body, type_ignores=[])) if body else ""
-        return exec_src, ast.unparse(tree.body[-1].value)
-    except Exception:
-        return source, None
+    last = tree.body.pop()
+    return tree, ast.Expression(last.value)
 
 
 def _combine(*parts):
@@ -92,19 +91,17 @@ class _Runner:
         return True, display, ""
 
     def _run_stdlib(self, source, stderr):
-        exec_src, eval_src = _split_last_expression(source)
+        exec_part, eval_part = _split_last_expression(source)
 
-        def compiled(text, mode):
+        def compiled(part, mode):
             # dont_inherit: the __future__ import of this file is not for the cell.
-            return compile(text, "<run_ipython>", mode, dont_inherit=True)
+            return compile(part, "<run_ipython>", mode, dont_inherit=True)
 
         try:
-            if eval_src is None:
-                exec(compiled(source, "exec"), self.ns)
+            exec(compiled(exec_part, "exec"), self.ns)
+            if eval_part is None:
                 return True, "", ""
-            if exec_src.strip():
-                exec(compiled(exec_src, "exec"), self.ns)
-            value = eval(compiled(eval_src, "eval"), self.ns)
+            value = eval(compiled(eval_part, "eval"), self.ns)
             if value is None:
                 return True, "", ""
             self.ns["_"] = value
