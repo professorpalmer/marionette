@@ -374,6 +374,12 @@ def test_an_escaped_space_is_part_of_a_password():
     ("docker run -e 'API_KEY=hunter2 hunter2' img", "docker run -e 'API_KEY=REDACTED' img"),
     ('"API_KEY=hunter2"hunter2 x', '"API_KEY=REDACTED'),
     ("API_TOKEN=Bearer hunter2 x", "API_TOKEN=REDACTED x"),
+    ("mysql --password hunter2 -h db", "mysql --password REDACTED -h db"),
+    ('curl -u "a\\"b:hunter2" http://h', 'curl -u "a\\"b:REDACTED" http://h'),
+    ('curl -u bo"b:hunter2" http://h', 'curl -u bo"b:REDACTED" http://h'),
+    ("sh -c 'T=1; TOKEN=hunter2'; ls", "sh -c 'T=1; TOKEN=REDACTED'; ls"),
+    ("sh -c 'X=1 TOKEN=hunter2' && PASSWORD='hunter2 hunter2' ls", "sh -c 'X=1 TOKEN=REDACTED' && PASSWORD=REDACTED ls"),
+    ("don't use TOKEN=a'hunter2 hunter2' x", "don't use TOKEN=REDACTED x"),
     ("curl -ubob:hunter2 http://h", "curl -ubob:REDACTED http://h"),
     ("curl -s -sSu 'bob:hunter2' http://h", "curl -s -sSu 'bob:REDACTED' http://h"),
     ("curl --user=bob:hunter2 http://h", "curl --user=bob:REDACTED http://h"),
@@ -476,6 +482,28 @@ def test_ipv4_address_in_ipv6_form():
     assert _ip_kind("1.example") == "name"
     assert _ip_kind("2002:808:808::") == "public"
     assert _ip_kind("::ffff:8.8.8.8") == "public"
+
+
+def test_a_url_in_angle_brackets_keeps_its_end():
+    assert redact_secret_text("see <https://h/?a=1&token=hunter2> now") == "see <https://h/?a=1&token=REDACTED> now"
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_random_commands_in_a_quoted_script_keep_their_quotes(quote):
+    rng = random.Random(741)
+    other = "'" if quote == '"' else '"'
+    parts = ["PW", "PWx", f"{other}PW PW{other}", f"{other}PW{other}"]
+    heads = ["TOKEN=", "curl -u bob:", "mysql --password ", "curl -sSu bob:"]
+    for _ in range(2000):
+        inner = "X=1"
+        for _ in range(rng.randint(1, 3)):
+            inner += rng.choice(["; ", " && ", " "]) + rng.choice(heads) + "".join(rng.choices(parts, k=rng.randint(1, 3)))
+        text = f"sh -c {quote}{inner}{quote} tail"
+        for redact in (redact_stored_output, redact_secret_text):
+            shown = redact(text)
+            assert "PW" not in shown, (text, shown)
+            assert shown.endswith(quote + " tail"), (text, shown)
+            assert len(shlex.split(shlex.split(shown)[2])) == len(shlex.split(inner)), (text, shown)
 
 
 def test_random_shell_words_lose_the_whole_password_and_nothing_else():

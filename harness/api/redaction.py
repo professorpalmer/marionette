@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from hashlib import sha256
-from typing import Any, TypedDict
+from typing import Any, Callable, TypedDict
 
 from harness.egress_redact import SLACK_TOKEN
 from pmharness.drivers.base import scrub_account_ids
@@ -33,16 +33,61 @@ _SECRET_KV_RE = re.compile(
     # "dbpassword" needs no separator. JSON inside a JSON string escapes its quotes.
     r"(?i)(\b(?:[\w.-]*?(?=password|passwd)|(?:[\w.-]*?[_.-])?)(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)(?:\\*[\"'])?[ \t]*[=:][ \t]*)"
-    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$|[\"'](?:[\s,)}\];|&]|$)))"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#<>]|\s|$|[\"'](?:[\s,)}\];|&]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
 
 
-def _redact_kv(match: "re.Match[str]") -> str:
-    value = match.group(2)
+def _redact_kv(match: "re.Match[str]", value: str) -> str:
     closed = _KV_CLOSED.fullmatch(value)
     return match.group(1) + (value[0] + _REDACTED + value[0] if closed else _REDACTED)
+
+
+def _open_quote(text: str, quote: str = "", prose: bool = False) -> str:
+    """The quote that is open after ``text``, or "". ``quote`` is open before it.
+
+    In prose, a quote after a letter does not open one ("don't").
+    """
+    for found in re.finditer(r"\\[^\r\n]|['\"\r\n]", text):
+        char = found.group()
+        if char in "\r\n":
+            quote = ""
+        elif char == quote:
+            quote = ""
+        elif len(char) == 1 and not quote and not (prose and re.match(r"\w", text[found.start() - 1:found.start()])):
+            quote = char
+    return quote
+
+
+def _sub_words(pattern: "re.Pattern[str]", text: str, mask: Callable[["re.Match[str]", str], str]) -> str:
+    """Mask each value, which is one shell word and the last group of ``pattern``.
+
+    A word pattern does not know that `sh -c 'TOKEN=x'` opened a quote before
+    the value. The quote that closes it, and the text after it, are no part of
+    the value.
+    """
+    out = []
+    pos = 0
+    quote = ""
+    while True:
+        match = pattern.search(text, pos)
+        if match is None:
+            return "".join(out) + text[pos:]
+        value = match.group(match.lastindex or 0)
+        start = match.end() - len(value)
+        quote = _open_quote(text[pos:start], quote, prose=True)
+        if quote:
+            for part in re.finditer(_KV_PART, value):
+                if part.group()[0] == quote and re.match(r"[\s;|&),}\]:]|$", text[start + part.start() + 1:][:1]):
+                    value = value[:part.start()]
+                    break
+        end = start + len(value)
+        quote = _open_quote(value, quote)
+        out += [text[pos:match.start()], mask(match, value)]
+        if end <= pos:
+            return "".join(out) + text[end:]
+        pos = end
 
 
 # A quote before a space, a comma or a bracket ends the URL.
@@ -63,8 +108,8 @@ _IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&),}\]:]|$))"
 _IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&),}\]:]|$))'
 _ENV_NAME = r"[A-Z0-9_]*(?:SECRET|SECRET_KEY|ACCESS_KEY|PASSWORD|PASSWD|TOKEN|API_?KEY|PRIVATE_KEY)="
 _SECRET_ENV_ASSIGN_RE = re.compile(
-    "(?<=')(" + _ENV_NAME + ")" + _IN_SQ + '|(?<=")(' + _ENV_NAME + ")" + _IN_DQ
-    + r"|\b(" + _ENV_NAME + r")(?:(?i:bearer|basic|token)[ \t]+)?" + _KV_WORD
+    "(?<=')(" + _ENV_NAME + ")(" + _IN_SQ + ')|(?<=")(' + _ENV_NAME + ")(" + _IN_DQ
+    + r")|\b(" + _ENV_NAME + r")((?:(?i:bearer|basic|token)[ \t]+)?" + _KV_WORD + ")"
 )
 _SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
 # A header in shell quotes ends at that quote. Any other one ends with its line.
@@ -106,15 +151,18 @@ class AuthFailureAttribution(TypedDict, total=False):
     summary: str
 
 
-def _redact_curl_user(match: "re.Match[str]") -> str:
+def _redact_curl_user(match: "re.Match[str]", word: str) -> str:
     """Mask all of the shell word after its first colon, joined parts included."""
-    user, _, _ = match.group(2).partition(":")
-    closing = user[0] if user[:1] in ("'", '"') and user.count(user[0]) % 2 else ""
-    return match.group(1) + user + ":" + _REDACTED + closing
+    user, _, _ = word.partition(":")
+    return match.group(1) + user + ":" + _REDACTED + _open_quote(user)
 
 
-def _redact_env(match: "re.Match[str]") -> str:
-    return (match.group(1) or match.group(2) or match.group(3)) + _REDACTED
+def _redact_env(match: "re.Match[str]", value: str) -> str:
+    return (match.group(1) or match.group(3) or match.group(5)) + _REDACTED
+
+
+def _redact_flag(match: "re.Match[str]", value: str) -> str:
+    return match.group(1) + _REDACTED
 
 
 def _redact_string(text: str) -> str:
@@ -122,12 +170,12 @@ def _redact_string(text: str) -> str:
         return text
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
-    out = _SECRET_ENV_ASSIGN_RE.sub(_redact_env, out)
+    out = _sub_words(_SECRET_ENV_ASSIGN_RE, out, _redact_env)
     out = _QUOTED_HEADER_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + _REDACTED, out)
-    out = _SECRET_KV_RE.sub(_redact_kv, out)
-    out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
+    out = _sub_words(_SECRET_KV_RE, out, _redact_kv)
+    out = _sub_words(_SECRET_FLAG_RE, out, _redact_flag)
     out = _COOKIE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + " " + _REDACTED, out)
-    out = _CURL_USER_RE.sub(_redact_curl_user, out)
+    out = _sub_words(_CURL_USER_RE, out, _redact_curl_user)
     out = redact_key_shapes(out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))
 
@@ -161,7 +209,9 @@ def redact_stored_output(text: str) -> str:
     ``user:x@host``). A ``name = value`` line of source code stays.
     """
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", redact_key_shapes(text))
-    return _CURL_USER_RE.sub(_redact_curl_user, _SECRET_ENV_ASSIGN_RE.sub(_redact_env, out))
+    out = _sub_words(_SECRET_ENV_ASSIGN_RE, out, _redact_env)
+    out = _sub_words(_SECRET_FLAG_RE, out, _redact_flag)
+    return _sub_words(_CURL_USER_RE, out, _redact_curl_user)
 
 
 def redact_api_secrets(value: Any) -> Any:
