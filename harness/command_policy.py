@@ -276,7 +276,7 @@ def _has_ended(proc: Any, deadline: float) -> bool:
             if proc.poll() is not None:
                 return True
         except Exception:
-            return True
+            return False
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.02)
@@ -319,7 +319,8 @@ def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
     deadline = time.monotonic() + _KILL_CONFIRM_SECONDS
     for token, pid, proc in killed:
         if not _has_ended(proc, deadline):
-            orphaned.append(pid)
+            orphaned.append(pid)  # It stays on the list, so the next Stop or the exit tries again.
+            continue
         with _owned_command_lock:
             bucket = _owned_command_procs.get(token)
             if bucket is not None:

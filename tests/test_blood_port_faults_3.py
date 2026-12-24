@@ -823,7 +823,8 @@ def test_a_stop_waits_for_the_end_before_it_says_still_running(monkeypatch, poll
     monkeypatch.setattr(cp, "_KILL_CONFIRM_SECONDS", 0.3)
     monkeypatch.setattr(cp, "_owned_command_procs", {7: {987654: Proc()}})
     assert cp._kill_owned_tokens([7])["orphaned"] == orphaned
-    assert cp._owned_command_procs == {}
+    # One that did not end stays, so the next Stop tries again.
+    assert bool(cp._owned_command_procs) == bool(orphaned)
 
 
 def test_more_stuck_commands_do_not_make_a_stop_longer(monkeypatch):
@@ -976,3 +977,52 @@ def test_the_key_text_names_the_live_model():
     assert get_config(svc)[1]["preflight"] == "the old model needs a key"
     svc.pilot_preflight = lambda: None
     assert get_config(svc)[1]["preflight"] is None
+
+
+@pytest.mark.parametrize("size", [256, 1000, 5000])
+def test_a_peek_keeps_its_size_in_bytes(size):
+    from types import SimpleNamespace
+
+    from harness.pilot import PilotAction
+    from harness.tool_dispatch import ToolDispatchMixin
+
+    me = SimpleNamespace(_peek_live_local_artifact=lambda _uri: "A" + "\u8a8d" * 9000 + "Z")
+    act = PilotAction(kind="peek_artifact", arguments={"uri": "artifact://a/b", "max_bytes": size})
+    body = ToolDispatchMixin._do_peek_artifact(me, act)[2].split("\n", 1)[1]
+    assert body[0] == "A" and body[-1] == "Z" and len(body.encode()) <= size
+
+
+def test_a_wish_after_praise_is_a_correction():
+    from types import SimpleNamespace
+
+    from harness.send_loop import SendLoopMixin
+
+    me = SimpleNamespace(_total_tool_calls=1)
+    for wish in ("no errors, changes to the title please", "no bugs and fixes for b.py next"):
+        assert SendLoopMixin._is_correction(me, wish), wish
+    for praise in ("no errors, bugs, changes needed", "no errors, bugs", "No errors, bugs and failures. Thanks"):
+        assert not SendLoopMixin._is_correction(me, praise), praise
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups of POSIX")
+def test_the_cleanup_of_a_worktree_never_signals_its_own_group(monkeypatch):
+    from harness import worktrees
+
+    sent = []
+    leader = 987654
+    monkeypatch.setattr(worktrees, "_registered_pids_for_worktree", lambda _key: [leader])
+    monkeypatch.setattr(worktrees, "_leads_group", lambda _pid: True)
+    monkeypatch.setattr(worktrees.os, "getpgrp", lambda: leader)
+    monkeypatch.setattr(worktrees.os, "killpg", lambda *args: sent.append(args))
+    monkeypatch.setattr(worktrees.os, "kill", lambda *_args: None)
+    worktrees.reap_worktree_processes("/worktree")
+    assert sent == []
+
+
+def test_a_saved_loop_that_cannot_start_is_off():
+    from harness.session_loop import SessionLoop
+
+    good = {"enabled": True, "prompt": " go ", "mode": "interval", "interval_seconds": 5}
+    assert SessionLoop.from_dict(good).enabled and SessionLoop.from_dict(good).prompt == "go"
+    for change in ({"mode": "x"}, {"mode": None}, {"interval_seconds": None}, {"interval_seconds": "1_0"}):
+        assert not SessionLoop.from_dict({**good, **change}).enabled, change

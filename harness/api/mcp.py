@@ -83,7 +83,10 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
         for k in ("command", "args", "env", "cwd", "url", "headers")
         if k in body
     }
-    if not any(str(server.get(key) or "").strip() for key in ("url", "command")):
+    for key in ("url", "command"):
+        if key in server and not str(server[key] or "").strip():
+            del server[key]  # A blank one is none, and must not hide the other.
+    if "url" not in server and "command" not in server:
         return 200, {"ok": False, "error": "the server needs a url or a command"}
     refusal = stdio_add_confirmation_error(
         name=name,

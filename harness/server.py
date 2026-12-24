@@ -3787,7 +3787,7 @@ def _get_settings_dict():
         "session_trace_export": session_trace_export_enabled(),
         "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
         "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
-        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") else "unlimited",
+        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") and not max_output.startswith("-") else "unlimited",
         "pilotToolBudget": (
             os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
         ),

@@ -228,7 +228,7 @@ def mask_secrets_in(value: Any) -> Any:
         elif isinstance(item, dict):
             return {name: mask(part, name) for name, part in item.items()}
         elif isinstance(item, (list, tuple)):
-            return [mask(part) for part in item]
+            return type(item)(mask(part) for part in item)
         return item
 
     return mask(value)

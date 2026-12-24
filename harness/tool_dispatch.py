@@ -2428,12 +2428,12 @@ class ToolDispatchMixin:
         truncated = False
         encoded_len = len(content.encode("utf-8"))
         if encoded_len > max_bytes:
-            head = max(256, max_bytes // 2)
-            tail = max(256, max_bytes - head - 32)
+            omitted = "\n... [middle omitted; peek_artifact head+tail] ...\n"
+            head = max_bytes // 2
+            tail = max_bytes - head - len(omitted)
             content = (
-                truncate_bytes(content, head)
-                + "\n... [middle omitted; peek_artifact head+tail] ...\n"
-                + content[-tail:]
+                truncate_bytes(content, head) + omitted
+                + content.encode("utf-8")[-tail:].decode("utf-8", errors="ignore")
             )
             truncated = True
         header = f"uri={uri} bytes={encoded_len} max_bytes={max_bytes}"

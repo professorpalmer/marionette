@@ -401,7 +401,9 @@ _FAULT_NOUN = r"(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
 _NOTHING_WRONG_RE = re.compile(
     r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?" + _FAULT_NOUN
     + r"(?:(?:,\s*" + _FAULT_NOUN + r")*,?\s+(?:or|nor)\s+(?:no\s+)?" + _FAULT_NOUN
-    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
+    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b"
+    # "no errors, changes to the title please" asks for work: the list must end here.
+    + r"(?=\s*(?:[.,;:!?)]|$|(?:and|or|nor|needed|required|necessary|found|left)\b)))*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"

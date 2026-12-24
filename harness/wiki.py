@@ -771,7 +771,7 @@ def parse_graph_from_response(data) -> dict:
                 links.append(f.strip())
 
         for link in links:
-            link = str(link)
+            link = str(link).strip()
             slug = ascii_slug(link, 120, "")
             link_slug = known.get(link) or known.get(slug) or slug
             if not link_slug:
