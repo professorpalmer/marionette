@@ -280,7 +280,7 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    interpreter = re.search(r"(?:^|: )((?:(?!: )[^\n\r])+)\r?: bad interpreter: No such file or directory", output, re.M)
+    interpreter = re.search(r"(?:^|: )((?:(?!: )[^\n\r])+)\r?: bad interpreter: [Nn]o such file or directory", output, re.M)
     if interpreter:
         return (
             f"The first line of the script names '{interpreter[1]}', which does not exist. Correct that line. "
@@ -288,12 +288,13 @@ def _hint_no_such_file(command: str, output: str) -> Optional[str]:
         )
     # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'. 'it'\\''s' is it's.
     match = (re.search(r"(?:'((?:'\\''|[^'\n])+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019)"
-                       r"(?: [\w ]+)?: (?:\[Errno 2\] )?No such file or directory", output)
-             or re.search(r"No such file or directory[^\n]*?(?:'([^'\n]+)'|\"([^\"\n]+)\")", output)
+                       r"(?::? [\w ]+)?: (?:\[Errno 2\] )?[Nn]o such file or directory", output)
+             # Python and Node: "No such file or directory: 'a'". zsh: "no such file or directory: a".
+             or re.search(r"[Nn]o such file or directory(?:[^\n]*?(?:'([^'\n]+)'|\"([^\"\n]+)\")|: ([^'\"\n]+)$)", output, re.M)
              # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ...",
              # "tar: foo.tgz: Cannot open: No such ..."
-             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ (?:to )?)?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+)?"
-                          r": No such file or directory", output, re.M))
+             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ (?:to )?)?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+|: open)?"
+                          r": [Nn]o such file or directory", output, re.M))
     if not match:
         return None
     name = next(filter(None, match.groups())).replace("'\\''", "'")

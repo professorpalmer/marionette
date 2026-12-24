@@ -254,6 +254,18 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
     ("error: could not open 'a b.txt' for reading: No such file or directory", "a b.txt"),
     ("sh: 1: cd: can't cd to foo: No such file or directory", "foo"),
+    ("tar: 'a b.tgz': Cannot open: No such file or directory", "a b.tgz"), ("tar: \u2018a b\u2019: Cannot stat: No such file or directory", "a b"),
+    ("grep: a b.txt: No such file or directory", "a b.txt"), ("bash: line 1: /x/y z: No such file or directory", "/x/y z"),
+    ("cp: cannot stat 'a b': No such file or directory", "a b"), ("rm: a b: No such file or directory", "a b"),
+    ("sed: can't read a b.txt: No such file or directory", "a b.txt"), ("sed: a.txt: No such file or directory", "a.txt"),
+    ("wc: a.txt: open: No such file or directory", "a.txt"), ("head: cannot open 'a b' for reading: No such file or directory", "a b"),
+    ("touch: cannot touch 'a/b': No such file or directory", "a/b"), ("find: \u2018a\u2019: No such file or directory", "a"),
+    ("zsh: no such file or directory: ./a", "./a"), ("ln: failed to create symbolic link 'a/b': No such file or directory", "a/b"),
+    ("cp: cannot create regular file 'a/b': No such file or directory", "a/b"), ("mkdir: cannot create directory 'a/b': No such file or directory", "a/b"),
+    ("make: a.mk: No such file or directory", "a.mk"), ("gcc: error: a b.c: No such file or directory", "a b.c"),
+    ("chmod: cannot access 'a': No such file or directory", "a"), ("tail: cannot open 'a' for reading: No such file or directory", "a"),
+    ("Error: ENOENT: no such file or directory, open '/a/b'", "/a/b"), ("awk: can't open file a.txt\n source line number 1", None),
+    ("fatal: cannot change to 'x y': No such file or directory", "x y"), ("diff: a b: No such file or directory", "a b"),
     ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
     ("ls: cannot access 'it'\\''s.txt': No such file or directory", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: \"it's.txt\"", "it's.txt"),
@@ -261,7 +273,8 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("ok\nls: cannot access \u2018x y\u2019: No such file or directory", "x y"),
 ])
 def test_the_hint_names_the_missing_path(output, name):
-    assert command_hints.command_failure_hint("x", 2, output).startswith("'%s' does not exist" % name)
+    hint = command_hints.command_failure_hint("x", 2, output) or ""
+    assert hint.startswith("'%s' does not exist" % name) if name else "does not exist" not in hint
 
 
 def test_a_comment_after_an_escaped_space_in_another_command():
