@@ -5,15 +5,15 @@ from __future__ import annotations
 Kinds: memory | rule | skill | role. Scopes: local | global.
 Never mutates the frozen system prompt. Autopilot skips (same as memory_propose).
 Local scope writes session-scoped JSON; global uses MemoryStore / RuleStore /
-SkillStore. Snapshot supplemental state before accept; rollback on dismiss/reject.
+SkillStore. An accept records what it changed; rollback takes back only that.
 """
 
 import json
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
 
 REFINE_KINDS = ("memory", "rule", "skill", "role")
 REFINE_SCOPES = ("local", "global")
@@ -118,21 +118,12 @@ class LocalRefineStore:
         self._save(data)
         return entry
 
-    def replace_all(self, data: Dict[str, List[dict]]) -> None:
-        clean: Dict[str, List[dict]] = {
-            "memory": [],
-            "rule": [],
-            "skill": [],
-            "role": [],
-        }
-        for kind in REFINE_KINDS:
-            items = (data or {}).get(kind) or []
-            if isinstance(items, list):
-                clean[kind] = [x for x in items if isinstance(x, dict)]
-        self._save(clean)
-
-    def snapshot(self) -> Dict[str, List[dict]]:
-        return self._load()
+    def remove(self, kind: str, entry_id: str) -> None:
+        data = self._load()
+        kept = [e for e in data[kind] if e.get("id") != entry_id]
+        if len(kept) != len(data[kind]):
+            data[kind] = kept
+            self._save(data)
 
 
 class HarnessRefineController:
@@ -143,8 +134,8 @@ class HarnessRefineController:
         state_dir = str(getattr(session, "state_dir", "") or "")
         self.local = LocalRefineStore(state_dir)
         self._pending: Dict[str, RefineProposal] = {}
-        self._snapshot: Optional[Dict[str, Any]] = None
-        self._snapshot_path = (
+        self._undo: Optional[Dict[str, Any]] = None
+        self._undo_path = (
             os.path.join(state_dir, SNAPSHOT_FILENAME) if state_dir else ""
         )
 
@@ -295,74 +286,36 @@ class HarnessRefineController:
                 out.append(prop.to_dict())
         return out
 
-    def _capture_snapshot(self) -> Dict[str, Any]:
-        session = self.session
-        snap: Dict[str, Any] = {
-            "local": self.local.snapshot(),
-            "frozen_system_prompt": getattr(session, "_frozen_system_prompt", None),
-            "global_memory": [],
-            "global_rules": [],
-            "global_skills": [],
-        }
-        memory = getattr(session, "_memory", None)
-        if memory is not None:
-            try:
-                snap["global_memory"] = [
-                    {
-                        "id": e.id,
-                        "text": e.text,
-                        "category": e.category,
-                        "source": e.source,
-                        "created_at": e.created_at,
-                    }
-                    for e in memory.list()
-                ]
-            except Exception:
-                pass
-        rules = getattr(session, "_rules", None)
-        if rules is not None:
-            try:
-                snap["global_rules"] = [
-                    {
-                        "text": r.text,
-                        "scope": r.scope,
-                        "state": r.state,
-                        "source": r.source,
-                        "created_at": r.created_at,
-                    }
-                    for r in rules.list()
-                ]
-            except Exception:
-                pass
-        skills = getattr(session, "_skills", None)
-        if skills is not None:
-            try:
-                snap["global_skills"] = [
-                    {
-                        "name": s.name,
-                        "description": s.description,
-                        "body": s.body,
-                        "state": s.state,
-                        "source": s.source,
-                    }
-                    for s in skills.list()
-                ]
-            except Exception:
-                pass
-        return snap
+    def _session_id(self) -> str:
+        return str(getattr(self.session, "harness_session_id", "") or "")
 
-    def _persist_snapshot(self, snap: Dict[str, Any]) -> None:
-        self._snapshot = snap
-        if not self._snapshot_path:
+    def _persist_undo(self, undo: Dict[str, Any]) -> None:
+        self._undo = undo
+        if not self._undo_path:
             return
         try:
-            os.makedirs(os.path.dirname(self._snapshot_path) or ".", exist_ok=True)
-            tmp = self._snapshot_path + ".tmp"
+            os.makedirs(os.path.dirname(self._undo_path) or ".", exist_ok=True)
+            tmp = self._undo_path + ".tmp"
             with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(snap, indent=2, ensure_ascii=False))
-            os.replace(tmp, self._snapshot_path)
+                fh.write(json.dumps(undo, indent=2, ensure_ascii=False))
+            os.replace(tmp, self._undo_path)
         except Exception:
             pass
+
+    def _saved_undo(self) -> Optional[Dict[str, Any]]:
+        """The undo record on disk, when this session wrote it.
+
+        Sessions share the file, and an older version kept whole lists in it."""
+        if not self._undo_path:
+            return None
+        try:
+            with open(self._undo_path, "r", encoding="utf-8") as fh:
+                undo = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        if isinstance(undo, dict) and undo.get("id") and undo.get("session") == self._session_id():
+            return undo
+        return None
 
     def accept(self, proposal_id: str) -> Dict[str, Any]:
         prop = self._pending.pop(proposal_id, None)
@@ -370,14 +323,15 @@ class HarnessRefineController:
             return {"ok": False, "error": "proposal not found"}
         if prop.kind in FORBIDDEN_KINDS:
             return {"ok": False, "error": "refusing system_prompt mutation"}
-        # Snapshot BEFORE mutation so dismiss/rollback can restore.
-        self._persist_snapshot(self._capture_snapshot())
+        frozen_before = getattr(self.session, "_frozen_system_prompt", None)
         try:
-            applied = self._apply(prop)
+            applied, undo = self._apply(prop)
         except Exception as exc:
+            # Nothing was saved, so the card still waits for its answer.
+            self._pending[prop.id] = prop
             return {"ok": False, "error": str(exc)}
+        self._persist_undo({"id": prop.id, "session": self._session_id(), **undo})
         # Frozen prompt must remain untouched.
-        frozen_before = (self._snapshot or {}).get("frozen_system_prompt")
         frozen_now = getattr(self.session, "_frozen_system_prompt", None)
         if frozen_before != frozen_now:
             # Restore immediately — refine must never touch frozen prompt.
@@ -397,29 +351,29 @@ class HarnessRefineController:
         if proposal_id in self._pending:
             self._pending.pop(proposal_id, None)
             return {"ok": True}
-        # Dismiss after accept → rollback supplemental snapshot.
-        if self._snapshot is not None:
+        # Dismiss after accept → take that accept back.
+        undo = self._undo or self._saved_undo()
+        if undo is not None and undo["id"] == proposal_id:
             return self.rollback()
         return {"ok": False, "error": "proposal not found"}
 
     def rollback(self) -> Dict[str, Any]:
-        snap = self._snapshot
-        if snap is None and self._snapshot_path and os.path.isfile(self._snapshot_path):
-            try:
-                with open(self._snapshot_path, "r", encoding="utf-8") as fh:
-                    snap = json.load(fh)
-            except Exception:
-                snap = None
-        if not isinstance(snap, dict):
+        undo = self._undo or self._saved_undo()
+        if undo is None:
             return {"ok": False, "error": "no snapshot"}
         try:
-            self._restore_snapshot(snap)
+            self._take_back(undo)
+            # Used up: a second rollback must not remove what the user adds later.
+            if (self._saved_undo() or {}).get("id") == undo["id"]:
+                os.remove(self._undo_path)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+        self._undo = None
         self._append_history("rollback", {"ok": True})
         return {"ok": True, "rolled_back": True}
 
-    def _apply(self, prop: RefineProposal) -> Dict[str, Any]:
+    def _apply(self, prop: RefineProposal) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Save the proposal. Returns the reply and the record to take it back."""
         if prop.scope == "local":
             entry = {
                 "id": prop.id,
@@ -432,18 +386,21 @@ class HarnessRefineController:
                 "meta": dict(prop.meta or {}),
             }
             self.local.add(prop.kind, entry)
-            return {"applied": "local", "entry": entry}
+            return {"applied": "local", "entry": entry}, {"store": "local", "kind": prop.kind}
 
         session = self.session
         if prop.kind == "memory":
             memory = getattr(session, "_memory", None)
             if memory is None:
-                return {"applied": "none", "error": "no memory store"}
+                return {"applied": "none", "error": "no memory store"}, {}
+            known = {e.id for e in memory.list()}
             entry = memory.add(
                 text=prop.text,
                 category=prop.category,
                 source="agent",
             )
+            # The store gives back an old entry with the same text. It stays.
+            undo = {} if entry.id in known else {"store": "memory", "entry": entry.id}
             return {
                 "applied": "global_memory",
                 "entry": {
@@ -451,32 +408,32 @@ class HarnessRefineController:
                     "text": entry.text,
                     "category": entry.category,
                 },
-            }
+            }, undo
         if prop.kind == "rule":
             from .rule_store import Rule
 
             rules = getattr(session, "_rules", None)
             if rules is None:
-                return {"applied": "none", "error": "no rule store"}
-            rule = rules.add(
-                Rule(
-                    text=prop.text,
-                    scope="global",
-                    state="pending",
-                    source="refine",
-                    created_at=_now(),
-                )
+                return {"applied": "none", "error": "no rule store"}, {}
+            rule = Rule(
+                text=prop.text,
+                scope="global",
+                state="pending",
+                source="refine",
+                created_at=_now(),
             )
+            replaced = next((asdict(r) for r in rules.list() if r.slug == rule.slug), None)
+            rules.add(rule)
             return {
                 "applied": "global_rule",
                 "entry": {"slug": rule.slug, "text": rule.text, "state": rule.state},
-            }
+            }, {"store": "rule", "entry": rule.slug, "replaced": replaced}
         if prop.kind == "skill":
             from .skill_store import Skill
 
             skills = getattr(session, "_skills", None)
             if skills is None:
-                return {"applied": "none", "error": "no skill store"}
+                return {"applied": "none", "error": "no skill store"}, {}
             skill = Skill(
                 name=prop.name or prop.text[:48] or "refined-skill",
                 description=prop.text,
@@ -484,13 +441,14 @@ class HarnessRefineController:
                 state="pending",
                 source="refine",
             )
-            if hasattr(skills, "save"):
-                skills.save(skill)
-            slug = getattr(skill, "slug", "")
+            slug = skill.slug
+            old = skills.get(slug)
+            replaced = asdict(old) if old is not None and old.slug == slug else None
+            skills.save(skill)
             return {
                 "applied": "global_skill",
                 "entry": {"slug": slug, "name": skill.name, "state": skill.state},
-            }
+            }, {"store": "skill", "entry": slug, "replaced": replaced}
         if prop.kind == "role":
             # Role specs are session-local supplemental JSON even when scope=global
             # until a dedicated role store exists; never touch system prompt.
@@ -502,37 +460,32 @@ class HarnessRefineController:
                 "created_at": prop.created_at or _now(),
             }
             self.local.add("role", entry)
-            return {"applied": "role", "entry": entry}
-        return {"applied": "none", "error": "unknown kind"}
+            return {"applied": "role", "entry": entry}, {"store": "local", "kind": "role"}
+        return {"applied": "none", "error": "unknown kind"}, {}
 
-    def _restore_snapshot(self, snap: Dict[str, Any]) -> None:
-        local = snap.get("local") if isinstance(snap.get("local"), dict) else {}
-        self.local.replace_all(local)  # type: ignore[arg-type]
-        # Restore global memory by rewriting store file contents when possible.
-        memory = getattr(self.session, "_memory", None)
-        if memory is not None and hasattr(memory, "_save"):
-            entries = snap.get("global_memory") or []
-            if isinstance(entries, list):
-                try:
-                    memory._save(list(entries))
-                except Exception:
-                    pass
-        rules = getattr(self.session, "_rules", None)
-        if rules is not None and hasattr(rules, "_save"):
-            entries = snap.get("global_rules") or []
-            if isinstance(entries, list):
-                try:
-                    rules._save(list(entries))
-                except Exception:
-                    pass
-        # Skills filesystem restore is best-effort: leave active files; tests
-        # cover local + memory/rule rollback primarily.
-        # Never alter frozen system prompt — only re-assert snapshot value.
-        if "frozen_system_prompt" in snap:
-            try:
-                self.session._frozen_system_prompt = snap.get("frozen_system_prompt")
-            except Exception:
-                pass
+    def _take_back(self, undo: Dict[str, Any]) -> None:
+        """Undo one accept. Everything else in the stores stays as it is now."""
+        store, key, replaced = undo.get("store"), undo.get("entry"), undo.get("replaced")
+        if store == "local":
+            self.local.remove(undo["kind"], undo["id"])
+        elif store == "memory":
+            self.session._memory.remove(key)
+        elif store == "rule":
+            from .rule_store import Rule
+
+            if replaced:
+                self.session._rules.add(Rule(**replaced))
+            else:
+                self.session._rules.remove(key)
+        elif store == "skill":
+            from .skill_store import Skill
+
+            skills = self.session._skills
+            current = skills.get(key)
+            if replaced:
+                skills.save(Skill(**replaced))
+            elif current is not None and current.slug == key:
+                skills.remove(key)
 
 
 def get_refine_controller(session: Any) -> HarnessRefineController:

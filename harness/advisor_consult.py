@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
+from . import seal
 
 SYSTEM = (
     "Give a concise second opinion on the supplied conversation. Identify concrete "
@@ -33,6 +34,8 @@ class AdviceStore:
         self.path = Path(state_dir) / "session_advice" / (key + ".sqlite")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.session_id = session_id
+        # A receipt holds the chat: an encrypted session keeps it encrypted.
+        self._codec = seal.codec_for(session_id)
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS advice (request_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
 
@@ -47,26 +50,37 @@ class AdviceStore:
                     yield db
         return transaction()
 
+    def _pack(self, receipt):
+        text = json.dumps(receipt)
+        return self._codec.seal_text("advice", text) if self._codec else text
+
+    def _unpack(self, payload):
+        if seal.is_sealed_text(payload):
+            if self._codec is None:
+                raise seal.SealError("sealed advice for a session with no seal")
+            payload = self._codec.open_text("advice", payload)
+        return json.loads(payload)
+
     def history(self):
         with self.connect() as db:
             rows = db.execute("SELECT payload FROM advice ORDER BY rowid DESC").fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return [self._unpack(row[0]) for row in rows]
 
     def get(self, request_id):
         with self.connect() as db:
             row = db.execute("SELECT payload FROM advice WHERE request_id = ?", (request_id,)).fetchone()
-        return json.loads(row[0]) if row else None
+        return self._unpack(row[0]) if row else None
 
     def create(self, receipt):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT payload FROM advice WHERE request_id = ?", (receipt["request_id"],)).fetchone()
             if row:
-                existing = json.loads(row[0])
+                existing = self._unpack(row[0])
                 if existing["question"] != receipt["question"]:
                     raise AdviceConflict("Request ID already belongs to a different question")
                 return existing, False
-            db.execute("INSERT INTO advice VALUES (?, ?)", (receipt["request_id"], json.dumps(receipt)))
+            db.execute("INSERT INTO advice VALUES (?, ?)", (receipt["request_id"], self._pack(receipt)))
         return receipt, True
 
     def update(self, request_id, **fields):
@@ -75,13 +89,13 @@ class AdviceStore:
             row = db.execute("SELECT payload FROM advice WHERE request_id = ?", (request_id,)).fetchone()
             if row is None:
                 raise ValueError("Consultation not found")
-            receipt = json.loads(row[0])
+            receipt = self._unpack(row[0])
             if receipt["status"] in ("succeeded", "failed", "cancelled", "interrupted"):
                 return receipt
             if receipt["status"] == "cancelling" and fields.get("status") in ("succeeded", "failed"):
-                fields["status"] = "cancelled"
+                fields.update(status="cancelled", answer="")
             receipt.update(fields, updated_at=time.time())
-            db.execute("UPDATE advice SET payload = ? WHERE request_id = ?", (json.dumps(receipt), request_id))
+            db.execute("UPDATE advice SET payload = ? WHERE request_id = ?", (self._pack(receipt), request_id))
         return receipt
 
 
@@ -166,6 +180,24 @@ def _owner_pid_alive(pid) -> bool:
     return True
 
 
+def _process_started(pid: int) -> str:
+    from .local_model_manager import read_process_start_key
+
+    return read_process_start_key(pid)
+
+
+def _owner_alive(receipt) -> bool:
+    """True while the process that started the receipt runs.
+
+    A new process can have the old number, so the start of the process counts too."""
+    pid = receipt.get("owner_pid")
+    if not _owner_pid_alive(pid):
+        return False
+    started = receipt.get("owner_started")
+    now = _process_started(int(pid)) if started else ""
+    return not now or now == started
+
+
 class AdvisorService:
     def __init__(self, state_dir, resolver=resolve_advisor):
         self.state_dir = state_dir
@@ -179,7 +211,7 @@ class AdvisorService:
         for receipt in receipts:
             if receipt["status"] not in ("pending", "running", "cancelling"):
                 continue
-            if not _owner_pid_alive(receipt.get("owner_pid")):
+            if not _owner_alive(receipt):
                 store.update(
                     receipt["request_id"],
                     status="interrupted",
@@ -196,7 +228,8 @@ class AdvisorService:
             "session_id": session_id, "request_id": request_id, "question": question,
             "snapshot": snapshot, "snapshot_sha256": hashlib.sha256(snapshot.encode()).hexdigest(),
             "status": "pending", "created_at": time.time(), "updated_at": time.time(),
-            "owner_pid": os.getpid(), "model": "", "answer": "", "error": "",
+            "owner_pid": os.getpid(), "owner_started": _process_started(os.getpid()),
+            "model": "", "answer": "", "error": "",
             "wire_calls": 0, "tools_enabled": False,
             "usage": {"tokens_in": None, "tokens_out": None, "usage_source": "unknown",
                       "cost_usd": None, "cost_source": "unknown"},

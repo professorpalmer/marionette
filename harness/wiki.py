@@ -282,6 +282,10 @@ class WikiClient:
         if extra:
             headers.update(extra)
         if self.token:
+            # http.client puts a value that it refuses in the text of its error.
+            if not re.fullmatch(r"[ -~]+", self.token):
+                raise ValueError(
+                    "the wiki token has a character that is not allowed in a header; save it again")
             headers["Authorization"] = f"Bearer {self.token}"
             headers["X-Share-Token"] = self.token
         return headers
@@ -373,11 +377,11 @@ class WikiClient:
             "slug": _safe_slug(slug), "content": content, "subdir": self.subdir,
             "note": note, "run_orchestrator": bool(run_orchestrator),
         }).encode()
-        req = urllib.request.Request(
-            f"{self.base_url}/owner/ingest", data=body, method="POST",
-            headers={"Content-Type": "application/json",
-                     "Authorization": f"Bearer {self.token}"})
         try:
+            req = urllib.request.Request(
+                f"{self.base_url}/owner/ingest", data=body, method="POST",
+                headers={"Content-Type": "application/json",
+                         "Authorization": self._auth_headers()["Authorization"]})
             with _wiki_safe_urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read().decode())
             return WikiResult(True, rel_path=data.get("rel_path", ""), status=r.status)
@@ -470,13 +474,12 @@ class WikiClient:
 
         for path, method, payload in endpoints:
             url = f"{self.base_url}{path}"
-            headers = self._auth_headers(extra={
-                "Content-Type": "application/json",
-            })
-
             body = json.dumps(payload).encode()
-            req = urllib.request.Request(url, data=body, method=method, headers=headers)
             try:
+                headers = self._auth_headers(extra={
+                    "Content-Type": "application/json",
+                })
+                req = urllib.request.Request(url, data=body, method=method, headers=headers)
                 with _wiki_safe_urlopen(req, timeout=query_timeout) as r:
                     if r.status == 200:
                         res = r.read().decode("utf-8", "replace")

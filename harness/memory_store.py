@@ -294,14 +294,6 @@ class SessionMemory(MemoryStore):
             self._sealed_store = SealedMemoryStore()
         return self._sealed_store
 
-    # Raw snapshot and rollback (harness_refine) act on plain memory only:
-    # refine is off in sealed sessions.
-    def _load(self) -> List[dict]:
-        return self._plain._load()
-
-    def _save(self, entries: List[dict]) -> None:
-        self._plain._save(entries)
-
     def render_block(self, workspace: str = "") -> str:
         # The system prompt block is plain memory. Sealed memory gets its own
         # section (ConversationalSession._bind_sealed_memory_block).

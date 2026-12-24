@@ -13,6 +13,7 @@ from ..plugin_registry import (
     install_from_source,
     namespaced_mcp_ids_for_plugin,
     plugin_record_to_dict,
+    portable_skill_namespace,
 )
 
 
@@ -47,7 +48,6 @@ def _install_source_from_body(body: dict) -> object:
 
 def post_plugins_install(body: dict, svc: PluginServices) -> Tuple[int, JsonPayload]:
     """POST /api/plugins/install — path or resolved git/https/github source."""
-    del svc
     source = _install_source_from_body(body)
     force = bool(body.get("force") or body.get("force_reinstall"))
     try:
@@ -56,6 +56,8 @@ def post_plugins_install(body: dict, svc: PluginServices) -> Tuple[int, JsonPayl
         return 400, {"ok": False, "error": str(exc)}
     except Exception as exc:
         return 400, {"ok": False, "error": str(exc)}
+    # A new package is off, so no server of the replaced one runs on.
+    _stop_plugin_mcp(svc, record.id)
     return 200, {"ok": True, "plugin": plugin_record_to_dict(record)}
 
 
@@ -76,7 +78,11 @@ def _stop_plugin_mcp(svc: PluginServices, plugin_id: str) -> None:
     mcp = getattr(svc, "mcp", None)
     if mcp is None:
         return
-    for name in namespaced_mcp_ids_for_plugin(plugin_id):
+    # Ask the manager what runs: the files can be changed or replaced by now, and
+    # then they do not name the servers that the old ones started.
+    prefix = portable_skill_namespace(plugin_id) + "__"
+    running = {name for name in list(mcp._clients) if name.startswith(prefix)}
+    for name in sorted(running.union(namespaced_mcp_ids_for_plugin(plugin_id))):
         try:
             mcp.stop_server(name)
         except Exception:
@@ -99,11 +105,11 @@ def post_plugins_enable(body: dict, svc: PluginServices) -> Tuple[int, JsonPaylo
 def post_plugins_disable(body: dict, svc: PluginServices) -> Tuple[int, JsonPayload]:
     """POST /api/plugins/disable — disable package and stop its MCP servers."""
     plugin_id = (body.get("id") or body.get("plugin_id") or "").strip()
-    _stop_plugin_mcp(svc, plugin_id)
     try:
         record = disable_plugin(plugin_id)
     except AgentPluginError as exc:
         return 400, {"ok": False, "error": str(exc)}
     except Exception as exc:
         return 400, {"ok": False, "error": str(exc)}
+    _stop_plugin_mcp(svc, plugin_id)
     return 200, {"ok": True, "plugin": plugin_record_to_dict(record)}

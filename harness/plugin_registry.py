@@ -114,6 +114,16 @@ def plugins_dir() -> Path:
     return _pmharness_root() / "plugins"
 
 
+def _installed_path(plugin_id: str) -> Optional[Path]:
+    """The folder of an installed plugin, or None.
+
+    An id is the name of one folder in the install root. ``../../x`` is not."""
+    if plugin_id.startswith(".") or Path(plugin_id).name != plugin_id:
+        return None
+    path = plugins_dir() / plugin_id
+    return path if path.is_dir() else None
+
+
 def plugin_data_root() -> Path:
     """Writable per-plugin data parent (honors HARNESS_STATE_DIR)."""
     explicit = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
@@ -602,8 +612,8 @@ def enable_plugin(plugin_id: str) -> PluginRecord:
         plugin_id = (plugin_id or "").strip()
         if not plugin_id:
             raise AgentPluginError("plugin id is required")
-        path = plugins_dir() / plugin_id
-        if not path.is_dir():
+        path = _installed_path(plugin_id)
+        if path is None:
             raise AgentPluginError(f"plugin not found: {plugin_id}")
         namespace = portable_skill_namespace(plugin_id)
         package = load_agent_plugin(path, plugin_data_root() / namespace)
@@ -625,8 +635,8 @@ def consent_plugin_capabilities(plugin_id: str, ids: object) -> PluginRecord:
         plugin_id = (plugin_id or "").strip()
         if not plugin_id:
             raise AgentPluginError("plugin id is required")
-        path = plugins_dir() / plugin_id
-        if not path.is_dir():
+        path = _installed_path(plugin_id)
+        if path is None:
             raise AgentPluginError(f"plugin not found: {plugin_id}")
         namespace = portable_skill_namespace(plugin_id)
         package = load_agent_plugin(path, plugin_data_root() / namespace)
@@ -654,14 +664,18 @@ def disable_plugin(plugin_id: str) -> PluginRecord:
         plugin_id = (plugin_id or "").strip()
         if not plugin_id:
             raise AgentPluginError("plugin id is required")
-        path = plugins_dir() / plugin_id
+        path = _installed_path(plugin_id)
         namespace = portable_skill_namespace(plugin_id)
-        record_error = ""
+        record_error = "" if path else "plugin not found"
         package: Optional[AgentPluginPackage] = None
-        if path.is_dir():
+        if path is not None:
             try:
                 package = load_agent_plugin(path, plugin_data_root() / namespace)
+                # The reply names the capabilities. An unknown one must not
+                # make an error of a plugin that is off.
+                requested_capabilities_from_manifest(package.manifest)
             except Exception as exc:
+                package = None
                 record_error = str(exc)
         enabled = [x for x in _read_enabled() if x != plugin_id]
         _write_enabled(enabled)
@@ -686,10 +700,10 @@ def disable_plugin(plugin_id: str) -> PluginRecord:
             name=plugin_id,
             version="",
             description="",
-            path=str(path),
+            path=str(path or plugins_dir() / plugin_id),
             enabled=False,
             namespace=namespace,
-            error=record_error or ("plugin not found" if not path.is_dir() else ""),
+            error=record_error,
         )
 
 
@@ -699,8 +713,8 @@ def _load_enabled_packages() -> List[Tuple[str, str, AgentPluginPackage]]:
         enabled = _read_enabled()
         out: List[Tuple[str, str, AgentPluginPackage]] = []
         for plugin_id in enabled:
-            path = plugins_dir() / plugin_id
-            if not path.is_dir():
+            path = _installed_path(plugin_id)
+            if path is None:
                 continue
             namespace = portable_skill_namespace(plugin_id)
             try:
@@ -767,8 +781,8 @@ def namespaced_mcp_ids_for_plugin(plugin_id: str) -> List[str]:
         plugin_id = (plugin_id or "").strip()
         if not plugin_id:
             return []
-        path = plugins_dir() / plugin_id
-        if not path.is_dir():
+        path = _installed_path(plugin_id)
+        if path is None:
             return []
         namespace = portable_skill_namespace(plugin_id)
         try:

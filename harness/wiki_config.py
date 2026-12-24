@@ -237,16 +237,7 @@ def set_wiki_config(api_base: str = None, owner_token: str = None) -> dict:
         cur.pop("owner_token", None)
 
     cur = normalize_wiki_config(cur)
-    try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(cur, f)
-        os.replace(tmp, p)
-        if not restrict_to_owner(p):
-            _diag("secure_files.restrict_failed", msg=p)
-    except Exception:
-        pass
+    _persist_cfg(p, cur)
     _apply_to_env(cur)
     return {"api_base": cur.get("api_base", ""), "has_token": bool(cur.get("owner_token"))}
 
@@ -264,31 +255,20 @@ def _apply_to_env(cfg: dict):
 
 def clear_wiki_config() -> dict:
     """Wipe wiki.json connection (api_base + token) and clear process env."""
-    p = _path()
-    try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump({}, f)
-        os.replace(tmp, p)
-        restrict_to_owner(p)
-    except Exception:
-        pass
+    _persist_cfg(_path(), {})
     _apply_to_env({})
     return {"api_base": "", "has_token": False}
 
 
-def _persist_cfg(cfg: dict) -> None:
-    p = _path()
-    try:
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(cfg, f)
-        os.replace(tmp, p)
-        restrict_to_owner(p)
-    except Exception:
-        pass
+def _persist_cfg(p: str, cfg: dict) -> None:
+    """Write wiki.json. Raises OSError: a caller must not report a save that failed."""
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, p)
+    if not restrict_to_owner(p):
+        _diag("secure_files.restrict_failed", msg=p)
 
 
 def load_wiki_config_on_startup():
@@ -305,7 +285,10 @@ def load_wiki_config_on_startup():
         # Rewrite when frontend tenant URLs or personal LLM URLs need migration
         # to api.portablellm.wiki/t/<tenant>.
         if normalized != cfg:
-            _persist_cfg(normalized)
+            try:
+                _persist_cfg(p, normalized)
+            except OSError:
+                pass
             # If we read the legacy path, also seed the preferred state path so
             # future boots do not depend on the migration branch.
             preferred = (
@@ -314,14 +297,6 @@ def load_wiki_config_on_startup():
                 else _DEFAULT_STATE_WIKI
             )
             if os.path.normpath(p) != os.path.normpath(preferred):
-                try:
-                    os.makedirs(os.path.dirname(preferred), exist_ok=True)
-                    tmp = preferred + ".tmp"
-                    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-                        json.dump(normalized, f)
-                    os.replace(tmp, preferred)
-                    restrict_to_owner(preferred)
-                except Exception:
-                    pass
+                _persist_cfg(preferred, normalized)
     except Exception:
         pass
