@@ -8,6 +8,7 @@ import os
 import sqlite3
 from uuid import UUID
 from typing import Any, Dict, List, Optional, Union
+from zoneinfo import ZoneInfo
 
 from ..schedule_core import (
     CronExpr,
@@ -43,14 +44,15 @@ def _next_fire_previews(schedule: Schedule, count: int = 3) -> List[str]:
         return []
     try:
         validate_recurrence(schedule.cron, schedule.interval_seconds)
+        validate_timezone(schedule.timezone)
         if schedule.interval_seconds:
             anchor = schedule.enabled_at or schedule.created_at
             step = schedule.interval_seconds
             index = max(1, int((max(time.time(), schedule.last_fire_at) - anchor) // step) + 1)
-            return [datetime.fromtimestamp(anchor + (index + i) * step).isoformat(sep=" ", timespec="seconds")
+            zone = ZoneInfo(schedule.timezone) if schedule.timezone else None
+            return [datetime.fromtimestamp(anchor + (index + i) * step, tz=zone).isoformat(sep=" ", timespec="seconds")
                     for i in range(count)]
         cron = CronExpr.parse(schedule.cron)
-        validate_timezone(schedule.timezone)
         cur = schedule_wall(schedule, datetime.now())
     except (ValueError, OverflowError, OSError):  # a time in no year
         return []

@@ -57,6 +57,9 @@ LEASE_HEADROOM_SECONDS = 300
 # never deleted. Override with HARNESS_SCHEDULE_RUN_HISTORY_KEEP.
 DEFAULT_RUN_HISTORY_KEEP = 100
 
+# Before a stored plain answer that begins like sealed text, or like this mark.
+PLAIN_RESULT_PREFIX = "mnpl1:"
+
 
 def run_history_keep(override: Optional[int] = None) -> int:
     """Resolve how many recent runs to retain per schedule after completion."""
@@ -1018,11 +1021,15 @@ class ScheduleStore:
             rows = self._conn.execute(
                 "SELECT * FROM schedule_runs WHERE schedule_id = ? "
                 "ORDER BY started_at DESC LIMIT ?",
-                (schedule_id, int(limit)),
+                (schedule_id, max(0, int(limit))),  # below 0 is "no limit" in SQLite
             ).fetchall()
         runs = [dict(r) for r in rows]
         for run in runs:
-            run["result_text"] = open_result_text(run["result_text"])
+            stored = run["result_text"]
+            if stored.startswith(PLAIN_RESULT_PREFIX):
+                run["result_text"] = stored[len(PLAIN_RESULT_PREFIX):]
+            else:
+                run["result_text"] = open_result_text(stored)
             try:
                 run["usage_receipt"] = json.loads(run["usage_receipt"])
             except (TypeError, ValueError):

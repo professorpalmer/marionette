@@ -58,7 +58,7 @@ from .schedule_core import (
     status_from_halt_reason,
     validate_recurrence,
 )
-from .schedule_store import ScheduleStore, claim_lease_seconds
+from .schedule_store import PLAIN_RESULT_PREFIX, ScheduleStore, claim_lease_seconds
 
 # Heartbeat wakes often enough to renew before lease expiry, but is capped so
 # a multi-hour ceiling does not create a once-per-hour renew cadence that
@@ -207,7 +207,11 @@ def _stored_result(text: str) -> str:
     """The answer as the plain schedule store keeps it: sealed with encryption on."""
     from . import seal
 
-    if not text or not seal.enabled():
+    if not text:
+        return text
+    if not seal.enabled():
+        if text.startswith((seal.TEXT_PREFIX, PLAIN_RESULT_PREFIX)):
+            return PLAIN_RESULT_PREFIX + text
         return text
     try:
         return seal.memory_codec().seal_text(RESULT_PURPOSE, text)
