@@ -112,7 +112,7 @@ _KEY_TOKEN = (
 _TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|" + _KEY_TOKEN + r"|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
 _VENDOR_KEY_RE = re.compile(
-    r"(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Za-z])|AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-]))"
+    r"(?<![A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z])"
 )
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
 # that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with

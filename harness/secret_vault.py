@@ -154,7 +154,10 @@ def _read_store() -> dict:
         return _empty_store()
     store, changed = _presence_only(data)
     if changed:
-        _write_store(store)
+        try:
+            _write_store(store)
+        except OSError:
+            return store  # A read-only folder: the names still count, and the next read tries again.
     _destroy_legacy_key()
     return store
 
@@ -180,10 +183,7 @@ def _write_store(store: dict) -> None:
 def _values_locked() -> set[str]:
     path = vault_path()
     if path not in _VALUES:
-        try:
-            agents = _read_store()["agents"]
-        except OSError:
-            return set()
+        agents = _read_store()["agents"]
         # The app put the values of earlier starts into the environment.
         _VALUES[path] = {
             os.environ.get(name, "")

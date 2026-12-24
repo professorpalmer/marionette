@@ -249,7 +249,6 @@ def run_doctor(argv) -> int:
                 get_repo=lambda: cfg.repo,
             )
             print(f"diagnostics bundle: {zip_path}")
-            return 0
         except Exception as e:
             _line("fail", "bundle", f"could not write diagnostics archive: {e}")
             return 1
