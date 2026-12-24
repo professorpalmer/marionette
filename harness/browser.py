@@ -13,11 +13,19 @@ instead of crashing the chat turn.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import subprocess
 import sys
+import threading
 import time
+import types
+import uuid
 from pathlib import Path
 from typing import Optional
+
+from .child_env import model_child_env
+from .text_clean import replace_lone_surrogates
 
 try:
     from puppetmaster import browser_cdp as _engine
@@ -44,6 +52,78 @@ def _install_browser_url_gate() -> None:
 
 
 _install_browser_url_gate()
+
+
+def _without_keys(popen):
+    """*popen* that starts Chrome with no provider key and no HARNESS_TOKEN."""
+    def launch(args, **kwargs):
+        if any(str(arg).startswith("--remote-debugging-port=") for arg in args):
+            kwargs.setdefault("env", model_child_env())
+        return popen(args, **kwargs)
+
+    return launch
+
+
+def _install_engine_launch_env() -> None:
+    if _engine is None:
+        return
+    # The engine's own name only: the real subprocess module stays as it is.
+    names = dict(vars(subprocess))
+    names["Popen"] = _without_keys(lambda args, **kwargs: subprocess.Popen(args, **kwargs))
+    _engine.subprocess = types.SimpleNamespace(**names)
+    try:
+        from puppetmaster import win_process
+    except ImportError:
+        return
+    # A Chrome with a temporary profile starts through this one.
+    win_process.popen_owned = _without_keys(win_process.popen_owned)
+
+
+_install_engine_launch_env()
+
+
+def _install_engine_session() -> None:
+    """Drop a DevTools connection that failed, so the next call makes a new one.
+
+    The engine keeps the closed socket, and then each later call fails. The
+    failed call is not sent again: a click can have run. Each text of a page
+    also becomes valid here: a title can end in half of an emoji.
+    """
+    if _engine is None:
+        return
+
+    class _Session(_engine._Session):
+        def _cmd(self, *args, **kwargs):
+            ws = self.ws
+            try:
+                return super()._cmd(*args, **kwargs)
+            except (OSError, ValueError):  # ValueError: a cut message
+                if ws is not None:
+                    ws.close()
+                    if self.ws is ws:
+                        self.ws = None
+                raise
+
+        def _eval(self, expr):
+            value = super()._eval(expr)
+            return replace_lone_surrogates(value) if isinstance(value, str) else value
+
+        def ensure(self):
+            if self.ws is not None:
+                return None
+            proc, owned = self.proc, (self.owns_proc, self.owns_profile, self.profile_dir)
+            err = super().ensure()
+            # The engine calls a browser on the known port foreign. After a new
+            # connection to our own Chrome, it is still ours to end.
+            if err is None and owned[0] and self.proc is proc:
+                self.owns_proc, self.owns_profile, self.profile_dir = owned
+            return err
+
+    _engine._Session = _Session
+    _engine._SESSION.__class__ = _Session
+
+
+_install_engine_session()
 
 # macOS bundle names, probed under both /Applications (system-wide) and
 # ~/Applications (per-user installs, which is where Chrome lands for anyone
@@ -279,6 +359,23 @@ def browser_screenshot(out_dir: Optional[str] = None, *, session_id: str = "") -
         resolved = str(dest)
     else:
         resolved = out_dir
-    return _call("screenshot", "screenshot", resolved, session_id=session_id)
+    with _shot_lock:
+        return _own_shot_name(_call("screenshot", "screenshot", resolved, session_id=session_id))
 
 
+_shot_lock = threading.Lock()
+
+
+def _own_shot_name(result: str) -> str:
+    """Give a saved picture its own name. The engine names it by the second, so
+    the next one in that second would write over it."""
+    saved = re.match(r"Saved screenshot to (.+)\.png \(view it", result)
+    if saved is None:
+        return result
+    path = saved.group(1) + ".png"
+    own = "%s-%s.png" % (saved.group(1), uuid.uuid4().hex[:8])
+    try:
+        os.replace(path, own)
+    except OSError:
+        return result
+    return result.replace(path, own, 1)

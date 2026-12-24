@@ -14,8 +14,10 @@ from harness.url_safety import (
     _strip_zone_id,
     is_safe_url_pinned,
     normalize_url_for_request,
+    redact_userinfo,
 )
 from harness.paths import is_safe_path
+from harness.text_clean import replace_lone_surrogates
 
 WEB_FETCH_LIMIT = 16000
 WEB_FETCH_MAX_BYTES = 8 * 1024 * 1024  # 8 MiB
@@ -148,9 +150,11 @@ class _PinnedIPHTTPHandler(urllib.request.HTTPHandler):
         super().__init__(*args, **kwargs)
 
     def http_open(self, req):
+        # With a proxy, the connection goes to the proxy and not to the pin.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -164,9 +168,11 @@ class _PinnedIPHTTPSHandler(urllib.request.HTTPSHandler):
         super().__init__(*args, **kwargs)
 
     def https_open(self, req):
+        # Plain HTTP through an HTTPS proxy comes here with no tunnel.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPSConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -267,7 +273,7 @@ class DDGParser(html.parser.HTMLParser):
             return
         
         for tag, attrs in reversed(self.stack):
-            cls = attrs.get("class", "")
+            cls = attrs.get("class") or ""
             if tag == "a" and ("result__a" in cls.split() or "result-link" in cls.split()):
                 self.current_result["_title_chunks"].append(data)
                 break
@@ -366,7 +372,7 @@ def web_search(query: str, timeout: int = 10) -> str:
             lines.append("")
         return "\n".join(lines).strip()
     except Exception as e:
-        return f"Error searching the web: {e}"
+        return f"Error searching the web: {redact_userinfo(e)}"
 
 
 def _truncate(text: str, source_url: str) -> str:
@@ -439,7 +445,7 @@ def web_fetch(url: str, timeout: int = 12) -> str:
                 return text
         except Exception as e:  # try the next candidate (e.g. 404 on main -> master)
             last_error = e
-    return f"Error fetching web page: {last_error}" if last_error else "Error fetching web page: empty response"
+    return f"Error fetching web page: {redact_userinfo(last_error)}" if last_error else "Error fetching web page: empty response"
 
 
 def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
@@ -448,7 +454,7 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
         if not ok:
             return f"Refused to fetch PDF: unsafe URL ({reason})."
         try:
-            req = urllib.request.Request(path_or_url, headers={
+            req = urllib.request.Request(normalize_url_for_request(path_or_url), headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
             })
             with _safe_urlopen(req, 12, pinned_ip=pinned_ip) as response:
@@ -467,7 +473,7 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
                     os.remove(tmp_path)
             return text
         except Exception as e:
-            return f"Error downloading/reading remote PDF: {e}"
+            return f"Error downloading/reading remote PDF: {redact_userinfo(e)}"
 
     if workspace_repo:
         target_path = path_or_url
@@ -505,6 +511,6 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
         extracted = "\n".join(text_parts)
         if is_truncated:
             extracted += "\n\n... (PDF content truncated to 12000 characters) ..."
-        return extracted
+        return replace_lone_surrogates(extracted)
     except Exception as e:
         return f"Error extracting PDF: {e}"

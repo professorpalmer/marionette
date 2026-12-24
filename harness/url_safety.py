@@ -208,6 +208,7 @@ def _ip_is_blocked_range(ip: ipaddress._BaseAddress) -> bool:
         or ip.is_reserved
         or ip.is_multicast
         or ip.is_unspecified
+        or getattr(ip, "is_site_local", False)  # fec0::/10; IPv4 has no such flag
         or _ip_is_cgnat(ip)
     )
 
@@ -281,7 +282,9 @@ def _is_safe_url_impl(
         parsed = urllib.parse.urlsplit(url.strip())
         parsed.port
     except ValueError as exc:
-        return False, f"URL is not valid: {exc}", None
+        # One text of urllib repeats the host part, with its password.
+        detail = "its host part cannot be read" if "@" in str(exc) else exc
+        return False, f"URL is not valid: {detail}", None
     # Python ends the authority only at / ? #. A browser also ends it at a
     # backslash, so http://169.254.169.254\@example.com/ names two hosts.
     # Idea from hermes-agent url_safety (MIT).
@@ -346,8 +349,10 @@ def normalize_url_for_request(url: str) -> str:
     """Normalize an IRI to a URI-safe form for an HTTP request.
 
     Encodes non-ASCII host labels via IDNA and percent-encodes non-ASCII path,
-    query, and fragment characters. Best-effort: returns the input unchanged if
-    it cannot be parsed.
+    query, and fragment characters. The user and the password go away: urllib
+    puts them in the Host header and reads the password as a port. An IPv6 host
+    keeps its brackets. Best-effort: returns the input unchanged if it cannot
+    be parsed.
     """
     if not url or not isinstance(url, str):
         return url
@@ -363,11 +368,10 @@ def normalize_url_for_request(url: str) -> str:
             encoded_host = host.encode("idna").decode("ascii")
         except (UnicodeError, ValueError):
             encoded_host = host
-        userinfo = ""
-        if "@" in netloc:
-            userinfo = netloc.rsplit("@", 1)[0] + "@"
+        if ":" in encoded_host:
+            encoded_host = f"[{encoded_host}]"
         port = f":{parsed.port}" if parsed.port else ""
-        netloc = f"{userinfo}{encoded_host}{port}"
+        netloc = f"{encoded_host}{port}"
 
     path = urllib.parse.quote(parsed.path, safe="/%:@!$&'()*+,;=~-._")
     query = urllib.parse.quote(parsed.query, safe="=&%:@!$'()*+,;/?~-._")
@@ -405,6 +409,20 @@ def _strip_zone_id(ip: str) -> str:
     return ip.split("%")[0]
 
 
+def redact_userinfo(text: object) -> str:
+    """*text* with the user and password of each address in it hidden. For an
+    error text, or an address that urllib cannot parse."""
+    return re.sub(r"(:/+)\S*@", r"\1" + _REDACTED + "@", str(text))
+
+
+def _redact_unparsed(url: str) -> str:
+    def param(match):
+        secret = _SENSITIVE_PARAM_RE.search(match.group(1))
+        return match.group(1) + (_REDACTED if secret else match.group(2))
+
+    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, redact_userinfo(url))
+
+
 def sanitize_url_for_display(url: str) -> str:
     """Return a URL safe to echo in transcripts and action results.
 
@@ -416,7 +434,7 @@ def sanitize_url_for_display(url: str) -> str:
     try:
         parsed = urllib.parse.urlsplit(url.strip())
     except ValueError:
-        return url
+        return _redact_unparsed(url)
 
     netloc = parsed.netloc
     if "@" in netloc:

@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
 from . import mcp_supervisor
+from .text_clean import replace_lone_surrogates_in_json
 
 PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "pm-harness", "version": "0.1"}
@@ -544,7 +545,7 @@ class StdioMcpClient:
         if "error" in msg:
             raise remote_error(method, msg["error"])
         result = msg.get("result")
-        return result if isinstance(result, dict) else {}
+        return replace_lone_surrogates_in_json(result) if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

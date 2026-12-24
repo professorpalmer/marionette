@@ -1,4 +1,25 @@
+from __future__ import annotations
+
+import json
 import re
+
+
+def replace_lone_surrogates(text: str) -> str:
+    """*text* with each half of a surrogate pair as U+FFFD. UTF-8 cannot hold a
+    half, so one in the history fails each later request of the session."""
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def replace_lone_surrogates_in_json(value):
+    """The same for each text inside a parsed JSON value."""
+    text = json.dumps(value, ensure_ascii=False)
+    clean = replace_lone_surrogates(text)
+    return value if clean is text else json.loads(clean)
+
 
 COMMON_PROSE_WORDS = {
     "the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not", "on", "with",

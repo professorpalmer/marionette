@@ -100,14 +100,15 @@ class _Runner:
             if exec_src.strip():
                 exec(compile(exec_src, "<run_ipython>", "exec"), self.ns)
             value = eval(compile(eval_src, "<run_ipython>", "eval"), self.ns)
+            if value is None:
+                return True, "", ""
+            self.ns["_"] = value
+            # Inside the try: a repr can fail, as for a very large int.
+            return True, repr(value), ""
         except KeyboardInterrupt:
             raise
         except BaseException:
             return False, "", traceback.format_exc().strip()
-        if value is None:
-            return True, "", ""
-        self.ns["_"] = value
-        return True, repr(value), ""
 
 
 def _exit_with_parent(parent_pid):
@@ -164,6 +165,9 @@ def main():
             reply = runner.run(str(request.get("code") or ""))
         except KeyboardInterrupt:
             reply = {"ok": False, "output": "", "error": "", "interrupted": True}
+        except BaseException:
+            # An error here must not end the process: the variables live in it.
+            reply = {"ok": False, "output": "", "error": traceback.format_exc().strip()}
         finally:
             interrupts.running = False
         cap = int(request.get("cap") or 0)

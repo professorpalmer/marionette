@@ -35,6 +35,8 @@ from .mcp_client import (
     list_server_tools,
     remote_error,
 )
+from .text_clean import replace_lone_surrogates_in_json
+from .url_safety import normalize_url_for_request, redact_userinfo
 # Reuse web_tools' mutable pin holder so 3xx hops update the shared IP the
 # transport handlers read (same DNS-rebinding / cross-host redirect fix).
 from .web_tools import _PinnedIP, connect_pinned
@@ -210,9 +212,11 @@ class _PinnedIPHTTPHandler(urllib.request.HTTPHandler):
         super().__init__(*args, **kwargs)
 
     def http_open(self, req):
+        # With a proxy, the connection goes to the proxy and not to the pin.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -226,9 +230,11 @@ class _PinnedIPHTTPSHandler(urllib.request.HTTPSHandler):
         super().__init__(*args, **kwargs)
 
     def https_open(self, req):
+        # Plain HTTP through an HTTPS proxy comes here with no tunnel.
+        pinned_ip = None if req.has_proxy() else self._pin.ip
         return self.do_open(
             lambda *a, **kw: _PinnedIPHTTPSConnection(
-                *a, pinned_ip=self._pin.ip, **kw
+                *a, pinned_ip=pinned_ip, **kw
             ),
             req,
         )
@@ -262,7 +268,7 @@ class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return scheme, host, port
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        from .url_safety import is_safe_url_pinned, normalize_url_for_request
+        from .url_safety import is_safe_url_pinned
 
         ok, reason, pinned_ip = is_safe_url_pinned(
             newurl, allow_private=mcp_allow_private_urls(),
@@ -414,7 +420,8 @@ class HttpMcpClient:
         sent_session = None if payload.get("method") == "initialize" else self._session_id
         if sent_session:
             headers["Mcp-Session-Id"] = sent_session
-        req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
+        req = urllib.request.Request(
+            normalize_url_for_request(self.url), data=body, headers=headers, method="POST")
         try:
             r = self._opener.open(req, timeout=timeout)
             with r:
@@ -470,6 +477,15 @@ class HttpMcpClient:
             # A body cut short (IncompleteRead) is a transport failure too.
             self._initialized = False
             raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e!r}"))
+        except ValueError as e:
+            # A damaged proxy address, or a header that Python cannot send. Both
+            # texts can hold a secret, so the first error is not chained.
+            from .model_fetch import without_key
+
+            self._initialized = False
+            raise McpError(
+                f"MCP server '{self.name}' unreachable: {redact_userinfo(without_key(e))}"
+            ) from None
         if not raw.strip():
             return None  # notification -> empty 202
         # Media types are case-insensitive.
@@ -536,7 +552,7 @@ class HttpMcpClient:
         if "error" in msg:
             raise remote_error(method, msg["error"])
         result = msg.get("result")
-        return result if isinstance(result, dict) else {}
+        return replace_lone_surrogates_in_json(result) if isinstance(result, dict) else {}
 
     # ---- MCP methods --------------------------------------------------------
     def list_tools(self) -> List[McpTool]:

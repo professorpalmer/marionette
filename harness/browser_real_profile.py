@@ -223,11 +223,9 @@ def _copy_auth_db(
     told the user to quit Chrome for errors Chrome did not cause.
     """
     dst_file.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        if dst_file.exists():
-            dst_file.unlink()
-    except OSError:
-        pass
+    # The earlier copy stays until the new one is complete.
+    part_file = dst_file.with_name(dst_file.name + ".part")
+    _unlink_quietly(part_file)
     limit = AUTH_DB_COPY_TIMEOUT_S if timeout_s is None else float(timeout_s)
     if limit <= 0:
         limit = 0.05
@@ -243,13 +241,14 @@ def _copy_auth_db(
     try:
         source = sqlite3.connect(uri, uri=True, timeout=min(1.0, limit))
         try:
-            dest = sqlite3.connect(str(dst_file))
+            dest = sqlite3.connect(str(part_file))
             try:
                 source.backup(dest, pages=50, sleep=0.05, progress=_progress)
             finally:
                 dest.close()
         finally:
             source.close()
+        os.replace(part_file, dst_file)
         return None
     except (_CopyDeadline, PermissionError):
         return _PROFILE_LOCKED
@@ -260,6 +259,15 @@ def _copy_auth_db(
         return _copy_failed(src_file, exc)
     except (sqlite3.Error, OSError) as exc:
         return _copy_failed(src_file, exc)
+    finally:
+        _unlink_quietly(part_file)
+
+
+def _unlink_quietly(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _copy_failed(src_file: Path, exc: BaseException) -> str:
@@ -353,10 +361,11 @@ def snapshot_real_profile(
                     str(dst_default),
                     symlinks=False,
                     ignore=shutil.ignore_patterns(*_COPYTREE_IGNORES),
-                    ignore_dangling_symlinks=True,
                     dirs_exist_ok=True,
                 )
             except shutil.Error:
+                # A dangling link or an unreadable file. The rest is copied.
+                # ignore_dangling_symlinks would also skip a good relative link.
                 pass
 
         dst_default = copy_dir / "Default"
