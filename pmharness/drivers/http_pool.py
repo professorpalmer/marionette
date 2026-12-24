@@ -144,6 +144,13 @@ class _PooledResponse(http.client.HTTPResponse):
             self._broken = True
             raise
 
+    def read1(self, n: int = -1) -> bytes:
+        # Python 3.9 does not release fp when read1 gets the last byte.
+        part = super().read1(n)
+        if self.fp is not None and self.length == 0:
+            self._close_conn()
+        return part
+
     def close(self) -> None:
         detach, self._abort_detach = self._abort_detach, None
         if detach is not None:

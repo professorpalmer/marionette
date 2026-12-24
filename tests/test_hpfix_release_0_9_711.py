@@ -119,7 +119,7 @@ def test_a_nested_class_holds_its_bar_and_newline():
 
 
 def _search(tmp_path, query, text, **options):
-    (tmp_path / "a.txt").write_text(text, encoding="utf-8", newline="\n")
+    (tmp_path / "a.txt").write_bytes(text.encode("utf-8"))
     ok, status, rows, _note = _Search(tmp_path)._ripgrep_matching_lines(
         shutil.which("rg"), query, ["a.txt"], SearchOptions(**options))
     assert (ok, status) == (True, "success"), rows
