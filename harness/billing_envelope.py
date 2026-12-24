@@ -53,6 +53,9 @@ def _empty(month: str) -> Dict[str, Any]:
 
 
 def _money(value: Any) -> float:
+    # float(True) is 1.0, and float([]) raises TypeError, which the route does not catch.
+    if isinstance(value, (bool, list, dict)):
+        raise ValueError("the amount must be a number")
     try:
         number = float(value)
     except OverflowError:
