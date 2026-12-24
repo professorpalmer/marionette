@@ -368,6 +368,7 @@ def expand_codebase_mention(
     token: str,
     *,
     task_fallback: str = "",
+    state_dir: Optional[str] = None,
 ) -> str:
     """Resolve @codebase via CodeGraph context with skip/failure honesty.
 
@@ -398,15 +399,15 @@ def expand_codebase_mention(
                 token,
                 reason="CodeGraph index not ready (run codegraph init / wait for indexing)",
             )
-        from .codegraph_inject import index_in_scope
+        from .codegraph_inject import index_in_scope, open_context
 
         if not index_in_scope(repo):
             return format_codebase_mention_skip(
                 token,
                 reason="no CodeGraph index for this workspace (the nearest index covers a parent directory)",
             )
-        cg_slice = cg.codegraph_context(task=task, cwd=repo)
-        if not cg_slice:
+        cg_slice = open_context(task, repo, state_dir)
+        if not cg_slice.strip():
             return format_codebase_mention_skip(
                 token,
                 reason="CodeGraph returned no context for this query",

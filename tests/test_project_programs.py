@@ -296,3 +296,39 @@ def test_the_note_about_the_time_limit_stays_after_a_long_output(session):
     passed, output = verify.run_verify(session.config.repo, _python(code), timeout=2)
     assert not passed and "[output truncated]" in output
     assert output.endswith("timed out after 2 seconds]")
+
+
+class _Pilot:
+    name = "recording-pilot"
+    base_url = "http://localhost:11434/v1"
+
+    def __init__(self):
+        self.seen = ""
+
+    def complete(self, prompt, *, system=None):
+        from pmharness.drivers.openai_compat import DriverResponse
+
+        self.seen += prompt + (system or "")
+        return DriverResponse(text=json.dumps({"say": "ok", "actions": []}), tokens_out=5, latency_ms=1.0)
+
+
+@pytest.mark.parametrize("append_only", ["on", "off"])
+def test_the_codegraph_block_of_a_turn_leaves_out_closed_files(session, monkeypatch, append_only):
+    monkeypatch.setenv("HARNESS_APPEND_ONLY_CONTEXT", append_only)
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_context", lambda task, cwd: CONTEXT)
+    session.pilot = _Pilot()
+    list(session.send("Inspect how openOne works and explain the design"))
+    assert "openOne" in session.pilot.seen and "openTwo" in session.pilot.seen
+    assert "closedOne" not in session.pilot.seen and "SECRET" not in session.pilot.seen
+
+
+def test_a_codebase_mention_leaves_out_closed_files(session, monkeypatch):
+    from harness.mention_context import expand_codebase_mention
+
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_available", lambda: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_ready", lambda repo: True)
+    monkeypatch.setattr("puppetmaster.codegraph.codegraph_context", lambda task, cwd: CONTEXT)
+    block = expand_codebase_mention(session.config.repo, "codebase", state_dir=session.state_dir)
+    assert "openOne" in block and "closedOne" not in block and "SECRET" not in block

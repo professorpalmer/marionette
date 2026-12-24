@@ -9,7 +9,7 @@ verbatim on-disk text.
 """
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 _PM_AUTHORITATIVE = (
     "Use these symbols and files as authoritative starting points. "
@@ -76,6 +76,20 @@ def _normalize_generated_guidance(text: str) -> str:
                 prose.append(line)
     flush_prose()
     return "".join(parts)
+
+
+def open_context(query: str, repo: str, state_dir: Optional[str] = None) -> str:
+    """CodeGraph context for *query*, without the files that the user closed.
+
+    Each way into a prompt uses this one. The index has every file, so its
+    text names closed files and shows their source.
+    """
+    from puppetmaster.codegraph import codegraph_context
+
+    from .privacy_paths import closed_check, drop_closed_codegraph
+
+    text = codegraph_context(task=query, cwd=repo) or ""
+    return drop_closed_codegraph(text, closed_check(repo, state_dir))
 
 
 def wrap_slice(cg_slice: str) -> tuple[str, int]:

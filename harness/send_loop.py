@@ -1635,15 +1635,15 @@ class SendLoopMixin:
             cg_future = wiki_future = None
             _cg_query = ""
             if want_cg:
-                from .codegraph_inject import working_query, wrap_slice
+                from .codegraph_inject import open_context, working_query, wrap_slice
                 _cg_query = working_query(self, user_message)
                 if self._cg_cache_key == _cg_query:
                     cg_section = self._cg_cache_section
                     cg_symbol_count = self._cg_cache_symbols
                 else:
                     try:
-                        from puppetmaster.codegraph import codegraph_context
-                        cg_future = _submit_turn_context(codegraph_context, _cg_query, self.config.repo)
+                        cg_future = _submit_turn_context(
+                            open_context, _cg_query, self.config.repo, getattr(self, "state_dir", None))
                     except Exception:
                         pass
             if want_wiki and self._wiki_cache_key != user_message:
