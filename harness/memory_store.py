@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from .secure_files import keep_unreadable
-from .text_clean import replace_lone_surrogates_in_json
+from .text_clean import replace_lone_surrogates, replace_lone_surrogates_in_json
 
 MEMORY_PATH = Path(os.path.expanduser("~/.pmharness/memory.json"))
 MEMORY_CHAR_LIMIT = 4000
@@ -98,6 +98,7 @@ class MemoryStore:
         origin: str = "",
         workspace: str = "",
     ) -> MemoryEntry:
+        text = replace_lone_surrogates(text)
         normalized_text = text.strip().lower()
         with self._lock:
             entries = self._load()
@@ -121,6 +122,9 @@ class MemoryStore:
             return entry
 
     def remove(self, entry_id: str) -> bool:
+        if not entry_id:
+            # Old entries can have no id. An empty id names none of them.
+            return False
         with self._lock:
             entries = self._load()
             orig_len = len(entries)
@@ -131,9 +135,9 @@ class MemoryStore:
             return False
 
     def update(self, entry_id: str, text: str) -> bool:
-        normalized = text.strip()
-        if not normalized:
-            # Whitespace-only text is a no-op: nothing to save, return False.
+        normalized = replace_lone_surrogates(text.strip())
+        if not normalized or not entry_id:
+            # Whitespace-only text or an empty id is a no-op: nothing to save, return False.
             return False
         with self._lock:
             entries = self._load()

@@ -11,23 +11,42 @@ approved. JSON-backed (rules are short; no need for markdown files).
 
 import json
 import os
-import re
 import time
 import threading
+import unicodedata
 from dataclasses import dataclass, asdict, fields
 from pathlib import Path
 from typing import List, Optional
 
 from .secure_files import keep_unreadable
-from .skill_store import _slug as _filename_slug
-from .text_clean import replace_lone_surrogates_in_json
+from .skill_store import _ascii_words, _digest, _slug as _filename_slug
+from .text_clean import COMMON_PROSE_WORDS, replace_lone_surrogates_in_json
 
 RULES_PATH = Path(os.path.expanduser("~/.pmharness/rules.json"))
 STATES = ("pending", "active", "archived")
 
 
+def _plain(text: str) -> str:
+    """The text without the case and the spacing."""
+    return " ".join(unicodedata.normalize("NFC", text).lower().split())
+
+
 def _slug(text: str) -> str:
-    return _filename_slug(text, fallback="rule")
+    slug = _filename_slug(text, fallback="rule")
+    plain = _plain(text).rstrip(".!")
+    if plain.replace(" ", "-") != _ascii_words(plain):
+        # The slug lost a symbol: "use C++" and "use C#" are two rules.
+        slug = f"{slug}-{_digest(plain)}"
+    return slug
+
+
+def _words(text: str) -> tuple[set[str], set[str]]:
+    """The long words of a rule in any script, and the short ones that can name
+    a thing, such as "C++" and "Go". Words such as "to" and "the" are not in the short ones."""
+    words = set("".join(
+        c if c in "+#" or unicodedata.category(c)[0] in "LMN" else " " for c in _plain(text)).split())
+    short = {word for word in words if len(word.rstrip("+#")) < 3}
+    return words - short, short - (COMMON_PROSE_WORDS - {"go"})
 
 
 @dataclass
@@ -120,12 +139,16 @@ class RuleStore:
         return hit
 
     def exists_similar(self, text: str, threshold: float = 0.6) -> Optional[str]:
-        ctoks = set(re.findall(r"[a-z0-9]{3,}", text.lower()))
-        if not ctoks:
+        plain = _plain(text)
+        if not plain:
             return None
+        ctoks, cshort = _words(text)
         for r in self.list():
-            stoks = set(re.findall(r"[a-z0-9]{3,}", r.text.lower()))
-            if not stoks:
+            if _plain(r.text) == plain:
+                return r.slug
+            stoks, sshort = _words(r.text)
+            if cshort - sshort and sshort - cshort:
+                # Each names another thing: "use C" and "use Go".
                 continue
             inter = len(ctoks & stoks); union = len(ctoks | stoks)
             if union and inter / union >= threshold:

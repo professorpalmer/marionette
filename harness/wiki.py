@@ -188,14 +188,7 @@ def search_hit_snippet(hit):
     """
     if not isinstance(hit, dict):
         return ""
-    raw = (
-        hit.get("snippet")
-        or hit.get("excerpt")
-        or hit.get("description")
-        or hit.get("body")
-        or ""
-    )
-    return str(raw).strip()
+    return _first_text(hit, "snippet", "excerpt", "description", "body").strip()
 
 
 _WINDOW_STOP = frozenset({
