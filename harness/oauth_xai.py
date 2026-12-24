@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
+from pmharness.drivers.http_pool import urlopen_once
 
 XAI_OAUTH_ISSUER = "https://auth.x.ai"
 XAI_OAUTH_DISCOVERY_URL = f"{XAI_OAUTH_ISSUER}/.well-known/openid-configuration"
@@ -39,7 +40,7 @@ def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tupl
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urlopen_once(req, timeout=timeout) as resp:
             status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read().decode("utf-8", "replace")
@@ -62,7 +63,7 @@ def _token_endpoint() -> str:
             XAI_OAUTH_DISCOVERY_URL,
             headers={"Accept": "application/json", "User-Agent": "marionette-oauth/1"},
         )
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with urlopen_once(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         ep = str(data.get("token_endpoint") or "").strip()
         if ep:

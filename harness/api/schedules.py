@@ -8,7 +8,7 @@ import os
 import sqlite3
 from uuid import UUID
 from typing import Any, Dict, List, Optional, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..schedule_core import (
     CronExpr,
@@ -54,7 +54,7 @@ def _next_fire_previews(schedule: Schedule, count: int = 3) -> List[str]:
                     for i in range(count)]
         cron = CronExpr.parse(schedule.cron)
         cur = schedule_wall(schedule, datetime.now())
-    except (ValueError, OverflowError, OSError):  # a time in no year
+    except (ZoneInfoNotFoundError, ValueError, OverflowError, OSError):  # a time in no year
         return []
     out: List[str] = []
     for _ in range(count):

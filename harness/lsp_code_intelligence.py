@@ -476,19 +476,33 @@ def _word_boundary_pattern(symbol: str, *, dollar_in_names: bool = True) -> re.P
     return re.compile(f"(?<!{char}){re.escape(symbol.strip())}(?!{char})")
 
 
+def _closed_files(folder: str, repo: str, state_dir: Optional[str]) -> Callable[[str], bool]:
+    """``closed_check`` for the output of a program that ran in *folder* of *repo*.
+
+    The patterns are relative to the workspace. CodeGraph prints paths that are
+    relative to its index, which can be at either place.
+    """
+    here = closed_check(folder, state_dir)
+    if not repo or os.path.realpath(repo) == os.path.realpath(folder):
+        return here
+    top = closed_check(repo, state_dir)
+    return lambda path: here(path) or top(path) or top(os.path.join(os.path.abspath(folder), path))
+
+
 def _text_scan_references(
     symbol: str,
     root: str,
     *,
     max_results: int = 50,
     state_dir: Optional[str] = None,
+    repo: str = "",
 ) -> list[str]:
     """Fallback reference search: word-boundary scan over text files."""
     if not symbol.strip() or max_results <= 0:
         return []
     from .tool_dispatch import _open_search_text, _text_encoding
 
-    closed = closed_check(root, state_dir)
+    closed = _closed_files(root, repo, state_dir)
     real_root = os.path.realpath(root)
     patterns = {flag: _word_boundary_pattern(symbol, dollar_in_names=flag) for flag in (True, False)}
     skip_dirs = {".git", "node_modules", "results", "build", "dist", "__pycache__", ".venv"}
@@ -523,7 +537,7 @@ def _text_scan_references(
 
 
 def _codegraph_references(
-    symbol: str, root: str, *, timeout_s: float, state_dir: Optional[str] = None,
+    symbol: str, root: str, *, timeout_s: float, state_dir: Optional[str] = None, repo: str = "",
 ) -> tuple[bool, str]:
     """Query CodeGraph for symbol usages; returns (ok, output)."""
     from ._exec import _puppetmaster_cmd
@@ -533,6 +547,7 @@ def _codegraph_references(
         p = subprocess.run(
             cmd,
             cwd=root,
+            env=model_child_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
@@ -543,7 +558,7 @@ def _codegraph_references(
             if "no module named" in output.lower() or p.returncode == 127:
                 return False, "CodeGraph unavailable"
             return False, output[:2000] or f"CodeGraph exit {p.returncode}"
-        output = drop_closed_codegraph(output, closed_check(root, state_dir)).strip()
+        output = drop_closed_codegraph(output, _closed_files(root, repo, state_dir)).strip()
         if not output:
             return False, "CodeGraph returned no matches"
         return True, output[:6000]
@@ -562,6 +577,7 @@ def get_symbol_references(
     timeout_ms: Optional[int] = None,
     max_results: int = 50,
     state_dir: Optional[str] = None,
+    repo: str = "",
 ) -> str:
     """Locate usages of ``symbol`` via CodeGraph when present, else text scan."""
     symbol = (symbol or "").strip()
@@ -576,7 +592,7 @@ def get_symbol_references(
     max_results = max(1, max_results)
 
     chunks: list[str] = [f"References for `{symbol}`:"]
-    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir)
+    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir, repo=repo)
     if cg_ok:
         chunks.append("CodeGraph:")
         chunks.append(cg_out)
@@ -584,7 +600,7 @@ def get_symbol_references(
 
     chunks.append(f"CodeGraph: {cg_out}")
     # One more than the limit tells a cut list from a full one.
-    matches = _text_scan_references(symbol, root, max_results=max_results + 1, state_dir=state_dir)
+    matches = _text_scan_references(symbol, root, max_results=max_results + 1, state_dir=state_dir, repo=repo)
     if matches:
         chunks.append("Text scan:")
         chunks.append("\n".join(matches[:max_results]))
@@ -650,6 +666,7 @@ def get_lsp_report(
     tools: Optional[LspToolAvailability] = None,
     symbol: Optional[str] = None,
     state_dir: Optional[str] = None,
+    repo: str = "",
 ) -> str:
     language = (language or "auto").lower().strip()
     mode = (mode or "diagnostics").lower().strip()
@@ -670,7 +687,7 @@ def get_lsp_report(
     if mode == "references":
         if not (symbol or "").strip():
             return "references mode requires a non-empty symbol."
-        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int, state_dir=state_dir)
+        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int, state_dir=state_dir, repo=repo)
 
     # diagnostics
     chunks: list[str] = []
@@ -686,7 +703,7 @@ def get_lsp_report(
                 cmd = _tool_argv(tools.python_pyright, "--outputjson", ".")
                 rc, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s)
                 parsed = parse_pyright_diagnostics(output)
-                py_diags = _open_files_only(parsed, closed_check(root, state_dir))
+                py_diags = _open_files_only(parsed, _closed_files(root, repo, state_dir))
                 if not parsed and _is_clean_pyright_report(output):
                     chunks.append("  No diagnostics found.")
                 elif not parsed:
@@ -727,7 +744,7 @@ def get_lsp_report(
                 rc, output = _run_command_capture(
                     cmd, cwd=tsc_cwd, timeout_s=timeout_s,
                 )
-                ts_diags = _open_files_only(parse_tsc_diagnostics(output), closed_check(tsc_cwd, state_dir))
+                ts_diags = _open_files_only(parse_tsc_diagnostics(output), _closed_files(tsc_cwd, repo or root, state_dir))
                 if ts_diags:
                     chunks.append(f"  Parsed {len(ts_diags)} diagnostics.")
                     chunks.append("  " + _format_diagnostics(ts_diags).replace("\n", "\n  "))

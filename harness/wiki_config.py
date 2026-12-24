@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 from .secure_files import restrict_to_owner
 from .diag import note as _diag
@@ -126,7 +126,8 @@ def parse_wiki_connection_string(raw: str) -> dict:
     if not text:
         return {"api_base": "", "owner_token": None}
     try:
-        u = urlparse(text)
+        # urlparse takes ";x" off the last part of the path.
+        u = urlsplit(text)
     except Exception:
         return {"api_base": text.rstrip("/"), "owner_token": None}
 

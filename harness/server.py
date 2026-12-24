@@ -3315,7 +3315,10 @@ class Handler(BaseHTTPRequestHandler):
             decoded = data.decode()
         except Exception as e:
             raise json.JSONDecodeError("Unicode decode error", doc="", pos=0) from e
-        return json.loads(decoded or "{}")
+        try:
+            return json.loads(decoded or "{}")
+        except RecursionError as e:
+            raise json.JSONDecodeError("too many nested levels", doc="", pos=0) from e
 
     def _handle_post_json(self, path):
         try:
@@ -3668,6 +3671,8 @@ def _jobs_snapshot() -> list:
 def _pilot_preflight():
     from pmharness.drivers.unavailable import UnavailablePilotDriver
     # The live pilot answers the turn. _session can keep an old driver after a change of the model.
+    if getattr(_pilot, "defer_building", False) is True:
+        return None  # The driver of this session is not made yet.
     live = getattr(_pilot, "pilot", None)
     if isinstance(live, UnavailablePilotDriver):
         return live.chat([]).error

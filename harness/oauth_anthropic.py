@@ -22,6 +22,7 @@ from typing import Any, Dict, Optional
 from .credential_pool import add_oauth_entry, lifetime_seconds
 from .keys import forget_stored_sign_in_token
 from .diag import note as _diag
+from pmharness.drivers.http_pool import urlopen_once
 
 _OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 _OAUTH_TOKEN_URLS = (
@@ -126,7 +127,7 @@ def refresh_anthropic_tokens(refresh_token: str) -> Optional[Dict[str, Any]]:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urlopen_once(req, timeout=20) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             _diag("oauth_anthropic.token_refresh", exc)
@@ -230,7 +231,7 @@ def complete_anthropic_pkce_login(session_id: str, auth_code: str) -> Dict[str, 
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urlopen_once(req, timeout=20) as resp:
                 reply = json.loads(resp.read().decode("utf-8"))
             if isinstance(reply, dict):
                 result = reply

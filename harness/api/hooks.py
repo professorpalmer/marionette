@@ -93,7 +93,8 @@ def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]
 def post_hooks_remove(body: dict) -> tuple[int, JsonPayload]:
     """POST /api/hooks/remove."""
     from .. import hooks as _hk
-    hid = (body.get("id") or "").strip()
+    hid = body.get("id")
+    hid = hid.strip() if isinstance(hid, str) else ""
     if not hid:
         return 400, {"error": "missing hook id"}
     hooks = _hk.get_hooks()

@@ -48,6 +48,14 @@ def normalize_pattern(value: object) -> str:
         raise ValueError("forbidden patterns are workspace-relative")
     if directory and text.rsplit("/", 1)[-1] != "**":
         text += "/**"
+    for part in text.split("/"):
+        body = _fnmatch_body(part)
+        try:
+            re.compile(body)
+        except re.error:
+            body = "(?!)"
+        if "(?!)" in body:  # fnmatch reads "[b-a]" as a set with no letter.
+            raise ValueError("a set such as [b-a] in a forbidden pattern matches no file")
     # The limit applies to the saved form, so a load does not drop it.
     if len(text) > _MAX_PATTERN_LEN:
         raise ValueError("forbidden pattern must be a nonempty path glob")

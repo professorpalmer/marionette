@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .sqlite_journal import open_or_set_aside
 from .tool_output_savings import tokens_avoided
 
 DB_FILENAME = "history_compaction.sqlite"
@@ -775,14 +776,23 @@ def sessions_with_text(state_dir: str) -> list:
 def _commit_connection(state_dir: str):
     path = _db_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5.0)
-    conn.execute("PRAGMA synchronous=FULL")
-    conn.execute(_COMMIT_SCHEMA)
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(compaction_commit)")}
-    for name in ("archive_before_json", "archive_generation_json"):
-        if name not in columns:
-            conn.execute(f"ALTER TABLE compaction_commit ADD COLUMN {name} TEXT")
-    return conn
+
+    def connect():
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        try:
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute(_COMMIT_SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(compaction_commit)")}
+            for name in ("archive_before_json", "archive_generation_json"):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE compaction_commit ADD COLUMN {name} TEXT")
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    # No message can go out while this file cannot open.
+    return open_or_set_aside(path, connect)
 
 
 def _seal_undo(session_id: str, text: str, purpose: str) -> str:

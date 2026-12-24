@@ -321,6 +321,24 @@ def _restore_active(prev_active: Optional[str], svc: SessionServices, diag_key: 
         svc.diag(diag_key, e)
 
 
+def _move_runner(runner: Any, row: Optional[dict], folder: str, svc: SessionServices) -> None:
+    """Point the live runner of a moved session at its new folder. A child
+    session stays in its own worktree."""
+    from ..deferred_attach import is_deferred_placeholder
+    from ..nested_sessions import run_repo
+
+    if run_repo(row):
+        return
+    try:
+        if is_deferred_placeholder(runner):
+            # The build started with the old folder.
+            runner = runner.ensure_ready(timeout=30.0)
+        runner.config.repo = folder
+        runner._checkpoint_store_for_repo()
+    except Exception as e:
+        svc.diag("server.session_relocate_runner", e)
+
+
 def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict]:
     """Move an existing session into a project workspace (no new blank session).
 
@@ -405,7 +423,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             svc.set_codegraph_status("unsupported")
 
     try:
-        svc.attach_view(sid, view_repo=target_repo)
+        _move_runner(svc.attach_view(sid, view_repo=target_repo), before, target_repo, svc)
     except (LeaseExhaustedError, SealLocked) as e:
         svc.sessions.undo_relocate(before)
         _restore_active(prev_active, svc, "server.session_relocate_lease_rollback")

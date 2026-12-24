@@ -87,8 +87,8 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
     )
     if refusal is not None:
         return 200, refusal
-    svc.mcp.save_server(name, server)
     try:
+        svc.mcp.save_server(name, server)
         tools = svc.mcp.start_server(name)
         _fire_tools_changed(svc)
         return 200, {"ok": True, "tools": len(tools)}

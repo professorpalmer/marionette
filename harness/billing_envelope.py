@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 
 _FILENAME = "billing_envelope.json"
 _lock = threading.RLock()
@@ -113,6 +113,7 @@ def save_envelope(data: Dict[str, Any], *, now: Optional[datetime] = None) -> Di
     payload = dict(data)
     payload["month"] = str(payload.get("month") or month_key(now))
     with _lock:
+        keep_unreadable(str(path))
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         restrict_to_owner(str(tmp))

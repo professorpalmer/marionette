@@ -826,6 +826,8 @@ def _run_cancellable_wait(
     stale = [stale_cancel]
 
     def _cancel_requested() -> bool:
+        if live is not None and live.job_stopped():
+            return True
         ev = live.cancel_event() if live is not None else cancel_event
         if ev is None or not ev.is_set():
             if ev is first_cancel:

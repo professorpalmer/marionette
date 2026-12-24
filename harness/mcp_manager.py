@@ -11,6 +11,7 @@ arbitrary user-added entries.
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -280,6 +281,12 @@ class McpManager:
             raise
 
     def save_server(self, name: str, server: dict) -> None:
+        """Raises ``ValueError`` for headers that no request can carry."""
+        headers = server.get("headers")
+        if headers is not None and not (isinstance(headers, dict) and all(
+                isinstance(value, str) and not re.search(r"[\0\r\n]", key + value)
+                for key, value in headers.items())):
+            raise ValueError("each header needs a text value on one line")
         data = {**self._read_config(), "mcpServers": self.load_config()}
         data["mcpServers"][name] = server
         self._write_config(data)

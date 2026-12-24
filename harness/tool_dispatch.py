@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
+from .child_env import model_child_env
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
 from .paths import (
     existing_respelling, is_safe_path, open_regular_file, targets_git_dir, tool_target_path,
@@ -1292,6 +1293,7 @@ class ToolDispatchMixin:
             p = subprocess.run(
                 cmd,
                 cwd=self.config.repo,
+                env=model_child_env(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
@@ -1823,6 +1825,7 @@ class ToolDispatchMixin:
                 tools=tools,
                 symbol=symbol or None,
                 state_dir=getattr(self, "state_dir", None),
+                repo=self.config.repo,
             )
             return True, "success", text
         except Exception as e:

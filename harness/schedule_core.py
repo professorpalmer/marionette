@@ -806,7 +806,7 @@ class Schedule:
             last_run_at=_row_number(row, "last_run_at"),
             last_fire_at=_row_number(row, "last_fire_at"),
             last_status=str(row.get("last_status") or ""),
-            timezone=str(row.get("timezone") or ""),
+            timezone=str(row.get("timezone") or "").strip(),
             revision=_row_number(row, "revision", int),
             delivery_mode=str(row.get("delivery_mode") or ""),
             missed_policy=parse_missed_policy(row.get("missed_policy")),

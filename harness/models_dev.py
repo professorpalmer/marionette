@@ -68,7 +68,9 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
         return _MEM
     disk = _read_disk()
     cached = disk.get("registry") if isinstance(disk.get("registry"), dict) else {}
-    fetched_at = float(disk.get("fetched_at") or 0)
+    fetched_at = disk.get("fetched_at")
+    if not isinstance(fetched_at, (int, float)):
+        fetched_at = 0.0
     if cached and (now - fetched_at) < _CACHE_TTL:
         _MEM = cached
         _MEM_AT = fetched_at

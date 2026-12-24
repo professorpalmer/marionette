@@ -78,6 +78,17 @@ class _BodyBoundary:
         self.recovery = None
         self.continuations = []
         self.fallbacks = []
+        # Fields that the driver can leave out when the server refuses them.
+        self.droppable = ()
+
+    def _without_dropped(self, actual):
+        """The boundary of the same body with no refused fields, or None."""
+        sent, frozen = json.loads(actual), json.loads(self.payload)
+        gone = {name for name in self.droppable if name in frozen and name not in sent}
+        if not gone or sent != {key: value for key, value in frozen.items() if key not in gone}:
+            return None
+        self.fallbacks.append(_BodyBoundary(sent))
+        return self.fallbacks[-1]
 
     def observe(self, data):
         self.attempts += 1
@@ -93,6 +104,10 @@ class _BodyBoundary:
                     if actual == fallback.payload:
                         fallback.observe(data)
                         return
+                fallback = self._without_dropped(actual)
+                if fallback is not None:
+                    fallback.observe(data)
+                    return
                 self.status = 'mismatch'
             elif self.status != 'mismatch':
                 self.status = 'verified'
@@ -173,12 +188,8 @@ def _is_length_continuation(original, candidate, marker):
 
 
 def _allow_refused_field(boundary, driver):
-    """The driver sends a request again without one optional field."""
-    body = json.loads(boundary.payload)
-    for name in ('reasoning', *driver.extra_body):
-        if name in body:
-            boundary.fallbacks.append(_BodyBoundary(
-                {key: value for key, value in body.items() if key != name}))
+    """The driver sends a request again without each optional field that the server refused."""
+    boundary.droppable = ('reasoning', *driver.extra_body)
     return boundary
 
 
@@ -190,6 +201,7 @@ def _without_refused_fields(boundary, selected, driver):
     if kept == body:
         return selected
     fallback = _BodyBoundary(kept)
+    fallback.droppable = selected.droppable
     boundary.fallbacks.append(fallback)
     return fallback
 

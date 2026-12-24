@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .diag import note as _diag
+from .url_safety import redact_userinfo
 
 
 def wiki_allow_private_urls() -> bool:
@@ -388,7 +389,7 @@ class WikiClient:
             return WikiResult(False, error=f"HTTP {e.code}: {e.read().decode('utf-8','replace')[:200]}",
                               status=e.code)
         except Exception as e:
-            return WikiResult(False, error=repr(e))
+            return WikiResult(False, error=redact_userinfo(repr(e)))
 
     def search_pages(self, query: str, *, limit: int = 5) -> list[dict]:
         """Retrieval-only wiki search (GET /wiki/search). No RAG LLM call.
@@ -537,7 +538,7 @@ class WikiClient:
                             summary_lines.append(f"- {title} ({slug}): {desc}")
                     return self._prepend_tier_caveat("\n".join(summary_lines)[:4000])
         except Exception as e:
-            return f"wiki query failed and fallback failed: {repr(e)}"
+            return f"wiki query failed and fallback failed: {redact_userinfo(repr(e))}"
 
         return "wiki query returned empty result"
 
@@ -579,7 +580,7 @@ class WikiClient:
         try:
             manifest = _get("/wiki/manifest.json")
         except Exception as e:
-            return {"nodes": [], "edges": [], "error": f"manifest fetch failed: {repr(e)}"}
+            return {"nodes": [], "edges": [], "error": f"manifest fetch failed: {redact_userinfo(repr(e))}"}
 
         pages = manifest.get("pages", []) if isinstance(manifest, dict) else []
         nodes = []

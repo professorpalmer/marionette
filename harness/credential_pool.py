@@ -573,6 +573,7 @@ def add_api_key(
             if first:
                 with _lock:
                     _move_first(pool, existing)
+                _mirror_pool_token_to_env(provider, pool)
             return existing
     entry = PooledCredential(
         provider=provider,
@@ -587,6 +588,8 @@ def add_api_key(
         pool.add_entry(entry)
         if first:
             _move_first(pool, entry)
+    if first:
+        _mirror_pool_token_to_env(provider, pool)
     return entry
 
 
@@ -1185,13 +1188,11 @@ def _mirror_pool_token_to_env(provider: str, pool: Optional[CredentialPool] = No
         return
     try:
         p = pool if pool is not None else load_pool(provider)
-        now = time.time()
-        for e in p.entries():
-            tok = e.runtime_token
-            if tok and p._healthy(e, now):
-                for env_name in env_names:
-                    os.environ[env_name] = tok
-                return
+        # A worker reads the env. It gets the key that the pilot takes next.
+        entry = p.select(take=False)
+        if entry is not None:
+            for env_name in env_names:
+                os.environ[env_name] = entry.runtime_token
     except Exception as e:
         _diag("credential_pool.mirror_env", e)
 

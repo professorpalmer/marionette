@@ -181,7 +181,8 @@ def _job_in_cost_window(created_at: Any) -> bool:
         stamp = datetime.fromisoformat(str(created_at))
         if stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=timezone.utc)
-        return stamp >= _COST_EPOCH
+        # The job store writes whole seconds: a job of the first second counts.
+        return stamp >= (_COST_EPOCH if stamp.microsecond else _COST_EPOCH.replace(microsecond=0))
     except Exception:
         return True
 

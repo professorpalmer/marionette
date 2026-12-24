@@ -9,6 +9,7 @@ not price stays unpriced, never $0.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Iterable, Iterator, Optional, Tuple
 
 from .accounts import METERED, PLAN
@@ -21,7 +22,12 @@ def _num(value: Any) -> Optional[float]:
         out = float(value)
     except (TypeError, ValueError):
         return None
-    return out if out == out and out >= 0 else None
+    return out if math.isfinite(out) and out >= 0 else None
+
+
+def _count(value: Any) -> int:
+    """A token count. A damaged one counts as none, so the other workers stay."""
+    return int(_num(value) or 0)
 
 
 def _provider_of(model_id: str) -> str:
@@ -33,13 +39,15 @@ def swarm_events(session_id: str, job_reports: Iterable[Tuple[str, dict]]) -> It
     for job_id, report in job_reports:
         actual = (report or {}).get("actual_cost") or {}
         for index, task in enumerate(actual.get("tasks") or ()):
+            if not isinstance(task, dict):
+                continue
             model = str(task.get("model_id") or "unknown")
             plan = str(task.get("billing") or "").lower() == PLAN
             tokens = TokenClasses.split(
-                tokens_in=int(task.get("tokens_in") or 0),
-                tokens_out=int(task.get("tokens_out") or 0),
-                cache_read=int(task.get("cache_read_tokens") or 0),
-                cache_write=int(task.get("cache_write_tokens") or 0),
+                tokens_in=_count(task.get("tokens_in")),
+                tokens_out=_count(task.get("tokens_out")),
+                cache_read=_count(task.get("cache_read_tokens")),
+                cache_write=_count(task.get("cache_write_tokens")),
             )
             marginal = _num(task.get("marginal_cost_usd"))
             if plan:

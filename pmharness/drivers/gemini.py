@@ -4,6 +4,7 @@ from __future__ import annotations
 OpenAI-compatible, so it gets a dedicated driver. stdlib-only.
 """
 
+import io
 import json
 import os
 import re
@@ -13,7 +14,7 @@ from typing import Any, Callable, Optional
 import urllib.request
 import urllib.error
 
-from . import http_pool
+from . import error_classifier, http_pool
 from .base import (
     http_error_excerpt, tool_result_content, DriverResponse, SYSTEM_PROMPT,
     stream_error_text, stream_with_length_continue,
@@ -122,13 +123,16 @@ class GeminiDriver:
         self.extra_headers = dict(extra_headers or {})
         self.thinking_level = thinking_level
         self._sleep = sleep or time.sleep
+        self._pool_entry: tuple | None = None
 
     def _key(self) -> str:
         """Resolve API key: credential pool first, then process env."""
+        self._pool_entry = None
         try:
             from harness.credential_pool import resolve_entry_for_env
-            entry = resolve_entry_for_env(self.api_key_env)
+            entry = resolve_entry_for_env(self.api_key_env, self.model)
             if entry is not None and entry.runtime_token:
+                self._pool_entry = (entry.provider, entry.id)
                 return entry.runtime_token
         except Exception:
             pass
@@ -136,6 +140,45 @@ class GeminiDriver:
         if not key:
             raise RuntimeError(f"missing API key in env var {self.api_key_env}")
         return key
+
+    def _next_key(self, code: int, detail: str) -> str | None:
+        """The next key of the pool after a refusal that is about the key."""
+        if code == 400 and re.search(r"api[ _]key[ _](?:not valid|invalid|expired)", detail, re.I):
+            code = 401  # Google gives 400 for a bad key.
+        if self._pool_entry is None or not error_classifier.key_scoped_failure(code, detail):
+            return None
+        failed = self._pool_entry
+        try:
+            from harness.credential_pool import report_failure
+            if not report_failure(
+                *failed, status_code=code, message=detail, model=self.model,
+                retry_after=error_classifier.parse_retry_after(detail) if code == 429 else None,
+            ):
+                return None
+            return self._key()
+        except Exception:
+            return None
+
+    def _open(self, url: str, data: bytes, headers: dict) -> Any:
+        """Send the request. A refused key gives its place to the next one of
+        the pool, which goes into *headers*. Raises the last ``HTTPError``."""
+        tried = set()
+        while True:
+            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+            try:
+                return http_pool.urlopen(req, timeout=self.timeout)
+            except urllib.error.HTTPError as err:
+                body = err.read()
+
+                def again() -> urllib.error.HTTPError:
+                    return urllib.error.HTTPError(
+                        err.url, err.code, err.msg, err.headers, io.BytesIO(body))
+
+                tried.add(headers["x-goog-api-key"])
+                key = self._next_key(err.code, http_error_excerpt(again(), headers, 500))
+                if not key or key in tried:
+                    raise again() from None
+                headers["x-goog-api-key"] = key
 
     def _headers(self, *, session_id: str | None = None, messages: list | None = None,
                  system: str | None = None) -> dict:
@@ -410,10 +453,9 @@ class GeminiDriver:
         headers = self._headers(messages=body["contents"], system=system)
 
         def _call() -> DriverResponse:
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             t0 = time.time()
             try:
-                with http_pool.urlopen(req, timeout=self.timeout) as resp:
+                with self._open(url, data, headers) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 detail = http_error_excerpt(e, headers, 500)
@@ -487,10 +529,9 @@ class GeminiDriver:
         headers = self._headers(session_id=session_id, messages=messages, system=system)
 
         def _call() -> DriverResponse:
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             t0 = time.time()
             try:
-                with http_pool.urlopen(req, timeout=self.timeout) as resp:
+                with self._open(url, data, headers) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 detail = http_error_excerpt(e, headers, 500)
@@ -641,8 +682,7 @@ class GeminiDriver:
         frame_error = None
 
         try:
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            with http_pool.urlopen(req, timeout=self.timeout) as resp:
+            with self._open(url, data, headers) as resp:
                 for raw_line in resp:
                     line = raw_line.decode("utf-8", "replace").strip()
                     if not line or not line.startswith("data:"):

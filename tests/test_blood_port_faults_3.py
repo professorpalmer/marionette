@@ -1,0 +1,483 @@
+"""Faults of the backend that its port to Blood found in v0.9.744."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+PROXY = "http:/me:word@host:1"
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    folder = tmp_path / "state"
+    folder.mkdir()
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(folder))
+    return folder
+
+
+# -- the password of a damaged proxy address ---------------------------------
+
+
+@pytest.fixture
+def bad_proxy(monkeypatch):
+    for name in ("NO_PROXY", "no_proxy", "http_proxy", "https_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", PROXY)
+    # The opener reads the environment when it is made.
+    import urllib.request
+
+    from pmharness.drivers import http_pool
+
+    monkeypatch.setattr(http_pool, "_redirect_safe_opener", urllib.request.build_opener())
+
+
+@pytest.mark.parametrize("module, start", [
+    ("oauth_xai", "start_xai_device_login"),
+    ("oauth_nous", "start_nous_device_login"),
+    ("oauth_codex", "start_codex_device_login"),
+])
+def test_a_sign_in_error_does_not_show_the_proxy_password(bad_proxy, state, module, start):
+    import importlib
+
+    with pytest.raises(Exception) as err:
+        getattr(importlib.import_module(f"harness.{module}"), start)()
+    assert "word" not in str(err.value) and "proxy" in str(err.value)
+
+
+def test_the_diagnostics_log_hides_the_proxy_password():
+    from harness import diag
+
+    lines = []
+
+    class Logger:
+        warning = info = staticmethod(lambda form, *args: lines.append(form % args))
+
+    old, diag._logger = diag._logger, Logger()
+    try:
+        diag.note("a.place", ValueError(f"proxy URL with no authority: {PROXY!r}"), msg="50% done")
+        diag.note("a.place", msg=f"address {PROXY}")
+    finally:
+        diag._logger = old
+    assert len(lines) == 2 and "50% done" in lines[0]
+    assert "word" not in "".join(lines)
+
+
+def test_a_wiki_error_hides_the_proxy_password(bad_proxy, state, monkeypatch):
+    from harness import wiki
+
+    def fail(*_args, **_kwargs):
+        raise ValueError(f"proxy URL with no authority: {PROXY!r}")
+
+    monkeypatch.setattr(wiki, "_wiki_safe_urlopen", fail)
+    client = wiki.WikiClient(base_url="https://wiki.example.com")
+    texts = [str(client.query("a question")), json.dumps(client.graph())]
+    assert "word" not in "".join(texts), texts
+
+
+# -- closed files and lsp -----------------------------------------------------
+
+
+@pytest.fixture
+def closed_repo(tmp_path, state):
+    repo = tmp_path / "repo"
+    (repo / "secrets").mkdir(parents=True)
+    (repo / "secrets" / "a.py").write_text("token_word = 1\n", encoding="utf-8")
+    (repo / "b.py").write_text("token_word = 2\n", encoding="utf-8")
+    (state / "privacy.json").write_text(
+        json.dumps({"forbidden_patterns": ["secrets/"]}), encoding="utf-8")
+    return repo
+
+
+@pytest.mark.parametrize("folder", ["", "secrets"])
+def test_lsp_references_from_a_closed_folder_give_no_line(closed_repo, state, monkeypatch, folder):
+    from harness import lsp_code_intelligence as lsp
+
+    monkeypatch.setattr(lsp, "_codegraph_references", lambda *_a, **_k: (False, "CodeGraph unavailable"))
+    text = lsp.get_lsp_report(
+        language="auto", mode="references", root=str(closed_repo / folder), symbol="token_word",
+        state_dir=str(state), repo=str(closed_repo), tools=object())
+    assert "token_word = 1" not in text
+    assert ("token_word = 2" in text) == (folder == "")
+
+
+@pytest.mark.parametrize("shown", ["a.py", "secrets/a.py"])
+def test_codegraph_paths_are_closed_from_the_index_or_the_folder(closed_repo, state, monkeypatch, shown):
+    from harness import lsp_code_intelligence as lsp
+
+    seen = {}
+
+    def run(_cmd, **kwargs):
+        seen.update(kwargs)
+        text = f"function    token_word\n  {shown}:1\n  () -> secret_line\n"
+        return subprocess.CompletedProcess([], 0, stdout=text)
+
+    monkeypatch.setenv("HARNESS_TOKEN", "the-token")
+    monkeypatch.setattr(lsp.subprocess, "run", run)
+    ok, text = lsp._codegraph_references(
+        "token_word", str(closed_repo / "secrets"), timeout_s=5, state_dir=str(state), repo=str(closed_repo))
+    assert not ok and "secret_line" not in text
+    assert "HARNESS_TOKEN" not in seen["env"]
+
+
+# -- damaged files ------------------------------------------------------------
+
+
+def test_a_damaged_spending_limit_keeps_a_copy(state):
+    from harness import billing_envelope
+
+    (state / "billing_envelope.json").write_text('{"cap_usd": 25,', encoding="utf-8")
+    billing_envelope.sync_spent(1.0)
+    copies = list(state.glob("billing_envelope.json.unreadable-*"))
+    assert [c.read_text(encoding="utf-8") for c in copies] == ['{"cap_usd": 25,']
+
+
+@pytest.mark.parametrize("active", [5, ["a"], {"a": 1}])
+def test_a_session_file_with_an_odd_active_session_opens(state, active):
+    from harness.sessions import SessionStore
+
+    path = state / "harness_sessions.json"
+    path.write_text(json.dumps({"sessions": None, "active": active}), encoding="utf-8")
+    store = SessionStore(str(path))
+    assert store.active is None and store.rows() == []
+
+
+def test_a_journal_of_zero_bytes_is_put_aside(state):
+    from harness.history_compaction_journal import recover_compaction_commit
+
+    path = state / "history_compaction.sqlite"
+    path.write_bytes(bytes(4096))
+    assert recover_compaction_commit(str(state), "a-session") == "none"
+    assert [p.read_bytes() for p in state.glob("history_compaction.sqlite.unreadable-*")] == [bytes(4096)]
+    assert path.read_bytes().startswith(b"SQLite format 3")
+
+
+# -- settings -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reach", ["a\0b", None, 5, "", "a=b", ["x"]])
+def test_an_odd_provider_name_saves_no_key(reach):
+    from types import SimpleNamespace
+
+    from harness.api.settings import post_settings
+
+    saved = []
+    svc = SimpleNamespace(
+        cfg=SimpleNamespace(reach="openrouter", driver="stub"), get_pilot=lambda: None,
+        set_api_key=lambda *args: saved.append(args))
+    status, body = post_settings({"reach": reach, "api_key": "x"}, svc)
+    assert status == 400 and "reach" in body["error"] and not saved
+
+
+# -- a moved session ----------------------------------------------------------
+
+
+def _runner(folder):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        config=SimpleNamespace(repo=folder), _checkpoint_store_for_repo=lambda: None)
+
+
+def test_the_runner_of_a_moved_session_works_in_the_new_folder(tmp_path):
+    from types import SimpleNamespace
+
+    from harness.api.sessions import _move_runner
+
+    faults = []
+    svc = SimpleNamespace(diag=lambda *args: faults.append(args))
+    runner = _runner("/old")
+    _move_runner(runner, {"id": "a"}, "/new", svc)
+    assert runner.config.repo == "/new"
+
+    child = _runner("/worktree")
+    _move_runner(child, {"id": "b", "nest": {"worktree": str(tmp_path)}}, "/new", svc)
+    assert child.config.repo == "/worktree"
+    assert faults == []
+
+
+def test_a_session_that_is_still_in_build_moves_too():
+    from types import SimpleNamespace
+
+    from harness.api.sessions import _move_runner
+    from harness.deferred_attach import DeferredPilotPlaceholder
+
+    real = _runner("/old")
+    placeholder = DeferredPilotPlaceholder(session_id="a", state_dir="", transcript=[])
+    placeholder.mark_ready(real)
+    _move_runner(placeholder, {"id": "a"}, "/new", SimpleNamespace(diag=lambda *a: pytest.fail(str(a))))
+    assert real.config.repo == "/new"
+
+
+# -- a refused field, a refused key -------------------------------------------
+
+
+def _refusing(monkeypatch, refuse):
+    """A provider that answers *refuse(body, key)*, or a good reply when that is None."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    seen = []
+
+    class Reply(io.BytesIO):
+        status, headers = 200, {}
+
+    def urlopen(req, timeout=None):
+        body, key = json.loads(req.data), req.headers.get("X-goog-api-key")
+        seen.append((body, key))
+        fault = refuse(body, key)
+        if fault:
+            raise urllib.error.HTTPError(req.full_url, fault[0], "bad", {}, io.BytesIO(fault[1].encode()))
+        if key:
+            text = json.dumps({"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]})
+        elif body.get("stream"):
+            text = json.dumps({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+        else:
+            text = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
+        return Reply(f"data: {text}\n\n".encode() if body.get("stream") or "stream" in req.full_url else text.encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return seen
+
+
+FORMS = {
+    "json": lambda name: json.dumps({"error": {"message": f"Unknown parameter: '{name}'.", "param": name}}),
+    "text": lambda name: f'bad request: unknown field "{name}"',
+}
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("name", ["chat", "chat_stream"])
+@pytest.mark.parametrize("refused", [
+    ("thinking", "reasoning_effort"), ("reasoning",), ("reasoning_effort",),
+    ("reasoning", "thinking", "reasoning_effort")])
+def test_each_refused_field_goes_away_in_the_same_turn(monkeypatch, form, name, refused):
+    from harness.request_snapshot import FrozenRequest
+    from pmharness.drivers.openai_compat import OpenAICompatDriver
+
+    monkeypatch.setenv("TEST_KEY", "k")
+    seen = _refusing(monkeypatch, lambda body, _key: next(
+        ((400, FORMS[form](field)) for field in refused if field in body), None))
+    driver = OpenAICompatDriver(
+        "t", "m", "https://openrouter.ai/api/v1", "TEST_KEY", enable_reasoning=True,
+        extra_body={"thinking": {"type": "enabled"}, "reasoning_effort": "max"})
+    for turn in range(2):
+        request = FrozenRequest.capture(
+            getattr(driver, name), [{"role": "user", "content": "hi"}], {}, driver.model)
+        messages, kwargs = request.materialize()
+        if name == "chat_stream":
+            kwargs["on_delta"] = lambda _text: None
+        reply = request.method(messages, **kwargs)
+        assert (reply.error, reply.text) == (None, "ok")
+        assert request.wire_receipt()["wire_status"] == "verified"
+    assert len(seen) == len(refused) + 2
+    kept = {"thinking", "reasoning_effort", "reasoning"} - set(refused)
+    assert kept == {"thinking", "reasoning_effort", "reasoning"} & set(seen[-1][0])
+
+
+@pytest.mark.parametrize("name", ["complete", "chat", "chat_stream"])
+@pytest.mark.parametrize("fault", [
+    (401, "bad key"), (400, '{"error": {"message": "API key not valid. Please pass a valid API key."}}')])
+def test_gemini_takes_the_next_key_after_a_refusal(monkeypatch, state, name, fault):
+    from harness import credential_pool
+    from pmharness.drivers.gemini import GeminiDriver
+
+    credential_pool.add_api_key("opencode-go", "first-key", label="a")
+    credential_pool.add_api_key("opencode-go", "second-key", label="b")
+    seen = _refusing(monkeypatch, lambda _body, key: fault if key == "first-key" else None)
+    driver = GeminiDriver("g", "gemini-3.5-flash", api_key_env="OPENCODE_GO_API_KEY")
+    question = "hi" if name == "complete" else [{"role": "user", "content": "hi"}]
+    for _turn in range(2):
+        reply = getattr(driver, name)(question)
+        assert (reply.error, reply.text) == (None, "ok")
+    assert [key for _body, key in seen] == ["first-key", "second-key", "second-key"]
+
+
+def test_gemini_ends_when_each_key_is_refused(monkeypatch, state):
+    from harness import credential_pool
+    from pmharness.drivers.gemini import GeminiDriver
+
+    for key in ("first-key", "second-key"):
+        credential_pool.add_api_key("opencode-go", key, label=key)
+    seen = _refusing(monkeypatch, lambda _body, _key: (401, "bad key"))
+    reply = GeminiDriver("g", "gemini-3.5-flash", api_key_env="OPENCODE_GO_API_KEY", sleep=lambda _s: None).chat([{"role": "user", "content": "hi"}])
+    assert reply.error == "HTTP 401: bad key" and len(seen) == 2
+
+
+# -- Stop, savings, and small inputs ------------------------------------------
+
+
+def test_the_stop_of_a_foreground_command_ends_that_command(tmp_path):
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from harness.command_jobs import run_live_foreground
+
+    stop, turn = threading.Event(), threading.Event()
+    session = SimpleNamespace(harness_session_id="s", _local_job_cancels={"local-cmd-1": stop})
+    threading.Timer(0.3, stop.set).start()
+    began = time.monotonic()
+    command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    (_output, _code, status), _live = run_live_foreground(
+        session, "local-cmd-1", command=command, cwd=str(tmp_path), timeout=60, cancel_event=turn)
+    assert status == "cancelled" and time.monotonic() - began < 15
+    assert not turn.is_set()
+
+
+def test_a_swarm_of_the_first_second_counts(monkeypatch):
+    from datetime import datetime, timezone
+
+    import harness.server  # noqa: F401  (usage_meters loads through it)
+    from harness.api import usage_meters
+
+    monkeypatch.setattr(usage_meters, "_COST_EPOCH", datetime(2026, 1, 1, 12, 0, 0, 400000, timezone.utc))
+    assert usage_meters._job_in_cost_window("2026-01-01T12:00:00+00:00")
+    assert not usage_meters._job_in_cost_window("2026-01-01T12:00:00.300000+00:00")
+    assert not usage_meters._job_in_cost_window("2026-01-01T11:59:59+00:00")
+
+
+def test_a_worker_gets_the_new_key(monkeypatch, state):
+    from harness import credential_pool, keys
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    credential_pool.add_api_key("anthropic", "old-key-1234567890")
+    keys.set_api_key("anthropic", "new-key-1234567890")
+    assert os.environ["ANTHROPIC_API_KEY"] == "new-key-1234567890"
+    credential_pool._mirror_pool_token_to_env("anthropic")
+    assert os.environ["ANTHROPIC_API_KEY"] == "new-key-1234567890"
+
+
+def test_a_schedule_with_a_zone_of_spaces_has_its_next_times():
+    from harness.api.schedules import _next_fire_previews
+    from harness.schedule_core import Schedule
+
+    row = {"id": "a", "name": "n", "objective": "o", "cron": "0 9 * * *", "timezone": "  ", "enabled": 1}
+    schedule = Schedule.from_row(row)
+    assert schedule.timezone == "" and len(_next_fire_previews(schedule)) == 3
+    schedule.timezone = "  "
+    assert _next_fire_previews(schedule) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no space at the end of a folder name")
+def test_a_delete_takes_a_link_in_a_folder_with_a_space_at_its_end(tmp_path):
+    from types import SimpleNamespace
+
+    from harness.api.files import post_file_delete
+
+    repo, target = tmp_path / "repo", tmp_path / "target"
+    (repo / "parent ").mkdir(parents=True)
+    target.mkdir()
+    link = repo / "parent " / "child"
+    link.symlink_to(target)
+    svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(repo)), sessions=SimpleNamespace(active=""))
+    assert post_file_delete({"path": "parent /child"}, svc)[0] == 200
+    assert not link.is_symlink() and target.is_dir()
+
+
+@pytest.mark.parametrize("value", [5, None, ["a"], True])
+def test_a_path_or_an_id_of_another_type_is_a_bad_request(state, value):
+    from harness.api.hooks import post_hooks_remove
+    from harness.api.workspace import post_workspace_open
+
+    assert post_workspace_open({"path": value}, None)[0] == 400
+    assert post_hooks_remove({"id": value})[0] == 400
+
+
+def test_a_forbidden_pattern_that_matches_no_file_is_refused():
+    from harness.privacy_paths import normalize_pattern
+
+    for bad in ("[b-a]x", "a/[z-a]"):
+        with pytest.raises(ValueError):
+            normalize_pattern(bad)
+    for good in ("[a-b]x", "[!a]*.py", "a[.txt", "(?!)", "secrets/**"):
+        assert normalize_pattern(good) == good
+
+
+def test_a_wiki_address_keeps_its_text():
+    from harness.wiki_config import parse_wiki_connection_string
+
+    first = parse_wiki_connection_string("https://example.org/a;b/c;d/")["api_base"]
+    assert first == parse_wiki_connection_string(first)["api_base"] == "https://example.org/a;b/c;d"
+
+
+def test_one_damaged_worker_leaves_the_others_in_the_ledger():
+    from harness.usage_ledger.swarm import swarm_events
+
+    tasks = [{"tokens_in": "x", "model_id": "a/b"}, "damage", {"tokens_in": float("inf")},
+             {"tokens_in": 7, "tokens_out": 2, "model_id": "a/b"}]
+    rows = list(swarm_events("s", [("job", {"actual_cost": {"tasks": tasks}})]))
+    assert [(row.input_uncached, row.output) for row in rows] == [(0, 0), (0, 0), (7, 2)]
+
+
+@pytest.mark.parametrize("headers", [{"X": None}, 5, {"X": "a\0b"}, {"X": "a\nb"}, ["X"], {"X": 5}])
+def test_an_odd_mcp_header_is_not_saved(headers):
+    from harness.mcp_manager import McpManager
+
+    manager = McpManager.__new__(McpManager)
+    manager._write_config = lambda _data: pytest.fail("it was saved")
+    with pytest.raises(ValueError):
+        manager.save_server("a", {"url": "https://example.com", "headers": headers})
+
+
+def test_a_job_with_no_cached_token_leaves_the_savings_known():
+    from types import SimpleNamespace
+
+    import harness.server  # noqa: F401
+    from harness.api.routing_savings import _sum_job_set_savings_detail
+
+    def job(cached):
+        return [SimpleNamespace(task_id="t", type="verification", payload={
+            "tokens_in": 1000, "tokens_out": 10, "tokens_cached": cached, "model": "own/m"})]
+
+    registry = [SimpleNamespace(id="agentic/own/m", input_per_mtok_usd=2.0, output_per_mtok_usd=4.0)]
+    jobs = {"a": job(500), "b": job(0)}
+    alone = _sum_job_set_savings_detail(["a"], jobs.get, registry)
+    both = _sum_job_set_savings_detail(["a", "b"], jobs.get, registry)
+    assert alone["swarm_cache_savings_basis"] == both["swarm_cache_savings_basis"] == "actual_usage"
+
+
+def test_a_loop_time_that_is_too_large_is_a_bad_request():
+    from harness.session_loop import SessionLoop, SessionLoopError
+
+    for fields in ({"interval_seconds": 10 ** 400}, {"interval_seconds": 5, "until": 10 ** 400}):
+        with pytest.raises(SessionLoopError):
+            SessionLoop().start(mode="interval", prompt="go", **fields)
+
+
+def test_a_worker_role_that_is_no_name_is_a_tool_error():
+    from harness.pilot import PilotAction, PilotError
+
+    with pytest.raises(PilotError, match="roles"):
+        PilotAction(kind="run_swarm", goal="look", roles=["explore", 5]).validate()
+    PilotAction(kind="run_swarm", goal="look", roles=["explore"]).validate()
+
+
+def test_a_nul_in_a_workspace_path_is_another_workspace(tmp_path):
+    from harness.paths import same_workspace_path
+
+    assert not same_workspace_path(str(tmp_path) + "\0", str(tmp_path))
+
+
+def test_a_damaged_time_in_the_model_list_is_an_old_time(state, monkeypatch):
+    from harness import models_dev
+
+    monkeypatch.setattr(models_dev, "_MEM", {})
+    monkeypatch.setattr(models_dev, "_read_disk", lambda: {"fetched_at": "x", "registry": {"a": {}}})
+    assert models_dev._registry(allow_network=False) == {"a": {}}
+
+
+def test_a_body_with_too_many_levels_is_a_bad_request():
+    import io
+    from types import SimpleNamespace
+
+    from harness.server import Handler
+
+    body = b"[" * 100_000
+    request = SimpleNamespace(headers={"Content-Length": str(len(body))}, rfile=io.BytesIO(body))
+    with pytest.raises(json.JSONDecodeError):
+        Handler._read_json(request)

@@ -337,7 +337,7 @@ def same_workspace_path(a: str, b: str) -> bool:
     try:
         if os.path.samefile(a, b):
             return True
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a NUL in the path.
         pass
     try:
         return os.path.normcase(_resolve(a)) == os.path.normcase(_resolve(b))
@@ -398,7 +398,8 @@ def resolve_workspace_entry(repo: str, user_path: str) -> tuple[str, str]:
         # Windows gives the name on the disk: other letters, or another hard link of the file.
         if os.path.basename(found) == name or not rel or is_git_restricted_path(rel):
             return found, rel
-    parent_abs, parent_rel = resolve_workspace_path(repo, parent)
+    # The slash keeps a space at the end of the folder name.
+    parent_abs, parent_rel = resolve_workspace_path(repo, parent + "/")
     return os.path.join(parent_abs, name), f"{parent_rel}/{name}".lstrip("/")
 
 

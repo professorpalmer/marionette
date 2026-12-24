@@ -236,7 +236,8 @@ def _git_branch(repo: str) -> str:
 
 def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPayload]:
     """POST /api/workspace/open."""
-    target_repo = (body.get("path") or "").strip()
+    target_repo = body.get("path")
+    target_repo = target_repo.strip() if isinstance(target_repo, str) else ""
     if not target_repo or not os.path.isdir(target_repo):
         return 400, {"error": "Path is not an existing directory"}
 

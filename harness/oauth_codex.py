@@ -18,6 +18,7 @@ from typing import Any, Dict, Optional
 
 from .credential_pool import add_oauth_entry, lifetime_seconds
 from .diag import note as _diag
+from pmharness.drivers.http_pool import urlopen_once
 
 CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CODEX_OAUTH_ISSUER = "https://auth.openai.com"
@@ -47,7 +48,7 @@ def _http_json(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urlopen_once(req, timeout=timeout) as resp:
             status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read().decode("utf-8", "replace")

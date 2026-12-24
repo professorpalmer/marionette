@@ -88,7 +88,7 @@ class SessionLoop:
         if resolved is LoopMode.INTERVAL:
             try:
                 interval = float(interval_seconds)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SessionLoopError(
                     "interval_requires_seconds",
                     "interval loop requires interval_seconds",
@@ -104,7 +104,7 @@ class SessionLoop:
                 deadline = float(until)
                 if not math.isfinite(deadline):
                     raise ValueError(until)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SessionLoopError(
                     "invalid_until",
                     "until must be a unix timestamp",
@@ -185,7 +185,7 @@ class SessionLoop:
         else:
             try:
                 loop.interval_seconds = float(raw_interval)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 loop.interval_seconds = None
         raw_until = data.get("until")
         if raw_until in (None, ""):
@@ -193,7 +193,7 @@ class SessionLoop:
         else:
             try:
                 loop.until = float(raw_until)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 loop.until = None
         digest = data.get("last_response_digest")
         loop.last_response_digest = (
@@ -201,7 +201,7 @@ class SessionLoop:
         )
         try:
             loop.started_at = float(data.get("started_at") or 0.0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             loop.started_at = 0.0
         raw_fired = data.get("last_fired_at")
         if raw_fired in (None, ""):
@@ -209,7 +209,7 @@ class SessionLoop:
         else:
             try:
                 loop.last_fired_at = float(raw_fired)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 loop.last_fired_at = None
         return loop
 

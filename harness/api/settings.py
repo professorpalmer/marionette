@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Union
 
@@ -146,6 +147,11 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
     cfg = svc.cfg
     pilot = svc.get_pilot()
 
+    reach_to_use = body.get("reach", cfg.reach)
+    # The name goes into the name of an environment variable.
+    if "reach" in body and not (
+            isinstance(reach_to_use, str) and re.fullmatch(r"[A-Za-z0-9][\w.-]*", reach_to_use)):
+        return 400, {"error": "reach must be the name of a provider"}
     requires_rebuild = False
     if "api_key" in body or body.get("clear_api_key") is True:
         requires_rebuild = True
@@ -157,11 +163,13 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
             return 409, {"error": "pilot busy, try again"}
         pilot._busy.release()
 
-    reach_to_use = body.get("reach", cfg.reach)
     if "api_key" in body:
         val = str(body["api_key"]).strip()
         if val:
-            svc.set_api_key(reach_to_use, val)
+            try:
+                svc.set_api_key(reach_to_use, val)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
             svc.rebuild_pilot_and_session()
             from ..auto_registry import sync_agentic_registry_safe
             sync_agentic_registry_safe()

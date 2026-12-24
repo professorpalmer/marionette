@@ -42,6 +42,9 @@ class _Live:
 
     detach_proc = attach_proc
 
+    def job_stopped(self):
+        return False
+
     def timeout(self):
         return 30
 
