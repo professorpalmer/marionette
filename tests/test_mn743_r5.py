@@ -209,6 +209,10 @@ def test_the_clipboard_guard_agrees_with_bash(command, runs):
      "http://h/?next=http%3A%2F%2Fb%2F%3Fa%3D1%26token%3DREDACTED%26z%3D2&k=1"),
     ("http://h/?pwd=a%26b?c=d&x=1", "http://h/?pwd=REDACTED&x=1"),
     ("http://h/?q=what?&b=1", "http://h/?q=what?&b=1"),
+    ("http://h/?next=http%3A%2F%2Fb%2F%3Ftoken%3Dabc%2526secret%26y%3D1",
+     "http://h/?next=http%3A%2F%2Fb%2F%3Ftoken%3DREDACTED%26y%3D1"),
+    ("http://h/?a=http%3A%2F%2Fb%3Fu%3Dhttp%253A%252F%252Fc%253Ftoken%253Dabc%26y%3D1",
+     "http://h/?a=http%3A%2F%2Fb%3Fu%3Dhttp%253A%252F%252Fc%253Ftoken%253DREDACTED%26y%3D1"),
 ])
 def test_a_secret_of_a_nested_address_is_hidden(url, shown):
     from harness.url_safety import sanitize_url_for_display
@@ -232,6 +236,12 @@ def test_a_named_folder_has_no_end_of_the_sentence(end):
     ("bash -c 'ls' pbpaste", False),
     ("cmd /c clip", True),
     ("powershell -NoProfile -Command Get-Clipboard", True),
+    ("powershell Get-Clipboard", True),
+    ("powershell -executionpolicy bypass -command Get-Clipboard", True),
+    ("powershell -File run.ps1 clip", False),
+    ("bash -euo pipefail -c pbpaste", True),
+    ("bash -v -c pbpaste", True),
+    ("bash -euo pipefail run.sh clip", False),
     ("eval pbpaste", True),
     ("function f() { pbpaste; }", True),
     ("function f { pbpaste; }", True),
@@ -273,6 +283,10 @@ def test_a_part_of_a_word_is_no_named_path(text, paths):
 @pytest.mark.parametrize("reason,status", [
     ("killswitch tripped (/tmp/cancelled)", "killswitch"), ("cancelled", "cancelled"),
     ("analysis findings submitted", "ok"),
+    ("REFUSED: /work/cancelled has no .codegraph index", "refused"),
+    ("REFUSED: /work/killswitch has no .codegraph index", "refused"),
+    ("3 rounds in a row ended with an error: request cancelled", "error"),
+    ("stall: 3 steps with no new findings", "idle_ceiling"),
 ])
 def test_the_words_of_a_path_are_no_status(reason, status):
     from harness.schedule_core import status_from_halt_reason
@@ -312,3 +326,49 @@ def test_a_bad_line_of_the_journal_is_skipped(tmp_path):
     (tmp_path / "g.jsonl").write_text(line(created_at=10 ** 400) + line(source=None) + line(id="good"), encoding="utf-8")
     graph = MemoryGraph(SimpleNamespace(list=lambda: []), str(tmp_path / "g.sqlite"))
     assert [edge["id"] for edge in graph._list_edges_locked()] == ["good"]
+
+
+def test_the_browser_of_another_marionette_that_runs_is_not_ended():
+    from harness.browser_reap import parse_posix_ps, reap_targets
+
+    chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/me/.pmharness/browser-profile"
+    rows = parse_posix_ps("\n".join([
+        " 40 1 python -m harness.cli gui", f" 41 40 {chrome}", f" 42 41 {chrome} --type=renderer",
+        " 50 1 python -m harness.cli gui", f" 51 50 {chrome}", f" 52 51 {chrome} --type=renderer",
+        f" 61 1 {chrome}", f" 62 61 {chrome} --type=renderer",
+    ]))
+    assert reap_targets(rows, "/Users/me", "darwin", self_pid=50) == [51, 52, 61, 62]
+
+
+def test_a_review_before_the_first_message_is_no_fault():
+    from harness.api.reviews import post_reviews_apply, post_reviews_dismiss
+
+    svc = SimpleNamespace(get_pilot=lambda: None)
+    code, body = post_reviews_apply({"id": "r1", "decisions": {}}, svc)
+    assert code == 200 and body["ok"] is False
+    assert post_reviews_dismiss({"id": "r1"}, svc) == (200, {"ok": False})
+    assert post_reviews_apply({"id": 5}, svc)[0] == post_reviews_dismiss({"id": ["x"]}, svc)[0] == 400
+
+
+def test_an_endless_score_is_refused():
+    from harness.api.registry import post_registry
+
+    code, _ = post_registry({"models": [{"id": "a", "adapter": "x", "capability_score": float("inf")}]})
+    assert code == 400
+
+
+def test_a_scan_of_a_relative_folder_keeps_the_same_files_closed(tmp_path, monkeypatch):
+    from harness.lsp_code_intelligence import _text_scan_references
+    from harness.privacy_paths import save_forbidden_patterns
+    from harness.tool_dispatch import _walk_searchable_files
+
+    ws, state = tmp_path / "ws", str(tmp_path / "state")
+    (ws / ".venv").mkdir(parents=True)
+    for name in ("keys/a.py", "app.py", ".venv/site.py"):
+        (ws / name).parent.mkdir(exist_ok=True)
+        (ws / name).write_text("foo\n", encoding="utf-8")
+    save_forbidden_patterns(["keys/*"], state)
+    monkeypatch.chdir(tmp_path)
+    for root in ("ws", str(ws)):
+        assert _text_scan_references("foo", root, state_dir=state) == ["app.py:1: foo"]
+    assert [os.path.basename(p) for p in _walk_searchable_files(str(ws), state)] == ["app.py"]

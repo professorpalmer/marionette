@@ -161,7 +161,7 @@ def _file_tool_write_denial(requested_path: str, workspace: str, target_path: st
 
 # Directories that never carry searchable source in the Python fallback.
 _SEARCH_SKIP_DIRS = frozenset({
-    ".git", "node_modules", "results", "build", "dist", "__pycache__",
+    ".git", "node_modules", "results", "build", "dist", "__pycache__", ".venv",
 })
 # Zero-match probes only need to prove existence, not enumerate everything.
 _PROBE_MATCH_CAP = 50

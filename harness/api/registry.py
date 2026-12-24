@@ -40,7 +40,7 @@ def post_registry(body: dict) -> tuple[int, JsonPayload]:
         try:
             score = int(m.get("capability_score", 0))
             score = max(0, min(100, score))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return 400, {"error": "capability_score must be an integer"}
 
         m["id"] = model_id.strip()

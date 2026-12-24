@@ -20,29 +20,41 @@ class ReviewServices:
 JsonPayload = Union[dict, list]
 
 
+def _review_id(body: dict) -> str:
+    value = body.get("id")
+    return value.strip() if isinstance(value, str) else ""
+
+
+_NO_REVIEW = {"ok": False, "applied_files": [], "rejected_hunks": [], "checkpoint_id": None,
+              "message": "This session has no review yet"}
+
+
 def post_reviews_apply(body: dict, svc: ReviewServices) -> tuple[int, JsonPayload]:
     """POST /api/reviews/apply."""
-    review_id = (body.get("id") or "").strip()
+    review_id = _review_id(body)
     decisions = body.get("decisions", {})
     if not review_id:
         return 400, {"error": "Missing review id"}
     scope = body.get("scope", "review")
     if scope not in ("review", "selected"):
         return 400, {"error": "Invalid review scope"}
+    pilot = svc.get_pilot()  # None until the first message of a new session.
+    if pilot is None:
+        return 200, dict(_NO_REVIEW)
     if scope == "selected":
-        res = svc.get_pilot().apply_review(review_id, decisions, scope=scope)
+        res = pilot.apply_review(review_id, decisions, scope=scope)
     else:
-        res = svc.get_pilot().apply_review(review_id, decisions)
+        res = pilot.apply_review(review_id, decisions)
     return 200, res
 
 
 def post_reviews_dismiss(body: dict, svc: ReviewServices) -> tuple[int, JsonPayload]:
     """POST /api/reviews/dismiss."""
-    review_id = (body.get("id") or "").strip()
+    review_id = _review_id(body)
     if not review_id:
         return 400, {"error": "Missing review id"}
-    success = svc.get_pilot().dismiss_review(review_id)
-    return 200, {"ok": success}
+    pilot = svc.get_pilot()
+    return 200, {"ok": bool(pilot and pilot.dismiss_review(review_id))}
 
 
 def get_reviews(svc: ReviewServices) -> tuple[int, List[Any]]:

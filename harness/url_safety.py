@@ -454,15 +454,16 @@ def _redact_query(text: str) -> str:
         done = name.end()
         if _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(urllib.parse.unquote(name.group("name")))):
             # In a value, an encoded "&" is a character. In an encoded address, it ends the value.
-            done = (_QUERY_VALUE_RE if name.group("eq") == "=" else _ENCODED_VALUE_RE).match(text, done).end()
+            # One that is encoded once more than the "=" is a character again.
+            ends = rf"%(?:25){{0,{name.group('eq').count('25')}}}(?:26|23)"
+            value = r"[^&#]*" if name.group("eq") == "=" else rf"(?:(?!{ends})[^&#])*"
+            done = re.compile(value, re.IGNORECASE).match(text, done).end()
             shown.append(_REDACTED)
 
 
 # A name in a query, also in a nested address: "?next=http://b/?token=x", "?next=http%3A%2F%2Fb%2F%3Ftoken%3Dx".
 _QUERY_NAME_RE = re.compile(
     r"(?:[?&#]|%(?:25)*(?:3f|26|23))(?P<name>(?:(?!%(?:25)*(?:3f|26|23|3d))[^=&#?])*)(?P<eq>=|%(?:25)*3d)", re.IGNORECASE)
-_QUERY_VALUE_RE = re.compile(r"[^&#]*")
-_ENCODED_VALUE_RE = re.compile(r"(?:(?!%(?:25)*(?:26|23))[^&#])*", re.IGNORECASE)
 
 
 def _redact_unparsed(url: str) -> str:

@@ -177,7 +177,10 @@ _CLIPBOARD_COMMANDS = frozenset({
 })
 # Their arguments can hold a command line.
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
-_SHELL_VALUED_OPTIONS = frozenset({"-o", "+o", "--rcfile", "--init-file", "-executionpolicy", "-ep", "-version", "-windowstyle"})
+# The options with a value: "bash -euo pipefail -c TEXT", "powershell -ExecutionPolicy Bypass TEXT".
+_SHELL_VALUED_RE = re.compile(r"[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file)")
+_POWERSHELL_VALUED = frozenset({"-executionpolicy", "-ep", "-ex", "-version", "-v", "-windowstyle", "-w",
+                                "-workingdirectory", "-wd", "-inputformat", "-outputformat"})
 _REDIRECT_RE = re.compile(r"(?:&>|[<>](?!\())[<>&|]*[ \t]*")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
@@ -1318,21 +1321,30 @@ def _substitutions(text: str, quoted: bool = False, level: int = 0) -> list[str]
     return found
 
 
-def _shell_script(args: list[str]) -> list[str]:
+def _shell_script(program: str, args: list[str]) -> list[str]:
     """The command text that a shell gets in its arguments: "bash -lc TEXT", "cmd /c TEXT". Not the arguments of a script."""
+    if program == "cmd":
+        return [" ".join(args[i + 1:]) for i, arg in enumerate(args) if arg.lower() in ("/c", "/k")][:1]
+    powershell = program in ("powershell", "pwsh")
     is_value = False
     for i, arg in enumerate(args):
         low = arg.lower()
-        if low in ("/c", "/k", "-command"):
-            return [" ".join(args[i + 1:])]
-        if low.startswith("--command="):
+        if is_value or (low in _POWERSHELL_VALUED if powershell else _SHELL_VALUED_RE.fullmatch(arg)):
+            is_value = not is_value
+        elif powershell:
+            if low in ("-c", "-command"):
+                return [" ".join(args[i + 1:])]
+            if low in ("-f", "-file"):
+                return []
+            if not arg.startswith("-"):
+                return [" ".join(args[i:])]
+        elif low.startswith("--command="):
             return [arg[len("--command="):]]
-        if low == "--command" or re.fullmatch(r"-[a-z]*c[a-z]*", arg):
+        elif low == "--command" or re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):
             # Options can stand between "-c" and the text: "bash -c -l TEXT".
             return [text for text in args[i + 1:] if not text.startswith("-")][:1]
-        if not is_value and not arg.startswith(("-", "+", "/")):
+        elif not arg.startswith(("-", "+")):
             return []
-        is_value = low in _SHELL_VALUED_OPTIONS
     return []
 
 
@@ -1349,7 +1361,7 @@ def is_local_handoff_command(command: str, level: int = 0) -> bool:
         if program.lower() == "eval":
             inner.append(" ".join(args))
         elif program.lower() in _SHELLS:
-            inner += _shell_script(args)
+            inner += _shell_script(program.lower(), args)
     return level < 20 and any(is_local_handoff_command(part, level + 1) for part in inner)  # No real command is that deep.
 
 

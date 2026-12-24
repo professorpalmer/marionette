@@ -500,7 +500,7 @@ def _text_scan_references(
             real_path = os.path.realpath(file_path)
             # Not a pipe (it blocks), not a link out of the folder, not a closed file.
             if (is_database_name(filename) or not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
-                    or closed(file_path)):
+                    or closed(os.path.abspath(file_path))):
                 continue
             pattern = patterns[filename.lower().endswith(_DOLLAR_NAME_SUFFIXES)]
             try:
