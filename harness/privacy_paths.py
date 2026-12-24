@@ -237,16 +237,21 @@ def forbidden_reason(path: str, patterns: Iterable[str]) -> Optional[str]:
     return 'Access denied: "%s" is blocked for security.' % shown
 
 
+def damage_reason(state_dir: Optional[str] = None) -> Optional[str]:
+    """The file with rules that cannot be read, and what to do. None when each file is right."""
+    damaged = next((path for path in _config_files(state_dir) if _saved_items(path) is None), None)
+    return damaged and ("the privacy rules in %s cannot be read, so every file is closed. "
+                        "The user must correct or delete that file." % damaged)
+
+
 def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
     """Deny text for *path*, or for the file a link at *path* points to: a link
     with a harmless name must not open a forbidden file."""
     patterns = load_forbidden_patterns(state_dir)
     reason = _refuse(path, patterns)
     if reason and patterns == [_EVERYTHING]:
-        damaged = next((file for file in _config_files(state_dir) if _saved_items(file) is None), "")
-        if damaged:
-            return ("Access denied: the privacy rules in %s cannot be read, so every file is closed. "
-                    "The user must correct or delete that file." % damaged)
+        damaged = damage_reason(state_dir)
+        return "Access denied: " + damaged if damaged else reason
     return reason
 
 

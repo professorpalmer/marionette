@@ -442,11 +442,25 @@ def _redact_query(text: str) -> str:
         r"((?::|%3a)(?:/|%2f)+)(?:(?!%2f|%3f|%23|%26)[^\s/?#&])*(@|%40)",
         r"\1" + _REDACTED + r"\2", text, flags=re.IGNORECASE)
 
-    def param(match):
-        secret = _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(match.group(1)))
-        return match.group(1) + (_REDACTED if secret else match.group(2))
+    shown: list[str] = []
+    done = 0
+    while True:
+        name = _QUERY_NAME_RE.search(text, done)
+        if name is None:
+            return "".join(shown) + text[done:]
+        shown.append(text[done:name.end()])
+        done = name.end()
+        if _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(urllib.parse.unquote(name.group("name")))):
+            # In a value, an encoded "&" is a character. In an encoded address, it ends the value.
+            done = (_QUERY_VALUE_RE if name.group("eq") == "=" else _ENCODED_VALUE_RE).match(text, done).end()
+            shown.append(_REDACTED)
 
-    return re.sub(r"([?&#][^=&#]*=)([^&#]*)", param, text)
+
+# A name in a query, also in a nested address: "?next=http://b/?token=x", "?next=http%3A%2F%2Fb%2F%3Ftoken%3Dx".
+_QUERY_NAME_RE = re.compile(
+    r"(?:[?&#]|%(?:25)*(?:3f|26|23))(?P<name>(?:(?!%(?:25)*(?:3f|26|23|3d))[^=&#?])*)(?P<eq>=|%(?:25)*3d)", re.IGNORECASE)
+_QUERY_VALUE_RE = re.compile(r"[^&#]*")
+_ENCODED_VALUE_RE = re.compile(r"(?:(?!%(?:25)*(?:26|23))[^&#])*", re.IGNORECASE)
 
 
 def _redact_unparsed(url: str) -> str:

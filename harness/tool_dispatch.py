@@ -770,11 +770,13 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
         except Exception:
             pass
         return
+    from .sqlite_journal import is_database_name
+
     for current, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in _SEARCH_SKIP_DIRS]
         for name in files:
             file_path = os.path.join(current, name)
-            if _forbidden_tool_result(file_path, state_dir):
+            if is_database_name(name) or _forbidden_tool_result(file_path, state_dir):
                 continue
             try:
                 with open(file_path, "rb") as f:

@@ -45,7 +45,7 @@ from .schedule_core import (
     parse_missed_policy,
     validate_recurrence,
 )
-from .sqlite_journal import configure_sqlite_connection, host_scoped_state_path
+from .sqlite_journal import configure_sqlite_connection, host_scoped_state_path, open_or_set_aside
 
 DEFAULT_LEASE_SECONDS = 3600
 # Headroom beyond an explicit run ceiling so a short max_seconds cannot shrink
@@ -198,13 +198,20 @@ class ScheduleStore:
             self.path = default_db_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        open_or_set_aside(self.path, self._connect)
+
+    def _connect(self) -> None:
         self._conn = sqlite3.connect(
             str(self.path), timeout=30.0, check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            configure_sqlite_connection(self._conn, self.path)
-            self._init_db()
+        try:
+            with self._lock:
+                configure_sqlite_connection(self._conn, self.path)
+                self._init_db()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def _init_db(self) -> None:
         self._conn.execute(

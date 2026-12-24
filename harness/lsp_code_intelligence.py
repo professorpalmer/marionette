@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable, Optional
 from .child_env import model_child_env
 from .paths import is_safe_path
 from .privacy_paths import closed_check, drop_closed_codegraph
+from .sqlite_journal import is_database_name
 
 # Bounded workspace search: enough for layouts like webapp/ or packages/foo/,
 # without crawling into dependency trees.
@@ -496,7 +497,7 @@ def _text_scan_references(
             file_path = os.path.join(dir_root, filename)
             real_path = os.path.realpath(file_path)
             # Not a pipe (it blocks), not a link out of the folder, not a closed file.
-            if (not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
+            if (is_database_name(filename) or not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
                     or closed(file_path)):
                 continue
             pattern = patterns[filename.lower().endswith(_DOLLAR_NAME_SUFFIXES)]

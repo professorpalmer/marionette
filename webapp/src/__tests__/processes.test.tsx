@@ -194,6 +194,8 @@ describe("ProcessesPane", () => {
     act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
     render(<ProcessesPane sessionId="s1" />);
     await waitFor(() => expect(screen.getByTestId("process-status")).toHaveTextContent("Failed · exit 3"));
+    // The list knows the state before the first read of the output comes.
+    await waitFor(() => expect(screen.getByTestId("process-output")).toHaveTextContent("boom"));
     const calls = transport.getJSONSoft.mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(3000); });
     expect(transport.getJSONSoft.mock.calls.length).toBe(calls);

@@ -424,6 +424,12 @@ class _OpenAIChatSseAccumulator:
                     self.on_reasoning_delta(piece)
 
         content_delta = delta.get("content") or ""
+        if isinstance(content_delta, list):  # Parts, as in a request: [{"type": "text", "text": "..."}]
+            content_delta = "".join(
+                part["text"] for part in content_delta
+                if isinstance(part, dict) and isinstance(part.get("text"), str))
+        elif not isinstance(content_delta, str):
+            content_delta = str(content_delta)
         if content_delta:
             piece = absorb_stream_snapshot(self.full_text, content_delta)
             self.stream_started = True

@@ -140,13 +140,16 @@ def _unquoted(word: str) -> str:
     return re.sub(r"""\$'((?:[^'\\]|\\.)*)'|'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)""", one, word)
 
 
-def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
-    """The index after the here-document bodies that begin at the line ``start``. A body with no end is no body."""
+def _after_heredocs(command: str, start: int, waiting: List[tuple], bodies: Optional[List[str]] = None) -> int:
+    """The index after the here-document bodies that begin at the line ``start``. A body with no end is no body.
+    `bodies` gets each body in which the shell expands: <<EOF, not <<'EOF'."""
     for tabs, word in waiting:
         end = re.compile(r"^%s%s$" % ("\t*" if tabs else "", re.escape(_unquoted(word))), re.M)
         found = end.search(command, start)
         if found is None:
             break
+        if bodies is not None and _unquoted(word) == word:
+            bodies.append(command[start:found.start()])
         start = min(found.end() + 1, len(command))
     return start
 
@@ -259,12 +262,12 @@ def _item_end(text: str, i: int, quoted: bool = False, level: int = 0) -> int:
     return i
 
 
-def _split(command: str) -> List[tuple]:
+def _split(command: str, bodies: Optional[List[str]] = None) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
     |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
     separators. A comment (# at the start of a word) runs to the line end and is not a command. A command
     substitution ($(...) or `...`) stays inside the command that holds it. The body of a here-document is input, not
-    a command."""
+    a command: `bodies` gets those in which the shell expands."""
     out: List[tuple] = []
     part: List[str] = []  # Characters, and whole quoted or escaped items: an escaped space or ">" is no space or ">".
     before = ""
@@ -303,7 +306,7 @@ def _split(command: str) -> List[tuple]:
             out.append((before, "".join(part)))
             part, before = [], sep
             if ch == "\n" and waiting:
-                i = _after_heredocs(command, i + 1, waiting) - 1
+                i = _after_heredocs(command, i + 1, waiting, bodies) - 1
                 waiting = []
         else:
             part.append(ch)

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .memory_store import MemoryEntry, MemoryStore
-from .sqlite_journal import configure_sqlite_connection, host_scoped_state_path
+from .sqlite_journal import configure_sqlite_connection, host_scoped_state_path, open_or_set_aside
 
 DEFAULT_SQLITE_PATH = Path(os.path.expanduser("~/.pmharness/memory_graph.sqlite"))
 DEFAULT_JOURNAL_PATH = Path(os.path.expanduser("~/.pmharness/memory_graph.jsonl"))
@@ -98,13 +98,22 @@ class MemoryGraph:
         self._lock = threading.Lock()
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+        open_or_set_aside(self.sqlite_path, self._connect)
+        with self._lock:
+            self._restore_edges()
+
+    def _connect(self) -> None:
         self._conn = sqlite3.connect(
             str(self.sqlite_path), timeout=30.0, check_same_thread=False,
         )
         self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            configure_sqlite_connection(self._conn, self.sqlite_path)
-            self._init_db()
+        try:
+            with self._lock:
+                configure_sqlite_connection(self._conn, self.sqlite_path)
+                self._init_db()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def _init_db(self) -> None:
         self._conn.execute(
@@ -136,6 +145,21 @@ class MemoryGraph:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target)"
         )
+        self._conn.commit()
+
+    def _restore_edges(self) -> None:
+        """Give an empty database the edges of the journal, after a damaged one was set aside (caller holds lock)."""
+        if self._conn.execute("SELECT 1 FROM edges LIMIT 1").fetchone() or not self.journal_path.is_file():
+            return
+        with open(self.journal_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    edge = json.loads(line)["edge"]
+                    row = [str(edge[key]) for key in ("id", "source", "target", "rel")] + [float(edge["created_at"])]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO edges (id, source, target, rel, created_at) VALUES (?, ?, ?, ?, ?)", row)
         self._conn.commit()
 
     def _append_journal(self, record: Dict[str, Any]) -> None:

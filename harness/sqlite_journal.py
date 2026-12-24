@@ -12,11 +12,13 @@ so concurrent machines do not share one WAL set.
 """
 
 import os
+import re
 import socket
 import sqlite3
 import sys
+import time
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Callable, Optional, TypeVar, Union
 
 PathLike = Union[str, Path]
 StatfsFn = Callable[[str], bool]
@@ -161,6 +163,43 @@ def configure_sqlite_connection(
     conn.execute(f"PRAGMA journal_mode={mode}")
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     return mode
+
+
+_DATABASE_NAME = re.compile(r"\.(?:db|sqlite|s3db)\d?(?:-(?:wal|shm|journal))?$", re.IGNORECASE)
+_Opened = TypeVar("_Opened")
+
+
+def is_database_name(name: str) -> bool:
+    """True for a file that a scan of a folder must not open. On macOS and
+    Linux, the close of any handle drops each lock that this process has on the
+    file, and then another process can write into an open transaction."""
+    return _DATABASE_NAME.search(name) is not None
+
+
+def open_or_set_aside(path: PathLike, connect: Callable[[], _Opened]) -> _Opened:
+    """*connect()*. When the file at *path* is damaged, it stays beside the new one as ``<name>.unreadable-<time>``."""
+    path = os.fspath(path)
+
+    def identity() -> Optional[tuple]:
+        try:
+            found = os.stat(path)
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino
+
+    before = identity()
+    try:
+        return connect()
+    except sqlite3.DatabaseError as exc:
+        if "not a database" not in str(exc) and "malformed" not in str(exc):
+            raise
+        # Another process can have done it already.
+        if before is not None and identity() == before:
+            aside = f"{path}.unreadable-{time.time_ns()}"
+            for end in ("-shm", "-wal", "-journal", ""):
+                if os.path.exists(path + end):
+                    os.replace(path + end, aside + end)
+        return connect()
 
 
 def _hostname_token() -> str:

@@ -4201,9 +4201,20 @@ def dispatch_local_action(
             secret_free_command_preview,
             start_background_run_command,
         )
+        from harness import task_container
         from harness._exec import _puppetmaster_cmd
 
-        indexing_command = codegraph_index_runtime_command(
+        # A background job runs on this machine. A command of the task belongs in its container.
+        in_container = task_container.active()
+        if in_container and is_background_run_command(act):
+            error_msg = ("background=true does not work in this task container. Start the command with "
+                         "nohup <command> > /tmp/out.log 2>&1 & and read the log.")
+            yield ConvEvent("action_result", {
+                "id": aid, "error": error_msg, "kind": "run_command", "command": command, "status": "error",
+            })
+            session._append_action_result(act, aid, f"(run_command {aid} NOT RUN: {error_msg})", is_native, ok=False)
+            return
+        indexing_command = None if in_container else codegraph_index_runtime_command(
             command,
             _puppetmaster_cmd("codegraph", for_shell=True),
         )

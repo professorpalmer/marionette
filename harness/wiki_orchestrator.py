@@ -151,9 +151,9 @@ def prepare_pages(
     for p in raw_pages[:max_pages]:
         if not isinstance(p, dict):
             continue
-        kind = (p.get("kind") or "").strip().lower()
-        title = (p.get("title") or "").strip()
-        body = (p.get("body") or "").strip()
+        kind, title, body = (
+            value.strip() if isinstance(value, str) else "" for value in map(p.get, ("kind", "title", "body")))
+        kind = kind.lower()
         if kind not in _VALID_KINDS or not title or not body:
             continue
         slug = _slugify(title)

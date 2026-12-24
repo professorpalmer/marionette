@@ -34,6 +34,7 @@ Timezone / DST:
 import calendar
 import hashlib
 import math
+import re
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -726,7 +727,7 @@ def status_from_halt_reason(reason: str) -> str:
         return "time_ceiling"
     if "swarm ceiling" in low or ("swarm" in low and "ceiling" in low):
         return "swarm_ceiling"
-    if "idle" in low or "stall" in low:
+    if re.search(r"\b(?:idle|stall)", low):
         return "idle_ceiling"
     if "turn" in low and "ceiling" in low:
         return "turn_ceiling"

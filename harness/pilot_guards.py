@@ -50,8 +50,9 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .command_hints import _GIT_VALUED_OPTIONS, _command_text, _words as _program_words
-from .exec_report import _HEREDOC, _after_heredocs, _item_end, _segments, _tokens, _unquoted
+from .command_hints import _GIT_VALUED_OPTIONS, _command_text, _without_cases, _words as _program_words
+from .sqlite_journal import is_database_name
+from .exec_report import _arithmetic_end, _item_end, _split, _tokens
 from .task_profile import is_conversational_followup
 
 # Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
@@ -621,7 +622,7 @@ def workspace_source_stats(repo_path: str) -> tuple[int, int]:
             for name in filenames:
                 path = os.path.join(dirpath, name)
                 ext = os.path.splitext(name)[1].lower()
-                if ext in _TINY_BINARY_EXTENSIONS:
+                if ext in _TINY_BINARY_EXTENSIONS or is_database_name(name):
                     continue
                 # An open of a named pipe waits for a writer, for ever.
                 if not os.path.isfile(path):
@@ -1283,7 +1284,8 @@ def _without_redirects(text: str) -> str:
         if redirect:
             kept[:] = [re.sub(r"(?<!\S)\d+$", "", "".join(kept)), " "]  # The 2 of "2>".
             end = redirect.end()
-            while end < len(text) and not text[end].isspace() and text[end] not in "<>":
+            while end < len(text) and not text[end].isspace() and (
+                    text[end] not in "<>" or text.startswith(("<(", ">("), end)):
                 end = max(end + 1, _item_end(text, end))
         i = end
     return "".join(kept).strip()
@@ -1291,42 +1293,36 @@ def _without_redirects(text: str) -> str:
 
 def _command_texts(command: str) -> list[str]:
     """The text of each simple command, without its redirects: ">a.txt ls" and "ls>a.txt" are ls."""
-    return [_without_redirects(_command_text(text)) for text in _segments(command)]
+    return [_without_redirects(_command_text(text)) for text in _without_cases(command) if text.strip()]
 
 
-def _substitutions(text: str, body: bool = False, level: int = 0) -> list[str]:
-    """The inside of each `...`, $(...) and <(...) that the shell runs. In the *body* of a here-document quotes are text."""
+def _substitutions(text: str, quoted: bool = False, level: int = 0) -> list[str]:
+    """The inside of each `...`, $(...) and <(...) that the shell runs. In *quoted* text, such as a here-document,
+    a quote is a plain character."""
     found: list[str] = []
-    quoted = body
+    in_quotes = quoted
     i = 0
     while i < len(text):
-        if text[i] == '"' and not body:
-            quoted, i = not quoted, i + 1
+        if text[i] == '"':
+            in_quotes, i = quoted or not in_quotes, i + 1
             continue
-        end = _item_end(text, i, quoted)
-        if text.startswith("${", i):  # Its default can hold one: ${x:-$(pbpaste)}.
-            found += _substitutions(text[i + 2:end - 1], True, level + 1) if level < 20 else []
+        end = _item_end(text, i, in_quotes)
+        arithmetic = _arithmetic_end(text, i + 3) if text.startswith("$((", i) else 0
+        if arithmetic or text.startswith("${", i):  # They can hold one: ${x:-$(pbpaste)}.
+            inner = text[i + (3 if arithmetic else 2):end - (2 if arithmetic else 1)]
+            found += _substitutions(inner, in_quotes or bool(arithmetic), level + 1) if level < 20 else []
         elif end > i and text[i] in "`$<>" and text[i:i + 2] != "$'":
             found.append(text[i + (1 if text[i] == "`" else 2):end - 1])
         i = max(i + 1, end)
     return found
 
 
-def _here_document_bodies(command: str) -> list[str]:
-    """The bodies in which the shell runs a substitution: <<EOF, not <<'EOF'."""
-    bodies = []
-    for here in _HEREDOC.finditer(command):
-        start = command.find("\n", here.end()) + 1
-        if start and _unquoted(here[2]) == here[2]:
-            bodies.append(command[start:_after_heredocs(command, start, [here.groups()])])
-    return bodies
-
-
 def is_local_handoff_command(command: str, level: int = 0) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
     command = _shell_text(command)
-    inner = [part for text in _segments(command) for part in _substitutions(text)]
-    inner += [part for text in _here_document_bodies(command) for part in _substitutions(text, body=True)]
+    bodies: list[str] = []
+    inner = [part for _, text in _split(command, bodies) for part in _substitutions(text)]
+    inner += [part for text in bodies for part in _substitutions(text, quoted=True)]
     for text in _command_texts(command):
         program, *args = _program_words(text) or [""]
         if program.lower() in _CLIPBOARD_COMMANDS:

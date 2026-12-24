@@ -51,7 +51,7 @@ def extract_named_paths(text: str) -> List[str]:
     found: List[str] = []
     seen = set()
     for match in _ABS_PATH_RE.finditer(text or ""):
-        raw = match.group(0).rstrip(".,;:)")
+        raw = match.group(0).rstrip(".,;:!?)]}>\"'`*")
         key = raw
         if key in seen:
             continue

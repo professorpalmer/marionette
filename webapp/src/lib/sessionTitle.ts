@@ -29,8 +29,7 @@ export function displaySessionListTitle(title: string | undefined | null, userTi
  * sidebar shows the new title.
  */
 export function refreshSessionRowsAfterFirstSend(delayMs = 1500): void {
-  // The page of this call, not of the later one: a test page can be gone by then.
-  const page = window;
-  const changed = new Event(SESSIONS_CHANGED_EVENT);
-  page.setTimeout(() => page.dispatchEvent(changed), delayMs);
+  // The page of this call, not of the later one: a test page can be gone by then, with its functions.
+  const announce = window.dispatchEvent.bind(window, new Event(SESSIONS_CHANGED_EVENT));
+  window.setTimeout(announce, delayMs);
 }
