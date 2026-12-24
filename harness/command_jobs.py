@@ -21,7 +21,7 @@ import subprocess
 import threading
 from typing import Any, Dict, Optional
 
-from harness.api.redaction import redact_secret_text
+from harness.api.redaction import redact_key_shapes, redact_secret_text
 from harness.context_budget import hidden_error_lines
 from harness.job_scoping import ACCOUNTING_SCOPE_MARIONETTE
 
@@ -984,8 +984,7 @@ def _bound_or_spill_output(
     text = output if isinstance(output, str) else str(output or "")
     meta = spill_oversized_command_output(session, f"{job_id}-stdout", text)
     if len(text) <= _INLINE_OUTPUT_CAP:
-        # The job row is stored, so it holds no credential either.
-        return redact_secret_text(text), meta
+        return redact_key_shapes(text), meta
     if meta.get("spill_uri") or meta.get("spill_path"):
         return meta["output_preview"], meta
     # Nothing durable to point at: keep a hard-capped head+tail excerpt only.

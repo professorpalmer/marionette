@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import shutil
+import socket
 import threading
 from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
@@ -848,14 +849,28 @@ def _is_metadata_host(host: str) -> bool:
     if folded in METADATA_HOSTS or folded in METADATA_IPS:
         return True
     try:
-        return _ip_is_metadata(ipaddress.ip_address(folded))
+        return _ip_is_metadata(_ip_address(folded))
     except ValueError:
         return False
 
 
+def _ip_address(host: str) -> Any:
+    """The address of a literal host, or ValueError.
+
+    The system resolver also takes the old forms ``2852039166``,
+    ``0xa9fea9fe`` and ``127.1``.
+    """
+    if re.fullmatch(r"\d[0-9a-fA-FxX.]*", host):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            pass
+    return ipaddress.ip_address(host)
+
+
 def _ip_kind(host: str) -> str:
     try:
-        ip = ipaddress.ip_address(host)
+        ip = _ip_address(host)
     except ValueError:
         if host.lower().rstrip(".") in LOOPBACK_NAMES:
             return "loopback"
@@ -863,7 +878,7 @@ def _ip_kind(host: str) -> str:
     # First: an IPv6 form can carry a metadata address and look private.
     if _ip_is_metadata(ip):
         return "metadata"
-    ip = getattr(ip, "ipv4_mapped", None) or ip
+    ip = getattr(ip, "ipv4_mapped", None) or getattr(ip, "sixtofour", None) or ip
     if ip.is_loopback:
         return "loopback"
     if ip.is_unspecified or ip.is_multicast or ip.is_reserved:

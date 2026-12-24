@@ -63,9 +63,14 @@ def _words(segment: str) -> list[str]:
             words = words[1:]
         elif head in _WRAPPERS:
             words = _skip_wrapper(head, words)
-        # "command -v grep" only looks for grep.
-        elif head in ("command", "nohup") and words[1:] and not words[1].startswith("-"):
-            words = words[1:]
+        elif head in ("command", "nohup"):
+            rest = words[1:]
+            while rest and rest[0].startswith("-") and "v" not in rest[0].lower():
+                rest = rest[1:]
+            # "command -v grep" only looks for grep.
+            if not rest or rest[0].startswith("-"):
+                return [head, *words[1:]]
+            words = rest
         else:
             return [head, *words[1:]]
     return []
@@ -99,6 +104,8 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
     args = words[1:]
     while args and args[0].startswith("-"):
         args = args[2 if args[0] in _GIT_VALUED_OPTIONS else 1:]
+    if "--" in args:
+        args = args[:args.index("--")]
     return bool(args) and (args[0] in _GIT_ANSWERS or (
         args[0] in _GIT_QUIET_ANSWERS and not {"-q", "--quiet", "--exit-code"}.isdisjoint(args)
     ))
@@ -165,7 +172,7 @@ def _hint_not_recognized(command: str, output: str) -> Optional[str]:
     if not match:
         return None
     missing = match.group(1)
-    equivalent = _CMD_EQUIVALENTS.get(missing.lower())
+    equivalent = _CMD_EQUIVALENTS.get(_program_name(missing).lower())
     if equivalent:
         return f"This shell is Windows cmd.exe, which has no `{missing}`. Use {equivalent}."
     return (

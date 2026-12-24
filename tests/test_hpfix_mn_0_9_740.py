@@ -15,7 +15,7 @@ from harness.command_hints import command_failure_hint, is_informational_exit
 from harness.command_jobs import _bound_or_spill_output, _bounded_preview
 from harness.context_budget import generate_preview, hidden_error_lines
 from harness.diffreview import parse_unified_diff, reconstruct_diff
-from harness.local_models import _ip_kind
+from harness.local_models import _ip_kind, _is_metadata_host
 from harness.tool_dispatch import _recoverable_command_output
 from pmharness.drivers import http_pool
 
@@ -214,6 +214,31 @@ def test_marks_move_with_their_lines():
         "1": "external", "2": "agent", "3": "agent", "4": "agent",
     }
     assert _update_line_authorship("a\r\nb\r\n", "a\nb\n", "external", {"2": "agent"}) == {"2": "agent"}
+    same = {str(n + 1): "agent" for n in range(300)}
+    moved = _update_line_authorship("x\n" * 300, "x\n" * 9 + "y\n" + "x\n" * 290 + "z\n", "external", same)
+    assert [n for n, mark in moved.items() if mark == "external"] == ["10", "301"]
+
+
+def test_the_owner_of_a_hunk_is_the_owner_of_its_changed_lines(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    for text, mark in (
+        (before.replace(b"l5\n", b"X\n"), tracker.fs_notify), (before, tracker.fs_notify),
+        (before.replace(b"l6\n", b""), tracker.record_agent_write),
+    ):
+        (repo / "a.txt").write_bytes(text)
+        mark("a.txt")
+    assert _hunks(tracker)["a.txt"][0]["source"] == "agent"
+
+
+@pytest.mark.parametrize("header, path", [
+    ("a/my file.txt b/my file.txt", "my file.txt"), ("a/x b/x b/x b/x", "x b/x"),
+    ('"a/\\303\\251 \\"q\\".txt" "b/\\303\\251 \\"q\\".txt"', '\u00e9 "q".txt'),
+    ("a/old name b/new name", "new name"), ('a/old "b/\\303\\251"', "\u00e9"),
+])
+def test_the_path_of_a_binary_file(header, path):
+    diff = f"diff --git {header}\nindex 1..2 100644\nBinary files differ\n"
+    assert [f["path"] for f in parse_unified_diff(diff)] == [path]
 
 
 # -- checkpoints --------------------------------------------------------------
@@ -245,6 +270,7 @@ def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
     assert command_failure_hint("diff a.txt b.txt", 1, text) is None
     assert "where foo" in command_failure_hint("python run.py", 1, text)
     assert "findstr" in command_failure_hint("type a | grep x", 1, text.replace("foo", "grep"))
+    assert "findstr" in command_failure_hint("grep.exe x a", 1, text.replace("foo", "grep.exe"))
 
 
 @pytest.mark.parametrize("command, answer", [
@@ -254,7 +280,8 @@ def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
     ("grep x f # none; make", True), ("git -C sub diff --quiet", True), ("git rev-parse -q --verify x", True),
     ("git grep x", True), ("command grep x f", True),
     ("git pull --quiet", False), ("git commit -q -m diff", False), ("git diff", False), ("git", False),
-    ("command -v grep", False), ("grep x f; make", False), ("env", False), ("", False),
+    ("command -p grep x f", True), ("command -- grep x f", True), ("nohup -- grep x f", True),
+    ("command -pv grep", False), ("git diff -- --quiet", False), ("command -v grep", False), ("grep x f; make", False), ("env", False), ("", False),
 ])
 def test_exit_one_that_is_an_answer(command, answer):
     assert is_informational_exit(command, 1) is answer
@@ -292,6 +319,13 @@ def test_output_that_is_not_saved_has_no_secret():
     assert secret not in shown
     assert secret not in _bound_or_spill_output(types.SimpleNamespace(), "j", f"key {secret}\n")[0]
     assert secret not in _recoverable_command_output(types.SimpleNamespace(), f"{secret}\n" + "x\n" * 40000)[0]
+    assert secret not in _recoverable_command_output(types.SimpleNamespace(), f"key {secret}\n")[0]
+
+
+def test_command_output_keeps_source_code():
+    code = "password = get_password()\nif token == other:\nclass='sk-folding-cube-loader'\nbearer {token}\n"
+    assert _recoverable_command_output(types.SimpleNamespace(), code)[0] == code
+    assert _bound_or_spill_output(types.SimpleNamespace(), "j", code)[0] == code
 
 
 # -- network ------------------------------------------------------------------
@@ -337,4 +371,9 @@ def test_ipv4_address_in_ipv6_form():
     assert _ip_kind("2002:a9fe:a9fe::") == "metadata"
     assert _ip_kind("64:ff9b::a9fe:a9fe") == "metadata"
     assert _ip_kind("::ffff:100.64.0.1") == "lan"
+    for old_form in ("2852039166", "0xa9fea9fe", "169.254.43518"):
+        assert _ip_kind(old_form) == "metadata" and _is_metadata_host(old_form)
+    assert _ip_kind("127.1") == "loopback"
+    assert _ip_kind("1.example") == "name"
+    assert _ip_kind("2002:808:808::") == "public"
     assert _ip_kind("::ffff:8.8.8.8") == "public"

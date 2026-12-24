@@ -60,7 +60,7 @@ def _hunk_kind(hunk: dict[str, Any]) -> HunkKind:
     return "modified"
 
 
-def _hunk_new_line_numbers(hunk: dict[str, Any]) -> list[int]:
+def _hunk_added_line_numbers(hunk: dict[str, Any]) -> list[int]:
     header = _parse_hunk_header(hunk.get("header") or "")
     if not header:
         return []
@@ -69,12 +69,8 @@ def _hunk_new_line_numbers(hunk: dict[str, Any]) -> list[int]:
     for line in hunk.get("lines") or []:
         if line.startswith("+"):
             nums.append(cursor)
+        if line.startswith(("+", " ")):
             cursor += 1
-        elif line.startswith(" "):
-            nums.append(cursor)
-            cursor += 1
-        elif line.startswith("-"):
-            continue
     return nums
 
 
@@ -85,7 +81,7 @@ def _classify_source(
     write_sources: dict[str, str],
 ) -> SourceKind:
     path_map = line_authorship.get(path) or {}
-    nums = _hunk_new_line_numbers(hunk)
+    nums = _hunk_added_line_numbers(hunk)
     if nums:
         agent_hits = sum(1 for n in nums if path_map.get(str(n)) == "agent")
         external_hits = sum(1 for n in nums if path_map.get(str(n)) == "external")
@@ -116,12 +112,28 @@ def _update_line_authorship(
 ) -> dict[str, str]:
     """``existing`` marks (line number to source) moved to the lines of ``new_text``."""
     out: dict[str, str] = {}
-    matcher = difflib.SequenceMatcher(None, _git_lines(old_text), _git_lines(new_text))
-    for tag, i1, _i2, j1, j2 in matcher.get_opcodes():
-        for j in range(j1, j2):
-            mark = existing.get(str(i1 + j - j1 + 1)) if tag == "equal" else source
-            if mark:
-                out[str(j + 1)] = mark
+    old, new = _git_lines(old_text), _git_lines(new_text)
+    # The common start and end go first: the matcher is slow on repeated lines,
+    # and its fast mode (autojunk) does not match them.
+    head = 0
+    while head < min(len(old), len(new)) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    middle = old[head:len(old) - tail], new[head:len(new) - tail]
+    fast = len(middle[0]) * len(middle[1]) > 4_000_000
+    blocks = [(0, 0, head)]
+    blocks += [
+        (head + i, head + j, size)
+        for i, j, size in difflib.SequenceMatcher(None, *middle, autojunk=fast).get_matching_blocks()
+    ]
+    blocks.append((len(old) - tail, len(new) - tail, tail))
+    marks = {new_at + n: existing.get(str(old_at + n + 1)) for old_at, new_at, size in blocks for n in range(size)}
+    for n in range(len(new)):
+        mark = marks.get(n, source)
+        if mark:
+            out[str(n + 1)] = mark
     return out
 
 
@@ -132,6 +144,9 @@ def _git_lines(text: str) -> list[str]:
 
 def _read_repo_file(repo: str, rel_path: str) -> str:
     abs_path = os.path.join(repo, rel_path)
+    if os.path.islink(abs_path):
+        # Git stores the target of a link, not the text behind it.
+        return os.readlink(abs_path)
     if not os.path.isfile(abs_path):
         return ""
     with open(abs_path, "r", encoding="utf-8", errors="replace", newline="") as f:

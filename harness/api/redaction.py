@@ -99,6 +99,21 @@ def redact_secret_text(text: str) -> str:
     return _redact_string(text or "")
 
 
+# A whole key by its shape: a known prefix, 20 characters or more, and a digit.
+_KEY_SHAPE_RE = re.compile(
+    r"\b(?:(?=[\w-]*\d)(?:sk-|gh[opsu]_|github_pat_|glpat-|hf_)[A-Za-z0-9_-]{20,}|" + SLACK_TOKEN + r")(?!\w)"
+)
+
+
+def redact_key_shapes(text: str) -> str:
+    """Mask only strings that have the shape of a provider key.
+
+    For command output that the pilot reads. `redact_secret_text` also masks
+    the value of each ``password = get_password()``, which damages source code.
+    """
+    return _VENDOR_KEY_RE.sub(_REDACTED, _KEY_SHAPE_RE.sub(_REDACTED, text or ""))
+
+
 def redact_api_secrets(value: Any) -> Any:
     """Deep-copy redaction with case-insensitive handling of sensitive keys."""
     if isinstance(value, dict):

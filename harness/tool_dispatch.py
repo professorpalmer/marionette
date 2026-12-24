@@ -880,10 +880,11 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     hosts without the spill mixin still work.
     """
     text = output if isinstance(output, str) else str(output or "")
-    if len(text) <= _FOREGROUND_OUTPUT_CAP:
-        return text, {}
+    from .api.redaction import redact_key_shapes
 
-    from .api.redaction import redact_secret_text
+    if len(text) <= _FOREGROUND_OUTPUT_CAP:
+        return redact_key_shapes(text), {}
+
     from .command_jobs import _hidden_errors, spill_oversized_command_output
 
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
@@ -895,19 +896,20 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
         "output_chars": meta.get("output_chars", len(text)),
         "output_spilled": bool(saved_to),
     }
-    text = redact_secret_text(text)
+    total = len(text)
+    text = redact_key_shapes(text)
     head = text[:4096]
     tail = _hidden_errors(text, 4096) + text[-4096:]
     if spill_uri:
         recovery["spill_uri"] = spill_uri
     if saved_to:
         capped = (
-            f"{head}\n\n... (middle omitted; full {len(text):,} chars saved "
+            f"{head}\n\n... (middle omitted; full {total:,} chars saved "
             f"to {saved_to} — read_file works on that {'URI' if spill_uri else 'path'}) ...\n\n{tail}"
         )
     else:
         capped = (
-            f"{head}\n\n... (output truncated to head+tail of {len(text):,} chars) ...\n\n{tail}"
+            f"{head}\n\n... (output truncated to head+tail of {total:,} chars) ...\n\n{tail}"
         )
     return capped, recovery
 
