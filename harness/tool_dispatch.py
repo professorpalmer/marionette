@@ -1255,7 +1255,11 @@ class ToolDispatchMixin:
                 text=True, encoding="utf-8", errors="replace",
                 timeout=60,
             )
-            output = _strip_ansi((p.stdout or "").strip())
+            from .privacy_paths import closed_check, drop_closed_codegraph
+
+            output = drop_closed_codegraph(
+                _strip_ansi((p.stdout or "").strip()),
+                closed_check(self.config.repo, getattr(self, "state_dir", None)))
             if p.returncode != 0:
                 if "no module named" in output.lower() or p.returncode == 127:
                     output = "CodeGraph is unavailable: the Puppetmaster CLI is not importable in this environment."
@@ -1773,6 +1777,7 @@ class ToolDispatchMixin:
                 timeout_ms=timeout_ms,
                 tools=tools,
                 symbol=symbol or None,
+                state_dir=getattr(self, "state_dir", None),
             )
             return True, "success", text
         except Exception as e:

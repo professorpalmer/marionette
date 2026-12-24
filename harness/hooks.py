@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from typing import Any
 
+from .child_env import model_child_env
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 from .api.redaction import redact_api_secrets
@@ -121,7 +122,7 @@ def _safe_context(context: Any) -> str:
 
 
 def _environment(event: str, context_json: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k.casefold().split(".")[-1] not in _SECRET_ENV_NAMES}
+    env = {k: v for k, v in model_child_env().items() if k.casefold().split(".")[-1] not in _SECRET_ENV_NAMES}
     env["PMHARNESS_EVENT"] = event
     env["PMHARNESS_CONTEXT_JSON"] = context_json
     return env

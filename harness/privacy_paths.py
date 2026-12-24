@@ -7,7 +7,7 @@ import json
 import os
 import posixpath
 import re
-from typing import Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence
 
 from .secure_files import keep_unreadable, restrict_to_owner
 
@@ -203,7 +203,10 @@ def forbidden_reason(path: str, patterns: Iterable[str]) -> Optional[str]:
 def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
     """Deny text for *path*, or for the file a link at *path* points to: a link
     with a harmless name must not open a forbidden file."""
-    patterns = load_forbidden_patterns(state_dir)
+    return _refuse(path, load_forbidden_patterns(state_dir))
+
+
+def _refuse(path: str, patterns: Sequence[str]) -> Optional[str]:
     reason = forbidden_reason(path, patterns)
     if reason or not path:
         return reason
@@ -212,3 +215,53 @@ def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
     except (OSError, ValueError):
         return None
     return forbidden_reason(real, patterns) if real != os.path.abspath(os.path.expanduser(str(path))) else None
+
+
+def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], bool]:
+    """A test for many paths, which can be relative to *root*: True for a file
+    that the user closed. The patterns are read one time."""
+    patterns = load_forbidden_patterns(state_dir)
+    if not patterns:
+        return lambda path: False
+    return lambda path: bool(_refuse(os.path.join(root, path), patterns))
+
+
+_CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
+_CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
+_NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()]+)")
+
+
+def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
+    """CodeGraph output without the parts about closed files.
+
+    ``query`` prints entries: a name, then ``  path:line``, then a signature.
+    ``context`` prints lines that name a path, then the source of each file in
+    a fence, where each line starts with its number.
+    """
+    lines = text.split("\n")
+    starts = {
+        i - 1: match.group(1) for i, line in enumerate(lines)
+        if i and (match := _CODEGRAPH_ENTRY.match(line)) and lines[i - 1][:1].strip()
+    }
+    kept: List[str] = []
+    skip_entry = skip_source = False
+    for i, line in enumerate(lines):
+        source = _CODEGRAPH_SOURCE.match(line)
+        if skip_source and not source:
+            skip_source = line.rstrip() != "```"
+            continue
+        skip_source = bool(source and closed(source.group(1)))
+        if skip_source:
+            continue
+        if i in starts:
+            skip_entry = closed(starts[i])
+        if skip_entry:
+            continue
+        if not re.match(r"\d+\t", line) and any(
+            closed(re.sub(r":\d+$", "", quoted or word.rstrip(",;.")))
+            for quoted, word in _NAMED_PATH.findall(line)
+            if quoted or "/" in word or re.search(r":\d+$", word)
+        ):
+            continue
+        kept.append(line)
+    return "\n".join(kept)

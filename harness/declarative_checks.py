@@ -14,6 +14,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, List, Optional, Union
 
+from .child_env import model_child_env
+
 MAX_OUTPUT = 4000
 
 logger = logging.getLogger("harness.declarative_checks")
@@ -294,6 +296,7 @@ def _run_shell_check(spec: CheckSpec, repo: str, timeout_default: int) -> CheckR
             spec.cmd,
             shell=True,
             cwd=cwd,
+            env=model_child_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

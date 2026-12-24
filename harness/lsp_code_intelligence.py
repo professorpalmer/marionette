@@ -6,7 +6,11 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
+
+from .child_env import model_child_env
+from .paths import is_safe_path
+from .privacy_paths import closed_check, drop_closed_codegraph
 
 # Bounded workspace search: enough for layouts like webapp/ or packages/foo/,
 # without crawling into dependency trees.
@@ -298,9 +302,11 @@ def _run_command_capture(
 ) -> tuple[int, str]:
     # Windows-safe: use args list (no shell=True) and rely on harness' global
     # win_console hidden-console defaults.
+    # The program can come from the project, so it gets no keys.
     p = subprocess.run(
         cmd,
         cwd=cwd,
+        env=model_child_env(),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
@@ -422,6 +428,11 @@ def parse_tsc_diagnostics(output: str) -> list[LspDiagnostic]:
     return diags
 
 
+def _open_files_only(diags: list[LspDiagnostic], closed: Callable[[str], bool]) -> list[LspDiagnostic]:
+    """A message can quote the code, so a closed file gives no diagnostics."""
+    return [d for d in diags if not (d.file and closed(d.file))]
+
+
 def _format_diagnostics(diags: list[LspDiagnostic], *, max_items: int = 80) -> str:
     if not diags:
         return "No diagnostics found."
@@ -460,10 +471,13 @@ def _text_scan_references(
     root: str,
     *,
     max_results: int = 50,
+    state_dir: Optional[str] = None,
 ) -> list[str]:
     """Fallback reference search: word-boundary scan over text files."""
     if not symbol.strip():
         return []
+    closed = closed_check(root, state_dir)
+    real_root = os.path.realpath(root)
     patterns = {flag: _word_boundary_pattern(symbol, dollar_in_names=flag) for flag in (True, False)}
     skip_dirs = {".git", "node_modules", "results", "build", "dist", "__pycache__", ".venv"}
     matches: list[str] = []
@@ -471,6 +485,11 @@ def _text_scan_references(
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for filename in files:
             file_path = os.path.join(dir_root, filename)
+            real_path = os.path.realpath(file_path)
+            # Not a pipe (it blocks), not a link out of the folder, not a closed file.
+            if (not os.path.isfile(real_path) or not is_safe_path(real_path, real_root)
+                    or closed(file_path)):
+                continue
             pattern = patterns[filename.lower().endswith(_DOLLAR_NAME_SUFFIXES)]
             try:
                 with open(file_path, "rb") as fh:
@@ -492,7 +511,9 @@ def _text_scan_references(
     return matches
 
 
-def _codegraph_references(symbol: str, root: str, *, timeout_s: float) -> tuple[bool, str]:
+def _codegraph_references(
+    symbol: str, root: str, *, timeout_s: float, state_dir: Optional[str] = None,
+) -> tuple[bool, str]:
     """Query CodeGraph for symbol usages; returns (ok, output)."""
     from ._exec import _puppetmaster_cmd
 
@@ -511,6 +532,7 @@ def _codegraph_references(symbol: str, root: str, *, timeout_s: float) -> tuple[
             if "no module named" in output.lower() or p.returncode == 127:
                 return False, "CodeGraph unavailable"
             return False, output[:2000] or f"CodeGraph exit {p.returncode}"
+        output = drop_closed_codegraph(output, closed_check(root, state_dir)).strip()
         if not output:
             return False, "CodeGraph returned no matches"
         return True, output[:6000]
@@ -528,6 +550,7 @@ def get_symbol_references(
     *,
     timeout_ms: Optional[int] = None,
     max_results: int = 50,
+    state_dir: Optional[str] = None,
 ) -> str:
     """Locate usages of ``symbol`` via CodeGraph when present, else text scan."""
     symbol = (symbol or "").strip()
@@ -541,14 +564,14 @@ def get_symbol_references(
     timeout_s = max(0.1, timeout_ms_int / 1000.0)
 
     chunks: list[str] = [f"References for `{symbol}`:"]
-    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s)
+    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir)
     if cg_ok:
         chunks.append("CodeGraph:")
         chunks.append(cg_out)
         return "\n".join(chunks)
 
     chunks.append(f"CodeGraph: {cg_out}")
-    matches = _text_scan_references(symbol, root, max_results=max_results)
+    matches = _text_scan_references(symbol, root, max_results=max_results, state_dir=state_dir)
     if matches:
         chunks.append("Text scan:")
         chunks.append("\n".join(matches))
@@ -613,6 +636,7 @@ def get_lsp_report(
     timeout_ms: Optional[int] = None,
     tools: Optional[LspToolAvailability] = None,
     symbol: Optional[str] = None,
+    state_dir: Optional[str] = None,
 ) -> str:
     language = (language or "auto").lower().strip()
     mode = (mode or "diagnostics").lower().strip()
@@ -633,7 +657,7 @@ def get_lsp_report(
     if mode == "references":
         if not (symbol or "").strip():
             return "references mode requires a non-empty symbol."
-        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int)
+        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int, state_dir=state_dir)
 
     # diagnostics
     chunks: list[str] = []
@@ -648,8 +672,9 @@ def get_lsp_report(
             try:
                 cmd = _tool_argv(tools.python_pyright, "--outputjson", ".")
                 rc, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s)
-                py_diags = parse_pyright_diagnostics(output)
-                if not py_diags and output.strip():
+                parsed = parse_pyright_diagnostics(output)
+                py_diags = _open_files_only(parsed, closed_check(root, state_dir))
+                if not parsed and output.strip():
                     # Provide parsing failure context (but keep output small).
                     chunks.append("  (No parsable pyright diagnostics in output.)")
                     # If pyright emitted errors but our parser didn't find them,
@@ -685,7 +710,7 @@ def get_lsp_report(
                 rc, output = _run_command_capture(
                     cmd, cwd=tsc_cwd, timeout_s=timeout_s,
                 )
-                ts_diags = parse_tsc_diagnostics(output)
+                ts_diags = _open_files_only(parse_tsc_diagnostics(output), closed_check(tsc_cwd, state_dir))
                 if ts_diags:
                     chunks.append(f"  Parsed {len(ts_diags)} diagnostics.")
                     chunks.append("  " + _format_diagnostics(ts_diags).replace("\n", "\n  "))

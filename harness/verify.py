@@ -26,6 +26,8 @@ import shlex
 import subprocess
 from typing import List, Optional, Union
 
+from .child_env import model_child_env
+
 # Cap on output fed back into the chat transcript. Kept small: this is an inline
 # tool observation, not a full log.
 MAX_OUTPUT = 4000
@@ -322,6 +324,7 @@ def run_verify(
             command if use_shell else list(command),
             shell=use_shell,
             cwd=cwd,
+            env=model_child_env(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

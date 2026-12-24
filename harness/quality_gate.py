@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from .child_env import model_child_env
+
 MAX_GATE_OUTPUT = 4000
 
 
@@ -125,6 +127,7 @@ def run_shell_gate(
             command,
             shell=True,
             cwd=cwd or None,
+            env=model_child_env(),
             capture_output=True,
             text=True,
             encoding="utf-8",

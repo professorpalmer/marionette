@@ -4949,6 +4949,10 @@ class ConversationalSession(
             timeout = 180
 
         cwd = self.config.repo or None
+        from .child_env import model_child_env
+
+        # The command runs project code, so it gets no keys.
+        env = model_child_env()
 
         # Operator-provided command is safe to run with shell=True if needed
         # (e.g., if it has shell metacharacters or piping), but prefer shlex.split
@@ -4963,6 +4967,7 @@ class ConversationalSession(
                     verify_cmd,
                     shell=True,
                     cwd=cwd,
+                    env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace",
@@ -4974,6 +4979,7 @@ class ConversationalSession(
                     args,
                     shell=False,
                     cwd=cwd,
+                    env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace",
