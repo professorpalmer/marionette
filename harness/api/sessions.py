@@ -29,6 +29,7 @@ from ..sessions import (
 )
 from ..seal import SealLocked
 from ..session_runners import LeaseExhaustedError
+from .codegraph_index import codegraph_indexed
 from .sse import sse_ring_position
 
 
@@ -131,6 +132,11 @@ def sweep_orphan_session_files(state_dir: str, known_ids, *, now: Optional[float
         stem = name.split('.', 1)[0]
         if len(stem) == 64 and stem not in known_hashes:
             groups.setdefault('q:' + stem, []).append(os.path.join(queues, name))
+    advice = os.path.join(root, 'session_advice')
+    for name in (os.listdir(advice) if os.path.isdir(advice) else ()):
+        stem = name.split('.', 1)[0]
+        if len(stem) == 64 and stem not in known_hashes:
+            groups.setdefault('a:' + stem, []).append(os.path.join(advice, name))
     trans = os.path.join(root, 'transcripts')
     for name in (os.listdir(trans) if os.path.isdir(trans) else ()):
         for suffix in ('.inputs.json.lock', '.inputs.json', '.input-originals'):
@@ -374,7 +380,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
     except Exception as e:
         svc.diag("server.session_relocate_record_recent", e)
 
-    has_codegraph = os.path.isdir(os.path.join(target_repo, ".codegraph"))
+    has_codegraph = codegraph_indexed(target_repo)
     if not has_codegraph:
         if svc.puppetmaster_available():
             svc.set_codegraph_status("indexing", None)
@@ -552,7 +558,7 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
             except Exception as e:
                 svc.diag("server.session_switch_record_recent", e)
 
-            has_codegraph = os.path.isdir(os.path.join(target_repo, ".codegraph"))
+            has_codegraph = codegraph_indexed(target_repo)
             if not has_codegraph:
                 if svc.puppetmaster_available():
                     svc.set_codegraph_status("indexing", None)

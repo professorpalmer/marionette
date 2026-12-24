@@ -884,7 +884,8 @@ def commit_image_aged_transcript(
     partial source revision, not another chronological transcript. The native
     segment chain and chat archive bundles retain it after journal cleanup.
     """
-    from .compaction_archive import json_digest
+    from .compaction_archive import _fits_retention, json_digest
+    from .context_budget import age_history_images
 
     before, after = source["history"], target["history"]
     if len(before) != len(after):
@@ -892,19 +893,31 @@ def commit_image_aged_transcript(
     indexes = [i for i, (old, new) in enumerate(zip(before, after)) if old != new]
     if not indexes:
         return
-    projection = {
-        "role": "system",
-        "content": "[Original rows retained before image aging; indexed partial source revision]",
-        "_image_aging_projection": {
-            "version": 1,
-            "source_history_digest": json_digest(before),
-            "target_history_digest": json_digest(after),
-            "source_length": len(before),
-            "indexes": indexes,
-            "rows": [before[i] for i in indexes],
-        },
-    }
-    commit_compacted_transcript(state_dir, session_id, source, target, [projection])
+    digests = {"source_history_digest": json_digest(before), "target_history_digest": json_digest(after)}
+
+    def projection(part: list, rows: list) -> dict:
+        return {
+            "role": "system",
+            "content": "[Original rows retained before image aging; indexed partial source revision]",
+            "_image_aging_projection": {
+                "version": 1, **digests, "source_length": len(before), "indexes": part, "rows": rows,
+            },
+        }
+
+    # The archive takes no row over its size limit, so large images get a row each.
+    # An image over the limit by itself keeps only its text, as in a compaction.
+    kept: list[dict] = []
+    part, rows = [], []
+    for i in indexes:
+        row = before[i]
+        if not _fits_retention([projection([i], [row])]):
+            row = age_history_images([row], keep_last_user=False)[0]
+        if part and not _fits_retention([projection(part + [i], rows + [row])]):
+            kept.append(projection(part, rows))
+            part, rows = [], []
+        part, rows = part + [i], rows + [row]
+    kept.append(projection(part, rows))
+    commit_compacted_transcript(state_dir, session_id, source, target, kept)
 
 
 def commit_compacted_transcript(

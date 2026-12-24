@@ -6,6 +6,7 @@ Spend figures are whatever the caller already computed — no second cost math.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from datetime import datetime, timezone
@@ -51,6 +52,23 @@ def _empty(month: str) -> Dict[str, Any]:
     }
 
 
+def _money(value: Any) -> float:
+    try:
+        number = float(value)
+    except OverflowError:
+        number = math.inf
+    if not math.isfinite(number):
+        raise ValueError("the amount must be a finite number")
+    return number
+
+
+def _money_or(value: Any, default: Optional[float]) -> Optional[float]:
+    try:
+        return default if value is None else _money(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def load_envelope(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     path = envelope_path()
     month = month_key(now)
@@ -67,33 +85,21 @@ def load_envelope(*, now: Optional[datetime] = None) -> Dict[str, Any]:
         kept_cap = data.get("cap_usd")
         kept_reload = data.get("auto_reload") if isinstance(data.get("auto_reload"), dict) else {}
         data = _empty(month)
-        data["cap_usd"] = kept_cap
+        data["cap_usd"] = _money_or(kept_cap, None)
         data["auto_reload"] = {
             "enabled": bool(kept_reload.get("enabled")),
-            "amount_usd": float(kept_reload.get("amount_usd") or 0.0),
+            "amount_usd": _money_or(kept_reload.get("amount_usd"), 0.0),
         }
     else:
-        try:
-            data["spent_usd"] = float(data.get("spent_usd") or 0.0)
-        except (TypeError, ValueError):
-            data["spent_usd"] = 0.0
-        cap = data.get("cap_usd")
-        if cap is not None:
-            try:
-                data["cap_usd"] = float(cap)
-            except (TypeError, ValueError):
-                data["cap_usd"] = None
+        data["spent_usd"] = _money_or(data.get("spent_usd"), 0.0)
+        data["cap_usd"] = _money_or(data.get("cap_usd"), None)
         reload_cfg = data.get("auto_reload")
         if not isinstance(reload_cfg, dict):
             data["auto_reload"] = {"enabled": False, "amount_usd": 0.0}
         else:
-            try:
-                amount = float(reload_cfg.get("amount_usd") or 0.0)
-            except (TypeError, ValueError):
-                amount = 0.0
             data["auto_reload"] = {
                 "enabled": bool(reload_cfg.get("enabled")),
-                "amount_usd": amount,
+                "amount_usd": _money_or(reload_cfg.get("amount_usd"), 0.0),
             }
     return data
 
@@ -104,8 +110,10 @@ def save_envelope(data: Dict[str, Any], *, now: Optional[datetime] = None) -> Di
     payload = dict(data)
     payload["month"] = str(payload.get("month") or month_key(now))
     with _lock:
-        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        restrict_to_owner(str(path))
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        restrict_to_owner(str(tmp))
+        os.replace(tmp, path)
     return payload
 
 
@@ -116,12 +124,12 @@ def set_envelope(*, cap_usd: Any = None, auto_reload_enabled: Any = None, auto_r
             if cap_usd == "" or cap_usd is False:
                 data["cap_usd"] = None
             else:
-                data["cap_usd"] = float(cap_usd)
+                data["cap_usd"] = _money(cap_usd)
         reload_cfg = dict(data.get("auto_reload") or {})
         if auto_reload_enabled is not None:
             reload_cfg["enabled"] = bool(auto_reload_enabled)
         if auto_reload_amount is not None:
-            reload_cfg["amount_usd"] = float(auto_reload_amount)
+            reload_cfg["amount_usd"] = _money(auto_reload_amount)
         data["auto_reload"] = {
             "enabled": bool(reload_cfg.get("enabled")),
             "amount_usd": float(reload_cfg.get("amount_usd") or 0.0),
@@ -150,7 +158,7 @@ def sync_spent(spent_usd: float, *, now: Optional[datetime] = None) -> Dict[str,
     with _lock:
         data = load_envelope(now=now)
         try:
-            data["spent_usd"] = max(float(data.get("spent_usd") or 0.0), max(0.0, float(spent_usd)))
+            data["spent_usd"] = max(float(data.get("spent_usd") or 0.0), max(0.0, _money(spent_usd)))
         except (TypeError, ValueError):
             data["spent_usd"] = 0.0
         cap = data.get("cap_usd")

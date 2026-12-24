@@ -86,7 +86,7 @@ def test_cursor_cli_popen_sets_create_no_window(monkeypatch, tmp_path):
         "pmharness.drivers.cursor_cli.sys.platform", "win32", raising=False,
     )
     monkeypatch.setattr(
-        "pmharness.drivers.cursor_cli.subprocess.CREATE_NO_WINDOW",
+        "pmharness.drivers.cli_process.subprocess.CREATE_NO_WINDOW",
         0x08000000,
         raising=False,
     )
@@ -95,7 +95,7 @@ def test_cursor_cli_popen_sets_create_no_window(monkeypatch, tmp_path):
     )
     resp = d.chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda *_: None)
     assert resp.error is None
-    assert captured["kwargs"].get("creationflags") == 0x08000000
+    assert captured["kwargs"]["creationflags"] & 0x08000000
 
 
 def test_cursor_acp_popen_sets_create_no_window(monkeypatch):

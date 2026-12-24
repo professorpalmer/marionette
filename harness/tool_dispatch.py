@@ -1115,7 +1115,10 @@ class ToolDispatchMixin:
                 return True, "native_image", target_path
             if desktop_image:
                 return False, "vision_unavailable", "This pilot cannot receive screenshot pixels. Use accessibility text from computer_use snapshot or choose a vision-capable pilot. Desktop screenshots are not sent to a separate vision provider."
-            results = transcribe_images([target_path])
+            from .send_loop_phases import stoppable_request
+
+            with stoppable_request(self):
+                results = transcribe_images([target_path])
             if not results:
                 return False, "error", "view_image failed: no transcription returned"
             r = results[0]
@@ -1202,7 +1205,7 @@ class ToolDispatchMixin:
         if not is_remote:
             if not self.config.repo:
                 return False, "repo_not_open", "No workspace directory (config.repo) is open."
-            target, refused = self._read_target(act.path)
+            target, refused = self._read_target(target)
             if refused is not None:
                 return refused
 
@@ -2113,7 +2116,8 @@ class ToolDispatchMixin:
         from .session_repl import SessionReplError, serialize_bindings
 
         args = act.arguments or {}
-        raw = (act.path or args.get("names") or args.get("name") or "").strip()
+        raw = act.path or args.get("names") or args.get("name") or ""
+        raw = ",".join(map(str, raw)) if isinstance(raw, list) else str(raw).strip()
         names = [n.strip() for n in raw.split(",") if n.strip()] if raw else None
         try:
             text = serialize_bindings(self, names)
@@ -2449,7 +2453,7 @@ class ToolDispatchMixin:
             return False, "invalid_arguments", "job_findings requires job_id"
         try:
             max_bytes = int(args.get("max_bytes") if args.get("max_bytes") is not None else 32768)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_bytes = 32768
         max_bytes = max(1024, min(64 * 1024, max_bytes))
         wanted = {"finding", "risk", "decision", "bug"}

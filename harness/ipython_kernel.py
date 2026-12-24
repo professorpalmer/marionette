@@ -77,7 +77,9 @@ def _clamp(text: str, cap: int = DEFAULT_OUTPUT_CAP) -> str:
 
 
 def _reply_text(reply: dict, key: str, cap: int) -> str:
-    return _clamp(replace_lone_surrogates(str(reply.get(key) or "")), cap)
+    from .secret_vault import mask_secret_values
+
+    return _clamp(mask_secret_values(replace_lone_surrogates(str(reply.get(key) or ""))), cap)
 
 
 def _end_child(proc: "subprocess.Popen[str]") -> None:

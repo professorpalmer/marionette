@@ -74,6 +74,11 @@ class Harness:
     def _ensure_runner(self, sid):
         return self.runners.setdefault(sid, FakeRunner(sid))
 
+    def restart(self) -> None:
+        """The app starts again: a new supervisor over the same rows."""
+        self.status.clear()
+        self.sup = ns.NestedSupervisor(self.sup.svc)
+
     def parent(self, root="/work/proj") -> FakeRunner:
         row = self.store.create("Robotrek", repo=root, workspace_root=root)
         runner = FakeRunner(row["id"])
@@ -485,6 +490,7 @@ def test_boot_reconcile_resumes_children_a_restart_cut(tmp_path):
     done_id = h.sup.start(parent, name="done-kid", brief="b")["session_id"]
     h.store.update_nest(done_id, status="done")
     h.turns.clear()
+    h.restart()
     resumed = h.sup.reconcile_on_boot()
     assert resumed == [child_id]
     assert h.turns[0]["sid"] == child_id and "restarted" in h.turns[0]["message"]
@@ -784,9 +790,11 @@ def test_boot_resume_is_counted_and_gives_up_after_the_limit(tmp_path):
     child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
     for attempt in range(1, ns.BOOT_RESUME_LIMIT + 1):
         h.turns.clear()
+        h.restart()
         assert h.sup.reconcile_on_boot() == [child_id]
         assert h.store.nest_of(child_id)["boot_resumes"] == attempt
     h.turns.clear()
+    h.restart()
     assert h.sup.reconcile_on_boot() == []
     assert h.turns == []
     nest = h.store.nest_of(child_id)
@@ -800,6 +808,7 @@ def test_a_turn_that_ends_resets_the_boot_resume_count(tmp_path):
     h = Harness(tmp_path)
     parent = h.parent()
     child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
+    h.restart()
     assert h.sup.reconcile_on_boot() == [child_id]
     h.end_turn(child_id, reply="done after the restart")
     assert h.store.nest_of(child_id)["boot_resumes"] == 0

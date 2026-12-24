@@ -3106,7 +3106,8 @@ def drain_idle_turn(
                     yield ConvEvent("vision", {
                         "count": len(q_images), "status": "transcribing",
                     })
-                    results = transcribe_images(q_images)
+                    with stoppable_request(session):
+                        results = transcribe_images(q_images)
                     blocks = []
                     for path, r in zip(q_images, results):
                         if getattr(r, "error", None):
@@ -4632,7 +4633,8 @@ def dispatch_local_action(
         else:
             err = val
             if isinstance(val, dict):
-                err = val.get("error") or val.get("output") or val
+                # What the cell printed before the error is a part of the answer.
+                err = "\n".join(str(t) for t in (val.get("output"), val.get("error")) if t) or val
             yield ConvEvent("action_result", {
                 "id": aid, "error": err, "kind": "run_ipython", "status": status,
             })
@@ -4766,7 +4768,7 @@ def dispatch_local_action(
             elif act.kind == "browser_click":
                 res = _browser.browser_click(bargs.get("ref") or "", session_id=browser_session_id)
             elif act.kind == "browser_type":
-                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or act.text or "", session_id=browser_session_id)
+                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or bargs.get("value") or act.text or "", session_id=browser_session_id)
             elif act.kind == "browser_scroll":
                 res = _browser.browser_scroll(bargs.get("direction") or "down", session_id=browser_session_id)
             elif act.kind == "browser_back":

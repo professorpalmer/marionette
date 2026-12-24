@@ -358,20 +358,23 @@ class ClaudeCliDriver:
             )
         except subprocess.TimeoutExpired:
             end_tree(proc)
-            proc.communicate()
+            stdout, _ = proc.communicate()
             return DriverResponse(
-                text="", model=self.name,
+                text=str(consume_stream_json((stdout or "").split("\n"), on_delta=on_delta).get("text") or ""),
+                model=self.name,
                 error=f"claude timed out after {self.timeout}s",
                 latency_ms=(time.time() - t0) * 1000.0,
             )
         parsed = consume_stream_json(
-            (stdout or "").splitlines(),
+            (stdout or "").split("\n"),  # splitlines also cuts at U+2028, which JSON leaves in a text.
             on_delta=on_delta,
         )
         err = parsed.get("error")
         if proc.returncode not in (0, None) and not err and not parsed.get("text"):
             err = (stderr or "").strip() or f"claude exited with code {proc.returncode}"
         native = str(parsed.get("session_id") or "").strip()
+        if err and resume:
+            self._native_session_id = None  # Its own copy can be gone. The next turn sends the whole talk.
         if harness_sid and native and not err:
             self._harness_session_id = harness_sid
             self._native_session_id = native

@@ -129,6 +129,9 @@ def browser_auth_handoff(url: str) -> str:
         from . import browser as _browser
     except Exception as e:
         return "auth handoff failed: %s" % e
+    refused = _browser._guard()
+    if refused:
+        return refused
     engine = getattr(_browser, "_engine", None)
     if engine is not None:
         fn = getattr(engine, "auth_handoff", None)

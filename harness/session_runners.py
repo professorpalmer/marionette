@@ -255,6 +255,12 @@ class SessionRunnerRegistry:
                 release_owned_warm_acp(runner, reason="session_switch")
         except Exception:
             pass
+        kernel = getattr(runner, "_ipython_kernel", None)
+        if notify and kernel is not None:  # A replacement with no notice keeps the session and its variables.
+            try:
+                kernel.close()
+            except Exception:
+                pass
         if notify and self._on_drop is not None:
             try:
                 self._on_drop(session_id, runner)

@@ -431,6 +431,14 @@ from .seal import SealLocked  # noqa: E402
 # One shared session per server process (single-user local app).
 _state_dir = os.environ.get("HARNESS_STATE_DIR", "")
 _cfg = HarnessConfig.from_env()
+_FILE_CONTEXT_WINDOW = _cfg.max_context_tokens_pinned
+
+
+def _context_window_is_fixed() -> bool:
+    """The user gave the size of the window, in the environment or in ~/.harness.json."""
+    return _FILE_CONTEXT_WINDOW or "HARNESS_MAX_CONTEXT_TOKENS" in os.environ
+
+
 def _pmharness_root() -> str:
     """Install root (~/.pmharness). models.json and caches stay here; durable
     session files live under ``state/`` once HARNESS_STATE_DIR is anchored."""
@@ -547,7 +555,7 @@ def _persist_env_setting(env_var: str, value: str) -> None:
         data = {}
         if os.path.exists(path):
             try:
-                with open(path, encoding="utf-8", errors="replace") as f:
+                with open(path, encoding="utf-8-sig", errors="replace") as f:
                     data = json.load(f)
             except Exception:
                 data = {}
@@ -565,7 +573,7 @@ def _load_env_settings() -> None:
     if not os.path.exists(path):
         return
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
         if isinstance(data, dict):
             for k, v in data.items():
@@ -643,7 +651,7 @@ def _save_workspace_driver(repo: str, driver: str) -> None:
         read_path = _resolve_existing_state_file("workspace_drivers.json")
         if os.path.exists(read_path):
             try:
-                with open(read_path, encoding="utf-8", errors="replace") as f:
+                with open(read_path, encoding="utf-8-sig", errors="replace") as f:
                     data = json.load(f)
             except Exception:
                 data = {}
@@ -666,7 +674,7 @@ def _get_workspace_driver(repo: str):
     if not os.path.exists(path):
         return None
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             data = json.load(f)
         if repo:
             saved = data.get(os.path.realpath(repo))
@@ -893,7 +901,7 @@ except Exception as e:
 _ws_boot_path = _resolve_existing_state_file("workspace.json")
 if not os.environ.get("HARNESS_REPO") and os.path.exists(_ws_boot_path):
     try:
-        with open(_ws_boot_path, "r", encoding="utf-8", errors="replace") as _ws_f:
+        with open(_ws_boot_path, "r", encoding="utf-8-sig", errors="replace") as _ws_f:
             _ws_data = json.load(_ws_f)
         if not isinstance(_ws_data, dict):
             _ws_data = {}
@@ -941,7 +949,7 @@ if "HARNESS_DRIVER" not in os.environ:
         _boot_saved_driver = _get_workspace_driver(_cfg.repo)
         if _boot_saved_driver and _boot_saved_driver != _cfg.driver:
             _cfg.driver = _boot_saved_driver
-            if "HARNESS_MAX_CONTEXT_TOKENS" not in os.environ:
+            if not _context_window_is_fixed():
                 try:
                     from .local_models import resolve_driver_context_window as _boot_ctx_window
                     _cfg.max_context_tokens = _boot_ctx_window(_cfg.driver, default=200000)
@@ -1073,7 +1081,7 @@ def _resolve_available_driver():
                 _cfg.driver = spec
                 # Recompute the context window inline (the _apply_model_context_window
                 # helper is defined later in this module; avoid a forward reference).
-                if "HARNESS_MAX_CONTEXT_TOKENS" not in os.environ:
+                if not _context_window_is_fixed():
                     try:
                         from .local_models import resolve_driver_context_window
                         _cfg.max_context_tokens = resolve_driver_context_window(
@@ -1117,7 +1125,8 @@ def _resync_driver_after_model_curation() -> dict:
             _save_workspace_driver(_cfg.repo, _cfg.driver)
         except Exception as e:
             _diag("server.model_curation_driver_persist", e)
-    return {"driver": _cfg.driver, "changed": changed}
+    # A rebuild that fails puts the old model back.
+    return {"driver": _cfg.driver, "changed": _cfg.driver != prev}
 
 
 import tempfile as _tf
@@ -1470,7 +1479,7 @@ def _ensure_background_runner(session_id: str) -> Any:
     config = _runner_config_snapshot()
     config.repo = repo
     config.driver = driver
-    if "HARNESS_MAX_CONTEXT_TOKENS" not in os.environ:
+    if not _context_window_is_fixed():
         config.max_context_tokens = resolve_driver_context_window(driver, default=200000)
         config.max_context_tokens_pinned = False
     built = _build_conversational_pilot(config=config)
@@ -2298,8 +2307,9 @@ def _handle_session_relocate(body: dict) -> tuple[int, dict]:
 def _apply_model_context_window():
     """Recompute _cfg.max_context_tokens for the active driver's real window
     after a model swap. An explicit HARNESS_MAX_CONTEXT_TOKENS env override
-    always wins (so a deliberate cap is never silently widened)."""
-    if "HARNESS_MAX_CONTEXT_TOKENS" in os.environ:
+    or a max_context_tokens in ~/.harness.json always wins (so a deliberate cap
+    is never silently widened)."""
+    if _context_window_is_fixed():
         _cfg.max_context_tokens_pinned = True
         return
     from .local_models import resolve_driver_context_window
@@ -2505,7 +2515,7 @@ def _ensure_session_driver(session_id: str) -> bool:
         if _runners.active_view_id == session_id:
             return _ensure_pilot_matches_driver(desired)
         config = _dc_replace(old.config, driver=desired)
-        if "HARNESS_MAX_CONTEXT_TOKENS" not in os.environ:
+        if not _context_window_is_fixed():
             config.max_context_tokens = resolve_driver_context_window(desired, default=200000)
             config.max_context_tokens_pinned = False
         with LivePilotReplacement(old) as replacement:
@@ -3311,6 +3321,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         except json.JSONDecodeError:
             return self._send(400, json.dumps({"error": "invalid JSON"}))
+        if not isinstance(body, dict):
+            return self._send(400, json.dumps({"error": "the body must be a JSON object"}))
         route = _post_json_routes().get(path)
         if route is None:
             return self._send(404, json.dumps({"error": "not found"}))
@@ -3958,7 +3970,8 @@ def serve(host: str = "127.0.0.1", port: int = 8799, force: bool = False,
     # calls) could fan out into unbounded threads and exhaust the process. A
     # bounded semaphore acquired before each handler thread turns that into
     # backpressure: excess connections wait in the accept queue instead.
-    _max_workers = int(os.environ.get("HARNESS_MAX_WORKERS", "64"))
+    # HARNESS_MAX_WORKERS counts the workers of a swarm, so it can only raise this.
+    _max_workers = max(64, _cfg.max_workers)
 
     class _HarnessServer(ThreadingHTTPServer):
         daemon_threads = True  # handler threads never block process shutdown
