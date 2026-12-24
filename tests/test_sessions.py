@@ -210,7 +210,7 @@ def test_fork_rejects_incomplete_tool_batch_and_noninteger(tmp_path):
 
 def test_fork_runner_loads_real_history_without_parent_runtime(tmp_path):
     import json
-    from harness.api.attach import _fork_runner_config, attach_view
+    from harness.api.attach import attach_view, fork_runner_config
     from harness.session_runners import SessionRunnerRegistry
     import threading
     from harness.config import HarnessConfig
@@ -223,7 +223,7 @@ def test_fork_runner_loads_real_history_without_parent_runtime(tmp_path):
     (tmp_path / "prompt_queue.json").write_text(json.dumps({"queue": [{"id": "parent-prompt", "text": "do parent work"}]}))
     child = store.fork_at(parent["id"], 4, str(tmp_path))
     svc = SimpleNamespace(sessions=store, sessions_state_dir=lambda: str(tmp_path))
-    cfg = _fork_runner_config(child["id"], svc, HarnessConfig(state_dir=str(tmp_path)))
+    cfg = fork_runner_config(child["id"], store.rows(), str(tmp_path), HarnessConfig(state_dir=str(tmp_path)))
     current = [None]
     def sync():
         current[0].harness_session_id = store.active

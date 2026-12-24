@@ -20,14 +20,13 @@ def test_record_recent_appends_and_caps(monkeypatch, tmp_path):
         dirs.append(str(d))
         recents = ws_api.record_recent_workspace(str(d))
 
-    # Cap keeps the first 8 in stable append order (not newest-only).
+    # The cap drops the oldest entries and keeps the append order.
     assert len(recents) == 8
-    assert recents == dirs[:8]
-    assert dirs[-1] not in recents
+    assert recents == dirs[2:]
     with open(ws_file, encoding="utf-8") as f:
         data = json.load(f)
     assert data["repo"] == dirs[-1]
-    assert data["recents"] == dirs[:8]
+    assert data["recents"] == dirs[2:]
 
 
 def test_record_recent_skips_app_install_root(monkeypatch, tmp_path):

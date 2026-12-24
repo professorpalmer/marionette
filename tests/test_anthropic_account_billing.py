@@ -43,11 +43,11 @@ def test_an_api_key_bills_as_metered(state, monkeypatch):
     assert billing_for_spec("anthropic:claude-opus-5-5") == "metered"
 
 
-def test_an_expired_sign_in_is_still_a_plan_account(state, monkeypatch):
-    """The pool entry is dead, the env keeps the token: still a Max account."""
-    entry = cp.add_api_key("anthropic", "sk-ant-oat01-expired")
+def test_an_expired_sign_in_is_still_a_plan_account(state):
+    """The pool entry is dead and its token left the env: still a Max account."""
+    entry = cp.add_oauth_entry("anthropic", access_token="sk-ant-oat01-expired")
     cp.report_failure("anthropic", entry.id, status_code=401, message="expired")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-oat01-expired")
+    assert cp.peek_token("anthropic") is None
     assert get_provider("anthropic").billing == "plan"
 
 

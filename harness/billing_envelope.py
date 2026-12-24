@@ -57,8 +57,8 @@ def _money(value: Any) -> float:
         number = float(value)
     except OverflowError:
         number = math.inf
-    if not math.isfinite(number):
-        raise ValueError("the amount must be a finite number")
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("the amount must be a finite number, zero or more")
     return number
 
 
@@ -158,9 +158,9 @@ def sync_spent(spent_usd: float, *, now: Optional[datetime] = None) -> Dict[str,
     with _lock:
         data = load_envelope(now=now)
         try:
-            data["spent_usd"] = max(float(data.get("spent_usd") or 0.0), max(0.0, _money(spent_usd)))
+            data["spent_usd"] = max(float(data.get("spent_usd") or 0.0), _money(spent_usd))
         except (TypeError, ValueError):
-            data["spent_usd"] = 0.0
+            pass  # A bad reading must not erase the recorded spend.
         cap = data.get("cap_usd")
         reload_cfg = data.get("auto_reload") or {}
         if reload_cfg.get("enabled") and cap is not None and float(data.get("spent_usd") or 0.0) >= float(cap):

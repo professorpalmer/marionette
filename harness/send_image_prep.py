@@ -64,8 +64,11 @@ def prepare_turn_images(
             results = transcribe_images(images)
         blocks = []
         for path, r in zip(images, results):
-            if r.error:
-                yield ConvEvent("vision", {"path": path, "error": r.error})
+            error = r.error
+            if not error and not (r.text or "").strip():
+                error = "the vision model returned no text"
+            if error:
+                yield ConvEvent("vision", {"path": path, "error": error})
             else:
                 blocks.append(f"[Image: {path}]\n{r.text}")
                 yield ConvEvent("vision", {"path": path,
