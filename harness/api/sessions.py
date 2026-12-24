@@ -307,6 +307,18 @@ def handle_session_delete(sid: str, svc: SessionServices) -> tuple[int, dict]:
     return 200, {"ok": True, "active": new_active}
 
 
+def _restore_active(prev_active: Optional[str], svc: SessionServices, diag_key: str) -> None:
+    """Put the active session back after a refused attach. It can be none."""
+    try:
+        with svc.pilot_swap_lock or nullcontext():
+            if prev_active:
+                svc.sessions.switch(prev_active)
+            else:
+                svc.sessions.clear_active()
+    except Exception as e:
+        svc.diag(diag_key, e)
+
+
 def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict]:
     """Move an existing session into a project workspace (no new blank session).
 
@@ -357,6 +369,10 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             title=title if isinstance(title, str) else None,
             make_active=True,
         )
+        if relocated and not branch:
+            # relocate() keeps the old branch, which the new folder does not have.
+            svc.sessions.stamp_session(sid, target_repo, "")
+            relocated["branch"] = ""
     if not relocated:
         svc.runners.metadata_view.restore(metadata_transition)
         return 404, {"ok": False, "error": "unknown session"}
@@ -396,12 +412,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
         svc.attach_view(sid, view_repo=target_repo)
     except (LeaseExhaustedError, SealLocked) as e:
         svc.sessions.undo_relocate(before)
-        if prev_active:
-            try:
-                with svc.pilot_swap_lock or nullcontext():
-                    svc.sessions.switch(prev_active)
-            except Exception as roll_e:
-                svc.diag("server.session_relocate_lease_rollback", roll_e)
+        _restore_active(prev_active, svc, "server.session_relocate_lease_rollback")
         if svc.cfg.repo != prev_repo:
             svc.cfg.repo = prev_repo
             if prev_env_repo is None:
@@ -575,12 +586,7 @@ def post_sessions_switch(body: dict, svc: SessionServices) -> tuple[int, dict]:
             svc.attach_view(target_id, defer_cold_build=True,
                             view_repo=run_repo(target_sess) or view_repo)
         except (LeaseExhaustedError, SealLocked) as e:
-            if prev_active:
-                try:
-                    with svc.pilot_swap_lock or nullcontext():
-                        svc.sessions.switch(prev_active)
-                except Exception as roll_e:
-                    svc.diag("server.session_switch_lease_rollback", roll_e)
+            _restore_active(prev_active, svc, "server.session_switch_lease_rollback")
             if svc.cfg.repo != prev_repo:
                 svc.cfg.repo = prev_repo
                 if prev_env_repo is None:
@@ -1017,7 +1023,10 @@ def post_sessions_attach(body: dict, svc: SessionServices) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "session id required"}
     target = next((row for row in svc.sessions.rows() if row.get("id") == target_id), {})
     from ..nested_sessions import run_repo
-    view_repo = run_repo(target) or session_stored_root(target) or svc.cfg.repo or ""
+    stored_root = session_stored_root(target)
+    if not os.path.isdir(stored_root):
+        stored_root = ""
+    view_repo = run_repo(target) or stored_root or svc.cfg.repo or ""
     svc.save_active_transcript()
     previous_active = svc.sessions.active
     with svc.pilot_swap_lock or nullcontext():

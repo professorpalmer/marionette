@@ -795,6 +795,20 @@ _MISSING_TOOL = re.compile(
 _MAX_ERROR_ROUNDS = 3
 
 
+def _each_line_must_pass(command: str) -> str:
+    """A verify command of many lines, made to stop at the first line that fails.
+
+    ``set -e`` is the rule of CI systems. cmd.exe runs only the first line of a
+    text, so its lines become one.
+    """
+    lines = [line for line in command.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return command
+    if os.name == "nt":
+        return " && ".join(f"({line})" for line in lines)
+    return "set -e\n" + command
+
+
 class ConversationalSession(
     PromptQueueMixin,
     SteerMixin,
@@ -4972,8 +4986,9 @@ class ConversationalSession(
         # where simple. Operator-provided config, not model-provided.
         # Windows always uses the shell: shlex.split is POSIX-quoting-only and
         # strips the backslashes out of paths like C:\...\python.exe.
-        has_meta = os.name == "nt" or any(c in verify_cmd for c in ";&|><$`*?~")
-        
+        verify_cmd = _each_line_must_pass(verify_cmd.strip())
+        has_meta = os.name == "nt" or any(c in verify_cmd for c in ";&|><$`*?~\n")
+
         try:
             if has_meta:
                 res = subprocess.run(

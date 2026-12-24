@@ -3244,16 +3244,10 @@ def dispatch_readonly_action(
             note = (
                 f"(view_image {act.path}): native pixels attached for vision pilot."
             )
-            yield ConvEvent("action_result", {
-                "id": aid, "num": 1, "types": ["image"], "adapter": "local", "mode": "tool",
-                "artifacts": [{"type": "image", "headline": f"Viewed image {act.path}"}],
-            })
             try:
                 native_content = native_multimodal_user_content(
                     f"[native vision: contents of {act.path}]", [val],
                 )
-                session._append_action_result(act, aid, note, is_native, ok=True)
-                session._history.append({"role": "user", "content": native_content})
             except Exception as e:
                 error = f"native image attach failed: {e}"
                 yield ConvEvent("action_result", {
@@ -3263,6 +3257,13 @@ def dispatch_readonly_action(
                     act, aid, f"(view_image {act.path} failed: {error})",
                     is_native, ok=False,
                 )
+                return
+            yield ConvEvent("action_result", {
+                "id": aid, "num": 1, "types": ["image"], "adapter": "local", "mode": "tool",
+                "artifacts": [{"type": "image", "headline": f"Viewed image {act.path}"}],
+            })
+            session._append_action_result(act, aid, note, is_native, ok=True)
+            session._history.append({"role": "user", "content": native_content})
         elif ok:
             text = val
             yield ConvEvent("action_result", {

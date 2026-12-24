@@ -54,10 +54,10 @@ def _pilot_lock(svc: AttachServices):
     return nullcontext() if getattr(svc, "lock_already_held", False) else svc.pilot_swap_lock
 
 
-def _fork_runner_config(session_id: str, svc: AttachServices, config: Any) -> Any:
-    rows = svc.sessions.rows()
+def fork_runner_config(session_id: str, rows: list, state_dir: str, config: Any) -> Any:
+    """``config`` with the own state folder of a forked session."""
     if any(row.get("id") == session_id and row.get("forked_from") for row in rows):
-        runtime_dir = os.path.join(svc.sessions_state_dir(), "fork_runtimes", session_id)
+        runtime_dir = os.path.join(state_dir, "fork_runtimes", session_id)
         os.makedirs(runtime_dir, exist_ok=True)
         return replace(config, state_dir=runtime_dir)
     return config
@@ -147,7 +147,7 @@ def attach_view(
     if want_defer:
         config = svc.runner_config_snapshot()
         config.repo = view_repo
-        config = _fork_runner_config(session_id, svc, config)
+        config = fork_runner_config(session_id, svc.sessions.rows(), svc.sessions_state_dir(), config)
         placeholder = DeferredPilotPlaceholder(
             session_id=session_id,
             state_dir=config.state_dir,
@@ -268,7 +268,7 @@ def attach_view(
             config = svc.runner_config_snapshot()
             config.repo = view_repo
             runner = svc.build_conversational_pilot(
-                config=_fork_runner_config(session_id, svc, config))
+                config=fork_runner_config(session_id, svc.sessions.rows(), svc.sessions_state_dir(), config))
         if isinstance(runner, ConversationalSession):
             runner.bind_prompt_queue(svc.sessions_state_dir(), session_id)
         return runner
@@ -471,7 +471,8 @@ def rebuild_pilot_and_session(svc: AttachServices) -> None:
             svc.apply_model_context_window()
             new_session = Session(svc.cfg)
             new_pilot = ConversationalSession(
-                _fork_runner_config(active_id or "", svc, svc.runner_config_snapshot()))
+                fork_runner_config(active_id or "", svc.sessions.rows(), svc.sessions_state_dir(),
+                                   svc.runner_config_snapshot()))
             new_session.state_dir = new_pilot.state_dir
             if ((svc.runners.active_view_id or svc.sessions.active) != active_id
                     or svc.get_pilot() is not old_pilot):

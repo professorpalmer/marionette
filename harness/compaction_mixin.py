@@ -1065,7 +1065,8 @@ class CompactionContextMixin:
         """Deterministic extractive fallback bounded by ``char_budget``.
 
         Fail-closed: paths, errors, and the last user ask. Not head+tail of
-        the middle essay. Required headings stay; bodies are fact bullets.
+        the middle essay. Required headings and the ask stay: the story, the
+        errors and the paths share the room that is left.
         """
         n = len(middle_block)
         if char_budget is None:
@@ -1076,21 +1077,26 @@ class CompactionContextMixin:
         facts = self._extract_task_facts(middle_block)
         path_lines = "\n".join(f"- {p}" for p in facts["paths"]) or "- (no file pointers found)"
         error_lines = "\n".join(f"- {e}" for e in facts["errors"]) or "- (no errors captured)"
-        last_ask = facts["last_user"] or "(no open user ask captured)"
+        last_ask = self._clip_text(facts["last_user"], char_budget // 3) or "(no open user ask captured)"
         note = f"[... {n} middle messages compressed to task facts ...]"
 
-        summary = (
+        # Nothing here shows that an error was fixed, so the errors are pending.
+        top = (
             f"{_REQUIRED_SUMMARY_HEADINGS[0]}\n"
             f"{note}\n"
             f"{_REQUIRED_SUMMARY_HEADINGS[1]}\n"
-            f"{error_lines}\n"
+            "- (not known)\n"
             f"{_REQUIRED_SUMMARY_HEADINGS[2]}\n"
             f"- {last_ask}\n"
-            f"{_REQUIRED_SUMMARY_HEADINGS[3]}\n"
-            f"{path_lines}\n"
         )
-        if len(summary) > char_budget:
-            summary = self._clip_text(summary, char_budget)
+        files_heading = f"\n{_REQUIRED_SUMMARY_HEADINGS[3]}\n"
+        room = char_budget - len(top) - len(files_heading) - 1
+        story = self._clip_text(
+            self._pin_selected_story("", middle_block, char_budget).strip(), room)
+        room -= len(story) + 1
+        error_lines = self._clip_text(error_lines, max(room // 2, room - len(path_lines)))
+        path_lines = self._clip_text(path_lines, room - len(error_lines))
+        summary = f"{top}{error_lines}{files_heading}{path_lines}\n"
         if len(summary.strip()) < MIN_SUMMARY_SEED_CHARS:
             pad = self._clip_text(
                 self._format_block_for_summary(middle_block[-2:] if n else []),
@@ -1098,11 +1104,11 @@ class CompactionContextMixin:
             )
             if pad:
                 summary = summary.rstrip() + "\n" + pad
-            if len(summary) > char_budget:
-                summary = self._clip_text(summary, char_budget)
+        if story:
+            summary = summary.rstrip() + "\n" + story
         from harness.api.redaction import redact_secret_text
 
-        return self._pin_selected_story(redact_secret_text(summary), middle_block, char_budget)
+        return self._clip_text(redact_secret_text(summary), char_budget)
 
     def _pin_selected_story(
         self,
@@ -1161,8 +1167,9 @@ class CompactionContextMixin:
         from .compaction_residual import append_handle_index
 
         budget = self._residual_char_budget(middle_block, char_budget)
+        # The index takes up to a quarter and cuts the end of a longer body.
         body = redact_secret_text(
-            self._make_fallback_summary(middle_block, char_budget=budget)
+            self._make_fallback_summary(middle_block, char_budget=budget - budget // 4 - 1)
         )
         return self._pin_selected_story(
             append_handle_index(body, middle_block, char_budget=budget),

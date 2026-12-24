@@ -55,6 +55,15 @@ _READ_FILE_DEFAULT_WINDOW_LINES = 2000
 _READ_FILE_BYTE_CEILING = 200 * 1024
 
 
+# read_pdf returns a failure as text. With these full phrases a document that
+# starts with "Error:" is still a success.
+_READ_PDF_FAILURES = (
+    "Refused to fetch PDF: ", "Error downloading/reading remote PDF: ",
+    "Error: pypdf library is not installed.", "Error: File not found: ",
+    "Error: Path is a directory: ", "Error extracting PDF: ",
+)
+
+
 def _strip_ansi(text: str) -> str:
     """Remove ANSI SGR color codes so CLI output reads cleanly as tool results."""
     return _ANSI_ESCAPE.sub("", text)
@@ -252,6 +261,11 @@ def _restore_text_file(target_path: str, original: Optional[str], existed: bool)
             except OSError:
                 pass
         raise
+
+
+def _link_target(path: str) -> str:
+    """The file to replace for a write to *path*: os.replace on a link destroys the link."""
+    return os.path.realpath(path) if os.path.islink(path) else path
 
 
 def _restore_failure_note(display_path: str, target_path: str, original: Optional[str], existed: bool) -> str:
@@ -1073,6 +1087,7 @@ class ToolDispatchMixin:
                     total_lines=total_lines,
                     start_line=s_idx + 1 if part else None,
                     end_line=e_idx if part else None,
+                    has_header=ranged,
                 )
             # The notes are not file text, so they stay outside the anchor.
             return True, "success", content + notes
@@ -1211,6 +1226,8 @@ class ToolDispatchMixin:
 
         try:
             result_text = read_pdf(target)
+            if result_text.startswith(_READ_PDF_FAILURES):
+                return False, "error", result_text
             return True, "success", result_text
         except Exception as e:
             return False, "exception", str(e)
@@ -2113,15 +2130,21 @@ class ToolDispatchMixin:
             return False, "error", str(exc)
 
     def _do_show_kernel(self, act: PilotAction) -> tuple[bool, str, str]:
-        from .session_repl import SessionReplError, serialize_bindings
+        from .session_repl import SessionReplError, list_bindings, serialize_bindings
 
         args = act.arguments or {}
         raw = act.path or args.get("names") or args.get("name") or ""
         raw = ",".join(map(str, raw)) if isinstance(raw, list) else str(raw).strip()
         names = [n.strip() for n in raw.split(",") if n.strip()] if raw else None
         try:
-            text = serialize_bindings(self, names)
-            return True, "success", text
+            bound = [row["name"] for row in list_bindings(self)]
+            missing = [n for n in names or [] if n not in bound]
+            if not bound or not missing:
+                return True, "success", serialize_bindings(self, names)
+            note = f"no kernel binding named {', '.join(missing)}; bindings: {', '.join(bound)}"
+            if len(missing) == len(names):
+                return False, "not_found", note
+            return True, "success", f"{serialize_bindings(self, names)}\n\n({note})"
         except SessionReplError as exc:
             return False, "error", str(exc)
 
@@ -2688,7 +2711,8 @@ class ToolDispatchMixin:
         forbidden = _forbidden_tool_result(target_path, getattr(self, "state_dir", None))
         if forbidden is not None:
             return forbidden
-        if os.path.isdir(target_path):
+        # "a/b/" and "a/b/." name a directory, also when it does not exist.
+        if os.path.isdir(target_path) or os.path.basename(target_path) in ("", ".", ".."):
             return False, "is_directory", f"write_file: path is a directory: {act.path}"
         if not write:
             return True, "success", 0
@@ -2706,7 +2730,8 @@ class ToolDispatchMixin:
             except OSError:
                 original = None
         try:
-            target_dir = os.path.dirname(target_path)
+            real_path = _link_target(target_path)
+            target_dir = os.path.dirname(real_path)
             os.makedirs(target_dir, exist_ok=True)
             fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
             try:
@@ -2715,7 +2740,7 @@ class ToolDispatchMixin:
                 if existed and os.path.isfile(target_path):
                     # mkstemp makes the file 0600; keep the mode of the file it replaces.
                     shutil.copymode(target_path, temp_path)
-                os.replace(temp_path, target_path)
+                os.replace(temp_path, real_path)
             except Exception:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
@@ -2724,7 +2749,7 @@ class ToolDispatchMixin:
 
             mismatch = verify_written_text(target_path, act.content)
             if mismatch:
-                mismatch += _restore_failure_note(act.path, target_path, original, existed)
+                mismatch += _restore_failure_note(act.path, real_path, original, existed)
                 return False, "verification_failed", mismatch
             bytes_written = len(act.content.encode("utf-8"))
             note = getattr(self, "note_working_path", None)
@@ -2837,7 +2862,8 @@ class ToolDispatchMixin:
             if refused is not None:
                 return refused
 
-            target_dir = os.path.dirname(target_path)
+            real_path = _link_target(target_path)
+            target_dir = os.path.dirname(real_path)
             os.makedirs(target_dir, exist_ok=True)
             fd, temp_path = tempfile.mkstemp(dir=target_dir, prefix=".tmp-")
             try:
@@ -2845,14 +2871,14 @@ class ToolDispatchMixin:
                     f.write(new_content)
                 # mkstemp makes the file 0600; keep the mode of the file being edited.
                 shutil.copymode(target_path, temp_path)
-                os.replace(temp_path, target_path)
+                os.replace(temp_path, real_path)
             except Exception:
                 if os.path.exists(temp_path):
                     os.remove(temp_path)
                 raise
             mismatch = verify_written_text(target_path, new_content)
             if mismatch:
-                mismatch += _restore_failure_note(act.path, target_path, original_content, True)
+                mismatch += _restore_failure_note(act.path, real_path, original_content, True)
                 return False, "verification_failed", mismatch
             note = getattr(self, "note_working_path", None)
             if callable(note):

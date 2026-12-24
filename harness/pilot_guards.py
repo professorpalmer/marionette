@@ -42,6 +42,7 @@ paid swarm until the user continues. Applied-without-a-stamp is not
 failure and does not paint a user-facing apology.
 """
 
+import codecs
 import json
 import os
 import re
@@ -666,7 +667,8 @@ def _file_looks_like_text(path: str) -> bool:
     if b"\x00" in sample:
         return False
     try:
-        sample.decode("utf-8")
+        # The end of the sample can cut a character of a longer file in two.
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(sample) < 8192)
         return True
     except UnicodeDecodeError:
         return False
@@ -2405,6 +2407,9 @@ def check_delegate_gate(state: TurnGuardState, kind: str, act: Any) -> GuardVerd
     if not is_native_exploration(kind, act):
         return GuardVerdict(False)
 
+    if kind == "read_file" and _is_durable_recall_read(act, state):
+        return GuardVerdict(False)
+
     if state.delegation_seen or state.kernel_recovery:
         return GuardVerdict(False)
 
@@ -2565,7 +2570,8 @@ def record_action_execution(state: TurnGuardState, kind: str, act: Any) -> None:
         state.run_command_epochs[key] = state.run_command_context_epoch
     state.execution_counts[key] = state.execution_counts.get(key, 0) + 1
 
-    if kind in SWARM_DISPATCH_KINDS:
+    # One worker is not the swarm that the user asked for by name.
+    if kind in SWARM_DISPATCH_KINDS and not (state.explicit_swarm and kind == "run_implement"):
         state.swarm_dispatched = True
 
     if kind in EDIT_FIRST_WRITE_KINDS:

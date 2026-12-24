@@ -436,7 +436,13 @@ _FILE_CONTEXT_WINDOW = _cfg.max_context_tokens_pinned
 
 def _context_window_is_fixed() -> bool:
     """The user gave the size of the window, in the environment or in ~/.harness.json."""
-    return _FILE_CONTEXT_WINDOW or "HARNESS_MAX_CONTEXT_TOKENS" in os.environ
+    if _FILE_CONTEXT_WINDOW:
+        return True
+    try:
+        int(os.environ["HARNESS_MAX_CONTEXT_TOKENS"])
+    except (KeyError, ValueError):  # HarnessConfig.from_env ignores a bad number too.
+        return False
+    return True
 
 
 def _pmharness_root() -> str:
@@ -640,7 +646,8 @@ def _save_workspace_driver(repo: str, driver: str) -> None:
         return
     import tempfile as _tf
     # Never persist ephemeral temp dirs (test state leaks otherwise).
-    if repo and os.path.realpath(repo).startswith(os.path.realpath(_tf.gettempdir())):
+    from .paths import path_within
+    if repo and path_within(repo, _tf.gettempdir(), allow_equal=True):
         return
     path = _workspace_drivers_path()
     try:
@@ -1461,6 +1468,7 @@ def _ensure_background_runner(session_id: str) -> Any:
     A nested child (or a parent woken by a child report) runs while the UI
     shows another session. The runner works in the child's worktree.
     """
+    from .api.attach import fork_runner_config
     from .deferred_attach import is_deferred_placeholder
     from .nested_sessions import run_repo
     from .local_models import resolve_driver_context_window
@@ -1482,6 +1490,7 @@ def _ensure_background_runner(session_id: str) -> Any:
     if not _context_window_is_fixed():
         config.max_context_tokens = resolve_driver_context_window(driver, default=200000)
         config.max_context_tokens_pinned = False
+    config = fork_runner_config(session_id, [row], _sessions_state_dir(), config)
     built = _build_conversational_pilot(config=config)
     built.harness_session_id = session_id
     built.bind_prompt_queue(_sessions_state_dir(), session_id)
@@ -3289,6 +3298,8 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0) or 0)
         except (TypeError, ValueError):
             n = 0
+        if n < 0:  # rfile.read(-1) reads with no limit.
+            raise json.JSONDecodeError('invalid request framing', doc='', pos=0)
         if not n:
             return {}
         limit = min(_json_body_max_bytes(), max_bytes) if max_bytes is not None else _json_body_max_bytes()
@@ -3650,6 +3661,11 @@ def _jobs_snapshot() -> list:
 
 
 def _pilot_preflight():
+    from pmharness.drivers.unavailable import UnavailablePilotDriver
+    # The live pilot answers the turn. _session can keep an old driver after a change of the model.
+    live = getattr(_pilot, "pilot", None)
+    if isinstance(live, UnavailablePilotDriver):
+        return live.chat([]).error
     if not getattr(getattr(_session, "driver", None), "requires_api_key", True):
         return None  # a local server needs no key
     return _session.preflight()

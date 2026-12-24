@@ -394,9 +394,12 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
 _CORRECTION_RE = re.compile(
     r"(?i)\bno,|(?<![\w-])(?:don['\u2019]?t|stop|actually|wrong|not like that|should be|instead)(?![\w-])"
 )
+_FAULT_NOUN = r"(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
+# A singular word counts only in a list that ends with "or": "no errors, fix the title" asks for work.
 _NOTHING_WRONG_RE = re.compile(
-    r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
-    r"(?:(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
+    r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?" + _FAULT_NOUN
+    + r"(?:(?:,\s*" + _FAULT_NOUN + r")*,?\s+(?:or|nor)\s+(?:no\s+)?" + _FAULT_NOUN
+    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
