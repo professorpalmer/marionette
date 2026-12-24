@@ -53,8 +53,11 @@ _MENTION_TOKEN_RE = re.compile(
 )
 
 
-# "a.py" and then words with no space before them, as Chinese writes them. "v1.2说明.md" is one name.
-_WORDS_AFTER_NAME = re.compile(r"(?<=\.)([A-Za-z0-9]{1,8})(?![\u0300-\u036f])[^\x00-\x7f][^./]*$")
+# Thai to Khmer, Japanese, Chinese and Korean put the next word directly after a name: "a.py说明" names
+# a.py, and "v1.2说明.md" is one name. No other script does: "my.café" is one name.
+_WORDS_AFTER_NAME = re.compile(
+    r"(?<=\.)([A-Za-z0-9]{1,8})[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff][^./]*$"
+)
 
 
 def _without_sentence_end(word: str) -> str:

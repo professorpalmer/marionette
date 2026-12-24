@@ -271,6 +271,8 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("see @src/: the files", ["src/"]), ("see @src/.: x", ["src/."]), ("mail bob@example.com or a.b+c@d.org", []),
     ("@docs/\u8bf4\u660e.md @caf\u00e9.py @cafe\u0301.py", ["docs/\u8bf4\u660e.md", "caf\u00e9.py", "cafe\u0301.py"]),
     ("\u770b@a.py\u8fd9\u4e2a\uff0c@v1.2\u8bf4\u660e.md", ["a.py", "v1.2\u8bf4\u660e.md"]), ("@codebase:caf\u00e9.", ["codebase:caf\u00e9"]), ("\u770b@a.py\u8fd9\u4e2a.", ["a.py"]), ("@a.py\u8fd9\u4e2a:", ["a.py"]),
+    ("@my.caf\u00e9 @my.cafe\u0301. @a.\u0444\u0430\u0439\u043b @x.b\u0444", ["my.caf\u00e9", "my.cafe\u0301", "a.\u0444\u0430\u0439\u043b", "x.b\u0444"]),
+    ("@a.py\ub97c @b.py\u3092 @c.py\u0e19\u0e35\u0e49", ["a.py", "b.py", "c.py"]),
     ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
@@ -299,5 +301,6 @@ def test_a_sentence_end_never_changes_a_mention():
             continue
         (token,) = extract_mention_tokens("@" + name)
         assert name.startswith(token) and extract_mention_tokens("@" + token) == [token], name
+        assert token == name or "\u8fd9" in name[len(token):], name  # Only Chinese words are cut.
         for end in (".", ":", "...", " x", ".:", "\u3002"):
             assert extract_mention_tokens("@" + name + end) == [token], (name, end)
