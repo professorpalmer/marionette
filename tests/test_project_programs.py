@@ -338,3 +338,13 @@ def test_a_closed_entry_does_not_hide_the_source_of_an_open_file():
     text = "constant    closedOne\n  secrets/a.ts:1\n  SECRET\n\n**`src/b.ts`** - openOne(function)\n```\n1\topenOne\n```"
     shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
     assert "SECRET" not in shown and shown.endswith("```\n1\topenOne\n```")
+
+
+@pytest.mark.parametrize("body", [
+    "{\nSECRET\n  retries:3\n  SECRET2",
+    "{\n\nSECRET\n  src/b.ts:3\n  SECRET2",
+])
+def test_text_of_a_closed_entry_is_not_a_new_entry(body):
+    text = f"\nconstant    closedOne\n  secrets/a.ts:1\n  {body}\n\nfunction    openOne\n  src/b.ts:3\n  ()"
+    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
+    assert "SECRET" not in shown and shown.endswith("function    openOne\n  src/b.ts:3\n  ()")

@@ -1243,6 +1243,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["run_id"] = (getattr(act, "run_id", "") or "").strip()
         payload["control"] = (getattr(act, "control", "") or "").strip()
         payload["answer"] = _norm_whitespace(getattr(act, "answer", "") or "")
+        if getattr(act, "extra_steps", 0):
+            payload["extra_steps"] = int(act.extra_steps)
     elif kind == "call_mcp":
         payload["tool"] = (getattr(act, "tool", "") or "").strip().lower()
         payload["arguments"] = args

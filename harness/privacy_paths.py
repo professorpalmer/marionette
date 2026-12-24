@@ -227,6 +227,7 @@ def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], 
 
 
 _CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
+_CODEGRAPH_HEAD = re.compile(r"^[a-z_]+ +(?<=^.{12})\S")  # The kind in 12 columns, then the name.
 _CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
 _NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()\[\]\"'<>]+)")
 
@@ -255,8 +256,12 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
         skip_source, fenced = bool(source and closed(source.group(1))), False
         if skip_source:
             continue
-        if i in starts:
-            skip_entry = closed(starts[i])
+        if i in starts and closed(starts[i]):
+            skip_entry = True
+        elif i in starts and _CODEGRAPH_HEAD.match(line) and not "".join(lines[i - 1:i]).strip():
+            # Text of a closed file can look like an entry, so only the exact
+            # form ends the entry before it.
+            skip_entry = False
         elif source:  # The header of an open file ends the entry before it.
             skip_entry = False
         if skip_entry:

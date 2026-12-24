@@ -2326,3 +2326,11 @@ def test_a_search_with_another_filter_is_another_search(kind, field, values):
     keys = {normalize_action_args(kind, PilotAction(kind=kind, query="x", arguments=args))
             for args in ({}, {field: values[0]}, {field: values[1]})}
     assert len(keys) == 3
+
+
+def test_a_flow_restart_with_more_steps_is_another_call():
+    from harness.pilot import PilotAction
+
+    keys = {normalize_action_args("flow_control", PilotAction(
+        kind="flow_control", run_id="r", control="restart", extra_steps=steps)) for steps in (0, 5, 500)}
+    assert len(keys) == 3
