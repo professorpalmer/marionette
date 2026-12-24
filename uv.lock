@@ -456,7 +456,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=44" },
-    { name = "puppetmaster-ai", specifier = "==1.57.2" },
+    { name = "puppetmaster-ai", specifier = "==1.57.3" },
     { name = "pypdf" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5" },
@@ -466,11 +466,11 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "puppetmaster-ai"
-version = "1.57.2"
+version = "1.57.3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c7/24/2179e2934a46e1a9197d8085f28e94286bd0feefd78caf52d7daf093cd65/puppetmaster_ai-1.57.2.tar.gz", hash = "sha256:7db5be42b10c2ad43c96396971ae95765f967594773e00960e6d689556709dcc", size = 2622569, upload-time = "2026-12-24T14:56:40.017Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/98/d6/1ca10c624575c05a913ab4c06f2754404a829c41b81f0def0572180723d4/puppetmaster_ai-1.57.3.tar.gz", hash = "sha256:a1f38172401c028db0d47f7ada1484c2da81c2fc8f1693e92f7e4a04a681908a", size = 2623872, upload-time = "2026-12-24T18:20:33.407Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/a2/141455ee39ff708b9932805a65b0181208314e9d582822c789a2ef771c7a/puppetmaster_ai-1.57.2-py3-none-any.whl", hash = "sha256:ac402f015d6af1f928d01a191d5759cc715355f0a9ceb46392ab8d5a5ad3d41c", size = 1362576, upload-time = "2026-12-24T14:56:38.612Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/4d/31c9c039d66e8a5e5cc3be67b48bad00df0fe226e7d6a39f0b6238c13554/puppetmaster_ai-1.57.3-py3-none-any.whl", hash = "sha256:43b6ce0590d41238277af5562092ad186caba113faf4ec4a9ddcdb8324d37336", size = 1362995, upload-time = "2026-12-24T18:20:31.504Z" },
 ]
 
 [[package]]
