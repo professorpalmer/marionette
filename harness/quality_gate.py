@@ -12,10 +12,10 @@ import hashlib
 import os
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
-from .child_env import model_child_env
+from .project_command import run_project_command
 
 MAX_GATE_OUTPUT = 4000
 
@@ -117,29 +117,23 @@ def run_shell_gate(
     cmd: str,
     *,
     timeout: float = 60.0,
+    cancel_event: Any = None,
 ) -> Tuple[bool, str]:
     """Run one gate command. Never raises; returns (passed, truncated_output)."""
     command = (cmd or "").strip()
     if not command:
         return True, ""
     try:
-        p = subprocess.run(
-            command,
-            shell=True,
-            cwd=cwd or None,
-            env=model_child_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(1.0, float(timeout)),
+        code, out, status = run_project_command(
+            command, shell=True, cwd=cwd or None,
+            timeout=max(1.0, float(timeout)), cancel_event=cancel_event,
         )
-        out = ((p.stdout or "") + ("\n" + p.stderr if p.stderr else "")).strip()
+        if status == "timeout":
+            return False, "quality gate timed out"
+        out = out.strip()
         if len(out) > MAX_GATE_OUTPUT:
             out = out[: MAX_GATE_OUTPUT - 20] + "\n...[truncated]"
-        return p.returncode == 0, out
-    except subprocess.TimeoutExpired:
-        return False, "quality gate timed out"
+        return code == 0, out
     except Exception as exc:
         return False, "quality gate error: %s" % exc
 
@@ -244,6 +238,7 @@ class QualityGateRunner:
         cwd: str,
         *,
         auto_mode: bool = False,
+        cancel_event: Any = None,
     ) -> QualityGateResult:
         if not self.should_run(auto_mode=auto_mode):
             return QualityGateResult(outcome="disabled", passed=True)
@@ -305,7 +300,8 @@ class QualityGateRunner:
         remaining = max(1.0, self.max_seconds - (now - self.state.started_at))
         for cmd in self.cmds:
             self.state.attempts += 1
-            ok, output = run_shell_gate(cwd, cmd, timeout=min(60.0, remaining))
+            ok, output = run_shell_gate(
+                cwd, cmd, timeout=min(60.0, remaining), cancel_event=cancel_event)
             if not ok:
                 self.state.last_failed_fingerprint = fp
                 self.state.last_failed_cmd = cmd
@@ -346,7 +342,11 @@ def maybe_run_quality_gates(
     *,
     auto_mode: Optional[bool] = None,
 ) -> Optional[QualityGateResult]:
-    """Run session quality gates if configured. Returns None when disabled."""
+    """Run session quality gates if configured.
+
+    Returns None when disabled, and when the user stopped the turn: a failed
+    gate puts a message in the queue, which would start the work again.
+    """
     runner = getattr(session, "_quality_gate", None)
     if runner is None:
         try:
@@ -363,7 +363,16 @@ def maybe_run_quality_gates(
         cwd = str(getattr(getattr(session, "config", None), "repo", "") or "")
     except Exception:
         cwd = ""
-    return runner.run(cwd, auto_mode=auto_mode)
+    cancel_event = getattr(session, "_cancel", None)
+    stopped = getattr(cancel_event, "is_set", bool)
+    if stopped():
+        return None
+    before = replace(runner.state)
+    result = runner.run(cwd, auto_mode=auto_mode, cancel_event=cancel_event)
+    if stopped() and not result.passed:
+        runner.state = before
+        return None
+    return result
 
 
 def gate_retry_prompt(result: QualityGateResult) -> str:

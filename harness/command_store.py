@@ -28,7 +28,8 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
         return []
     templates = []
     try:
-        for p in directory.glob("*.md"):
+        # Two files can give one name: the last one in this order counts.
+        for p in sorted(directory.glob("*.md"), key=lambda p: p.name):
             if p.is_file():
                 try:
                     content = p.read_text(encoding="utf-8", errors="replace")
@@ -132,17 +133,18 @@ class CommandStore:
         has_arguments_token = "$ARGUMENTS" in body
         has_positional_token = bool(re.search(r"\$\d+", body))
         
-        rendered = body.replace("$ARGUMENTS", args)
         words = args.split()
-        
-        def replace_pos(match: re.Match) -> str:
-            num = int(match.group(1))
-            idx = num - 1
+
+        def replace_token(match: re.Match) -> str:
+            if match.group(1) is None:
+                return args
+            idx = int(match.group(1)) - 1
             if 0 <= idx < len(words):
                 return words[idx]
             return ""
-            
-        rendered = re.sub(r"\$(\d+)", replace_pos, rendered)
+
+        # One pass: a "$5" in the words of the user is no token.
+        rendered = re.sub(r"\$ARGUMENTS|\$(\d+)", replace_token, body)
         
         if not has_arguments_token and not has_positional_token and args.strip():
             rendered = rendered + "\n\n" + args

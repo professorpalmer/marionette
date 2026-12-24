@@ -454,8 +454,11 @@ def _register_standalone_command(session: Any, act: Any, action_id: str) -> Dict
     register = getattr(session, "_register_command_job", None)
     if not callable(register):
         raise RuntimeError("session does not support durable command registration")
+    # Two sessions can have the same call id. The live list has one row for
+    # each job id, and a Stop finds only the command that is in the list.
+    session_id = str(getattr(session, "harness_session_id", "") or "")
     return register(
-        standalone_command_job_id(action_id, command),
+        standalone_command_job_id(f"{session_id}\0{action_id}", command),
         command=command,
         action_id=action_id,
         command_fingerprint=command_fingerprint(command),

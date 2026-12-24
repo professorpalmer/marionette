@@ -85,3 +85,44 @@ def model_child_env(base: Optional[Mapping[str, str]] = None) -> dict:
         k: v for k, v in source.items()
         if k in keep or not (k in drop or _LOCAL_ENDPOINT_KEY.match(k))
     }
+
+
+class SubmittedSecretMask:
+    """``secret_vault.mask_secret_values`` for output that arrives in parts.
+
+    The program gets the secret, but its output goes to the model, to the
+    transcript and to the disk.
+    """
+
+    def __init__(self) -> None:
+        from . import secret_vault
+
+        with secret_vault._LOCK:
+            values = [v for v in secret_vault._values_locked() if len(v) >= secret_vault._MIN_MASKED_CHARS]
+        self._values = sorted(values, key=len, reverse=True)
+        self._pattern = re.compile("|".join(map(re.escape, self._values)))
+        self._held = ""
+
+    def feed(self, text: str) -> str:
+        """``text`` with no secret. An end that can start a secret waits."""
+        if not self._values:
+            return text
+        text = self._held + text
+        first = max(0, len(text) - len(self._values[0]) + 1)
+        open_ends = [i for i in range(first, len(text))
+                     if any(len(v) > len(text) - i and v.startswith(text[i:]) for v in self._values)]
+        out, done = [], 0
+        while True:
+            wait = next((i for i in open_ends if i >= done), len(text))
+            match = self._pattern.search(text, done)
+            # A secret at the waiting end can be the start of a longer one.
+            if match is None or match.start() >= wait:
+                break
+            out += [text[done:match.start()], "REDACTED"]
+            done = match.end()
+        self._held = text[wait:]
+        return "".join(out) + text[done:wait]
+
+    def finish(self) -> str:
+        held, self._held = self._held, ""
+        return self._pattern.sub("REDACTED", held) if held else ""

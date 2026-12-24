@@ -213,9 +213,11 @@ def build_seatbelt_profile(writable_paths: list[str], *, network: str = "allow")
     """Build a minimal Seatbelt profile confining writes to the given paths."""
     if network not in {"allow", "deny"}:
         raise ValueError("network must be 'allow' or 'deny'")
-    lines = ["(version 1)", "(deny default)", "(allow process*)", "(allow signal (target self))", "(allow sysctl-read)", "(allow file-read*)"]
+    lines = ["(version 1)", "(deny default)", "(allow process*)", "(allow signal (target same-sandbox))", "(allow sysctl-read)", "(allow file-read*)"]
     lines.append(f"({network} network*)")
     lines.append("(allow file-write*")
+    # git and each "> /dev/null" need it.
+    lines.append('    (literal "/dev/null")')
     for path in writable_paths:
         escaped = _canonical_path(path).replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'    (subpath "{escaped}")')
