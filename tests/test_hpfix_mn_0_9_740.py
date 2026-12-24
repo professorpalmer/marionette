@@ -348,7 +348,10 @@ def test_a_password_in_json_text_and_in_a_joined_name():
         assert redact_secret_text(redact_secret_text(text)) == redact_secret_text(text)
     text = '{\\"password\\": \\"hunter2 \\\\\\"hunter2\\\\\\" hunter2\\", \\"b\\": 1}'
     assert redact_secret_text(text) == '{\\"password\\": \\"REDACTED\\", \\"b\\": 1}'
-    for text in ("max_tokens=5", "tokens: 7", "keyboard=us", "password reset"):
+    assert redact_secret_text('password=\\"a\\"hunter2 x') == "password=REDACTED x"
+    assert redact_secret_text('{"Cookie": "sid=hunter2; b=c", "x": 1}') == '{"Cookie": "REDACTED", "x": 1}'
+    assert redact_secret_text("{'set-cookie': 'sid=hunter2'}") == "{'set-cookie': 'REDACTED'}"
+    for text in ("max_tokens=5", "cookie = read()", "tokens: 7", "keyboard=us", "password reset"):
         assert redact_secret_text(text) == text
 
 
@@ -360,6 +363,7 @@ def test_an_escaped_space_is_part_of_a_password():
     start = time.monotonic()
     redact_secret_text("curl -a " * 20_000)
     redact_secret_text("a-" * 20_000)
+    redact_secret_text('token=\\"a ' * 20_000)
     redact_stored_output("--a-" * 20_000)
     redact_secret_text("password=" + "\\a" * 50_000 + "\nTOKEN=" + "\\" * 50_000)
     assert time.monotonic() - start < 10
@@ -396,6 +400,7 @@ def test_an_escaped_space_is_part_of_a_password():
     ("curl --user=bob:hunter2 http://h", "curl --user=bob:REDACTED http://h"),
     ("curl -4u bob:hunter2 http://h", "curl -4u bob:REDACTED http://h"),
     ("curl -s \\\n  -Lu bob:hunter2 http://h", "curl -s \\\n  -Lu bob:REDACTED http://h"),
+    ("curl -d " + "x" * 5000 + " -sSu bob:hunter2 http://h", "curl -d " + "x" * 5000 + " -sSu bob:REDACTED http://h"),
     ("docker run -u 1000:1000 img", "docker run -u 1000:1000 img"),
     ("rsync -avu host:/a /b; curl -sS http://h:80/", "rsync -avu host:/a /b; curl -sS http://h:80/"),
     ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----",

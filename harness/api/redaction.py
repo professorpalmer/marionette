@@ -33,11 +33,11 @@ _SECRET_KV_RE = re.compile(
     # "dbpassword" needs no separator. JSON inside a JSON string escapes its quotes.
     # The length limits keep a long "a-a-a-..." line from quadratic time.
     r"(?i)(\b(?:[\w.-]{0,200}?(?=password|passwd)|(?:[\w.-]{0,200}?[_.-])?)(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
-    r"|secret|password|passwd|token|bearer|authorization)(?:\\*[\"'])?[ \t]*[=:][ \t]*)"
+    r"|secret|password|passwd|token|bearer|authorization|cookie(?=\\*[\"']))(?:\\*[\"'])?[ \t]*[=:][ \t]*)"
     r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#<>]|\s|$|[\"'](?:[\s,)}\];|&]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     # A string in escaped quotes ends at the same escaped quote.
-    r"(?:(?P<escaped>\\+[\"'])[^\r\n]*?(?<!\\)(?P=escaped)|(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
+    r"(?:(?P<escaped>\\+[\"'])(?:(?!(?<!\\)(?P=escaped))[^\r\n])*(?P=escaped)(?=[\s,;}\])\"']|$)|(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
 
 
@@ -134,7 +134,7 @@ _COOKIE_RE = re.compile(
 _HEADER_NAME = r"[\w-]*(?:authorization|api[_-]?key|token|secret|password):[ \t]*"
 _CURL_USER_RE = re.compile(
     # curl also takes -ubob:x and -sSu bob:x. Other programs have their own -u.
-    r"(\bcurl\b(?:[^\r\n]|\\\r?\n){0,400}?[ \t]-[A-Za-z0-9]{0,8}u[ \t]*"
+    r"(\bcurl\b(?:(?!\bcurl\b)(?:[^\r\n]|\\\r?\n))*?[ \t]-[A-Za-z0-9]{0,8}u[ \t]*"
     # docker run -u 1000:1000 has two numbers and no password.
     r"|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)(?!\d+:\d+(?:\s|$)))"
     # The word has a colon, in quotes or not.
