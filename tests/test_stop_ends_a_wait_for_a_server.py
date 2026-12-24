@@ -436,3 +436,12 @@ def test_a_header_that_the_stop_cut_is_no_reply():
         seconds, result = _seconds_to_stop(lambda: _open_web(url), ready)
     assert seconds < _FAST - 1
     assert isinstance(result, RequestAborted), repr(result)
+
+
+def test_on_windows_the_stop_closes_the_handle_of_an_open_reply(monkeypatch):
+    """A reply holds a file on the socket, and ``socket.close`` waits for it."""
+    monkeypatch.setattr(stoppable_net.sys, "platform", "win32")
+    left, right = socket.socketpair()
+    with right, left.makefile("rb"):
+        stoppable_net.shut(left)
+        assert left.fileno() == -1

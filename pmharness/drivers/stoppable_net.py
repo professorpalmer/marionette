@@ -10,6 +10,7 @@ The lookup of a host name is a call of the system, and nothing can cut it.
 
 from __future__ import annotations
 
+import _socket
 import errno
 import http.client
 import os
@@ -41,9 +42,10 @@ def shut(sock: Any) -> None:
     # On Windows, select() does not report a shut-down socket, so a read that
     # waits with a timeout goes on. The close of the raw handle ends it. The
     # socket object then has no handle, so the reader cannot use a new one.
+    # The normal close would wait for the open reply, so call the one below it.
     for end in (
         lambda: socket.socket.shutdown(sock, socket.SHUT_RDWR),
-        lambda: socket.socket.close(sock) if sys.platform == "win32" else None,
+        lambda: _socket.socket.close(sock) if sys.platform == "win32" else None,
     ):
         try:
             end()
