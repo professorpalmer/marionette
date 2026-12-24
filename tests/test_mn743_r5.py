@@ -385,3 +385,20 @@ def test_a_scan_of_a_relative_folder_keeps_the_same_files_closed(tmp_path, monke
     for root in ("ws", str(ws)):
         assert _text_scan_references("foo", root, state_dir=state) == ["app.py:1: foo"]
     assert [os.path.basename(p) for p in _walk_searchable_files(str(ws), state)] == ["app.py"]
+
+
+@pytest.mark.parametrize("text", ['{"overrides": []}', "[]", '{"overrides": null, "routing_policy": "cheap"}', "{"])
+def test_a_wrong_routing_file_does_not_stop_the_roles(text, tmp_path, monkeypatch):
+    from harness import registry_wizard
+    from harness.api.registry import get_roles, post_roles
+
+    path = tmp_path / "routing.json"
+    path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(registry_wizard, "get_routing_file_path", lambda: str(path))
+    svc = SimpleNamespace(diag=lambda *a: None)
+    code, body = get_roles(svc)
+    assert code == 200 and body["overrides"] == {}
+    role = next(iter(body["roles"]))
+    assert post_roles({"overrides": {role: 7}}, svc)[0] == 200
+    assert get_roles(svc)[1]["overrides"] == {role: 7}
+    assert post_roles({"overrides": {role: float("inf")}}, svc)[0] == 400

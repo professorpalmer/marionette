@@ -140,3 +140,13 @@ def test_snapcompact_respects_pilot_gate(tmp_path):
     code, payload = post_session_snapcompact(svc)
     assert code == 409
     assert payload["error"] == "busy"
+
+
+def test_the_talk_of_the_open_session_never_goes_to_another_id(tmp_path):
+    # The id decides on the encryption, so another id could write sealed words in plain text.
+    svc = _svc(tmp_path, _SnapPilot())
+    for call in (post_session_snapcompact(svc, {"session_id": "open-one"}),
+                 post_session_compact_routed({"op": "snap", "session_id": "open-one"}, svc)):
+        assert call[0] == 409 and call[1]["ok"] is False
+    assert not [p for p in tmp_path.rglob("*") if p.is_file() and NONCE.encode() in p.read_bytes()]
+    assert post_session_snapcompact(svc, {"session_id": "sess-snap"})[0] == 200

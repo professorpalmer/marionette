@@ -275,12 +275,17 @@ def post_session_snapcompact(
     body = body or {}
     pilot = svc.get_pilot()
     sessions = svc.get_sessions() if svc.get_sessions is not None else None
-    sid = (
-        str(body.get("session_id") or "").strip()
-        or getattr(sessions, "active", None)
-        or getattr(pilot, "harness_session_id", None)
-        or "default"
-    )
+    # The messages come from the live pilot, so they go only into the archive of its own session.
+    # The id also decides on the encryption: another id could put sealed words into plain files.
+    sid = getattr(pilot, "harness_session_id", None) or getattr(sessions, "active", None) or "default"
+    asked = str(body.get("session_id") or "").strip()
+    if asked and asked != str(sid):
+        return 409, {
+            "ok": False,
+            "compacted": False,
+            "reason": "not_the_active_session",
+            "error": "Only the open session can be compacted. Open that session first.",
+        }
     messages = _hot_context_messages(pilot)
     state_dir = getattr(svc.cfg, "state_dir", None) or _tf.gettempdir()
     from ..compaction_vault import snap_compact
