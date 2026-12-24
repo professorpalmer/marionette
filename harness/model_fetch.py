@@ -109,7 +109,8 @@ def _read_cache() -> dict:
 
 def _is_fresh(entry: dict, now: float) -> bool:
     fetched_at = entry.get("fetched_at")
-    return isinstance(fetched_at, (int, float)) and now - fetched_at < _CACHE_TTL
+    # A time in the future comes from a clock that was set back.
+    return isinstance(fetched_at, (int, float)) and 0 <= now - fetched_at < _CACHE_TTL
 
 
 def _write_cache(data: dict) -> None:

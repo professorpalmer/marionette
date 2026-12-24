@@ -50,6 +50,7 @@ from .local_models import (
     load_state,
     local_secret_reach,
     parse_local_spec,
+    positive_int,
     provider_error_detail,
     redact_mapping,
     resolve_local_endpoint,
@@ -1936,9 +1937,13 @@ class LocalModelManager:
             shutil.rmtree(self.downloads_dir(), ignore_errors=True)
             state = self._state()
             state["managed"]["downloads"] = {}
+            self._save(state)
+        if target in ("runtime", "model", "all"):
+            # The managed server needs both parts.
+            state = self._state()
             if str(state.get("active_spec") or "").startswith("local:%s/" % MANAGED_ENDPOINT_ID):
                 state["active_spec"] = ""
-            self._save(state)
+                self._save(state)
         self._emit("removed", {"target": target})
         return self.snapshot()
 
@@ -2138,7 +2143,7 @@ class LocalModelManager:
             "base_url": base,
             "models": probed.get("models") or [selected],
             "selected_model": selected,
-            "context_length": context_length or probed.get("context_length"),
+            "context_length": positive_int(context_length) or probed.get("context_length"),
             "has_key": has_key,
             "lan_accepted": bool(accept_lan),
             "remote_accepted": bool(accept_remote),

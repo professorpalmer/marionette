@@ -246,7 +246,7 @@ def _normalize_process(raw: dict) -> dict:
         "create_time": raw.get("create_time"),
         "start_key": str(raw.get("start_key") or ""),
         "healthy": bool(raw.get("healthy")),
-        "context_length": int(raw["context_length"]) if _is_intlike(raw.get("context_length")) else None,
+        "context_length": positive_int(raw.get("context_length")),
     }
 
 
@@ -263,7 +263,7 @@ def _normalize_external(raw: dict) -> dict:
         "base_url": str(raw.get("base_url") or "").rstrip("/"),
         "models": models,
         "selected_model": str(raw.get("selected_model") or (models[0] if models else "")),
-        "context_length": int(raw["context_length"]) if _is_intlike(raw.get("context_length")) else None,
+        "context_length": positive_int(raw.get("context_length")),
         "has_key": bool(raw.get("has_key")),
         "lan_accepted": bool(raw.get("lan_accepted")),
         "remote_accepted": bool(raw.get("remote_accepted")),
@@ -461,6 +461,12 @@ def _is_intlike(value: Any) -> bool:
         return True
     except (TypeError, ValueError):
         return False
+
+
+def positive_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not _is_intlike(value) or int(value) <= 0:
+        return None
+    return int(value)
 
 
 def _kind_from_host(host: str) -> str:
@@ -1194,8 +1200,7 @@ def parse_command(body: Any) -> dict:
         )
         command["model"] = str(body.get("model") or "").strip()
         command["name"] = str(body.get("name") or "").strip()
-        if _is_intlike(body.get("context_length")):
-            command["context_length"] = int(body["context_length"])
+        command["context_length"] = positive_int(body.get("context_length"))
     elif command_type in {"install", "cancel"}:
         target = str(body.get("target") or "all").strip() or "all"
         if target not in INSTALL_TARGETS:

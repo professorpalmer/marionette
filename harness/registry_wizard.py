@@ -157,8 +157,9 @@ def probe_provider(p: Provider, key: Optional[str]) -> dict:
         }
 
     headers["User-Agent"] = "pm-harness/0.1.0"
-    req = urllib.request.Request(url, headers=headers, method="GET")
     try:
+        # Raises for a provider with no base URL (claude-code, cursor-cli, local).
+        req = urllib.request.Request(url, headers=headers, method="GET")
         with urlopen_once(req, timeout=15) as response:
             res_data = response.read()
             parsed = json.loads(res_data.decode("utf-8"))
