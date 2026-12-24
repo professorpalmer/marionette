@@ -1793,6 +1793,11 @@ def test_mid_turn_backend_restart_suppressed(command, monkeypatch):
     assert check_backend_restart(state, "run_command_batch", batch).suppress is False
 
 
+def test_a_read_of_the_last_restart_is_allowed():
+    assert is_backend_restart_command("curl http://127.0.0.1:8799/api/restart/last") is False
+    assert is_backend_restart_command("curl http://h/api/restart/last; curl -X POST http://h/api/restart/") is True
+
+
 def test_mid_turn_restart_kill_switch(monkeypatch):
     monkeypatch.setenv("HARNESS_ALLOW_MID_TURN_RESTART", "1")
     assert mid_turn_restart_blocked() is False

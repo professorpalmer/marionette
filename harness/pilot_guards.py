@@ -2104,9 +2104,7 @@ def check_cli_redirect(state: TurnGuardState, kind: str, act: Any) -> GuardVerdi
 # user via Settings → Restart after the turn ends.
 _BACKEND_RESTART_RE = re.compile(
     r"(?:"
-    r"/api/restart\b"
-    r"|"
-    r"\bapi[/\\]restart\b"
+    r"\bapi[/\\]restart\b(?![/\\]\w)"  # Not /api/restart/last, which only reads.
     r"|"
     r"harness:restart\b"
     r"|"
