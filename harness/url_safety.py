@@ -472,6 +472,8 @@ def sanitize_url_for_display(url: str) -> str:
         return start.group() + shown[len("http://"):]
     try:
         parsed = urllib.parse.urlsplit(url)
+        # No number after the ":" is no port: "http://me:pass/word@host" has a password with a "/".
+        parsed.port
     except ValueError:
         return _redact_unparsed(url)
 

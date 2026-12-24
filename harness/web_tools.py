@@ -206,9 +206,11 @@ def _safe_urlopen(req, timeout, pinned_ip=None):
 
 # The first part of a github.com address that is a page of GitHub and no owner.
 _GITHUB_PAGES = frozenset({
-    "about", "apps", "codespaces", "collections", "customer-stories", "enterprise", "events", "explore", "features",
-    "login", "marketplace", "notifications", "organizations", "orgs", "pricing", "resources", "search", "security",
-    "sessions", "settings", "site", "solutions", "sponsors", "stars", "topics", "trending", "users",
+    "about", "account", "advisories", "apps", "codespaces", "collections", "contact", "customer-stories", "dashboard",
+    "discussions", "enterprise", "events", "explore", "features", "issues", "join", "login", "logout", "marketplace",
+    "new", "notifications", "organizations", "orgs", "password_reset", "pricing", "pulls", "readme", "resources",
+    "search", "security", "sessions", "settings", "signup", "site", "solutions", "sponsors", "stars", "team", "topics",
+    "trending", "users", "watching", "why-github",
 })
 
 

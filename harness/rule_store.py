@@ -28,8 +28,9 @@ STATES = ("pending", "active", "archived")
 
 
 def _plain(text: str) -> str:
-    """The text without the case and the spacing."""
-    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+    """The text without the case, the spacing and the characters that nobody sees."""
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold()).split())
 
 
 def _slug(text: str) -> str:

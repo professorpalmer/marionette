@@ -175,11 +175,14 @@ _CLIPBOARD_COMMANDS = frozenset({
     "set-clipboard", "get-clipboard",
 })
 # Their arguments can hold a command line.
-_SHELLS = frozenset({"sh", "bash", "zsh", "cmd", "powershell", "pwsh"})
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
 # The inside of `...`, $(...) or <(...). A nested $( is found too.
 _SUBSTITUTION_RE = re.compile(r"`([^`]*)`|[$<>](?=\(([^()]*))")
 _QUOTED_RE = re.compile(r"""("(?:\\.|[^"\\])*")|'[^']*'""", re.S)
-_FIRST_REDIRECTS_RE = re.compile(r"^(?:\s*\d*[<>]+&?\s*[^\s<>(]+(?:\s+|$))+")
+# A quoted text, which stays, or a redirect with its file: 2>&1, >"a b.txt", <<EOF. "<(" is no redirect.
+_REDIRECT_RE = re.compile(
+    r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:(?<!\S)\d+)?(?:&>|[<>](?!\())[<>&|]*\s*(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s<>()"'\\])*""",
+    re.S)
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
 # plumbing-only swarm is not kernel recovery (that stays on the thrash path).
@@ -1272,16 +1275,15 @@ def normalize_action_args(kind: str, act: Any) -> str:
 
 
 def _command_texts(command: str) -> list[str]:
-    """The text of each simple command, without the redirects before its name: ">a.txt ls" is ls."""
-    return [_FIRST_REDIRECTS_RE.sub("", _command_text(text))
+    """The text of each simple command, without its redirects: ">a.txt ls" and "ls>a.txt" are ls."""
+    return [_REDIRECT_RE.sub(lambda m: m.group(1) or " ", _command_text(text)).strip()
             for text in _segments(str(command or "").replace("\r\n", "\n"))]
 
 
 def is_local_handoff_command(command: str) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
     for text in _command_texts(command):
-        # "pbpaste>a.txt" is the command pbpaste.
-        program, *args = _program_words(re.sub("[<>]", " ", text)) or [""]
+        program, *args = _program_words(text) or [""]
         if program.lower() in _CLIPBOARD_COMMANDS:
             return True
         # In single quotes, a substitution is plain text.

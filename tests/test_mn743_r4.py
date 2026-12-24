@@ -21,6 +21,7 @@ def test_a_form_feed_does_not_end_the_description(tmp_path):
 
 @pytest.mark.parametrize("command", [
     ">clip ls", "> clip ls -la", "2>&1 >clip ls", "grep x <<EOF\npbcopy\nEOF", "grep x <<'E'\nls | pbcopy\nE\n",
+    "ls>/dev/null", "ls<a -la", '>"a b.txt" grep -r x .', ">a.txt>b.txt grep -r x .", "ls -la 2>&1", "2>/dev/null ls",
     "ls '$(pbcopy)'", "ls # | pbcopy", "(ls docs)", "git --super-prefix sub/ grep foo", "git --attr-source HEAD grep foo",
 ])
 def test_a_clipboard_word_that_is_no_command_is_no_handoff(command):
@@ -29,7 +30,7 @@ def test_a_clipboard_word_that_is_no_command_is_no_handoff(command):
 
 
 @pytest.mark.parametrize("command", [
-    "echo a\\\\\npbcopy < x", "cat <<EOF\nx\nEOF\npbcopy < x", "(ls | pbcopy)", "diff a <(pbpaste)",
+    "echo a\\\\\npbcopy < x", "cat <<EOF\nx\nEOF\npbcopy < x", "(ls | pbcopy)", "diff a <(pbpaste)", "ls | dash -c pbcopy",
     "echo \"it's $(pbpaste)\"",
 ])
 def test_a_clipboard_command_is_found(command):
@@ -42,12 +43,25 @@ def test_the_same_rule_in_other_letters_or_with_an_apostrophe_is_similar(tmp_pat
     slug = store.add(Rule(text="Die Straße ist lang")).slug
     assert store.exists_similar("DIE STRASSE IST LANG") == slug
     slug = store.add(Rule(text="Don't commit secrets ever")).slug
+    assert store.exists_similar("Don't com\u00admit sec\u200crets ever") == slug
     assert store.exists_similar("It's wrong: don't commit secrets ever") == slug
 
 
 def test_the_label_of_a_peek_shows_no_secret():
     act = PilotAction(kind="peek_artifact", url="https://me:secret@x/?token=secret")
     assert "secret" not in action_display_goal(act)
+
+
+def test_a_rule_in_greek_capitals_is_the_same_rule(tmp_path):
+    store = RuleStore(str(tmp_path / "rules.json"))
+    slug = store.add(Rule(text="\u0390 \u03b1\u03b2\u03b3\u03b4")).slug
+    assert store.exists_similar("\u03aa\u0301 \u0391\u0392\u0393\u0394") == slug
+
+
+def test_a_password_with_a_slash_is_hidden():
+    assert "word" not in sanitize_url_for_display("https://me:pass/word@host/x?a=1")
+    assert sanitize_url_for_display("https://medium.com/@me/x") == "https://medium.com/@me/x"
+    assert sanitize_url_for_display("http://host:8080/a@b") == "http://host:8080/a@b"
 
 
 @pytest.mark.parametrize("url", ["http://u:p\tw@[::1/x", "http://u:p\nw@h/x", "ht\ttp://u:pw@h/x"])
@@ -57,8 +71,8 @@ def test_a_line_end_inside_an_address_hides_its_password(url):
 
 
 def test_a_page_of_github_is_no_repository():
-    url = "https://github.com/features/copilot"
-    assert github_fetch_candidates(url) == [url]
+    for url in ("https://github.com/features/copilot", "https://github.com/issues/assigned"):
+        assert github_fetch_candidates(url) == [url]
     assert len(github_fetch_candidates("https://github.com/python/cpython")) == 3
 
 
