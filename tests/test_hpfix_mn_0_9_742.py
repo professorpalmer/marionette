@@ -7,6 +7,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -270,3 +271,15 @@ def test_a_check_beside_a_substitution(command, known):
     from harness.exec_report import check_exit_known, is_check_command
 
     assert is_check_command(command) is known and check_exit_known(command) is known
+
+
+@pytest.mark.parametrize("command", [
+    "$(" + "case x in a) p;; esac; " * 4000 + ")", "$(" + "x " * 30000 + " case" * 9000 + ")", "$(" + "\ncase x" * 9000 + ")",
+    '"$(' * 20000, "`\"" * 30000, "cat <<E\nx\nE\n" * 5000, "$(cat <<E\n" * 8000, "echo a b; " * 12000,
+])
+def test_a_long_command_is_read_fast(command):
+    from harness.exec_report import check_exit_known, is_check_command
+
+    start = time.monotonic()
+    is_check_command(command), check_exit_known(command), command_hints.exit_status_program(command)
+    assert time.monotonic() - start < 10  # About 0.2 s. A text read again at each word took 14 to 49 s.

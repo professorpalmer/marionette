@@ -55,7 +55,7 @@ _GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--wor
 # The words that open or continue a block stand before a command. The words that close one are no command.
 _BEFORE_COMMAND = re.compile(r"(?:\s+|\(|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
 _CASE_PATTERN = re.compile(r"""\s*\(?(?:[^()'"\\]|'[^']*'|"[^"]*"|\\.)*\)""", re.S)
-_CASE_IN = re.compile(r"case\s.*?\sin(?=[\s(]|$)", re.S)
+_CASE_IN = re.compile(r"case\s.{0,500}?\sin(?=[\s(]|$)", re.S)
 _BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 
 

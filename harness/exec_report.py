@@ -129,9 +129,20 @@ def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
     return start
 
 
-_CASE = re.compile(r"case\s[^;&|]*?\sin(?=[\s(]|$)")
+_CASE = re.compile(r"case\s[^;&|]{0,500}?\sin(?=[\s(]|$)")
 _ESAC = re.compile(r"esac(?![\w.-])")
-_COMMAND_NEXT = re.compile(r"(?:^|[(;&|\n{!]|\b(?:if|then|elif|else|while|until|do))\s*$")
+_COMMAND_NEXT = re.compile(r"(?:^|[(;&|{!]|(?<![\w-])(?:if|then|elif|else|while|until|do))$")
+
+
+def _starts_command(text: str, start: int, i: int) -> bool:
+    """True when a command, and not an argument, starts at `i` of the list that starts at `start`."""
+    word = i
+    while i > start and text[i - 1].isspace():
+        if text[i - 1] == "\n":
+            return True
+        i -= 1
+    before = _COMMAND_NEXT.search(text[max(start, i - 8):i])
+    return before is not None and (i < word or not before.group().isalpha())
 
 
 def _list_end(text: str, i: int, level: int) -> int:
@@ -165,7 +176,8 @@ def _list_end(text: str, i: int, level: int) -> int:
             i = _after_heredocs(text, i + 1, waiting)
             waiting = []
             continue
-        elif ch in "ce" and (_CASE.match(text, i) or _ESAC.match(text, i)) and _COMMAND_NEXT.search(text[start:i]):
+        elif ch in "ce" and text.startswith(("case", "esac"), i) and (
+                _starts_command(text, start, i) and (_CASE.match(text, i) or _ESAC.match(text, i))):
             cases[-1] = max(0, cases[-1] + (1 if ch == "c" else -1))
             i = (_CASE.match(text, i) or _ESAC.match(text, i)).end()
             continue
