@@ -15,13 +15,13 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from .abort import RequestAborted, attach
+from .abort import RequestAborted
 from .base import SYSTEM_PROMPT, DriverResponse
+from .cli_process import current_turn_text, end_tree, group_kwargs, owned
 from .metering import metered
 
 DEFAULT_CLAUDE_CLI_MODELS = (
@@ -94,6 +94,17 @@ def subscription_child_env(base: Optional[dict] = None) -> dict:
     return env
 
 
+def _child_env() -> dict:
+    """The environment of the program: no key of Marionette, only its own sign-in."""
+    from harness.child_env import model_child_env
+
+    env = subscription_child_env(model_child_env())
+    token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    return env
+
+
 def resolve_permission_mode(*, plan: bool = False, explicit: str | None = None) -> str:
     env = (os.environ.get("HARNESS_CLAUDE_CLI_PERMISSION") or "").strip()
     if env:
@@ -105,6 +116,15 @@ def resolve_permission_mode(*, plan: bool = False, explicit: str | None = None) 
     return "plan" if plan else "acceptEdits"
 
 
+def _message_text(msg: dict) -> str:
+    content = msg.get("content")
+    if isinstance(content, list):
+        return " ".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        ).strip()
+    return str(content or "").strip()
+
+
 def _messages_to_prompt(messages: list, system: str | None) -> str:
     chunks: List[str] = []
     kernel = (system or "").strip() or _KERNEL_SYSTEM
@@ -113,15 +133,7 @@ def _messages_to_prompt(messages: list, system: str | None) -> str:
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "user")
-        content = msg.get("content")
-        if isinstance(content, list):
-            text = " ".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict)
-            ).strip()
-        else:
-            text = str(content or "").strip()
+        text = _message_text(msg)
         if not text:
             continue
         if role == "system":
@@ -129,24 +141,6 @@ def _messages_to_prompt(messages: list, system: str | None) -> str:
             continue
         chunks.append(f"{role.upper()}: {text}")
     return "\n\n".join(chunks).strip()
-
-
-def _current_turn_prompt(messages: list) -> str:
-    for msg in reversed(messages or []):
-        if not isinstance(msg, dict) or msg.get("role") != "user":
-            continue
-        content = msg.get("content")
-        if isinstance(content, list):
-            text = " ".join(
-                str(part.get("text") or "")
-                for part in content
-                if isinstance(part, dict)
-            ).strip()
-        else:
-            text = str(content or "").strip()
-        if text:
-            return text
-    return ""
 
 
 def _text_from_content(content: Any) -> str:
@@ -324,7 +318,7 @@ class ClaudeCliDriver:
         if harness_sid and harness_sid == self._harness_session_id:
             resume = self._native_session_id
         if resume:
-            prompt = _current_turn_prompt(messages)
+            prompt = current_turn_text(messages, _message_text)
         else:
             prompt = _messages_to_prompt(messages, system)
         try:
@@ -340,13 +334,12 @@ class ClaudeCliDriver:
             "stderr": subprocess.PIPE,
             "stdin": subprocess.PIPE,
             "cwd": workspace or self.cwd or None,
-            "env": subscription_child_env(),
+            "env": _child_env(),
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
         }
-        if sys.platform == "win32":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        popen_kwargs.update(group_kwargs())
         try:
             proc = subprocess.Popen(cmd, **popen_kwargs)
         except OSError as e:
@@ -355,25 +348,22 @@ class ClaudeCliDriver:
                 latency_ms=(time.time() - t0) * 1000.0,
             )
         try:
-            detach = attach(proc.kill)
+            with owned(proc):
+                stdout, stderr = proc.communicate(prompt, timeout=self.timeout)
         except RequestAborted as e:
             proc.communicate()
             return DriverResponse(
                 text="", model=self.name, error=str(e),
                 latency_ms=(time.time() - t0) * 1000.0,
             )
-        try:
-            stdout, stderr = proc.communicate(prompt, timeout=self.timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
+            end_tree(proc)
+            proc.communicate()
             return DriverResponse(
                 text="", model=self.name,
                 error=f"claude timed out after {self.timeout}s",
                 latency_ms=(time.time() - t0) * 1000.0,
             )
-        finally:
-            detach()
         parsed = consume_stream_json(
             (stdout or "").splitlines(),
             on_delta=on_delta,

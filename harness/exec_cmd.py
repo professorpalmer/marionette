@@ -15,8 +15,10 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
-from typing import Optional
+from contextlib import contextmanager
+from typing import Iterator, Optional
 
 from .child_env import register_secret_name
 from .reasoning_effort import (
@@ -62,6 +64,20 @@ def _set_reasoning_effort(effort: str) -> None:
     os.environ[SWARM_REASONING_EFFORT_ENV] = effort
     if effort in WORKER_EFFORTS:
         os.environ["PUPPETMASTER_WORKER_EFFORT"] = effort
+
+
+@contextmanager
+def _own_model_list() -> Iterator[None]:
+    """Keep the Models list of this run (``_pin_workers``) out of the user's file."""
+    from . import model_visibility
+
+    user_path = model_visibility._store_path
+    with tempfile.TemporaryDirectory(prefix="pmh-exec-models-") as folder:
+        model_visibility._store_path = lambda: os.path.join(folder, "models.json")
+        try:
+            yield
+        finally:
+            model_visibility._store_path = user_path
 
 
 def _pin_workers(model: str) -> None:
@@ -211,9 +227,16 @@ def run_exec(argv) -> int:
     args = _parse(argv)
     try:
         task = _task_text(args, sys.stdin)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         print("harness exec: %s" % exc, file=sys.stderr)
         return 2
+    if not (args.endpoint or args.gemini_base_url):
+        return _run(args, task)
+    with _own_model_list():
+        return _run(args, task)
+
+
+def _run(args: argparse.Namespace, task: str) -> int:
     # The per-turn tool budget and the step ceiling hand control back to a
     # person who can say "continue". A headless run has no person, so they
     # only cut the work short. The caller's time limit bounds the run.

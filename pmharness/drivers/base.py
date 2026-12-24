@@ -9,7 +9,7 @@ harness's job, identically for every model.
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol
+from typing import Any, Iterable, Optional, Protocol
 from .error_classifier import retry_after_note
 from .reasoning_envelope import ReasoningEnvelope
 
@@ -155,6 +155,20 @@ def scrub_account_ids(text: str) -> str:
     )
 
 
+def scrub_secrets(text: str, secrets: Iterable) -> str:
+    """Provider text without the credentials it echoes and without account ids.
+
+    Call it before a cut: half a key does not match.
+    """
+    for value in secrets:
+        secret = str(value or "").strip()
+        if secret[:7].lower() == "bearer ":
+            secret = secret[7:].strip()
+        if len(secret) >= 8:
+            text = text.replace(secret, "REDACTED")
+    return scrub_account_ids(text)
+
+
 def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 500) -> str:
     """Body of an HTTP error for the error string, cut to ``limit``.
 
@@ -163,16 +177,10 @@ def http_error_excerpt(err: Any, headers: Optional[dict] = None, limit: int = 50
     key crosses the cut. A wait from the ``Retry-After`` or ``retry-after-ms``
     response header goes after the cut, so that the retry code can read it.
     """
-    text = err.read().decode("utf-8", "replace")
-    for name, value in (headers or {}).items():
-        if str(name).lower() not in _CREDENTIAL_HEADERS:
-            continue
-        secret = str(value or "").strip()
-        if secret[:7].lower() == "bearer ":
-            secret = secret[7:].strip()
-        if len(secret) >= 8:
-            text = text.replace(secret, "REDACTED")
-    return scrub_account_ids(text)[:limit] + retry_after_note(getattr(err, "headers", None))
+    secrets = [value for name, value in (headers or {}).items()
+               if str(name).lower() in _CREDENTIAL_HEADERS]
+    text = scrub_secrets(err.read().decode("utf-8", "replace"), secrets)
+    return text[:limit] + retry_after_note(getattr(err, "headers", None))
 
 
 @dataclass

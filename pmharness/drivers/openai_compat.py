@@ -755,6 +755,9 @@ class OpenAICompatDriver:
     # Network driver: never accept implicit JSON-envelope natural. Stamp an
     # explicit finish / stream_terminal or fail closed.
     requires_explicit_terminal = True
+    # model -> the effort fields in the provider's own dialect. Asked for each
+    # request: the effort of the session is known only during a send.
+    effort_fields: Callable[[str], dict] | None = None
 
     def __init__(
         self,
@@ -1163,6 +1166,10 @@ class OpenAICompatDriver:
         else:
             self.extra_body.pop(field, None)
         self._omitted_provider_controls.add(field)
+        # A frozen request runs on a copy. The driver of the session must learn it too.
+        parent = getattr(self, "_cache_parent", None)
+        if parent is not None:
+            parent._drop_optional_field(field)
 
     def _attach_omitted_provider_controls(
         self, response: DriverResponse, dispatched_body: dict | None,
@@ -1226,6 +1233,14 @@ class OpenAICompatDriver:
 
         Best-effort: never raises; automatic-cache models are left untouched.
         """
+        if self.effort_fields is not None:
+            fresh = self.effort_fields(self.model)
+            self.extra_body = {
+                **{k: v for k, v in self.extra_body.items()
+                   if k not in ("thinking", "reasoning_effort")},
+                **{k: v for k, v in fresh.items()
+                   if k not in self._omitted_provider_controls},
+            }
         for field, value in self.extra_body.items():
             # Conversation shape and streaming are the caller's; extras only add
             # provider-dialect knobs on top.

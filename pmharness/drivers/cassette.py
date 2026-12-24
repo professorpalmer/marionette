@@ -131,6 +131,8 @@ class CassetteDriver:
     def __init__(self, inner, *, mode: str, cassette_dir: str) -> None:
         self._inner = inner
         self.mode = mode
+        # A recording is a plain-text copy of the talk: refused for sealed sessions.
+        self.keeps_own_history = mode == "record" or getattr(inner, "keeps_own_history", False)
         self.cassette_dir = os.path.abspath(cassette_dir)
         os.makedirs(self.cassette_dir, exist_ok=True)
         inner_name = getattr(inner, "name", inner.__class__.__name__)

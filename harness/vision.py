@@ -24,10 +24,11 @@ import os
 import time
 import urllib.request
 import urllib.error
+from contextvars import copy_context
 from dataclasses import dataclass
 from typing import Optional
 from pmharness.drivers import http_pool
-from pmharness.drivers.base import http_error_excerpt
+from pmharness.drivers.base import http_error_excerpt, scrub_secrets
 from pmharness.drivers.metering import report_usage
 
 
@@ -110,6 +111,11 @@ def _sidecar_key(api_key_env: str, *, api_key_only: bool = False) -> str:
     k = os.environ.get(api_key_env, "").strip()
     if not k:
         raise RuntimeError(f"missing VLM key in {api_key_env}")
+    # Only for Anthropic: the API keys of MiniMax have the shape of a token too.
+    if api_key_only and api_key_env.startswith("ANTHROPIC"):
+        from .oauth_anthropic import is_anthropic_oauth_token
+        if is_anthropic_oauth_token(k):
+            raise RuntimeError("the Anthropic sign-in cannot read images here. Add an API key.")
     return k
 
 
@@ -141,7 +147,10 @@ class OpenAICompatVisionSidecar:
         return headers
 
     def transcribe(self, image_path: str) -> VisionResult:
-        data_url = _read_data_url(image_path)
+        try:
+            data_url = _read_data_url(image_path)
+        except Exception as e:
+            return VisionResult("", error=str(e), model=self.name)
         body = {
             "model": self.model,
             "messages": [{
@@ -173,8 +182,10 @@ class OpenAICompatVisionSidecar:
             return VisionResult("", error=repr(e), latency_ms=(time.time()-t0)*1000, model=self.name)
         try:
             text = raw["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError):
-            return VisionResult("", error=f"bad VLM response: {str(raw)[:200]}",
+            if not isinstance(text, str):  # Some endpoints send a list of parts.
+                text = "".join(part.get("text") or "" for part in text)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            return VisionResult("", error=f"bad VLM response: {scrub_secrets(str(raw), [_auth])[:200]}",
                                 latency_ms=(time.time()-t0)*1000, model=self.name)
         usage = raw.get("usage", {}) or {}
         report_usage(name=self.name, model=self.model, base_url=self.base_url,
@@ -233,7 +244,10 @@ class AnthropicVisionSidecar:
         from .image_fit import fit_image_bytes, image_too_large_text
         from .seal import read_file
 
-        raw = read_file(image_path)
+        try:
+            raw = read_file(image_path)
+        except Exception as e:
+            return VisionResult("", error=str(e), model=self.name)
         # Anthropic refuses an inline image over 5 MB, so fit it first.
         fitted = fit_image_bytes(raw, _media_type(image_path, raw))
         if fitted is None:
@@ -281,7 +295,7 @@ class AnthropicVisionSidecar:
             # A reply can split its text over several blocks; keep all of them.
             text = "".join(b.get("text", "") or "" for b in blocks if b.get("type") == "text")
         except (AttributeError, TypeError):
-            return VisionResult("", error=f"bad VLM response: {str(raw)[:200]}",
+            return VisionResult("", error=f"bad VLM response: {scrub_secrets(str(raw), [_auth])[:200]}",
                                 latency_ms=(time.time()-t0)*1000, model=self.name)
         usage = raw.get("usage", {}) or {}
         report_usage(name=self.name, model=self.model, base_url=self.base_url,
@@ -694,8 +708,10 @@ def _map_images(fn, paths: list) -> list:
         return [fn(p) for p in paths]
     from concurrent.futures import ThreadPoolExecutor
 
+    # A copied context: the session that pays and the Stop of the turn live in it.
+    contexts = [copy_context() for _ in paths]
     with ThreadPoolExecutor(max_workers=min(4, len(paths)), thread_name_prefix="vision") as pool:
-        return list(pool.map(fn, paths))
+        return list(pool.map(lambda context, path: context.run(fn, path), contexts, paths))
 
 
 def default_sidecar():

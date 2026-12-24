@@ -8,11 +8,15 @@ import json
 from typing import Any, Callable
 from uuid import uuid4
 
+from .text_clean import replace_lone_surrogates
+
 
 def canonical_bytes(value: Any) -> bytes:
     # No default=str: unsupported values cannot silently compare as equal.
-    return json.dumps(value, sort_keys=True, ensure_ascii=False,
-                      separators=(',', ':'), allow_nan=False).encode('utf-8')
+    # Half of an emoji in one old message must not end each later request.
+    return replace_lone_surrogates(json.dumps(
+        value, sort_keys=True, ensure_ascii=False,
+        separators=(',', ':'), allow_nan=False)).encode('utf-8')
 
 
 @dataclass(frozen=True)
@@ -122,14 +126,16 @@ class _BodyBoundary:
 _OUTPUT_CAP_FIELDS = ('max_tokens', 'max_completion_tokens')
 
 
-def _allow_no_thinking(boundary):
-    """The Claude driver can send a request again with no thinking history."""
-    from pmharness.drivers.anthropic import without_thinking
+def _allow_claude_variants(boundary):
+    """The Claude driver can send a request again with no thinking history, or
+    with the Claude Code identity when the credential changed to a sign-in token."""
+    from pmharness.drivers.anthropic import with_claude_code_identity, without_thinking
 
     body = json.loads(boundary.payload)
     plain = without_thinking(body)
-    if plain != body:
-        boundary.fallbacks.append(_BodyBoundary(plain))
+    for variant in (plain, with_claude_code_identity(body), with_claude_code_identity(plain)):
+        if variant != body:
+            boundary.fallbacks.append(_BodyBoundary(variant))
     return boundary
 
 
@@ -166,12 +172,26 @@ def _is_length_continuation(original, candidate, marker):
     return True
 
 
-def _allow_reasoning_fallback(boundary):
+def _allow_refused_field(boundary, driver):
+    """The driver sends a request again without one optional field."""
     body = json.loads(boundary.payload)
-    if 'reasoning' in body:
-        body.pop('reasoning')
-        boundary.fallbacks.append(_BodyBoundary(body))
+    for name in ('reasoning', *driver.extra_body):
+        if name in body:
+            boundary.fallbacks.append(_BodyBoundary(
+                {key: value for key, value in body.items() if key != name}))
     return boundary
+
+
+def _without_refused_fields(boundary, selected, driver):
+    """*selected* without the fields the provider refused since the capture."""
+    body = json.loads(selected.payload)
+    kept = {key: value for key, value in body.items()
+            if key not in driver._omitted_provider_controls}
+    if kept == body:
+        return selected
+    fallback = _BodyBoundary(kept)
+    boundary.fallbacks.append(fallback)
+    return fallback
 
 
 def _build_from_detached_inputs(builder, *args, **kwargs):
@@ -224,36 +244,31 @@ def _prepare_boundary(method, value, kwargs):
             body['stream'] = True
     boundary = _BodyBoundary(body)
     if type(owner) is AnthropicDriver:
-        _allow_no_thinking(boundary)
+        _allow_claude_variants(boundary)
     if type(owner) is OpenAICompatDriver and name == 'chat':
-        _allow_reasoning_fallback(boundary)
+        _allow_refused_field(boundary, driver)
     if type(owner) is OpenAICompatDriver and name == 'chat_stream':
         from pmharness.drivers.base import LENGTH_CONTINUE_PROMPT
 
         original_builder = driver._build_chat_body
-        boundary.recovery = _allow_reasoning_fallback(
+        boundary.recovery = _allow_refused_field(
             _BodyBoundary(_build_from_detached_inputs(
                 driver._build_chat_body, value, **kwargs,
-            ))
+            )), driver,
         )
 
         def frozen_chat_body(*a, **kw):
             messages = a[0] if a else kw.get('messages')
             if not kw.get('stream', False):
                 if canonical_bytes(messages) == canonical_bytes(comparison_value):
-                    selected = boundary.recovery
-                    recovery_body = json.loads(selected.payload)
-                    if not driver.enable_reasoning and 'reasoning' in recovery_body:
-                        recovery_body.pop('reasoning')
-                        selected = _BodyBoundary(recovery_body)
-                        boundary.fallbacks.append(selected)
+                    selected = _without_refused_fields(boundary, boundary.recovery, driver)
                 elif _is_length_continuation(
                     comparison_value, messages, LENGTH_CONTINUE_PROMPT,
                 ):
-                    selected = _allow_reasoning_fallback(
+                    selected = _allow_refused_field(
                         _BodyBoundary(_build_from_detached_inputs(
                             original_builder, *a, **kw,
-                        ))
+                        )), driver,
                     )
                     boundary.continuations.append(selected)
                 else:
@@ -286,7 +301,7 @@ def _prepare_boundary(method, value, kwargs):
             elif _is_length_continuation(comparison_value, messages, LENGTH_CONTINUE_PROMPT):
                 body = _build_from_detached_inputs(original_builder, *a, **kw)
                 body['stream'] = True
-                selected = _allow_no_thinking(_BodyBoundary(body))
+                selected = _allow_claude_variants(_BodyBoundary(body))
                 boundary.continuations.append(selected)
             else:
                 raise ValueError('frozen request rejected unexpected message mutation')

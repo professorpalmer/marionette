@@ -300,9 +300,30 @@ def _read_error_body(resp: Any, sock: Any, timeout: Optional[float]) -> bytes:
     return b"".join(parts)[:_ERROR_BODY_BYTES]
 
 
+def _check_headers(req: urllib.request.Request) -> None:
+    """Refuse a header that HTTP cannot carry, by its name only. The error of
+    http.client repeats the value, and the value can be a key."""
+    for name, value in req.header_items():
+        text = str(value)
+        if "\r" in text or "\n" in text or any(ord(char) > 255 for char in text):
+            raise ValueError(f"the {name} header has a character that HTTP cannot send")
+
+
+def _open(req: urllib.request.Request, timeout: Optional[float]) -> Any:
+    """urllib's error for a damaged proxy address repeats it, with its password."""
+    parts = urllib.parse.urlsplit(req.full_url)
+    proxied = _proxied(parts.scheme.lower(), parts.hostname or "")
+    try:
+        return _redirect_safe_opener.open(req, timeout=timeout)
+    except (ValueError, http.client.InvalidURL):
+        if not proxied:
+            raise
+    raise ValueError("the proxy address in the environment is not valid")
+
+
 def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:
     try:
-        resp = _redirect_safe_opener.open(req, timeout=timeout)
+        resp = _open(req, timeout)
     except urllib.error.HTTPError as err:
         with err:
             body = _read_error_body(err, _raw_socket(err.fp), timeout)
@@ -321,7 +342,8 @@ def urlopen_once(req: urllib.request.Request, timeout: Optional[float] = None) -
     redirect. For each request with a key that does not use the pool."""
     if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
         return urllib.request.urlopen(req, timeout=timeout)
-    return _redirect_safe_opener.open(req, timeout=timeout)
+    _check_headers(req)
+    return _open(req, timeout)
 
 
 def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any:
@@ -329,6 +351,7 @@ def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any
     check_aborted()
     if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
         return urllib.request.urlopen(req, timeout=timeout)
+    _check_headers(req)
     parts = urllib.parse.urlsplit(req.full_url)
     scheme = parts.scheme.lower()
     host = parts.hostname or ""

@@ -106,6 +106,23 @@ def without_thinking(body: dict) -> dict:
     return {**body, "messages": messages}
 
 
+def with_claude_code_identity(body: dict) -> dict:
+    """The same request with the system prompt led by the Claude Code identity."""
+    identity = {"type": "text", "text": _CLAUDE_CODE_IDENTITY}
+    system = body.get("system") or []
+    if isinstance(system, str):
+        system = [{"type": "text", "text": system}]
+    if system[:1] == [identity]:
+        return body
+    return {**body, "system": [identity, *system]}
+
+
+def _for_credential(body: dict, headers: dict) -> dict:
+    """*body* for the credential in *headers*. The pool can give a sign-in
+    token after the body was built for an API key."""
+    return with_claude_code_identity(body) if "Authorization" in headers else body
+
+
 def _refused_thinking_history(code: int, detail: str) -> bool:
     return code == 400 and "bound to a different conversation" in (detail or "").lower()
 
@@ -344,7 +361,6 @@ class AnthropicDriver(CacheRefreshDriver):
         # Some Anthropic models (Opus 4.x) reject an explicit temperature.
         if self.temperature is not None and self.send_temperature:
             body["temperature"] = self.temperature
-        data = json.dumps(body).encode("utf-8")
 
         def _call() -> DriverResponse:
             headers = self._headers()
@@ -352,6 +368,7 @@ class AnthropicDriver(CacheRefreshDriver):
             raw = None
             for attempt in range(2):
                 try:
+                    data = json.dumps(_for_credential(body, headers)).encode("utf-8")
                     req = http_request(
                         self,
                         url, data=data, headers=headers, method="POST",
@@ -454,7 +471,11 @@ class AnthropicDriver(CacheRefreshDriver):
                 anth_role = "assistant"
                 replay = replay_reasoning(msg, "anthropic", self.base_url, self.model)
                 if replay is not None:
-                    blocks = [b for b in replay if b.get("type") != "text" or b.get("text")]
+                    replay = [b for b in replay
+                              if b.get("type") != "text" or str(b.get("text") or "").strip()]
+                    # The API refuses an assistant message that ends with a thought.
+                    if replay and replay[-1].get("type") not in ("thinking", "redacted_thinking"):
+                        blocks = replay
 
             elif role == "tool":
                 tc_id = msg.get("tool_call_id") or ""
@@ -630,15 +651,16 @@ class AnthropicDriver(CacheRefreshDriver):
         self._cache_snapshot = None
         url = f"{self.base_url}/messages"
         body = self._build_body(messages, tools, system)
-        data = json.dumps(body).encode("utf-8")
 
         def _call() -> DriverResponse:
-            nonlocal body, data
+            nonlocal body
             headers = self._headers(session_id=session_id)
             t0 = time.time()
             raw = None
             for attempt in range(2):
                 try:
+                    body = _for_credential(body, headers)
+                    data = json.dumps(body).encode("utf-8")
                     request_started = time.monotonic()
                     req = http_request(
                         self,
@@ -652,7 +674,6 @@ class AnthropicDriver(CacheRefreshDriver):
                     if attempt == 0:
                         if _refused_thinking_history(e.code, detail):
                             body = without_thinking(body)
-                            data = json.dumps(body).encode("utf-8")
                             continue
                         nxt = self._retry_after_http_error(e.code, detail)
                         if nxt:
@@ -790,8 +811,9 @@ class AnthropicDriver(CacheRefreshDriver):
             body = without_thinking(body)
         body["stream"] = True
         self._cache_snapshot = None
-        data = json.dumps(body).encode("utf-8")
         headers = self._headers(session_id=session_id)
+        body = _for_credential(body, headers)
+        data = json.dumps(body).encode("utf-8")
         if on_delta is None:
             on_delta = lambda _t: None
 
