@@ -143,6 +143,8 @@ def test_http_export_success(monkeypatch):
             "HARNESS_OBSERVABILITY_EXPORT_ENDPOINT",
             f"http://127.0.0.1:{port}/v1/logs",
         )
+        # The default of 50 ms is too short for a busy computer.
+        monkeypatch.setenv("HARNESS_OBSERVABILITY_EXPORT_TIMEOUT_MS", "2000")
         emit_event("harness.http.event", {"job_id": "local-1"})
         assert _wait_for_http(received)
         payload = json.loads(received["body"].decode("utf-8"))
