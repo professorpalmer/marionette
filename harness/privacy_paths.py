@@ -229,6 +229,7 @@ def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], 
 _CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
 _CODEGRAPH_HEAD = re.compile(r"^[a-z_]+ +(?<=^.{12})\S")  # The kind in 12 columns, then the name.
 _CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
+_PATH_WORDS = 8  # The most words of a path with spaces in it.
 _NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()\[\]\"'<>]+)")
 
 
@@ -238,11 +239,19 @@ def _named_paths(line: str) -> Set[str]:
     for quoted, word in _NAMED_PATH.findall(line):
         if quoted or "/" in word or re.search(r":\d+:?$", word):
             paths.add(quoted or word.rstrip(",;."))
-    # A name can have brackets in it: (app/[id]/page.tsx:1).
-    for word in line.split():
-        if re.search(r"[()\[\]].*/|/.*[()\[\]]", word):
-            word = word.strip("\"'`<>,;.")
-            paths |= {word, word[1:], word[1:-1], word[:-1]}
+    # A name can have spaces and brackets: (my app/[id]/page.tsx:1).
+    words = line.split(" ")
+    for end, word in enumerate(words, 1):
+        if not re.search(r"[./]|:\d", word):
+            continue  # No path ends here.
+        for start in range(max(0, end - _PATH_WORDS), end):
+            text = " ".join(words[start:end]).strip("\"'`<>,;.")
+            if "/" in text or re.search(r":\d+[:)\]]*$", text):
+                paths.add(text)
+                if text[:1] in ("(", "["):
+                    paths.add(text[1:])
+                if text[-1:] in (")", "]"):
+                    paths |= {text[:-1], text[1:-1]}
     return {re.sub(r"(:\d+){0,2}:?$", "", path) for path in paths}
 
 
