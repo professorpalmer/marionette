@@ -395,7 +395,7 @@ def test_a_forbidden_pattern_that_matches_no_file_is_refused():
     for bad in ("[b-a]x", "a/[z-a]"):
         with pytest.raises(ValueError):
             normalize_pattern(bad)
-    for good in ("[a-b]x", "[!a]*.py", "a[.txt", "(?!)", "secrets/**"):
+    for good in ("[a-b]x", "[(?!)]", "[]a]", "[!a]*.py", "a[.txt", "(?!)", "secrets/**"):
         assert normalize_pattern(good) == good
 
 
@@ -415,7 +415,7 @@ def test_one_damaged_worker_leaves_the_others_in_the_ledger():
     assert [(row.input_uncached, row.output) for row in rows] == [(0, 0), (0, 0), (7, 2)]
 
 
-@pytest.mark.parametrize("headers", [{"X": None}, 5, {"Bad Name:": "x"}, {"": "x"}, {"X": "a\0b"}, {"X": "a\nb"}, ["X"], {"X": 5}])
+@pytest.mark.parametrize("headers", [{"X": None}, 5, {"Bad Name:": "x"}, {"": "x"}, {"X": "caf\u20ac"}, {"X": "a\0b"}, {"X": "a\nb"}, ["X"], {"X": 5}])
 def test_an_odd_mcp_header_is_not_saved(headers):
     from harness.mcp_manager import McpManager
 
@@ -589,3 +589,138 @@ def test_only_a_true_confirm_starts_a_local_mcp_program():
     svc = SimpleNamespace(mcp=SimpleNamespace(save_server=lambda *_a: pytest.fail("it was saved")))
     code, reply = post_mcp_add({"name": "x", "command": "echo", "confirm": "false"}, svc)
     assert code == 200 and not reply["ok"]
+
+
+def test_a_removed_hook_does_not_make_a_changed_hook_trusted(tmp_path, monkeypatch):
+    from harness import hooks as hk
+    from harness.api.hooks import HooksServices, post_hooks_remove, post_hooks_update
+    from harness.workspace_hook_trust import evaluate_hook_trust
+
+    path = tmp_path / "hooks.json"
+    monkeypatch.setattr(hk, "_HOOKS_JSON", str(path))
+    event = hk.ALLOWED_EVENTS[0]
+    rows = [{"id": name, "event": event, "command": ["true"], "enabled": True} for name in ("a", "b", "c")]
+    hk.save_hooks(rows)
+    rows[1]["command"] = ["other"]
+    path.write_text(json.dumps({"hooks": rows}), encoding="utf-8")
+
+    def trust(index):
+        return evaluate_hook_trust(rows[index], hooks_json=str(path))
+
+    assert post_hooks_remove({"id": "a"})[0] == 200
+    assert (trust(1), trust(2)) == ("stale_digest", "trusted")
+    svc = HooksServices(parse_bool=bool)
+    assert post_hooks_update({"id": "c", "enabled": True}, svc)[0] == 200
+    assert trust(1) == "stale_digest"
+    assert post_hooks_update({"id": "b", "command": "other"}, svc)[0] == 200
+    assert trust(1) == "trusted"
+
+
+@pytest.mark.parametrize("content", [[{"type": "text", "text": "a"}, {"type": "text", "text": "b"}], "ab"])
+def test_a_reply_in_parts_gives_its_text(monkeypatch, content):
+    from pmharness.drivers import openai_compat as oc
+
+    reply = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": content}}]}).encode()
+
+    class Reply(io.BytesIO):
+        headers, status = {}, 200
+
+    monkeypatch.setattr(oc.http_pool, "urlopen", lambda *_a, **_k: Reply(reply))
+    monkeypatch.setenv("X", "key")
+    driver = oc.OpenAICompatDriver(name="x", model="m", base_url="https://example.com/v1", api_key_env="X")
+    for got in (driver.chat([{"role": "user", "content": "go"}]), driver.complete("go")):
+        assert (got.text, got.error) == ("ab", None)
+
+
+def test_page_names_of_other_scripts_stay_apart():
+    from harness.wiki import ascii_slug, parse_graph_from_response
+    from harness.wiki_distill import _slugify
+    from harness.wiki_orchestrator import _slugify as page_slug
+
+    names = [_slugify(text) for text in ("認証はどう動く", "キャッシュの設定", "Как работает вход", "Как работает кэш")]
+    assert len(set(names)) == 4 and all(name.isascii() and len(name) <= 60 for name in names)
+    assert _slugify("Café au lait") == page_slug("Café au lait") == "cafe-au-lait"
+    assert ascii_slug("a" * 9 + "-b", 10, "x") == "a" * 9
+    pages = [{"slug": "Alpha_Page", "title": "Alpha", "links": ["Beta_Page", "Second page", "gone Page"]},
+             {"slug": "Beta_Page", "title": "Second Page"}]
+    edges = parse_graph_from_response(pages)["edges"]
+    assert [edge["target"] for edge in edges] == ["Beta_Page", "gone-page"]
+
+
+def test_a_tool_argument_of_another_type_gives_an_answer(tmp_path):
+    from types import SimpleNamespace
+
+    from harness.pilot import PilotAction
+    from harness.tool_dispatch import ToolDispatchMixin
+
+    me = SimpleNamespace(config=SimpleNamespace(repo=str(tmp_path)), state_dir=str(tmp_path))
+    act = PilotAction(kind="lsp", arguments={"mode": "References", "symbol": ["x", None]})
+    assert len(ToolDispatchMixin._do_lsp(me, act)) == 3
+    act = PilotAction(kind="lsp", arguments={"mode": "References"})
+    assert ToolDispatchMixin._do_lsp(me, act)[1] == "invalid_arguments"
+    act = PilotAction(kind="search_codegraph", query="x", arguments={"kind": ["search"]})
+    assert len(ToolDispatchMixin._do_search_codegraph(me, act)) == 3
+
+
+def test_a_session_with_workers_keeps_its_start():
+    from harness.usage_ledger.summary import summarize
+    from harness.usage_ledger.swarm import swarm_events
+
+    worker = list(swarm_events("s", [("job", {"actual_cost": {"tasks": [{"tokens_in": 7}]}})]))
+    assert summarize(worker)["since"] is None
+    import dataclasses
+
+    assert summarize([*worker, dataclasses.replace(worker[0], recorded_at=50.0)])["since"] == 50.0
+
+
+def test_gemini_takes_the_key_of_the_google_pool(monkeypatch, state):
+    from harness import credential_pool
+    from pmharness.drivers.gemini import GeminiDriver
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    entry = credential_pool.add_api_key("google", "pool-key-1234567890")
+    assert GeminiDriver("g", "gemini-3.5-flash", api_key_env="GEMINI_API_KEY")._key() == "pool-key-1234567890"
+    os.environ["GEMINI_API_KEY"] = "pool-key-1234567890"
+    credential_pool.remove_entry("google", entry.id)
+    assert "GEMINI_API_KEY" not in os.environ
+
+
+def test_a_cut_gemini_answer_says_so(monkeypatch):
+    from pmharness.drivers.gemini import GeminiDriver
+
+    reply = {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": None}, {"text": "par"}]}}]}
+    monkeypatch.setenv("G", "k")
+    driver = GeminiDriver("g", "gemini-3.5-flash", api_key_env="G")
+    monkeypatch.setattr(driver, "_open", lambda *_a: io.BytesIO(json.dumps(reply).encode()))
+    got = driver.complete("go")
+    assert (got.text, got.meta["finish_reason"]) == ("par", "MAX_TOKENS")
+
+
+def test_small_damage_gives_no_wrong_value(monkeypatch, state):
+    from harness import models_dev, oauth_codex, oauth_xai
+    from harness.session_loop import SessionLoop
+    from harness.usage_ledger.swarm import _num
+    from pmharness.drivers.gemini import GeminiDriver
+
+    assert _num(True) is None
+    loop = SessionLoop.from_dict({"enabled": "false", "mode": "self_paced", "prompt": "go", "until": float("nan")})
+    assert not loop.enabled and loop.until is None
+
+    class Reply(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(oauth_codex, "urlopen_once", lambda *_a, **_k: Reply(b'"secret-token"'))
+    assert "secret-token" not in str(oauth_codex._http_json("GET", "https://example.com"))
+    monkeypatch.setattr(oauth_xai, "_token_endpoint_cache", None)
+    monkeypatch.setattr(oauth_xai, "urlopen_once", lambda *_a, **_k: Reply(b'{"token_endpoint": ["x"]}'))
+    assert oauth_xai._token_endpoint().startswith("https://")
+
+    schema = {"type": "object", "additionalProperties": False, "properties": {"$schema": {"type": "string"}}}
+    assert GeminiDriver("g", "m", api_key_env="G")._sanitize_schema(schema) == {
+        "type": "object", "properties": {"$schema": {"type": "string"}}}
+
+    monkeypatch.setattr(models_dev, "_MEM", {})
+    monkeypatch.setattr(models_dev, "_MEM_AT", 0.0)
+    monkeypatch.setattr(models_dev, "_read_disk", lambda: {"registry": {"a": {}}})
+    models_dev._registry(allow_network=False)
+    assert models_dev._MEM_AT == 0.0

@@ -23,8 +23,9 @@ entity | concept | decision. The caller files each as its own wiki source.
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Optional
+
+from .wiki import ascii_slug
 
 # Keep the orchestration prompt tight: we want a small number of HIGH-SIGNAL pages,
 # not a dump. The wiki is durable cross-LLM memory; noise there is worse than a gap.
@@ -68,10 +69,7 @@ Session digest:
 
 
 def _slugify(text: str, maxlen: int = 80) -> str:
-    s = (text or "").strip().lower()
-    s = re.sub(r"[^a-z0-9]+", "-", s)
-    s = re.sub(r"-+", "-", s).strip("-")
-    return s[:maxlen] or "untitled"
+    return ascii_slug(text, maxlen, "untitled")
 
 
 def _extract_json(text: str) -> Optional[dict]:

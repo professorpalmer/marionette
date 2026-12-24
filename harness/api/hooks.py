@@ -19,10 +19,10 @@ class HooksServices:
 JsonPayload = Union[dict, list]
 
 
-def _save(hooks: list, reply: dict) -> tuple[int, JsonPayload]:
+def _save(hooks: list, reply: dict, only: str) -> tuple[int, JsonPayload]:
     from .. import hooks as _hk
     try:
-        _hk.save_hooks(hooks)
+        _hk.save_hooks(hooks, only=only)
     except OSError as exc:
         return 500, {"error": f"The hooks were not saved: {exc.strerror or exc}"}
     return 200, redact_api_secrets(reply)
@@ -60,7 +60,7 @@ def post_hooks_add(body: dict) -> tuple[int, JsonPayload]:
         "enabled": True,
     }
     hooks.append(new_hook)
-    return _save(hooks, new_hook)
+    return _save(hooks, new_hook, new_hook["id"])
 
 
 def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]:
@@ -87,7 +87,7 @@ def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]
         except ValueError as exc:
             return 400, {"error": str(exc)}
         hook.pop("legacy_shell", None)
-    return _save(hooks, hook)
+    return _save(hooks, hook, hid)
 
 
 def post_hooks_remove(body: dict) -> tuple[int, JsonPayload]:
@@ -101,4 +101,4 @@ def post_hooks_remove(body: dict) -> tuple[int, JsonPayload]:
     kept = [h for h in hooks if h.get("id") != hid]
     if len(kept) == len(hooks):
         return 404, {"error": "hook not found"}
-    return _save(kept, {"ok": True})
+    return _save(kept, {"ok": True}, hid)

@@ -21,10 +21,12 @@ Auto-ingest is OFF by default and never fires the (token-spending) orchestrator
 unless explicitly asked -- mirrors the careful default elsewhere.
 """
 
+import hashlib
 import json
 import os
 import re
 import time
+import unicodedata
 import ipaddress
 import urllib.request
 import urllib.parse
@@ -620,7 +622,7 @@ class WikiClient:
         _edge_timeout = 2.5  # per-request; keep one slow page from stalling refresh
 
         def _fetch_neighborhood(slug):
-            url = f"{self.base_url}/wiki/graph/{urllib.parse.quote(slug)}?hops=1"
+            url = f"{self.base_url}/wiki/graph/{urllib.parse.quote(str(slug), safe='')}?hops=1"
             headers = self._auth_headers()
             req = urllib.request.Request(url, method="GET", headers=headers)
             with _wiki_safe_urlopen(req, timeout=_edge_timeout) as r:
@@ -726,6 +728,13 @@ def parse_graph_from_response(data) -> dict:
     nodes = []
     edges = []
     seen_edges = set()
+    # A link can name the id of a page, its title, or another spelling of them.
+    known = {}
+    for key in ("title", "id", "slug"):
+        for page in pages:
+            page_id = isinstance(page, dict) and (page.get("slug") or page.get("id"))
+            if page_id and page.get(key):
+                known[_safe_slug(str(page[key]))] = known[str(page[key])] = page_id
 
     for page in pages:
         if not isinstance(page, dict):
@@ -761,7 +770,8 @@ def parse_graph_from_response(data) -> dict:
                 links.append(f.strip())
 
         for link in links:
-            link_slug = _safe_slug(link)
+            link = str(link)
+            link_slug = known.get(link) or known.get(_safe_slug(link)) or _safe_slug(link)
             edge_key = (page_id, link_slug)
             if edge_key not in seen_edges:
                 seen_edges.add(edge_key)
@@ -770,9 +780,20 @@ def parse_graph_from_response(data) -> dict:
     return {"nodes": nodes, "edges": edges}
 
 
+def ascii_slug(text: str, limit: int, empty: str) -> str:
+    """A page name of a-z, 0-9 and "-". Two texts in Japanese or Russian get two names."""
+    text = text or ""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
+    if any(c.isalnum() and not c.isascii() for c in plain):
+        # Letters with no ASCII form are lost, so a digest tells the texts apart.
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+        slug = f"{slug[:limit - 9].strip('-')}-{digest}".strip("-")
+    return slug[:limit].strip("-") or empty
+
+
 def _safe_slug(s: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-")
-    return (s or "harness-session")[:120]
+    return ascii_slug(s, 120, "harness-session")
 
 
 def session_digest(user_message: str, pilot_messages: list, artifacts: list) -> str:

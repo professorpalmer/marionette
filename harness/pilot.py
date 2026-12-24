@@ -363,7 +363,7 @@ class PilotAction:
                 raise PilotError(f"memory action {self.memory_action} requires 'entry_id'")
         if self.kind == "store_scratch":
             key = (self.path or (self.arguments or {}).get("key") or "").strip()
-            value = self.content if self.content is not None else (self.arguments or {}).get("value")
+            value = self.content if self.content not in (None, "") else (self.arguments or {}).get("value")
             if not key:
                 raise PilotError("store_scratch requires a non-empty 'key'")
             if value is None or str(value) == "":

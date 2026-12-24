@@ -6,13 +6,13 @@ import os
 import shlex
 import subprocess
 import tempfile
-from typing import Any
+from typing import Any, Optional
 
 from .child_env import model_child_env
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 from .api.redaction import redact_api_secrets
-from .workspace_hook_trust import TRUSTED, evaluate_hook_trust, remember_hooks
+from .workspace_hook_trust import TRUSTED, evaluate_hook_trust, remember_hooks, stale_hooks, trust_key
 
 logger = logging.getLogger("harness.hooks")
 
@@ -88,8 +88,11 @@ def _migrate_string_commands(hooks: list[dict]) -> list[dict]:
     return out
 
 
-def save_hooks(hooks: list[dict]) -> None:
+def save_hooks(hooks: list[dict], *, only: Optional[str] = None) -> None:
     """Save the hooks. Raises OSError when the disk does not take them.
+
+    A save trusts the commands. With ``only``, the user acted on the hook of
+    that id: another hook that changed without a save stays without trust.
 
     What ``get_hooks`` leaves out (other keys, rows that are no object) stays
     in the file.
@@ -98,6 +101,8 @@ def save_hooks(hooks: list[dict]) -> None:
     os.makedirs(os.path.dirname(_HOOKS_JSON), exist_ok=True)
     keep_unreadable(_HOOKS_JSON)
     data, rows = _read_document()
+    stale = {} if only is None else stale_hooks(_HOOKS_JSON, rows)
+    stale.pop(trust_key(only or ""), None)
     data["hooks"] = hooks + [row for row in rows if not isinstance(row, dict)]
     temp_fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(_HOOKS_JSON))
     try:
@@ -109,7 +114,7 @@ def save_hooks(hooks: list[dict]) -> None:
         raise
     if not restrict_to_owner(_HOOKS_JSON):
         _diag("secure_files.restrict_failed", msg=_HOOKS_JSON)
-    remember_hooks(_HOOKS_JSON, hooks)
+    remember_hooks(_HOOKS_JSON, hooks, stale)
 
 
 def _valid_record(hook: Any, event: str) -> bool:

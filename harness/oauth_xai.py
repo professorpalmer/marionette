@@ -65,7 +65,8 @@ def _token_endpoint() -> str:
         )
         with urlopen_once(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        ep = str(data.get("token_endpoint") or "").strip()
+        ep = data.get("token_endpoint")
+        ep = ep.strip() if isinstance(ep, str) else ""
         if ep:
             _token_endpoint_cache = ep
             return ep

@@ -134,6 +134,14 @@ def _tool_call_extras_for(model: str, messages: list) -> list:
     return out
 
 
+def _content_text(content) -> str:
+    """The text of a reply. Some providers send it in parts, as in a request."""
+    if isinstance(content, list):
+        return "".join(part["text"] for part in content
+                       if isinstance(part, dict) and isinstance(part.get("text"), str))
+    return content if isinstance(content, str) else str(content or "")
+
+
 def _executable_stream_tool_calls(assembled: dict, finish_reason: str) -> list:
     """Return only tool calls that are safe to dispatch.
 
@@ -423,13 +431,7 @@ class _OpenAIChatSseAccumulator:
                 if self.on_reasoning_delta is not None:
                     self.on_reasoning_delta(piece)
 
-        content_delta = delta.get("content") or ""
-        if isinstance(content_delta, list):  # Parts, as in a request: [{"type": "text", "text": "..."}]
-            content_delta = "".join(
-                part["text"] for part in content_delta
-                if isinstance(part, dict) and isinstance(part.get("text"), str))
-        elif not isinstance(content_delta, str):
-            content_delta = str(content_delta)
+        content_delta = _content_text(delta.get("content"))
         if content_delta:
             piece = absorb_stream_snapshot(self.full_text, content_delta)
             self.stream_started = True
@@ -1498,7 +1500,7 @@ class OpenAICompatDriver:
 
             latency = (time.time() - t0) * 1000.0
             try:
-                text = raw["choices"][0]["message"]["content"] or ""
+                text = _content_text(raw["choices"][0]["message"]["content"])
             except (KeyError, IndexError, TypeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
@@ -1685,7 +1687,7 @@ class OpenAICompatDriver:
             try:
                 choice = raw["choices"][0]
                 message_obj = choice["message"]
-                text = message_obj.get("content") or ""
+                text = _content_text(message_obj.get("content"))
                 tool_calls = message_obj.get("tool_calls") or []
                 finish_reason = str(choice.get("finish_reason") or "")
             except (KeyError, IndexError, TypeError):

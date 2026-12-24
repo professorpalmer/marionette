@@ -18,6 +18,8 @@ from .store import UsageEvent
 
 
 def _num(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
     try:
         out = float(value)
     except (TypeError, ValueError, OverflowError):

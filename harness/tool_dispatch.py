@@ -1260,7 +1260,7 @@ class ToolDispatchMixin:
         # giving clean, fast results.
         from .codegraph_inject import index_in_scope
 
-        kind = (act.arguments.get("kind") or "search").strip().lower()
+        kind = str(act.arguments.get("kind") or "search").strip().lower()
         if not index_in_scope(self.config.repo):
             return True, "success", (kind, (
                 "CodeGraph has no index for this workspace (the nearest index "
@@ -1798,8 +1798,8 @@ class ToolDispatchMixin:
             return False, "repo_not_open", "No workspace directory (config.repo) is open."
         args = act.arguments or {}
         language = args.get("language") or "auto"
-        mode = args.get("mode") or "diagnostics"
-        symbol = (args.get("symbol") or "").strip()
+        mode = str(args.get("mode") or "diagnostics").strip().lower()
+        symbol = str(args.get("symbol") or "").strip()
         timeout_ms = args.get("timeout_ms")
         root_arg = args.get("root") or ""
         root_path = tool_target_path(root_arg, self.config.repo)

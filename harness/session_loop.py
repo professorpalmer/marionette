@@ -176,7 +176,7 @@ class SessionLoop:
         if not isinstance(data, dict):
             return loop
         mode = normalize_loop_mode(data.get("mode"))
-        loop.enabled = bool(data.get("enabled"))
+        loop.enabled = data.get("enabled") is True
         loop.mode = LoopMode(mode) if mode else None
         loop.prompt = str(data.get("prompt") or "")
         raw_interval = data.get("interval_seconds")
@@ -193,7 +193,8 @@ class SessionLoop:
             loop.until = None
         else:
             try:
-                loop.until = float(raw_until)
+                until = float(raw_until)
+                loop.until = until if math.isfinite(until) else None
             except (TypeError, ValueError, OverflowError):
                 loop.until = None
         digest = data.get("last_response_digest")

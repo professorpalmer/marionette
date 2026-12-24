@@ -285,9 +285,9 @@ class McpManager:
         headers = server.get("headers")
         if headers is not None and not (isinstance(headers, dict) and all(
                 re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
-                and isinstance(value, str) and not re.search(r"[\0\r\n]", value)
+                and isinstance(value, str) and not re.search(r"[\0\r\n]|[^\0-\xff]", value)
                 for key, value in headers.items())):
-            raise ValueError("each header needs a name with no space and a text value on one line")
+            raise ValueError("each header needs a name with no space and a value on one line, with no letters outside Latin-1")
         data = {**self._read_config(), "mcpServers": self.load_config()}
         data["mcpServers"][name] = server
         self._write_config(data)

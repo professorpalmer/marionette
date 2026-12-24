@@ -78,7 +78,7 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
     if not allow_network:
         if cached:
             _MEM = cached
-            _MEM_AT = fetched_at or now
+            _MEM_AT = fetched_at  # An old list stays old, so the next online call fetches.
         return cached
     try:
         req = urllib.request.Request(

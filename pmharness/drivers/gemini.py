@@ -202,7 +202,9 @@ class GeminiDriver:
         for k, v in schema.items():
             if k in ("$schema", "additionalProperties"):
                 continue
-            if isinstance(v, dict):
+            if k == "properties" and isinstance(v, dict):  # The keys are names of arguments.
+                new_schema[k] = {name: self._sanitize_schema(item) for name, item in v.items()}
+            elif isinstance(v, dict):
                 new_schema[k] = self._sanitize_schema(v)
             elif isinstance(v, list):
                 new_schema[k] = [self._sanitize_schema(item) if isinstance(item, dict) else item for item in v]
@@ -489,7 +491,7 @@ class GeminiDriver:
                     parts = (candidates[0].get("content") or {}).get("parts") or []
                     for p in parts:
                         if isinstance(p, dict) and "text" in p and not p.get("thought"):
-                            text_pieces.append(p["text"])
+                            text_pieces.append(p["text"] or "")
                 text = "".join(text_pieces)
             except (AttributeError, TypeError, IndexError):
                 return DriverResponse(
@@ -510,13 +512,16 @@ class GeminiDriver:
             # credit the savings, matching the OpenAI driver's cache_read_tokens.
             cache_read = int(usage.get("cachedContentTokenCount", 0) or 0)
 
+            meta = {"finish_reason": finish_reason} if finish_reason else {}
+            if cache_read:
+                meta["cache_read_tokens"] = cache_read
             return DriverResponse(
                 text=text,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 latency_ms=latency,
                 model=self.name,
-                meta={"cache_read_tokens": cache_read} if cache_read else {}
+                meta=meta,
             )
 
         return with_retry(_call, sleep=self._sleep)

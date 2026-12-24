@@ -74,7 +74,10 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
     or the unguarded one becomes the bypass. The MCP pane sets confirm for the
     human clicking Add.
     """
-    name = body.get("name", "")
+    name = body.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if not name:
+        return 200, {"ok": False, "error": "the server needs a name"}
     server = {
         k: body[k]
         for k in ("command", "args", "env", "cwd", "url", "headers")

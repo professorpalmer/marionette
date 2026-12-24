@@ -162,7 +162,7 @@ def _lower_output_cap_only(actual, payload):
         return False
     for key in changed:
         cap, before = sent.get(key), frozen.get(key)
-        if not isinstance(cap, int) or (before is not None and not (
+        if type(cap) is not int or cap < 1 or (before is not None and not (
                 isinstance(before, int) and cap < before)):
             return False
     return True
@@ -189,7 +189,7 @@ def _is_length_continuation(original, candidate, marker):
 
 def _allow_refused_field(boundary, driver):
     """The driver sends a request again without each optional field that the server refused."""
-    boundary.droppable = ('reasoning', *driver.extra_body)
+    boundary.droppable = ('reasoning', 'stream_options', *driver.extra_body)
     return boundary
 
 

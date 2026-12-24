@@ -778,7 +778,9 @@ def _adopt_newer_disk_token(entry: PooledCredential) -> bool:
 
 def _env_names_with(provider: str, token: str) -> List[str]:
     """The env vars of ``provider`` that hold ``token``."""
-    names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ())]
+    names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ()),
+             *(name for name, pool in _ENV_TO_PROVIDER.items() if pool == provider)]
+    names = list(dict.fromkeys(names))
     return [name for name in names if name and os.environ.get(name) == token]
 
 
@@ -1054,6 +1056,7 @@ _ENV_TO_PROVIDER = {
     "XAI_OAUTH_TOKEN": "xai-oauth",
     "NOUS_API_KEY": "nous",
     "GOOGLE_API_KEY": "google",
+    "GEMINI_API_KEY": "google",
     "GROQ_API_KEY": "groq",
     "DEEPSEEK_API_KEY": "deepseek",
     "MISTRAL_API_KEY": "mistral",
@@ -1094,7 +1097,7 @@ _PROVIDER_TO_ENV_EXTRAS: Dict[str, tuple[str, ...]] = {
 
 
 # The Settings provider that owns a pool, when the names differ.
-_POOL_OWNER: Dict[str, str] = {"xai-oauth": "xai"}
+_POOL_OWNER: Dict[str, str] = {"xai-oauth": "xai", "google": "gemini"}
 
 
 def pool_owner(pool_name: str) -> str:
@@ -1215,9 +1218,8 @@ def _clear_mirrored_env_for_provider(provider: str, removed: str = "") -> None:
     for extra in _PROVIDER_TO_ENV_EXTRAS.get(provider, ()):
         if extra not in owned:
             owned.append(extra)
-    for env_name in owned:
-        if removed and os.environ.get(env_name) == removed:
-            os.environ.pop(env_name, None)
+    for env_name in _env_names_with(provider, removed) if removed else ():
+        os.environ.pop(env_name, None)
     for env_name in owned:
         still_needed = False
         for other in known_pool_providers():

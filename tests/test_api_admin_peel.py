@@ -79,7 +79,7 @@ def test_hooks_add_update_remove(monkeypatch):
 
     import harness.hooks as hk
 
-    def _save(h):
+    def _save(h, only=None):
         store[:] = list(h)
 
     monkeypatch.setattr(hk, "ALLOWED_EVENTS", ["sessionStart", "preRun"])
