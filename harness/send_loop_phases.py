@@ -3536,7 +3536,7 @@ def run_auto_verify(
                 session.config.repo, _uniq_changed)
         except Exception:
             verify_cmd = None
-    if verify_cmd:
+    if verify_cmd and not session._cancel.is_set():
         _verify_display = (
             _verify._command_display(verify_cmd)
             if hasattr(_verify, "_command_display")
@@ -3569,7 +3569,8 @@ def run_auto_verify(
             )
             session._history.append({"role": "user", "content": feedback})
             return (auto_verify_iters, True)
-        _note_turn_command(session, "pass")
+        if passed:
+            _note_turn_command(session, "pass")
     return (auto_verify_iters, False)
 
 

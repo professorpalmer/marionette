@@ -1217,13 +1217,13 @@ class ToolDispatchMixin:
         # giving clean, fast results.
         from .codegraph_inject import index_in_scope
 
+        kind = (act.arguments.get("kind") or "search").strip().lower()
         if not index_in_scope(self.config.repo):
-            return True, "success", ((act.arguments.get("kind") or "search"), (
+            return True, "success", (kind, (
                 "CodeGraph has no index for this workspace (the nearest index "
                 "covers a parent directory, so its hits would come from other "
                 "projects). Use search_files / read_file here instead."
             ))
-        kind = (act.arguments.get("kind") or "search").strip().lower()
         if kind == "context":
             subcommand = "context"
             cmd = _puppetmaster_cmd("codegraph", subcommand, "--", act.query)

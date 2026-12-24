@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 import types
 
 import pytest
@@ -132,6 +134,20 @@ function    openTwo
   src/c d.ts:9
 """
 
+BARE_FENCE = """**`secrets/a.env`** - closedOne(constant)
+
+```
+1\tSECRET
+2\tSECRET
+```
+
+**`src/b.ts`** - openOne(function)
+
+```
+1\topen text
+```
+"""
+
 CONTEXT = """**Flow**
 
 1. openOne (src/b.ts:3)
@@ -169,6 +185,7 @@ CONTEXT = """**Flow**
 @pytest.mark.parametrize("kind,text,stays", [
     ("search", QUERY, ["openOne", "b: string) => void", "openTwo", "src/c d.ts:9"]),
     ("context", CONTEXT, ["1. openOne", "3\texport", '4\timport x from "secrets/a.ts"', "1\topenTwo"]),
+    ("context", BARE_FENCE, ["src/b.ts", "1\topen text"]),
 ])
 def test_codegraph_does_not_show_closed_files(session, monkeypatch, kind, text, stays):
     _files(session)
@@ -185,3 +202,75 @@ def test_codegraph_text_does_not_change_with_no_closed_file(tmp_path):
     closed = privacy_paths.closed_check(str(tmp_path), str(tmp_path))
     for text in (QUERY, CONTEXT):
         assert privacy_paths.drop_closed_codegraph(text, closed) == text
+
+
+# --- what the audit of these functions found ------------------------------
+
+@pytest.mark.parametrize("status,body,shown", [
+    (0, {"version": "1", "generalDiagnostics": []}, "No diagnostics found."),
+    (3, {"error": "no config"}, "No parsable pyright"),
+    (1, {"generalDiagnostics": [{"file": "a.py", "severity": "error", "message": "bad",
+                                 "rule": "reportOne"}]}, "a.py: error reportOne: bad"),
+])
+def test_a_pyright_report_reads_right(session, monkeypatch, status, body, shown):
+    monkeypatch.setattr(lsp_code_intelligence, "_run_command_capture", lambda *a, **k: (status, json.dumps(body)))
+    monkeypatch.setattr(lsp_code_intelligence, "_resolve_tool", lambda name, **k: "/bin/" + name)
+    _, _, text = session._do_lsp(PilotAction(kind="lsp", arguments={"language": "python"}))
+    assert shown in text
+    assert ("No parsable" in text) == ("No parsable" in shown)
+
+
+@pytest.mark.parametrize("limit,cut", [(1, True), (2, False), (3, False)])
+def test_a_reference_list_says_cut_only_when_it_is(session, monkeypatch, limit, cut):
+    repo = _files(session)
+    with open(os.path.join(repo, "src", "c.ts"), "w", encoding="utf-8") as f:
+        f.write("apiThing\n")
+    monkeypatch.setattr(lsp_code_intelligence, "_codegraph_references", lambda *a, **k: (False, "none"))
+    text = lsp_code_intelligence.get_symbol_references("apiThing", repo, max_results=limit)
+    assert ("truncated" in text) is cut
+    assert text.count("apiThing") == 1 + min(limit, 2)
+
+
+def test_the_label_of_a_codegraph_search_is_the_same_with_no_index(session, monkeypatch):
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: False)
+    _, _, (kind, _) = session._do_search_codegraph(
+        PilotAction(kind="search_codegraph", query="key", arguments={"kind": " Context "}))
+    assert kind == "context"
+
+
+def _python(code):
+    return [sys.executable, "-c", code]
+
+
+SLEEP = "import subprocess, sys, time; print('begin', flush=True); " \
+        "subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"
+
+
+def test_a_check_of_the_project_names_the_limit_that_it_used(session):
+    left = os.path.join(session.config.repo, "left")
+    line = subprocess.list2cmdline(_python(f"import time; time.sleep(4); open({left!r}, 'w')")) + " && echo end"
+    spec = declarative_checks.CheckSpec(id="x", phase="post", kind="shell", on_fail="warn", cmd=line, timeout_s=0)
+    assert "timed out after 1 seconds" in declarative_checks._run_shell_check(spec, session.config.repo, 60).output
+    time.sleep(4)
+    assert not os.path.exists(left), "the child of the shell went on"
+
+
+def test_stop_ends_the_check_after_an_edit(session):
+    stop, start = threading.Event(), time.monotonic()
+    threading.Timer(1.0, stop.set).start()
+    # The check has a child of its own that keeps the output open.
+    assert verify.run_verify(session.config.repo, _python(SLEEP), timeout=50, cancel_event=stop) == (
+        False, verify.STOPPED)
+    assert time.monotonic() - start < 30
+
+    marker = os.path.join(session.config.repo, "ran")
+    assert verify.run_verify(session.config.repo, _python(f"open({marker!r}, 'w')"), cancel_event=stop) == (
+        False, verify.STOPPED)
+    assert not os.path.exists(marker)
+
+
+def test_the_check_after_an_edit_keeps_its_output_at_the_time_limit(session):
+    passed, output = verify.run_verify(session.config.repo, _python(SLEEP), timeout=2)
+    assert not passed and "begin" in output and "timed out after 2 seconds" in output
+    assert verify.run_verify(session.config.repo, _python("print('fine')")) == (True, "fine\n")
+    assert verify.run_verify(session.config.repo, _python("print('bad'); raise SystemExit(3)")) == (False, "bad\n")

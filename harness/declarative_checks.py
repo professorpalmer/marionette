@@ -9,12 +9,11 @@ Specs live as JSON files under ``{repo}/.marionette/checks/`` and optionally
 import json
 import logging
 import os
-import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, List, Optional, Union
 
-from .child_env import model_child_env
+from .project_command import run_project_command
 
 MAX_OUTPUT = 4000
 
@@ -292,26 +291,11 @@ def _run_shell_check(spec: CheckSpec, repo: str, timeout_default: int) -> CheckR
         )
     cwd = repo or None
     try:
-        res = subprocess.run(
-            spec.cmd,
-            shell=True,
-            cwd=cwd,
-            env=model_child_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(1, int(timeout)),
-        )
-        output = res.stdout or ""
-        passed = res.returncode == 0
-    except subprocess.TimeoutExpired as te:
-        out = te.stdout or ""
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="replace")
-        passed = False
-        output = f"{out}\n[check timed out after {timeout} seconds]"
+        timeout = max(1, int(timeout))
+        code, output, status = run_project_command(spec.cmd, shell=True, cwd=cwd, timeout=timeout)
+        passed = code == 0
+        if status == "timeout":
+            output += f"\n[check timed out after {timeout} seconds]"
     except Exception as exc:
         passed = False
         output = str(exc)

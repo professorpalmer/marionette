@@ -26,11 +26,12 @@ import shlex
 import subprocess
 from typing import List, Optional, Union
 
-from .child_env import model_child_env
+from .project_command import run_project_command
 
 # Cap on output fed back into the chat transcript. Kept small: this is an inline
 # tool observation, not a full log.
 MAX_OUTPUT = 4000
+STOPPED = "[auto-verify stopped by the user]"
 
 # Command may be an argv list (preferred, shell=False) or a legacy shell string.
 VerifyCommand = Union[str, List[str]]
@@ -312,32 +313,26 @@ def run_verify(
 
     `changed_files` is accepted so callers can pass the same list used to build
     the command; it is not required here (the command is already scoped).
+
+    A Stop of the user (`cancel_event`) ends the command, or it does not start.
     """
     if not command:
         return True, ""
+    if cancel_event is not None and cancel_event.is_set():
+        return False, STOPPED
     cwd = repo or None
     use_shell = not isinstance(command, (list, tuple))
     display = _command_display(command)
 
     try:
-        res = subprocess.run(
+        code, output, status = run_project_command(
             command if use_shell else list(command),
-            shell=use_shell,
-            cwd=cwd,
-            env=model_child_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
-        )
-        passed = (res.returncode == 0)
-        output = res.stdout or ""
-    except subprocess.TimeoutExpired as te:
-        out = te.stdout or ""
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="replace")
-        passed = False
-        output = f"{out}\n[auto-verify timed out after {timeout} seconds]"
+            shell=use_shell, cwd=cwd, timeout=timeout, cancel_event=cancel_event)
+        passed = status == "ok" and code == 0
+        if status == "timeout":
+            output += f"\n[auto-verify timed out after {timeout} seconds]"
+        elif status == "stopped":
+            output = STOPPED
     except Exception as e:  # noqa: BLE001 - never raise into the chat turn
         passed = False
         output = f"[auto-verify could not run '{display}': {e}]"

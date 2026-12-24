@@ -244,13 +244,15 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
         if i and (match := _CODEGRAPH_ENTRY.match(line)) and lines[i - 1][:1].strip()
     }
     kept: List[str] = []
-    skip_entry = skip_source = False
+    skip_entry = skip_source = fenced = False
     for i, line in enumerate(lines):
         source = _CODEGRAPH_SOURCE.match(line)
         if skip_source and not source:
-            skip_source = line.rstrip() != "```"
+            # The first fence line opens the source, the next bare one ends it.
+            if line.startswith("```"):
+                skip_source, fenced = not fenced, True
             continue
-        skip_source = bool(source and closed(source.group(1)))
+        skip_source, fenced = bool(source and closed(source.group(1))), False
         if skip_source:
             continue
         if i in starts:

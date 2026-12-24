@@ -379,6 +379,14 @@ def parse_pyright_diagnostics(output_json: str) -> list[LspDiagnostic]:
     return out
 
 
+def _is_clean_pyright_report(output: str) -> bool:
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("generalDiagnostics") == []
+
+
 _TSC_LINE_RE = re.compile(
     r"^(?P<file>.+?)\((?P<line>\d+),(?P<col>\d+)\):\s*"
     r"(?:(?P<sev>error|warning)\s+)?"
@@ -449,7 +457,8 @@ def _format_diagnostics(diags: list[LspDiagnostic], *, max_items: int = 80) -> s
             loc += ": "
         lines.append(
             f"{loc}{d.severity}"
-            + (f" TS{d.code}" if d.code else "")
+            # tsc gives a number, pyright gives the name of a rule.
+            + (f" {'TS' if d.code.isdigit() else ''}{d.code}" if d.code else "")
             + f": {d.message}"
         )
     if len(diags) > max_items:
@@ -474,7 +483,7 @@ def _text_scan_references(
     state_dir: Optional[str] = None,
 ) -> list[str]:
     """Fallback reference search: word-boundary scan over text files."""
-    if not symbol.strip():
+    if not symbol.strip() or max_results <= 0:
         return []
     closed = closed_check(root, state_dir)
     real_root = os.path.realpath(root)
@@ -571,11 +580,12 @@ def get_symbol_references(
         return "\n".join(chunks)
 
     chunks.append(f"CodeGraph: {cg_out}")
-    matches = _text_scan_references(symbol, root, max_results=max_results, state_dir=state_dir)
+    # One more than the limit tells a cut list from a full one.
+    matches = _text_scan_references(symbol, root, max_results=max_results + 1, state_dir=state_dir)
     if matches:
         chunks.append("Text scan:")
-        chunks.append("\n".join(matches))
-        if len(matches) >= max_results:
+        chunks.append("\n".join(matches[:max_results]))
+        if len(matches) > max_results:
             chunks.append(f"... (truncated to {max_results} matches) ...")
     else:
         chunks.append("Text scan: no matches found.")
@@ -674,7 +684,9 @@ def get_lsp_report(
                 rc, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s)
                 parsed = parse_pyright_diagnostics(output)
                 py_diags = _open_files_only(parsed, closed_check(root, state_dir))
-                if not parsed and output.strip():
+                if not parsed and _is_clean_pyright_report(output):
+                    chunks.append("  No diagnostics found.")
+                elif not parsed and output.strip():
                     # Provide parsing failure context (but keep output small).
                     chunks.append("  (No parsable pyright diagnostics in output.)")
                     # If pyright emitted errors but our parser didn't find them,

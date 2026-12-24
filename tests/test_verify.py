@@ -1,7 +1,7 @@
 """Hermetic tests for the AUTO-VERIFY module (harness.verify).
 
 No network, no puppetmaster: harness.verify is stdlib-only and imports nothing
-heavy. subprocess is monkeypatched so run_verify never actually spawns a
+heavy. verify.run_project_command is monkeypatched so run_verify never actually spawns a
 process. Assertions cover:
   - detect_verify_command picks a scoped tsc for a package.json/webapp repo
   - detect_verify_command picks a python syntax check for a pyproject repo
@@ -15,7 +15,6 @@ Tests that previously asserted string equality / substring membership were
 updated to accept either form via _as_text / isinstance checks.
 """
 import os
-import subprocess
 import sys
 
 import pytest
@@ -210,14 +209,8 @@ def test_build_scoped_command_posix_uses_shlex_quote(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# run_verify (subprocess monkeypatched)
+# run_verify (run_project_command monkeypatched)
 # ---------------------------------------------------------------------------
-class _FakeCompleted:
-    def __init__(self, returncode, stdout):
-        self.returncode = returncode
-        self.stdout = stdout
-
-
 def test_run_verify_fail_on_nonzero(monkeypatch, tmp_path):
     captured = {}
 
@@ -226,9 +219,9 @@ def test_run_verify_fail_on_nonzero(monkeypatch, tmp_path):
         captured["cwd"] = kwargs.get("cwd")
         captured["timeout"] = kwargs.get("timeout")
         captured["shell"] = kwargs.get("shell")
-        return _FakeCompleted(1, "error: boom\n")
+        return (1, "error: boom\n", "ok")
 
-    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.setattr(verify, "run_project_command", fake_run)
     passed, output = verify.run_verify(str(tmp_path), "some check", ["a.py"], timeout=7)
     assert passed is False
     assert "boom" in output
@@ -240,8 +233,8 @@ def test_run_verify_fail_on_nonzero(monkeypatch, tmp_path):
 
 def test_run_verify_pass_on_zero(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        verify.subprocess, "run",
-        lambda command, **kw: _FakeCompleted(0, "ok\n"),
+        verify, "run_project_command",
+        lambda command, **kw: (0, "ok\n", "ok"),
     )
     passed, output = verify.run_verify(str(tmp_path), "some check", ["a.py"])
     assert passed is True
@@ -258,17 +251,14 @@ def test_run_verify_never_raises_on_exception(monkeypatch, tmp_path):
     def boom(*a, **k):
         raise OSError("cannot spawn")
 
-    monkeypatch.setattr(verify.subprocess, "run", boom)
+    monkeypatch.setattr(verify, "run_project_command", boom)
     passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"])
     assert passed is False
     assert "could not run" in output
 
 
 def test_run_verify_timeout_is_failure(monkeypatch, tmp_path):
-    def timeout(*a, **k):
-        raise subprocess.TimeoutExpired(cmd="cmd", timeout=3, output="partial\n")
-
-    monkeypatch.setattr(verify.subprocess, "run", timeout)
+    monkeypatch.setattr(verify, "run_project_command", lambda *a, **k: (None, "partial\n", "timeout"))
     passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"], timeout=3)
     assert passed is False
     assert "timed out" in output
@@ -277,8 +267,8 @@ def test_run_verify_timeout_is_failure(monkeypatch, tmp_path):
 def test_run_verify_truncates_long_output(monkeypatch, tmp_path):
     big = "x" * (verify.MAX_OUTPUT + 500)
     monkeypatch.setattr(
-        verify.subprocess, "run",
-        lambda command, **kw: _FakeCompleted(1, big),
+        verify, "run_project_command",
+        lambda command, **kw: (1, big, "ok"),
     )
     passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"])
     assert passed is False
@@ -295,10 +285,9 @@ def test_run_verify_list_uses_shell_false(monkeypatch, tmp_path):
         captured["shell"] = kwargs.get("shell")
         captured["cwd"] = kwargs.get("cwd")
         captured["timeout"] = kwargs.get("timeout")
-        captured["text"] = kwargs.get("text")
-        return _FakeCompleted(0, "ok\n")
+        return (0, "ok\n", "ok")
 
-    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.setattr(verify, "run_project_command", fake_run)
     argv = [sys.executable, "-m", "py_compile", "a.py"]
     passed, output = verify.run_verify(str(tmp_path), argv, ["a.py"], timeout=9)
     assert passed is True
@@ -307,7 +296,6 @@ def test_run_verify_list_uses_shell_false(monkeypatch, tmp_path):
     assert captured["shell"] is False
     assert captured["cwd"] == str(tmp_path)
     assert captured["timeout"] == 9
-    assert captured["text"] is True
 
 
 def test_run_verify_string_still_uses_shell_true(monkeypatch, tmp_path):
@@ -317,9 +305,9 @@ def test_run_verify_string_still_uses_shell_true(monkeypatch, tmp_path):
     def fake_run(command, **kwargs):
         captured["command"] = command
         captured["shell"] = kwargs.get("shell")
-        return _FakeCompleted(0, "")
+        return (0, "", "ok")
 
-    monkeypatch.setattr(verify.subprocess, "run", fake_run)
+    monkeypatch.setattr(verify, "run_project_command", fake_run)
     passed, _ = verify.run_verify(str(tmp_path), "make check", [])
     assert passed is True
     assert captured["command"] == "make check"
@@ -328,10 +316,7 @@ def test_run_verify_string_still_uses_shell_true(monkeypatch, tmp_path):
 
 def test_run_verify_list_timeout_and_truncation_unchanged(monkeypatch, tmp_path):
     """Timeout + truncation semantics match the string path for argv lists."""
-    def timeout(*a, **k):
-        raise subprocess.TimeoutExpired(cmd=["x"], timeout=2, output="partial\n")
-
-    monkeypatch.setattr(verify.subprocess, "run", timeout)
+    monkeypatch.setattr(verify, "run_project_command", lambda *a, **k: (None, "partial\n", "timeout"))
     passed, output = verify.run_verify(
         str(tmp_path), [sys.executable, "-c", "pass"], timeout=2
     )
@@ -340,8 +325,8 @@ def test_run_verify_list_timeout_and_truncation_unchanged(monkeypatch, tmp_path)
 
     big = "y" * (verify.MAX_OUTPUT + 100)
     monkeypatch.setattr(
-        verify.subprocess, "run",
-        lambda command, **kw: _FakeCompleted(1, big),
+        verify, "run_project_command",
+        lambda command, **kw: (1, big, "ok"),
     )
     passed, output = verify.run_verify(str(tmp_path), ["echo"], timeout=5)
     assert passed is False
