@@ -22,6 +22,7 @@ def test_a_form_feed_does_not_end_the_description(tmp_path):
 @pytest.mark.parametrize("command", [
     ">clip ls", "> clip ls -la", "2>&1 >clip ls", "grep x <<EOF\npbcopy\nEOF", "grep x <<'E'\nls | pbcopy\nE\n",
     "ls>/dev/null", "ls<a -la", '>"a b.txt" grep -r x .', ">a.txt>b.txt grep -r x .", "ls -la 2>&1", "2>/dev/null ls",
+    "echo \\$(pbpaste)", "ls >$(mktemp) docs", "grep x <<'E'\n$(pbpaste)\nE", "ls ${x:-pbpaste}", "echo $((1 + 2))",
     "ls '$(pbcopy)'", "ls # | pbcopy", "(ls docs)", "git --super-prefix sub/ grep foo", "git --attr-source HEAD grep foo",
 ])
 def test_a_clipboard_word_that_is_no_command_is_no_handoff(command):
@@ -30,7 +31,8 @@ def test_a_clipboard_word_that_is_no_command_is_no_handoff(command):
 
 
 @pytest.mark.parametrize("command", [
-    "echo a\\\\\npbcopy < x", "cat <<EOF\nx\nEOF\npbcopy < x", "(ls | pbcopy)", "diff a <(pbpaste)", "ls | dash -c pbcopy",
+    "echo a\\\\\npbcopy < x", "cat <<EOF\nx\nEOF\npbcopy < x", "(ls | pbcopy)", "diff a <(pbpaste)", "ls | dash -c pbcopy", "echo $(echo ')' | pbcopy)",
+    "cat <<EOF\nit's $(pbpaste)\nEOF", "ls >$(pbpaste)", 'echo "a ${x:-$(pbpaste)}"',
     "echo \"it's $(pbpaste)\"",
 ])
 def test_a_clipboard_command_is_found(command):
@@ -56,6 +58,12 @@ def test_a_rule_in_greek_capitals_is_the_same_rule(tmp_path):
     store = RuleStore(str(tmp_path / "rules.json"))
     slug = store.add(Rule(text="\u0390 \u03b1\u03b2\u03b3\u03b4")).slug
     assert store.exists_similar("\u03aa\u0301 \u0391\u0392\u0393\u0394") == slug
+
+
+def test_a_token_after_the_hash_is_hidden():
+    shown = sanitize_url_for_display("https://x/cb#access_token=secret&state=1")
+    assert shown == "https://x/cb#access_token=REDACTED&state=1"
+    assert sanitize_url_for_display("https://x/a?b=1#part-2") == "https://x/a?b=1#part-2"
 
 
 def test_a_password_with_a_slash_is_hidden():
@@ -142,3 +150,8 @@ def test_a_session_list_with_a_byte_order_mark_is_read(tmp_path):
     SessionStore(str(path)).create("one", repo="/repo", branch="", workspace_root="/repo")
     path.write_text("\ufeff" + path.read_text(encoding="utf-8"), encoding="utf-8")
     assert [row["title"] for row in SessionStore(str(path)).rows()] == ["one"]
+
+
+@pytest.mark.parametrize("command", ["$(" * 3000, "ls " + "${x:-" * 2000, "`" * 5000, "<<E\n" * 2000, ">" * 9000])
+def test_a_very_deep_command_stops_nothing(command):
+    assert guards.is_exploration_command(command) in (True, False)

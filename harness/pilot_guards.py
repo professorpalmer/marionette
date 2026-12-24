@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .command_hints import _GIT_VALUED_OPTIONS, _command_text, _words as _program_words
-from .exec_report import _segments, _tokens
+from .exec_report import _HEREDOC, _after_heredocs, _item_end, _segments, _tokens, _unquoted
 from .task_profile import is_conversational_followup
 
 # Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
@@ -176,13 +176,7 @@ _CLIPBOARD_COMMANDS = frozenset({
 })
 # Their arguments can hold a command line.
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh"})
-# The inside of `...`, $(...) or <(...). A nested $( is found too.
-_SUBSTITUTION_RE = re.compile(r"`([^`]*)`|[$<>](?=\(([^()]*))")
-_QUOTED_RE = re.compile(r"""("(?:\\.|[^"\\])*")|'[^']*'""", re.S)
-# A quoted text, which stays, or a redirect with its file: 2>&1, >"a b.txt", <<EOF. "<(" is no redirect.
-_REDIRECT_RE = re.compile(
-    r"""("(?:\\.|[^"\\])*"|'[^']*'|\\.)|(?:(?<!\S)\d+)?(?:&>|[<>](?!\())[<>&|]*\s*(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s<>()"'\\])*""",
-    re.S)
+_REDIRECT_RE = re.compile(r"(?:&>|[<>](?!\())[<>&|]*[ \t]*")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
 # plumbing-only swarm is not kernel recovery (that stays on the thrash path).
@@ -1274,26 +1268,72 @@ def normalize_action_args(kind: str, act: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
+def _shell_text(command: Any) -> str:
+    return str(command or "").replace("\r\n", "\n")
+
+
+def _without_redirects(text: str) -> str:
+    """*text* of a simple command without 2>&1, >"a b.txt" or <<EOF."""
+    kept: list[str] = []
+    i = 0
+    while i < len(text):
+        redirect = _REDIRECT_RE.match(text, i)
+        end = i if redirect else max(i + 1, _item_end(text, i))
+        kept.append(text[i:end])
+        if redirect:
+            kept[:] = [re.sub(r"(?<!\S)\d+$", "", "".join(kept)), " "]  # The 2 of "2>".
+            end = redirect.end()
+            while end < len(text) and not text[end].isspace() and text[end] not in "<>":
+                end = max(end + 1, _item_end(text, end))
+        i = end
+    return "".join(kept).strip()
+
+
 def _command_texts(command: str) -> list[str]:
     """The text of each simple command, without its redirects: ">a.txt ls" and "ls>a.txt" are ls."""
-    return [_REDIRECT_RE.sub(lambda m: m.group(1) or " ", _command_text(text)).strip()
-            for text in _segments(str(command or "").replace("\r\n", "\n"))]
+    return [_without_redirects(_command_text(text)) for text in _segments(command)]
 
 
-def is_local_handoff_command(command: str) -> bool:
+def _substitutions(text: str, body: bool = False, level: int = 0) -> list[str]:
+    """The inside of each `...`, $(...) and <(...) that the shell runs. In the *body* of a here-document quotes are text."""
+    found: list[str] = []
+    quoted = body
+    i = 0
+    while i < len(text):
+        if text[i] == '"' and not body:
+            quoted, i = not quoted, i + 1
+            continue
+        end = _item_end(text, i, quoted)
+        if text.startswith("${", i):  # Its default can hold one: ${x:-$(pbpaste)}.
+            found += _substitutions(text[i + 2:end - 1], True, level + 1) if level < 20 else []
+        elif end > i and text[i] in "`$<>" and text[i:i + 2] != "$'":
+            found.append(text[i + (1 if text[i] == "`" else 2):end - 1])
+        i = max(i + 1, end)
+    return found
+
+
+def _here_document_bodies(command: str) -> list[str]:
+    """The bodies in which the shell runs a substitution: <<EOF, not <<'EOF'."""
+    bodies = []
+    for here in _HEREDOC.finditer(command):
+        start = command.find("\n", here.end()) + 1
+        if start and _unquoted(here[2]) == here[2]:
+            bodies.append(command[start:_after_heredocs(command, start, [here.groups()])])
+    return bodies
+
+
+def is_local_handoff_command(command: str, level: int = 0) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
+    command = _shell_text(command)
+    inner = [part for text in _segments(command) for part in _substitutions(text)]
+    inner += [part for text in _here_document_bodies(command) for part in _substitutions(text, body=True)]
     for text in _command_texts(command):
         program, *args = _program_words(text) or [""]
         if program.lower() in _CLIPBOARD_COMMANDS:
             return True
-        # In single quotes, a substitution is plain text.
-        expanded = _QUOTED_RE.sub(lambda m: m.group(1) or "", text)
-        inner = [a or b for a, b in _SUBSTITUTION_RE.findall(expanded)]
         if program.lower() in _SHELLS:
             inner += args
-        if any(is_local_handoff_command(part) for part in inner):
-            return True
-    return False
+    return level < 20 and any(is_local_handoff_command(part, level + 1) for part in inner)  # No real command is that deep.
 
 
 def _leading_command_tokens(words: list[str]) -> list[str]:
@@ -1336,7 +1376,7 @@ def is_exploration_command(command: str) -> bool:
         return False
     if _BARE_DIR_PROBE_RE.match(cmd):
         return True
-    commands = _command_texts(command)
+    commands = _command_texts(_shell_text(command))
     return bool(commands) and _words_explore(_tokens(commands[0]))
 
 

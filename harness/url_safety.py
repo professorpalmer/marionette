@@ -403,19 +403,20 @@ def normalize_url_for_request(url: str) -> str:
 
 
 def redact_sensitive_query_params(url: str) -> str:
-    """Return the URL with the values of sensitive query params redacted."""
+    """Return the URL with the values of sensitive params redacted, in the query and after the "#" (OAuth)."""
     if not url or not isinstance(url, str):
         return url
     try:
         parsed = urllib.parse.urlsplit(url)
     except ValueError:
         return url
-    if not parsed.query:
+    if not parsed.query and not parsed.fragment:
         return url
 
     new_query = _redact_query("?" + parsed.query)[1:]
+    new_fragment = _redact_query("?" + parsed.fragment)[1:]
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, new_query, parsed.fragment)
+        (parsed.scheme, parsed.netloc, parsed.path, new_query, new_fragment)
     )
 
 
@@ -445,7 +446,7 @@ def _redact_query(text: str) -> str:
         secret = _SENSITIVE_PARAM_RE.search(urllib.parse.unquote(match.group(1)))
         return match.group(1) + (_REDACTED if secret else match.group(2))
 
-    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, text)
+    return re.sub(r"([?&#][^=&#]*=)([^&#]*)", param, text)
 
 
 def _redact_unparsed(url: str) -> str:
