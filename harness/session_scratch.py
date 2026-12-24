@@ -130,11 +130,13 @@ class SessionScratchStore:
                 write_json(self.path, data, owner, "scratch")
                 return
             os.makedirs(self.state_dir, exist_ok=True)
+            # Encoded first: half of a surrogate pair fails before a file is made.
+            raw = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
             tmp = self.path + ".tmp"
-            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps(data, indent=2, ensure_ascii=False))
+            with open(tmp, "wb") as fh:
+                fh.write(raw)
             os.replace(tmp, self.path)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise ScratchStoreError(
                 f"failed to persist scratch store at {self.path}: {exc}"
             ) from exc
