@@ -221,6 +221,19 @@ class WorkspaceServices:
 JsonPayload = Union[dict, list]
 
 
+def _git_branch(repo: str) -> str:
+    """Name of the branch, ``HEAD`` when detached, empty when git has no answer."""
+    # Before the first commit HEAD is no revision, but it names the branch.
+    for args in (["rev-parse", "--abbrev-ref", "HEAD"], ["symbolic-ref", "--short", "HEAD"]):
+        proc = subprocess.run(
+            ["git", "-C", repo, *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+        )
+        if proc.returncode == 0:
+            return proc.stdout.strip()
+    return ""
+
+
 def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPayload]:
     """POST /api/workspace/open."""
     target_repo = (body.get("path") or "").strip()
@@ -235,16 +248,7 @@ def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPa
         if canonical_repo:
             is_git = True
             target_repo = canonical_workspace_path(target_repo)
-            proc_branch = subprocess.run(
-                ["git", "-C", target_repo, "rev-parse", "--abbrev-ref", "HEAD"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-            )
-            if proc_branch.returncode == 0:
-                branch = proc_branch.stdout.strip()
+            branch = _git_branch(target_repo)
     except Exception:
         pass
 
@@ -496,12 +500,7 @@ def get_workspace(svc: WorkspaceServices) -> tuple[int, JsonPayload]:
             # In a bare repository or a .git folder git prints "false" and exits 0.
             if proc.returncode == 0 and proc.stdout.strip() == "true":
                 is_git = True
-                proc_branch = subprocess.run(
-                    ["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True, text=True, timeout=5,
-                )
-                if proc_branch.returncode == 0:
-                    branch = proc_branch.stdout.strip()
+                branch = _git_branch(repo)
                 try:
                     from ..validation_reuse import _git_head_unborn
 
@@ -542,13 +541,10 @@ def get_workspace(svc: WorkspaceServices) -> tuple[int, JsonPayload]:
     tree = active_child_tree()
     if tree:
         try:
-            proc = subprocess.run(
-                ["git", "-C", tree, "rev-parse", "--abbrev-ref", "HEAD"],
-                capture_output=True, text=True, timeout=5,
-            )
-            if proc.returncode == 0:
+            session_branch = _git_branch(tree)
+            if session_branch:
                 payload["session_repo"] = tree
-                payload["session_branch"] = proc.stdout.strip()
+                payload["session_branch"] = session_branch
         except Exception as e:
             svc.diag("server.workspace_session_branch", e)
     return 200, payload

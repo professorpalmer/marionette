@@ -354,7 +354,7 @@ def merge_codegraph_excludes(
                 cfg = json.load(f)
         except (OSError, ValueError) as e:
             raise ValueError(f"cannot read {path}: {e}") from e
-        if not isinstance(cfg, dict) or not isinstance(cfg.get("exclude") or [], list):
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("exclude"), (list, type(None))):
             raise ValueError(f'"exclude" in {path} is not a list')
     excludes = list(cfg.get("exclude") or [])
     wanted = extra_excludes if extra_excludes is not None else DEFAULT_ASSET_EXCLUDES

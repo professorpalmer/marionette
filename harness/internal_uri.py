@@ -34,7 +34,9 @@ from .state import DurableState, normalize_event_include
 SUPPORTED_SCHEMES = frozenset({"job", "artifact", "agent", "conflict", "spill"})
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
-_CONFLICT_MARKER = re.compile(r"^(<{7}|={7}|>{7})")
+# Git always writes a label after the first and the last marker. A line of only
+# "<" is a divider in the text.
+_CONFLICT_MARKER = re.compile(r"(?:<{7,}|>{7,})(?= )|(?:={7,}|\|{7,})(?=\s|$)")
 
 _LINE_SELECTOR = re.compile(r":(\d+)(?:-(\d+))?$")
 
@@ -859,10 +861,12 @@ def _conflict_resolution_dry_run(ctx: InternalUriContext, rel_path: str, strateg
     return header + resolved
 
 
-def _run_length(line: str, char: str) -> int:
-    """How often ``char`` stands at the start. All markers of one conflict have
-    one length; a conflict inside the base part of diff3 has longer ones."""
-    return len(line) - len(line.lstrip(char))
+def _marker_length(line: str, char: str) -> int:
+    """Length of the conflict marker of ``char`` at the start, 0 for other text.
+    All markers of one conflict have one length; a conflict inside the base part
+    of diff3 has longer ones."""
+    marker = _CONFLICT_MARKER.match(line)
+    return marker.end() if marker and line.startswith(char) else 0
 
 
 def _apply_conflict_strategy(text: str, strategy: str) -> tuple[str, bool]:
@@ -874,14 +878,14 @@ def _apply_conflict_strategy(text: str, strategy: str) -> tuple[str, bool]:
 
     while idx < len(lines):
         line = lines[idx]
-        size = _run_length(line, "<")
+        size = _marker_length(line, "<")
         if size >= 7:
             changed = True
             idx += 1
             ours: list[str] = []
             in_base = False
-            while idx < len(lines) and _run_length(lines[idx], "=") != size:
-                in_base = in_base or _run_length(lines[idx], "|") == size
+            while idx < len(lines) and _marker_length(lines[idx], "=") != size:
+                in_base = in_base or _marker_length(lines[idx], "|") == size
                 if not in_base:
                     ours.append(lines[idx])
                 idx += 1
@@ -889,7 +893,7 @@ def _apply_conflict_strategy(text: str, strategy: str) -> tuple[str, bool]:
                 raise InternalUriError("malformed conflict marker block (missing =======)")
             idx += 1
             theirs: list[str] = []
-            while idx < len(lines) and _run_length(lines[idx], ">") != size:
+            while idx < len(lines) and _marker_length(lines[idx], ">") != size:
                 theirs.append(lines[idx])
                 idx += 1
             if idx >= len(lines):
@@ -910,18 +914,18 @@ def _extract_conflict_regions(text: str) -> list[dict[str, Any]]:
     line_no = 1
     lines = _text_lines(text)
     while idx < len(lines):
-        size = _run_length(lines[idx], "<")
+        size = _marker_length(lines[idx], "<")
         if size >= 7:
             start = line_no
             idx += 1
             line_no += 1
-            while idx < len(lines) and _run_length(lines[idx], "=") != size:
+            while idx < len(lines) and _marker_length(lines[idx], "=") != size:
                 idx += 1
                 line_no += 1
             if idx < len(lines):
                 idx += 1
                 line_no += 1
-            while idx < len(lines) and _run_length(lines[idx], ">") != size:
+            while idx < len(lines) and _marker_length(lines[idx], ">") != size:
                 idx += 1
                 line_no += 1
             if idx < len(lines):

@@ -145,6 +145,10 @@ def annotate_read_content(
     lines = split_lines(payload)
     s = start_line if start_line is not None else 1
     e = end_line if end_line is not None else total_lines
+    if not lines and e < s:
+        if total_lines:
+            return norm  # The part starts past the end: there is no line to edit.
+        s = e = 0  # An empty file takes only an insert with after_line=0.
     kind = "range" if (start_line is not None or end_line is not None) else "file"
     if kind == "file":
         h = compute_file_hash(lines) if lines else content_hash("")
