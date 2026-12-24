@@ -125,7 +125,7 @@ def _ansi_c(text: str) -> str:
         if code[0] in "xuU" and len(code) > 1:
             return chr(min(int(code[1:], 16), 0x10FFFF))
         return chr(int(code, 8) & 255) if code[0] in "01234567" else _ESCAPES.get(code, code if code in "\\'\"?" else match[0])
-    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[@-_a-z]|.)", one, text, flags=re.S)
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[?-_a-z]|.)", one, text, flags=re.S)
 
 
 def _unquoted(word: str) -> str:
@@ -166,7 +166,7 @@ def _case_body(text: str, i: int, level: int = 0) -> int:
         if text[i] in ";&|()":
             return 0
         i = max(i + 1, _item_end(text, i, False, level + 1))
-    found = re.compile(r"(?:[ \t\n]|\\\n)+in(?=[\s(\\]|$)").match(text, i)
+    found = re.compile(r"(?:[ \t\n]|\\\n|(?<=[ \t\n])#[^\n]*\n)+in(?=[\s(\\]|$)").match(text, i)
     return found.end() if found else 0
 
 

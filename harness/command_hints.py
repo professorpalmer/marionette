@@ -108,17 +108,24 @@ def _last_words(command: str) -> list[str]:
     cases = 0
     pattern_next = False  # After "case $x in" and after ";;" stands a pattern: "a|b) grep y" or "(b) grep y".
     last = ("", "")
+    head = ""  # A "case WORD" whose "in" is on a later line.
     for before, text in _split(command or ""):
         # ";;", ";&" and ";;&" end a branch: an empty command between two separators.
         pattern_next = pattern_next or (cases > 0 and last == (";", "") and before in (";", "&"))
         last = (before, text)
+        if head and not text.strip():
+            continue
+        text, head = head + "\n" + text if head and re.match(r"\s*in\b", text) else text, ""
         while text.strip():
             if pattern_next and not re.match(r"\s*esac\b", text):
                 pattern = _CASE_PATTERN.match(text)
                 text = text[pattern.end():] if pattern else ""  # No end: the "b" of "b|c) grep y".
                 pattern_next = not pattern
-            start = _case_body(text, _BEFORE_COMMAND.match(text).end())
+            begin = _BEFORE_COMMAND.match(text).end()
+            start = _case_body(text, begin)
             if not start:
+                if re.match(r"case\s", text[begin:]):
+                    head, text = text, ""
                 break
             cases += 1
             pattern_next = True
@@ -273,10 +280,10 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    interpreter = re.search(r"([^\n]*?([^\s:]+))\r?: bad interpreter: No such file or directory", output)
+    interpreter = re.search(r"(?:^|: )((?:(?!: )[^\n\r])+)\r?: bad interpreter: No such file or directory", output, re.M)
     if interpreter:
         return (
-            f"The first line of the script names '{interpreter.group(2)}', which does not exist. Correct that line. "
+            f"The first line of the script names '{interpreter[1]}', which does not exist. Correct that line. "
             "A ^M at its end means Windows line ends: convert the file to LF."
         )
     # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'. 'it'\\''s' is it's.

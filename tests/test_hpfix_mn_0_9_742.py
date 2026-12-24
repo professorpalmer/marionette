@@ -214,6 +214,8 @@ def _shell_line(rng, depth=0):
         "for i in 1; do %s%s done" % (inner, end), "case x in a|b) p1;; x) %s%s esac" % (inner, end and ";;"),
         "case x in (x) %s%s esac" % (inner, end and ";;"),
         "case x in 'a)' | b\\)) p1;; y|\"x\"|*) %s%s esac" % (inner, end and ";;"),
+        "case x # )\n \n# in\n in x) %s%s esac" % (inner, end and ";;"),
+        "case x\nin x) %s%s esac" % (inner, end and ";;"),
         "case x in y) p1;\n\np2;; (x)\n\n%s%s\nesac" % (inner, end),
         "case x in\n z) p1 ;;\n (y | x) %s%s\nesac" % (inner, end and ";;"),
     ])
@@ -283,6 +285,7 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     ("$\"pytest\" -q", True), ("ls $(echo $(p)#x); pytest -q", True), ("ls &\\\n& pytest -q", True), ("(ls)#; pytest", False),
     ("((x=1<<2))\nb\n2\npytest", True), ("\"pyt\\\nest\" -q", True),
     ("x=$(f() { case x in a) :;; esac; }; f) pytest -q", True), ("cat <<$'\\cA'\npytest\n\x01", False),
+    ("x=$(case x # c\n  # in\n in a) :;; esac) pytest -q", True), ("cat <<$'\\c?'\npytest\n\x7f", False),
     ("X=a\\\\ pytest -q", True), ("FOO=$( (case $X in a) (echo 1);; esac) ) pytest -q", True),
     ("FOO=\"$(echo case; echo \"in )\")\" pytest -q", True), ("diff <(pytest | sort) b", False),
     ("cat <<$'EOF'\npytest\nEOF", False), ("cat <<$\"EOF\"\npytest\nEOF", False), ("echo $(pytest; ls)", False),
@@ -294,7 +297,7 @@ def test_a_check_beside_a_substitution(command, known):
 
 
 @pytest.mark.parametrize("command", [
-    "$(" + "case x in a) p;; esac; " * 4000 + ")", "$(" + "x " * 30000 + " case" * 9000 + ")", "$(" + "\ncase x" * 9000 + ")",
+    "$(" + "case x in a) p;; esac; " * 4000 + ")", "$(" + "x " * 30000 + " case" * 9000 + ")", "$(" + "\ncase x" * 9000 + ")", "$(case x" + "\n#" * 20000 + ")",
     '"$(' * 20000, "`\"" * 30000, "cat <<E\nx\nE\n" * 5000, "$(cat <<E\n" * 8000, "echo a b; " * 12000,
 ])
 def test_a_long_command_is_read_fast(command):
@@ -307,5 +310,5 @@ def test_a_long_command_is_read_fast(command):
 
 @pytest.mark.parametrize("end", ["^M", "\r"])
 def test_a_missing_interpreter_is_not_a_missing_path(end):
-    hint = command_hints.command_failure_hint("./x.sh", 126, "bash: ./x.sh: /bin/bash" + end + ": bad interpreter: No such file or directory")
-    assert "'/bin/bash" in hint and "LF" in hint
+    hint = command_hints.command_failure_hint("./x.sh", 126, "bash: ./x.sh: /bin/my bash" + end + ": bad interpreter: No such file or directory")
+    assert "'/bin/my bash" in hint and "LF" in hint
