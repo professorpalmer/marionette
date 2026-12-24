@@ -195,8 +195,7 @@ def run_doctor(argv) -> int:
     wc = WikiClient()
     if wc.configured:
         if wc.health():
-            auto = os.environ.get("HARNESS_WIKI_AUTO", "").strip() in ("1","true","yes")
-            _line("ok", "wiki", f"connected ({wc.base_url}), auto-ingest={'on' if auto else 'off'}")
+            _line("ok", "wiki", f"connected ({wc.base_url}), auto-ingest={'on' if cfg.wiki_auto else 'off'}")
         else:
             _line("warn", "wiki", f"configured ({wc.base_url}) but unreachable")
     else:
