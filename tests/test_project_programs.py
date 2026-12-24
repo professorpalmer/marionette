@@ -112,6 +112,10 @@ def test_diagnostics_of_a_closed_file_are_left_out(session, monkeypatch, root):
     monkeypatch.setattr(lsp_code_intelligence, "_resolve_tool", lambda name, **k: "/bin/" + name)
     _, _, text = session._do_lsp(PilotAction(
         kind="lsp", arguments={"mode": "diagnostics", "language": "typescript", "root": root}))
+    monkeypatch.setattr(lsp_code_intelligence, "_run_command_capture", lambda *a, **k: (1, json.dumps(
+        {"generalDiagnostics": [{"file": repo + "/secrets/a.py", "severity": "error", "message": "closed"}]})))
+    python = session._do_lsp(PilotAction(kind="lsp", arguments={"language": "python"}))[2]
+    assert "No diagnostics found" in python and "closed" not in python
     assert "TS2: open" in text and "closed text" not in text and "Parsed 1 " in text
 
 
@@ -198,6 +202,16 @@ def test_codegraph_does_not_show_closed_files(session, monkeypatch, kind, text, 
     assert all(part in shown for part in stays), shown
 
 
+def test_the_affected_list_leaves_out_closed_files(session, monkeypatch):
+    privacy_paths.save_forbidden_patterns(["secret.txt", "secrets/**"], os.environ["HARNESS_STATE_DIR"])
+    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
+    monkeypatch.setattr(tool_dispatch.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
+        returncode=0, stdout="secret.txt\nsrc/b.ts\nsecrets/a b.ts\n"))
+    _, _, (_, shown) = session._do_search_codegraph(
+        PilotAction(kind="search_codegraph", query="src/b.ts", arguments={"kind": "affected"}))
+    assert shown == "src/b.ts"
+
+
 def test_codegraph_text_does_not_change_with_no_closed_file(tmp_path):
     closed = privacy_paths.closed_check(str(tmp_path), str(tmp_path))
     for text in (QUERY, CONTEXT):
@@ -274,3 +288,10 @@ def test_the_check_after_an_edit_keeps_its_output_at_the_time_limit(session):
     assert not passed and "begin" in output and "timed out after 2 seconds" in output
     assert verify.run_verify(session.config.repo, _python("print('fine')")) == (True, "fine\n")
     assert verify.run_verify(session.config.repo, _python("print('bad'); raise SystemExit(3)")) == (False, "bad\n")
+
+
+def test_the_note_about_the_time_limit_stays_after_a_long_output(session):
+    code = "import time; print('x' * 9000, flush=True); time.sleep(60)"
+    passed, output = verify.run_verify(session.config.repo, _python(code), timeout=2)
+    assert not passed and "[output truncated]" in output
+    assert output.endswith("timed out after 2 seconds]")

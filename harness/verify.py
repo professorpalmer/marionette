@@ -323,6 +323,7 @@ def run_verify(
     cwd = repo or None
     use_shell = not isinstance(command, (list, tuple))
     display = _command_display(command)
+    note = ""
 
     try:
         code, output, status = run_project_command(
@@ -330,7 +331,8 @@ def run_verify(
             shell=use_shell, cwd=cwd, timeout=timeout, cancel_event=cancel_event)
         passed = status == "ok" and code == 0
         if status == "timeout":
-            output += f"\n[auto-verify timed out after {timeout} seconds]"
+            # After the cut below, so that a long output does not hide it.
+            note = f"\n[auto-verify timed out after {timeout} seconds]"
         elif status == "stopped":
             output = STOPPED
     except Exception as e:  # noqa: BLE001 - never raise into the chat turn
@@ -339,4 +341,4 @@ def run_verify(
 
     if len(output) > MAX_OUTPUT:
         output = output[:MAX_OUTPUT] + "\n[output truncated]"
-    return passed, output
+    return passed, output + note

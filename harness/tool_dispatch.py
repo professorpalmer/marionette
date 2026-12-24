@@ -1257,9 +1257,12 @@ class ToolDispatchMixin:
             )
             from .privacy_paths import closed_check, drop_closed_codegraph
 
-            output = drop_closed_codegraph(
-                _strip_ansi((p.stdout or "").strip()),
-                closed_check(self.config.repo, getattr(self, "state_dir", None)))
+            output = _strip_ansi((p.stdout or "").strip())
+            closed = closed_check(self.config.repo, getattr(self, "state_dir", None))
+            if kind == "affected":  # One path on each line.
+                output = "\n".join(line for line in output.splitlines() if not closed(line.strip()))
+            else:
+                output = drop_closed_codegraph(output, closed)
             if p.returncode != 0:
                 if "no module named" in output.lower() or p.returncode == 127:
                     output = "CodeGraph is unavailable: the Puppetmaster CLI is not importable in this environment."

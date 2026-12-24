@@ -228,7 +228,7 @@ def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], 
 
 _CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
 _CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
-_NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()]+)")
+_NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()\[\]\"'<>]+)")
 
 
 def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:

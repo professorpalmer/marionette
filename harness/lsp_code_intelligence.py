@@ -571,6 +571,7 @@ def get_symbol_references(
     except Exception:
         timeout_ms_int = 8000
     timeout_s = max(0.1, timeout_ms_int / 1000.0)
+    max_results = max(1, max_results)
 
     chunks: list[str] = [f"References for `{symbol}`:"]
     cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir)
@@ -692,6 +693,8 @@ def get_lsp_report(
                     # If pyright emitted errors but our parser didn't find them,
                     # fall back to raw output hint.
                     chunks.append("  (pyright exit code: " + str(rc) + ")")
+                if parsed and not py_diags:
+                    chunks.append("  No diagnostics found in the files that you can read.")
                 if py_diags:
                     chunks.append(f"  Parsed {len(py_diags)} diagnostics.")
                     chunks.append("  " + _format_diagnostics(py_diags).replace("\n", "\n  "))
