@@ -32,8 +32,15 @@ def test_dropped_runner_is_collected_and_sweeper_exits(monkeypatch):
 def test_sweeper_stops_once_nothing_is_pending(monkeypatch):
     monkeypatch.setattr(conv, 'APPROVAL_SWEEP_SECONDS', 0.01)
     s = _session({})
+    start = threading.Thread.start
+
+    def start_and_let_it_end(thread):
+        start(thread)
+        thread.join(0.3)
+
+    monkeypatch.setattr(threading.Thread, 'start', start_and_let_it_end)
     s._ensure_approval_sweeper()
-    thread = s._approval_sweeper
-    thread.join(30)  # a hang guard: a loaded machine can take seconds
-    assert not thread.is_alive()
+    until = time.monotonic() + 30  # a hang guard: a loaded machine can take seconds
+    while s._approval_sweeper is not None and time.monotonic() < until:
+        time.sleep(0.01)
     assert s._approval_sweeper is None

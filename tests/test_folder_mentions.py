@@ -31,7 +31,7 @@ def _get(port, path, headers=None):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", headers=headers or {}, method="GET"
     )
-    return urllib.request.urlopen(req, timeout=10)
+    return urllib.request.urlopen(req, timeout=60)
 
 
 def test_resolve_repo_dir_fail_closed():

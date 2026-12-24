@@ -1737,8 +1737,10 @@ class ConversationalSession(
                     del session
 
         thread = threading.Thread(target=_tick, name="approval-sweep", daemon=True)
-        thread.start()
-        self._approval_sweeper = thread
+        # The thread clears the field under this lock, so it cannot do that before the field is set.
+        with self._command_approval_lock_guard():
+            thread.start()
+            self._approval_sweeper = thread
 
     def _sweep_expired_approvals(self) -> None:
         now = time.time()
