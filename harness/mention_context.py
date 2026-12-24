@@ -38,10 +38,7 @@ SYMBOL_SNIPPET_CAP = 8 * 1024
 _MENTION_TOKEN_RE = re.compile(
     r"@"
     r"(?:"
-    r"(?P<codebase>codebase)(?:"
-    r':"(?P<codebase_quoted>[^"]+)"'
-    r"|"
-    r"(?::(?P<codebase_bare>[\w\u0300-\u036f\-\.\/]+))?(?![a-zA-Z0-9_\-\.\/:]))"
+    r'codebase:"(?P<codebase>[^"]+)"'
     r"|"
     r"(?P<prefix>(?:folder|symbol):)?"
     r"(?:"
@@ -87,7 +84,7 @@ def _without_sentence_end(word: str) -> str:
     if not end or end.endswith("/"):
         return word
     # "a.py说明" names a.py, and "v1.2说明.md" is one name.
-    ending = re.fullmatch(r"(.*\.[A-Za-z0-9]{1,8})([^./]+)", end)
+    ending = re.fullmatch(r"(.*\.[A-Za-z0-9_-]*[A-Za-z0-9])([^A-Za-z0-9./][^./]*)", end)
     return ending.group(1) if ending and _unspaced(ending.group(2)[0]) else end
 
 
@@ -105,10 +102,7 @@ def extract_mention_tokens(message: str) -> list[str]:
         if _in_address(message[max(0, match.start() - 8):match.start()]):
             continue
         if match.group("codebase") is not None:
-            query = match.group("codebase_quoted")
-            if query is None:
-                query = _without_sentence_end(match.group("codebase_bare") or "").rstrip(".")
-            out.append(f"codebase:{query}" if query else "codebase")
+            out.append(f"codebase:{match.group('codebase')}")
             continue
         prefix = match.group("prefix") or ""
         body = match.group("quoted")
@@ -117,6 +111,12 @@ def extract_mention_tokens(message: str) -> list[str]:
             if body in ("folder:", "symbol:"):
                 continue  # Nothing is named yet.
             body = _without_sentence_end(body)
+            if not prefix and body.startswith("codebase:"):
+                body = body.rstrip(".")
+            # "@codebase里的登录" is the codebase and then words. "codebase说明.md" is a file.
+            words = re.fullmatch(r"codebase([^./:]+)", body)
+            if words and not prefix and _unspaced(words.group(1)[0]):
+                body = "codebase"
         if not body:
             continue
         out.append(f"{prefix}{body}")

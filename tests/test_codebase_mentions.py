@@ -282,6 +282,10 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("\u05d3\u05e0@example.com \u0645\u062d\u0645\u062f@example.com \u092e\u094b\u0939\u0928@example.com bob\u0663@example.com", []),
     ("@a.\u05e7\u05d5\u05d1\u05e5 @notes.txt\u05e9\u05dc", ["a.\u05e7\u05d5\u05d1\u05e5", "notes.txt\u05e9\u05dc"]),
     ("\u2460@a.py\u2461@b.py \u3031@c.py\u303c", ["a.py", "b.py", "c.py"]),
+    ("@.gitignore\u8bf4\u660e @a.properties\u8bf4\u660e @.env_local\u8bf4", [".gitignore", "a.properties", ".env_local"]),
+    ("@codebase\u00e9.py @codebases @codebase.py @codebase/a @codebase-x", ["codebase\u00e9.py", "codebases", "codebase.py", "codebase/a", "codebase-x"]),
+    ("@codebase\u91cc\u7684\u767b\u5f55 @codebase\u8bf4\u660e.md @codebase, @codebase:a/b.", ["codebase", "codebase\u8bf4\u660e.md", "codebase", "codebase:a/b"]),
+    ("@codebase:\"two words\" @codebase:\u767b\u5f55 @codebase: @folder:codebase", ["codebase:two words", "codebase:\u767b\u5f55", "codebase", "folder:codebase"]),
     ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
