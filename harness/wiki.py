@@ -160,14 +160,11 @@ def _wiki_safe_urlopen(req: urllib.request.Request, timeout: float):
             return _strip_cross_host_auth_headers(req.full_url, newurl, new_req)
 
     pin = _PinnedIP(_strip_zone_id(pinned_ip) if pinned_ip else None)
-    if pinned_ip:
-        opener = urllib.request.build_opener(
-            _PinnedIPHTTPHandler(pin=pin),
-            _PinnedIPHTTPSHandler(pin=pin),
-            _WikiSafeRedirectHandler(pin),
-        )
-    else:
-        opener = urllib.request.build_opener(_WikiSafeRedirectHandler(pin))
+    opener = urllib.request.build_opener(
+        _PinnedIPHTTPHandler(pin=pin),
+        _PinnedIPHTTPSHandler(pin=pin),
+        _WikiSafeRedirectHandler(pin),
+    )
     return opener.open(req, timeout=timeout)
 
 

@@ -99,6 +99,19 @@ def _pending_swarm_busy(runner: Any) -> bool:
     return False
 
 
+def _turn_still_runs(runner: Any) -> bool:
+    """True while a turn holds the lock, also after a Stop.
+
+    ``is_turn_busy`` says False after a Stop, for the display. The turn can
+    still wait for a server then, and it saves its rows only at its end.
+    """
+    busy = getattr(runner, "_busy", None)
+    try:
+        return bool(busy.locked())
+    except Exception:
+        return False
+
+
 def _is_busy(runner: Any) -> bool:
     """Duck-typed busy check: prefer ``is_turn_busy()``, else lock / state.
 
@@ -365,6 +378,6 @@ class SessionRunnerRegistry:
             # slot is held until the real ConversationalSession lands (or fails).
             if getattr(runner, "defer_building", False):
                 continue
-            if _is_busy(runner):
+            if _is_busy(runner) or _turn_still_runs(runner):
                 continue
             self.drop(sid)

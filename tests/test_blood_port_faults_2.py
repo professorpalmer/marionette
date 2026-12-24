@@ -253,7 +253,7 @@ def test_an_mcp_tool_gets_all_its_fields(args):
 
 
 def test_an_mcp_server_on_the_second_address_of_a_host_is_reached(monkeypatch):
-    from harness.mcp_http_client import _PinnedIPHTTPConnection
+    from harness.web_tools import _PinnedIPHTTPConnection
 
     server = socket.create_server(("127.0.0.1", 0))
     port = server.getsockname()[1]

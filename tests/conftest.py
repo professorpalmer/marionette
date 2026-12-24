@@ -596,15 +596,16 @@ def _no_network(request, monkeypatch):
         if not request.config.getoption("--network"):
             pytest.skip("needs --network")
         return
-    real_connect = _real_socket.connect
+    def guarded(real_connect):
+        def connect(self, address):
+            host = address[0] if isinstance(address, tuple) else ""
+            if host in ("127.0.0.1", "::1", "localhost"):
+                return real_connect(self, address)
+            raise _BlockedNetwork(f"blocked outbound connect to {address!r} in tests")
+        return connect
 
-    def guarded_connect(self, address):
-        host = address[0] if isinstance(address, tuple) else ""
-        if host in ("127.0.0.1", "::1", "localhost"):
-            return real_connect(self, address)
-        raise _BlockedNetwork(f"blocked outbound connect to {address!r} in tests")
-
-    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket.socket, "connect", guarded(_real_socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", guarded(_real_socket.connect_ex))
 
 
 @pytest.fixture(autouse=True)

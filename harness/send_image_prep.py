@@ -60,8 +60,10 @@ def prepare_turn_images(
         })
         from .send_loop_phases import stoppable_request
 
-        with stoppable_request(session):
+        with stoppable_request(session) as scope:
             results = transcribe_images(images)
+        if scope.aborted:
+            return processed_message, native_image_paths  # The turn ends as stopped, with no error.
         blocks = []
         for path, r in zip(images, results):
             error = r.error

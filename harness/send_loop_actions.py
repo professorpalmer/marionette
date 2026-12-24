@@ -50,11 +50,13 @@ from .send_loop_dispatch import (
 from .send_loop_phases import (
     LOCAL_ACTION_KINDS,
     READ_ONLY_KINDS,
+    WAITS_FOR_A_SERVER,
     action_display_goal,
     dispatch_local_action,
     dispatch_readonly_action,
     plan_mode_blocks,
     run_parallel_prefetch,
+    stoppable_steps,
     yield_session_interrupted,
 )
 
@@ -450,7 +452,7 @@ def _execute_turn_actions(
             continue
 
         # Never let the pilot POST /api/restart mid-turn (drops SSE).
-        if act.kind == "run_command":
+        if act.kind in ("run_command", "run_command_batch"):
             restart_verdict = check_backend_restart(guard_state, act.kind, act)
             if restart_verdict.suppress:
                 _diag_note(
@@ -552,9 +554,8 @@ def _execute_turn_actions(
         # ---- read-only tool-result assembly (prefetch or live) ----
         if act.kind in READ_ONLY_KINDS:
             try:
-                yield from dispatch_readonly_action(
-                    session, act, idx, aid, prefetch, is_native
-                )
+                steps = dispatch_readonly_action(session, act, idx, aid, prefetch, is_native)
+                yield from (stoppable_steps(session, steps) if act.kind in WAITS_FOR_A_SERVER else steps)
             except Exception as e:
                 err = str(e) or e.__class__.__name__
                 try:
@@ -572,10 +573,11 @@ def _execute_turn_actions(
         # ---- local tool-result assembly (workspace / mutate / browse / mcp) ----
         if act.kind in LOCAL_ACTION_KINDS:
             try:
-                yield from dispatch_local_action(
+                steps = dispatch_local_action(
                     session, act, aid, is_native, turn_changed_files,
                     act_goal=act_goal, plan=plan,
                 )
+                yield from (stoppable_steps(session, steps) if act.kind in WAITS_FOR_A_SERVER else steps)
             except Exception as e:
                 # Same contract as DISPATCH_ACTION_KINDS: never leave action_start
                 # hanging for the opaque turn-end "missing action_result" settle.

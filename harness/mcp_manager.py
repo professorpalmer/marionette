@@ -22,6 +22,7 @@ from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTi
 from .mcp_http_client import HttpMcpClient
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
+from pmharness.drivers.abort import is_aborted
 
 
 def stdio_add_confirmation_error(*, name: str, command: str, confirm: bool):
@@ -198,7 +199,7 @@ class McpManager:
                  clock: Optional[Callable[[], float]] = None):
         self.config_path = Path(config_path) if config_path else CONFIG_PATH
         self._clock = clock or time.time
-        # Per-server consecutive transport failures: count, first_at, open_until.
+        # Per-server consecutive transport failures: count, failed_at, open_until.
         self._breakers: Dict[str, dict] = {}
         self._timeouts: Dict[str, int] = {}
         self._clients: Dict[str, StdioMcpClient] = {}
@@ -742,18 +743,18 @@ class McpManager:
             b["half_open"] = True
 
     def _breaker_failure(self, server: str) -> None:
+        if is_aborted():
+            return  # The user stopped the call. The server did not fail.
         now = self._clock()
         with self._lock:
-            b = self._breakers.setdefault(server, {"count": 0, "first_at": now})
+            b = self._breakers.setdefault(server, {"count": 0, "failed_at": []})
             if b.get("half_open"):
                 b["count"] += 1
                 b["half_open"] = False
                 b["open_until"] = now + BREAKER_OPEN_S
                 return
-            if b["count"] == 0 or now - b["first_at"] > BREAKER_WINDOW_S:
-                b["count"], b["first_at"] = 1, now
-            else:
-                b["count"] += 1
+            b["failed_at"] = [t for t in b["failed_at"] if now - t <= BREAKER_WINDOW_S] + [now]
+            b["count"] = len(b["failed_at"])
             if b["count"] >= BREAKER_THRESHOLD:
                 b["open_until"] = now + BREAKER_OPEN_S
 
