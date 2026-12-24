@@ -687,7 +687,7 @@ def get_lsp_report(
                 py_diags = _open_files_only(parsed, closed_check(root, state_dir))
                 if not parsed and _is_clean_pyright_report(output):
                     chunks.append("  No diagnostics found.")
-                elif not parsed and output.strip():
+                elif not parsed:
                     # Provide parsing failure context (but keep output small).
                     chunks.append("  (No parsable pyright diagnostics in output.)")
                     # If pyright emitted errors but our parser didn't find them,

@@ -223,15 +223,16 @@ def test_codegraph_text_does_not_change_with_no_closed_file(tmp_path):
 @pytest.mark.parametrize("status,body,shown", [
     (0, {"version": "1", "generalDiagnostics": []}, "No diagnostics found."),
     (3, {"error": "no config"}, "No parsable pyright"),
+    (134, "", "(pyright exit code: 134)"),
     (1, {"generalDiagnostics": [{"file": "a.py", "severity": "error", "message": "bad",
                                  "rule": "reportOne"}]}, "a.py: error reportOne: bad"),
 ])
 def test_a_pyright_report_reads_right(session, monkeypatch, status, body, shown):
-    monkeypatch.setattr(lsp_code_intelligence, "_run_command_capture", lambda *a, **k: (status, json.dumps(body)))
+    monkeypatch.setattr(lsp_code_intelligence, "_run_command_capture", lambda *a, **k: (status, body and json.dumps(body)))
     monkeypatch.setattr(lsp_code_intelligence, "_resolve_tool", lambda name, **k: "/bin/" + name)
     _, _, text = session._do_lsp(PilotAction(kind="lsp", arguments={"language": "python"}))
     assert shown in text
-    assert ("No parsable" in text) == ("No parsable" in shown)
+    assert ("No parsable" in text) == (status > 1)
 
 
 @pytest.mark.parametrize("limit,cut", [(1, True), (2, False), (3, False)])
