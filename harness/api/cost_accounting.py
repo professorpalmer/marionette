@@ -268,6 +268,7 @@ def _session_cost_split(pilot: Any, price_in: float, price_out: float) -> float:
     t_write, t_write_5m, t_write_1h = _pilot_write_buckets(pilot)
     w_in = int(getattr(pilot, "_worker_tokens_in", 0) or 0)
     w_out = int(getattr(pilot, "_worker_tokens_out", 0) or 0)
+    w_cached = int(getattr(pilot, "_worker_tokens_cached", 0) or 0)
     w_cost = float(getattr(pilot, "_worker_cost_usd", 0.0) or 0.0)
     provider_cost = float(getattr(pilot, "_provider_cost_usd", 0.0) or 0.0)
     billed_in = int(getattr(pilot, "_provider_billed_tokens_in", 0) or 0)
@@ -280,7 +281,7 @@ def _session_cost_split(pilot: Any, price_in: float, price_out: float) -> float:
     pilot_out = max(0, t_out - w_out)
     # Cached / write tokens are subsets of pilot input; clamp so discounts /
     # premiums never exceed the pilot input we are actually pricing here.
-    pilot_cached = max(0, min(t_cached, pilot_in))
+    pilot_cached = max(0, min(t_cached - w_cached, pilot_in))
     pilot_write = max(0, min(t_write, pilot_in))
     pilot_write_5m = max(0, min(t_write_5m, pilot_in))
     pilot_write_1h = max(0, min(t_write_1h, pilot_in))
