@@ -8,6 +8,8 @@ import urllib.request
 import urllib.error
 from typing import Optional
 
+from pmharness.drivers.http_pool import urlopen_once
+
 from .providers import Provider, PROVIDERS, get_provider
 from .keys import _read_keys
 from .secure_files import restrict_to_owner
@@ -159,7 +161,7 @@ def probe_provider(p: Provider, key: Optional[str]) -> dict:
     headers["User-Agent"] = "pm-harness/0.1.0"
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with urlopen_once(req, timeout=15) as response:
             res_data = response.read()
             parsed = json.loads(res_data.decode("utf-8"))
             if isinstance(parsed, dict) and "data" in parsed and isinstance(parsed["data"], list):

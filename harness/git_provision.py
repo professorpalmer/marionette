@@ -10,6 +10,8 @@ import urllib.request
 import urllib.parse
 import urllib.error
 
+from pmharness.drivers.http_pool import urlopen_once
+
 from .secure_files import restrict_to_owner
 from .diag import note as _diag
 
@@ -60,7 +62,7 @@ class GitProvisioner:
         )
         
         try:
-            with urllib.request.urlopen(req, timeout=10) as response:
+            with urlopen_once(req, timeout=10) as response:
                 res_data = json.loads(response.read().decode("utf-8"))
                 return {
                     "device_code": res_data.get("device_code"),
@@ -90,7 +92,7 @@ class GitProvisioner:
         )
         
         try:
-            with urllib.request.urlopen(req, timeout=10) as response:
+            with urlopen_once(req, timeout=10) as response:
                 res_data = json.loads(response.read().decode("utf-8"))
                 err = res_data.get("error")
                 if not err:
@@ -126,7 +128,7 @@ class GitProvisioner:
         )
         
         try:
-            with urllib.request.urlopen(req, timeout=10) as response:
+            with urlopen_once(req, timeout=10) as response:
                 res_body = json.loads(response.read().decode("utf-8"))
                 return response.status, res_body, dict(response.headers)
         except urllib.error.HTTPError as e:

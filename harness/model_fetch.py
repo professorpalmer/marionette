@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from pmharness.drivers.http_pool import urlopen_once
+
 from .diag import note as _diag
 
 _CACHE_TTL = int(os.environ.get("PMHARNESS_MODELS_CACHE_TTL", "86400"))  # 24h
@@ -134,7 +136,7 @@ def _is_window(value: Any) -> bool:
 
 def _get(url: str, headers: dict) -> dict:
     req = urllib.request.Request(url, headers=headers)
-    raw = urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT).read()
+    raw = urlopen_once(req, timeout=_FETCH_TIMEOUT).read()
     return json.loads(raw)
 
 
