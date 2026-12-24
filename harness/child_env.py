@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-"""Environment for processes that the model starts (run_command, command jobs).
+"""Environment for processes that the model starts (run_command, command jobs)
+and for each process that runs code of the project (checks, lsp, hooks).
 
 Marionette mirrors provider keys and OAuth tokens into ``os.environ`` so its
 drivers can read them. A model-driven shell must not inherit them: ``env``

@@ -1217,13 +1217,13 @@ class ToolDispatchMixin:
         # giving clean, fast results.
         from .codegraph_inject import index_in_scope
 
+        kind = (act.arguments.get("kind") or "search").strip().lower()
         if not index_in_scope(self.config.repo):
-            return True, "success", ((act.arguments.get("kind") or "search"), (
+            return True, "success", (kind, (
                 "CodeGraph has no index for this workspace (the nearest index "
                 "covers a parent directory, so its hits would come from other "
                 "projects). Use search_files / read_file here instead."
             ))
-        kind = (act.arguments.get("kind") or "search").strip().lower()
         if kind == "context":
             subcommand = "context"
             cmd = _puppetmaster_cmd("codegraph", subcommand, "--", act.query)
@@ -1255,7 +1255,14 @@ class ToolDispatchMixin:
                 text=True, encoding="utf-8", errors="replace",
                 timeout=60,
             )
+            from .privacy_paths import closed_check, drop_closed_codegraph
+
             output = _strip_ansi((p.stdout or "").strip())
+            closed = closed_check(self.config.repo, getattr(self, "state_dir", None))
+            if kind == "affected":  # One path on each line.
+                output = "\n".join(line for line in output.splitlines() if not closed(line.strip()))
+            else:
+                output = drop_closed_codegraph(output, closed)
             if p.returncode != 0:
                 if "no module named" in output.lower() or p.returncode == 127:
                     output = "CodeGraph is unavailable: the Puppetmaster CLI is not importable in this environment."
@@ -1773,6 +1780,7 @@ class ToolDispatchMixin:
                 timeout_ms=timeout_ms,
                 tools=tools,
                 symbol=symbol or None,
+                state_dir=getattr(self, "state_dir", None),
             )
             return True, "success", text
         except Exception as e:
