@@ -221,3 +221,94 @@ def test_a_named_folder_has_no_end_of_the_sentence(end):
     from harness.operator_read_roots import extract_named_paths
 
     assert extract_named_paths(f"what is in ~/proj/a{end} Tell me") == ["~/proj/a"]
+
+
+@pytest.mark.parametrize("command,runs", [
+    ("bash run.sh clip", False),
+    ("bash run.sh -c clip", False),
+    ("bash -c pbpaste", True),
+    ("bash -o pipefail -c 'ls | pbcopy'", True),
+    ("bash -lc 'pbpaste'", True),
+    ("bash -c 'ls' pbpaste", False),
+    ("cmd /c clip", True),
+    ("powershell -NoProfile -Command Get-Clipboard", True),
+    ("eval pbpaste", True),
+    ("function f() { pbpaste; }", True),
+    ("function f { pbpaste; }", True),
+])
+def test_only_the_command_text_of_a_shell_counts(command, runs):
+    assert pilot_guards.is_local_handoff_command(command) is runs
+
+
+def test_a_full_privacy_list_says_that_it_is_full(tmp_path):
+    from types import SimpleNamespace
+    from harness.api.privacy import get_privacy, post_privacy
+
+    svc = SimpleNamespace(state_dir=lambda: str(tmp_path))
+    assert post_privacy({"action": "set", "patterns": [f"p{i}" for i in range(256)]}, svc)[0] == 200
+    code, body = post_privacy({"action": "add", "pattern": "secret.key"}, svc)
+    assert code == 400 and "256" in body["error"]
+    assert post_privacy({"action": "add", "pattern": "p3"}, svc)[0] == 200
+    assert len(get_privacy({}, svc)[1]["forbidden_patterns"]) == 256
+
+
+def test_the_text_scan_reads_files_as_the_search_does(tmp_path):
+    from harness.lsp_code_intelligence import _text_scan_references
+
+    (tmp_path / "a.txt").write_bytes(b"one\rtwo\nlast target\n")
+    (tmp_path / "u.txt").write_bytes("x\ntarget\n".encode("utf-16"))
+    assert sorted(_text_scan_references("target", str(tmp_path))) == ["a.txt:2: last target", "u.txt:2: target"]
+
+
+@pytest.mark.parametrize("text,paths", [
+    ("open src/home/x.py", []), ("see http://a.com/x", []), ("in /home/x.py", ["/home/x.py"]),
+    ("(C:\\work\\a)", ["C:\\work\\a"]), ("看/Users/me/a", ["/Users/me/a"]),
+])
+def test_a_part_of_a_word_is_no_named_path(text, paths):
+    from harness.operator_read_roots import extract_named_paths
+
+    assert extract_named_paths(text) == paths
+
+
+@pytest.mark.parametrize("reason,status", [
+    ("killswitch tripped (/tmp/cancelled)", "killswitch"), ("cancelled", "cancelled"),
+    ("analysis findings submitted", "ok"),
+])
+def test_the_words_of_a_path_are_no_status(reason, status):
+    from harness.schedule_core import status_from_halt_reason
+
+    assert status_from_halt_reason(reason) == status
+
+
+def test_the_user_of_a_twice_encoded_address_is_hidden():
+    from harness.url_safety import sanitize_url_for_display
+
+    shown = sanitize_url_for_display("http://h/?next=http%253A%252F%252Fu%253Ap%2540b%252F&k=1")
+    assert shown == "http://h/?next=http%253A%252F%252FREDACTED%2540b%252F&k=1"
+
+
+def test_a_brace_in_a_page_does_not_end_the_answer():
+    from harness.wiki_orchestrator import _extract_json
+
+    page = {"pages": [{"kind": "entity", "title": "A", "body": "ends with } here"}]}
+    assert _extract_json("Here:\n```json\n" + json.dumps(page) + "\n```") == page
+
+
+def test_a_kept_copy_of_a_database_is_a_database():
+    from harness.sqlite_journal import is_database_name
+
+    assert is_database_name("a.sqlite.unreadable-17") and is_database_name("a.sqlite.unreadable-17-wal")
+    assert not is_database_name("notes.unreadable-17")
+
+
+def test_a_bad_line_of_the_journal_is_skipped(tmp_path):
+    from types import SimpleNamespace
+    from harness.memory_graph import MemoryGraph
+
+    def line(**change):
+        edge = {"id": "e", "source": "a", "target": "b", "rel": "r", "created_at": 1.0, **change}
+        return json.dumps({"event": "add_edge", "edge": edge}) + "\n"
+
+    (tmp_path / "g.jsonl").write_text(line(created_at=10 ** 400) + line(source=None) + line(id="good"), encoding="utf-8")
+    graph = MemoryGraph(SimpleNamespace(list=lambda: []), str(tmp_path / "g.sqlite"))
+    assert [edge["id"] for edge in graph._list_edges_locked()] == ["good"]

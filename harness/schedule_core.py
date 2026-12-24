@@ -682,6 +682,7 @@ def due_fire_at(schedule: "Schedule", now: datetime) -> Optional[datetime]:
 _OK_HALT_PREFIXES = (
     "objective met and verified",
     "pilot reports objective met",
+    "analysis findings submitted",
 )
 
 
@@ -698,6 +699,8 @@ def status_from_halt_reason(reason: str) -> str:
         return "failed"
     if any(low.startswith(prefix) for prefix in _OK_HALT_PREFIXES):
         return "ok"
+    if low.startswith("killswitch"):  # It names a path, which can hold any word.
+        return "killswitch"
     # Prefer cancelled/canceled word forms; reject "failure to cancel" style
     # negatives that merely contain the substring "cancel".
     if (

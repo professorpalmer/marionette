@@ -760,8 +760,10 @@ def _open_search_text(file_path: str):
 
 def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
     """Yield text-file paths under ``root``, skipping vendor dirs and binaries."""
+    from .sqlite_journal import is_database_name
+
     if os.path.isfile(root):
-        if _forbidden_tool_result(root, state_dir):
+        if is_database_name(os.path.basename(root)) or _forbidden_tool_result(root, state_dir):
             return
         try:
             with open(root, "rb") as f:
@@ -770,8 +772,6 @@ def _walk_searchable_files(root: str, state_dir: Optional[str] = None):
         except Exception:
             pass
         return
-    from .sqlite_journal import is_database_name
-
     for current, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in _SEARCH_SKIP_DIRS]
         for name in files:

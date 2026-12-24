@@ -437,10 +437,12 @@ def _redact_query(text: str) -> str:
     """*text* with each secret param, and the user of each nested address, hidden.
     The rest keeps its bytes: to decode and encode it can give another address."""
     text = re.sub(r"(:/+)[^\s/?#&]*@", r"\1" + _REDACTED + "@", text)
-    # The same for a nested address that is percent-encoded.
-    text = re.sub(
-        r"((?::|%3a)(?:/|%2f)+)(?:(?!%2f|%3f|%23|%26)[^\s/?#&])*(@|%40)",
-        r"\1" + _REDACTED + r"\2", text, flags=re.IGNORECASE)
+    # The same for a nested address that is percent-encoded, once or more. In one that is encoded
+    # once, a "%252F" is a "/" of the password.
+    for mark in ("%", "%25", "%2525"):
+        text = re.sub(
+            rf"((?::|{mark}3a)(?:/|{mark}2f)+)(?:(?!{mark}(?:2f|3f|23|26))[^\s/?#&])*(@|{mark}40)",
+            r"\1" + _REDACTED + r"\2", text, flags=re.IGNORECASE)
 
     shown: list[str] = []
     done = 0

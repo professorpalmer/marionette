@@ -478,3 +478,12 @@ def test_one_unreadable_file_does_not_stop_the_checkpoints(repo):
         assert store.snapshot("two", trigger="manual") is None
     finally:
         (repo / "notes.txt").chmod(0o600)
+
+
+def test_a_first_index_is_not_old_when_the_clock_is_behind_the_file_time(repo, tmp_path, monkeypatch):
+    # Windows: time.time() has steps of 15 ms there, a file time has not.
+    _bind_indexer(monkeypatch, tmp_path, repo, cmd=[sys.executable, "-c", _MAKE_INDEX])
+    real = time.time
+    monkeypatch.setattr(cgi, "time", SimpleNamespace(**{**vars(time), "time": lambda: real() - 0.02}))
+    _index(repo)
+    assert cgi.codegraph_is_stale(str(repo)) is False

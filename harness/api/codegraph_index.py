@@ -327,7 +327,8 @@ def index_codegraph_bg(repo_path: str):
             # A new folder changes the time of the project. Make it before the
             # start time, or the new index counts as old at once.
             os.makedirs(os.path.join(repo_path, ".codegraph"), exist_ok=True)
-            index_started = time.time()
+            # A file time is finer than the clock of Python on Windows (steps of 15 ms).
+            index_started = max(time.time(), os.path.getmtime(repo_path))
             popen_kwargs: dict = {
                 "cwd": repo_path,
                 "stdout": log_f,

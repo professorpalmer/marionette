@@ -119,8 +119,8 @@ def save_forbidden_patterns(patterns: Sequence[object], state_dir: Optional[str]
         if pattern not in seen:
             seen.add(pattern)
             cleaned.append(pattern)
-        if len(cleaned) >= _MAX_PATTERNS:
-            break
+    if len(cleaned) > _MAX_PATTERNS:
+        raise ValueError(f"at most {_MAX_PATTERNS} patterns can be saved")
     path = privacy_config_path(state_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     payload = json.dumps({"forbidden_patterns": cleaned}, indent=2) + "\n"

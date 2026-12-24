@@ -165,7 +165,7 @@ def configure_sqlite_connection(
     return mode
 
 
-_DATABASE_NAME = re.compile(r"\.(?:db|sqlite|s3db)\d?(?:-(?:wal|shm|journal))?$", re.IGNORECASE)
+_DATABASE_NAME = re.compile(r"\.(?:db|sqlite|s3db)\d?(?:\.unreadable-\d+)?(?:-(?:wal|shm|journal))?$", re.IGNORECASE)
 _Opened = TypeVar("_Opened")
 
 

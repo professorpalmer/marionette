@@ -91,7 +91,8 @@ class MemoryGraph:
                 Path(sqlite_path) if sqlite_path else DEFAULT_SQLITE_PATH
             )
             self.journal_path = (
-                Path(journal_path) if journal_path else DEFAULT_JOURNAL_PATH
+                Path(journal_path) if journal_path
+                else self.sqlite_path.with_suffix(".jsonl") if sqlite_path else DEFAULT_JOURNAL_PATH
             )
         else:
             self.sqlite_path, self.journal_path = default_graph_paths()
@@ -155,8 +156,10 @@ class MemoryGraph:
             for line in fh:
                 try:
                     edge = json.loads(line)["edge"]
-                    row = [str(edge[key]) for key in ("id", "source", "target", "rel")] + [float(edge["created_at"])]
-                except (ValueError, KeyError, TypeError):
+                    row = [edge[key] for key in ("id", "source", "target", "rel")] + [float(edge["created_at"])]
+                    if not all(isinstance(value, str) for value in row[:4]):
+                        continue
+                except (ValueError, KeyError, TypeError, OverflowError):
                     continue
                 self._conn.execute(
                     "INSERT OR IGNORE INTO edges (id, source, target, rel, created_at) VALUES (?, ?, ?, ?, ?)", row)

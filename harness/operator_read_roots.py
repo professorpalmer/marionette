@@ -17,9 +17,9 @@ _ABS_PATH_RE = re.compile(
     r"(?:"
     r"~(?:/[^\s\"'`]+)+"
     r"|"
-    r"/(?:Users|home|Volumes)/[^\s\"'`]+"
+    r"(?<![A-Za-z0-9_.~-])/(?:Users|home|Volumes)/[^\s\"'`]+"
     r"|"
-    r"[A-Za-z]:[\\/][^\s\"'`]+"
+    r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s\"'`]+"
     r")"
 )
 
