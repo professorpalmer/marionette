@@ -107,6 +107,42 @@ def _hint_command_not_found(command: str, output: str) -> Optional[str]:
     )
 
 
+# What ``cmd.exe`` offers for a program that only a POSIX shell has.
+_CMD_EQUIVALENTS: dict[str, str] = {
+    "awk": "python",
+    "cat": "type",
+    "cp": "copy",
+    "grep": "findstr, or the search_files tool",
+    "head": "the read_file tool",
+    "ls": "dir",
+    "mv": "move",
+    "pwd": "cd",
+    "rm": "del, or rmdir /s /q for a folder",
+    "sed": "python",
+    "tail": "the read_file tool",
+    "touch": "type nul >> FILE",
+    "which": "where",
+}
+
+_NOT_RECOGNIZED_RE = re.compile(
+    r"'([^'\n]+)' is not recognized as an internal or external command"
+)
+
+
+def _hint_not_recognized(command: str, output: str) -> Optional[str]:
+    match = _NOT_RECOGNIZED_RE.search(output)
+    if not match:
+        return None
+    missing = match.group(1)
+    equivalent = _CMD_EQUIVALENTS.get(missing.lower())
+    if equivalent:
+        return f"This shell is Windows cmd.exe, which has no `{missing}`. Use {equivalent}."
+    return (
+        f"`{missing}` is not installed or not on PATH in Windows cmd.exe. Check "
+        f"with `where {missing}`; the same command will fail again."
+    )
+
+
 def _hint_module_not_found(command: str, output: str) -> Optional[str]:
     match = re.search(r"(?:ModuleNotFoundError|ImportError): No module named '?([\w.]+)", output)
     if not match:
@@ -179,6 +215,10 @@ _EXIT_CODE_HINTS: dict[int, str] = {
         "Exit 127: the shell could not find the command. Verify the program "
         "name and PATH instead of retrying verbatim."
     ),
+    9009: (
+        "Exit 9009: Windows cmd.exe could not find the program. Check the name "
+        "with `where` before a retry."
+    ),
     137: (
         "Exit 137: the process was SIGKILLed, usually out-of-memory. Reduce "
         "the workload before retrying."
@@ -194,9 +234,13 @@ def command_failure_hint(command: str, exit_code: int, output: str) -> Optional[
     """
     if exit_code == 0:
         return None
+    window = (output or "")[:_OUTPUT_SCAN_CHARS]
+    # First: cmd.exe gives exit 1 for a missing `grep`, the code of "no match".
+    not_recognized = _hint_not_recognized(command or "", window)
+    if not_recognized:
+        return not_recognized
     if is_informational_exit(command, exit_code):
         return None
-    window = (output or "")[:_OUTPUT_SCAN_CHARS]
     if window:
         for probe in _OUTPUT_HINTS:
             try:
