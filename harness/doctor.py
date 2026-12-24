@@ -111,7 +111,7 @@ def run_doctor(argv) -> int:
     except Exception as e:
         _line("warn", "bedrock", f"could not resolve: {e}")
 
-    # 3b. Swarm adapter -- agentic (default with repo), openai, or demo (no-repo /
+    # 3b. Swarm adapter -- agentic (default with repo), openai, cursor, or demo (no-repo /
     # explicit ALLOW_DEMO only). A live repo must never silently sit on demo.
     repo = os.environ.get("HARNESS_REPO", "").strip()
     try:
@@ -130,8 +130,13 @@ def run_doctor(argv) -> int:
         sa = os.environ.get("HARNESS_SWARM_ADAPTER", "demo").lower()
     import os.path as _op
     _indexed = bool(repo) and _op.isdir(_op.join(repo, ".codegraph"))
-    if sa in ("agentic", "openai") and repo:
-        label = "agentic (standalone, your provider keys)" if sa == "agentic" else "openai (OpenRouter-routed)"
+    labels = {
+        "agentic": "agentic (standalone, your provider keys)",
+        "openai": "openai (OpenRouter-routed)",
+        "cursor": "agentic (cursor is accepted, but product swarms run on agentic)",
+    }
+    if sa in labels and repo:
+        label = labels[sa]
         if _indexed:
             _line("ok", "swarm adapter", f"{label} -- REAL analysis of {repo}, CodeGraph indexed")
         else:
@@ -140,7 +145,7 @@ def run_doctor(argv) -> int:
                   f"BLIND (~30% vs ~81% accuracy). Run: python -m puppetmaster codegraph init --index")
         # ChatGPT Codex / Cursor OAuth can pilot the UI while agentic workers
         # still have zero HTTP keys — surface that before the first red swarm.
-        if sa == "agentic":
+        if sa in ("agentic", "cursor"):
             try:
                 from .registry_wizard import get_provider_key
                 from .providers import PROVIDERS
@@ -163,7 +168,7 @@ def run_doctor(argv) -> int:
                           "so SESSION COST routing/cache savings can accumulate.")
             except Exception as e:
                 _line("warn", "agentic credentials", f"could not resolve: {e}")
-    elif sa in ("agentic", "openai") and not repo:
+    elif sa in labels:
         _line("warn", "swarm adapter", f"{sa} set but HARNESS_REPO empty -- open a project before running swarms")
     else:
         _line("warn", "swarm adapter", "demo is eval-only; product swarms use agentic (set HARNESS_ALLOW_DEMO_SWARM=1 only for benches)")
@@ -175,6 +180,8 @@ def run_doctor(argv) -> int:
         engine = select_edit_engine(cfg)
         if engine == "agentic":
             _line("ok", "edit engine", "agentic (standalone, keys-only -- no external CLI needed)")
+        elif engine == "cursor":
+            _line("ok", "edit engine", "cursor (platform Cursor SDK workers, CURSOR_API_KEY)")
         elif agentic_available():
             _line("ok", "edit engine", "native pilot (agentic available; HARNESS_EDIT_ENGINE=agentic to prefer keys-only)")
         else:
