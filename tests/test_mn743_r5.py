@@ -404,3 +404,26 @@ def test_a_wrong_routing_file_does_not_stop_the_roles(text, tmp_path, monkeypatc
     assert post_roles({"overrides": {role: 7}}, svc)[0] == 200
     assert get_roles(svc)[1]["overrides"] == {role: 7}
     assert post_roles({"overrides": {role: float("inf")}}, svc)[0] == 400
+
+
+def test_a_worktree_of_another_worker_that_is_half_made_is_waited_for(tmp_path, monkeypatch):
+    # git fails when it reads the entry of a worktree that another git makes at the same moment.
+    from harness import worktrees
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (("init", "-q"), ("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "x")):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    real, faults = worktrees._git, ["Result too large", "Undefined error: 0"]
+
+    def git(where, *args):
+        if args[:2] == ("worktree", "add") and faults:
+            return 128, "", f"Preparing worktree\nfatal: failed to read .git/worktrees/other/commondir: {faults.pop()}"
+        return real(where, *args)
+
+    monkeypatch.setattr(worktrees, "_git", git)
+    assert os.path.isdir(worktrees.add_worktree(str(repo), "pm-one")["path"])
+    monkeypatch.setattr(worktrees, "_git", lambda where, *args: (
+        (128, "", "fatal: no space left") if args[:2] == ("worktree", "add") else real(where, *args)))
+    with pytest.raises(RuntimeError, match="no space"):
+        worktrees.add_worktree(str(repo), "pm-two")

@@ -259,6 +259,9 @@ def _safe_branch_name(branch: str) -> str:
     safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', branch)
     return safe.strip('._-')
 
+_HALF_MADE_ENTRY = re.compile(r"failed to read \S*worktrees\S*commondir")
+
+
 def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str] = None) -> dict:
     if not _is_repo(repo):
         raise RuntimeError("No git repository configured or invalid repository")
@@ -287,14 +290,19 @@ def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str]
     if not _is_confined(path, managed_dir):
         raise ValueError("Path traversal detected or path outside managed directory")
             
-    if _branch_exists(repo, branch):
-        args = ["worktree", "add", path, branch]
-    else:
-        args = ["worktree", "add", "-b", branch, path, base]
-        
-    rc, out, err = _git(repo, *args)
-    if rc != 0:
-        raise RuntimeError(err or out)
+    for pause in (0.05, 0.1, 0.2, 0.4, 0.8, None):
+        # Checked each time: a try that failed can have made the branch.
+        if _branch_exists(repo, branch):
+            args = ["worktree", "add", path, branch]
+        else:
+            args = ["worktree", "add", "-b", branch, path, base]
+        rc, out, err = _git(repo, *args)
+        if rc == 0:
+            break
+        # git also reads the entries of the other worktrees, and fails on one that another git makes at this moment.
+        if pause is None or not _HALF_MADE_ENTRY.search(err or ""):
+            raise RuntimeError(err or out)
+        time.sleep(pause)
 
     try:
         cleanup_old_worktrees(
