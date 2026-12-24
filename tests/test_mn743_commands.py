@@ -179,7 +179,7 @@ def secret(tmp_path, monkeypatch):
 def test_command_output_has_no_submitted_secret(secret, tmp_path):
     # In one write, and in two writes with a pause between them.
     command = _python(
-        "import os, sys, time; s = os.environ['PYPI_TOKEN']; print('a', s, os.environ['TWINE_USERNAME'])\n"
+        "import os, sys, time; s = os.environ['PYPI_TOKEN']; print('a', s, os.environ['TWINE_USERNAME']); "
         "sys.stdout.write('b ' + s[:7]); sys.stdout.flush(); time.sleep(0.5); print(s[7:], 'c'); print('end', s[:3])")
     live = command_live.LiveCommand(
         "j1", session_id="s1", action_id="a1", command_preview="", cwd="",

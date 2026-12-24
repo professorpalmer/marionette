@@ -1,6 +1,7 @@
 """Faults that the fourth audit of v0.9.743 found."""
 from __future__ import annotations
 
+import os
 import pytest
 
 from harness import pilot_guards as guards
@@ -155,3 +156,19 @@ def test_a_session_list_with_a_byte_order_mark_is_read(tmp_path):
 @pytest.mark.parametrize("command", ["$(" * 3000, "ls " + "${x:-" * 2000, "`" * 5000, "<<E\n" * 2000, ">" * 9000])
 def test_a_very_deep_command_stops_nothing(command):
     assert guards.is_exploration_command(command) in (True, False)
+
+
+@pytest.mark.parametrize("on_disk", ["b.txt", "a.txt"])
+def test_a_rename_uses_the_typed_name_and_not_the_one_windows_gives(tmp_path, monkeypatch, on_disk):
+    from harness import paths
+
+    repo = os.path.realpath(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    real = paths._resolve
+    monkeypatch.setattr(paths, "_resolve", lambda path: (
+        os.path.join(repo, on_disk) if os.path.basename(path) == "B.txt" else
+        os.path.join(repo, ".git") if os.path.basename(path) == "GIT~1" else real(path)))
+    assert paths.resolve_workspace_entry(repo, "B.txt") == (os.path.join(repo, "B.txt"), "B.txt")
+    assert paths.resolve_workspace_entry(repo, "GIT~1")[1] == ".git"
+    assert paths.resolve_workspace_entry(repo, "a.txt")[1] == "a.txt"

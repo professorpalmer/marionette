@@ -387,13 +387,19 @@ def resolve_workspace_entry(repo: str, user_path: str) -> tuple[str, str]:
     """``resolve_workspace_path`` for a delete or a rename: a link at the end of
     the path is the link itself, not its target."""
     raw = _strip_file_uri(user_path)
-    if raw and repo:
-        full = raw if _looks_absolute(raw) else os.path.join(_resolve(repo), raw.replace("\\", "/"))
-        parent, name = os.path.split(full.rstrip("/"))
-        if name not in ("", ".", "..") and os.path.islink(os.path.join(_resolve(parent), name)):
-            parent_abs, parent_rel = resolve_workspace_path(repo, parent)
-            return os.path.join(parent_abs, name), f"{parent_rel}/{name}".lstrip("/")
-    return resolve_workspace_path(repo, user_path)
+    if not raw or not repo:
+        return resolve_workspace_path(repo, user_path)
+    full = raw if _looks_absolute(raw) else os.path.join(_resolve(repo), raw.replace("\\", "/"))
+    parent, name = os.path.split(full.rstrip("/"))
+    if name in ("", ".", ".."):
+        return resolve_workspace_path(repo, user_path)
+    if not os.path.islink(os.path.join(_resolve(parent), name)):
+        found, rel = resolve_workspace_path(repo, user_path)
+        # Windows gives the name on the disk: other letters, or another hard link of the file.
+        if os.path.basename(found) == name or not rel or is_git_restricted_path(rel):
+            return found, rel
+    parent_abs, parent_rel = resolve_workspace_path(repo, parent)
+    return os.path.join(parent_abs, name), f"{parent_rel}/{name}".lstrip("/")
 
 
 def open_regular_file(path: str, mode: str = "rb", encoding: Optional[str] = None, errors: Optional[str] = None):
