@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -282,12 +283,35 @@ class CheckpointStore:
     def _diff_revisions(self, checkpoint_id: str) -> list[str]:
         """Arguments of ``git diff`` for the checkpoint against the files on disk.
 
-        With one revision git trusts the index for a file that did not change,
-        and the index has the filter output. So the files become a tree too.
+        Two trees. With one revision git trusts the index: it does not see an
+        untracked file, a file marked "assume unchanged", or filter output.
         """
-        if self._filters_off(checkpoint_id):
-            return [checkpoint_id, self._write_worktree_tree()]
-        return [checkpoint_id]
+        return [checkpoint_id, self._write_worktree_tree()]
+
+    def _add_all(self, env: dict) -> None:
+        """``git add -A`` into the temp index. A new repository inside this one,
+        with no commit yet, stays out: git refuses to add it."""
+        def add(*args: str, check: bool = True) -> Any:
+            return subprocess.run(
+                ["git", *git_extra_args(), "add", "-A", *args],
+                cwd=self.repo,
+                capture_output=True,
+                env={**env, "LC_ALL": "C"},
+                check=check,
+                timeout=CHECKPOINT_GIT_TIMEOUT,
+            )
+
+        try:
+            add()
+        except subprocess.CalledProcessError:
+            nested = re.findall(
+                rb"^error: '(.+)/' does not have a commit checked out$",
+                add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n"), re.MULTILINE,
+            )
+            if not nested:
+                raise
+            # Again with a check: another error must still fail.
+            add("--", ":/", *(":(top,exclude,literal)" + os.fsdecode(name) for name in nested))
 
     def _add_unfiltered(self, names: frozenset, env: dict) -> None:
         """Store the bytes on disk of each file that a disabled filter handles.
@@ -342,14 +366,7 @@ class CheckpointStore:
                 pass  # A new repository has no index.
             else:
                 self._clear_index_flags(env)
-            subprocess.run(
-                ["git", *git_extra_args(), "add", "-A"],
-                cwd=self.repo,
-                capture_output=True,
-                env=env,
-                check=True,
-                timeout=CHECKPOINT_GIT_TIMEOUT,
-            )
+            self._add_all(env)
             if filters:
                 self._add_unfiltered(filters, env)
             return subprocess.run(

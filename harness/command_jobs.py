@@ -969,8 +969,8 @@ def _hidden_errors(text: str, kept: int) -> str:
 
 
 def _bounded_preview(text: str) -> str:
-    if len(text) <= 8192:
-        return text[:4096]
+    if len(text) <= 4096:
+        return text
     errors = _hidden_errors(text, 2048)
     return text[:2048] + "\n...\n" + errors + text[-2048:]
 
@@ -988,6 +988,7 @@ def _bound_or_spill_output(
     if meta.get("spill_uri") or meta.get("spill_path"):
         return meta["output_preview"], meta
     # Nothing durable to point at: keep a hard-capped head+tail excerpt only.
+    text = redact_secret_text(text)
     head = text[:4096]
     tail = text[-4096:]
     return (

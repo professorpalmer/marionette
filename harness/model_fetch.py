@@ -600,7 +600,9 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
             return []
         _RECORD_MEM[name] = records
         _MEM[name] = [record["id"] for record in records]
-        _MEM_AT[name] = time.monotonic()
+        # Old records are a stopgap: ask the provider again after a short wait.
+        early = 0 if fresh else max(0, _CACHE_TTL - _FAILED_RETRY_SECONDS)
+        _MEM_AT[name] = time.monotonic() - early
         return records
 
 

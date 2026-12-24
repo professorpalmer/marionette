@@ -290,7 +290,7 @@ def _read_error_body(resp: Any, sock: Any, timeout: Optional[float]) -> bytes:
     except (OSError, ValueError, http.client.HTTPException):
         pass
     check_aborted()
-    return b"".join(parts)
+    return b"".join(parts)[:_ERROR_BODY_BYTES]
 
 
 def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> Any:

@@ -858,6 +858,7 @@ def _ip_kind(host: str) -> str:
         if host.lower().rstrip(".") in LOOPBACK_NAMES:
             return "loopback"
         return "name"
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     if ip.is_loopback:
         return "loopback"
     if ip.is_unspecified or ip.is_multicast or ip.is_reserved:

@@ -223,21 +223,25 @@ def hidden_error_lines(text: str, start: int, end: int, max_chars: int = 600) ->
     A preview keeps the head and the tail of command output. A compiler or a
     test runner can print the cause between them (idea from OpenClaw, MIT).
     """
+    # Whole lines: an offset in a line would cut a word, and "errors" is no "error".
+    start = text.rfind("\n", 0, start) + 1
+    keep = min(5, (max_chars - 60) // 30)
+    if keep < 1:
+        return ""
     first: List[Any] = []
     last: List[Any] = []
-    for match in _ERROR_LINE.finditer(text, start, end):
-        if len(first) < 3:
+    for match in _ERROR_LINE.finditer(text, start):
+        if match.start() >= end:
+            break
+        if len(first) < min(3, keep):
             first.append(match)
-        else:
-            last = [*last[-1:], match]
+        elif keep > 1:
+            last = [*last, match][-max(1, keep - 3):]
     if not first:
         return ""
-    room = (max_chars - 60) // (len(first) + len(last)) - 10
-    if room < 20:
-        return ""
-    rows = [
-        f"{text.count(chr(10), 0, m.start()) + 1}: {m.group().strip()[:room]}" for m in first + last
-    ]
+    shown = first[:keep - len(last)] + last
+    room = (max_chars - 60) // len(shown) - 10
+    rows = [f"{text.count(chr(10), 0, m.start()) + 1}: {m.group().strip()[:room]}" for m in shown]
     return "Error lines in the omitted part (line: text):\n" + "\n".join(rows)
 
 
@@ -269,15 +273,19 @@ def generate_preview(
     tail = tail_chars if tail_chars is not None else max(1, max_chars // 3)
     tail = min(tail, max_chars)
     head_budget = max_chars - tail
-    room = head_budget // 2
-    errors = hidden_error_lines(content, head_budget - room, len(content) - tail, room)
-    if errors:
-        head_budget -= room
 
-    head = content[:head_budget]
-    head_nl = head.rfind("\n")
-    if head_nl > head_budget // 2:
-        head = head[:head_nl + 1]
+    def cut_head(budget: int) -> str:
+        head = content[:budget]
+        head_nl = head.rfind("\n")
+        return head[:head_nl + 1] if head_nl > budget // 2 else head
+
+    room = head_budget // 2
+    head = cut_head(head_budget)
+    errors = hidden_error_lines(content, len(head), len(content) - tail, room)
+    if errors:
+        # The error lines take their room from the head, which then hides more.
+        head = cut_head(head_budget - room)
+        errors = hidden_error_lines(content, len(head), len(content) - tail, room)
 
     tail_part = content[-tail:] if tail > 0 else ""
     tail_nl = tail_part.find("\n")

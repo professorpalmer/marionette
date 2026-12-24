@@ -54,11 +54,16 @@ def exit_status_program(command: str) -> str:
     the segment worth classifying. Leading environment assignments and
     transparent wrappers (``sudo``, ``env``, ...) are skipped.
     """
-    segments = [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(command or "") if seg.strip()]
-    if not segments:
-        return ""
-    tokens = segments[-1].split()
-    for token in tokens:
+    segments = _segments(command)
+    return _program(segments[-1]) if segments else ""
+
+
+def _segments(command: str) -> list[str]:
+    return [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(command or "") if seg.strip()]
+
+
+def _program(segment: str) -> str:
+    for token in segment.split():
         if _ENV_ASSIGNMENT_RE.match(token) or token in _TRANSPARENT_PREFIXES:
             continue
         return token.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip("\"'")
@@ -77,7 +82,7 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
     if program in _EXIT_ONE_IS_INFORMATIONAL:
         return True
     # `git diff --quiet` / `git diff --exit-code` deliberately exit 1 on drift.
-    if program == "git" and re.search(r"(?<!\S)--(quiet|exit-code)\b", command or ""):
+    if program == "git" and re.search(r"(?<!\S)--(quiet|exit-code)\b", _segments(command)[-1]):
         return True
     return False
 
@@ -127,6 +132,15 @@ _CMD_EQUIVALENTS: dict[str, str] = {
 _NOT_RECOGNIZED_RE = re.compile(
     r"'([^'\n]+)' is not recognized as an internal or external command"
 )
+
+
+def _hint_missing_program(command: str, output: str) -> Optional[str]:
+    """The hint when cmd.exe did not find a program that ``command`` itself starts."""
+    programs = {_program(segment).lower() for segment in _segments(command)}
+    for match in _NOT_RECOGNIZED_RE.finditer(output):
+        if match.group(1).lower() in programs:
+            return _hint_not_recognized(command, match.group())
+    return None
 
 
 def _hint_not_recognized(command: str, output: str) -> Optional[str]:
@@ -199,6 +213,7 @@ def _hint_no_such_file(command: str, output: str) -> Optional[str]:
 _OUTPUT_HINTS: tuple[Callable[[str, str], Optional[str]], ...] = (
     _hint_merge_conflict,
     _hint_command_not_found,
+    _hint_not_recognized,
     _hint_module_not_found,
     _hint_already_exists,
     _hint_no_such_file,
@@ -236,9 +251,9 @@ def command_failure_hint(command: str, exit_code: int, output: str) -> Optional[
         return None
     window = (output or "")[:_OUTPUT_SCAN_CHARS]
     # First: cmd.exe gives exit 1 for a missing `grep`, the code of "no match".
-    not_recognized = _hint_not_recognized(command or "", window)
-    if not_recognized:
-        return not_recognized
+    missing_program = _hint_missing_program(command or "", window)
+    if missing_program:
+        return missing_program
     if is_informational_exit(command, exit_code):
         return None
     if window:

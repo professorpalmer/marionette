@@ -1,0 +1,251 @@
+"""Faults that the v0.9.740 release audit found."""
+from __future__ import annotations
+
+import io
+import os
+import subprocess
+import types
+
+import pytest
+
+from harness import model_fetch as mf
+from harness.checkpoints import CheckpointStore
+from harness.command_hints import command_failure_hint
+from harness.command_jobs import _bound_or_spill_output, _bounded_preview
+from harness.context_budget import generate_preview, hidden_error_lines
+from harness.local_models import _ip_kind
+from harness.tool_dispatch import _recoverable_command_output
+from pmharness.drivers import http_pool
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True).stdout
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "home" / "state"))
+    path = tmp_path / "repo"
+    path.mkdir()
+    _git(path, "init", "-q")
+    _git(path, "config", "user.name", "t")
+    _git(path, "config", "user.email", "t@example.com")
+    _git(path, "config", "core.autocrlf", "false")
+    (path / "a.txt").write_bytes(b"".join(b"l%d\n" % i for i in range(40)))
+    (path / "crlf.txt").write_bytes(b"a\r\nb\r\n\xff\r\nc")
+    _git(path, "add", "-A")
+    _git(path, "commit", "-qm", "i")
+    return path
+
+
+def _tracker(path):
+    tracker = CheckpointStore(str(path), session_id="s").hunk_tracker()
+    assert tracker.ensure_baseline()
+    return tracker
+
+
+def _hunks(tracker):
+    live = tracker.recompute()
+    assert live["ok"], live
+    return {row["path"]: row["hunks"] for row in live["files"]}
+
+
+# -- live hunks ---------------------------------------------------------------
+
+def test_revert_of_added_lines_keeps_the_file(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before + b"new\n")
+    [hunk] = _hunks(tracker)["a.txt"]
+    assert tracker.revert_hunk(hunk["id"])["ok"]
+    assert (repo / "a.txt").read_bytes() == before
+
+
+def test_revert_of_removed_lines_keeps_the_other_edits(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before.replace(b"l2\n", b"").replace(b"l35\n", b"edit\n"))
+    first, _second = _hunks(tracker)["a.txt"]
+    assert first["kind"] == "removed"
+    assert tracker.revert_hunk(first["id"])["ok"]
+    assert (repo / "a.txt").read_bytes() == before.replace(b"l35\n", b"edit\n")
+
+
+def test_each_hunk_can_be_reverted_after_another(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before.replace(b"l2\n", b"X\n").replace(b"l35\n", b"Y\n"))
+    for left in (2, 1):
+        hunks = _hunks(tracker)["a.txt"]
+        assert len(hunks) == left
+        assert tracker.revert_hunk(hunks[0]["id"])["ok"]
+    assert _hunks(tracker) == {}
+    assert (repo / "a.txt").read_bytes() == before
+
+
+def test_an_id_of_an_old_view_does_not_name_another_hunk(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before.replace(b"l2\n", b"X\n").replace(b"l35\n", b"Y\n"))
+    first = _hunks(tracker)["a.txt"][0]["id"]
+    assert tracker.revert_hunk(first)["ok"]
+    assert not tracker.revert_hunk(first)["ok"]
+    assert b"Y\n" in (repo / "a.txt").read_bytes()
+
+
+def test_revert_keeps_line_ends_and_bytes(repo):
+    before = (repo / "crlf.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "crlf.txt").write_bytes(before.replace(b"b\r\n", b"B\r\n"))
+    [hunk] = _hunks(tracker)["crlf.txt"]
+    assert tracker.revert_hunk(hunk["id"])["ok"]
+    assert (repo / "crlf.txt").read_bytes() == before
+
+
+def test_names_new_files_and_removed_files(repo):
+    (repo / "untracked.txt").write_bytes(b"one\n")
+    (repo / "raw.bin").write_bytes(b"\0\xff\r\n")
+    tracker = _tracker(repo)
+    (repo / "untracked.txt").write_bytes(b"two\n")
+    (repo / "my file.txt").write_bytes(b"x\n")
+    (repo / "\u00e9.txt").write_bytes(b"")
+    (repo / "raw.bin").unlink()
+    (repo / "crlf.txt").rename(repo / "moved.txt")
+    tracker.record_agent_write("my file.txt")
+    hunks = _hunks(tracker)
+    assert {path: rows[0]["kind"] for path, rows in hunks.items()} == {
+        "untracked.txt": "modified", "my file.txt": "added", "\u00e9.txt": "added",
+        "raw.bin": "removed", "crlf.txt": "removed", "moved.txt": "added",
+    }
+    assert hunks["my file.txt"][0]["source"] == "agent"
+    for rows in hunks.values():
+        assert tracker.revert_hunk(rows[0]["id"])["ok"]
+    assert _hunks(tracker) == {}
+    assert (repo / "raw.bin").read_bytes() == b"\0\xff\r\n"
+    assert not (repo / "my file.txt").exists()
+
+
+def test_hunks_of_a_workspace_in_a_subfolder(repo):
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / ".conf").write_bytes(b"one\n")
+    tracker = _tracker(sub)
+    (sub / ".conf").write_bytes(b"two\n")
+    (repo / "a.txt").write_bytes(b"outside\n")
+    tracker.record_agent_write(".conf")
+    [(path, [hunk])] = _hunks(tracker).items()
+    assert (path, hunk["source"]) == (".conf", "agent")
+    assert tracker.revert_hunk(hunk["id"])["ok"]
+    assert (sub / ".conf").read_bytes() == b"one\n"
+
+
+def test_a_file_with_an_index_flag_shows_its_edit(repo):
+    _git(repo, "update-index", "--assume-unchanged", "a.txt")
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(b"edit\n")
+    assert list(_hunks(tracker)) == ["a.txt"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege on Windows")
+def test_revert_of_a_file_that_became_a_link(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").unlink()
+    (repo / "a.txt").symlink_to("crlf.txt")
+    [hunk] = _hunks(tracker)["a.txt"]
+    assert tracker.revert_hunk(hunk["id"])["ok"]
+    assert not (repo / "a.txt").is_symlink()
+    assert (repo / "a.txt").read_bytes() == before
+
+
+# -- checkpoints --------------------------------------------------------------
+
+def test_snapshot_with_a_new_repository_inside(repo):
+    for name in ("n1", "n 2"):
+        nested = repo / "sub" / name
+        nested.mkdir(parents=True)
+        _git(nested, "init", "-q")
+        (nested / "f").write_bytes(b"x")
+    (repo / "new.txt").write_bytes(b"new\n")
+    made = CheckpointStore(str(repo / "sub"), session_id="s").snapshot("one", "manual")
+    assert made
+    names = _git(repo, "ls-tree", "-r", "--name-only", made).decode().split("\n")
+    assert "new.txt" in names and "a.txt" in names
+    assert not [name for name in names if name.startswith("sub/")]
+
+
+# -- command output -----------------------------------------------------------
+
+def test_quiet_of_an_earlier_command_does_not_hide_a_failure():
+    conflict = "CONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed"
+    assert command_failure_hint("git diff --quiet; git merge dev", 1, conflict)
+    assert command_failure_hint("git merge dev; git diff --quiet", 1, conflict) is None
+
+
+def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
+    text = "< 'foo' is not recognized as an internal or external command\n"
+    assert command_failure_hint("diff a.txt b.txt", 1, text) is None
+    assert "where foo" in command_failure_hint("python run.py", 1, text)
+    assert "findstr" in command_failure_hint("type a | grep x", 1, text.replace("foo", "grep"))
+
+
+def test_error_scan_reads_whole_lines():
+    text = "ok\nerrors so far: 0\nok\n"
+    assert hidden_error_lines(text, 0, text.index("error") + 5) == ""
+    text = "a" * 60 + "\nError: boom " + "z" * 60 + "\n" + "x" * 2000 + "\n"
+    text += "Error: other\n" + "x" * 2000 + "\n" + "t" * 99 + "\n"
+    for limit in (300, 1500):
+        assert "Error: boom" in generate_preview(text, limit, True)[0]
+
+
+def test_preview_keeps_the_end():
+    assert _bounded_preview("ok\n" * 2000 + "the end").endswith("the end")
+
+
+def test_saved_output_names_its_path(tmp_path):
+    session = types.SimpleNamespace(state_dir=str(tmp_path))
+    inline, fields = _recoverable_command_output(session, "x" * 60000)
+    [saved] = [p for p in tmp_path.rglob("*") if p.is_file() and p.stat().st_size >= 60000]
+    assert fields["output_spilled"] and saved.name in inline
+
+
+def test_output_that_is_not_saved_has_no_secret():
+    secret = "sk-ant-api03-" + "Ab1" * 30
+    shown, _ = _bound_or_spill_output(types.SimpleNamespace(), "j", f"key {secret}\n" + "x\n" * 40000)
+    assert secret not in shown
+
+
+# -- network ------------------------------------------------------------------
+
+def test_old_models_are_a_stopgap(monkeypatch, tmp_path):
+    monkeypatch.setattr(mf, "_cache_path", lambda: str(tmp_path / "models.json"))
+    for name in ("_MEM", "_RECORD_MEM", "_MEM_AT", "_FAILED_AT", "_LAST_ERROR"):
+        monkeypatch.setattr(mf, name, {})
+    monkeypatch.setenv("PMHARNESS_LIVE_MODELS", "1")
+    provider = types.SimpleNamespace(name="openrouter", api_mode="")
+    mf._write_cache({"openrouter": {"fetched_at": 0, "models": [{"id": "a/old", "source": "live"}]}})
+    calls = []
+    replies = [[], [{"id": "a/new"}]]
+    monkeypatch.setattr(mf, "_fetch_provider_models", lambda *_: calls.append(1) or replies[len(calls) - 1])
+    clock = [1_000_000.0]
+    monkeypatch.setattr(mf.time, "monotonic", lambda: clock[0])
+    ids = lambda: [r["id"] for r in mf.fetch_model_records(provider, "k")]
+    assert ids() == ["a/old"]
+    clock[0] += 100
+    assert (ids(), len(calls)) == (["a/old"], 1)
+    clock[0] += 300
+    assert (ids(), len(calls)) == (["a/new"], 2)
+
+
+def test_error_body_has_a_limit(monkeypatch):
+    monkeypatch.setattr(http_pool, "_ERROR_BODY_BYTES", 1000)
+    assert len(http_pool._read_error_body(io.BytesIO(b"x" * 5000), None, 1)) == 1000
+
+
+def test_ipv4_address_in_ipv6_form():
+    assert _ip_kind("::ffff:169.254.169.254") == "metadata"
+    assert _ip_kind("::ffff:100.100.100.200") == "metadata"
+    assert _ip_kind("::ffff:100.64.0.1") == "lan"
+    assert _ip_kind("::ffff:8.8.8.8") == "public"

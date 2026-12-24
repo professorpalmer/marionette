@@ -888,17 +888,20 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     meta = spill_oversized_command_output(session, f"cmd-{digest}-stdout", text)
     spill_uri = meta.get("spill_uri") or ""
+    # A session with no id has no URI, and read_file takes the path.
+    saved_to = spill_uri or meta.get("spill_path") or ""
     recovery = {
         "output_chars": meta.get("output_chars", len(text)),
-        "output_spilled": bool(spill_uri or meta.get("spill_path")),
+        "output_spilled": bool(saved_to),
     }
     head = text[:4096]
     tail = _hidden_errors(text, 4096) + text[-4096:]
     if spill_uri:
         recovery["spill_uri"] = spill_uri
+    if saved_to:
         capped = (
             f"{head}\n\n... (middle omitted; full {len(text):,} chars saved "
-            f"to {spill_uri} — read_file works on that URI) ...\n\n{tail}"
+            f"to {saved_to} — read_file works on that {'URI' if spill_uri else 'path'}) ...\n\n{tail}"
         )
     else:
         capped = (
