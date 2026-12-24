@@ -10,7 +10,7 @@ It makes $0 off your tokens, so its whole job is spending fewer of them, and it 
 [Watch the demo on the site](https://professorpalmer.github.io/marionette/).
 
 Current release: **v0.9.744**. Still pre-1.0 on purpose.
-Puppetmaster is the bundled kernel, not a second thing to set up: `puppetmaster-ai==1.57.3` gets pinned into the venv for you.
+Puppetmaster is the bundled kernel, not a second thing to set up: `puppetmaster-ai==1.57.4` gets pinned into the venv for you.
 
 ## Quick start
 
