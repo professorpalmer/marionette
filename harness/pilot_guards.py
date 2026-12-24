@@ -1003,6 +1003,8 @@ def _norm_path(path: str) -> str:
         p = p.replace("//", "/")
     # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
     # of one file on macOS or Windows only cost one more read.
+    if re.fullmatch(r"[A-Za-z]:/", p):
+        return p  # "C:" is the current folder of the drive, not its root.
     return p.rstrip("/") or p
 
 

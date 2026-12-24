@@ -261,3 +261,13 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     (tmp_path / "..data").mkdir()
     (tmp_path / "..data" / "a.txt").write_text("a", encoding="utf-8")
     assert list_folder_entries(str(tmp_path), str(tmp_path / "..data"))[0] == ["..data/a.txt"]
+
+
+@pytest.mark.parametrize("message,tokens", [
+    ("please read @a.py.", ["a.py"]), ("see @src/a.py: it fails", ["src/a.py"]), ("ask @symbol:Foo.", ["symbol:Foo"]),
+    ("list @.. and @src/.", ["..", "src/."]), ('open @"a b."', ["a b."]),
+])
+def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
+    from harness.mention_context import extract_mention_tokens
+
+    assert extract_mention_tokens(message) == tokens

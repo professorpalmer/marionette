@@ -160,8 +160,11 @@ def test_the_model_gets_a_loop_prompt_one_time(tmp_path, monkeypatch):
     assert len(rows) == 1 and session.pilot.calls == 2
 
 
-def test_a_queue_that_refuses_leaves_the_prompt_as_mail():
+@pytest.mark.parametrize("held", [False, True])
+def test_a_queue_that_refuses_leaves_the_prompt_as_mail(held):
     def refuse(text):
+        if held:
+            return {"id": "x", "text": text, "held": True}
         raise OSError("disk full")
 
     store = SessionActionStore()

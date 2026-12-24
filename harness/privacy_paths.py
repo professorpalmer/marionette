@@ -7,7 +7,7 @@ import json
 import os
 import posixpath
 import re
-from typing import Callable, Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence, Set
 
 from .secure_files import keep_unreadable, restrict_to_owner
 
@@ -232,6 +232,20 @@ _CODEGRAPH_SOURCE = re.compile(r"^\*\*`([^`]+)`\*\*")
 _NAMED_PATH = re.compile(r"`([^`]+)`|([^\s`()\[\]\"'<>]+)")
 
 
+def _named_paths(line: str) -> Set[str]:
+    """Each text of *line* that can be a path. More than the real ones is fine."""
+    paths = set()
+    for quoted, word in _NAMED_PATH.findall(line):
+        if quoted or "/" in word or re.search(r":\d+:?$", word):
+            paths.add(quoted or word.rstrip(",;."))
+    # A name can have brackets in it: (app/[id]/page.tsx:1).
+    for word in line.split():
+        if re.search(r"[()\[\]].*/|/.*[()\[\]]", word):
+            word = word.strip("\"'`<>,;.")
+            paths |= {word, word[1:], word[1:-1], word[:-1]}
+    return {re.sub(r"(:\d+){0,2}:?$", "", path) for path in paths}
+
+
 def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
     """CodeGraph output without the parts about closed files.
 
@@ -266,11 +280,7 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
             skip_entry = False
         if skip_entry:
             continue
-        if not re.match(r"\d+\t", line) and any(
-            closed(re.sub(r"(:\d+){0,2}:?$", "", quoted or word.rstrip(",;.")))
-            for quoted, word in _NAMED_PATH.findall(line)
-            if quoted or "/" in word or re.search(r":\d+:?$", word)
-        ):
+        if not re.match(r"\d+\t", line) and any(map(closed, _named_paths(line))):
             continue
         kept.append(line)
     return "\n".join(kept)

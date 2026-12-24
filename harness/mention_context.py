@@ -74,6 +74,10 @@ def extract_mention_tokens(message: str) -> list[str]:
         body = match.group("quoted")
         if body is None:
             body = match.group("bare") or ""
+            # "read @a.py." ends a sentence. "@.." and "@src/." stay.
+            end = body.rstrip(".:")
+            if end and not end.endswith("/"):
+                body = end
         if not body:
             continue
         out.append(f"{prefix}{body}")

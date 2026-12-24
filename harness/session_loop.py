@@ -292,7 +292,7 @@ def fire_session_loop(
             item = enqueue_prompt(loop.prompt)
         except Exception:
             pass
-    if not item:
+    if not item or (isinstance(item, dict) and item.get("held")):
         item = store.admit(
             ActionKind.MAILBOX,
             loop.prompt,
