@@ -15,7 +15,6 @@ from typing import Any, Dict, Optional
 from .session_actions import (
     ActionKind,
     DeliveryPolicy,
-    SessionAction,
     SessionActionStore,
     WakePolicy,
 )
@@ -276,25 +275,32 @@ def fire_session_loop(
     idle: bool,
     now: float,
     enqueue_prompt: Any = None,
-) -> Optional[SessionAction]:
-    """Admit a mailbox wake when due. Playlist enqueue is optional."""
+) -> Any:
+    """Deliver the prompt one time when due, and return the item that has it.
+
+    The prompt queue takes it. A mail in the store does so only for a session
+    with no queue, or when the queue refuses: with both, the model got the
+    prompt two times.
+    """
     should_fire = loop.due(idle=idle, now=now)
     loop.last_idle = bool(idle)
     if not should_fire:
         return None
-    action = store.admit(
-        ActionKind.MAILBOX,
-        loop.prompt,
-        delivery=DeliveryPolicy.WHEN_RUN_IDLE,
-        wake=WakePolicy.ON_IDLE,
-    )
+    item = None
     if callable(enqueue_prompt) and loop.prompt:
         try:
-            enqueue_prompt(loop.prompt)
+            item = enqueue_prompt(loop.prompt)
         except Exception:
             pass
+    if not item:
+        item = store.admit(
+            ActionKind.MAILBOX,
+            loop.prompt,
+            delivery=DeliveryPolicy.WHEN_RUN_IDLE,
+            wake=WakePolicy.ON_IDLE,
+        )
     loop.mark_fired(now)
-    return action
+    return item
 
 
 def tick_session_loop(
@@ -303,7 +309,7 @@ def tick_session_loop(
     idle: bool,
     now: Optional[float] = None,
 ) -> bool:
-    """Fire a due loop into the session store (and prompt playlist when present)."""
+    """Deliver the prompt of a due loop. True when it did."""
     loop = getattr(session, "_loop_state", None)
     if not isinstance(loop, SessionLoop) or not loop.enabled:
         return False
@@ -312,7 +318,6 @@ def tick_session_loop(
         return False
     stamp = time.time() if now is None else float(now)
     enqueue = getattr(session, "enqueue_prompt", None)
-    action = fire_session_loop(
+    return fire_session_loop(
         loop, store, idle=idle, now=stamp, enqueue_prompt=enqueue
-    )
-    return action is not None
+    ) is not None

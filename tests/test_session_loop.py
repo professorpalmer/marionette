@@ -131,3 +131,40 @@ def test_tick_session_loop_enqueues_prompt_and_stop_disables():
     stop_session_loop(host)
     assert tick_session_loop(host, idle=True, now=2.0) is False
     assert host.prompts == ["again"]
+
+
+def test_the_model_gets_a_loop_prompt_one_time(tmp_path, monkeypatch):
+    import json
+
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from pmharness.drivers.openai_compat import DriverResponse
+
+    class Pilot:
+        name = "recording-pilot"
+        base_url = "http://localhost:11434/v1"
+        calls = 0
+
+        def complete(self, prompt, *, system=None):
+            self.calls += 1
+            return DriverResponse(
+                text=json.dumps({"say": f"answer {self.calls}", "actions": []}), tokens_out=5, latency_ms=1.0)
+
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
+    session = ConversationalSession(HarnessConfig(
+        repo=str(tmp_path), state_dir=str(tmp_path / "state"), swarm_adapter="demo"))
+    session.pilot = Pilot()
+    start_session_loop(session, "self_paced", "LOOP PROMPT")
+    list(session.send("hello there"))
+    rows = [m["content"] for m in session._history if m["role"] == "user" and "LOOP PROMPT" in str(m["content"])]
+    assert len(rows) == 1 and session.pilot.calls == 2
+
+
+def test_a_queue_that_refuses_leaves_the_prompt_as_mail():
+    def refuse(text):
+        raise OSError("disk full")
+
+    store = SessionActionStore()
+    loop = SessionLoop().start("self_paced", "again", now=1.0)
+    action = fire_session_loop(loop, store, idle=True, now=1.0, enqueue_prompt=refuse)
+    assert action is not None and action.kind.value == "mailbox"
