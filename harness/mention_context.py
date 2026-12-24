@@ -62,8 +62,8 @@ _WORDS_AFTER_NAME = re.compile(
 
 def _without_sentence_end(word: str) -> str:
     """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
-    word = word.rstrip(":")
-    end = word.rstrip(".:")
+    word = re.sub(r":[.:]*$", "", word)  # A colon is in no name.
+    end = word.rstrip(".")
     return _WORDS_AFTER_NAME.sub(r"\1", end) if end and not end.endswith("/") else word
 
 
@@ -81,7 +81,7 @@ def extract_mention_tokens(message: str) -> list[str]:
         if match.group("codebase") is not None:
             query = match.group("codebase_quoted")
             if query is None:
-                query = _without_sentence_end(match.group("codebase_bare") or "")
+                query = _without_sentence_end(match.group("codebase_bare") or "").rstrip(".")
             out.append(f"codebase:{query}" if query else "codebase")
             continue
         prefix = match.group("prefix") or ""

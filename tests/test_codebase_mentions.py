@@ -295,6 +295,14 @@ def test_a_sentence_end_never_changes_a_mention():
 
     from harness.mention_context import extract_mention_tokens
 
+    ends = ["".join(marks) for n in range(5) for marks in itertools.product(".:", repeat=n)]
+    for end in ends:
+        dots = end.split(":")[0]  # "@src/." and "@.." are names, and a colon is in no name.
+        assert extract_mention_tokens("in @src/" + end) == ["src/" + dots], end
+        assert extract_mention_tokens("in @src/a.py" + end) == ["src/a.py"], end
+        assert extract_mention_tokens("in @codebase:auth" + end) == ["codebase:auth"], end
+        assert extract_mention_tokens("in @codebase" + end) == ["codebase"], end
+        assert extract_mention_tokens("in @" + end) == ([dots] if dots else []), end
     parts = ("a", "b.py", "/", ".", "\u8fd9", "\u00e9", "v1.2", "-")
     for name in map("".join, itertools.product(parts, repeat=4)):
         if name[-1] in "/.":  # "@.." and "@src/." are names themselves.
