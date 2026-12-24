@@ -265,13 +265,12 @@ atexit.register(kill_all_owned_command_procs)
 _KILL_CONFIRM_SECONDS = 3.0
 
 
-def _has_ended(proc: Any, seconds: float) -> bool:
-    """True when *proc* ends within *seconds*.
+def _has_ended(proc: Any, deadline: float) -> bool:
+    """True when *proc* ends before *deadline* (``time.monotonic``).
 
     One poll() is no proof: it also says None while another thread waits for
     the same process.
     """
-    deadline = time.monotonic() + seconds
     while True:
         try:
             if proc.poll() is not None:
@@ -298,6 +297,7 @@ def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
     orphaned: list[int] = []
     me = os.getpid()
     parent = os.getppid()
+    killed: list[tuple[int, int, Any]] = []
     for token, pid, proc in targets:
         if pid <= 1 or pid in (me, parent):
             with _owned_command_lock:
@@ -314,7 +314,11 @@ def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
         if alive_before:
             kill_process_group(proc)
             signaled.append(pid)
-        if not _has_ended(proc, _KILL_CONFIRM_SECONDS if alive_before else 0.0):
+        killed.append((token, pid, proc))
+    # One limit for all of them: a Stop does not wait longer for more commands.
+    deadline = time.monotonic() + _KILL_CONFIRM_SECONDS
+    for token, pid, proc in killed:
+        if not _has_ended(proc, deadline):
             orphaned.append(pid)
         with _owned_command_lock:
             bucket = _owned_command_procs.get(token)

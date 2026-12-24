@@ -823,6 +823,22 @@ def test_a_stop_waits_for_the_end_before_it_says_still_running(monkeypatch, poll
     monkeypatch.setattr(cp, "_KILL_CONFIRM_SECONDS", 0.3)
     monkeypatch.setattr(cp, "_owned_command_procs", {7: {987654: Proc()}})
     assert cp._kill_owned_tokens([7])["orphaned"] == orphaned
+    assert cp._owned_command_procs == {}
+
+
+def test_more_stuck_commands_do_not_make_a_stop_longer(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from harness import command_policy as cp
+
+    procs = {987000 + n: SimpleNamespace(poll=lambda: None) for n in range(20)}
+    monkeypatch.setattr(cp, "kill_process_group", lambda _proc: True)
+    monkeypatch.setattr(cp, "_KILL_CONFIRM_SECONDS", 0.3)
+    monkeypatch.setattr(cp, "_owned_command_procs", {7: dict(procs)})
+    began = time.monotonic()
+    assert cp._kill_owned_tokens([7])["orphaned"] == list(procs)
+    assert time.monotonic() - began < 3
 
 
 def test_an_answer_with_no_content_is_an_empty_answer(monkeypatch):
