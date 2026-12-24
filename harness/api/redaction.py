@@ -71,7 +71,8 @@ _HEADER_NAME = r"[\w-]*(?:authorization|api[_-]?key|token|secret|password):[ \t]
 _IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&)]|$))"
 _IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&)]|$))'
 _CURL_USER_RE = re.compile(
-    r"((?<![\w-])(?:-u|--user)[ \t]+)(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
+    # curl also takes -ubob:x and -sSu bob:x. Other programs have their own -u.
+    r"((?:\bcurl\b[^\r\n]{0,400}?[ \t]-[A-Za-z]{0,8}u[ \t]*|(?<![\w-])(?:-u[ \t]+|--user[ \t=]+)))(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
     + r"|([^\s:]*:)" + _KV_WORD + ")"
 )
 # curl -H "Authorization: Bearer x" URL: the URL is not a part of the value.
@@ -111,7 +112,7 @@ def _redact_string(text: str) -> str:
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
     out = _COOKIE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + " " + _REDACTED, out)
     out = _CURL_USER_RE.sub(_redact_curl_user, out)
-    out = _VENDOR_KEY_RE.sub(_REDACTED, out)
+    out = redact_key_shapes(out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))
 
 
@@ -123,7 +124,7 @@ def redact_secret_text(text: str) -> str:
 # "sk-" also starts CSS class names, so such a key must be long and have a digit.
 _KEY_SHAPE_RE = re.compile(
     r"\b(?:sk-(?=[\w-]*\d)[\w-]{20,}|" + _KEY_TOKEN + r")(?!\w)"
-    r"|(-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----)[\s\S]+?(?=-----END |\Z)"
+    r"|(-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----)[\s\S]+?(?=-----END|\Z)"
 )
 
 

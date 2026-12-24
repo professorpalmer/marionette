@@ -345,6 +345,7 @@ def test_an_escaped_space_is_part_of_a_password():
         assert redact("PASSWORD=ab\\\nnext") == "PASSWORD=REDACTED\nnext"
         assert redact("curl -u me:ab\\ cd http://h") == "curl -u me:REDACTED http://h"
     start = time.monotonic()
+    redact_secret_text("curl -a " * 20_000)
     redact_secret_text("password=" + "\\a" * 50_000 + "\nTOKEN=" + "\\" * 50_000)
     assert time.monotonic() - start < 5
 
@@ -355,6 +356,12 @@ def test_an_escaped_space_is_part_of_a_password():
     ('curl --user "bob:hunter2 \\" hunter2" http://h', 'curl --user "bob:REDACTED" http://h'),
     ("curl -u bob:hunter2 http://h", "curl -u bob:REDACTED http://h"),
     ("curl -u :hunter2 http://h", "curl -u :REDACTED http://h"),
+    ("curl -ubob:hunter2 http://h", "curl -ubob:REDACTED http://h"),
+    ("curl -s -sSu 'bob:hunter2' http://h", "curl -s -sSu 'bob:REDACTED' http://h"),
+    ("curl --user=bob:hunter2 http://h", "curl --user=bob:REDACTED http://h"),
+    ("rsync -avu host:/a /b; curl -sS http://h:80/", "rsync -avu host:/a /b; curl -sS http://h:80/"),
+    ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----",
+     "-----BEGIN PGP PRIVATE KEY BLOCK-----\nREDACTED\n-----END PGP PRIVATE KEY BLOCK-----"),
 ])
 def test_a_credential_goes_and_the_rest_of_the_command_stays(text, shown):
     for redact in (redact_stored_output, redact_secret_text):
