@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+import time
 import types
 
 import pytest
@@ -336,6 +337,16 @@ def test_key_shapes():
         assert not [key for key in [*keys, "QUJD"] if key in shown]
         assert shown.endswith("\nend") and redact(shown) == shown
     assert not [key for key in keys if key in redact_secret_text(text)]
+
+
+def test_an_escaped_space_is_part_of_a_password():
+    for redact in (redact_stored_output, redact_secret_text):
+        assert redact("PASSWORD=ab\\ cd ef") == "PASSWORD=REDACTED ef"
+        assert redact("PASSWORD=ab\\\nnext") == "PASSWORD=REDACTED\nnext"
+        assert redact("curl -u me:ab\\ cd http://h") == "curl -u me:REDACTED http://h"
+    start = time.monotonic()
+    redact_secret_text("password=" + "\\a" * 50_000 + "\nTOKEN=" + "\\" * 50_000)
+    assert time.monotonic() - start < 5
 
 
 def test_the_saved_copy_keeps_source_code_and_hides_an_env_file(tmp_path):

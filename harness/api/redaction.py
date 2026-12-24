@@ -25,7 +25,7 @@ _KV_ESC = r"\\(?:[^\r\n]|(?=[\r\n])|$)"
 _KV_DQ = r'"(?:' + _KV_ESC + r'|[^"\\\r\n])*(?:"|(?=[\r\n])|$)'
 _KV_SQ = r"'(?:" + _KV_ESC + r"|[^'\\\r\n])*(?:'|(?=[\r\n])|$)"
 _KV_CLOSED = re.compile(r'"(?:\\[^\r\n]|[^"\\\r\n])*"|\'(?:\\[^\r\n]|[^\'\\\r\n])*\'')
-_KV_PART = r"(?:" + _KV_DQ + "|" + _KV_SQ + r"|[^\s\"'])"
+_KV_PART = r"(?:" + _KV_DQ + "|" + _KV_SQ + "|" + _KV_ESC + r"|[^\s\"'\\])"
 # The value grammar of every secret pattern below: one shell-like word.
 _KV_WORD = _KV_PART + "+"
 _SECRET_KV_RE = re.compile(
