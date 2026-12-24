@@ -1343,9 +1343,11 @@ def _shell_script(program: str, args: list[str]) -> list[str]:
     if program in ("powershell", "pwsh"):
         return _powershell_script(args)
     is_value = is_text = False
-    for arg in args:
+    for i, arg in enumerate(args):
         if is_value:
             is_value = False
+        elif arg == "--":
+            return args[i + 1:i + 2] if is_text else []
         elif arg.startswith("--command="):
             return [arg[len("--command="):]]
         elif not arg.startswith(("-", "+")):  # The text with "-c", else the file of a script.

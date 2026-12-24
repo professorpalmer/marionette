@@ -244,6 +244,7 @@ def test_a_named_folder_has_no_end_of_the_sentence(end):
     ("bash -c -o pipefail pbpaste", True),
     ("bash -co pipefail pbpaste", True),
     ("bash -c -- pbpaste", True),
+    ("bash -c -- -c pbpaste", False),
     ("bash -euo pipefail run.sh clip", False),
     ("eval pbpaste", True),
     ("function f() { pbpaste; }", True),
