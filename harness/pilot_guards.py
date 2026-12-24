@@ -1321,30 +1321,38 @@ def _substitutions(text: str, quoted: bool = False, level: int = 0) -> list[str]
     return found
 
 
+def _powershell_script(args: list[str]) -> list[str]:
+    is_value = False
+    for i, arg in enumerate(args):
+        low = arg.lower()
+        if is_value or low in _POWERSHELL_VALUED:
+            is_value = not is_value
+        elif low in ("-c", "-command"):
+            return [" ".join(args[i + 1:])]
+        elif low in ("-f", "-file"):
+            return []
+        elif not arg.startswith("-"):
+            return [" ".join(args[i:])]
+    return []
+
+
 def _shell_script(program: str, args: list[str]) -> list[str]:
     """The command text that a shell gets in its arguments: "bash -lc TEXT", "cmd /c TEXT". Not the arguments of a script."""
     if program == "cmd":
         return [" ".join(args[i + 1:]) for i, arg in enumerate(args) if arg.lower() in ("/c", "/k")][:1]
-    powershell = program in ("powershell", "pwsh")
-    is_value = False
-    for i, arg in enumerate(args):
-        low = arg.lower()
-        if is_value or (low in _POWERSHELL_VALUED if powershell else _SHELL_VALUED_RE.fullmatch(arg)):
-            is_value = not is_value
-        elif powershell:
-            if low in ("-c", "-command"):
-                return [" ".join(args[i + 1:])]
-            if low in ("-f", "-file"):
-                return []
-            if not arg.startswith("-"):
-                return [" ".join(args[i:])]
-        elif low.startswith("--command="):
+    if program in ("powershell", "pwsh"):
+        return _powershell_script(args)
+    is_value = is_text = False
+    for arg in args:
+        if is_value:
+            is_value = False
+        elif arg.startswith("--command="):
             return [arg[len("--command="):]]
-        elif low == "--command" or re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg):
-            # Options can stand between "-c" and the text: "bash -c -l TEXT".
-            return [text for text in args[i + 1:] if not text.startswith("-")][:1]
-        elif not arg.startswith(("-", "+")):
-            return []
+        elif not arg.startswith(("-", "+")):  # The text with "-c", else the file of a script.
+            return [arg] if is_text else []
+        else:
+            is_text = is_text or arg == "--command" or bool(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", arg))
+            is_value = bool(_SHELL_VALUED_RE.fullmatch(arg))
     return []
 
 
