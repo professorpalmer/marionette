@@ -481,3 +481,20 @@ def test_a_body_with_too_many_levels_is_a_bad_request():
     request = SimpleNamespace(headers={"Content-Length": str(len(body))}, rfile=io.BytesIO(body))
     with pytest.raises(json.JSONDecodeError):
         Handler._read_json(request)
+
+
+def test_the_events_of_a_project_job_come_from_the_project(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from harness import cli_job_merge
+    from harness.api import jobs
+    from harness.state import DurableState
+
+    own, project = DurableState(str(tmp_path / "own")), DurableState(str(tmp_path / "project"))
+    job = project.store.create_job("look")
+    monkeypatch.setattr(jobs, "_job_access_owned", lambda *_args: True)
+    monkeypatch.setattr(cli_job_merge, "open_cli_durable_state", lambda _repo: project)
+    monkeypatch.setattr(project, "events_since", lambda *_args, **_kw: {"events": ["seen"], "cursor": 1})
+    svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(tmp_path)),
+                          get_session=lambda: SimpleNamespace(state=lambda: own))
+    assert jobs.get_job_events({"job_id": [job.id]}, svc) == (200, {"events": ["seen"], "cursor": 1})
