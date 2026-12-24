@@ -196,7 +196,7 @@ def test_a_host_that_has_no_ascii_form_is_refused():
     ("http:user:pw@host/p", "http:user:REDACTED@host/p"),
     ("HTTPS:///user:pw@host/p?token=abc", "HTTPS:///user:REDACTED@host/p?token=REDACTED"),
     ("http:\\\\user:pw@host/p", "http:\\\\user:REDACTED@host/p"),
-    ("http:\n/user:pw@host/p", "http:\n/user:REDACTED@host/p"),
+    ("http:\n/user:pw@host/p", "http:/user:REDACTED@host/p"),
     ("http:/user:p[w@host/p", "http:/REDACTED@host/p"),
     ("http:/host/a@b", "http:/host/a@b"),
     ("http:", "http:"),

@@ -13,6 +13,7 @@ import json
 import os
 import time
 import threading
+import re
 import unicodedata
 from dataclasses import dataclass, asdict, fields
 from pathlib import Path
@@ -28,7 +29,7 @@ STATES = ("pending", "active", "archived")
 
 def _plain(text: str) -> str:
     """The text without the case and the spacing."""
-    return " ".join(unicodedata.normalize("NFC", text).lower().split())
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
 def _slug(text: str) -> str:
@@ -43,8 +44,10 @@ def _slug(text: str) -> str:
 def _words(text: str) -> tuple[set[str], set[str]]:
     """The long words of a rule in any script, and the short ones that can name
     a thing, such as "C++" and "Go". Words such as "to" and "the" are not in the short ones."""
+    text = re.sub("['\u2019]", "", _plain(text))  # "don't" is one word.
     words = set("".join(
-        c if c in "+#" or unicodedata.category(c)[0] in "LMN" else " " for c in _plain(text)).split())
+        c if c in "+#" or unicodedata.category(c)[0] in "LMN" else " " for c in text).split())
+    words = {word for word in words if word.strip("+#")}
     short = {word for word in words if len(word.rstrip("+#")) < 3}
     return words - short, short - (COMMON_PROSE_WORDS - {"go"})
 

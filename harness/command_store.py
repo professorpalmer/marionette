@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import re
 from dataclasses import dataclass
@@ -45,7 +46,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                 if not name:
                     continue
                 
-                lines = content.splitlines(keepends=True)
+                lines = list(io.StringIO(content))  # A form feed ends no line.
                 first_idx = -1
                 for i, line in enumerate(lines):
                     if line.strip():

@@ -464,9 +464,9 @@ def sanitize_url_for_display(url: str) -> str:
     """
     if not url or not isinstance(url, str):
         return url
-    url = url.strip()
-    # A browser reads "http:/me:word@host" as "http://me:word@host".
-    start = re.match(r"https?:[\\/\t\r\n]*", url, re.IGNORECASE)
+    # A browser drops a tab or a line end inside an address, and reads "http:/me:word@host" as "http://me:word@host".
+    url = re.sub(r"[\t\r\n]", "", url.strip())
+    start = re.match(r"https?:[\\/]*", url, re.IGNORECASE)
     if start and start.group().lower() not in ("http://", "https://"):
         shown = sanitize_url_for_display("http://" + url[start.end():])
         return start.group() + shown[len("http://"):]

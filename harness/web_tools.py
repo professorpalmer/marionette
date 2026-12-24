@@ -204,6 +204,14 @@ def _safe_urlopen(req, timeout, pinned_ip=None):
     return _SAFE_OPENER.open(req, timeout=timeout)
 
 
+# The first part of a github.com address that is a page of GitHub and no owner.
+_GITHUB_PAGES = frozenset({
+    "about", "apps", "codespaces", "collections", "customer-stories", "enterprise", "events", "explore", "features",
+    "login", "marketplace", "notifications", "organizations", "orgs", "pricing", "resources", "search", "security",
+    "sessions", "settings", "site", "solutions", "sponsors", "stars", "topics", "trending", "users",
+})
+
+
 def github_fetch_candidates(url: str) -> list[str]:
     """Rewrite a GitHub web-UI URL to raw.githubusercontent.com candidates.
 
@@ -217,6 +225,8 @@ def github_fetch_candidates(url: str) -> list[str]:
     if not match:
         return [url]
     owner, repo = match.group(1), match.group(2)
+    if owner.lower() in _GITHUB_PAGES:
+        return [url]
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]
     rest = match.group(3)
@@ -321,11 +331,15 @@ class HTMLToTextParser(html.parser.HTMLParser):
         self.text_parts = []
         self.ignore_stack = []
 
-    def handle_starttag(self, tag, attrs):
+    def _end_open_head(self, tag):
+        """A page can leave out </head>. Then a tag of the body, or plain text, ends the head."""
         if self.ignore_stack == ["head"] and tag not in _HEAD_TAGS:
-            self.ignore_stack.pop()  # The page has no </head>: another tag ends the head.
-        if tag in ("script", "style", "head", "noscript", "iframe") or (
-                tag == "template" and self.ignore_stack):
+            self.ignore_stack.pop()
+
+    def handle_starttag(self, tag, attrs):
+        self._end_open_head(tag)
+        if tag in ("script", "style", "head", "noscript", "iframe", "template") or (
+                tag == "title" and self.ignore_stack):
             self.ignore_stack.append(tag)
         elif self.ignore_stack:
             return
@@ -335,13 +349,17 @@ class HTMLToTextParser(html.parser.HTMLParser):
             self.text_parts.append(" ")
 
     def handle_data(self, data):
+        if data.strip():
+            self._end_open_head(None)
         if not self.ignore_stack:
             self.text_parts.append(data)
 
     def handle_endtag(self, tag):
         if self.ignore_stack and self.ignore_stack[-1] == tag:
             self.ignore_stack.pop()
-        elif tag in _LINE_TAGS and not self.ignore_stack:
+            return
+        self._end_open_head(tag)
+        if tag in _LINE_TAGS and not self.ignore_stack:
             self.text_parts.append("\n")
 
     def get_text(self) -> str:

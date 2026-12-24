@@ -1,0 +1,75 @@
+"""Faults that the fourth audit of v0.9.743 found."""
+from __future__ import annotations
+
+import pytest
+
+from harness import pilot_guards as guards
+from harness.command_store import _load_dir
+from harness.pilot import PilotAction
+from harness.rule_store import Rule, RuleStore
+from harness.send_loop_phases import action_display_goal
+from harness.url_safety import sanitize_url_for_display
+from harness.web_tools import HTMLToTextParser, github_fetch_candidates
+
+
+def test_a_form_feed_does_not_end_the_description(tmp_path):
+    (tmp_path / "a.md").write_text("description: one\ftwo\u2028three\nbody\n", encoding="utf-8")
+    [template] = _load_dir(tmp_path, "user")
+    assert template.description == "one\ftwo\u2028three"
+    assert template.body == "body"
+
+
+@pytest.mark.parametrize("command", [
+    ">clip ls", "> clip ls -la", "2>&1 >clip ls", "grep x <<EOF\npbcopy\nEOF", "grep x <<'E'\nls | pbcopy\nE\n",
+    "ls '$(pbcopy)'", "ls # | pbcopy", "(ls docs)", "git --super-prefix sub/ grep foo", "git --attr-source HEAD grep foo",
+])
+def test_a_clipboard_word_that_is_no_command_is_no_handoff(command):
+    assert guards.is_local_handoff_command(command) is False
+    assert guards.is_exploration_command(command) is True
+
+
+@pytest.mark.parametrize("command", [
+    "echo a\\\\\npbcopy < x", "cat <<EOF\nx\nEOF\npbcopy < x", "(ls | pbcopy)", "diff a <(pbpaste)",
+    "echo \"it's $(pbpaste)\"",
+])
+def test_a_clipboard_command_is_found(command):
+    assert guards.is_local_handoff_command(command) is True
+    assert guards.is_exploration_command(command) is False
+
+
+def test_the_same_rule_in_other_letters_or_with_an_apostrophe_is_similar(tmp_path):
+    store = RuleStore(str(tmp_path / "rules.json"))
+    slug = store.add(Rule(text="Die Straße ist lang")).slug
+    assert store.exists_similar("DIE STRASSE IST LANG") == slug
+    slug = store.add(Rule(text="Don't commit secrets ever")).slug
+    assert store.exists_similar("It's wrong: don't commit secrets ever") == slug
+
+
+def test_the_label_of_a_peek_shows_no_secret():
+    act = PilotAction(kind="peek_artifact", url="https://me:secret@x/?token=secret")
+    assert "secret" not in action_display_goal(act)
+
+
+@pytest.mark.parametrize("url", ["http://u:p\tw@[::1/x", "http://u:p\nw@h/x", "ht\ttp://u:pw@h/x"])
+def test_a_line_end_inside_an_address_hides_its_password(url):
+    shown = sanitize_url_for_display(url)
+    assert "w@" not in shown and "p" not in shown.split("@")[0].split("//")[1]
+
+
+def test_a_page_of_github_is_no_repository():
+    url = "https://github.com/features/copilot"
+    assert github_fetch_candidates(url) == [url]
+    assert len(github_fetch_candidates("https://github.com/python/cpython")) == 3
+
+
+@pytest.mark.parametrize("html,text", [
+    ("<p>a</p><template><p>hidden</p></template><p>b</p>", "a\nb"),
+    ("<head><title>T</title><meta x>\nplain text", "plain text"),
+    ("<head><title>T</title></body>after", "after"),
+    ("<head><style>x</style></p>after<p>more", "after\nmore"),
+    ("<html><head>\n<title>T</title>\n</head><body>text", "text"),
+])
+def test_a_page_keeps_its_text_and_not_more(html, text):
+    parser = HTMLToTextParser()
+    parser.feed(html)
+    assert parser.get_text() == text

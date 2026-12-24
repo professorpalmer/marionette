@@ -1755,6 +1755,8 @@ def action_display_goal(act: PilotAction) -> Any:
                 else ""
             )
         )
+        if act_goal.lower().startswith(("http://", "https://")):
+            act_goal = sanitize_url_for_display(act_goal)
     elif act.kind in ("job_findings", "cancel_job"):
         _p = act.arguments or {}
         act_goal = str(_p.get("job_id") or act.path or act.goal or "").strip()
