@@ -452,7 +452,7 @@ def _execute_turn_actions(
             continue
 
         # Never let the pilot POST /api/restart mid-turn (drops SSE).
-        if act.kind == "run_command":
+        if act.kind in ("run_command", "run_command_batch"):
             restart_verdict = check_backend_restart(guard_state, act.kind, act)
             if restart_verdict.suppress:
                 _diag_note(

@@ -2321,14 +2321,17 @@ def check_implement_exhausted(state: TurnGuardState, kind: str, act: Any) -> Gua
 
 
 def check_backend_restart(state: TurnGuardState, kind: str, act: Any) -> GuardVerdict:
-    """Soft-refuse run_command that would restart the harness mid-turn."""
+    """Soft-refuse a command (alone or in a batch) that would restart the harness mid-turn."""
     del state
     if not mid_turn_restart_blocked():
         return GuardVerdict(False)
-    if kind != "run_command":
+    if kind == "run_command_batch":
+        commands = getattr(act, "commands", None) or []
+    elif kind == "run_command":
+        commands = [getattr(act, "command", "")]
+    else:
         return GuardVerdict(False)
-    command = getattr(act, "command", "") or ""
-    if not is_backend_restart_command(command):
+    if not any(is_backend_restart_command(command or "") for command in commands):
         return GuardVerdict(False)
     return GuardVerdict(
         suppress=True,

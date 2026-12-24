@@ -20,7 +20,7 @@ import time
 import urllib.request
 from typing import Any, Optional
 
-from .abort import attach, check_aborted, scope_open
+from .abort import RequestAborted, attach, check_aborted, scope_open
 
 # How long a wait for a TCP connection goes on after a Stop.
 _LOOK = 0.05
@@ -110,7 +110,11 @@ class _Stoppable:
         return sock
 
     def _watch(self, sock: Any) -> None:
-        self._detach.append(attach(lambda: shut(sock)))
+        try:
+            self._detach.append(attach(lambda: shut(sock)))
+        except RequestAborted:
+            sock.close()
+            raise
 
     def release_stop(self) -> None:
         """This connection goes to another owner: a Stop of this scope must not end it."""
@@ -122,16 +126,22 @@ class _Stoppable:
     def send(self, data: Any) -> None:
         try:
             super().send(data)
-        except OSError:
+        except (OSError, http.client.HTTPException):
             check_aborted()
             raise
 
     def getresponse(self) -> Any:
         try:
-            return super().getresponse()
+            response = super().getresponse()
         except (OSError, http.client.HTTPException):
             check_aborted()
             raise
+        try:
+            check_aborted()  # A header that the Stop cut reads as a complete one.
+        except RequestAborted:
+            response.close()
+            raise
+        return response
 
 
 class StoppableHTTPConnection(_Stoppable, http.client.HTTPConnection):

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from types import SimpleNamespace
+
 import pytest
 
 from harness.pilot_guards import (
@@ -1785,6 +1787,10 @@ def test_mid_turn_backend_restart_suppressed(command, monkeypatch):
     assert verdict.suppress is True
     assert verdict.reason == "mid_turn_restart"
     assert "manage_mcp" in verdict.message
+    batch = SimpleNamespace(kind="run_command_batch", commands=["ls", command])
+    assert check_backend_restart(state, "run_command_batch", batch).suppress is True
+    batch.commands = ["ls", "pwd"]
+    assert check_backend_restart(state, "run_command_batch", batch).suppress is False
 
 
 def test_mid_turn_restart_kill_switch(monkeypatch):

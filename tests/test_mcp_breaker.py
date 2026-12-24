@@ -67,6 +67,16 @@ def test_opens_after_three_transport_failures_and_fails_fast(setup):
     assert mgr._last_invocations["srv"]["ok"] is False
 
 
+def test_the_window_moves_with_the_failures(setup):
+    """Failures at 0, 50, 100 and 105 s: the last three are in one window."""
+    mgr, client, clock = setup
+    for wait in (0, 50, 50, 5):
+        clock.t += wait
+        _fail(mgr, client, 1)
+    with pytest.raises(McpError, match="failed 3 times in a row"):
+        mgr.call("srv.t", {})
+
+
 def test_failures_spread_beyond_window_do_not_open(setup):
     mgr, client, clock = setup
     _fail(mgr, client, 2)

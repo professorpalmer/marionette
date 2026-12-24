@@ -400,3 +400,39 @@ def test_a_stop_during_the_send_names_the_stop():
             with pytest.raises(RequestAborted):
                 conn.request("POST", "/", body=b"{}")
             conn.close()
+
+
+def test_a_stop_between_the_connection_and_its_registration_closes_the_socket(monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        scope, made = RequestAbort(), []
+        real = stoppable_net.open_connection
+        monkeypatch.setattr(stoppable_net, "open_connection",
+                            lambda *args: (made.append(real(*args)), scope.abort())[0] or made[0])
+        with request_scope(scope), pytest.raises(RequestAborted):
+            stoppable_net.StoppableHTTPConnection("127.0.0.1", server.getsockname()[1], timeout=5).connect()
+        assert made[0].fileno() == -1
+
+
+def test_a_header_that_the_stop_cut_is_no_reply():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/"
+        sent = threading.Event()
+
+        def half_a_header():
+            conn, _ = server.accept()
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n")
+            sent.set()
+            time.sleep(_FAST)
+            conn.close()
+
+        threading.Thread(target=half_a_header, daemon=True).start()
+
+        def ready():
+            sent.wait(_FAST)
+            time.sleep(0.2)  # The reader has the first lines, and waits for the next one.
+            return True
+
+        seconds, result = _seconds_to_stop(lambda: _open_web(url), ready)
+    assert seconds < _FAST - 1
+    assert isinstance(result, RequestAborted), repr(result)
