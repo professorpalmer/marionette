@@ -726,6 +726,7 @@ class SendLoopMixin:
         turn_native_prep_cards: dict = {}
         native_prep_settled_at_done = False
         turn_error = ""
+        from .secret_vault import mask_secrets_in
         from .turn_end import note_turn_end
         rows_before = len(self._display_transcript)
         try:
@@ -736,6 +737,8 @@ class SendLoopMixin:
                     still_owned = busy_gen == self._busy_gen
                 if not still_owned:
                     return
+                if ev.data:
+                    ev.data = mask_secrets_in(ev.data)
                 # Synthetic wait/idle notices prove the SSE transport is alive,
                 # not that the provider or tool owner made forward progress.
                 if ev.kind != "notice":
@@ -1931,7 +1934,8 @@ class SendLoopMixin:
                 if "reasoning_content" in (resp.meta or {}):
                     assistant_msg["reasoning_content"] = resp.meta["reasoning_content"]
                 if tool_calls:
-                    assistant_msg["tool_calls"] = tool_calls
+                    from .secret_vault import mask_secrets_in
+                    assistant_msg["tool_calls"] = mask_secrets_in(tool_calls)
             else:
                 assistant_msg["content"] = _history_text or ACTING_PLACEHOLDER
             stamp_assistant_phase(

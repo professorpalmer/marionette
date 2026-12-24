@@ -2146,6 +2146,7 @@ def _settings_services():
     from .api.settings import SettingsServices
     return SettingsServices(
         cfg=_cfg,
+        pilot_preflight=_pilot_preflight,
         get_pilot=lambda: _pilot,
         get_session=lambda: _session,
         parse_bool=_parse_bool,

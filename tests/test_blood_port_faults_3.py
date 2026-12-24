@@ -837,3 +837,126 @@ def test_an_answer_with_no_content_is_an_empty_answer(monkeypatch):
     got = oc.OpenAICompatDriver(
         name="x", model="m", base_url="https://example.com/v1", api_key_env="X").complete("go")
     assert (got.text, got.error) == ("", None)
+
+
+# -- the open list of 7:00 PM -------------------------------------------------
+
+
+SECRET = 'given-"secret"-51'
+
+
+def _submit_secret(monkeypatch, value=SECRET):
+    from harness import secret_vault
+
+    environ: dict = {}
+    monkeypatch.setattr(secret_vault, "_VALUES", {})
+    secret_vault.put_secret("me", "acme", "token", value, environ=environ)
+    assert value in environ.values()
+
+
+def test_a_submitted_secret_in_a_command_is_not_kept(monkeypatch, state, tmp_path):
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from pmharness.drivers.openai_compat import DriverResponse
+
+    secret = "given-secret-51"
+    _submit_secret(monkeypatch, secret)
+    seen = tmp_path / "seen.txt"
+    code = f"open({str(seen)!r}, 'w').write('{secret}')"
+    command = f'"{sys.executable}" -c "{code}"'
+    requests = []
+
+    class Pilot:
+        supports_streaming, name = True, "p"
+
+        def chat(self, messages, **_k):
+            raise AssertionError("the turn uses the stream")
+
+        def chat_stream(self, messages, *, tools=None, system=None, on_delta, **_k):
+            requests.append(json.dumps(messages))
+            if len(requests) == 1:
+                call = {"id": "call_1", "type": "function", "function": {
+                    "name": "run_command", "arguments": json.dumps({"command": command, "description": "Write"})}}
+                return DriverResponse(text="", meta={
+                    "tool_calls": [call], "finish_reason": "tool_calls", "stream_terminal": "tool_calls"})
+            on_delta("Done.")
+            return DriverResponse(text="Done.", meta={
+                "tool_calls": [], "finish_reason": "stop", "stream_terminal": "stop", "stream_started": True})
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(repo), state_dir=str(state)))
+    session.pilot = Pilot()
+    events = list(session.send("Write it."))
+    assert seen.exists(), [(e.kind, e.data) for e in events]
+    assert seen.read_text() == secret, "the program did not get the real text"
+    assert len(requests) == 2 and secret not in requests[1] and "REDACTED" in requests[1]
+    kept = json.dumps([[e.kind, e.data] for e in events], default=str) + json.dumps(
+        [session._history, session._display_transcript], default=str)
+    assert secret not in kept
+    for path in state.rglob("*"):
+        assert not path.is_file() or secret.encode() not in path.read_bytes(), path
+
+
+def test_a_mask_keeps_json_the_ids_and_other_values(monkeypatch, state):
+    from harness.secret_vault import mask_secrets_in
+
+    call = {"id": SECRET, "function": {"name": "f", "arguments": json.dumps({"a": f"x {SECRET} y", "n": 5})}}
+    assert mask_secrets_in(call) is call
+    _submit_secret(monkeypatch)
+    got = mask_secrets_in([call])
+    assert got[0]["id"] == SECRET
+    assert json.loads(got[0]["function"]["arguments"]) == {"a": "x REDACTED y", "n": 5}
+    assert SECRET in json.loads(call["function"]["arguments"])["a"], "the call itself must stay"
+
+
+def test_a_peek_with_an_endless_size_gives_an_answer(tmp_path):
+    from types import SimpleNamespace
+
+    from harness.pilot import PilotAction
+    from harness.tool_dispatch import ToolDispatchMixin
+
+    me = SimpleNamespace(_peek_live_local_artifact=lambda _uri: "text")
+    act = PilotAction(kind="peek_artifact", arguments={"uri": "artifact://a/b", "max_bytes": float("inf")})
+    assert ToolDispatchMixin._do_peek_artifact(me, act)[0] is True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups of POSIX")
+def test_the_program_of_an_index_ends_with_its_worktree(tmp_path, monkeypatch):
+    import time
+
+    from harness import worktrees
+
+    note = tmp_path / "pid"
+    child = f"import os, time; open({str(note)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    parent = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True).wait()"
+    proc = subprocess.Popen([sys.executable, "-c", parent], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 20
+        while not (note.exists() and note.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        pid = int(note.read_text())
+        monkeypatch.setattr(worktrees, "_registered_pids_for_worktree", lambda _key: [proc.pid])
+        worktrees.reap_worktree_processes(str(tmp_path))
+        proc.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while worktrees._pid_exists(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not worktrees._pid_exists(pid)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_the_key_text_names_the_live_model():
+    from types import SimpleNamespace
+
+    from harness.api.settings import get_config
+    from tests.test_api_settings_peel import _svc
+
+    svc = _svc()[0]
+    svc.get_session().preflight = lambda: "the old model needs a key"
+    assert get_config(svc)[1]["preflight"] == "the old model needs a key"
+    svc.pilot_preflight = lambda: None
+    assert get_config(svc)[1]["preflight"] is None

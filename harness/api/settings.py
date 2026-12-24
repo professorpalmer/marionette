@@ -25,6 +25,8 @@ class SettingsServices:
     get_settings_dict: Callable[[], dict]
     driver_provider_available: Callable[[str], bool] = lambda _spec: True
     resolve_available_driver: Callable[[], None] = lambda: None
+    # The check of the live model. The session can keep the driver of an earlier one.
+    pilot_preflight: Any = None
 
 
 JsonPayload = Union[dict, list]
@@ -87,7 +89,7 @@ def get_config(svc: SettingsServices) -> tuple[int, JsonPayload]:
         "agentic_ready": agentic_ready,
         "workers_ready": workers,
         "pilot_ready": pilot,
-        "preflight": session.preflight(),
+        "preflight": (svc.pilot_preflight or session.preflight)(),
         "reasoning_effort": reasoning_effort,
         "package_version": identity.get("package_version", ""),
         "checkout_sha": identity.get("checkout_sha", ""),

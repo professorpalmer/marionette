@@ -2407,7 +2407,7 @@ class ToolDispatchMixin:
 
         try:
             max_bytes = int(args.get("max_bytes") if args.get("max_bytes") is not None else 8192)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_bytes = 8192
         # Clamp: 256..64 KiB (default 8 KiB).
         max_bytes = max(256, min(64 * 1024, max_bytes))
