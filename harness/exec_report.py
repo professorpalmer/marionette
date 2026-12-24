@@ -120,10 +120,12 @@ def _ansi_c(text: str) -> str:
     """The inside of $'...' as the shell reads it."""
     def one(match) -> str:
         code = match[1]
+        if code[0] == "c" and len(code) > 1:
+            return chr(ord(code[1].upper()) ^ 64)
         if code[0] in "xuU" and len(code) > 1:
             return chr(min(int(code[1:], 16), 0x10FFFF))
         return chr(int(code, 8) & 255) if code[0] in "01234567" else _ESCAPES.get(code, code if code in "\\'\"?" else match[0])
-    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|.)", one, text, flags=re.S)
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[@-_a-z]|.)", one, text, flags=re.S)
 
 
 def _unquoted(word: str) -> str:
@@ -151,7 +153,7 @@ def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
 
 # The words after which a command starts, as at the start of a line.
 _COMMAND_NEXT = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "-p"})
-_WORD = re.compile(r"[\w!{}.-]+")
+_WORD = re.compile(r"function[ \t]+[\w.-]+|[\w!{}.-]+")
 
 
 def _case_body(text: str, i: int, level: int = 0) -> int:
@@ -160,12 +162,23 @@ def _case_body(text: str, i: int, level: int = 0) -> int:
     if not found:
         return 0
     i = found.end()
-    while i < len(text) and text[i] not in _BLANKS and not text.startswith("\\\n", i):
+    while i < len(text) and text[i] not in _BLANKS:
         if text[i] in ";&|()":
             return 0
         i = max(i + 1, _item_end(text, i, False, level + 1))
     found = re.compile(r"(?:[ \t\n]|\\\n)+in(?=[\s(\\]|$)").match(text, i)
     return found.end() if found else 0
+
+
+def _arithmetic_end(text: str, i: int) -> int:
+    """The index after the "))" of the arithmetic that starts after a "((" at `i`, or 0 when it is two groups. Its << is a shift."""
+    depth = 0
+    while i < len(text):
+        if text[i] == ")" and not depth:
+            return i + 2 if text.startswith("))", i) else 0
+        depth += (text[i] == "(") - (text[i] == ")")
+        i = i + 2 if text[i] == "\\" else i + 1
+    return 0
 
 
 def _list_end(text: str, i: int, level: int) -> int:
@@ -183,6 +196,8 @@ def _list_end(text: str, i: int, level: int) -> int:
             i = text.find("\n", i)
             if i < 0:
                 return len(text)
+        elif text.startswith("((", i) and _arithmetic_end(text, i + 2):
+            i, command = _arithmetic_end(text, i + 2), False
         elif ch == "\n" and waiting:
             i, waiting, command = _after_heredocs(text, i + 1, waiting), [], True
         elif ch == "<" and not text.startswith("<<<", i) and _HEREDOC.match(text, i):
@@ -195,7 +210,7 @@ def _list_end(text: str, i: int, level: int) -> int:
             cases.pop()
             if not cases:
                 return i + 1
-            i, command = i + 1, False
+            i, command = i + 1, text[i - 1] == "("  # The body of a function follows "f()".
         elif ch in ";&|()\n":
             if ch == "(":
                 cases.append(0)
@@ -209,7 +224,7 @@ def _list_end(text: str, i: int, level: int) -> int:
             word = _WORD.match(text, i) if command else None
             if word and word.group() == "esac":
                 cases[-1] = max(0, cases[-1] - 1)
-            command = word is not None and word.group() in _COMMAND_NEXT
+            command = word is not None and (word.group() in _COMMAND_NEXT or word.group().startswith(("function ", "function\t")))
             i = word_end = word.end() if word else max(i + 1, _item_end(text, i, False, level + 1))
     return len(text)
 
@@ -227,6 +242,8 @@ def _item_end(text: str, i: int, quoted: bool = False, level: int = 0) -> int:
         return min(i + 2, len(text))
     if ch == "'" and not quoted:
         return text.find("'", i + 1) + 1 or len(text)
+    if text.startswith("$((", i) and _arithmetic_end(text, i + 3):
+        return _arithmetic_end(text, i + 3)
     if text.startswith("$(", i) or (text.startswith(("<(", ">("), i) and not quoted):
         return _list_end(text, i + 2, level)
     if ch == '"' or ch == "`" or (text.startswith("$'", i) and not quoted) or text.startswith("${", i):
@@ -255,7 +272,7 @@ def _split(command: str) -> List[tuple]:
     i = 0
     while i < len(command):
         ch = command[i]
-        end = _item_end(command, i)
+        end = command.startswith("((", i) and _arithmetic_end(command, i + 2) or _item_end(command, i)
         here = _HEREDOC.match(command, i) if ch == "<" and not command.startswith("<<<", i) else None
         if end > i:
             # A line continuation joins the two lines into one command, also inside one word.
@@ -352,6 +369,8 @@ def _tokens(text: str) -> List[str]:
                 quote = ""
             elif ch == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`"):
                 word.append(text[i + 1])
+                i += 1
+            elif text.startswith("\\\n", i):
                 i += 1
             else:
                 word.append(ch)

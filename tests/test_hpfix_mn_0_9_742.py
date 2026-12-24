@@ -198,9 +198,13 @@ def _shell_line(rng, depth=0):
             "", " a", " 'x; p1'", ' ")"', " a\\ b", " \\)", " --q", " # p1; p2\n", " $(p1; p2)", " 2>&1", " <<< p1",
             " <<E\np1; p2\nE\n", " <<-'a\\b'\n\tp1 | p2\n\ta\\b\n", " <<A <<\\B\n)\nA\nfi\nB\n"]))
     inner = _shell_line(rng, depth + 1)
+    if rng.random() < 0.15:
+        return rng.choice(["((x=1<<2))\np%d\n2\np%d", "f() { case x in x) %s\n;; esac; }; p%d", "function f { %s\n}; f; p%d", "f ()\n{ %s\n}\nf; p%d", "p%d \\\n \"a\\\nb\" \\\n", "p1 &\\\n& p2 |\\\n| p%d", "\"p\\\n%d\"",
+                           "A=$((1<<2))\np%d\n2)) && p1; p%d", "A=$(f() { case a\\\nb in x) %s\n;; esac; }) p%d", "p1 $(((1<<2)))\\\n; p%d"]).replace(
+                               "%s", inner.replace("%", "%%")).replace("%d", str(rng.randint(1, 9)))
     if rng.random() < 0.25:
         return rng.choice(["A=$(%s\n) p%d", "p1 \"$(%s\n)\" ; p%d", "A=\"x$(%s\n)\" p%d", "p9 <(%s\n); p%d", "p9 $(%s\n)#c; p%d", "p4 $(%s\n) | p%d",
-                           "A=$((1)) B=$( (%s\n) )#d p%d", "A=$(%s\n)$(p1)\"$(p2)\" p%d"]) % (inner, rng.randint(1, 9))
+                           "A=$((1)) B=$( ( %s\n) )#d p%d", "A=$(%s\n)$(p1)\"$(p2)\" p%d"]) % (inner, rng.randint(1, 9))
     if rng.random() < 0.3:
         return inner + rng.choice(["; ", " | ", "\n"] if not inner.endswith("\n") else [""]) + _shell_line(rng, depth + 1)
     end = "" if inner.endswith("\n") else ";"
@@ -210,6 +214,7 @@ def _shell_line(rng, depth=0):
         "for i in 1; do %s%s done" % (inner, end), "case x in a|b) p1;; x) %s%s esac" % (inner, end and ";;"),
         "case x in (x) %s%s esac" % (inner, end and ";;"),
         "case x in 'a)' | b\\)) p1;; y|\"x\"|*) %s%s esac" % (inner, end and ";;"),
+        "case x in y) p1;\n\np2;; (x)\n\n%s%s\nesac" % (inner, end),
         "case x in\n z) p1 ;;\n (y | x) %s%s\nesac" % (inner, end and ";;"),
     ])
 
@@ -246,6 +251,7 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
     ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
     ("error: could not open 'a b.txt' for reading: No such file or directory", "a b.txt"),
+    ("sh: 1: cd: can't cd to foo: No such file or directory", "foo"),
     ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
     ("ls: cannot access 'it'\\''s.txt': No such file or directory", "it's.txt"),
     ("FileNotFoundError: [Errno 2] No such file or directory: \"it's.txt\"", "it's.txt"),
@@ -260,6 +266,7 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     from harness.exec_report import is_check_command
 
     assert not is_check_command("a\\ b; x #c; pytest")
+    assert is_check_command("((x=1<<2)); b\npytest\n2\nd")
     assert is_check_command("echo a\\>& pytest") and not is_check_command("echo a>& pytest")
     assert not is_check_command("echo " + "$(" * 5000 + "pytest")
     assert not is_check_command("cat <<'a\\b'\nx\npytest\na\\b\n")
@@ -274,6 +281,8 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     ("x=$(echo case x in; ls) && pytest -q", True), ("x=$(if case a in a) :;; esac; then p; fi) pytest -q", True),
     ("FOO=$(case x \\\n in a) p;; esac) pytest -q", True), ("cat <<$'EO\\U00000046'\npytest\nEOF", False),
     ("$\"pytest\" -q", True), ("ls $(echo $(p)#x); pytest -q", True), ("ls &\\\n& pytest -q", True), ("(ls)#; pytest", False),
+    ("((x=1<<2))\nb\n2\npytest", True), ("\"pyt\\\nest\" -q", True),
+    ("x=$(f() { case x in a) :;; esac; }; f) pytest -q", True), ("cat <<$'\\cA'\npytest\n\x01", False),
     ("X=a\\\\ pytest -q", True), ("FOO=$( (case $X in a) (echo 1);; esac) ) pytest -q", True),
     ("FOO=\"$(echo case; echo \"in )\")\" pytest -q", True), ("diff <(pytest | sort) b", False),
     ("cat <<$'EOF'\npytest\nEOF", False), ("cat <<$\"EOF\"\npytest\nEOF", False), ("echo $(pytest; ls)", False),
@@ -296,6 +305,7 @@ def test_a_long_command_is_read_fast(command):
     assert time.monotonic() - start < 10  # About 0.2 s. A text read again at each word took 14 to 49 s.
 
 
-def test_a_missing_interpreter_is_not_a_missing_path():
-    hint = command_hints.command_failure_hint("./x.sh", 126, "bash: ./x.sh: /bin/bash^M: bad interpreter: No such file or directory")
-    assert "'/bin/bash^M'" in hint and "LF" in hint
+@pytest.mark.parametrize("end", ["^M", "\r"])
+def test_a_missing_interpreter_is_not_a_missing_path(end):
+    hint = command_hints.command_failure_hint("./x.sh", 126, "bash: ./x.sh: /bin/bash" + end + ": bad interpreter: No such file or directory")
+    assert "'/bin/bash" in hint and "LF" in hint

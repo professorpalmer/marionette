@@ -52,8 +52,8 @@ _GIT_QUIET_ANSWERS = frozenset({
 _GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"})
 
 
-# The words that open or continue a block stand before a command. The words that close one are no command.
-_BEFORE_COMMAND = re.compile(r"(?:\s+|\(|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
+# The words that open or continue a block, and "f()", stand before a command. The words that close one are no command.
+_BEFORE_COMMAND = re.compile(r"(?:\s+|\(|[\w.-]+\s*\(\s*\)|function\s+[\w.-]+(?=[\s(])|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
 _CASE_PATTERN = re.compile(r"""\s*\(?(?:[^()'"\\]|'[^']*'|"[^"]*"|\\.)*\)""", re.S)
 _BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 
@@ -107,14 +107,16 @@ def _last_words(command: str) -> list[str]:
     found: list[str] = []
     cases = 0
     pattern_next = False  # After "case $x in" and after ";;" stands a pattern: "a|b) grep y" or "(b) grep y".
-    for _, text in _split(command or ""):
-        while True:
+    last = ("", "")
+    for before, text in _split(command or ""):
+        # ";;", ";&" and ";;&" end a branch: an empty command between two separators.
+        pattern_next = pattern_next or (cases > 0 and last == (";", "") and before in (";", "&"))
+        last = (before, text)
+        while text.strip():
             if pattern_next and not re.match(r"\s*esac\b", text):
                 pattern = _CASE_PATTERN.match(text)
-                if not pattern:
-                    text = ""  # The "b" of "b|c) grep y": the pattern goes on.
-                    break
-                text = text[pattern.end():]
+                text = text[pattern.end():] if pattern else ""  # No end: the "b" of "b|c) grep y".
+                pattern_next = not pattern
             start = _case_body(text, _BEFORE_COMMAND.match(text).end())
             if not start:
                 break
@@ -124,9 +126,9 @@ def _last_words(command: str) -> list[str]:
         words = _words(text)
         if words[:1] == ["esac"]:
             cases -= 1
+            pattern_next = False
         elif words and words[0] not in _BLOCK_ENDS:
             found = words
-        pattern_next = cases > 0 and not text.strip()  # ";;" gives an empty part.
     return found
 
 
@@ -271,7 +273,7 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    interpreter = re.search(r"([^\n]*?([^\s:]+)): bad interpreter: No such file or directory", output)
+    interpreter = re.search(r"([^\n]*?([^\s:]+))\r?: bad interpreter: No such file or directory", output)
     if interpreter:
         return (
             f"The first line of the script names '{interpreter.group(2)}', which does not exist. Correct that line. "
@@ -283,7 +285,7 @@ def _hint_no_such_file(command: str, output: str) -> Optional[str]:
              or re.search(r"No such file or directory[^\n]*?(?:'([^'\n]+)'|\"([^\"\n]+)\")", output)
              # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ...",
              # "tar: foo.tgz: Cannot open: No such ..."
-             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ )?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+)?"
+             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ (?:to )?)?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+)?"
                           r": No such file or directory", output, re.M))
     if not match:
         return None
