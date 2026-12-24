@@ -339,6 +339,15 @@ def test_key_shapes():
     assert not [key for key in keys if key in redact_secret_text(text)]
 
 
+def test_a_password_in_json_text_and_in_a_joined_name():
+    for text in ('error: {\\"password\\": \\"hunter2\\"}', '{\\\\\\"token\\\\\\": \\\\\\"hunter2\\\\\\"}',
+                 "dbpassword=hunter2", "myDbPassword: hunter2"):
+        assert "hunter2" not in redact_secret_text(text)
+        assert redact_secret_text(redact_secret_text(text)) == redact_secret_text(text)
+    for text in ("max_tokens=5", "tokens: 7", "keyboard=us", "password reset"):
+        assert redact_secret_text(text) == text
+
+
 def test_an_escaped_space_is_part_of_a_password():
     for redact in (redact_stored_output, redact_secret_text):
         assert redact("PASSWORD=ab\\ cd ef") == "PASSWORD=REDACTED ef"
