@@ -5,11 +5,14 @@ import os
 import tempfile
 import threading
 import urllib.parse
+import unicodedata
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 from harness.mention_context import (
+    _in_address,
+    _unspaced,
     codebase_mention_query,
     expand_codebase_mention,
     extract_mention_tokens,
@@ -273,6 +276,9 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("\u770b@a.py\u8fd9\u4e2a\uff0c@v1.2\u8bf4\u660e.md", ["a.py", "v1.2\u8bf4\u660e.md"]), ("@codebase:caf\u00e9.", ["codebase:caf\u00e9"]), ("\u770b@a.py\u8fd9\u4e2a.", ["a.py"]), ("@a.py\u8fd9\u4e2a:", ["a.py"]),
     ("@my.caf\u00e9 @my.cafe\u0301. @a.\u0444\u0430\u0439\u043b @x.b\u0444", ["my.caf\u00e9", "my.cafe\u0301", "a.\u0444\u0430\u0439\u043b", "x.b\u0444"]),
     ("@a.py\ub97c @b.py\u3092 @c.py\u0e19\u0e35\u0e49", ["a.py", "b.py", "c.py"]),
+    ("jos\u00e9@example.com jose\u0301@example.com \u0438\u0432\u0430\u043d@example.com", []),
+    ("@a.py\u314b\u314b @b.py\U00020000 @c.py\uff76\uff85 \u0e14\u0e39@d.py", ["a.py", "b.py", "c.py", "d.py"]),
+    ("\u30b5\u30fc\u30d0\u30fc@a.py \u4eba\u3005@b.py @c.py\u30fc \uff8a\uff9e\uff70@d.py", ["a.py", "b.py", "c.py", "d.py"]),
     ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
@@ -312,3 +318,27 @@ def test_a_sentence_end_never_changes_a_mention():
         assert token == name or "\u8fd9" in name[len(token):], name  # Only Chinese words are cut.
         for end in (".", ":", "...", " x", ".:", "\u3002"):
             assert extract_mention_tokens("@" + name + end) == [token], (name, end)
+
+
+def test_the_rule_for_text_beside_a_mention_holds_for_each_letter_of_unicode():
+    unspaced = ("CJK UNIFIED", "CJK COMPATIBILITY IDEOGRAPH", "HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA",
+                "HANGUL", "HALFWIDTH HANGUL", "THAI", "LAO", "KHMER", "MYANMAR", "IDEOGRAPHIC ITERATION",
+                "IDEOGRAPHIC NUMBER ZERO")
+    seen = {True: 0, False: 0}
+    for code in range(0x80, 0x110000):
+        char = chr(code)
+        if not char.isalnum() or char.isdecimal():
+            continue
+        if unicodedata.name(char, "").startswith(unspaced):
+            beside = True
+        elif char.upper() != char.lower():
+            beside = False
+        else:
+            continue
+        # Each letter gets the two rules. Whole messages, which are slower, take one letter in 40.
+        assert _unspaced(char) is beside and _in_address("x" + char) is not beside, hex(code)
+        seen[beside] += 1
+        if seen[beside] % 40 == 0 or not 0x3400 <= code <= 0xd7a3:
+            assert extract_mention_tokens(char + "@a.py") == (["a.py"] if beside else []), hex(code)
+            assert extract_mention_tokens("@a.py" + char) == ["a.py" if beside else "a.py" + char], hex(code)
+    assert seen[True] > 80_000 and seen[False] > 2_000

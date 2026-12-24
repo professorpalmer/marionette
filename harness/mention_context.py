@@ -18,6 +18,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import unicodedata
 from typing import Optional
 
 # Same noise dirs the workspace file listing skips.
@@ -34,9 +35,8 @@ MENTION_TOTAL_BUDGET = 150 * 1024
 SYMBOL_SNIPPET_CAP = 8 * 1024
 
 # @codebase | @codebase:query | @"quoted path" | @folder:"…" | @symbol:"…" | @bare/path
-# An address (bob@example.com) is no mention. Text with no spaces before "@", such as Chinese, is fine.
 _MENTION_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_+%-])@"
+    r"@"
     r"(?:"
     r"(?P<codebase>codebase)(?:"
     r':"(?P<codebase_quoted>[^"]+)"'
@@ -53,18 +53,38 @@ _MENTION_TOKEN_RE = re.compile(
 )
 
 
-# Thai to Khmer, Japanese, Chinese and Korean put the next word directly after a name: "a.py说明" names
-# a.py, and "v1.2说明.md" is one name. No other script does: "my.café" is one name.
-_WORDS_AFTER_NAME = re.compile(
-    r"(?<=\.)([A-Za-z0-9]{1,8})[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff][^./]*$"
-)
+def _latin_like(char: str) -> bool:
+    """A letter of a script that puts spaces between words: Latin, or one with upper and lower case."""
+    if char < "\u05d0":  # The first script with no case, Hebrew, starts here.
+        return char.isalnum()
+    plain = unicodedata.normalize("NFKC", char)
+    return char.isalnum() and plain.upper() != plain.lower()
+
+
+def _unspaced(char: str) -> bool:
+    """A letter of a script such as Chinese, Japanese, Korean or Thai. Those put the next word directly beside a name."""
+    return char.isalnum() and not char.isdecimal() and not _latin_like(char)
+
+
+def _in_address(before: str) -> bool:
+    """True when "@" after this text is in an address: bob@example.com."""
+    # An accent or a vowel sign can stand after its letter as a mark of its own.
+    end = len(before)
+    while end and unicodedata.category(before[end - 1]).startswith("M"):
+        end -= 1
+    letter = before[end - 1:end]
+    return letter in tuple("_+%-") or _latin_like(letter)
 
 
 def _without_sentence_end(word: str) -> str:
     """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
     word = re.sub(r":[.:]*$", "", word)  # A colon is in no name.
     end = word.rstrip(".")
-    return _WORDS_AFTER_NAME.sub(r"\1", end) if end and not end.endswith("/") else word
+    if not end or end.endswith("/"):
+        return word
+    # "a.py说明" names a.py, and "v1.2说明.md" is one name.
+    ending = re.fullmatch(r"(.*\.[A-Za-z0-9]{1,8})([^./]+)", end)
+    return ending.group(1) if ending and _unspaced(ending.group(2)[0]) else end
 
 
 def extract_mention_tokens(message: str) -> list[str]:
@@ -78,6 +98,8 @@ def extract_mention_tokens(message: str) -> list[str]:
         return []
     out: list[str] = []
     for match in _MENTION_TOKEN_RE.finditer(message):
+        if _in_address(message[max(0, match.start() - 8):match.start()]):
+            continue
         if match.group("codebase") is not None:
             query = match.group("codebase_quoted")
             if query is None:
