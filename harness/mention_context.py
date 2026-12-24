@@ -41,21 +41,25 @@ _MENTION_TOKEN_RE = re.compile(
     r"(?P<codebase>codebase)(?:"
     r':"(?P<codebase_quoted>[^"]+)"'
     r"|"
-    r"(?::(?P<codebase_bare>[a-zA-Z0-9_\-\.\/]+))?(?![a-zA-Z0-9_\-\.\/:]))"
+    r"(?::(?P<codebase_bare>[\w\u0300-\u036f\-\.\/]+))?(?![a-zA-Z0-9_\-\.\/:]))"
     r"|"
     r"(?P<prefix>(?:folder|symbol):)?"
     r"(?:"
     r'"(?P<quoted>[^"]+)"'
     r"|"
-    r"(?P<bare>[a-zA-Z0-9_\-\.\/:]+)"
+    r"(?P<bare>[\w\u0300-\u036f\-\.\/:]+)"
     r")"
     r")"
 )
 
 
+# "a.py" and then words with no space before them, as Chinese writes them. "v1.2说明.md" is one name.
+_WORDS_AFTER_NAME = re.compile(r"(?<=\.)([A-Za-z0-9]{1,8})(?![\u0300-\u036f])[^\x00-\x7f][^./]*$")
+
+
 def _without_sentence_end(word: str) -> str:
     """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
-    word = word.rstrip(":")
+    word = _WORDS_AFTER_NAME.sub(r"\1", word).rstrip(":")
     end = word.rstrip(".:")
     return end if end and not end.endswith("/") else word
 

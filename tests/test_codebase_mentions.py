@@ -269,6 +269,8 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("use @codebase:auth.", ["codebase:auth"]), ('use @codebase:"a b".', ["codebase:a b"]), ("use @codebase.", ["codebase"]),
     ("open @codebase.py and @codebases", ["codebase.py", "codebases"]), ("use @codebase:", ["codebase"]),
     ("see @src/: the files", ["src/"]), ("see @src/.: x", ["src/."]), ("mail bob@example.com or a.b+c@d.org", []),
+    ("@docs/\u8bf4\u660e.md @caf\u00e9.py @cafe\u0301.py", ["docs/\u8bf4\u660e.md", "caf\u00e9.py", "cafe\u0301.py"]),
+    ("\u770b@a.py\u8fd9\u4e2a\uff0c@v1.2\u8bf4\u660e.md", ["a.py", "v1.2\u8bf4\u660e.md"]), ("@codebase:caf\u00e9.", ["codebase:caf\u00e9"]),
     ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):

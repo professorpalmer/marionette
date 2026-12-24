@@ -22,6 +22,9 @@ def is_raw_output_line(line: str) -> bool:
     # If the line is too long, it's probably not a raw file listing / short output
     if len(line) > 80:
         return False
+    # A line of ls -l, such as drwxrwxr-x or lrwxr-xr-x@. Its name can be any word.
+    if re.match(r"[-dlbcps][-rwxsStT]{9}[@+.]?(?:\s|$)", s):
+        return True
     # If it is a markdown header, ignore
     if s.startswith("#"):
         return False
@@ -31,9 +34,6 @@ def is_raw_output_line(line: str) -> bool:
     # If it contains common prose words, it is likely prose
     if has_common_prose_word(line):
         return False
-    # Check for ls -l pattern: e.g. drwxrwxr-x or -rw-r--r--
-    if re.match(r'^[d-][rwx-]{9}', s):
-        return True
     # Otherwise, check if it contains path-like or file-like tokens
     tokens = s.split()
     if len(tokens) >= 1:

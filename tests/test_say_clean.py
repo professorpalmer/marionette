@@ -125,6 +125,12 @@ _BACKTICKS = (
             "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
             id="emphasis_prose_word",
         ),
+        pytest.param(
+            "Listing:\n" + "\n".join("%s 1 me staff 9 Dec 1 10:00 %s" % (m, n) for m, n in (
+                ("lrwxr-xr-x", "go"), ("-rw-r--r--@", "it"), ("drwxrwxrwt", "a"), ("-rwsr-xr-x", "su"),
+                ("-rw-r--r--", "all"), ("srw-rw-rw-", "who"))) + "\nThat is all.",
+            "(output collapsed)\nThat is all.", id="ls_l",
+        ),
         # A list of short items is an answer, not a listing of files.
         *(pytest.param(_list, _list, id=_id) for _id, _list in (
             ("bullets", "Colors:\n" + "\n".join("- %s" % c for c in _COLORS) + "\nDone."),
