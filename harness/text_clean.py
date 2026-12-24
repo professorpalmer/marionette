@@ -25,6 +25,9 @@ def is_raw_output_line(line: str) -> bool:
     # If it is a markdown header, ignore
     if s.startswith("#"):
         return False
+    # A list item is an answer: "- red", "2. blue"
+    if re.match(r"(?:[-*+]|\d+[.)])\s", s):
+        return False
     # If it contains common prose words, it is likely prose
     if has_common_prose_word(line):
         return False

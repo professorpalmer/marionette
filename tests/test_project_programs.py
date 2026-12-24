@@ -361,3 +361,22 @@ def test_each_form_of_a_closed_path_is_dropped(line):
 def test_a_closed_folder_with_a_dot_and_a_space_is_dropped():
     closed = lambda path: path.startswith(".hidden dir/")
     assert privacy_paths.drop_closed_codegraph("see .hidden dir/a.txt\nopen line", closed) == "open line"
+
+
+def test_a_folder_above_the_workspace_closes_nothing(tmp_path, monkeypatch):
+    repo = tmp_path / "secrets" / "proj"
+    (repo / "secrets").mkdir(parents=True)
+    (repo / "keys").mkdir()
+    (tmp_path / "secrets" / "outside.txt").write_text("x")
+    for name in ("a.py", "secrets/b.py", "keys/c.py"):
+        (repo / name).write_text("x")
+    state = tmp_path / "state"
+    state.mkdir()
+    privacy_paths.save_forbidden_patterns(["secrets/**", "keys/"], str(state))
+    closed = privacy_paths.closed_check(str(repo), str(state))
+    assert [closed(p) for p in ("a.py", str(repo / "a.py"), "./a.py")] == [False] * 3
+    assert [closed(p) for p in ("secrets/b.py", "keys/c.py", str(repo / "secrets" / "b.py"), "../outside.txt")] == [True] * 4
+    if os.name != "nt":
+        (repo / "link.py").symlink_to(repo / "secrets" / "b.py")
+        (repo / "out.txt").symlink_to(tmp_path / "secrets" / "outside.txt")
+        assert closed("link.py") and closed("out.txt")

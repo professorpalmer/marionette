@@ -2,6 +2,7 @@ import pytest
 
 from harness.text_clean import clean_say
 
+_COLORS = ("red", "green", "blue", "white", "black", "brown", "pink")
 _NORMAL = "I have checked the rule store and it looks correct. Let me run the tests now."
 _SHORT_LS = (
     "A few files:\n"
@@ -124,6 +125,13 @@ _BACKTICKS = (
             "Notes:\n" + "\n".join("**this** file%d" % i for i in range(6)) + "\nThat is all.",
             id="emphasis_prose_word",
         ),
+        # A list of short items is an answer, not a listing of files.
+        *(pytest.param(_list, _list, id=_id) for _id, _list in (
+            ("bullets", "Colors:\n" + "\n".join("- %s" % c for c in _COLORS) + "\nDone."),
+            ("stars", "\n".join("* %s" % c for c in _COLORS)),
+            ("numbers", "\n".join("%d. %s" % (i, c) for i, c in enumerate(_COLORS, 1))),
+            ("files", "Changed:\n" + "\n".join("  - src/%s.py" % c for c in _COLORS)),
+        )),
         pytest.param("Yes.", "Yes.", id="short_yes"),
         pytest.param("42", "42", id="short_number"),
         pytest.param("  Done\n", "Done", id="short_padded"),

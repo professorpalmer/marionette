@@ -34,8 +34,9 @@ MENTION_TOTAL_BUDGET = 150 * 1024
 SYMBOL_SNIPPET_CAP = 8 * 1024
 
 # @codebase | @codebase:query | @"quoted path" | @folder:"…" | @symbol:"…" | @bare/path
+# An address (bob@example.com) is no mention. Text with no spaces before "@", such as Chinese, is fine.
 _MENTION_TOKEN_RE = re.compile(
-    r"@"
+    r"(?<![A-Za-z0-9_+%-])@"
     r"(?:"
     r"(?P<codebase>codebase)(?:"
     r':"(?P<codebase_quoted>[^"]+)"'
@@ -53,7 +54,8 @@ _MENTION_TOKEN_RE = re.compile(
 
 
 def _without_sentence_end(word: str) -> str:
-    """"read @a.py." ends a sentence. "@.." and "@src/." stay."""
+    """"read @a.py." and "in @src/: x" end a name. "@.." and "@src/." stay."""
+    word = word.rstrip(":")
     end = word.rstrip(".:")
     return end if end and not end.endswith("/") else word
 
@@ -78,7 +80,10 @@ def extract_mention_tokens(message: str) -> list[str]:
         prefix = match.group("prefix") or ""
         body = match.group("quoted")
         if body is None:
-            body = _without_sentence_end(match.group("bare") or "")
+            body = match.group("bare") or ""
+            if body in ("folder:", "symbol:"):
+                continue  # Nothing is named yet.
+            body = _without_sentence_end(body)
         if not body:
             continue
         out.append(f"{prefix}{body}")

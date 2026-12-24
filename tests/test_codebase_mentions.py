@@ -268,6 +268,8 @@ def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
     ("list @.. and @src/.", ["..", "src/."]), ('open @"a b."', ["a b."]),
     ("use @codebase:auth.", ["codebase:auth"]), ('use @codebase:"a b".', ["codebase:a b"]), ("use @codebase.", ["codebase"]),
     ("open @codebase.py and @codebases", ["codebase.py", "codebases"]), ("use @codebase:", ["codebase"]),
+    ("see @src/: the files", ["src/"]), ("see @src/.: x", ["src/."]), ("mail bob@example.com or a.b+c@d.org", []),
+    ("@folder: and @symbol:", []), ("(@a.py) \u770b@b.py", ["a.py", "b.py"]), ("@folder:src @symbol:Run", ["folder:src", "symbol:Run"]),
 ])
 def test_the_end_of_a_sentence_is_no_part_of_a_mention(message, tokens):
     from harness.mention_context import extract_mention_tokens

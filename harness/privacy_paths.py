@@ -219,11 +219,31 @@ def _refuse(path: str, patterns: Sequence[str]) -> Optional[str]:
 
 def closed_check(root: str, state_dir: Optional[str] = None) -> Callable[[str], bool]:
     """A test for many paths, which can be relative to *root*: True for a file
-    that the user closed. The patterns are read one time."""
+    that the user closed. The patterns are read one time. They are relative to
+    the workspace, so a folder above *root* with the name of a closed folder
+    closes nothing."""
     patterns = load_forbidden_patterns(state_dir)
     if not patterns:
         return lambda path: False
-    return lambda path: bool(_refuse(os.path.join(root, path), patterns))
+    top = os.path.abspath(root)
+    real_top = os.path.realpath(root)
+
+    def shut(full: str, base: str) -> bool:
+        try:
+            inside = os.path.commonpath([full, base]) == base
+        except ValueError:  # Another drive.
+            inside = False
+        return bool(forbidden_reason(os.path.relpath(full, base) if inside else full, patterns))
+
+    def closed(path: str) -> bool:
+        full = os.path.abspath(os.path.join(top, os.path.expanduser(path)))
+        try:
+            real = os.path.realpath(full)
+        except (OSError, ValueError):
+            return shut(full, top)
+        return shut(full, top) or shut(real, real_top)
+
+    return closed
 
 
 _CODEGRAPH_ENTRY = re.compile(r"^  (\S.*):\d+$")
