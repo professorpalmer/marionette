@@ -49,7 +49,8 @@ _GIT_ANSWERS = frozenset({"check-ignore", "grep"})
 _GIT_QUIET_ANSWERS = frozenset({
     "diff", "diff-files", "diff-index", "diff-tree", "rev-parse", "show-ref", "symbolic-ref",
 })
-_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"})
+_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--super-prefix",
+                                 "--attr-source"})
 
 
 # The words that open or continue a block, and "f()", stand before a command. The words that close one are no command.

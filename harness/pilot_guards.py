@@ -50,7 +50,8 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .command_hints import _GIT_VALUED_OPTIONS, _words as _program_words
+from .command_hints import _GIT_VALUED_OPTIONS, _command_text, _words as _program_words
+from .exec_report import _segments, _tokens
 from .task_profile import is_conversational_followup
 
 # Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
@@ -160,10 +161,6 @@ _EXPLORATION_COMMANDS = frozenset({
     "select-string",
     "gci",
 })
-# One shell word with its quotes and substitutions, or the operators between two commands.
-_SHELL_PART_RE = re.compile(
-    r"""(?:\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`|\$\([^()]*\)|[^\s;&|()])+|[;&|()\n]+"""
-)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 _BARE_DIR_PROBE_RE = re.compile(
@@ -179,8 +176,10 @@ _CLIPBOARD_COMMANDS = frozenset({
 })
 # Their arguments can hold a command line.
 _SHELLS = frozenset({"sh", "bash", "zsh", "cmd", "powershell", "pwsh"})
-# The inside of `...` or $(...). A nested $( is found too.
-_SUBSTITUTION_RE = re.compile(r"`([^`]*)`|\$(?=\(([^()]*))")
+# The inside of `...`, $(...) or <(...). A nested $( is found too.
+_SUBSTITUTION_RE = re.compile(r"`([^`]*)`|[$<>](?=\(([^()]*))")
+_QUOTED_RE = re.compile(r"""("(?:\\.|[^"\\])*")|'[^']*'""", re.S)
+_FIRST_REDIRECTS_RE = re.compile(r"^(?:\s*\d*[<>]+&?\s*[^\s<>(]+(?:\s+|$))+")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
 # plumbing-only swarm is not kernel recovery (that stays on the thrash path).
@@ -1272,28 +1271,25 @@ def normalize_action_args(kind: str, act: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
-def _simple_commands(command: str) -> list[list[str]]:
-    """The words of each simple command. Quoted text stays in its word."""
-    commands: list[list[str]] = [[]]
-    for part in _SHELL_PART_RE.findall(re.sub(r"\\\r?\n", "", command)):
-        if part[0] in ";&|()\n":
-            commands.append([])
-        else:
-            commands[-1].append(part)
-    return [words for words in commands if words]
+def _command_texts(command: str) -> list[str]:
+    """The text of each simple command, without the redirects before its name: ">a.txt ls" is ls."""
+    return [_FIRST_REDIRECTS_RE.sub("", _command_text(text))
+            for text in _segments(str(command or "").replace("\r\n", "\n"))]
 
 
 def is_local_handoff_command(command: str) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
-    for words in _simple_commands(str(command or "")):
+    for text in _command_texts(command):
         # "pbpaste>a.txt" is the command pbpaste.
-        program, *args = _program_words(re.sub("[<>]", " ", " ".join(words))) or [""]
+        program, *args = _program_words(re.sub("[<>]", " ", text)) or [""]
         if program.lower() in _CLIPBOARD_COMMANDS:
             return True
-        inner = [a or b for w in words if w[0] != "'" for a, b in _SUBSTITUTION_RE.findall(w)]
+        # In single quotes, a substitution is plain text.
+        expanded = _QUOTED_RE.sub(lambda m: m.group(1) or "", text)
+        inner = [a or b for a, b in _SUBSTITUTION_RE.findall(expanded)]
         if program.lower() in _SHELLS:
             inner += args
-        if any(is_local_handoff_command(text) for text in inner):
+        if any(is_local_handoff_command(part) for part in inner):
             return True
     return False
 
@@ -1338,8 +1334,8 @@ def is_exploration_command(command: str) -> bool:
         return False
     if _BARE_DIR_PROBE_RE.match(cmd):
         return True
-    commands = _simple_commands(cmd)
-    return bool(commands) and _words_explore(commands[0])
+    commands = _command_texts(command)
+    return bool(commands) and _words_explore(_tokens(commands[0]))
 
 
 def is_puppetmaster_cli_command(command: str) -> bool:
