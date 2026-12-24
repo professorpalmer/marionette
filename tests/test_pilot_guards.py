@@ -2334,3 +2334,67 @@ def test_a_flow_restart_with_more_steps_is_another_call():
     keys = {normalize_action_args("flow_control", PilotAction(
         kind="flow_control", run_id="r", control="restart", extra_steps=steps)) for steps in (0, 5, 500)}
     assert len(keys) == 3
+
+
+# Arguments that do not make another call. A delegation starts one time for
+# each goal in a turn, and the others are notes for the reader.
+_NOT_IN_THE_KEY = {
+    "run_command": {"description"},
+    "run_swarm": {"worker_mode", "reasoning_effort", "acceptance_criteria", "prior_findings"},
+    "run_implement": {"reasoning_effort"},
+    "run_parallel": {"reasoning_effort", "acceptance_criteria"},
+    "run_flow": {"goal"},
+    "flow_control": {"reason"},
+}
+
+
+def _sample(name, schema, n):
+    if schema.get("enum"):
+        return schema["enum"][n % len(schema["enum"])]
+    kind = schema.get("type")
+    if kind in ("integer", "number"):
+        return 2 + n
+    if kind == "boolean":
+        return bool(n)
+    if kind == "array":
+        return [_sample(name, schema.get("items") or {}, n)]
+    if kind == "object":
+        fields = schema.get("properties") or {"field": {}}
+        return {key: _sample(key, value, n) for key, value in fields.items()}
+    return f"{name}{n}"
+
+
+def test_each_argument_of_each_tool_makes_another_call():
+    from harness.pilot import PilotError, _tool_name_to_action, build_tools_schema
+
+    def key(name, arguments):
+        try:
+            act = _tool_name_to_action(name, arguments)
+        except PilotError:  # Two arguments that exclude each other.
+            return None
+        return normalize_action_args(act.kind, act)
+
+    ignored = {}
+    for tool in build_tools_schema(include_search_tools=True):
+        name, schema = tool["function"]["name"], tool["function"]["parameters"]
+        fields = schema.get("properties") or {}
+        needed = {field: _sample(field, fields[field], 0) for field in schema.get("required") or []}
+        every = {field: _sample(field, value, 0) for field, value in fields.items()}
+        for field, value in fields.items():
+            pairs = [[key(name, {**base, field: _sample(field, value, n)}) for n in (0, 1)] for base in (needed, every)]
+            pairs = [pair for pair in pairs if None not in pair]
+            assert pairs, (name, field)
+            if all(one == two for one, two in pairs):
+                ignored.setdefault(name, set()).add(field)
+    assert ignored == _NOT_IN_THE_KEY
+
+
+def test_a_command_can_run_again_with_more_time():
+    from harness.pilot import PilotAction
+
+    state = TurnGuardState()
+    first = PilotAction(kind="run_command", command="make", timeout_s=5)
+    record_action_execution(state, "run_command", first)
+    assert check_loop_guard(state, "run_command", first).suppress
+    assert not check_loop_guard(state, "run_command", PilotAction(kind="run_command", command="make", timeout_s=60)).suppress
+    assert not check_loop_guard(state, "run_command", PilotAction(kind="run_command", command="make", background=True)).suppress

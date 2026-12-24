@@ -1151,6 +1151,10 @@ def normalize_action_args(kind: str, act: Any) -> str:
     elif kind == "run_command":
         # Exact text: spaces inside quotes make another command.
         payload["command"] = str(getattr(act, "command", "") or "").strip()
+        # More time, or a start in the background, is another call.
+        for field in ("timeout_s", "background"):
+            if getattr(act, field, None):
+                payload[field] = int(getattr(act, field))
     elif kind == "run_command_batch":
         # Fingerprint commands — never put raw shell text into the guard key.
         try:

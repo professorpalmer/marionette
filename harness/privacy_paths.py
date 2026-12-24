@@ -267,9 +267,9 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
         if skip_entry:
             continue
         if not re.match(r"\d+\t", line) and any(
-            closed(re.sub(r":\d+$", "", quoted or word.rstrip(",;.")))
+            closed(re.sub(r"(:\d+){0,2}:?$", "", quoted or word.rstrip(",;.")))
             for quoted, word in _NAMED_PATH.findall(line)
-            if quoted or "/" in word or re.search(r":\d+$", word)
+            if quoted or "/" in word or re.search(r":\d+:?$", word)
         ):
             continue
         kept.append(line)

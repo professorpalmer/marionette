@@ -348,3 +348,9 @@ def test_text_of_a_closed_entry_is_not_a_new_entry(body):
     text = f"\nconstant    closedOne\n  secrets/a.ts:1\n  {body}\n\nfunction    openOne\n  src/b.ts:3\n  ()"
     shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
     assert "SECRET" not in shown and shown.endswith("function    openOne\n  src/b.ts:3\n  ()")
+
+
+@pytest.mark.parametrize("line", ["1. key (keys/x.pem:3:5)", "error in keys/x.pem: bad key", "x.pem:3: bad key"])
+def test_each_form_of_a_closed_path_is_dropped(line):
+    shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
+    assert shown == "open line"
