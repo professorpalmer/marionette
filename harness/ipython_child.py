@@ -93,13 +93,18 @@ class _Runner:
 
     def _run_stdlib(self, source, stderr):
         exec_src, eval_src = _split_last_expression(source)
+
+        def compiled(text, mode):
+            # dont_inherit: the __future__ import of this file is not for the cell.
+            return compile(text, "<run_ipython>", mode, dont_inherit=True)
+
         try:
             if eval_src is None:
-                exec(compile(source, "<run_ipython>", "exec"), self.ns)
+                exec(compiled(source, "exec"), self.ns)
                 return True, "", ""
             if exec_src.strip():
-                exec(compile(exec_src, "<run_ipython>", "exec"), self.ns)
-            value = eval(compile(eval_src, "<run_ipython>", "eval"), self.ns)
+                exec(compiled(exec_src, "exec"), self.ns)
+            value = eval(compiled(eval_src, "eval"), self.ns)
             if value is None:
                 return True, "", ""
             self.ns["_"] = value
@@ -172,8 +177,9 @@ def main():
             interrupts.running = False
         cap = int(request.get("cap") or 0)
         if cap:
-            reply["output"] = reply["output"][: cap * 2]
-            reply["error"] = reply["error"][: cap * 2]
+            for key in ("output", "error"):
+                reply[key + "_cut"] = max(0, len(reply[key]) - cap * 2)
+                reply[key] = reply[key][: cap * 2]
         reply["id"] = request.get("id")
         replies.write(json.dumps(reply) + "\n")
         replies.flush()

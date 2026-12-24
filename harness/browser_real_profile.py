@@ -304,6 +304,21 @@ def _chmod_owner_only(path: Path) -> None:
         pass
 
 
+def _copy_local_state(src_file: Path, dst_file: Path) -> None:
+    """Copy ``Local State``, with ``Default`` as the profile to open.
+
+    The copy holds the last-used profile under that name only.
+    """
+    shutil.copy2(str(src_file), str(dst_file))
+    try:
+        state = json.loads(dst_file.read_text(encoding="utf-8"))
+        state.setdefault("profile", {}).update(
+            last_used="Default", last_active_profiles=["Default"])
+    except (ValueError, AttributeError):
+        return  # Damaged: there is no profile name to correct.
+    dst_file.write_text(json.dumps(state), encoding="utf-8")
+
+
 def snapshot_real_profile(
     browser: str = "chrome",
     src: Optional[Path] = None,
@@ -334,6 +349,7 @@ def snapshot_real_profile(
         return None, locked
 
     copy_dir = real_profile_copy_dir(browser)
+    part_profile = copy_dir / "Default.part"
     try:
         copy_dir.mkdir(parents=True, exist_ok=True)
         parent = copy_dir.parent
@@ -342,23 +358,26 @@ def snapshot_real_profile(
 
         local_state = src_path / "Local State"
         if local_state.is_file():
-            shutil.copy2(str(local_state), str(copy_dir / "Local State"))
+            _copy_local_state(local_state, copy_dir / "Local State")
 
         marker = copy_dir / _SNAPSHOT_DONE_MARKER
-        if not marker.is_file():
+        has_copy = marker.is_file()
+        dst_default = dst_profile = copy_dir / "Default"
+        if not has_copy or marker.read_text(encoding="utf-8", errors="replace") != last_used:
+            # Built beside the copy of another profile: a failure keeps that one whole.
+            dst_profile = part_profile
             src_profile = src_path / last_used
-            dst_default = copy_dir / "Default"
             if not src_profile.is_dir():
                 return None, (
                     "profile directory for %r was not found (%s). Launch that "
                     "browser at least once, or turn off Use my Chrome login."
                     % (browser, src_profile)
                 )
-            shutil.rmtree(str(dst_default), ignore_errors=True)
+            shutil.rmtree(str(dst_profile), ignore_errors=True)
             try:
                 shutil.copytree(
                     str(src_profile),
-                    str(dst_default),
+                    str(dst_profile),
                     symlinks=False,
                     ignore=shutil.ignore_patterns(*_COPYTREE_IGNORES),
                     dirs_exist_ok=True,
@@ -368,21 +387,20 @@ def snapshot_real_profile(
                 # ignore_dangling_symlinks would also skip a good relative link.
                 pass
 
-        dst_default = copy_dir / "Default"
         for rel in _AUTH_DB_RELS:
             src_file = src_path / last_used / rel
             if not src_file.is_file():
                 continue
-            copy_error = _copy_auth_db(src_file, dst_default / rel)
+            copy_error = _copy_auth_db(src_file, dst_profile / rel)
             if copy_error is not None:
-                if marker.is_file() and dst_default.is_dir():
+                if has_copy and dst_default.is_dir():
                     return str(copy_dir), None
                 return None, copy_error
         for rel in _AUTH_PLAIN_RELS:
             src_file = src_path / last_used / rel
             if not src_file.is_file():
                 continue
-            dest = dst_default / rel
+            dest = dst_profile / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(str(src_file), str(dest))
@@ -392,6 +410,11 @@ def snapshot_real_profile(
                     "the browser and retry, or turn off Use my Chrome login."
                     % browser
                 )
+
+        if dst_profile != dst_default:
+            _unlink_quietly(marker)
+            shutil.rmtree(str(dst_default), ignore_errors=True)
+            os.replace(dst_profile, dst_default)
 
         for leftover in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
             try:
@@ -406,6 +429,8 @@ def snapshot_real_profile(
             copy_dir,
             e,
         )
+    finally:
+        shutil.rmtree(str(part_profile), ignore_errors=True)
     return str(copy_dir), None
 
 

@@ -21,6 +21,7 @@ from .session_files import read_json, sealed_data_path, sealed_owner, write_json
 BINDINGS_FILENAME = "session_repl_bindings.json"
 MAX_KERNEL_BINDINGS = 32
 OFFLOAD_OUTPUT_CHARS = 4096
+MAX_SHOWN_CHARS = 12000
 _SAFE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,47}$")
 _SEAL_PURPOSE = "repl_bindings"
 # All plain sessions share one file, so a change must see the last one.
@@ -79,6 +80,20 @@ class SessionReplStore:
             raise SessionReplError("session repl store has no state_dir")
         write_json(self.path, data, self.session_id, _SEAL_PURPOSE)
 
+    @staticmethod
+    def _refuse_over_cap(data: Dict[str, dict], name: str) -> None:
+        if name not in data and len(data) >= MAX_KERNEL_BINDINGS:
+            raise SessionReplError(
+                f"kernel binding cap reached ({MAX_KERNEL_BINDINGS} max)"
+            )
+
+    def check_room(self, name: str) -> None:
+        """Raise now what ``register`` would raise for ``name``."""
+        if not self.path:
+            raise SessionReplError("session repl store has no state_dir")
+        with _STORE_LOCK:
+            self._refuse_over_cap(self._load(), name)
+
     def register(
         self,
         name: str,
@@ -90,11 +105,7 @@ class SessionReplStore:
         cleaned = _validate_name(name)
         with _STORE_LOCK:
             data = self._load()
-            replacing = cleaned in data
-            if not replacing and len(data) >= MAX_KERNEL_BINDINGS:
-                raise SessionReplError(
-                    f"kernel binding cap reached ({MAX_KERNEL_BINDINGS} max)"
-                )
+            self._refuse_over_cap(data, cleaned)
             data[cleaned] = {
                 "kind": kind,
                 "char_estimate": int(char_estimate),
@@ -166,15 +177,16 @@ def bind_text(session: Any, name: str, text: str) -> str:
     """Store large text in the kernel namespace under ``name``."""
     cleaned = _validate_name(name)
     payload = "" if text is None else str(text)
+    store = _get_store(session)
+    # Before the kernel gets the text: no list would show it after a refusal.
+    store.check_room(cleaned)
     kernel = get_or_create_kernel(session)
     # repr, not JSON: JSON writes an emoji as two halves, and Python reads two.
     code = f"{cleaned} = {payload!r}\n{_BOUND}.update({{{cleaned!r}: True}})"
     result = kernel.execute(code)
     if not result.ok:
         raise SessionReplError(result.error or "kernel bind failed")
-    _get_store(session).register(
-        cleaned, kind="text", char_estimate=len(payload)
-    )
+    store.register(cleaned, kind="text", char_estimate=len(payload))
     return cleaned
 
 
@@ -222,17 +234,13 @@ def list_bindings(session: Any) -> List[dict]:
 def serialize_bindings(session: Any, names: Optional[List[str]] = None) -> str:
     """On-demand serialization of kernel bindings for prompt injection."""
     store = _get_store(session)
-    available = {n for n, _ in store.list_meta()}
-    if names:
-        targets = []
-        for raw in names:
-            cleaned = (raw or "").strip()
-            if cleaned and cleaned in available:
-                targets.append(cleaned)
-    else:
-        targets = sorted(available)
-    if not targets:
+    available = [n for n, _ in store.list_meta()]
+    if not available:
         return "(kernel bindings empty)"
+    wanted = [n for n in ((raw or "").strip() for raw in names or ()) if n] or available
+    targets = [n for n in wanted if n in available]
+    if not targets:
+        return f"(not bound: {', '.join(wanted)}. Bound names: {', '.join(available)})"
     kernel = get_or_create_kernel(session)
     lines = []
     for name in targets:
@@ -240,9 +248,9 @@ def serialize_bindings(session: Any, names: Optional[List[str]] = None) -> str:
         # ``if`` keeps the count that write returns out of the output and ``_``.
         code = (
             f"if __import__('sys').stdout.write(__import__('pprint').pformat("
-            f"{_VARS}.get({name!r}, '<missing>'), width=120)[:12000]): pass"
+            f"{_VARS}.get({name!r}, '<missing>'), width=120)): pass"
         )
-        result = kernel.execute(code)
+        result = kernel.execute(code, output_cap=MAX_SHOWN_CHARS)
         body = (result.output or result.error or "").strip() or "<empty>"
         lines.append(f"## {name}\n{body}")
     return "\n\n".join(lines)
@@ -275,8 +283,9 @@ def clear_bindings(session: Any, name: str = "") -> int:
     if name:
         cleaned = _validate_name(name)
         kernel = get_or_create_kernel(session)
+        # A variable that no binding made belongs to the user and stays.
         kernel.execute(
-            f"({_VARS}.pop({cleaned!r}, None), {_BOUND}.pop({cleaned!r}, None), None)[2]")
+            f"({_BOUND}.pop({cleaned!r}, None) and {_VARS}.pop({cleaned!r}, None), None)[1]")
         return 1 if store.remove(cleaned) else 0
     kernel = get_or_create_kernel(session)
     kernel.execute(

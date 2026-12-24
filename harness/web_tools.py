@@ -210,22 +210,26 @@ def github_fetch_candidates(url: str) -> list[str]:
     The github.com HTML pages are almost entirely navigation chrome, so fetching
     them for their text yields noise and blows the truncation budget. The raw
     host returns the actual file, which is what a fetch of a repo/file wants.
+    Another page (an issue, a pull request, a subfolder) has no raw file.
     Returns an ordered list to try; the original URL is always the last fallback.
     """
-    match = re.match(r"https?://github\.com/([^/]+)/([^/]+)(/.*)?$", url)
+    match = re.match(r"https?://github\.com/([^/?#]+)/([^/?#]+)(.*)$", url)
     if not match:
         return [url]
     owner, repo = match.group(1), match.group(2)
     if repo.endswith(".git"):
         repo = repo[: -len(".git")]
-    rest = (match.group(3) or "").rstrip("/")
+    rest = match.group(3).rstrip("/")
 
     file_match = re.match(r"/(?:blob|raw)/([^/]+)/(.+)$", rest)
     if file_match:
         ref, path = file_match.group(1), file_match.group(2)
         return [f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}", url]
 
-    tree_match = re.match(r"/tree/([^/]+)/?$", rest)
+    page = re.split(r"[?#]", rest)[0].rstrip("/")  # "/?tab=readme" is the repo too.
+    tree_match = re.match(r"/tree/([^/]+)$", page)
+    if page and not tree_match:
+        return [url]
     refs = [tree_match.group(1)] if tree_match else ["main", "master"]
     candidates = [
         f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/README.md" for ref in refs
@@ -282,15 +286,17 @@ class DDGParser(html.parser.HTMLParser):
                 break
 
     def handle_endtag(self, tag):
-        if self.stack:
-            self.stack.pop()
+        # A void tag such as <br> has no end tag: it goes with its parent.
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                return
 
     def get_results(self):
-        if self.current_result and self.current_result not in self.results:
-            self.results.append(self.current_result)
-        
+        last = [self.current_result] if self.current_result else []
+
         final_results = []
-        for r in self.results:
+        for r in self.results + last:
             title = "".join(r.get("_title_chunks", [])).strip()
             snippet = "".join(r.get("_snippet_chunks", [])).strip()
             if title or r.get("url"):
@@ -397,7 +403,7 @@ def _fetch_one(url: str, timeout: int) -> str:
     with _safe_urlopen(req, timeout, pinned_ip=pinned_ip) as response:
         content_type = response.headers.get("Content-Type", "").lower()
 
-        if "application/pdf" in content_type or url.lower().split("?")[0].endswith(".pdf"):
+        if "application/pdf" in content_type or urllib.parse.urlsplit(url).path.lower().endswith(".pdf"):
             # Cap the read to WEB_FETCH_MAX_BYTES to prevent memory exhaustion.
             pdf_data = response.read(WEB_FETCH_MAX_BYTES + 1)
             if len(pdf_data) > WEB_FETCH_MAX_BYTES:
@@ -496,21 +502,17 @@ def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
 
         reader = pypdf.PdfReader(path_or_url)
         text_parts = []
-        total_chars = 0
-        is_truncated = False
-        for i, page in enumerate(reader.pages):
+        total_chars = -1  # The first page has no newline before it.
+        for page in reader.pages:
             page_text = page.extract_text() or ""
-            if total_chars + len(page_text) > 12000:
-                allowed_len = 12000 - total_chars
-                text_parts.append(page_text[:allowed_len])
-                is_truncated = True
-                break
             text_parts.append(page_text)
-            total_chars += len(page_text)
-        
+            total_chars += 1 + len(page_text)
+            if total_chars > 12000:
+                break
+
         extracted = "\n".join(text_parts)
-        if is_truncated:
-            extracted += "\n\n... (PDF content truncated to 12000 characters) ..."
+        if total_chars > 12000:
+            extracted = extracted[:12000] + "\n\n... (PDF content truncated to 12000 characters) ..."
         return replace_lone_surrogates(extracted)
     except Exception as e:
         return f"Error extracting PDF: {e}"

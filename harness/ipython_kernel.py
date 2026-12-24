@@ -67,19 +67,19 @@ class KernelResult:
     timed_out: bool = False
 
 
-def _clamp(text: str, cap: int = DEFAULT_OUTPUT_CAP) -> str:
-    if not text:
-        return ""
-    if len(text) <= cap:
+def _clamp(text: str, cap: int, already_cut: int) -> str:
+    """*already_cut* is the count of chars that the child removed from the end."""
+    omitted = max(0, len(text) - cap) + already_cut
+    if not omitted:
         return text
-    omitted = len(text) - cap
     return text[:cap] + f"\n… [truncated {omitted} chars]"
 
 
 def _reply_text(reply: dict, key: str, cap: int) -> str:
     from .secret_vault import mask_secret_values
 
-    return _clamp(mask_secret_values(replace_lone_surrogates(str(reply.get(key) or ""))), cap)
+    text = mask_secret_values(replace_lone_surrogates(str(reply.get(key) or "")))
+    return _clamp(text, cap, int(reply.get(key + "_cut") or 0))
 
 
 def _end_child(proc: "subprocess.Popen[str]") -> None:
@@ -248,6 +248,9 @@ class PersistentPythonKernel:
                 ok=False, output=_reply_text(reply, "output", cap),
                 error="interrupted", backend=self._backend,
             )
+        return self._finished(reply, cap)
+
+    def _finished(self, reply: dict, cap: int) -> KernelResult:
         return KernelResult(
             ok=bool(reply.get("ok")),
             output=_reply_text(reply, "output", cap),
@@ -278,6 +281,9 @@ class PersistentPythonKernel:
                 backend=self._backend, timed_out=not stopped,
             )
         self._has_state = True
+        if not reply.get("interrupted"):
+            # The cell ended just at the limit, or it handled the interrupt.
+            return self._finished(reply, cap)
         return KernelResult(
             ok=False, output=_reply_text(reply, "output", cap),
             error=(

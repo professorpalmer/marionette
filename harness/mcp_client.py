@@ -542,7 +542,7 @@ class StdioMcpClient:
             self._pending.pop(rid, None)
         if isinstance(msg, BaseException):
             raise msg if isinstance(msg, McpError) else McpError(str(msg))
-        if "error" in msg:
+        if msg.get("error") is not None:
             raise remote_error(method, msg["error"])
         result = msg.get("result")
         return replace_lone_surrogates_in_json(result) if isinstance(result, dict) else {}

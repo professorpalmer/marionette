@@ -358,6 +358,7 @@ def normalize_url_for_request(url: str) -> str:
         return url
     try:
         parsed = urllib.parse.urlsplit(url.strip())
+        port_number = parsed.port
     except ValueError:
         return url
 
@@ -370,7 +371,7 @@ def normalize_url_for_request(url: str) -> str:
             encoded_host = host
         if ":" in encoded_host:
             encoded_host = f"[{encoded_host}]"
-        port = f":{parsed.port}" if parsed.port else ""
+        port = f":{port_number}" if port_number is not None else ""
         netloc = f"{encoded_host}{port}"
 
     path = urllib.parse.quote(parsed.path, safe="/%:@!$&'()*+,;=~-._")
@@ -416,17 +417,22 @@ def redact_userinfo(text: object) -> str:
 
 
 def _redact_unparsed(url: str) -> str:
+    # An "@" in the query is not of a user. One after a "/" can be: a damaged
+    # address can have a "/" in its password.
+    url = re.sub(r"(:/+)[^\s?#]*@", r"\1" + _REDACTED + "@", url)
+
     def param(match):
         secret = _SENSITIVE_PARAM_RE.search(match.group(1))
         return match.group(1) + (_REDACTED if secret else match.group(2))
 
-    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, redact_userinfo(url))
+    return re.sub(r"([?&][^=&#]*=)([^&#]*)", param, url)
 
 
 def sanitize_url_for_display(url: str) -> str:
     """Return a URL safe to echo in transcripts and action results.
 
-    Redacts URL userinfo passwords and sensitive query parameter values.
+    Redacts URL userinfo passwords, a user name with no password (it can be a
+    token) and sensitive query parameter values.
     Does not alter the URL used for fetching — display only.
     """
     if not url or not isinstance(url, str):
@@ -439,9 +445,8 @@ def sanitize_url_for_display(url: str) -> str:
     netloc = parsed.netloc
     if "@" in netloc:
         userinfo, hostport = netloc.rsplit("@", 1)
-        if ":" in userinfo:
-            user, _password = userinfo.split(":", 1)
-            userinfo = f"{user}:{_REDACTED}"
+        user, _, password = userinfo.partition(":")
+        userinfo = f"{user}:{_REDACTED}" if password else _REDACTED
         netloc = f"{userinfo}@{hostport}"
 
     without_secrets = urllib.parse.urlunsplit(
