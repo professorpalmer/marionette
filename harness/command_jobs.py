@@ -22,6 +22,7 @@ import threading
 from typing import Any, Dict, Optional
 
 from harness.api.redaction import redact_secret_text
+from harness.context_budget import hidden_error_lines
 from harness.job_scoping import ACCOUNTING_SCOPE_MARIONETTE
 
 COMMAND_TERMINAL_STATES = frozenset({
@@ -961,10 +962,17 @@ def spill_oversized_command_output(
     return meta
 
 
+def _hidden_errors(text: str, kept: int) -> str:
+    """Error lines between the first and the last ``kept`` characters, as a block."""
+    errors = hidden_error_lines(text, kept, len(text) - kept)
+    return f"{errors}\n...\n" if errors else ""
+
+
 def _bounded_preview(text: str) -> str:
     if len(text) <= 8192:
         return text[:4096]
-    return text[:2048] + "\n...\n" + text[-2048:]
+    errors = _hidden_errors(text, 2048)
+    return text[:2048] + "\n...\n" + errors + text[-2048:]
 
 
 def _bound_or_spill_output(
@@ -983,7 +991,8 @@ def _bound_or_spill_output(
     head = text[:4096]
     tail = text[-4096:]
     return (
-        f"{head}\n\n... (middle omitted; {len(text):,} chars, no spill) ...\n\n{tail}",
+        f"{head}\n\n... (middle omitted; {len(text):,} chars, no spill) ...\n\n"
+        f"{_hidden_errors(text, 4096)}{tail}",
         meta,
     )
 

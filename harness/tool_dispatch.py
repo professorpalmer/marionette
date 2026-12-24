@@ -883,7 +883,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     if len(text) <= _FOREGROUND_OUTPUT_CAP:
         return text, {}
 
-    from .command_jobs import spill_oversized_command_output
+    from .command_jobs import _hidden_errors, spill_oversized_command_output
 
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
     meta = spill_oversized_command_output(session, f"cmd-{digest}-stdout", text)
@@ -893,7 +893,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
         "output_spilled": bool(spill_uri or meta.get("spill_path")),
     }
     head = text[:4096]
-    tail = text[-4096:]
+    tail = _hidden_errors(text, 4096) + text[-4096:]
     if spill_uri:
         recovery["spill_uri"] = spill_uri
         capped = (
