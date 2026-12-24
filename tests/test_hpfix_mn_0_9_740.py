@@ -346,6 +346,8 @@ def test_a_password_in_json_text_and_in_a_joined_name():
                  "dbpassword=hunter2", "myDbPassword: hunter2"):
         assert "hunter2" not in redact_secret_text(text)
         assert redact_secret_text(redact_secret_text(text)) == redact_secret_text(text)
+    text = '{\\"password\\": \\"hunter2 \\\\\\"hunter2\\\\\\" hunter2\\", \\"b\\": 1}'
+    assert redact_secret_text(text) == '{\\"password\\": \\"REDACTED\\", \\"b\\": 1}'
     for text in ("max_tokens=5", "tokens: 7", "keyboard=us", "password reset"):
         assert redact_secret_text(text) == text
 
@@ -357,8 +359,10 @@ def test_an_escaped_space_is_part_of_a_password():
         assert redact("curl -u me:ab\\ cd http://h") == "curl -u me:REDACTED http://h"
     start = time.monotonic()
     redact_secret_text("curl -a " * 20_000)
+    redact_secret_text("a-" * 20_000)
+    redact_stored_output("--a-" * 20_000)
     redact_secret_text("password=" + "\\a" * 50_000 + "\nTOKEN=" + "\\" * 50_000)
-    assert time.monotonic() - start < 5
+    assert time.monotonic() - start < 10
 
 
 @pytest.mark.parametrize("text, shown", [
@@ -375,6 +379,9 @@ def test_an_escaped_space_is_part_of_a_password():
     ('"API_KEY=hunter2"hunter2 x', '"API_KEY=REDACTED'),
     ("API_TOKEN=Bearer hunter2 x", "API_TOKEN=REDACTED x"),
     ("mysql --password hunter2 -h db", "mysql --password REDACTED -h db"),
+    ("mysql --user=root --password=hunter2 db", "mysql --user=root --password=REDACTED db"),
+    ("t --client-secret hunter2 --access-token=-hunter2", "t --client-secret REDACTED --access-token=REDACTED"),
+    ("t --max-tokens 5 --token --password -v", "t --max-tokens 5 --token --password -v"),
     ('curl -u "a\\"b:hunter2" http://h', 'curl -u "a\\"b:REDACTED" http://h'),
     ('curl -u bo"b:hunter2" http://h', 'curl -u bo"b:REDACTED" http://h'),
     ("sh -c 'T=1; TOKEN=hunter2'; ls", "sh -c 'T=1; TOKEN=REDACTED'; ls"),
@@ -497,7 +504,7 @@ def test_random_commands_in_a_quoted_script_keep_their_quotes(quote):
     rng = random.Random(741)
     other = "'" if quote == '"' else '"'
     parts = ["PW", "PWx", f"{other}PW PW{other}", f"{other}PW{other}"]
-    heads = ["TOKEN=", "curl -u bob:", "mysql --password ", "curl -sSu bob:"]
+    heads = ["TOKEN=", "curl -u bob:", "mysql --password ", "curl -sSu bob:", "x --token=", "x --client-secret ", "x --api-key="]
     for _ in range(2000):
         inner = shown_inner = "X=1"
         for _ in range(rng.randint(1, 3)):

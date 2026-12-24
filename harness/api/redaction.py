@@ -31,15 +31,20 @@ _KV_WORD = _KV_PART + "+"
 _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     # "dbpassword" needs no separator. JSON inside a JSON string escapes its quotes.
-    r"(?i)(\b(?:[\w.-]*?(?=password|passwd)|(?:[\w.-]*?[_.-])?)(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
+    # The length limits keep a long "a-a-a-..." line from quadratic time.
+    r"(?i)(\b(?:[\w.-]{0,200}?(?=password|passwd)|(?:[\w.-]{0,200}?[_.-])?)(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)(?:\\*[\"'])?[ \t]*[=:][ \t]*)"
     r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#<>]|\s|$|[\"'](?:[\s,)}\];|&]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
-    r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
+    # A string in escaped quotes ends at the same escaped quote.
+    r"(?:(?P<escaped>\\+[\"'])[^\r\n]*?(?<!\\)(?P=escaped)|(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
 
 
 def _redact_kv(match: "re.Match[str]", value: str) -> str:
+    escaped = re.fullmatch(r"(\\+[\"'])[^\r\n]*\1", value)
+    if escaped:
+        return match.group(1) + escaped.group(1) + _REDACTED + escaped.group(1)
     closed = _KV_CLOSED.fullmatch(value)
     return match.group(1) + (value[0] + _REDACTED + value[0] if closed else _REDACTED)
 
@@ -117,7 +122,10 @@ _SECRET_ENV_ASSIGN_RE = re.compile(
     "(?<=')(" + _ENV_NAME + ")(" + _IN_SQ + ')|(?<=")(' + _ENV_NAME + ")(" + _IN_DQ
     + r")|\b(" + _ENV_NAME + r")((?:(?i:bearer|basic|token)[ \t]+)?" + _KV_WORD + ")"
 )
-_SECRET_FLAG_RE = re.compile(r"(?i)((?<![\w-])--?(?:password|passwd|token|api-key|secret)[ \t]+)((?!-)" + _KV_WORD + ")")
+_SECRET_FLAG_RE = re.compile(
+    r"(?i)((?<![\w-])--?(?:[\w-]*-)?(?:password|passwd|passphrase|token|api[_-]?key|access[_-]?key|secret[_-]?key|secret)"
+    r"(?:=|[ \t]+(?!-)))(" + _KV_WORD + ")"
+)
 # A header in shell quotes ends at that quote. Any other one ends with its line.
 _COOKIE_RE = re.compile(
     r"(?i)((?<=')(?:set-)?cookie:)[^'\r\n]*|((?<=\")(?:set-)?cookie:)(?:\\[^\r\n]|[^\"\\\r\n])*"
@@ -140,7 +148,7 @@ _QUOTED_HEADER_RE = re.compile(
     + r"|(authorization:[ \t]*)(?:digest|negotiate|ntlm|oauth|hawk|aws4-hmac-sha256)[ \t][^\r\n]*"
 )
 # The last "@" of the authority ends the password ("p@ss" is one password).
-_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]*:)([^/\s?#]+)(@)")
+_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]{0,40}://[^/\s:@]*:)([^/\s?#]+)(@)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")
 _HTTP_AUTH_STATUS_RE = re.compile(
     r"(?ix)(?:\bHTTP\s+|\bstatus\s*[:=]\s*)(?P<status>401|403)\b"
