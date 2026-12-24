@@ -36,7 +36,7 @@ def _http_json(
     data: Any = None,
     form: Optional[Dict[str, str]] = None,
     timeout: float = 20.0,
-) -> tuple[int, Any]:
+) -> tuple[int, Dict[str, Any]]:
     headers = {"Accept": "application/json", "User-Agent": "marionette-oauth/1"}
     body = None
     if form is not None:
@@ -54,6 +54,8 @@ def _http_json(
     try:
         payload = json.loads(raw) if raw.strip() else {}
     except Exception:
+        payload = None
+    if not isinstance(payload, dict):
         payload = {"error": raw[:300]}
     return status, payload
 
@@ -137,19 +139,15 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             "verification_uri": CODEX_DEVICE_URL,
         }
     if status != 200:
-        detail = ""
-        if isinstance(payload, dict):
-            detail = str(
-                payload.get("error_description")
-                or payload.get("detail")
-                or payload.get("message")
-                or payload.get("error")
-                or payload
-            )[:400]
-        err = f"Device auth poll failed (HTTP {status})"
-        if detail:
-            err = f"{err}: {detail}"
-        low = (detail or "").lower()
+        detail = str(
+            payload.get("error_description")
+            or payload.get("detail")
+            or payload.get("message")
+            or payload.get("error")
+            or payload
+        )[:400]
+        err = f"Device auth poll failed (HTTP {status}): {detail}"
+        low = detail.lower()
         if any(
             s in low
             for s in (
@@ -170,8 +168,6 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             _pending.pop(session_id, None)
         return {"status": "error", "error": err, "provider": "openai-codex", "retryable": True}
 
-    if not isinstance(payload, dict):
-        payload = {}
     authorization_code = str(payload.get("authorization_code") or "")
     code_verifier = str(payload.get("code_verifier") or "")
     if not authorization_code or not code_verifier:
@@ -194,7 +190,7 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             "code_verifier": code_verifier,
         },
     )
-    if tok_status != 200 or not isinstance(tok, dict) or not tok.get("access_token"):
+    if tok_status != 200 or not tok.get("access_token"):
         # An odd 200 reply can hold a token, so the error does not show it.
         detail = "no access_token in the reply" if tok_status == 200 else tok
         err = f"Token exchange failed (HTTP {tok_status}): {detail}"

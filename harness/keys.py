@@ -387,6 +387,10 @@ def set_bedrock_credentials(fields: dict) -> dict:
         _write_keys(keys)
     else:
         _delete_stored_key("bedrock")
+    # A value that the user replaced or cleared must not come back.
+    for field, val in fields.items():
+        if val is not None:
+            _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
     unmark_disconnected("bedrock")
     _apply_bedrock_to_env(cur)
     for field in cleared_config:
@@ -603,10 +607,13 @@ def set_provider_enabled(reach: str, enabled: bool) -> None:
         unmark_disconnected(reach)
         if reach == "bedrock":
             creds = _normalize_bedrock_creds(_read_keys().get(reach))
-            if creds:
+            if _bedrock_secret_fields_usable(creds):
                 _apply_bedrock_to_env(creds)
             else:
+                # The key is from the shell. The file can still name the region.
                 _restore_cached_env(reach)
+                config = {f: creds[f] for f in BEDROCK_CONFIG_FIELDS if f in creds}
+                _apply_bedrock_to_env(config, clear_absent_secrets=False)
         elif hydrate_reach_key(reach):
             if reach == "zai":
                 try:
@@ -913,7 +920,9 @@ def load_api_keys_on_startup(reach: str):
         if _envvar:
             try:
                 with open(_keyfile, encoding="utf-8", errors="replace") as _kf:
-                    os.environ[_envvar] = _live_key = _kf.read().strip()
+                    _text = _kf.read().strip()
+                if _text and not is_placeholder_credential(_text):
+                    os.environ[_envvar] = _live_key = _text
             except Exception as exc:
                 record_key_bootstrap_issue("load_keyfile", exc)
     # Fold pre-state-dir keys into the canonical file before anything reads it,
@@ -945,7 +954,7 @@ def load_api_keys_on_startup(reach: str):
             if env_var:
                 os.environ[env_var] = value
     # The key file names the live key, so it wins over a stored key.
-    if _live_key and not is_placeholder_credential(_live_key):
+    if _live_key:
         os.environ[_envvar] = _live_key
     if any(
         isinstance(value, str) and value.strip() and not is_placeholder_credential(value)

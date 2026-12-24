@@ -23,7 +23,7 @@ _lock = threading.RLock()
 _pending: Dict[str, Dict[str, Any]] = {}
 
 
-def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tuple[int, Any]:
+def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tuple[int, Dict[str, Any]]:
     body = urllib.parse.urlencode(form).encode("utf-8")
     req = urllib.request.Request(
         url,
@@ -37,15 +37,17 @@ def _http_form(url: str, form: Dict[str, str], *, timeout: float = 20.0) -> tupl
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        # An odd 200 reply can hold a token, so the error does not show it.
+        payload = {"error": "the reply is not a JSON object" if status == 200 else raw[:300]}
+    return status, payload
 
 
 def start_nous_device_login(*, label: str = "") -> Dict[str, Any]:
@@ -118,8 +120,6 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
             "device_code": device_code,
         },
     )
-    if not isinstance(payload, dict):
-        payload = {}
     if status == 200 and payload.get("access_token"):
         lifetime = lifetime_seconds(payload.get("expires_in"))
         expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None

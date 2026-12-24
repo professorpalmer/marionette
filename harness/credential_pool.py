@@ -227,6 +227,9 @@ def _short_message(message: str, now: float) -> str:
     stated = quota_reset_seconds(message, now=now)
     if stated is not None and quota_reset_seconds(short, now=now) != stated:
         return f"Resets in {int(stated)}s. {short}"
+    # A cut inside a word can make a reset: "resets in 5 m|onths".
+    while stated is None and quota_reset_seconds(short, now=now) is not None:
+        short = short.rsplit(None, 1)[0]
     return short
 
 
