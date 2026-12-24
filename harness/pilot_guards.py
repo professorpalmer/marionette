@@ -50,6 +50,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .command_hints import _GIT_VALUED_OPTIONS, _words as _program_words
 from .task_profile import is_conversational_followup
 
 # Defaults. ``_env_int_cap`` reads the HARNESS_* override at each use: the saved
@@ -172,16 +173,14 @@ _BARE_DIR_PROBE_RE = re.compile(
 
 # Local clipboard / handoff sinks — not codebase exploration. ``echo hello``
 # stays an exploration probe; ``echo … | pbcopy`` is a handoff.
-_CLIPBOARD_SINK_RE = re.compile(
-    r"(?:"
-    r"\bpbcopy\b|\bpbpaste\b|"
-    r"\bclip\.exe\b|(?:^|[\s|&;])clip(?:\s|$)|"
-    r"\bwl-copy\b|\bwl-paste\b|"
-    r"\bxclip\b|\bxsel\b|"
-    r"Set-Clipboard|Get-Clipboard"
-    r")",
-    re.IGNORECASE,
-)
+_CLIPBOARD_COMMANDS = frozenset({
+    "pbcopy", "pbpaste", "clip", "wl-copy", "wl-paste", "xclip", "xsel",
+    "set-clipboard", "get-clipboard",
+})
+# Their arguments can hold a command line.
+_SHELLS = frozenset({"sh", "bash", "zsh", "cmd", "powershell", "pwsh"})
+# The inside of `...` or $(...). A nested $( is found too.
+_SUBSTITUTION_RE = re.compile(r"`([^`]*)`|\$(?=\(([^()]*))")
 
 # Failed-before-start / kernel-unavailable markers. Tight on purpose: a
 # plumbing-only swarm is not kernel recovery (that stays on the thrash path).
@@ -1276,7 +1275,7 @@ def normalize_action_args(kind: str, act: Any) -> str:
 def _simple_commands(command: str) -> list[list[str]]:
     """The words of each simple command. Quoted text stays in its word."""
     commands: list[list[str]] = [[]]
-    for part in _SHELL_PART_RE.findall(command):
+    for part in _SHELL_PART_RE.findall(re.sub(r"\\\r?\n", "", command)):
         if part[0] in ";&|()\n":
             commands.append([])
         else:
@@ -1287,19 +1286,28 @@ def _simple_commands(command: str) -> list[list[str]]:
 def is_local_handoff_command(command: str) -> bool:
     """True for clipboard copy/paste — local I/O, not codebase exploration."""
     for words in _simple_commands(str(command or "")):
-        if _words_explore(words):
-            # Its words are patterns and paths. Only a substitution runs a command.
-            words = [w for w in words if w[0] != "'" and ("$(" in w or "`" in w)]
-        if _CLIPBOARD_SINK_RE.search(re.sub(r"[$`()\"]", " ", " ".join(words))):
+        # "pbpaste>a.txt" is the command pbpaste.
+        program, *args = _program_words(re.sub("[<>]", " ", " ".join(words))) or [""]
+        if program.lower() in _CLIPBOARD_COMMANDS:
+            return True
+        inner = [a or b for w in words if w[0] != "'" for a, b in _SUBSTITUTION_RE.findall(w)]
+        if program.lower() in _SHELLS:
+            inner += args
+        if any(is_local_handoff_command(text) for text in inner):
             return True
     return False
 
 
 def _leading_command_tokens(words: list[str]) -> list[str]:
-    """First argv tokens of a simple command (ignore env assigns)."""
+    """The name of a simple command and its first argument, for git its verb."""
     tokens: list[str] = []
+    is_value = False
     for raw in words:
-        if _ENV_ASSIGN_RE.match(raw):
+        if not tokens and _ENV_ASSIGN_RE.match(raw):
+            continue
+        raw = raw.replace('"', "").replace("'", "")
+        if tokens == ["git"] and (is_value or raw.startswith("-")):
+            is_value = not is_value and raw in _GIT_VALUED_OPTIONS
             continue
         name = raw.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
         if name.endswith(".exe"):

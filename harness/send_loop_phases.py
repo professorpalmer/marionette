@@ -1721,7 +1721,7 @@ def action_display_goal(act: PilotAction) -> Any:
         act_goal = sanitize_url_for_display(act.url) if act.url else act.url
     elif act.kind == "read_pdf":
         target = act.path or act.url
-        if target and str(target).startswith(("http://", "https://")):
+        if target and str(target).lower().startswith(("http://", "https://")):
             act_goal = sanitize_url_for_display(str(target))
         else:
             act_goal = target
@@ -1764,7 +1764,7 @@ def action_display_goal(act: PilotAction) -> Any:
         act_goal = act.arguments.get("question") or ""
     elif act.kind.startswith("browser_"):
         _b = act.arguments or {}
-        act_goal = _b.get("url") or _b.get("ref") or _b.get("direction") or act.kind
+        act_goal = sanitize_url_for_display(_b.get("url")) or _b.get("ref") or _b.get("direction") or act.kind
     return act_goal
 
 
