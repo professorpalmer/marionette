@@ -131,7 +131,17 @@ def _safe_context(context: Any) -> str:
         encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
     except Exception:
         encoded = "{}"
-    return encoded[:_MAX_CONTEXT]
+    if len(encoded) <= _MAX_CONTEXT:
+        return encoded
+    # Cut the texts and not the JSON, so that a hook can parse it.
+    fields = json.loads(encoded)
+    if isinstance(fields, dict):
+        for limit in range(_MAX_CONTEXT, 0, -512):
+            short = {k: v[:limit] if isinstance(v, str) else v for k, v in fields.items()}
+            encoded = json.dumps({**short, "truncated": True}, ensure_ascii=False, separators=(",", ":"))
+            if len(encoded) <= _MAX_CONTEXT:
+                return encoded
+    return '{"truncated":true}'
 
 
 def _environment(event: str, context_json: str) -> dict[str, str]:

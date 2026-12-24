@@ -69,7 +69,8 @@ def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]
     hid = (body.get("id") or "").strip()
     if not hid:
         return 400, {"error": "missing hook id"}
-    hooks = _hk.get_hooks()
+    # As save_hooks does: the reply shows the command that the file gets.
+    hooks = _hk._migrate_string_commands(_hk.get_hooks())
     hook = next((h for h in hooks if h.get("id") == hid), None)
     if not hook:
         return 404, {"error": "hook not found"}

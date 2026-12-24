@@ -32,7 +32,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
         for p in sorted(directory.glob("*.md"), key=lambda p: p.name):
             if p.is_file():
                 try:
-                    content = p.read_text(encoding="utf-8", errors="replace")
+                    content = p.read_text(encoding="utf-8-sig", errors="replace")
                 except Exception:
                     continue
                 
@@ -55,7 +55,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                     m = re.match(r"^(?:#\s*)*description:\s*(.*)$", first_line, re.IGNORECASE)
                     if m:
                         description = m.group(1).strip()
-                        if (description.startswith('"') and description.endswith('"')) or (description.startswith("'") and description.endswith("'")):
+                        if len(description) > 1 and description[0] == description[-1] and description[0] in "\"'":
                             description = description[1:-1].strip()
                         body_lines = lines[first_idx + 1:]
                         body = "\n".join(body_lines).strip()

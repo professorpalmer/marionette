@@ -298,8 +298,8 @@ class QualityGateRunner:
             )
 
         remaining = max(1.0, self.max_seconds - (now - self.state.started_at))
+        self.state.attempts += 1
         for cmd in self.cmds:
-            self.state.attempts += 1
             ok, output = run_shell_gate(
                 cwd, cmd, timeout=min(60.0, remaining), cancel_event=cancel_event)
             if not ok:
