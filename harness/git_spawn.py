@@ -9,6 +9,7 @@ look dirty. Never raises.
 from __future__ import annotations
 
 import os
+import subprocess
 from typing import Mapping, Optional, Tuple
 
 # git 2.54+ also runs hooks that config defines (``hook.<name>.command`` with
@@ -57,6 +58,41 @@ def git_spawn_env(base: Optional[Mapping[str, str]] = None) -> dict:
         return dict(os.environ if base is None else base)
     except Exception:
         return {}
+
+
+def local_filters_off(repo: str, timeout: float) -> Tuple[frozenset, dict]:
+    """``(names, env)``: the filter drivers that the config of ``repo`` defines,
+    and variables that turn them off for one git command.
+
+    A checkpoint must hold the bytes on disk, and a filter program changes
+    them (idea from DeepSeek a4a3f777e5, MIT). Filters of the user config, for
+    example Git LFS, stay on. The settings go in the environment because a
+    ``-c`` flag cannot carry a driver name with ``=`` in it.
+    """
+    res = subprocess.run(
+        ["git", *_GIT_EXTRA_ARGS, "config", "--show-scope", "-z",
+         "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"],
+        cwd=repo, capture_output=True, timeout=timeout,
+    )
+    fields = iter(res.stdout.split(b"\0"))
+    names = frozenset(
+        os.fsdecode(entry.split(b"\n", 1)[0])[len("filter."):].rpartition(".")[0]
+        for scope, entry in zip(fields, fields) if scope in (b"local", b"worktree")
+    )
+    if not names:
+        return names, {}
+    try:
+        count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    except ValueError:
+        count = 0
+    env = {}
+    for name in sorted(names):
+        for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
+            env[f"GIT_CONFIG_KEY_{count}"] = f"filter.{name}.{key}"
+            env[f"GIT_CONFIG_VALUE_{count}"] = value
+            count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
+    return names, env
 
 
 def git_extra_args() -> Tuple[str, ...]:

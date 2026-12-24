@@ -330,8 +330,9 @@ class CheckpointHunkTracker:
         repo = self._repo
         assert repo is not None
         try:
+            revisions = self._store._diff_revisions(baseline_id)
             diff_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", *GIT_DIFF_CONTENT_ARGS, baseline_id, "--", "."],
+                ["git", *git_extra_args(), "diff", *GIT_DIFF_CONTENT_ARGS, *revisions, "--", "."],
                 cwd=repo,
                 capture_output=True,
                 text=True,
@@ -377,7 +378,7 @@ class CheckpointHunkTracker:
         # Whole-file adds/removes not represented as hunks still surface via diff names.
         try:
             names_res = subprocess.run(
-                ["git", *git_extra_args(), "diff", "--name-status", baseline_id, "--", "."],
+                ["git", *git_extra_args(), "diff", "--name-status", *revisions, "--", "."],
                 cwd=repo,
                 capture_output=True,
                 text=True,
