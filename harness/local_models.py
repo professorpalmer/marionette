@@ -459,7 +459,7 @@ def _is_intlike(value: Any) -> bool:
     try:
         int(value)
         return True
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -1173,14 +1173,13 @@ def parse_sampling(raw: Any) -> dict:
         if integer_only:
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError("%s must be an integer" % key)
-            number = value
         else:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("%s must be a number" % key)
-            number = float(value)
-        if number > high or number < low or (number == low and not low_inclusive):
+        if value > high or value < low or (value == low and not low_inclusive):
             raise ValueError("%s is out of range" % key)
-        out[key] = value if integer_only else number
+        # After the range check: float() of a very large integer raises OverflowError.
+        out[key] = value if integer_only else float(value)
     return out
 
 
@@ -1210,6 +1209,8 @@ def parse_command(body: Any) -> dict:
             command["model_id"] = str(body.get("model_id") or "").strip()
     elif command_type == "remove":
         target = str(body.get("target") or "all").strip() or "all"
+        if target not in REMOVE_TARGETS:
+            raise ValueError("remove target must be model, runtime, or all")
         command["target"] = target
         command["endpoint_id"] = str(body.get("endpoint_id") or "").strip()
     elif command_type == "activate":
