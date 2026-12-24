@@ -202,6 +202,9 @@ class GeminiDriver:
         for k, v in schema.items():
             if k in ("$schema", "additionalProperties"):
                 continue
+            if k in ("default", "const", "enum", "example", "examples"):  # Values, not schemas.
+                new_schema[k] = v
+                continue
             if k == "properties" and isinstance(v, dict):  # The keys are names of arguments.
                 new_schema[k] = {name: self._sanitize_schema(item) for name, item in v.items()}
             elif isinstance(v, dict):

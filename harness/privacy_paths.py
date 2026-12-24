@@ -47,7 +47,7 @@ def normalize_pattern(value: object) -> str:
     The paths get the same spelling rule ("./.env" is ".env"), and a
     trailing slash names a directory ("secrets/" is "secrets/**").
     """
-    text = str(value or "").replace("\\", "/").strip()
+    text = value.replace("\\", "/").strip() if isinstance(value, str) else ""
     if not text or "\x00" in text:
         raise ValueError("forbidden pattern must be a nonempty path glob")
     directory = text.endswith("/")

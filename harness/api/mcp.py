@@ -83,6 +83,8 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
         for k in ("command", "args", "env", "cwd", "url", "headers")
         if k in body
     }
+    if not server.get("url") and not server.get("command"):
+        return 200, {"ok": False, "error": "the server needs a url or a command"}
     refusal = stdio_add_confirmation_error(
         name=name,
         command=str(server.get("command") or ""),

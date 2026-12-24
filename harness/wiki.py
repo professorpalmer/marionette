@@ -771,7 +771,9 @@ def parse_graph_from_response(data) -> dict:
 
         for link in links:
             link = str(link)
-            link_slug = known.get(link) or known.get(_safe_slug(link)) or _safe_slug(link)
+            link_slug = known.get(link) or known.get(_safe_slug(link)) or ascii_slug(link, 120, "")
+            if not link_slug:
+                continue
             edge_key = (page_id, link_slug)
             if edge_key not in seen_edges:
                 seen_edges.add(edge_key)

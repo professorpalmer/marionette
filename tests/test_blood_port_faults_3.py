@@ -382,9 +382,11 @@ def test_a_delete_takes_a_link_in_a_folder_with_a_space_at_its_end(tmp_path):
 
 @pytest.mark.parametrize("value", [5, None, ["a"], True])
 def test_a_path_or_an_id_of_another_type_is_a_bad_request(state, value):
-    from harness.api.hooks import post_hooks_remove
+    from harness.api.hooks import HooksServices, post_hooks_add, post_hooks_remove, post_hooks_update
     from harness.api.workspace import post_workspace_open
 
+    assert post_hooks_add({"event": value, "command": "true"})[0] == 400
+    assert post_hooks_update({"id": value}, HooksServices(parse_bool=bool))[0] == 400
     assert post_workspace_open({"path": value}, None)[0] == 400
     assert post_hooks_remove({"id": value})[0] == 400
 
@@ -724,3 +726,79 @@ def test_small_damage_gives_no_wrong_value(monkeypatch, state):
     monkeypatch.setattr(models_dev, "_read_disk", lambda: {"registry": {"a": {}}})
     models_dev._registry(allow_network=False)
     assert models_dev._MEM_AT == 0.0
+
+
+def test_a_damaged_trust_file_gives_no_other_hook_trust(tmp_path, monkeypatch):
+    from harness import hooks as hk
+    from harness.workspace_hook_trust import evaluate_hook_trust, stale_hooks
+
+    path = tmp_path / "hooks.json"
+    monkeypatch.setattr(hk, "_HOOKS_JSON", str(path))
+    event = hk.ALLOWED_EVENTS[0]
+    rows = [{"id": name, "event": event, "command": ["true"], "enabled": True} for name in ("a", "b")]
+    hk.save_hooks(rows)
+    double = [{**rows[0], "command": ["other"]}, rows[0]]
+    assert list(stale_hooks(str(path), double)) == ["a"]
+    (tmp_path / "hook_trust.json").write_text("{", encoding="utf-8")
+    hk.save_hooks(rows, only="a")
+    assert [evaluate_hook_trust(row, hooks_json=str(path)) for row in rows] == ["trusted", "stale_digest"]
+
+
+def test_an_env_copy_with_a_line_end_is_the_same_key(monkeypatch):
+    from harness import credential_pool
+
+    monkeypatch.setenv("GROQ_API_KEY", "key-1234567890\n")
+    assert credential_pool._env_names_with("groq", "key-1234567890") == ["GROQ_API_KEY"]
+
+
+def test_a_failed_fetch_keeps_the_old_model_list(monkeypatch):
+    from harness import models_dev
+
+    monkeypatch.setattr(models_dev, "_MEM", {"a": {}})
+    monkeypatch.setattr(models_dev, "_MEM_AT", 0.0)
+    monkeypatch.setattr(models_dev, "_read_disk", dict)
+    monkeypatch.setattr(models_dev.urllib.request, "urlopen", lambda *_a, **_k: 1 / 0)
+    assert models_dev._registry(allow_network=True) == {"a": {}}
+
+
+@pytest.mark.parametrize("value", [[".env"], {"a": 1}, 5, None])
+def test_a_forbidden_pattern_that_is_no_text_is_refused(value):
+    from harness.privacy_paths import normalize_pattern
+
+    with pytest.raises(ValueError):
+        normalize_pattern(value)
+
+
+def test_an_empty_wiki_link_makes_no_edge():
+    from harness.wiki import parse_graph_from_response
+
+    assert parse_graph_from_response([{"slug": "a", "content": "[[ ]] [[!!]]", "links": [""]}])["edges"] == []
+
+
+@pytest.mark.parametrize("finish", ["stop", "length", "content_filter"])
+def test_a_simple_question_gives_no_thought_and_names_a_cut(monkeypatch, finish):
+    from pmharness.drivers import openai_compat as oc
+
+    content = [{"type": "thinking", "text": "secret"}, {"type": "text", "text": "<think>plan</think>answer"}]
+    reply = json.dumps({"choices": [{"finish_reason": finish, "message": {"content": content}}]}).encode()
+    calls = []
+
+    class Reply(io.BytesIO):
+        headers, status = {}, 200
+
+    monkeypatch.setattr(oc.http_pool, "urlopen", lambda *_a, **_k: calls.append(1) or Reply(reply))
+    monkeypatch.setenv("X", "key")
+    got = oc.OpenAICompatDriver(
+        name="x", model="m", base_url="https://example.com/v1", api_key_env="X").complete("go")
+    assert got.text == "answer" and len(calls) == 1
+    assert (finish in (got.error or "")) == (finish != "stop")
+
+
+def test_an_mcp_server_with_no_address_keeps_the_old_one():
+    from types import SimpleNamespace
+
+    from harness.api.mcp import post_mcp_add
+
+    svc = SimpleNamespace(mcp=SimpleNamespace(save_server=lambda *_a: pytest.fail("it was saved")))
+    for body in ({"name": "x"}, {"url": "https://example.com"}, {"name": 5, "url": "https://example.com"}):
+        assert not post_mcp_add(body, svc)[1]["ok"]

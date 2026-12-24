@@ -100,7 +100,7 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
     if cached:
         _MEM = cached
         _MEM_AT = fetched_at or now
-    return cached
+    return cached or _MEM  # An old list is better than none.
 
 
 # Capability lookups only. A model takes the same inputs whatever plan bills

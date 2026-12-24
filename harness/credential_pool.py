@@ -781,7 +781,7 @@ def _env_names_with(provider: str, token: str) -> List[str]:
     names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ()),
              *(name for name, pool in _ENV_TO_PROVIDER.items() if pool == provider)]
     names = list(dict.fromkeys(names))
-    return [name for name in names if name and os.environ.get(name) == token]
+    return [name for name in names if name and (os.environ.get(name) or "").strip() == token]
 
 
 def _drop_dead_copies(entry: PooledCredential) -> None:

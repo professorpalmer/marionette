@@ -58,7 +58,7 @@ def _http_json(
         payload = None
     if not isinstance(payload, dict):
         # An odd 200 reply can hold a token, so the error does not show it.
-        payload = {"error": raw[:300] if status != 200 else "the reply is no JSON object"}
+        payload = {"error": raw[:300] if not 200 <= status < 300 else "the reply is no JSON object"}
     return status, payload
 
 

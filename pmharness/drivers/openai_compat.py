@@ -136,9 +136,14 @@ def _tool_call_extras_for(model: str, messages: list) -> list:
 
 def _content_text(content) -> str:
     """The text of a reply. Some providers send it in parts, as in a request."""
+    if isinstance(content, dict):
+        content = [content]
     if isinstance(content, list):
-        return "".join(part["text"] for part in content
-                       if isinstance(part, dict) and isinstance(part.get("text"), str))
+        # A part of type "thinking" is reasoning and not a part of the answer.
+        texts = (part if isinstance(part, str) else part.get("text") for part in content
+                 if isinstance(part, str) or (isinstance(part, dict)
+                                              and part.get("type") not in ("thinking", "reasoning")))
+        return "".join(text for text in texts if isinstance(text, str))
     return content if isinstance(content, str) else str(content or "")
 
 
@@ -1500,7 +1505,7 @@ class OpenAICompatDriver:
 
             latency = (time.time() - t0) * 1000.0
             try:
-                text = _content_text(raw["choices"][0]["message"]["content"])
+                text = strip_think_blocks(_content_text(raw["choices"][0]["message"]["content"]))
             except (KeyError, IndexError, TypeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
@@ -1520,8 +1525,11 @@ class OpenAICompatDriver:
             from .token_usage import coerce_token_usage_record
 
             usage_detail = coerce_token_usage_record(usage)
+            finish = _norm_chat_finish(meta["raw_finish"])
+            cut = finish in _LENGTH_CHAT_FINISH or finish in _FILTER_CHAT_FINISH
             return DriverResponse(
                 text=text,
+                error=f"OpenAI chat finished with finish_reason={finish}" if cut else None,
                 tokens_in=int(usage_detail.tokens_in),
                 tokens_out=int(usage_detail.tokens_out),
                 latency_ms=latency,
