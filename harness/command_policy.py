@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -260,6 +261,28 @@ def kill_all_owned_command_procs() -> dict[str, Any]:
 atexit.register(kill_all_owned_command_procs)
 
 
+# A busy machine needs more than a moment to end a killed process.
+_KILL_CONFIRM_SECONDS = 3.0
+
+
+def _has_ended(proc: Any, seconds: float) -> bool:
+    """True when *proc* ends within *seconds*.
+
+    One poll() is no proof: it also says None while another thread waits for
+    the same process.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            if proc.poll() is not None:
+                return True
+        except Exception:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
     if not tokens:
         return {"killed": 0, "signaled": [], "orphaned": []}
@@ -291,11 +314,7 @@ def _kill_owned_tokens(tokens: list[int]) -> dict[str, Any]:
         if alive_before:
             kill_process_group(proc)
             signaled.append(pid)
-        try:
-            still_alive = proc.poll() is None
-        except Exception:
-            still_alive = False
-        if still_alive:
+        if not _has_ended(proc, _KILL_CONFIRM_SECONDS if alive_before else 0.0):
             orphaned.append(pid)
         with _owned_command_lock:
             bucket = _owned_command_procs.get(token)

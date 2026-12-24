@@ -717,6 +717,9 @@ def test_small_damage_gives_no_wrong_value(monkeypatch, state):
     monkeypatch.setattr(oauth_xai, "urlopen_once", lambda *_a, **_k: Reply(b'{"token_endpoint": ["x"]}'))
     assert oauth_xai._token_endpoint().startswith("https://")
 
+    schema = {"$defs": {"default": {"type": "object", "additionalProperties": False}}}
+    assert GeminiDriver("g", "m", api_key_env="G")._sanitize_schema(schema) == {"$defs": {"default": {"type": "object"}}}
+    assert not SessionLoop.from_dict({"enabled": True, "prompt": " ", "until": True}).enabled
     schema = {"type": "object", "additionalProperties": False, "properties": {"$schema": {"type": "string"}}}
     assert GeminiDriver("g", "m", api_key_env="G")._sanitize_schema(schema) == {
         "type": "object", "properties": {"$schema": {"type": "string"}}}
@@ -772,10 +775,11 @@ def test_a_forbidden_pattern_that_is_no_text_is_refused(value):
 def test_an_empty_wiki_link_makes_no_edge():
     from harness.wiki import parse_graph_from_response
 
-    assert parse_graph_from_response([{"slug": "a", "content": "[[ ]] [[!!]]", "links": [""]}])["edges"] == []
+    assert parse_graph_from_response([{"slug": "a", "content": "[[ ]] [[!!]]", "links": [""]},
+                                      {"slug": "harness-session"}])["edges"] == []
 
 
-@pytest.mark.parametrize("finish", ["stop", "length", "content_filter"])
+@pytest.mark.parametrize("finish", ["stop", None, "length", "content_filter", "error", "other"])
 def test_a_simple_question_gives_no_thought_and_names_a_cut(monkeypatch, finish):
     from pmharness.drivers import openai_compat as oc
 
@@ -791,7 +795,7 @@ def test_a_simple_question_gives_no_thought_and_names_a_cut(monkeypatch, finish)
     got = oc.OpenAICompatDriver(
         name="x", model="m", base_url="https://example.com/v1", api_key_env="X").complete("go")
     assert got.text == "answer" and len(calls) == 1
-    assert (finish in (got.error or "")) == (finish != "stop")
+    assert finish in got.error if finish not in ("stop", None) else got.error is None
 
 
 def test_an_mcp_server_with_no_address_keeps_the_old_one():
@@ -800,5 +804,36 @@ def test_an_mcp_server_with_no_address_keeps_the_old_one():
     from harness.api.mcp import post_mcp_add
 
     svc = SimpleNamespace(mcp=SimpleNamespace(save_server=lambda *_a: pytest.fail("it was saved")))
-    for body in ({"name": "x"}, {"url": "https://example.com"}, {"name": 5, "url": "https://example.com"}):
+    for body in ({"name": "x"}, {"name": "x", "url": " "}, {"name": "x", "command": " ", "confirm": True}, {"url": "https://example.com"}, {"name": 5, "url": "https://example.com"}):
         assert not post_mcp_add(body, svc)[1]["ok"]
+
+
+@pytest.mark.parametrize("polls, orphaned", [(3, []), (10 ** 9, [987654])])
+def test_a_stop_waits_for_the_end_before_it_says_still_running(monkeypatch, polls, orphaned):
+    from harness import command_policy as cp
+
+    class Proc:
+        pid, seen = 987654, 0
+
+        def poll(self):
+            self.seen += 1
+            return 0 if self.seen > polls else None
+
+    monkeypatch.setattr(cp, "kill_process_group", lambda _proc: True)
+    monkeypatch.setattr(cp, "_KILL_CONFIRM_SECONDS", 0.3)
+    monkeypatch.setattr(cp, "_owned_command_procs", {7: {987654: Proc()}})
+    assert cp._kill_owned_tokens([7])["orphaned"] == orphaned
+
+
+def test_an_answer_with_no_content_is_an_empty_answer(monkeypatch):
+    from pmharness.drivers import openai_compat as oc
+
+    class Reply(io.BytesIO):
+        headers, status = {}, 200
+
+    reply = json.dumps({"choices": [{"finish_reason": "stop", "message": {"role": "assistant"}}]}).encode()
+    monkeypatch.setattr(oc.http_pool, "urlopen", lambda *_a, **_k: Reply(reply))
+    monkeypatch.setenv("X", "key")
+    got = oc.OpenAICompatDriver(
+        name="x", model="m", base_url="https://example.com/v1", api_key_env="X").complete("go")
+    assert (got.text, got.error) == ("", None)

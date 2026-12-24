@@ -780,7 +780,7 @@ def _env_names_with(provider: str, token: str) -> List[str]:
     """The env vars of ``provider`` that hold ``token``."""
     names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ()),
              *(name for name, pool in _ENV_TO_PROVIDER.items() if pool == provider)]
-    names = list(dict.fromkeys(names))
+    names = list(dict.fromkeys(names)) if token else []
     return [name for name in names if name and (os.environ.get(name) or "").strip() == token]
 
 

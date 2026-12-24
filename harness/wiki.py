@@ -734,7 +734,8 @@ def parse_graph_from_response(data) -> dict:
         for page in pages:
             page_id = isinstance(page, dict) and (page.get("slug") or page.get("id"))
             if page_id and page.get(key):
-                known[_safe_slug(str(page[key]))] = known[str(page[key])] = page_id
+                known[str(page[key])] = page_id
+                known[ascii_slug(str(page[key]), 120, str(page[key]))] = page_id
 
     for page in pages:
         if not isinstance(page, dict):
@@ -771,7 +772,8 @@ def parse_graph_from_response(data) -> dict:
 
         for link in links:
             link = str(link)
-            link_slug = known.get(link) or known.get(_safe_slug(link)) or ascii_slug(link, 120, "")
+            slug = ascii_slug(link, 120, "")
+            link_slug = known.get(link) or known.get(slug) or slug
             if not link_slug:
                 continue
             edge_key = (page_id, link_slug)

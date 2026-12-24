@@ -205,7 +205,8 @@ class GeminiDriver:
             if k in ("default", "const", "enum", "example", "examples"):  # Values, not schemas.
                 new_schema[k] = v
                 continue
-            if k == "properties" and isinstance(v, dict):  # The keys are names of arguments.
+            if k in ("properties", "patternProperties", "$defs", "definitions") and isinstance(v, dict):
+                # The keys are names, not schema words.
                 new_schema[k] = {name: self._sanitize_schema(item) for name, item in v.items()}
             elif isinstance(v, dict):
                 new_schema[k] = self._sanitize_schema(v)

@@ -52,6 +52,8 @@ def normalize_loop_mode(requested: Optional[str]) -> Optional[str]:
 
 def _finite(value: Any) -> Optional[float]:
     """A saved time as a number, or None when it is absent or damaged."""
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -185,9 +187,9 @@ class SessionLoop:
         if not isinstance(data, dict):
             return loop
         mode = normalize_loop_mode(data.get("mode"))
-        loop.enabled = data.get("enabled") is True
         loop.mode = LoopMode(mode) if mode else None
         loop.prompt = str(data.get("prompt") or "")
+        loop.enabled = data.get("enabled") is True and bool(loop.prompt.strip())
         seconds = _finite(data.get("interval_seconds"))
         loop.interval_seconds = seconds if seconds is not None and seconds > 0 else None
         loop.until = _finite(data.get("until"))

@@ -99,7 +99,7 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
         _diag("models_dev.fetch", e)
     if cached:
         _MEM = cached
-        _MEM_AT = fetched_at or now
+        _MEM_AT = fetched_at
     return cached or _MEM  # An old list is better than none.
 
 

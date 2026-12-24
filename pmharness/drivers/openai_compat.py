@@ -1505,8 +1505,8 @@ class OpenAICompatDriver:
 
             latency = (time.time() - t0) * 1000.0
             try:
-                text = strip_think_blocks(_content_text(raw["choices"][0]["message"]["content"]))
-            except (KeyError, IndexError, TypeError):
+                text = strip_think_blocks(_content_text(raw["choices"][0]["message"].get("content")))
+            except (KeyError, IndexError, TypeError, AttributeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
                     latency_ms=latency,
@@ -1526,7 +1526,7 @@ class OpenAICompatDriver:
 
             usage_detail = coerce_token_usage_record(usage)
             finish = _norm_chat_finish(meta["raw_finish"])
-            cut = finish in _LENGTH_CHAT_FINISH or finish in _FILTER_CHAT_FINISH
+            cut = finish and finish not in _SUCCESS_CHAT_FINISH | _TOOL_CHAT_FINISH
             return DriverResponse(
                 text=text,
                 error=f"OpenAI chat finished with finish_reason={finish}" if cut else None,
@@ -1698,7 +1698,7 @@ class OpenAICompatDriver:
                 text = _content_text(message_obj.get("content"))
                 tool_calls = message_obj.get("tool_calls") or []
                 finish_reason = str(choice.get("finish_reason") or "")
-            except (KeyError, IndexError, TypeError):
+            except (KeyError, IndexError, TypeError, AttributeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
                     latency_ms=latency,
