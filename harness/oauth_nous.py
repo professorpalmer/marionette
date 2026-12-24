@@ -118,6 +118,8 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
             "device_code": device_code,
         },
     )
+    if not isinstance(payload, dict):
+        payload = {}
     if status == 200 and payload.get("access_token"):
         lifetime = lifetime_seconds(payload.get("expires_in"))
         expires_at_ms = int(time.time() * 1000) + lifetime * 1000 if lifetime else None
@@ -151,10 +153,8 @@ def poll_nous_device_login(session_id: str) -> Dict[str, Any]:
             "label": entry.label,
         }
 
-    err_code = str((payload or {}).get("error") or "")
-    if err_code in ("authorization_pending", "slow_down") or status in (400, 401, 403):
-        if err_code in ("authorization_pending", "slow_down", ""):
-            return {"status": "pending", "provider": "nous", "user_code": user_code}
+    if payload.get("error") in ("authorization_pending", "slow_down"):
+        return {"status": "pending", "provider": "nous", "user_code": user_code}
 
     err = f"Nous token poll failed (HTTP {status}): {payload}"
     with _lock:

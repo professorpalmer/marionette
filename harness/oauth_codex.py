@@ -48,15 +48,14 @@ def _http_json(
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-            return resp.status, (json.loads(raw) if raw.strip() else {})
+            status, raw = resp.status, resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")
-        try:
-            payload = json.loads(raw) if raw.strip() else {}
-        except Exception:
-            payload = {"error": raw[:300]}
-        return e.code, payload
+        status, raw = e.code, e.read().decode("utf-8", "replace")
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        payload = {"error": raw[:300]}
+    return status, payload
 
 
 def start_codex_device_login(*, label: str = "") -> Dict[str, Any]:
@@ -171,6 +170,8 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             _pending.pop(session_id, None)
         return {"status": "error", "error": err, "provider": "openai-codex", "retryable": True}
 
+    if not isinstance(payload, dict):
+        payload = {}
     authorization_code = str(payload.get("authorization_code") or "")
     code_verifier = str(payload.get("code_verifier") or "")
     if not authorization_code or not code_verifier:
@@ -193,8 +194,10 @@ def poll_codex_device_login(session_id: str) -> Dict[str, Any]:
             "code_verifier": code_verifier,
         },
     )
-    if tok_status != 200 or not tok.get("access_token"):
-        err = f"Token exchange failed (HTTP {tok_status}): {tok}"
+    if tok_status != 200 or not isinstance(tok, dict) or not tok.get("access_token"):
+        # An odd 200 reply can hold a token, so the error does not show it.
+        detail = "no access_token in the reply" if tok_status == 200 else tok
+        err = f"Token exchange failed (HTTP {tok_status}): {detail}"
         with _lock:
             s = _pending.get(session_id)
             if s is not None:

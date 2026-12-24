@@ -199,11 +199,10 @@ def complete_anthropic_pkce_login(session_id: str, auth_code: str) -> Dict[str, 
         expected_state = sess["state"]
         label = sess.get("label") or ""
 
-    raw = (auth_code or "").strip()
-    if not raw:
-        return {"status": "error", "error": "authorization code required", "provider": "anthropic"}
-    splits = raw.split("#")
+    splits = (auth_code or "").split("#")
     code = splits[0].strip()
+    if not code:
+        return {"status": "error", "error": "authorization code required", "provider": "anthropic"}
     received_state = splits[1].strip() if len(splits) > 1 else ""
     if received_state and received_state != expected_state:
         return {"status": "error", "error": "OAuth state mismatch", "provider": "anthropic"}

@@ -439,11 +439,11 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
         subprocess.Popen(cmd, **kwargs)
         launched = True
     except Exception as e:
-        launch_error = str(e)
+        launch_error = f"Could not start `agent login`: {e}. Run it in a terminal."
 
     ws = _resolve_workspace(workspace)
     return {
-        "ok": True,
+        "ok": launched,
         "launched": launched,
         "command": " ".join(cmd),
         "provider": "cursor-cli",
@@ -453,7 +453,7 @@ def start_login(workspace: Optional[str] = None) -> Dict[str, Any]:
             "Complete Sign-in in the browser window that opens, then wait — "
             "Marionette polls `agent status`, then trusts the open project for "
             "headless Agent CLI (Cursor account, not an API key pool)."
-        ),
+        ) if launched else launch_error,
         "error": launch_error,
         "poll_interval": 3,
         "expires_in": 900,
