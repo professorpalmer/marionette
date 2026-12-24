@@ -111,10 +111,17 @@ def _program(token: str) -> str:
 _HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\])+)""")
 
 
+def _unquoted(word: str) -> str:
+    """A here-document word as the shell compares it: 'a\\b' keeps its backslash, and \\EOF loses it."""
+    return re.sub(
+        r"""'([^']*)'|"([^"]*)"|\\(.)""",
+        lambda m: m[1] if m[1] is not None else re.sub(r'\\([$`"\\])', r"\1", m[2]) if m[2] is not None else m[3], word)
+
+
 def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
     """The index after the here-document bodies that begin at the line ``start``. A body with no end is no body."""
     for tabs, word in waiting:
-        end = re.compile(r"^%s%s$" % ("\t*" if tabs else "", re.escape(re.sub(r"[\\'\"]", "", word))), re.M)
+        end = re.compile(r"^%s%s$" % ("\t*" if tabs else "", re.escape(_unquoted(word))), re.M)
         found = end.search(command, start)
         if found is None:
             break
@@ -197,7 +204,7 @@ def _split(command: str) -> List[tuple]:
                 sep += command[i + 1]
                 i += 1
             out.append((before, "".join(part)))
-            part, before = [], sep
+            part, before, escaped_at = [], sep, -1
             if ch == "\n" and waiting:
                 i = _after_heredocs(command, i + 1, waiting) - 1
                 waiting = []

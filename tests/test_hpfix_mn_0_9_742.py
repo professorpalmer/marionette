@@ -1,7 +1,10 @@
 """Smaller faults that the audit of v0.9.741 found in the code of v0.9.740."""
 from __future__ import annotations
 
+import concurrent.futures
 import os
+import random
+import shutil
 import subprocess
 import sys
 import types
@@ -182,3 +185,66 @@ def test_the_model_check_asks_the_address_of_the_user_and_for_each_model(monkeyp
     assert [url for url, _ in seen[1:]] == ["https://api.anthropic.com/v1/models?limit=100"] * 2
     assert seen[1][1]["x-api-key"] == "sk-ant-api03-x" and "x-api-key" not in seen[2][1]
     assert seen[2][1]["authorization"] == "Bearer sk-ant-oat01-x"
+
+
+def _shell_line(rng, depth=0):
+    """A random shell command. The program pN ends with exit code N, so ``$?`` names the last one."""
+    if depth > 2 or rng.random() < 0.35:
+        return "p%d%s" % (rng.randint(1, 9), rng.choice([
+            "", " a", " 'x; p1'", ' ")"', " a\\ b", " \\)", " --q", " # p1; p2\n", " $(p1; p2)", " 2>&1", " <<< p1",
+            " <<E\np1; p2\nE\n", " <<-'a\\b'\n\tp1 | p2\n\ta\\b\n", " <<A <<\\B\n)\nA\nfi\nB\n"]))
+    inner = _shell_line(rng, depth + 1)
+    if rng.random() < 0.3:
+        return inner + rng.choice(["; ", " | ", "\n"] if not inner.endswith("\n") else [""]) + _shell_line(rng, depth + 1)
+    end = "" if inner.endswith("\n") else ";"
+    return rng.choice([
+        "( %s)" % inner, "( %s ) 2>&1" % inner, "{ %s%s }" % (inner, end), "{ %s%s } 2>&1" % (inner, end),
+        "if true; then %s%s fi" % (inner, end), "if false; then p1; else %s%s fi" % (inner, end),
+        "for i in 1; do %s%s done" % (inner, end), "case x in a|b) p1;; x) %s%s esac" % (inner, end and ";;"),
+        "case x in (x) %s%s esac" % (inner, end and ";;"),
+        "case x in 'a)' | b\\)) p1;; y|\"x\"|*) %s%s esac" % (inner, end and ";;"),
+        "case x in\n z) p1 ;;\n (y | x) %s%s\nesac" % (inner, end and ";;"),
+    ])
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="needs bash")
+def test_the_exit_status_program_is_the_one_of_a_real_shell():
+    rng = random.Random(742)
+    lines = [_shell_line(rng) for _ in range(400)]
+    setup = "".join("p%d() { cat >/dev/null 2>&1 </dev/null; return %d; }\n" % (n, n) for n in range(1, 10))
+    checked = 0
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        runs = pool.map(lambda line: subprocess.run(
+            ["bash", "-c", setup + line], capture_output=True, text=True, timeout=30), lines)
+        for line, run in zip(lines, runs):
+            if "syntax error" in run.stderr:
+                continue
+            assert command_hints.exit_status_program(line) == "p%d" % run.returncode, line
+            checked += 1
+    assert checked > 300
+
+
+@pytest.mark.parametrize("command", [
+    "(git diff --quiet)", "(cd a; git diff --quiet) 2>&1", "if true; then grep x f; fi", "for f in a b; do grep x $f; done",
+    "case $x in a) ls;; b|c) grep y;; esac", "cat a | while read l; do grep x $l; done > out", "(cd a && (grep ')' f))",
+])
+def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
+    assert command_hints.is_informational_exit(command, 1)
+
+
+@pytest.mark.parametrize("output,name", [
+    ("cat: my file.txt: No such file or directory", "my file.txt"), ("mv: cannot move 'a' to 'b/c': No such file or directory", "b/c"),
+    ("sh: 1: cannot open a b: No such file or directory", "a b"), ("ls: cannot access \"it's\": No such file or directory", "it's"),
+    ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
+    ("FileNotFoundError: [Errno 2] No such file or directory: 'gone.txt'", "gone.txt"),
+    ("ok\nls: cannot access \u2018x y\u2019: No such file or directory", "x y"),
+])
+def test_the_hint_names_the_missing_path(output, name):
+    assert command_hints.command_failure_hint("x", 2, output).startswith("'%s' does not exist" % name)
+
+
+def test_a_comment_after_an_escaped_space_in_another_command():
+    from harness.exec_report import is_check_command
+
+    assert not is_check_command("a\\ b; x #c; pytest")
+    assert not is_check_command("cat <<'a\\b'\nx\npytest\na\\b\n")

@@ -431,6 +431,7 @@ def anthropic_headers(key: str) -> dict:
     The token is a Bearer credential: sent as x-api-key it gets 401 and
     Settings falls back to curated."""
     from .oauth_anthropic import is_anthropic_oauth_token
+    key = key.strip()
     headers = {"anthropic-version": "2023-06-01"}
     if is_anthropic_oauth_token(key):
         headers["Authorization"] = f"Bearer {key}"

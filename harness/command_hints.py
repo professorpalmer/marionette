@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-from .exec_report import _ENV_ASSIGN, _WRAPPERS, _segments, _skip_wrapper, _tokens
+from .exec_report import _ENV_ASSIGN, _WRAPPERS, _segments, _skip_wrapper, _split, _tokens
 from .exec_report import _program as _program_name
 
 # Error headers appear early; scanning further only adds false positives.
@@ -52,15 +52,47 @@ _GIT_QUIET_ANSWERS = frozenset({
 _GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"})
 
 
+# The words that open or continue a block stand before a command. The words that close one are no command.
+_BEFORE_COMMAND = re.compile(r"(?:\s+|\(|(?:!|\{|if|then|elif|else|while|until|do)(?=[\s(]|$))*")
+_CASE_PATTERN = re.compile(r"""\s*\(?(?:[^()'"\\]|'[^']*'|"[^"]*"|\\.)*\)""", re.S)
+_CASE_IN = re.compile(r"case\s.*?\sin(?=[\s(]|$)", re.S)
+_BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
+
+
+def _in_group(text: str) -> str:
+    """`text` up to the ")" that closes a group opened in an earlier segment: "git diff --quiet) 2>&1"."""
+    depth, quote, i = 0, "", 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"`":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            if not depth:
+                return text[:i]
+            depth -= 1
+        i += 1
+    return text
+
+
+def _command_text(segment: str) -> str:
+    return _in_group(segment[_BEFORE_COMMAND.match(segment).end():])
+
+
 def _words(segment: str) -> list[str]:
     """The words of one simple command, from the program that it really runs.
 
     Environment assignments and wrappers (``sudo -u root``, ``env``) are skipped.
     """
-    words = _tokens(segment.lstrip(" \t\r\n("))
+    words = _tokens(_command_text(segment))
     while words:
-        head = _program_name(words[0].rstrip(")"))
-        if _ENV_ASSIGN.match(words[0]) or head in ("!", "{"):
+        head = _program_name(words[0])
+        if _ENV_ASSIGN.match(words[0]) or head == "!":
             words = words[1:]
         elif head in _WRAPPERS:
             words = _skip_wrapper(head, words)
@@ -82,12 +114,31 @@ def _program(segment: str) -> str:
 
 
 def _last_words(command: str) -> list[str]:
-    """The words of the command that sets the exit status. The end of a group, "}" or ")", is no command."""
-    for segment in reversed(_segments(command or "")):
-        words = _words(segment)
-        if words and words[0] not in ("}", ""):
-            return words
-    return []
+    """The words of the command that sets the exit status: the last one, also inside a group, an if or a loop."""
+    found: list[str] = []
+    cases = 0
+    pattern_next = False  # After "case $x in" and after ";;" stands a pattern: "a|b) grep y" or "(b) grep y".
+    for _, text in _split(command or ""):
+        while True:
+            if pattern_next and not re.match(r"\s*esac\b", text):
+                pattern = _CASE_PATTERN.match(text)
+                if not pattern:
+                    text = ""  # The "b" of "b|c) grep y": the pattern goes on.
+                    break
+                text = text[pattern.end():]
+            start = _CASE_IN.match(text, _BEFORE_COMMAND.match(text).end())
+            if not start:
+                break
+            cases += 1
+            pattern_next = True
+            text = text[start.end():]
+        words = _words(text)
+        if words[:1] == ["esac"]:
+            cases -= 1
+        elif words and words[0] not in _BLOCK_ENDS:
+            found = words
+        pattern_next = cases > 0 and not text.strip()  # ";;" gives an empty part.
+    return found
 
 
 def exit_status_program(command: str) -> str:
@@ -231,15 +282,15 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    match = re.search(r"cannot[^\n]*?'([^']+)'[^\n]*No such file or directory", output)
-    if not match:
-        match = re.search(r"No such file or directory[^\n]*?'([^']+)'", output)
-    if not match:
-        match = re.search(r"([^\s:]+): No such file or directory", output)
+    # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'.
+    match = (re.search(r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019): No such file or directory", output)
+             or re.search(r"No such file or directory[^\n]*?'([^'\n]+)'", output)
+             # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ..."
+             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ )?((?:(?!: )[^\n])+): No such file or directory", output, re.M))
     if not match:
         return None
     return (
-        f"'{match.group(1)}' does not exist relative to the reported cwd. "
+        f"'{next(filter(None, match.groups()))}' does not exist relative to the reported cwd. "
         "Confirm the path with list_dir before retrying — the working "
         "directory is the workspace root, not the last directory you cd'd to."
     )
