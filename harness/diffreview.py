@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, MutableMapping
 
 
@@ -104,7 +105,8 @@ def parse_unified_diff(diff_text: str) -> list:
     current_file = None
     current_hunk = None
 
-    lines = diff_text.splitlines(keepends=True)
+    # Only a newline ends a line: a form feed or U+2028 is text of the line.
+    lines = re.findall(r"[^\n]*\n|[^\n]+", diff_text)
 
     file_index = -1
     hunk_index = -1

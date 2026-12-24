@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -113,48 +114,27 @@ def _update_line_authorship(
     source: SourceKind,
     existing: dict[str, str],
 ) -> dict[str, str]:
-    old_lines = old_text.splitlines()
-    new_lines = new_text.splitlines()
-    out = dict(existing)
-    import difflib
-
-    matcher = difflib.SequenceMatcher(None, old_lines, new_lines)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag in ("replace", "insert"):
-            for j in range(j1, j2):
-                out[str(j + 1)] = source
-        elif tag == "delete":
-            # Drop authorship for deleted new-side lines above the deletion.
-            for key in list(out.keys()):
-                try:
-                    ln = int(key)
-                except ValueError:
-                    continue
-                if ln > j1:
-                    out.pop(key, None)
-    # Re-index after structural edits so line numbers stay aligned with file.
-    if old_lines != new_lines:
-        remapped: dict[str, str] = {}
-        for j, line in enumerate(new_lines):
-            ln = j + 1
-            if str(ln) in out:
-                remapped[str(ln)] = out[str(ln)]
-            elif j < len(old_lines) and old_lines[j] == line and str(ln) in existing:
-                remapped[str(ln)] = existing[str(ln)]
-        # Preserve explicit marks from this write on changed rows.
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag in ("replace", "insert"):
-                for j in range(j1, j2):
-                    remapped[str(j + 1)] = source
-        out = remapped
+    """``existing`` marks (line number to source) moved to the lines of ``new_text``."""
+    out: dict[str, str] = {}
+    matcher = difflib.SequenceMatcher(None, _git_lines(old_text), _git_lines(new_text))
+    for tag, i1, _i2, j1, j2 in matcher.get_opcodes():
+        for j in range(j1, j2):
+            mark = existing.get(str(i1 + j - j1 + 1)) if tag == "equal" else source
+            if mark:
+                out[str(j + 1)] = mark
     return out
+
+
+def _git_lines(text: str) -> list[str]:
+    """Lines with the numbers that git gives them: only a newline ends a line."""
+    return [line.rstrip("\r") for line in re.findall(r"[^\n]*\n|[^\n]+", text.replace("\r\n", "\n"))]
 
 
 def _read_repo_file(repo: str, rel_path: str) -> str:
     abs_path = os.path.join(repo, rel_path)
     if not os.path.isfile(abs_path):
         return ""
-    with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
+    with open(abs_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         return f.read()
 
 
@@ -164,13 +144,10 @@ def _git_show_file(repo: str, commit_sha: str, rel_path: str) -> Optional[str]:
             ["git", *git_extra_args(), "show", f"{commit_sha}:./{rel_path}"],
             cwd=repo,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=CHECKPOINT_GIT_TIMEOUT,
         )
         if res.returncode == 0:
-            return res.stdout
+            return res.stdout.decode("utf-8", "replace")
     except Exception:
         pass
     return None
@@ -338,19 +315,11 @@ class CheckpointHunkTracker:
 
         files_out: list[dict[str, Any]] = []
         for path, change, hunks in changes:
-            if not hunks:
-                # An empty or a binary file has no text hunk.
-                header = f"@@ file {change} @@"
-                hunks = [{
-                    "header": header,
-                    "lines": [],
-                    "decision_id": f"{hunk_content_fingerprint(path, header, [])}#0",
-                }]
             hunks_out = []
             for h in hunks:
-                # The key comes from the content. A position would name another
-                # hunk after a revert.
-                hid = str(h.get("decision_id") or "")
+                # The key comes from the content and the baseline lines. A revert
+                # of another hunk changes neither.
+                hid = hunk_content_fingerprint(path, h["header"].split(" +")[0], h.get("key") or h["lines"])
                 hunks_out.append(
                     {
                         "id": hid,
@@ -382,12 +351,9 @@ class CheckpointHunkTracker:
             ["git", *git_extra_args(), "diff", *options, *revisions],
             cwd=self._repo,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             check=True,
             timeout=CHECKPOINT_GIT_TIMEOUT,
-        ).stdout
+        ).stdout.decode("utf-8", "replace")
         parsed = parse_unified_diff(diff_text)
         # The names come from here: the diff text quotes and cuts some of them.
         fields = iter(self._store._git_names("diff", *options, "--name-status", "-z", *revisions))
@@ -399,9 +365,12 @@ class CheckpointHunkTracker:
         texts = dict(zip(parts, parsed))
         changes = []
         for n, (change, path) in enumerate(listed):
-            hunks = [] if change == "replaced" else texts[n].get("hunks") or []
-            if hunks or change != "modified":
-                changes.append((path, change, hunks))
+            hunks = [] if change == "replaced" else texts[n]["hunks"]
+            # An empty or a binary file, or a new mode, has no text hunk. The
+            # headers name the content, so a later change gets another key.
+            changes.append((path, change, hunks or [
+                {"header": f"@@ file {change} @@", "lines": [], "key": texts[n]["headers"]}
+            ]))
         return diff_text, changes
 
     def accept_hunk(self, hunk_id: str) -> dict[str, Any]:
@@ -443,7 +412,7 @@ class CheckpointHunkTracker:
         try:
             if row["change"] == "added":
                 os.unlink(abs_path)
-            elif row["change"] != "modified" or os.path.islink(abs_path):
+            elif row["change"] != "modified" or not target["lines"] or os.path.islink(abs_path):
                 self._git_file("restore", f"--source={baseline_id}", "--worktree", "--", target_path,
                                baseline_id=baseline_id)
             else:

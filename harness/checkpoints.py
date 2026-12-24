@@ -305,8 +305,8 @@ class CheckpointStore:
             add()
         except subprocess.CalledProcessError:
             nested = re.findall(
-                rb"^error: '(.+)/' does not have a commit checked out$",
-                add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n"), re.MULTILINE,
+                rb"^error: '(.+?)/' does not have a commit checked out$",
+                add("--ignore-errors", check=False).stderr.replace(b"\r\n", b"\n"), re.MULTILINE | re.DOTALL,
             )
             if not nested:
                 raise

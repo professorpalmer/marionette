@@ -254,7 +254,7 @@ def _normalize_openrouter_record(
 _PRICE_UNIT = "usd_per_mtok"
 
 
-def _cached_records(entry: Any, provider_name: str = "") -> list[dict[str, Any]]:
+def _cached_records(entry: Any, provider_name: str = "", source: str = "stale-live") -> list[dict[str, Any]]:
     if not isinstance(entry, dict) or not isinstance(entry.get("models"), list):
         return []
     old_anthropic_units = provider_name == "anthropic" and entry.get("price_unit") != _PRICE_UNIT
@@ -265,7 +265,7 @@ def _cached_records(entry: Any, provider_name: str = "") -> list[dict[str, Any]]
         if isinstance(item, dict):
             record = _normalize_openrouter_record(
                 item,
-                source="stale-live",
+                source=source,
                 pricing_per_mtok=bool(item.get("source") or item.get("status")),
             )
             if record:
@@ -540,7 +540,7 @@ def fetch_model_records(provider, key: str, *, force: bool = False) -> list[dict
         return _RECORD_MEM[name]
     entry = _read_cache().get(name)
     if not force:
-        cached = _cached_records(entry, name)
+        cached = _cached_records(entry, name, "live")
         if cached and (now - entry.get("fetched_at", 0)) < _CACHE_TTL:
             with _STORE_LOCK:
                 if _generation(name) == generation:

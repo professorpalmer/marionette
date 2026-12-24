@@ -883,6 +883,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     if len(text) <= _FOREGROUND_OUTPUT_CAP:
         return text, {}
 
+    from .api.redaction import redact_secret_text
     from .command_jobs import _hidden_errors, spill_oversized_command_output
 
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
@@ -894,6 +895,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
         "output_chars": meta.get("output_chars", len(text)),
         "output_spilled": bool(saved_to),
     }
+    text = redact_secret_text(text)
     head = text[:4096]
     tail = _hidden_errors(text, 4096) + text[-4096:]
     if spill_uri:

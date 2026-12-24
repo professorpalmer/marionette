@@ -984,7 +984,8 @@ def _bound_or_spill_output(
     text = output if isinstance(output, str) else str(output or "")
     meta = spill_oversized_command_output(session, f"{job_id}-stdout", text)
     if len(text) <= _INLINE_OUTPUT_CAP:
-        return text, meta
+        # The job row is stored, so it holds no credential either.
+        return redact_secret_text(text), meta
     if meta.get("spill_uri") or meta.get("spill_path"):
         return meta["output_preview"], meta
     # Nothing durable to point at: keep a hard-capped head+tail excerpt only.

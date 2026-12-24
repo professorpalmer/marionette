@@ -21,6 +21,9 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
+from .exec_report import _ENV_ASSIGN, _WRAPPERS, _segments, _skip_wrapper, _tokens
+from .exec_report import _program as _program_name
+
 # Error headers appear early; scanning further only adds false positives.
 _OUTPUT_SCAN_CHARS = 4000
 
@@ -40,34 +43,46 @@ _EXIT_ONE_IS_INFORMATIONAL = frozenset({
     "[",
 })
 
-# Shell wrappers that prefix the program actually being run.
-_TRANSPARENT_PREFIXES = frozenset({"sudo", "command", "env", "nohup", "exec", "time"})
+# The same for these git commands: always, or only with one of these options.
+_GIT_ANSWERS = frozenset({"check-ignore", "grep"})
+_GIT_QUIET_ANSWERS = frozenset({
+    "diff", "diff-files", "diff-index", "diff-tree", "rev-parse", "show-ref", "symbolic-ref",
+})
+_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
 
-_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|\n]")
-_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+def _words(segment: str) -> list[str]:
+    """The words of one simple command, from the program that it really runs.
+
+    Environment assignments and wrappers (``sudo -u root``, ``env``) are skipped.
+    """
+    words = _tokens(segment.strip().lstrip("("))
+    while words:
+        head = _program_name(words[0])
+        if _ENV_ASSIGN.match(words[0]) or head == "!":
+            words = words[1:]
+        elif head in _WRAPPERS:
+            words = _skip_wrapper(head, words)
+        # "command -v grep" only looks for grep.
+        elif head in ("command", "nohup") and words[1:] and not words[1].startswith("-"):
+            words = words[1:]
+        else:
+            return [head, *words[1:]]
+    return []
+
+
+def _program(segment: str) -> str:
+    return next(iter(_words(segment)), "")
 
 
 def exit_status_program(command: str) -> str:
     """Return the program whose exit code the shell reports for ``command``.
 
     In a pipeline or ``&&`` chain the *last* segment sets ``$?``, so that is
-    the segment worth classifying. Leading environment assignments and
-    transparent wrappers (``sudo``, ``env``, ...) are skipped.
+    the segment worth classifying.
     """
-    segments = _segments(command)
+    segments = _segments(command or "")
     return _program(segments[-1]) if segments else ""
-
-
-def _segments(command: str) -> list[str]:
-    return [seg.strip() for seg in _SEGMENT_SPLIT_RE.split(command or "") if seg.strip()]
-
-
-def _program(segment: str) -> str:
-    for token in segment.split():
-        if _ENV_ASSIGNMENT_RE.match(token) or token in _TRANSPARENT_PREFIXES:
-            continue
-        return token.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip("\"'")
-    return ""
 
 
 def is_informational_exit(command: str, exit_code: int) -> bool:
@@ -78,13 +93,15 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
     """
     if exit_code != 1:
         return False
-    program = exit_status_program(command)
-    if program in _EXIT_ONE_IS_INFORMATIONAL:
-        return True
-    # `git diff --quiet` / `git diff --exit-code` deliberately exit 1 on drift.
-    if program == "git" and re.search(r"(?<!\S)--(quiet|exit-code)\b", _segments(command)[-1]):
-        return True
-    return False
+    words = _words((_segments(command or "") or [""])[-1])
+    if words[:1] != ["git"]:
+        return bool(words) and words[0] in _EXIT_ONE_IS_INFORMATIONAL
+    args = words[1:]
+    while args and args[0].startswith("-"):
+        args = args[2 if args[0] in _GIT_VALUED_OPTIONS else 1:]
+    return bool(args) and (args[0] in _GIT_ANSWERS or (
+        args[0] in _GIT_QUIET_ANSWERS and not {"-q", "--quiet", "--exit-code"}.isdisjoint(args)
+    ))
 
 
 def _hint_command_not_found(command: str, output: str) -> Optional[str]:
@@ -138,7 +155,7 @@ def _hint_missing_program(command: str, output: str) -> Optional[str]:
     """The hint when cmd.exe did not find a program that ``command`` itself starts."""
     programs = {_program(segment).lower() for segment in _segments(command)}
     for match in _NOT_RECOGNIZED_RE.finditer(output):
-        if match.group(1).lower() in programs:
+        if _program_name(match.group(1)).lower() in programs:
             return _hint_not_recognized(command, match.group())
     return None
 

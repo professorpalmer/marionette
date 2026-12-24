@@ -223,11 +223,11 @@ def hidden_error_lines(text: str, start: int, end: int, max_chars: int = 600) ->
     A preview keeps the head and the tail of command output. A compiler or a
     test runner can print the cause between them (idea from OpenClaw, MIT).
     """
+    keep = min(5, (max_chars - 60) // 30)
+    if keep < 1 or start >= end:
+        return ""
     # Whole lines: an offset in a line would cut a word, and "errors" is no "error".
     start = text.rfind("\n", 0, start) + 1
-    keep = min(5, (max_chars - 60) // 30)
-    if keep < 1:
-        return ""
     first: List[Any] = []
     last: List[Any] = []
     for match in _ERROR_LINE.finditer(text, start):
@@ -289,7 +289,8 @@ def generate_preview(
 
     tail_part = content[-tail:] if tail > 0 else ""
     tail_nl = tail_part.find("\n")
-    if 0 <= tail_nl < tail // 2:
+    # A window that starts at a line start has no cut line to drop.
+    if 0 <= tail_nl < tail // 2 and content[-tail - 1] != "\n":
         tail_part = tail_part[tail_nl + 1:]
 
     omitted = len(content) - len(head) - len(tail_part)

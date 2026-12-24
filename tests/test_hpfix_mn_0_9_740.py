@@ -9,10 +9,12 @@ import types
 import pytest
 
 from harness import model_fetch as mf
+from harness.checkpoint_hunks import _update_line_authorship
 from harness.checkpoints import CheckpointStore
-from harness.command_hints import command_failure_hint
+from harness.command_hints import command_failure_hint, is_informational_exit
 from harness.command_jobs import _bound_or_spill_output, _bounded_preview
 from harness.context_budget import generate_preview, hidden_error_lines
+from harness.diffreview import parse_unified_diff, reconstruct_diff
 from harness.local_models import _ip_kind
 from harness.tool_dispatch import _recoverable_command_output
 from pmharness.drivers import http_pool
@@ -95,6 +97,17 @@ def test_an_id_of_an_old_view_does_not_name_another_hunk(repo):
     assert b"Y\n" in (repo / "a.txt").read_bytes()
 
 
+def test_an_accepted_hunk_stays_accepted_after_a_revert_above_it(repo):
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before.replace(b"l2\n", b"X\nX2\n").replace(b"l35\n", b"Y\n"))
+    first, second = _hunks(tracker)["a.txt"]
+    assert tracker.accept_hunk(second["id"])["ok"]
+    assert tracker.revert_hunk(first["id"])["ok"]
+    [left] = _hunks(tracker)["a.txt"]
+    assert (left["id"], left["status"]) == (second["id"], "accepted")
+
+
 def test_revert_keeps_line_ends_and_bytes(repo):
     before = (repo / "crlf.txt").read_bytes()
     tracker = _tracker(repo)
@@ -160,10 +173,53 @@ def test_revert_of_a_file_that_became_a_link(repo):
     assert (repo / "a.txt").read_bytes() == before
 
 
+def test_a_changed_binary_file_and_a_new_mode_have_a_hunk(repo):
+    (repo / "raw.bin").write_bytes(b"\0\1")
+    tracker = _tracker(repo)
+    (repo / "raw.bin").write_bytes(b"\0\2")
+    [hunk] = _hunks(tracker)["raw.bin"]
+    assert hunk["kind"] == "modified"
+    assert tracker.accept_hunk(hunk["id"])["ok"]
+    assert _hunks(tracker)["raw.bin"][0]["status"] == "accepted"
+    (repo / "raw.bin").write_bytes(b"\0\3")
+    [hunk] = _hunks(tracker)["raw.bin"]
+    assert hunk["status"] == "pending"
+    assert tracker.revert_hunk(hunk["id"])["ok"]
+    assert (repo / "raw.bin").read_bytes() == b"\0\1"
+    if os.name != "nt":
+        (repo / "a.txt").chmod(0o755)
+        [hunk] = _hunks(tracker)["a.txt"]
+        assert tracker.revert_hunk(hunk["id"])["ok"]
+        assert not os.access(repo / "a.txt", os.X_OK)
+
+
+def test_only_a_newline_ends_a_line_of_a_diff(repo):
+    odd = "l1\x0cx\r\u2028y\n".encode()
+    before = (repo / "a.txt").read_bytes()
+    tracker = _tracker(repo)
+    (repo / "a.txt").write_bytes(before.replace(b"l1\n", odd))
+    [hunk] = _hunks(tracker)["a.txt"]
+    assert "+" + odd.decode() in hunk["lines"]
+    assert all(line[0] in " +-" for line in hunk["lines"])
+    patch = tracker.recompute()["diff"]
+    files = parse_unified_diff(patch)
+    decisions = {h["decision_id"]: "accept" for f in files for h in f["hunks"]}
+    assert reconstruct_diff(files, decisions) == patch
+
+
+def test_marks_move_with_their_lines():
+    agent = {"1": "agent", "2": "agent", "3": "agent"}
+    assert _update_line_authorship("a\nb\nc\n", "b\nc\n", "external", agent) == {"1": "agent", "2": "agent"}
+    assert _update_line_authorship("a\nb\nc\n", "x\na\nb\nc\n", "external", agent) == {
+        "1": "external", "2": "agent", "3": "agent", "4": "agent",
+    }
+    assert _update_line_authorship("a\r\nb\r\n", "a\nb\n", "external", {"2": "agent"}) == {"2": "agent"}
+
+
 # -- checkpoints --------------------------------------------------------------
 
 def test_snapshot_with_a_new_repository_inside(repo):
-    for name in ("n1", "n 2"):
+    for name in ("n1", "n 2") + (("x\ny",) if os.name != "nt" else ()):
         nested = repo / "sub" / name
         nested.mkdir(parents=True)
         _git(nested, "init", "-q")
@@ -191,6 +247,19 @@ def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
     assert "findstr" in command_failure_hint("type a | grep x", 1, text.replace("foo", "grep"))
 
 
+@pytest.mark.parametrize("command, answer", [
+    ('ls | grep "a|b"', True), ("grep -E 'foo;bar' f", True), ('FOO="a b" grep x f', True),
+    ("sudo -u root grep x f", True), ("env -i grep x f", True), ("time -p grep x f", True),
+    ("nohup grep x f", True), ("! grep x f", True), ("cat f |& grep x", True), ("/usr/bin/grep x f", True),
+    ("grep x f # none; make", True), ("git -C sub diff --quiet", True), ("git rev-parse -q --verify x", True),
+    ("git grep x", True), ("command grep x f", True),
+    ("git pull --quiet", False), ("git commit -q -m diff", False), ("git diff", False), ("git", False),
+    ("command -v grep", False), ("grep x f; make", False), ("env", False), ("", False),
+])
+def test_exit_one_that_is_an_answer(command, answer):
+    assert is_informational_exit(command, 1) is answer
+
+
 def test_error_scan_reads_whole_lines():
     text = "ok\nerrors so far: 0\nok\n"
     assert hidden_error_lines(text, 0, text.index("error") + 5) == ""
@@ -198,6 +267,12 @@ def test_error_scan_reads_whole_lines():
     text += "Error: other\n" + "x" * 2000 + "\n" + "t" * 99 + "\n"
     for limit in (300, 1500):
         assert "Error: boom" in generate_preview(text, limit, True)[0]
+
+
+def test_error_line_at_the_start_of_the_tail_stays():
+    tail = "Error: boom\n" + "z" * 30
+    assert "Error: boom" in generate_preview("a" * 200 + "\n" + tail, len(tail) * 3, True, len(tail))[0]
+    assert hidden_error_lines("Error: x\n", 9, 5) == ""
 
 
 def test_preview_keeps_the_end():
@@ -215,6 +290,8 @@ def test_output_that_is_not_saved_has_no_secret():
     secret = "sk-ant-api03-" + "Ab1" * 30
     shown, _ = _bound_or_spill_output(types.SimpleNamespace(), "j", f"key {secret}\n" + "x\n" * 40000)
     assert secret not in shown
+    assert secret not in _bound_or_spill_output(types.SimpleNamespace(), "j", f"key {secret}\n")[0]
+    assert secret not in _recoverable_command_output(types.SimpleNamespace(), f"{secret}\n" + "x\n" * 40000)[0]
 
 
 # -- network ------------------------------------------------------------------
@@ -239,6 +316,16 @@ def test_old_models_are_a_stopgap(monkeypatch, tmp_path):
     assert (ids(), len(calls)) == (["a/new"], 2)
 
 
+def test_a_fresh_list_from_the_disk_is_live(monkeypatch, tmp_path):
+    monkeypatch.setattr(mf, "_cache_path", lambda: str(tmp_path / "models.json"))
+    for name in ("_MEM", "_RECORD_MEM", "_MEM_AT", "_FAILED_AT", "_LAST_ERROR"):
+        monkeypatch.setattr(mf, name, {})
+    monkeypatch.setenv("PMHARNESS_LIVE_MODELS", "1")
+    mf._write_cache({"openrouter": {"fetched_at": mf.time.time(), "models": [{"id": "a/b", "source": "live"}]}})
+    [record] = mf.fetch_model_records(types.SimpleNamespace(name="openrouter", api_mode=""), "k")
+    assert (record["source"], mf.fetch_status("openrouter")["status"]) == ("live", "available")
+
+
 def test_error_body_has_a_limit(monkeypatch):
     monkeypatch.setattr(http_pool, "_ERROR_BODY_BYTES", 1000)
     assert len(http_pool._read_error_body(io.BytesIO(b"x" * 5000), None, 1)) == 1000
@@ -247,5 +334,7 @@ def test_error_body_has_a_limit(monkeypatch):
 def test_ipv4_address_in_ipv6_form():
     assert _ip_kind("::ffff:169.254.169.254") == "metadata"
     assert _ip_kind("::ffff:100.100.100.200") == "metadata"
+    assert _ip_kind("2002:a9fe:a9fe::") == "metadata"
+    assert _ip_kind("64:ff9b::a9fe:a9fe") == "metadata"
     assert _ip_kind("::ffff:100.64.0.1") == "lan"
     assert _ip_kind("::ffff:8.8.8.8") == "public"

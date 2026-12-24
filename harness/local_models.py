@@ -18,7 +18,9 @@ from typing import Any, Optional
 from urllib.parse import urlparse, urlunparse
 
 from .api.redaction import redact_api_secrets
-from .url_safety import _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, sanitize_url_for_display
+from .url_safety import (
+    _CGNAT_NETWORK, METADATA_HOSTS, METADATA_IPS, _ip_is_metadata, sanitize_url_for_display,
+)
 
 STATE_VERSION = 1
 MANAGED_ENDPOINT_ID = "managed"
@@ -846,7 +848,7 @@ def _is_metadata_host(host: str) -> bool:
     if folded in METADATA_HOSTS or folded in METADATA_IPS:
         return True
     try:
-        return str(ipaddress.ip_address(folded)) in METADATA_IPS
+        return _ip_is_metadata(ipaddress.ip_address(folded))
     except ValueError:
         return False
 
@@ -858,13 +860,14 @@ def _ip_kind(host: str) -> str:
         if host.lower().rstrip(".") in LOOPBACK_NAMES:
             return "loopback"
         return "name"
+    # First: an IPv6 form can carry a metadata address and look private.
+    if _ip_is_metadata(ip):
+        return "metadata"
     ip = getattr(ip, "ipv4_mapped", None) or ip
     if ip.is_loopback:
         return "loopback"
     if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
         return "blocked"
-    if str(ip) in METADATA_IPS:
-        return "metadata"
     if ip.is_link_local:
         return "link_local"
     # Tailscale and other overlay networks give hosts carrier-grade NAT
