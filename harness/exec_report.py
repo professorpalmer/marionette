@@ -72,7 +72,7 @@ CHECK_PATTERNS = (
     r"tsc\b",
 )
 _CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
-_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
 # Each has the options that take a value, and the count of arguments before
 # the real command ("timeout -k 5 600 pytest" has one: the duration).
@@ -114,7 +114,7 @@ _HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\
 def _unquoted(word: str) -> str:
     """A here-document word as the shell compares it: 'a\\b' keeps its backslash, and \\EOF loses it."""
     return re.sub(
-        r"""'([^']*)'|"([^"]*)"|\\(.)""",
+        r"""'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)""",
         lambda m: m[1] if m[1] is not None else re.sub(r'\\([$`"\\])', r"\1", m[2]) if m[2] is not None else m[3], word)
 
 
@@ -129,6 +129,38 @@ def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
     return start
 
 
+def _item_end(text: str, i: int, quoted: bool = False, level: int = 0) -> int:
+    """The index after the quoted or escaped text or the expansion that starts at `i`: \\x, 'x', $'x', "x", `x`,
+    $(x), ${x}. It is `i` when none starts there. In double quotes (`quoted`) a single quote is a plain character."""
+    ch = text[i]
+    if level > 50:  # No real command is that deep.
+        return len(text)
+    if ch == "\\":
+        return min(i + 2, len(text))
+    if ch == "'" and not quoted:
+        return text.find("'", i + 1) + 1 or len(text)
+    if ch == '"' or ch == "`" or (text.startswith("$'", i) and not quoted):
+        end = "'" if ch == "$" else ch
+        j = i + (2 if ch == "$" else 1)
+        while j < len(text) and text[j] != end:
+            # An expansion inside "..." has its own quotes. `...` and $'...' have escapes only.
+            inner = ch == '"' and text[j] in "$`"
+            j = max(j + 1, _item_end(text, j, True, level + 1)) if inner or text[j] == "\\" else j + 1
+        return min(j + 1, len(text))
+    if text.startswith(("$(", "${"), i):
+        opening, closing = ("(", ")") if text[i + 1] == "(" else ("{", "}")
+        # "$(...)" starts a new context, so its quotes are its own. "${x:-it's}" inside "..." has none.
+        inside = quoted and opening == "{"
+        depth, j = 1, i + 2
+        while j < len(text):
+            depth += (text[j] == opening == "(") - (text[j] == closing)
+            if not depth:
+                return j + 1
+            j = max(j + 1, _item_end(text, j, inside, level + 1))
+        return len(text)
+    return i
+
+
 def _split(command: str) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
     |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
@@ -136,65 +168,33 @@ def _split(command: str) -> List[tuple]:
     substitution ($(...) or `...`) stays inside the command that holds it. The body of a here-document is input, not
     a command."""
     out: List[tuple] = []
-    part: List[str] = []
+    part: List[str] = []  # Characters, and whole quoted or escaped items: an escaped space or ">" is no space or ">".
     before = ""
-    quote = ""
-    # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
-    # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
-    opened: List[str] = []
     waiting: List[tuple] = []  # The here-documents whose bodies start at the next line.
-    escaped_at = -1  # len(part) right after an escaped character: an escaped space does not end a word
     i = 0
     while i < len(command):
         ch = command[i]
-        if quote == '"' and ch == "$" and command[i + 1:i + 2] == "(":
-            opened.append(quote)
-            quote = ""
-            part.append("$(")
-            i += 1
-        elif quote:
-            part.append(ch)
-            if ch == "\\" and quote in ('"', "`") and i + 1 < len(command):
-                part.append(command[i + 1])
-                i += 1
-            elif ch == quote:
-                quote = ""
-        elif ch in "'\"`":
-            quote = ch
-            part.append(ch)
-        elif ch == "\\" and command[i + 1:i + 2] == "\n":
+        end = _item_end(command, i)
+        here = _HEREDOC.match(command, i) if ch == "<" and not command.startswith("<<<", i) else None
+        if end > i:
             # A line continuation joins the two lines into one command, also inside one word.
-            i += 1
-        elif ch == "\\" and i + 1 < len(command):
-            # A Windows path keeps its backslash; an escaped separator stays in the segment.
-            part.append(ch)
-            part.append(command[i + 1])
-            escaped_at = len(part)
-            i += 1
-        elif ch == "$" and command[i + 1:i + 2] == "(":
-            opened.append("")
-            part.append("$(")
-            i += 1
-        elif opened:
-            if ch == "(":
-                opened.append("")
-            elif ch == ")":
-                quote = opened.pop()
-            part.append(ch)
-        elif command.startswith("<<<", i):
+            if command[i:end] != "\\\n":
+                part.append(command[i:end])
+            i = end
+            continue
+        if command.startswith("<<<", i):
             part.append("<<<")
             i += 2
-        elif ch == "<" and _HEREDOC.match(command, i):
-            here = _HEREDOC.match(command, i)
+        elif here:
             waiting.append(here.groups())
             part.append(here.group())
             i = here.end()
             continue
-        elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
+        elif ch == "&" and ((part and part[-1] in ("<", ">")) or command[i + 1:i + 2] == ">"):
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
             part.append(ch)
-        elif ch == "#" and (not part or (part[-1].isspace() and len(part) != escaped_at)):
+        elif ch == "#" and (not part or part[-1].isspace()):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
@@ -204,7 +204,7 @@ def _split(command: str) -> List[tuple]:
                 sep += command[i + 1]
                 i += 1
             out.append((before, "".join(part)))
-            part, before, escaped_at = [], sep, -1
+            part, before = [], sep
             if ch == "\n" and waiting:
                 i = _after_heredocs(command, i + 1, waiting) - 1
                 waiting = []
@@ -235,37 +235,6 @@ def check_exit_known(command: str) -> bool:
     return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
-def _substitution_end(text: str, start: int) -> int:
-    """The index after the `$(...)` or the backtick text that starts at `start`. One substitution can hold others,
-    each with its own quotes."""
-    backtick = text[start] == "`"
-    i = start + (1 if backtick else 2)
-    depth, quote = 1, ""
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            i += 2
-            continue
-        if backtick:
-            if ch == "`":
-                return i + 1
-        elif quote == "'":
-            quote = "" if ch == "'" else quote
-        elif ch == "`" or text.startswith("$(", i):
-            i = _substitution_end(text, i)
-            continue
-        elif quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch in "()":
-            depth += 1 if ch == "(" else -1
-            if not depth:
-                return i + 1
-        i += 1
-    return len(text)
-
-
 def _tokens(text: str) -> List[str]:
     """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
     word). A backslash outside quotes stays, so a Windows path keeps its parts."""
@@ -281,8 +250,18 @@ def _tokens(text: str) -> List[str]:
                 quote = ""
             else:
                 word.append(ch)
-        elif ch == "`" or text.startswith("$(", i):
-            end = _substitution_end(text, i)
+        elif not quote and text.startswith("$'", i):
+            end = _item_end(text, i)
+            word.append(text[i + 2:end - 1])
+            started = True
+            i = end
+            continue
+        elif not quote and ch == "\\" and text[i + 1:i + 2] and text[i + 1] in " \t'\"`$":
+            word.append(text[i:i + 2])  # An escaped space or quote does not end a word or open a quote.
+            i += 2
+            continue
+        elif ch == "`" or text.startswith(("$(", "${"), i):
+            end = _item_end(text, i, bool(quote))
             word.append(text[i:end])
             i = end
             continue

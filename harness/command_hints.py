@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Optional
 
-from .exec_report import _ENV_ASSIGN, _WRAPPERS, _segments, _skip_wrapper, _split, _tokens
+from .exec_report import _ENV_ASSIGN, _WRAPPERS, _item_end, _segments, _skip_wrapper, _split, _tokens
 from .exec_report import _program as _program_name
 
 # Error headers appear early; scanning further only adds false positives.
@@ -61,22 +61,12 @@ _BLOCK_ENDS = frozenset({"}", "fi", "done", "esac"})
 
 def _in_group(text: str) -> str:
     """`text` up to the ")" that closes a group opened in an earlier segment: "git diff --quiet) 2>&1"."""
-    depth, quote, i = 0, "", 0
+    depth = i = 0
     while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            i += 1
-        elif quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"`":
-            quote = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            if not depth:
-                return text[:i]
-            depth -= 1
-        i += 1
+        depth += (text[i] == "(") - (text[i] == ")")
+        if depth < 0:
+            return text[:i]
+        i = max(i + 1, _item_end(text, i))
     return text
 
 
@@ -283,10 +273,13 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
     # "mv: cannot move 'a' to 'b/c': No such ..." is about the name at the colon, 'b/c'.
-    match = (re.search(r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019): No such file or directory", output)
+    match = (re.search(r"(?:'([^'\n]+)'|\"([^\"\n]+)\"|\u2018([^\u2019\n]+)\u2019)"
+                       r": (?:\[Errno 2\] )?No such file or directory", output)
              or re.search(r"No such file or directory[^\n]*?'([^'\n]+)'", output)
-             # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ..."
-             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ )?((?:(?!: )[^\n])+): No such file or directory", output, re.M))
+             # "cat: my file.txt: No such ...", "sh: 1: cannot open my file.txt: No such ...",
+             # "tar: foo.tgz: Cannot open: No such ..."
+             or re.search(r"(?:^|: )(?:(?:cannot|can't) \w+ )?((?:(?!: )[^\n])+)(?:: Cannot [\w ]+)?"
+                          r": No such file or directory", output, re.M))
     if not match:
         return None
     return (

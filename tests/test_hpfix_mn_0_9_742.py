@@ -190,7 +190,9 @@ def test_the_model_check_asks_the_address_of_the_user_and_for_each_model(monkeyp
 def _shell_line(rng, depth=0):
     """A random shell command. The program pN ends with exit code N, so ``$?`` names the last one."""
     if depth > 2 or rng.random() < 0.35:
-        return "p%d%s" % (rng.randint(1, 9), rng.choice([
+        return "%sp%d%s" % (rng.choice(["", "", "", "A=1 ", "A+=x ", "A='x y' B=$(p1) ", "A=\"$(p1 ')')\" "]), rng.randint(1, 9), rng.choice([
+            " $'a\\'b)'", " ${x:-)}", ' "${x:-)}"', ' "$(p1 ")" "(")"', ' `p1 ")"`', " a\\>", " \\' \\\"",
+            " $((1+(2<<1)))", " \\#", " a#b", " 'a'\"b\"\\;", ' "`p1`)"', " \"a\\\"b)\"", " <<\"a\\\"b\"\np1)\na\"b\n",
             "", " a", " 'x; p1'", ' ")"', " a\\ b", " \\)", " --q", " # p1; p2\n", " $(p1; p2)", " 2>&1", " <<< p1",
             " <<E\np1; p2\nE\n", " <<-'a\\b'\n\tp1 | p2\n\ta\\b\n", " <<A <<\\B\n)\nA\nfi\nB\n"]))
     inner = _shell_line(rng, depth + 1)
@@ -225,6 +227,7 @@ def test_the_exit_status_program_is_the_one_of_a_real_shell():
 
 
 @pytest.mark.parametrize("command", [
+    "(git -c $'a\\'b)' diff --quiet)", "(git -c ${x:-)} diff --quiet)", "git diff \"$(echo \")\")\" --quiet", "PATH+=:/x grep a",
     "(git diff --quiet)", "(cd a; git diff --quiet) 2>&1", "if true; then grep x f; fi", "for f in a b; do grep x $f; done",
     "case $x in a) ls;; b|c) grep y;; esac", "cat a | while read l; do grep x $l; done > out", "(cd a && (grep ')' f))",
 ])
@@ -236,6 +239,8 @@ def test_exit_one_at_the_end_of_a_block_is_an_answer(command):
     ("cat: my file.txt: No such file or directory", "my file.txt"), ("mv: cannot move 'a' to 'b/c': No such file or directory", "b/c"),
     ("sh: 1: cannot open a b: No such file or directory", "a b"), ("ls: cannot access \"it's\": No such file or directory", "it's"),
     ("x.c:1:10: fatal error: foo.h: No such file or directory", "foo.h"), ("./a.sh: line 3: ../b: No such file or directory", "../b"),
+    ("python3: can't open file '/a/b c.py': [Errno 2] No such file or directory", "/a/b c.py"),
+    ("tar: foo.tgz: Cannot open: No such file or directory", "foo.tgz"),
     ("FileNotFoundError: [Errno 2] No such file or directory: 'gone.txt'", "gone.txt"),
     ("ok\nls: cannot access \u2018x y\u2019: No such file or directory", "x y"),
 ])
@@ -247,4 +252,6 @@ def test_a_comment_after_an_escaped_space_in_another_command():
     from harness.exec_report import is_check_command
 
     assert not is_check_command("a\\ b; x #c; pytest")
+    assert is_check_command("echo a\\>& pytest") and not is_check_command("echo a>& pytest")
+    assert not is_check_command("echo " + "$(" * 5000 + "pytest")
     assert not is_check_command("cat <<'a\\b'\nx\npytest\na\\b\n")
