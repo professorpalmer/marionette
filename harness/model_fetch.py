@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from pmharness.drivers.http_pool import urlopen_once
+
 from .diag import note as _diag
 
 _CACHE_TTL = int(os.environ.get("PMHARNESS_MODELS_CACHE_TTL", "86400"))  # 24h
@@ -134,7 +136,7 @@ def _is_window(value: Any) -> bool:
 
 def _get(url: str, headers: dict) -> dict:
     req = urllib.request.Request(url, headers=headers)
-    raw = urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT).read()
+    raw = urlopen_once(req, timeout=_FETCH_TIMEOUT).read()
     return json.loads(raw)
 
 
@@ -423,22 +425,29 @@ def _fetch_provider_models(provider, key: str) -> list[Any]:
     return models or []
 
 
+def anthropic_headers(key: str) -> dict:
+    """The sign-in headers of an Anthropic API key, or of a Claude Max token.
+
+    The token is a Bearer credential: sent as x-api-key it gets 401 and
+    Settings falls back to curated."""
+    from .oauth_anthropic import is_anthropic_oauth_token
+    key = key.strip()
+    headers = {"anthropic-version": "2023-06-01"}
+    if is_anthropic_oauth_token(key):
+        headers["Authorization"] = f"Bearer {key}"
+        headers["anthropic-beta"] = "oauth-2025-04-20"
+    else:
+        headers["x-api-key"] = key
+    return headers
+
+
 def _list_provider_models(provider, key: str) -> Optional[list[Any]]:
     """The listing request of one provider. None when it has no HTTP list, or
     when its CLI (signed out, for example) lists no model: that is no fault."""
     name = provider.name
     try:
         if name == "anthropic":
-            from .oauth_anthropic import is_anthropic_oauth_token
-            headers = {"anthropic-version": "2023-06-01"}
-            # A Claude Max OAuth token is a Bearer credential: sent as
-            # x-api-key it gets 401 and Settings falls back to curated.
-            if is_anthropic_oauth_token(key):
-                headers["Authorization"] = f"Bearer {key}"
-                headers["anthropic-beta"] = "oauth-2025-04-20"
-            else:
-                headers["x-api-key"] = key
-            data = _get("https://api.anthropic.com/v1/models?limit=100", headers)
+            data = _get("https://api.anthropic.com/v1/models?limit=100", anthropic_headers(key))
             items = [m for m in data.get("data", []) if isinstance(m, dict) and m.get("id")]
             if items:
                 # A new state has no models.dev cache: load it once, online.

@@ -22,6 +22,8 @@ import uuid
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from pmharness.drivers.http_pool import urlopen_once
+
 from . import credential_pool as cp
 from .diag import note as _diag
 
@@ -303,7 +305,7 @@ def _http_status(url: str, headers: Dict[str, str],
             url, data=json.dumps(body).encode("utf-8"),
             headers={**headers, "Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=_PROBE_TIMEOUT) as resp:
+        with urlopen_once(req, timeout=_PROBE_TIMEOUT) as resp:
             return int(resp.status), ""
     except urllib.error.HTTPError as exc:
         return int(exc.code), _provider_message(exc)

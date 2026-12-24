@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Optional
 from functools import wraps
 
+from .http_pool import urlopen_once
 from .request_boundary import http_request
 from .metering import report_usage
 
@@ -254,7 +255,7 @@ class CacheRefreshDriver:
                                    headers=dict(snapshot.headers), method="POST")
             # Not pooled: cancel() shuts the socket from another thread and may
             # land after the response closes, so the connection is never shared.
-            with urllib.request.urlopen(request, timeout=REFRESH_TIMEOUT) as response:
+            with urlopen_once(request, timeout=REFRESH_TIMEOUT) as response:
                 attempt.attach(response)
                 status = response.status
                 data = response.read(MAX_RESPONSE_BYTES + 1)

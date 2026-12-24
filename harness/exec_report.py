@@ -72,13 +72,13 @@ CHECK_PATTERNS = (
     r"tsc\b",
 )
 _CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
-_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
 # Each has the options that take a value, and the count of arguments before
 # the real command ("timeout -k 5 600 pytest" has one: the duration).
 _WRAPPERS = {
     "npx": (frozenset({"-p", "--package", "-c", "--call"}), 0),
-    "env": (frozenset({"-u", "--unset", "-C", "--chdir"}), 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir", "-P", "-a", "--argv0"}), 0),
     "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-r", "--role",
                         "-t", "--type",
                         "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T",
@@ -107,71 +107,204 @@ def _program(token: str) -> str:
     return name[:-4] if name.lower().endswith(".exe") else name
 
 
+# "<<EOF", "<<-EOF", "<< 'EOF'". "<<<" is one word of input and has no body.
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|<>()'"\\])+)""")
+
+
+# What separates the words of a shell. A no-break space is a letter of a word. cmd.exe also takes a CR.
+_BLANKS = " \t\n\r" if os.name == "nt" else " \t\n"
+_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
+def _ansi_c(text: str) -> str:
+    """The inside of $'...' as the shell reads it."""
+    def one(match) -> str:
+        code = match[1]
+        if code[0] == "c" and len(code) > 1:
+            return chr(ord(code[1].upper()) ^ 64)
+        if code[0] in "xuU" and len(code) > 1:
+            return chr(min(int(code[1:], 16), 0x10FFFF))
+        return chr(int(code, 8) & 255) if code[0] in "01234567" else _ESCAPES.get(code, code if code in "\\'\"?" else match[0])
+    return re.sub(r"\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}|c[?-_a-z]|.)", one, text, flags=re.S)
+
+
+def _unquoted(word: str) -> str:
+    """A here-document word as the shell compares it: 'a\\b' keeps its backslash, and \\EOF loses it."""
+    def one(match) -> str:
+        ansi, single, double, escaped = match.groups()
+        if ansi is not None:
+            return _ansi_c(ansi)
+        if double is not None:
+            return re.sub(r'\\([$`"\\])', r"\1", double)
+        return single if single is not None else escaped
+    return re.sub(r"""\$'((?:[^'\\]|\\.)*)'|'([^']*)'|\$?"((?:[^"\\]|\\.)*)"|\\(.)""", one, word)
+
+
+def _after_heredocs(command: str, start: int, waiting: List[tuple]) -> int:
+    """The index after the here-document bodies that begin at the line ``start``. A body with no end is no body."""
+    for tabs, word in waiting:
+        end = re.compile(r"^%s%s$" % ("\t*" if tabs else "", re.escape(_unquoted(word))), re.M)
+        found = end.search(command, start)
+        if found is None:
+            break
+        start = min(found.end() + 1, len(command))
+    return start
+
+
+# The words after which a command starts, as at the start of a line.
+_COMMAND_NEXT = frozenset({"!", "{", "if", "then", "elif", "else", "while", "until", "do", "time", "-p"})
+_WORD = re.compile(r"function[ \t]+[\w.-]+|[\w!{}.-]+")
+
+
+def _case_body(text: str, i: int, level: int = 0) -> int:
+    """The index after the "in" of a "case WORD in" that starts at `i`, or 0."""
+    found = re.compile(r"case(?:[ \t\n]|\\\n)+").match(text, i)
+    if not found:
+        return 0
+    i = found.end()
+    while i < len(text) and text[i] not in _BLANKS:
+        if text[i] in ";&|()":
+            return 0
+        i = max(i + 1, _item_end(text, i, False, level + 1))
+    found = re.compile(r"(?:[ \t\n]|\\\n|(?<=[ \t\n])#[^\n]*\n)+in(?=[\s(\\]|$)").match(text, i)
+    return found.end() if found else 0
+
+
+def _arithmetic_end(text: str, i: int) -> int:
+    """The index after the "))" of the arithmetic that starts after a "((" at `i`, or 0 when it is two groups. Its << is a shift."""
+    depth = 0
+    while i < len(text):
+        if text[i] == ")" and not depth:
+            return i + 2 if text.startswith("))", i) else 0
+        depth += (text[i] == "(") - (text[i] == ")")
+        i = i + 2 if text[i] == "\\" else i + 1
+    return 0
+
+
+def _list_end(text: str, i: int, level: int) -> int:
+    """The index after the ")" that closes the commands which start at `i`: the inside of $(...) and <(...)."""
+    cases = [0]  # For each open "(": the `case` blocks in it. Their patterns end with a ")" that closes nothing.
+    waiting: List[tuple] = []
+    command = True  # The next word is a command, not an argument.
+    word_end = -1  # Where the last word ended: a # there is a part of it, and no comment.
+    while i < len(text):
+        ch = text[i]
+        if text.startswith("\\\n", i):
+            word_end = i + 2 if word_end == i else word_end
+            i += 2
+        elif ch == "#" and i != word_end:
+            i = text.find("\n", i)
+            if i < 0:
+                return len(text)
+        elif text.startswith("((", i) and _arithmetic_end(text, i + 2):
+            i, command = _arithmetic_end(text, i + 2), False
+        elif ch == "\n" and waiting:
+            i, waiting, command = _after_heredocs(text, i + 1, waiting), [], True
+        elif ch == "<" and not text.startswith("<<<", i) and _HEREDOC.match(text, i):
+            here = _HEREDOC.match(text, i)
+            waiting.append(here.groups())
+            i = here.end()
+        elif text.startswith("<<<", i):
+            i += 3
+        elif ch == ")" and not cases[-1]:
+            cases.pop()
+            if not cases:
+                return i + 1
+            i, command = i + 1, text[i - 1] == "("  # The body of a function follows "f()".
+        elif ch in ";&|()\n":
+            if ch == "(":
+                cases.append(0)
+            i, command = i + 1, True
+        elif ch in _BLANKS:
+            i += 1
+        elif command and _case_body(text, i, level):
+            cases[-1] += 1
+            i = _case_body(text, i, level)
+        else:
+            word = _WORD.match(text, i) if command else None
+            if word and word.group() == "esac":
+                cases[-1] = max(0, cases[-1] - 1)
+            command = word is not None and (word.group() in _COMMAND_NEXT or word.group().startswith(("function ", "function\t")))
+            i = word_end = word.end() if word else max(i + 1, _item_end(text, i, False, level + 1))
+    return len(text)
+
+
+def _item_end(text: str, i: int, quoted: bool = False, level: int = 0) -> int:
+    """The index after the quoted or escaped text or the expansion that starts at `i`: \\x, 'x', $'x', "x", `x`,
+    $(x), ${x}, <(x), >(x). It is `i` when none starts there. In double quotes (`quoted`) a single quote and "<(" are
+    plain text."""
+    ch = text[i]
+    if ch not in "\\'\"`$<>":
+        return i
+    if level > 50:  # No real command is that deep.
+        return len(text)
+    if ch == "\\":
+        return min(i + 2, len(text))
+    if ch == "'" and not quoted:
+        return text.find("'", i + 1) + 1 or len(text)
+    if text.startswith("$((", i) and _arithmetic_end(text, i + 3):
+        return _arithmetic_end(text, i + 3)
+    if text.startswith("$(", i) or (text.startswith(("<(", ">("), i) and not quoted):
+        return _list_end(text, i + 2, level)
+    if ch == '"' or ch == "`" or (text.startswith("$'", i) and not quoted) or text.startswith("${", i):
+        end = {"$'": "'", "${": "}"}.get(text[i:i + 2], ch)
+        j = i + (2 if ch == "$" else 1)
+        while j < len(text) and text[j] != end:
+            # `...` and $'...' have escapes only. An expansion inside "..." has its own quotes, and "${x:-it's}" has none.
+            if text[j] == "\\" or (end == '"' and text[j] in "$`"):
+                j = max(j + 1, _item_end(text, j, True, level + 1))
+            else:
+                j = max(j + 1, _item_end(text, j, quoted, level + 1)) if end == "}" else j + 1
+        return min(j + 1, len(text))
+    return i
+
+
 def _split(command: str) -> List[tuple]:
     """The simple commands of a shell line, each with the separator before it ("" for the first): split at ;, &,
     |, &&, ||, |& and line ends outside quotes. The & of a redirect (2>&1, &>) and the | of >| are not
     separators. A comment (# at the start of a word) runs to the line end and is not a command. A command
-    substitution ($(...) or `...`) stays inside the command that holds it."""
+    substitution ($(...) or `...`) stays inside the command that holds it. The body of a here-document is input, not
+    a command."""
     out: List[tuple] = []
-    part: List[str] = []
+    part: List[str] = []  # Characters, and whole quoted or escaped items: an escaped space or ">" is no space or ">".
     before = ""
-    quote = ""
-    # One entry for each open parenthesis of a substitution: the quote to go back to when it closes. "$(...)"
-    # inside double quotes starts with no quote, so its own quotes do not close the outer quote.
-    opened: List[str] = []
-    escaped_at = -1  # len(part) right after an escaped character: an escaped space does not end a word
+    waiting: List[tuple] = []  # The here-documents whose bodies start at the next line.
     i = 0
     while i < len(command):
         ch = command[i]
-        if quote == '"' and ch == "$" and command[i + 1:i + 2] == "(":
-            opened.append(quote)
-            quote = ""
-            part.append("$(")
-            i += 1
-        elif quote:
-            part.append(ch)
-            if ch == "\\" and quote in ('"', "`") and i + 1 < len(command):
-                part.append(command[i + 1])
-                i += 1
-            elif ch == quote:
-                quote = ""
-        elif ch in "'\"`":
-            quote = ch
-            part.append(ch)
-        elif ch == "\\" and command[i + 1:i + 2] == "\n":
+        end = command.startswith("((", i) and _arithmetic_end(command, i + 2) or _item_end(command, i)
+        here = _HEREDOC.match(command, i) if ch == "<" and not command.startswith("<<<", i) else None
+        if end > i:
             # A line continuation joins the two lines into one command, also inside one word.
-            i += 1
-        elif ch == "\\" and i + 1 < len(command):
-            # A Windows path keeps its backslash; an escaped separator stays in the segment.
-            part.append(ch)
-            part.append(command[i + 1])
-            escaped_at = len(part)
-            i += 1
-        elif ch == "$" and command[i + 1:i + 2] == "(":
-            opened.append("")
-            part.append("$(")
-            i += 1
-        elif opened:
-            if ch == "(":
-                opened.append("")
-            elif ch == ")":
-                quote = opened.pop()
-            part.append(ch)
-        elif ch == "&" and ((part and part[-1] in "<>") or command[i + 1:i + 2] == ">"):
+            if command[i:end] != "\\\n":
+                part.append(command[i:end])
+            i = end
+            continue
+        if command.startswith("<<<", i):
+            part.append("<<<")
+            i += 2
+        elif here:
+            waiting.append(here.groups())
+            part.append(here.group())
+            i = here.end()
+            continue
+        elif ch == "&" and ((part and part[-1] in ("<", ">")) or command[i + 1:i + 2] == ">"):
             part.append(ch)
         elif ch == "|" and part and part[-1] == ">":
             part.append(ch)
-        elif ch == "#" and (not part or (part[-1].isspace() and len(part) != escaped_at)):
+        elif ch == "#" and (not part or part[-1] in tuple(_BLANKS + "()")):
             end = command.find("\n", i)
             i = len(command) if end < 0 else end
             continue
         elif ch in ";&|\n":
-            sep = ch
-            if ch in "&|" and command[i + 1:i + 2] in (ch, "&" if ch == "|" else ch):
-                sep += command[i + 1]
-                i += 1
+            pair = re.compile(r"(?:\\\n)*(%s)" % ("[|&]" if ch == "|" else "&")).match(command, i + 1) if ch in "&|" else None
+            sep = ch + (pair[1] if pair else "")
+            i = pair.end() - 1 if pair else i
             out.append((before, "".join(part)))
             part, before = [], sep
+            if ch == "\n" and waiting:
+                i = _after_heredocs(command, i + 1, waiting) - 1
+                waiting = []
         else:
             part.append(ch)
         i += 1
@@ -199,37 +332,6 @@ def check_exit_known(command: str) -> bool:
     return before in ("", ";", "\n", "&&", "|", "|&") and bool(_CHECK_RE.match(_strip_segment(text)))
 
 
-def _substitution_end(text: str, start: int) -> int:
-    """The index after the `$(...)` or the backtick text that starts at `start`. One substitution can hold others,
-    each with its own quotes."""
-    backtick = text[start] == "`"
-    i = start + (1 if backtick else 2)
-    depth, quote = 1, ""
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and quote != "'":
-            i += 2
-            continue
-        if backtick:
-            if ch == "`":
-                return i + 1
-        elif quote == "'":
-            quote = "" if ch == "'" else quote
-        elif ch == "`" or text.startswith("$(", i):
-            i = _substitution_end(text, i)
-            continue
-        elif quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
-            quote = ch
-        elif ch in "()":
-            depth += 1 if ch == "(" else -1
-            if not depth:
-                return i + 1
-        i += 1
-    return len(text)
-
-
 def _tokens(text: str) -> List[str]:
     """The words of one simple command, as a shell reads them: quotes join words and go away (FOO="a b" is one
     word). A backslash outside quotes stays, so a Windows path keeps its parts."""
@@ -245,8 +347,20 @@ def _tokens(text: str) -> List[str]:
                 quote = ""
             else:
                 word.append(ch)
-        elif ch == "`" or text.startswith("$(", i):
-            end = _substitution_end(text, i)
+        elif not quote and text.startswith("$'", i):
+            end = _item_end(text, i)
+            word.append(_ansi_c(text[i + 2:end - 1]))
+            started = True
+            i = end
+            continue
+        elif not quote and text.startswith('$"', i):
+            pass  # $"..." is a "..." that can be translated.
+        elif not quote and ch == "\\" and text[i + 1:i + 2] and text[i + 1] in " \t'\"`$\\":
+            word.append(text[i:i + 2])  # An escaped space or quote does not end a word or open a quote.
+            i += 2
+            continue
+        elif ch == "`" or text.startswith(("$(", "${"), i) or (not quote and text.startswith(("<(", ">("), i)):
+            end = _item_end(text, i, bool(quote))
             word.append(text[i:end])
             i = end
             continue
@@ -256,12 +370,14 @@ def _tokens(text: str) -> List[str]:
             elif ch == "\\" and text[i + 1:i + 2] in ('"', "\\", "$", "`"):
                 word.append(text[i + 1])
                 i += 1
+            elif text.startswith("\\\n", i):
+                i += 1
             else:
                 word.append(ch)
         elif ch in "'\"":
             quote = ch
             started = True
-        elif ch.isspace():
+        elif ch in _BLANKS:
             if started or word:
                 words.append("".join(word))
             word, started = [], False
@@ -277,11 +393,14 @@ def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
     """`tokens` after the wrapper `head`, its options and its fixed arguments."""
     valued, fixed = _WRAPPERS[head]
     rest = tokens[1:]
-    while rest and rest[0].startswith("-") and rest[0] != "-":
+    # "env - x" is the old form of "env -i x".
+    while rest and rest[0].startswith("-") and (rest[0] != "-" or head == "env"):
         option = rest.pop(0)
         if option == "--":
             break
-        if option in valued and rest:
+        # "sudo -nu root" is "sudo -n -u root". "sudo -uroot" has its value.
+        letters = [f"-{letter}" in valued for letter in option[1:]] if option[:2] != "--" else []
+        if rest and (option in valued or (any(letters) and letters.index(True) == len(letters) - 1)):
             rest.pop(0)
     return rest[fixed:]
 

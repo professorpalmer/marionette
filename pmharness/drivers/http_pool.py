@@ -316,6 +316,14 @@ def _open_via_urllib(req: urllib.request.Request, timeout: Optional[float]) -> A
     return resp
 
 
+def urlopen_once(req: urllib.request.Request, timeout: Optional[float] = None) -> Any:
+    """``urllib.request.urlopen`` that sends no key to another host after a
+    redirect. For each request with a key that does not use the pool."""
+    if urllib.request.urlopen is not _ORIGINAL_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _redirect_safe_opener.open(req, timeout=timeout)
+
+
 def urlopen(req: urllib.request.Request, timeout: Optional[float] = None) -> Any:
     """``urllib.request.urlopen`` over reusable connections (see module doc)."""
     check_aborted()

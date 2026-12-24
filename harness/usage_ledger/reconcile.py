@@ -15,6 +15,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
+from pmharness.drivers.http_pool import urlopen_once
+
 _TTL_S = 300.0
 _lock = threading.Lock()
 _cache: dict[str, tuple[float, Optional[dict]]] = {}
@@ -22,7 +24,7 @@ _cache: dict[str, tuple[float, Optional[dict]]] = {}
 
 def _openrouter_key_usage(key: str) -> Optional[dict]:
     req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {key}"})
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urlopen_once(req, timeout=8) as resp:
         data = (json.loads(resp.read()) or {}).get("data") or {}
     daily, monthly = data.get("usage_daily"), data.get("usage_monthly")
     if not isinstance(daily, (int, float)) or not isinstance(monthly, (int, float)):
