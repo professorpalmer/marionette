@@ -349,6 +349,40 @@ def test_an_escaped_space_is_part_of_a_password():
     assert time.monotonic() - start < 5
 
 
+@pytest.mark.parametrize("text, shown", [
+    ("redis://:hunter2@host:6379/0", "redis://:REDACTED@host:6379/0"),
+    ("curl -u 'bob:hunter2' http://h", "curl -u 'bob:REDACTED' http://h"),
+    ('curl --user "bob:hunter2 \\" hunter2" http://h', 'curl --user "bob:REDACTED" http://h'),
+    ("curl -u bob:hunter2 http://h", "curl -u bob:REDACTED http://h"),
+    ("curl -u :hunter2 http://h", "curl -u :REDACTED http://h"),
+])
+def test_a_credential_goes_and_the_rest_of_the_command_stays(text, shown):
+    for redact in (redact_stored_output, redact_secret_text):
+        assert redact(text) == shown
+        assert redact(shown) == shown
+
+
+@pytest.mark.parametrize("text, shown", [
+    ('curl -H "Authorization: Bearer hunter2" http://h', 'curl -H "Authorization: REDACTED" http://h'),
+    ("curl -H 'X-Api-Key: hunter2' http://h", "curl -H 'X-Api-Key: REDACTED' http://h"),
+    ("curl -H 'Authorization: Basic hunter2'; ls", "curl -H 'Authorization: REDACTED'; ls"),
+    ('{"password": "hunter2", "b": 1}', '{"password": "REDACTED", "b": 1}'),
+])
+def test_a_quoted_header_ends_at_its_quote(text, shown):
+    assert redact_secret_text(text) == shown
+    assert redact_secret_text(shown) == shown
+
+
+@pytest.mark.parametrize("word", [
+    "'bob:hunter2'hunter2", "'bob:hunter2'\"hunter2 hunter2\"", "'b'ob:hunter2", '"bob:hunter2"\\ hunter2', "'bob:hunter2",
+])
+def test_no_part_of_a_joined_password_stays(word):
+    for redact in (redact_stored_output, redact_secret_text):
+        assert "hunter2" not in redact(f"curl -u {word}")
+    if "bob" in word:
+        assert "hunter2" not in redact_secret_text(f"curl -H {word.replace('bob', 'token')}")
+
+
 def test_the_saved_copy_keeps_source_code_and_hides_an_env_file(tmp_path):
     session = types.SimpleNamespace(state_dir=str(tmp_path))
     code = "password = get_password()\n"

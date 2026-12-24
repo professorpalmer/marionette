@@ -32,7 +32,7 @@ _SECRET_KV_RE = re.compile(
     # A name that ends in a secret word (aws_secret_access_key, "secret_key").
     r"(?i)(\b(?:[\w.-]*?[_.-])?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
     r"|secret|password|passwd|token|bearer|authorization)[\"']?[ \t]*[=:][ \t]*)"
-    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$|[\"'](?:[\s,)}\]]|$)))"
+    r"(?!(?:(?:bearer|basic|token)[ \t]+)?REDACTED(?:[&#]|\s|$|[\"'](?:[\s,)}\];|&]|$)))"
     r"((?:(?:bearer|basic|token)[ \t]+)?"
     r"(?:(?:" + _KV_DQ + "|" + _KV_SQ + r")(?=[\s,;}\])]|$)|" + _KV_PART + r"+))"
 )
@@ -66,9 +66,20 @@ _COOKIE_RE = re.compile(
     r"(?i)((?<=')(?:set-)?cookie:)[^'\r\n]*|((?<=\")(?:set-)?cookie:)(?:\\[^\r\n]|[^\"\\\r\n])*"
     r"|((?<![\w'\"-])(?:set-)?cookie:)[^\r\n]*"
 )
-_CURL_USER_RE = re.compile(r"((?<![\w-])(?:-u|--user)[ \t]+[^\s:]+:)(" + _KV_WORD + ")")
+_HEADER_NAME = r"[\w-]*(?:authorization|api[_-]?key|token|secret|password):[ \t]*"
+# The rest of a word in quotes, when the quote ends the word. The quote itself stays.
+_IN_SQ = r"[^'\r\n]*(?='(?:[\s;|&)]|$))"
+_IN_DQ = r'(?:\\[^\r\n]|[^"\\\r\n])*(?="(?:[\s;|&)]|$))'
+_CURL_USER_RE = re.compile(
+    r"((?<![\w-])(?:-u|--user)[ \t]+)(?:('[^':\r\n]*:)" + _IN_SQ + r'|("[^":\r\n]*:)' + _IN_DQ
+    + r"|([^\s:]*:)" + _KV_WORD + ")"
+)
+# curl -H "Authorization: Bearer x" URL: the URL is not a part of the value.
+_QUOTED_HEADER_RE = re.compile(
+    r"(?i)(?<=')(" + _HEADER_NAME + ")" + _IN_SQ + r'|(?<=")(' + _HEADER_NAME + ")" + _IN_DQ
+)
 # The last "@" of the authority ends the password ("p@ss" is one password).
-_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)([^/\s?#]+)(@)")
+_URL_USERINFO_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]*:)([^/\s?#]+)(@)")
 _AUTH_FAILURE_RE = re.compile(r"(?i)\b(authentication\s+(?:failed|failure)|unauthori[sz]ed|forbidden|credential(?:s)?\s+rejected)\b")
 _HTTP_AUTH_STATUS_RE = re.compile(
     r"(?ix)(?:\bHTTP\s+|\bstatus\s*[:=]\s*)(?P<status>401|403)\b"
@@ -85,16 +96,21 @@ class AuthFailureAttribution(TypedDict, total=False):
     summary: str
 
 
+def _redact_curl_user(match: "re.Match[str]") -> str:
+    return match.group(1) + (match.group(2) or match.group(3) or match.group(4)) + _REDACTED
+
+
 def _redact_string(text: str) -> str:
     if not text:
         return text
     out = _URL_CREDENTIAL_RE.sub(lambda m: m.group(1).split("=", 1)[0] + "=" + _REDACTED, text)
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", out)
     out = _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out)
+    out = _QUOTED_HEADER_RE.sub(lambda m: (m.group(1) or m.group(2)) + _REDACTED, out)
     out = _SECRET_KV_RE.sub(_redact_kv, out)
     out = _SECRET_FLAG_RE.sub(rf"\1{_REDACTED}", out)
     out = _COOKIE_RE.sub(lambda m: (m.group(1) or m.group(2) or m.group(3)) + " " + _REDACTED, out)
-    out = _CURL_USER_RE.sub(rf"\1{_REDACTED}", out)
+    out = _CURL_USER_RE.sub(_redact_curl_user, out)
     out = _VENDOR_KEY_RE.sub(_REDACTED, out)
     return scrub_account_ids(_TOKENISH_RE.sub(_REDACTED, out))
 
@@ -128,7 +144,7 @@ def redact_stored_output(text: str) -> str:
     ``user:x@host``). A ``name = value`` line of source code stays.
     """
     out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", redact_key_shapes(text))
-    return _CURL_USER_RE.sub(rf"\1{_REDACTED}", _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out))
+    return _CURL_USER_RE.sub(_redact_curl_user, _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out))
 
 
 def redact_api_secrets(value: Any) -> Any:
