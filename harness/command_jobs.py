@@ -21,7 +21,7 @@ import subprocess
 import threading
 from typing import Any, Callable, Dict, Optional
 
-from harness.api.redaction import redact_key_shapes, redact_secret_text
+from harness.api.redaction import redact_key_shapes, redact_secret_text, redact_stored_output
 from harness.context_budget import hidden_error_lines
 from harness.job_scoping import ACCOUNTING_SCOPE_MARIONETTE
 
@@ -983,17 +983,20 @@ def _bound_or_spill_output(
 ) -> tuple:
     """Return (inline_or_preview, spill_metadata) for a background job row."""
     text = output if isinstance(output, str) else str(output or "")
-    meta = spill_oversized_command_output(session, f"{job_id}-stdout", text)
+    meta = spill_oversized_command_output(session, f"{job_id}-stdout", text, redact_stored_output)
     if len(text) <= _INLINE_OUTPUT_CAP:
         return redact_key_shapes(text), meta
     if meta.get("spill_uri") or meta.get("spill_path"):
         return meta["output_preview"], meta
     # Nothing durable to point at: keep a hard-capped head+tail excerpt only.
-    text = redact_secret_text(text)
+    total = len(text)
+    text = redact_stored_output(text)
+    if len(text) <= 8192:  # A mask made it short: the head and the tail have it all.
+        return text, meta
     head = text[:4096]
     tail = text[-4096:]
     return (
-        f"{head}\n\n... (middle omitted; {len(text):,} chars, no spill) ...\n\n"
+        f"{head}\n\n... (middle omitted; {total:,} chars, no spill) ...\n\n"
         f"{_hidden_errors(text, 4096)}{tail}",
         meta,
     )

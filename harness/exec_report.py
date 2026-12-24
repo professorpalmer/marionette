@@ -277,11 +277,14 @@ def _skip_wrapper(head: str, tokens: List[str]) -> List[str]:
     """`tokens` after the wrapper `head`, its options and its fixed arguments."""
     valued, fixed = _WRAPPERS[head]
     rest = tokens[1:]
-    while rest and rest[0].startswith("-") and rest[0] != "-":
+    # "env - x" is the old form of "env -i x".
+    while rest and rest[0].startswith("-") and (rest[0] != "-" or head == "env"):
         option = rest.pop(0)
         if option == "--":
             break
-        if option in valued and rest:
+        # "sudo -nu root" is "sudo -n -u root". "sudo -uroot" has its value.
+        letters = [f"-{letter}" in valued for letter in option[1:]] if option[:2] != "--" else []
+        if rest and (option in valued or (any(letters) and letters.index(True) == len(letters) - 1)):
             rest.pop(0)
     return rest[fixed:]
 

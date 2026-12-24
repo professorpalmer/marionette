@@ -41,6 +41,7 @@ _EXIT_ONE_IS_INFORMATIONAL = frozenset({
     "rg",
     "test",
     "[",
+    "[[",
 })
 
 # The same for these git commands: always, or only with one of these options.
@@ -56,7 +57,7 @@ def _words(segment: str) -> list[str]:
 
     Environment assignments and wrappers (``sudo -u root``, ``env``) are skipped.
     """
-    words = _tokens(segment.strip().lstrip("("))
+    words = _tokens(segment.lstrip(" \t\r\n("))
     while words:
         head = _program_name(words[0])
         if _ENV_ASSIGN.match(words[0]) or head == "!":
@@ -108,6 +109,7 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
         args = args[:args.index("--")]
     return bool(args) and (args[0] in _GIT_ANSWERS or (
         args[0] in _GIT_QUIET_ANSWERS and not {"-q", "--quiet", "--exit-code"}.isdisjoint(args)
+    ) or (args[0] == "diff" and "--no-index" in args  # It implies --exit-code.
     ))
 
 
@@ -221,7 +223,9 @@ def _hint_permission_denied(command: str, output: str) -> Optional[str]:
 
 
 def _hint_no_such_file(command: str, output: str) -> Optional[str]:
-    match = re.search(r"(?:cannot|No such file or directory)[^\n]*?'([^']+)'", output)
+    match = re.search(r"cannot[^\n]*?'([^']+)'(?![^\n]*Permission denied)", output)
+    if not match:
+        match = re.search(r"No such file or directory[^\n]*?'([^']+)'", output)
     if not match:
         match = re.search(r"([^\s:]+): No such file or directory", output)
     if not match:

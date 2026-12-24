@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
 from . import session_files
 from .checkpoints import CHECKPOINT_GIT_TIMEOUT, CheckpointStore, _shown, _within
@@ -91,7 +91,7 @@ def _classify_source(
 def _update_line_authorship(
     old_text: str,
     new_text: str,
-    source: SourceKind,
+    source: Union[SourceKind, Literal[""]],
     existing: dict[str, str],
 ) -> dict[str, str]:
     """``existing`` marks (line number to source) moved to the lines of ``new_text``."""
@@ -265,8 +265,8 @@ class CheckpointHunkTracker:
         repo = self._repo
         if not repo:
             return
-        abs_path = os.path.realpath(os.path.join(repo, rel))
-        if not _within(repo, abs_path):
+        # Git tracks a link itself, so only its folder must be in the repository.
+        if not _within(repo, os.path.realpath(os.path.dirname(os.path.join(repo, rel)))):
             return
         self.ensure_baseline()
         new_text = _read_repo_file(repo, rel)
@@ -407,6 +407,7 @@ class CheckpointHunkTracker:
         abs_path = os.path.join(repo, target_path)
         if not _within(repo, os.path.realpath(os.path.dirname(abs_path))):
             return {"ok": False, "error": "Path escapes workspace"}
+        before = _read_repo_file(repo, target_path)
         baseline_id = str(live["baseline_id"])
         try:
             if row["change"] == "added":
@@ -430,7 +431,11 @@ class CheckpointHunkTracker:
         # Refresh the snapshot cache for later attribution.
         with self._lock:
             state = self._load_state()
-            state.setdefault("snapshots", {})[target_path] = _read_repo_file(repo, target_path)
+            after = _read_repo_file(repo, target_path)
+            state.setdefault("snapshots", {})[target_path] = after
+            # The lines below the hunk moved. The lines of the baseline have no mark.
+            marks = state.setdefault("line_authorship", {})
+            marks[target_path] = _update_line_authorship(before, after, "", marks.get(target_path) or {})
             self._save_state(state)
         return {"ok": True, "hunk_id": hid, "status": "reverted", "path": target_path}
 

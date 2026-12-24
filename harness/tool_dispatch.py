@@ -898,6 +898,8 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     }
     total = len(text)
     text = redact_key_shapes(text)
+    if len(text) <= 8192:  # A mask made it short: the head and the tail have it all.
+        return text, {**recovery, **({"spill_uri": spill_uri} if spill_uri else {})}
     head = text[:4096]
     tail = _hidden_errors(text, 4096) + text[-4096:]
     if spill_uri:

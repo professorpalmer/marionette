@@ -33,6 +33,10 @@ def _header_path(line: str) -> str:
     if names.endswith('"'):
         quoted = re.search(r'"(?:\\.|[^"\\])*"$', names)
         return extract_path(quoted[0], "") if quoted else ""
+    # Only the new name of a rename can stand after a quoted old name.
+    old = re.match(r'"(?:\\.|[^"\\])*" b/', names)
+    if old:
+        return names[old.end():]
     half = names[len(names) // 2 + 1:]
     if names != f"a/{half[2:]} {half}":
         return names.rpartition(" b/")[2] if " b/" in names else ""  # a rename
