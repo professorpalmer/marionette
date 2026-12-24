@@ -48,7 +48,7 @@ _GIT_ANSWERS = frozenset({"check-ignore", "grep"})
 _GIT_QUIET_ANSWERS = frozenset({
     "diff", "diff-files", "diff-index", "diff-tree", "rev-parse", "show-ref", "symbolic-ref",
 })
-_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+_GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"})
 
 
 def _words(segment: str) -> list[str]:
@@ -154,7 +154,7 @@ _CMD_EQUIVALENTS: dict[str, str] = {
 }
 
 _NOT_RECOGNIZED_RE = re.compile(
-    r"'([^'\n]+)' is not recognized as an internal or external command"
+    r"'(.+)' is not recognized as an internal or external command"
 )
 
 

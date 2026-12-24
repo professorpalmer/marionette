@@ -46,9 +46,14 @@ def _redact_kv(match: "re.Match[str]") -> str:
 
 # A quote before a space, a comma or a bracket ends the URL.
 _URL_CREDENTIAL_RE = re.compile(r"(?i)([?&](?:api[_-]?key|access_token|refresh_token|client_secret|password|secret|token|key)=(?:[^&#\s\"'<>]|[\"'](?![\s,)}\]]|$))*)")
-_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|gh[opsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|" + SLACK_TOKEN + r"|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
+# Keys and tokens that no source code looks like (the kinds of egress_redact).
+_KEY_TOKEN = (
+    r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}"
+    r"|npm_[A-Za-z0-9]{20,}|sk_live_[A-Za-z0-9]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}|" + SLACK_TOKEN + ")"
+)
+_TOKENISH_RE = re.compile(r"(?i)\b(sk-[A-Za-z0-9_-]{8,}|" + _KEY_TOKEN + r"|Bearer\s+\S+|Basic\s+\S+)(?!\w)")
 # Case-sensitive vendor key shapes: AWS access key id, Google API key.
-_VENDOR_KEY_RE = re.compile(r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
+_VENDOR_KEY_RE = re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])")
 # Shell credential shapes (idea from OpenClaw ec65643df6e, MIT): an env name
 # that ends in a secret word (AWS_SECRET_ACCESS_KEY=..., not MAX_TOKENS=...), a password flag with
 # its value after a space, curl -u user:pass, and URL user:password@.
@@ -99,9 +104,10 @@ def redact_secret_text(text: str) -> str:
     return _redact_string(text or "")
 
 
-# A whole key by its shape: a known prefix, 20 characters or more, and a digit.
+# "sk-" also starts CSS class names, so such a key must be long and have a digit.
 _KEY_SHAPE_RE = re.compile(
-    r"\b(?:(?=[\w-]*\d)(?:sk-|gh[opsu]_|github_pat_|glpat-|hf_)[A-Za-z0-9_-]{20,}|" + SLACK_TOKEN + r")(?!\w)"
+    r"\b(?:sk-(?=[\w-]*\d)[\w-]{20,}|" + _KEY_TOKEN + r")(?!\w)"
+    r"|(-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----)[\s\S]+?(?=-----END |\Z)"
 )
 
 
@@ -111,7 +117,18 @@ def redact_key_shapes(text: str) -> str:
     For command output that the pilot reads. `redact_secret_text` also masks
     the value of each ``password = get_password()``, which damages source code.
     """
-    return _VENDOR_KEY_RE.sub(_REDACTED, _KEY_SHAPE_RE.sub(_REDACTED, text or ""))
+    out = _KEY_SHAPE_RE.sub(lambda m: f"{m[1]}\n{_REDACTED}\n" if m[1] else _REDACTED, text or "")
+    return _VENDOR_KEY_RE.sub(_REDACTED, out)
+
+
+def redact_stored_output(text: str) -> str:
+    """For command output that goes to a file and that the pilot reads again.
+
+    Also masks credentials of a shell or an env file (``PASSWORD=x``,
+    ``user:x@host``). A ``name = value`` line of source code stays.
+    """
+    out = _URL_USERINFO_RE.sub(rf"\1{_REDACTED}\3", redact_key_shapes(text))
+    return _CURL_USER_RE.sub(rf"\1{_REDACTED}", _SECRET_ENV_ASSIGN_RE.sub(rf"\1{_REDACTED}", out))
 
 
 def redact_api_secrets(value: Any) -> Any:

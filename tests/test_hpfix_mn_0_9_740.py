@@ -9,6 +9,7 @@ import types
 import pytest
 
 from harness import model_fetch as mf
+from harness.api.redaction import redact_key_shapes, redact_secret_text, redact_stored_output
 from harness.checkpoint_hunks import _update_line_authorship
 from harness.checkpoints import CheckpointStore
 from harness.command_hints import command_failure_hint, is_informational_exit
@@ -214,6 +215,7 @@ def test_marks_move_with_their_lines():
         "1": "external", "2": "agent", "3": "agent", "4": "agent",
     }
     assert _update_line_authorship("a\r\nb\r\n", "a\nb\n", "external", {"2": "agent"}) == {"2": "agent"}
+    assert _update_line_authorship("a\nb\r", "a\nb", "external", {"2": "agent"}) == {"2": "external"}
     same = {str(n + 1): "agent" for n in range(300)}
     moved = _update_line_authorship("x\n" * 300, "x\n" * 9 + "y\n" + "x\n" * 290 + "z\n", "external", same)
     assert [n for n, mark in moved.items() if mark == "external"] == ["10", "301"]
@@ -270,6 +272,8 @@ def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
     assert command_failure_hint("diff a.txt b.txt", 1, text) is None
     assert "where foo" in command_failure_hint("python run.py", 1, text)
     assert "findstr" in command_failure_hint("type a | grep x", 1, text.replace("foo", "grep"))
+    path = r"C:\Users\O'Brien\tool"
+    assert f"where {path}`" in command_failure_hint(f"{path} x", 1, text.replace("foo", path))
     assert "findstr" in command_failure_hint("grep.exe x a", 1, text.replace("foo", "grep.exe"))
 
 
@@ -281,7 +285,7 @@ def test_cmd_phrase_in_the_compared_text_is_no_missing_program():
     ("git grep x", True), ("command grep x f", True),
     ("git pull --quiet", False), ("git commit -q -m diff", False), ("git diff", False), ("git", False),
     ("command -p grep x f", True), ("command -- grep x f", True), ("nohup -- grep x f", True),
-    ("command -pv grep", False), ("git diff -- --quiet", False), ("command -v grep", False), ("grep x f; make", False), ("env", False), ("", False),
+    ("command -pv grep", False), ("git diff -- --quiet", False), ("git --config-env a=B diff --quiet", True), ("command -v grep", False), ("grep x f; make", False), ("env", False), ("", False),
 ])
 def test_exit_one_that_is_an_answer(command, answer):
     assert is_informational_exit(command, 1) is answer
@@ -320,6 +324,26 @@ def test_output_that_is_not_saved_has_no_secret():
     assert secret not in _bound_or_spill_output(types.SimpleNamespace(), "j", f"key {secret}\n")[0]
     assert secret not in _recoverable_command_output(types.SimpleNamespace(), f"{secret}\n" + "x\n" * 40000)[0]
     assert secret not in _recoverable_command_output(types.SimpleNamespace(), f"key {secret}\n")[0]
+
+
+def test_key_shapes():
+    keys = ["ghr_" + "a1" * 15, "ASIAIOSFODNN7EXAMPLE", "npm_" + "a1" * 18, "sk_live_" + "a1" * 12,
+            "eyJ" + ".".join(["a1" * 10] * 3), "sk-proj-" + "a1" * 12, "xoxb-" + "1a" * 12]
+    pem = "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 9 + "-----END RSA PRIVATE KEY-----"
+    text = "\n".join(f"x {key} y" for key in keys) + "\n" + pem + "\nend"
+    for redact in (redact_key_shapes, redact_stored_output):
+        shown = redact(text)
+        assert not [key for key in [*keys, "QUJD"] if key in shown]
+        assert shown.endswith("\nend") and redact(shown) == shown
+    assert not [key for key in keys if key in redact_secret_text(text)]
+
+
+def test_the_saved_copy_keeps_source_code_and_hides_an_env_file(tmp_path):
+    session = types.SimpleNamespace(state_dir=str(tmp_path))
+    code = "password = get_password()\n"
+    _recoverable_command_output(session, code + "DB_PASSWORD=hunter2\nurl http://u:hunter2@h/\n" + "x\n" * 30000)
+    [saved] = [p.read_text(encoding="utf-8") for p in tmp_path.rglob("*") if p.is_file() and p.stat().st_size >= 60000]
+    assert code in saved and "hunter2" not in saved
 
 
 def test_command_output_keeps_source_code():

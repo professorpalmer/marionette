@@ -19,7 +19,7 @@ import shlex
 import shutil
 import subprocess
 import threading
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from harness.api.redaction import redact_key_shapes, redact_secret_text
 from harness.context_budget import hidden_error_lines
@@ -905,6 +905,7 @@ def spill_oversized_command_output(
     session: Any,
     result_id: str,
     output: str,
+    redact: Callable[[str], str] = redact_secret_text,
 ) -> Dict[str, Any]:
     """Persist command output above the inline cap; return secret-free metadata.
 
@@ -927,7 +928,7 @@ def spill_oversized_command_output(
     if len(text) <= _INLINE_OUTPUT_CAP:
         return meta
 
-    persisted = redact_secret_text(text)
+    persisted = redact(text)
     meta["output_preview"] = _bounded_preview(persisted)
 
     state_dir = (

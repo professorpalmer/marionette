@@ -880,7 +880,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     hosts without the spill mixin still work.
     """
     text = output if isinstance(output, str) else str(output or "")
-    from .api.redaction import redact_key_shapes
+    from .api.redaction import redact_key_shapes, redact_stored_output
 
     if len(text) <= _FOREGROUND_OUTPUT_CAP:
         return redact_key_shapes(text), {}
@@ -888,7 +888,7 @@ def _recoverable_command_output(session: Any, output: str) -> tuple[str, dict]:
     from .command_jobs import _hidden_errors, spill_oversized_command_output
 
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-    meta = spill_oversized_command_output(session, f"cmd-{digest}-stdout", text)
+    meta = spill_oversized_command_output(session, f"cmd-{digest}-stdout", text, redact_stored_output)
     spill_uri = meta.get("spill_uri") or ""
     # A session with no id has no URI, and read_file takes the path.
     saved_to = spill_uri or meta.get("spill_path") or ""

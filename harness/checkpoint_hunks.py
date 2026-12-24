@@ -80,28 +80,12 @@ def _classify_source(
     line_authorship: dict[str, dict[str, str]],
     write_sources: dict[str, str],
 ) -> SourceKind:
-    path_map = line_authorship.get(path) or {}
-    nums = _hunk_added_line_numbers(hunk)
-    if nums:
-        agent_hits = sum(1 for n in nums if path_map.get(str(n)) == "agent")
-        external_hits = sum(1 for n in nums if path_map.get(str(n)) == "external")
-        if agent_hits and not external_hits:
-            return "agent"
-        if external_hits and not agent_hits:
-            return "external"
-        if agent_hits >= external_hits and agent_hits:
-            return "agent"
-        if external_hits:
-            return "external"
-    kind = _hunk_kind(hunk)
-    if kind == "removed":
-        src = write_sources.get(path)
-        if src in ("agent", "external"):
-            return src  # type: ignore[return-value]
-    src = write_sources.get(path)
-    if src == "agent":
-        return "agent"
-    return "external"
+    marks = line_authorship.get(path) or {}
+    owners = [marks.get(str(n)) for n in _hunk_added_line_numbers(hunk)]
+    agent, external = owners.count("agent"), owners.count("external")
+    if agent != external:
+        return "agent" if agent > external else "external"
+    return "agent" if write_sources.get(path) == "agent" else "external"
 
 
 def _update_line_authorship(
@@ -139,7 +123,7 @@ def _update_line_authorship(
 
 def _git_lines(text: str) -> list[str]:
     """Lines with the numbers that git gives them: only a newline ends a line."""
-    return [line.rstrip("\r") for line in re.findall(r"[^\n]*\n|[^\n]+", text.replace("\r\n", "\n"))]
+    return re.findall(r"[^\n]*\n|[^\n]+", text.replace("\r\n", "\n"))
 
 
 def _read_repo_file(repo: str, rel_path: str) -> str:
