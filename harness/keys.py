@@ -352,8 +352,11 @@ def _apply_bedrock_to_env(creds: dict, *, clear_absent_secrets: bool = True) -> 
     # read ANTHROPIC_MODEL when Bedrock billing is enabled.
     model = (creds.get("BEDROCK_MODEL_ID") or "").strip()
     # A value that the user set for something else stays.
-    if model and os.environ.get("ANTHROPIC_MODEL") in (None, "", old_model):
-        os.environ["ANTHROPIC_MODEL"] = model
+    if os.environ.get("ANTHROPIC_MODEL") in (None, "", old_model):
+        if model:
+            os.environ["ANTHROPIC_MODEL"] = model
+        elif "BEDROCK_MODEL_ID" in creds:
+            os.environ.pop("ANTHROPIC_MODEL", None)
 
 
 def set_bedrock_credentials(fields: dict) -> dict:
@@ -366,7 +369,8 @@ def set_bedrock_credentials(fields: dict) -> dict:
     cur = _normalize_bedrock_creds(keys.get("bedrock"))
     if not isinstance(fields, dict):
         fields = {}
-    cleared_config: list[str] = []
+    old_model = cur.get("BEDROCK_MODEL_ID")
+    cleared_config: dict[str, str] = {}
     for field in BEDROCK_ENV_FIELDS:
         if field not in fields:
             continue
@@ -381,7 +385,7 @@ def set_bedrock_credentials(fields: dict) -> dict:
         else:
             cur.pop(field, None)
             if field in BEDROCK_CONFIG_FIELDS:
-                cleared_config.append(field)
+                cleared_config[field] = ""
     if cur:
         keys["bedrock"] = cur
         _write_keys(keys)
@@ -392,9 +396,10 @@ def set_bedrock_credentials(fields: dict) -> dict:
         if val is not None:
             _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
     unmark_disconnected("bedrock")
-    _apply_bedrock_to_env(cur)
-    for field in cleared_config:
-        os.environ.pop(field, None)
+    # While Bedrock is off its model is not in the env, but the copy can be.
+    if old_model:
+        os.environ.setdefault("BEDROCK_MODEL_ID", old_model)
+    _apply_bedrock_to_env({**cur, **cleared_config})
     return get_bedrock_status()
 
 
