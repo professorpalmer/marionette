@@ -848,12 +848,9 @@ class ConversationalSession(
         self.context_budget_config = budget_for_context_window(config.max_context_tokens)
         self.state_dir = config.state_dir or tempfile.mkdtemp(prefix="pilot-")
         try:
-            from .privacy_paths import (
-                export_forbidden_patterns_env,
-                load_forbidden_patterns,
-            )
+            from .privacy_paths import hand_over_rules
 
-            export_forbidden_patterns_env(load_forbidden_patterns(self.state_dir))
+            hand_over_rules(self.state_dir)
         except Exception:
             pass
         try:
@@ -3396,12 +3393,9 @@ class ConversationalSession(
             except Exception:
                 pass
             try:
-                from .privacy_paths import (
-                    export_forbidden_patterns_env,
-                    load_forbidden_patterns,
-                )
+                from .privacy_paths import hand_over_rules
 
-                export_forbidden_patterns_env(load_forbidden_patterns(self.state_dir))
+                hand_over_rules(self.state_dir)
             except Exception:
                 pass
             try:

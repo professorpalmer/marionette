@@ -12,6 +12,9 @@ from typing import Callable, Iterable, List, Optional, Sequence, Set
 from .secure_files import keep_unreadable, restrict_to_owner
 
 FORBIDDEN_ENV = "MARIONETTE_FORBIDDEN_PATTERNS"
+# The privacy.json of the app, for a worker: it has a state folder of its own.
+_FILE_ENV = "MARIONETTE_PRIVACY_FILE"
+_EVERYTHING = "**"
 _CONFIG_NAME = "privacy.json"
 _MAX_PATTERNS = 256
 _MAX_PATTERN_LEN = 256
@@ -51,17 +54,33 @@ def normalize_pattern(value: object) -> str:
     return text
 
 
-def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
-    path = privacy_config_path(state_dir)
-    # A state folder with no readable privacy.json (a fork runtime, a
-    # changed state_dir) still gets the patterns handed over in the env.
+def _saved_items(path: str) -> Optional[list]:
+    """The rows of the file at *path*, none without a file. None: the file is there, but its rules cannot be read."""
     try:
-        raw = json.loads(open(path, encoding="utf-8-sig").read())
-    except (OSError, ValueError, TypeError):
-        raw = []
-    items = raw.get("forbidden_patterns") if isinstance(raw, dict) else raw
-    if not isinstance(items, list):
-        items = []
+        with open(path, encoding="utf-8-sig") as handle:
+            raw = json.load(handle)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except (OSError, ValueError, RecursionError):
+        return None
+    items = raw.get("forbidden_patterns", []) if isinstance(raw, dict) else raw
+    return items if isinstance(items, list) else None
+
+
+def _config_files(state_dir: Optional[str]) -> List[str]:
+    return list(dict.fromkeys(filter(None, (privacy_config_path(state_dir), os.environ.get(_FILE_ENV)))))
+
+
+def load_forbidden_patterns(state_dir: Optional[str] = None) -> List[str]:
+    """The rules of the user. A damaged file closes every file, because nobody knows which ones it closed."""
+    # A state folder with no privacy.json (a fork runtime, a changed
+    # state_dir) still gets the rules handed over in the env.
+    items: list = []
+    for path in _config_files(state_dir):
+        saved = _saved_items(path)
+        if saved is None:
+            return [_EVERYTHING]
+        items += saved
     out: List[str] = []
     seen = set()
     for item in items:
@@ -106,9 +125,17 @@ def save_forbidden_patterns(patterns: Sequence[object], state_dir: Optional[str]
     os.makedirs(os.path.dirname(path), exist_ok=True)
     payload = json.dumps({"forbidden_patterns": cleaned}, indent=2) + "\n"
     keep_unreadable(path, (dict, list))
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(payload)
-    restrict_to_owner(path)
+    # A cut write is a damaged file, so the new file takes the place of the old one in one step.
+    path = os.path.realpath(path)
+    fresh = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(fresh, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        restrict_to_owner(fresh)
+        os.replace(fresh, path)
+    finally:
+        if os.path.exists(fresh):
+            os.unlink(fresh)
     export_forbidden_patterns_env(cleaned)
     return cleaned
 
@@ -172,6 +199,16 @@ def _fnmatch_body(part: str) -> str:
     return m.group(1) if m else re.escape(part)
 
 
+def hand_over_rules(state_dir: Optional[str] = None) -> None:
+    """Give the rules of *state_dir* to the workers. A damaged file goes over by its name, so its repair counts at once."""
+    path = privacy_config_path(state_dir)
+    if os.path.exists(path):
+        os.environ[_FILE_ENV] = path
+    patterns = load_forbidden_patterns(state_dir)
+    if patterns != [_EVERYTHING]:
+        export_forbidden_patterns_env(patterns)
+
+
 def pattern_matches(path: str, pattern: str) -> bool:
     try:
         compiled = normalize_pattern(pattern)
@@ -203,7 +240,14 @@ def forbidden_reason(path: str, patterns: Iterable[str]) -> Optional[str]:
 def refuse_path(path: str, *, state_dir: Optional[str] = None) -> Optional[str]:
     """Deny text for *path*, or for the file a link at *path* points to: a link
     with a harmless name must not open a forbidden file."""
-    return _refuse(path, load_forbidden_patterns(state_dir))
+    patterns = load_forbidden_patterns(state_dir)
+    reason = _refuse(path, patterns)
+    if reason and patterns == [_EVERYTHING]:
+        damaged = next((file for file in _config_files(state_dir) if _saved_items(file) is None), "")
+        if damaged:
+            return ("Access denied: the privacy rules in %s cannot be read, so every file is closed. "
+                    "The user must correct or delete that file." % damaged)
+    return reason
 
 
 def _refuse(path: str, patterns: Sequence[str]) -> Optional[str]:

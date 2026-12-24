@@ -87,3 +87,58 @@ def test_a_page_keeps_its_text_and_not_more(html, text):
     parser = HTMLToTextParser()
     parser.feed(html)
     assert parser.get_text() == text
+
+
+@pytest.mark.parametrize("text", ['{"forbidden_patterns": [".env"', "", "null", '{"forbidden_patterns": ".env"}'])
+def test_a_damaged_privacy_file_closes_every_file_until_it_is_right(tmp_path, monkeypatch, text):
+    from harness import privacy_paths as privacy
+
+    for name in (privacy.FORBIDDEN_ENV, privacy._FILE_ENV):
+        monkeypatch.setenv(name, "")
+    app, worker = tmp_path / "app", tmp_path / "worker"
+    app.mkdir()
+    worker.mkdir()
+    (app / "privacy.json").write_text(text, encoding="utf-8")
+    privacy.hand_over_rules(str(app))
+    for state in (app, worker):
+        assert "cannot be read" in privacy.refuse_path("src/a.py", state_dir=str(state))
+        assert privacy.closed_check(str(tmp_path), str(state))("src/a.py") is True
+    # A repair counts at once, also in a worker.
+    privacy.save_forbidden_patterns([".env"], str(app))
+    for state in (app, worker):
+        assert privacy.refuse_path("src/a.py", state_dir=str(state)) is None
+        assert "blocked for security" in privacy.refuse_path(".env", state_dir=str(state))
+    assert sorted(p.name for p in app.iterdir() if p.name.endswith(".tmp")) == []
+
+
+def test_no_privacy_file_closes_nothing(tmp_path, monkeypatch):
+    from harness import privacy_paths as privacy
+
+    for name in (privacy.FORBIDDEN_ENV, privacy._FILE_ENV):
+        monkeypatch.setenv(name, "")
+    privacy.hand_over_rules(str(tmp_path))
+    assert privacy.load_forbidden_patterns(str(tmp_path)) == []
+    assert privacy.refuse_path("src/a.py", state_dir=str(tmp_path)) is None
+
+
+@pytest.mark.parametrize("cut", [lambda raw: raw[:len(raw) // 2], lambda raw: "null"])
+def test_a_damaged_session_list_stays_beside_the_next_one(tmp_path, cut):
+    from harness.sessions import SessionStore
+
+    path = tmp_path / "sessions.json"
+    SessionStore(str(path)).create("one", repo="/repo", branch="", workspace_root="/repo")
+    raw = path.read_text(encoding="utf-8")
+    path.write_text(cut(raw), encoding="utf-8")
+    SessionStore(str(path)).create("two", repo="/repo", branch="", workspace_root="/repo")
+    copies = [p.read_text(encoding="utf-8") for p in tmp_path.glob("sessions.json.unreadable-*")]
+    assert copies == [cut(raw)]
+    assert '"two"' in path.read_text(encoding="utf-8")
+
+
+def test_a_session_list_with_a_byte_order_mark_is_read(tmp_path):
+    from harness.sessions import SessionStore
+
+    path = tmp_path / "sessions.json"
+    SessionStore(str(path)).create("one", repo="/repo", branch="", workspace_root="/repo")
+    path.write_text("\ufeff" + path.read_text(encoding="utf-8"), encoding="utf-8")
+    assert [row["title"] for row in SessionStore(str(path)).rows()] == ["one"]
