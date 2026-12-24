@@ -257,6 +257,8 @@ def drop_closed_codegraph(text: str, closed: Callable[[str], bool]) -> str:
             continue
         if i in starts:
             skip_entry = closed(starts[i])
+        elif source:  # The header of an open file ends the entry before it.
+            skip_entry = False
         if skip_entry:
             continue
         if not re.match(r"\d+\t", line) and any(

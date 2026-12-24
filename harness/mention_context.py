@@ -88,7 +88,7 @@ def is_codebase_mention(token: str) -> bool:
 def codebase_mention_query(token: str) -> str:
     """Optional filter from a codebase mention token (empty when bare)."""
     if token.startswith("codebase:"):
-        return token[len("codebase:"):]
+        return token[len("codebase:"):].strip()
     return ""
 
 
@@ -150,7 +150,7 @@ def list_folder_entries(
             for name in files:
                 full = os.path.join(root, name)
                 rel = os.path.relpath(full, repo_real).replace(os.sep, "/")
-                if rel.startswith(".."):
+                if rel.startswith("../"):  # Not "..name", which is in the repository.
                     continue
                 found.append(rel)
     except OSError:

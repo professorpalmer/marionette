@@ -246,3 +246,18 @@ def test_at_codebase_resolution_on_send_skip_unavailable(owned_server, monkeypat
                 assert "Referenced symbols:" not in sent_msg
             finally:
                 httpd.shutdown()
+
+
+def test_a_blank_query_is_no_query():
+    from harness.mention_context import codebase_mention_query
+
+    assert codebase_mention_query("codebase: ") == ""
+    assert codebase_mention_query("codebase: auth flow ") == "auth flow"
+
+
+def test_a_folder_whose_name_starts_with_two_dots_is_listed(tmp_path):
+    from harness.mention_context import list_folder_entries
+
+    (tmp_path / "..data").mkdir()
+    (tmp_path / "..data" / "a.txt").write_text("a", encoding="utf-8")
+    assert list_folder_entries(str(tmp_path), str(tmp_path / "..data"))[0] == ["..data/a.txt"]

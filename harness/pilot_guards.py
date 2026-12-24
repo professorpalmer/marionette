@@ -1099,6 +1099,13 @@ def _swarm_model_key(act: Any) -> str:
     return _norm_whitespace(str(raw or "")).lower()
 
 
+_SEARCH_FILTERS = {
+    "search_state": ("scheme", "max_results"),
+    "search_archive": ("source", "max_results"),
+    "search_tools": ("limit",),
+}
+
+
 def normalize_action_args(kind: str, act: Any) -> str:
     """Canonical JSON key for near-duplicate detection."""
     args = getattr(act, "arguments", None) or {}
@@ -1186,6 +1193,11 @@ def normalize_action_args(kind: str, act: Any) -> str:
                 payload["glob"] = glob
             if args.get("context_lines"):
                 payload["context_lines"] = _norm_optional_int(args.get("context_lines"))
+        # Another source or a longer list is another search. A call without
+        # them keeps its key.
+        for field in _SEARCH_FILTERS.get(kind, ()):
+            if args.get(field):
+                payload[field] = str(args[field]).strip()
         if kind == "search_codegraph":
             payload["kind_arg"] = (args.get("kind") or "search").strip().lower()
         if kind == "search_tools":

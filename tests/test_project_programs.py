@@ -332,3 +332,9 @@ def test_a_codebase_mention_leaves_out_closed_files(session, monkeypatch):
     monkeypatch.setattr("puppetmaster.codegraph.codegraph_context", lambda task, cwd: CONTEXT)
     block = expand_codebase_mention(session.config.repo, "codebase", state_dir=session.state_dir)
     assert "openOne" in block and "closedOne" not in block and "SECRET" not in block
+
+
+def test_a_closed_entry_does_not_hide_the_source_of_an_open_file():
+    text = "constant    closedOne\n  secrets/a.ts:1\n  SECRET\n\n**`src/b.ts`** - openOne(function)\n```\n1\topenOne\n```"
+    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
+    assert "SECRET" not in shown and shown.endswith("```\n1\topenOne\n```")

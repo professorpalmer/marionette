@@ -2312,3 +2312,17 @@ def test_read_after_a_call_that_can_change_files_runs_again(kind, args):
 
     record_action_execution(state, kind, _Act(kind=kind, arguments=args))
     assert check_loop_guard(state, "read_file", read).suppress is False
+
+
+@pytest.mark.parametrize("kind,field,values", [
+    ("search_state", "scheme", ("job", "spill")),
+    ("search_state", "max_results", (50, 200)),
+    ("search_archive", "source", ("cursor", "claude")),
+    ("search_tools", "limit", (10, 40)),
+])
+def test_a_search_with_another_filter_is_another_search(kind, field, values):
+    from harness.pilot import PilotAction
+
+    keys = {normalize_action_args(kind, PilotAction(kind=kind, query="x", arguments=args))
+            for args in ({}, {field: values[0]}, {field: values[1]})}
+    assert len(keys) == 3
