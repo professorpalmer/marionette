@@ -45,7 +45,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                 if not name:
                     continue
                 
-                lines = content.splitlines()
+                lines = content.splitlines(keepends=True)
                 first_idx = -1
                 for i, line in enumerate(lines):
                     if line.strip():
@@ -63,8 +63,7 @@ def _load_dir(directory: Path, scope: str) -> List[CommandTemplate]:
                         if (len(description) > 1 and description[0] == description[-1] and description[0] in "\"'"
                                 and not _QUOTE_CLOSES_EARLY.match(description)):
                             description = description[1:-1].strip()
-                        body_lines = lines[first_idx + 1:]
-                        body = "\n".join(body_lines).strip()
+                        body = "".join(lines[first_idx + 1:]).strip()
                     else:
                         description = first_line[:80].strip()
                         body = content.strip()
