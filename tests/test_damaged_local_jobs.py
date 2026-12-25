@@ -53,3 +53,11 @@ def test_the_backend_starts_with_a_damaged_job(tmp_path, field):
                 shown = merge_local_jobs_into_swarm_live([], rows)
                 assert "local-2" in {row["id"] for row in shown}, case
                 json.dumps(shown, allow_nan=False)
+
+
+@pytest.mark.parametrize("text", ["1e999", "-1e999", "NaN", "Infinity"])
+def test_a_number_that_is_not_finite_is_read_as_no_value(text):
+    from harness.local_jobs_store import _parse
+
+    assert _parse('{"jobs": [{"id": "a", "created_at": %s, "tokens": 1.5}]}' % text) == {
+        "jobs": [{"id": "a", "created_at": None, "tokens": 1.5}]}

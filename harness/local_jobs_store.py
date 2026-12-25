@@ -26,6 +26,7 @@ shrinks the file.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from typing import Dict, List, Optional, Tuple
@@ -47,7 +48,11 @@ COMMAND_RECEIPT_CAP = 500
 
 def _parse(text: str) -> object:
     """NaN and Infinity are not JSON: one of them made the reply of the job panel unreadable."""
-    return json.loads(text, parse_constant=lambda _name: None)
+    def number(digits: str) -> Optional[float]:
+        value = float(digits)  # 1e999 is infinity
+        return value if math.isfinite(value) else None
+
+    return json.loads(text, parse_constant=lambda _name: None, parse_float=number)
 
 
 def _is_row(row: object) -> bool:
