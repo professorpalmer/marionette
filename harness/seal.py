@@ -37,6 +37,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from .config import default_state_dir
+
 MAGIC = b"MNSL"
 VERSION = 1
 TEXT_PREFIX = "mnsl1:"
@@ -79,7 +81,7 @@ def state_dir() -> str:
     explicit = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
     if explicit:
         return os.path.abspath(explicit)
-    return os.path.join(os.path.expanduser("~/.pmharness"), "state")
+    return default_state_dir()
 
 
 def sealed_data_dir(session_id: str) -> str:

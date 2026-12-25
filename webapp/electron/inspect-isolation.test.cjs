@@ -98,6 +98,11 @@ test("resolveHarnessStateDir without env uses <home>/.pmharness/state, then <hom
     fs.mkdirSync(path.join(product, "state"), { recursive: true });
     assert.equal(resolveHarnessStateDir({}), path.join(product, "state"));
     assert.equal(resolveHarnessStateDir({ HARNESS_STATE_DIR: "  " }), path.join(product, "state"));
+    // The chats of a new user are in the folder itself: a later `state` folder must not hide them.
+    fs.writeFileSync(path.join(product, "harness_sessions.json"), "{}");
+    assert.equal(resolveHarnessStateDir({}), product);
+    fs.writeFileSync(path.join(product, "state", "harness_sessions.json"), "{}");
+    assert.equal(resolveHarnessStateDir({}), path.join(product, "state"));
     assert.equal(resolveHarnessStateDir({ HARNESS_STATE_DIR: "rel/state" }), path.resolve("rel/state"));
   } finally {
     if (prevHome === undefined) delete process.env.HOME;

@@ -19,8 +19,12 @@ function resolveHarnessStateDir(env = process.env) {
     return path.resolve(explicit);
   }
   const stateSub = path.join(pmharnessHome(), "state");
+  // The chats of a new user are in ~/.pmharness itself. A `state` folder that appears later (`harness gui` in a
+  // terminal) must not hide them. The backend has the same rule (`chats_in_install_root`).
+  const list = "harness_sessions.json";
+  const chatsInRoot = fs.existsSync(path.join(pmharnessHome(), list)) && !fs.existsSync(path.join(stateSub, list));
   try {
-    if (fs.statSync(stateSub).isDirectory()) {
+    if (!chatsInRoot && fs.statSync(stateSub).isDirectory()) {
       return stateSub;
     }
   } catch {}

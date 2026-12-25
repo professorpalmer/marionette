@@ -5,7 +5,25 @@ an empty driver means the user has not picked a model, and startup driver
 resolution moves it to the first runnable picker model. Set it via
 HARNESS_DRIVER or ~/.harness.json; from_env layers defaults < file < environment."""
 
+import os
 from dataclasses import dataclass
+
+
+def chats_in_install_root() -> bool:
+    """True when the chat list is in ``~/.pmharness`` itself and not in its ``state`` folder.
+
+    A new user of the packaged app has no ``state`` folder, so the app keeps its
+    files in ``~/.pmharness``. A ``state`` folder that appears later (``harness gui``
+    in a terminal) must not hide those chats."""
+    root = os.path.expanduser("~/.pmharness")
+    return (os.path.isfile(os.path.join(root, "harness_sessions.json"))
+            and not os.path.isfile(os.path.join(root, "state", "harness_sessions.json")))
+
+
+def default_state_dir() -> str:
+    """The state folder when ``HARNESS_STATE_DIR`` is not set."""
+    root = os.path.expanduser("~/.pmharness")
+    return root if chats_in_install_root() else os.path.join(root, "state")
 
 
 def parse_truthy(raw: object, default: str = "") -> bool:
