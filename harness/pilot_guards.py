@@ -1248,6 +1248,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["roles"] = sorted(roles) if isinstance(roles, list) else []
         payload["repo"] = _norm_path(getattr(act, "repo", "") or "")
         payload["model"] = _swarm_model_key(act)
+        if getattr(act, "worker_mode", ""):  # After a failure, the other mode is another try.
+            payload["worker_mode"] = act.worker_mode
         if kind == "run_implement":
             payload["adapter"] = (
                 getattr(act, "adapter", "") or args.get("adapter", "") or ""
