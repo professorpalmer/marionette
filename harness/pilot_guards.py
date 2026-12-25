@@ -1281,7 +1281,7 @@ def normalize_action_args(kind: str, act: Any) -> str:
         if getattr(act, "extra_steps", 0):
             payload["extra_steps"] = int(act.extra_steps)
     elif kind == "call_mcp":
-        payload["tool"] = (getattr(act, "tool", "") or "").strip().lower()
+        payload["tool"] = (getattr(act, "tool", "") or "").strip()  # The server finds the exact name.
         payload["arguments"] = args
     else:
         payload["arguments"] = args

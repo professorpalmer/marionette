@@ -179,3 +179,8 @@ def test_a_merge_goes_into_the_file_as_it_is_now(repo, tmp_path, before):
     text = (repo / "a.txt").read_text()
     assert "\nNINE\n" in text and "\ntwelve\n" in text and ("\neighteen\n" in text) == (before == "edit")
     assert _git(repo, "diff", "--cached") == ""
+
+
+def test_two_mcp_tools_whose_names_differ_in_case_are_two_calls():
+    calls = [PilotAction(kind="call_mcp", tool=tool, arguments={"id": 1}) for tool in ("srv.Delete", "srv.delete")]
+    assert normalize_action_args("call_mcp", calls[0]) != normalize_action_args("call_mcp", calls[1])
