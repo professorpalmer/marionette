@@ -25,6 +25,7 @@ model) -- never when agentic ran and simply produced no changes.
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -475,13 +476,8 @@ def _failure_http_hints(exc: BaseException) -> tuple:
     if http_status is None and names_http_status(text, 429):
         http_status = 429
     if not retry_after:
-        lowered = text.lower()
-        key = "retry-after"
-        idx = lowered.find(key)
-        if idx >= 0:
-            rest = text[idx + len(key):].lstrip(":= \t")
-            token = rest.split()[0] if rest.split() else ""
-            retry_after = token.rstrip(".,;")
+        stated = re.search(r"retry-after[\"':=\s]*([0-9]+(?:\.[0-9]+)?[a-z]*)", text, re.IGNORECASE)
+        retry_after = stated.group(1) if stated else ""
     return http_status, retry_after, request_id
 
 

@@ -234,11 +234,10 @@ def collect_recent_logs(
         try:
             if path.name in out or not path.is_file():
                 continue
-            raw = path.read_bytes()
-            if len(raw) > max_bytes_per_file:
-                raw = raw[len(raw) - max_bytes_per_file:]
-            text = raw.decode("utf-8", errors="replace")
-            out[path.name] = redact_secret_text(text)
+            # Redact before the cut: a key without its first line looks like plain text.
+            # The logs stay small (Electron starts a new one at 5 MB).
+            raw = redact_secret_text(path.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+            out[path.name] = raw[max(0, len(raw) - max_bytes_per_file):].decode("utf-8", errors="ignore")
         except OSError:
             continue
     return out

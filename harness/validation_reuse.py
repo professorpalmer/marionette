@@ -648,7 +648,7 @@ def _job_adapter_is_demo(job: Mapping[str, Any]) -> bool:
 
 
 # "author" and "authority" have nothing to do with a sign-in.
-_AUTH_WORD = re.compile(r"(?<![a-z])(?:un|re|o)?auth(?![a-z])|authenti|authori[sz](?!ing)|http_status:40[13](?![0-9])")
+_AUTH_WORD = re.compile(r"(?<![a-z])(?:un|re|o)?auth(?![a-z])|authenti|unauthori[sz]ed|authori[sz]ation|http_status:40[13](?![0-9])")
 
 
 def _job_has_auth_failure(job: Mapping[str, Any]) -> bool:

@@ -294,7 +294,7 @@ def names_http_status(text: str, *codes: int) -> bool:
 
 # "preset" is no reset, and "classless" has nothing to do with SSL.
 _TRANSPORT_WORD = re.compile(
-    r"http |timeout|timed out|connection|broken pipe|urlopen|network|(?<![a-z])(?:econn)?reset|(?<![a-z])(?:open)?ssl",
+    r"http |timeout|timed out|connection|broken pipe|urlopen|network|econn|(?<![a-z])reset|(?<![a-z])(?:open)?ssl",
     re.IGNORECASE)
 
 

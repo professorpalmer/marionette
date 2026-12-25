@@ -1295,6 +1295,7 @@ def test_the_failure_of_the_worker_names_the_cause(failure, expected):
 
 @pytest.mark.parametrize("text, expected", [
     ("author metadata missing, 2 tests fail", False), ("the authority check failed", False),
+    ("authorized user; 2 tests failed", False),
     ("co-authored file failed", False), ("auth failure", True), ("oauth token failed", True),
     ("not_authenticated: failed", True), ("Unauthorized, failed", True), ("authorization failed", True),
     ("auth_error failed", True), ("unauthenticated, failed", True), ("authorisation failed", True),
@@ -1321,10 +1322,32 @@ def test_the_cause_behind_an_exception_gives_the_status():
 
 @pytest.mark.parametrize("text, expected", [
     ("invalid preset value in classless config", False), ("", False), ("unknown model", False),
-    ("ECONNRESET", True), ("Connection reset by peer", True), ("stream was reset", True), ("ReadTimeout", True),
+    ("ECONNRESET", True), ("ECONNREFUSED", True), ("Connection reset by peer", True), ("stream was reset", True), ("ReadTimeout", True),
     ("[SSL: WRONG_VERSION_NUMBER]", True), ("OpenSSL error", True), ("SSLError", True), ("HTTP 404 not found", True),
 ])
 def test_a_preset_is_no_reset(text, expected):
     from harness.terminal_cause import _looks_like_transport_error
 
     assert _looks_like_transport_error(text) is expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("HTTP 429 no retry-after header present", ""), ("HTTP 429, Retry-After: 30.", "30"),
+    ("{'retry-after': '1.5'}", "1.5"), ("retry-after=20s", "20s"), ("HTTP 429", ""),
+])
+def test_only_a_number_is_a_wait(text, expected):
+    from harness.edit_engines import _failure_http_hints
+
+    assert _failure_http_hints(RuntimeError(text))[1] == expected
+
+
+def test_a_key_at_the_cut_of_a_log_stays_hidden(tmp_path):
+    from harness.diag_bundle import collect_recent_logs
+
+    body = "".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC%02d\n" % n for n in range(6))
+    text = "-----BEGIN PRIVATE KEY-----\n" + body + "-----END PRIVATE KEY-----\nlater line é\n"
+    (tmp_path / "diagnostics.log").write_text(text, encoding="utf-8")
+    for size in range(0, len(text) + 5, 7):
+        log = collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]
+        assert "MIIEv" not in log and "BAQ" not in log and len(log.encode()) <= size
+    assert log.endswith("later line é\n")
