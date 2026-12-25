@@ -90,6 +90,8 @@ def test_a_patch_names_both_paths_of_a_rename():
     assert changed_paths(rename + gone) == ["old b.txt", "new.txt", "x.py"]
     moved = "diff --git a/a/x.py b/b/x.py\nsimilarity index 100%\nrename from a/x.py\nrename to b/x.py\n"
     assert changed_paths(moved) == ["a/x.py", "b/x.py"]
+    copied = "diff --git a/x b/y b/y\nsimilarity index 100%\ncopy from x\ncopy to y b/y\n"
+    assert changed_paths(copied) == ["y b/y"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
@@ -106,3 +108,16 @@ def test_a_patch_that_makes_a_file_executable(repo, tmp_path, text):
     assert file.stat().st_mode & 0o100
     assert (text or "10\n") in file.read_text()
     assert _apply(repo, tmp_path, diff)[2] == "already applied"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
+def test_a_patch_with_a_new_executable_file_that_is_there_already(repo, tmp_path):
+    script = repo / "run.sh"
+    script.write_text("echo hi\n")
+    script.chmod(0o755)
+    _git(repo, "add", "-N", "run.sh")
+    diff = _git(repo, "diff")
+    _git(repo, "reset", "-q")
+    script.chmod(0o644)
+    assert _apply(repo, tmp_path, diff)[0]
+    assert script.stat().st_mode & 0o100

@@ -87,7 +87,7 @@ _strategies: Dict[str, str] = {}
 
 
 def _pool_path() -> str:
-    state_dir = os.environ.get("HARNESS_STATE_DIR")
+    state_dir = os.environ.get("HARNESS_STATE_DIR", "").strip()
     if state_dir:
         return os.path.join(state_dir, "auth_pool.json")
     return os.path.join(default_state_dir(), "auth_pool.json")

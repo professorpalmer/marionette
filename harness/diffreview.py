@@ -244,9 +244,9 @@ def changed_paths(diff_text: str) -> list[str]:
     """Each path that the patch writes or deletes. A rename has two."""
     paths: list[str] = []
     for file in parse_unified_diff(diff_text):
-        # These two lines have no a/ or b/ before the name.
-        old, new = (_unquote(_header_value(file, name)) for name in ("rename from ", "rename to "))
-        paths += [old, new] if old and new else [file["path"]]
+        # These lines have no a/ or b/ before the name.
+        old, new, copy = (_unquote(_header_value(file, name)) for name in ("rename from ", "rename to ", "copy to "))
+        paths += [old, new] if old and new else [copy or file["path"]]
     return list(dict.fromkeys(path for path in paths if path))
 
 
@@ -256,7 +256,7 @@ def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
     if os.name == "nt":
         return found  # A file has no such mode there.
     for file in parse_unified_diff(diff_text):
-        wanted = _header_value(file, "new mode ")
+        wanted = _header_value(file, "new mode ") or _header_value(file, "new file mode ")
         path = os.path.join(root, changed_paths("".join(file["headers"]))[-1]) if wanted else ""
         if path and os.path.isfile(path):
             mode = os.stat(path).st_mode & 0o777
