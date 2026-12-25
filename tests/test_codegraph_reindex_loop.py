@@ -138,3 +138,23 @@ def test_stale_indexer_waiter_does_not_overwrite_a_newer_status(tmp_path, monkey
     time.sleep(0.3)
     assert cgi.codegraph_status == "ready"
     assert cgi.codegraph_index_proc is newer
+
+
+def test_a_poll_before_the_note_of_a_failure_starts_no_new_indexer(tmp_path, monkeypatch):
+    repo = _indexed_repo(tmp_path)
+    _bind(monkeypatch, tmp_path, repo, cmd=[sys.executable, "-c", "raise SystemExit(1)"])
+    looks = []
+
+    def owns(proc):
+        # The process ended, and the waiter did not write its result yet.
+        looks.append((proc.poll(), cgi.codegraph_index_alive(), dict(cgi.codegraph_fail_until)))
+        return True
+
+    monkeypatch.setattr(cgi, "_owns_index", owns)
+    cgi.index_codegraph_bg(str(repo))
+    deadline = time.monotonic() + 15
+    while cgi.codegraph_index_proc is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert looks == [(1, True, {})]
+    assert cgi.codegraph_index_alive() is False
+    assert cgi.codegraph_fail_until[str(repo)] > time.monotonic()
