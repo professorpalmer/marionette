@@ -11,7 +11,6 @@ import pytest
 
 from harness import local_models
 from harness.config import HarnessConfig
-from harness.providers import ProviderError
 from harness.session import Session
 
 START = """
@@ -46,6 +45,8 @@ def test_the_app_starts_when_the_key_of_a_public_endpoint_is_gone(tmp_path, know
 
 
 def test_a_change_of_the_model_still_reports_that_it_cannot_load(monkeypatch):
+    from harness.providers import ProviderError  # Here: another test can load the module again.
+
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     config = HarnessConfig(driver="nowhere:none")
     with pytest.raises(ProviderError):
