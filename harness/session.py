@@ -24,7 +24,7 @@ from pmharness.drivers.base import SYSTEM_PROMPT
 from .repair import drive_with_repair
 
 from .config import HarnessConfig
-from .state import DurableState
+from .state import DurableState, open_durable_state
 
 
 HARD_TURN_CAP = 8
@@ -112,7 +112,7 @@ class Session:
             )
 
     def state(self) -> DurableState:
-        return DurableState(self.state_dir)
+        return open_durable_state(self.state_dir)
 
     def preflight(self) -> Optional[str]:
         """Return an actionable error string if the driver cannot run (missing

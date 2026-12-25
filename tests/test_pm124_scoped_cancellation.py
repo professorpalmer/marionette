@@ -319,7 +319,7 @@ def real_session_case(case):
     session.state_dir = str(store.root)
     first, second = session.state(), session.state()
     assert isinstance(first, DurableState) and isinstance(second, DurableState)
-    assert first.store is not second.store
+    assert first.store is second.store
     assert state_identity(first.store.root) == state_identity(second.store.root)
     svc.get_session = lambda: session
     return store, task, svc, body

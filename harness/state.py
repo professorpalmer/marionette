@@ -485,3 +485,29 @@ class DurableState:
         except Exception:
             events, new_cursor = [], cursor
         return {"events": events, "cursor": new_cursor}
+
+
+# The first read of a new store object writes the schema, which takes time and moves the time of
+# the file: a polled store then never gets old for a scan by age. So a store stays open here until
+# another file stands in its place. A store holds no connection between two calls.
+_OPEN_STORES: dict[tuple, DurableState] = {}
+_OPEN_STORES_MAX = 64
+
+
+def open_durable_state(state_dir: str, *, busy_timeout_ms: Optional[int] = None) -> DurableState:
+    """The open store of *state_dir*, one for each wait time."""
+    try:
+        info = os.stat(os.path.join(state_dir, "state.sqlite3"))
+        key = (os.path.abspath(state_dir), busy_timeout_ms, info.st_dev, info.st_ino)
+    except (OSError, TypeError, ValueError):
+        key = None  # There is no database file yet.
+    durable = _OPEN_STORES.get(key) if key else None
+    if durable is None:
+        durable = DurableState(state_dir)
+        if busy_timeout_ms is not None and hasattr(durable.store, "busy_timeout_ms"):
+            durable.store.busy_timeout_ms = busy_timeout_ms
+        if key:
+            if len(_OPEN_STORES) >= _OPEN_STORES_MAX:
+                _OPEN_STORES.clear()
+            _OPEN_STORES[key] = durable
+    return durable
