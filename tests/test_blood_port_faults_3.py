@@ -1232,3 +1232,28 @@ def test_a_status_number_inside_an_id_is_no_status(text, named):
     assert (edit_engines._failure_http_hints(RuntimeError(text))[0] == 429) is named
     if "http " not in text.lower():
         assert terminal_cause._looks_like_transport_error(text) is named
+
+
+@pytest.mark.parametrize("name, given, expected", [
+    ("browser_click", {"ref": 5}, ("5",)),
+    ("browser_click", {"ref": "@e5"}, ("@e5",)),
+    ("browser_type", {"ref": 5, "text": 0}, ("5", "0")),
+    ("browser_type", {"ref": "e5", "value": "  two  "}, ("e5", "  two  ")),
+    ("browser_scroll", {"direction": 1.5}, ("1.5",)),
+    ("browser_scroll", {}, ("down",)),
+    ("browser_navigate", {"url": 7}, ("7",)),
+    ("browser_tab_activate", {"tab_id": 3}, ("3",)),
+])
+def test_the_browser_gets_each_value_as_text(monkeypatch, tmp_path, state, name, given, expected):
+    from harness import browser
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from harness.pilot import _tool_name_to_action
+    from harness.send_loop_phases import dispatch_local_action
+
+    seen = []
+    monkeypatch.setattr(browser, name, lambda *args, session_id="": seen.append(args) or "ok")
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(tmp_path), state_dir=str(state)))
+    list(dispatch_local_action(session, _tool_name_to_action(name, given, "c1"), "a1", True, []))
+    assert seen == [expected]
+    assert "ok" in session._history[-1]["content"]
