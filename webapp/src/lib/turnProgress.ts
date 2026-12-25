@@ -595,19 +595,19 @@ export function workFoldLabel(opts: {
   return workedForLabel(opts.durationMs);
 }
 
-/** Reasoning fold chrome — live pulses Thinking…; sealed tucks to Thought {Ns}. */
+/** Reasoning fold chrome: "Thinking" while live, "Thought for 8s" after it. */
 export function thoughtFoldLabel(opts: {
   live?: boolean;
   durationMs?: number | null;
 }): string {
-  if (opts.live) return "Thinking…";
+  if (opts.live) return "Thinking";
   if (
     opts.durationMs != null
     && Number.isFinite(opts.durationMs)
     && opts.durationMs >= 1000
   ) {
     const label = formatFoldDuration(opts.durationMs);
-    return label ? `Thought ${label}` : "Thought";
+    return label ? `Thought for ${label}` : "Thought";
   }
   return "Thought";
 }

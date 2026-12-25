@@ -65,8 +65,8 @@ describe("stacked fold labels", () => {
     expect(workedForLabel(500)).toBe("Worked for 1s");
     expect(workedForLabel(0)).not.toMatch(/0s/);
     expect(workedForLabel(500)).not.toMatch(/0s/);
-    expect(thoughtFoldLabel({ live: true })).toBe("Thinking…");
-    expect(thoughtFoldLabel({ durationMs: 8_000 })).toBe("Thought 8s");
+    expect(thoughtFoldLabel({ live: true })).toBe("Thinking");
+    expect(thoughtFoldLabel({ durationMs: 8_000 })).toBe("Thought for 8s");
     expect(swarmDoneFoldLabel(8, "done")).toBe("Swarm done · 8");
     expect(swarmDoneFoldLabel(1, "done")).toBe("Swarm done");
     expect(swarmDoneFoldLabel(2, "failed")).toBe("Swarm failed · 2");
@@ -224,7 +224,7 @@ describe("live fold (Exploring + live line + flat rows)", () => {
 describe("sealed turn (Thought rows and tool rows in stream order)", () => {
   it("shows each Thought and each tool as its own row, with the finale below", () => {
     const items: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "fix the redirect bug" } },
+      { kind: "msg", msg: { role: "user", text: "fix the redirect bug", model: "anthropic:claude-opus-5-5" } },
       {
         kind: "thinking",
         text: "looking at ActionForm",
@@ -340,7 +340,7 @@ describe("stacked Swarm done fold", () => {
 describe("reasoning-only group beside prose", () => {
   it("is one flat Thought row, not a Thought fold over a Thought row", () => {
     const items: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "check the build" } },
+      { kind: "msg", msg: { role: "user", text: "check the build", model: "anthropic:claude-opus-5-5" } },
       { kind: "thinking", text: "start with the build log", id: "th-top", duration_ms: 3000 },
       { kind: "msg", msg: { role: "assistant", text: "I check the build log first." } },
       sealedCommand("c1", "npm run build", 1500),
@@ -352,8 +352,8 @@ describe("reasoning-only group beside prose", () => {
     const thoughts = screen.getAllByText("start with the build log");
     expect(thoughts).toHaveLength(1);
     expect(thoughts[0].closest("[data-testid='thought-fold']")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Thought 3s/ })?.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(screen.getByRole("button", { name: /^Thought 3s/ }));
+    expect(screen.queryByRole("button", { name: /^Thought for 3s/ })?.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: /^Thought for 3s/ }));
     expect(screen.getByText(/start with the build log/)).toBeTruthy();
   });
 });

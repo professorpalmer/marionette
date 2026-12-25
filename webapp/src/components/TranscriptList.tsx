@@ -115,7 +115,7 @@ import {
   scrollToFeedEnd,
 } from "./conversation/feedScroll";
 import { cutText, normalizePlainTextNarration } from "../lib/plainNarration";
-import { thoughtLine } from "../lib/thoughtLine";
+import { sendsThoughtSummary, thoughtLine } from "../lib/thoughtLine";
 import { partitionTranscriptLiveTail } from "./conversation/transcriptLiveTail";
 import {
   isOccludedScrollParentSize,
@@ -1710,6 +1710,14 @@ export const TranscriptList = memo(function TranscriptList({
     )),
     [items, agentLoopOpen, sessionId],
   );
+  // Each row whose turn ran on a model that sends summaries of its thoughts.
+  const summaryRows = useMemo(() => {
+    let model = "";
+    return grouped.map((row) => {
+      if (row.kind === "msg" && row.msg.role === "user" && row.msg.model) model = row.msg.model;
+      return sendsThoughtSummary(model);
+    });
+  }, [grouped]);
   // The busy clock of the open turn is its duration line when it ends.
   const openTurnClockKey = useMemo(() => {
     if (!agentLoopOpen) return null;
@@ -2318,6 +2326,9 @@ export const TranscriptList = memo(function TranscriptList({
           blockId={it.id || key}
           text={it.text}
           live={Boolean(it.streaming)}
+          startedAt={it.started_at_ms}
+          durationMs={typeof it.duration_ms === "number" ? it.duration_ms : null}
+          summary={summaryRows[i]}
         />
       );
     } else if (it.kind === "turn_terminal") {
@@ -2344,6 +2355,7 @@ export const TranscriptList = memo(function TranscriptList({
           pausePoint={pausePoint && i === liveFoldIdx}
           busyElapsedMs={i === liveFoldIdx ? busyElapsedMs : null}
           modelLabel={i === liveFoldIdx ? modelLabel : null}
+          thoughtSummaries={summaryRows[i]}
           onToggleCard={(card) => onSetCard(card.id, { open: !card.open })}
         />
       );
@@ -2608,8 +2620,11 @@ function ActivityGroup({
   isLiveFold: isLiveFoldProp,
   busyElapsedMs: busyElapsedMsProp,
   modelLabel: modelLabelProp,
+  thoughtSummaries,
 }: {
   items: ActivityItem[];
+  /** The model of this turn sends summaries of its thoughts, not raw notes. */
+  thoughtSummaries?: boolean;
   onToggleCard: (card: Card) => void;
   groupId: string;
   /** True while this is the current turn's fold and the agent loop is still open. */
@@ -2689,7 +2704,7 @@ function ActivityGroup({
   ) as { kind: "msg"; msg: Msg }[];
   const thinkingItems = items.filter(
     (it) => it.kind === "thinking" && (it as { kind: "thinking"; text: string }).text.trim()
-  ) as { kind: "thinking"; text: string; streaming?: boolean; id?: string; duration_ms?: number | null }[];
+  ) as { kind: "thinking"; text: string; streaming?: boolean; id?: string; duration_ms?: number | null; started_at_ms?: number }[];
   const liveThinking = thinkingItems.some((t) => t.streaming);
   // Keep Investigating across gaps between tool steps (loop still open).
   // Cursor CLI often streams reasoning before any tool_call event — treat
@@ -2788,7 +2803,9 @@ function ActivityGroup({
           blockId={blockId}
           text={it.text}
           live={Boolean(it.streaming)}
+          startedAt={it.started_at_ms}
           durationMs={typeof it.duration_ms === "number" ? it.duration_ms : null}
+          summary={thoughtSummaries}
         />
       );
     }
@@ -3018,8 +3035,10 @@ function ActivityGroup({
         <ThinkingBlock
           key={blockId}
           blockId={blockId}
-          text={thoughtRowText(thinkingItems)}
+          text={joinThoughtFoldText(thinkingItems.map((t) => t.text))}
           live={investigating}
+          startedAt={thinkingItems[0].started_at_ms}
+          summary={thoughtSummaries}
           durationMs={thoughtMs > 0 ? thoughtMs : null}
         />
       </div>
@@ -3077,8 +3096,10 @@ function ActivityGroup({
                 <ThinkingBlock
                   key={first.id || `${groupId}-think-${row.indexes[0]}`}
                   blockId={first.id || `${groupId}-think-${row.indexes[0]}`}
-                  text={thoughtRowText(thoughts)}
+                  text={joinThoughtFoldText(thoughts.map((t) => t.text))}
                   live={thoughts.some((t) => t.streaming)}
+                  startedAt={first.started_at_ms}
+                  summary={thoughtSummaries}
                   durationMs={durationMs > 0 ? durationMs : null}
                 />
               );
@@ -3339,36 +3360,34 @@ export function normalizeReasoningPreview(text: string, maxLen = 160): string {
 }
 
 /**
- * The text of a run of thoughts. The join trims it, so a line end shows that
- * its last sentence is finished (`thoughtLine`).
- */
-function thoughtRowText(thoughts: { text: string; streaming?: boolean }[]): string {
-  const last = thoughts[thoughts.length - 1];
-  const finished = !last?.streaming || /\n\s*$/.test(last.text);
-  return joinThoughtFoldText(thoughts.map((t) => t.text)) + (finished ? "\n" : "");
-}
-
-/**
- * A thought is its own words, as in Claude Code: shut, one gray line that fades
- * out, then an arrow. Open, the whole text takes the same place. The model still
- * writes it: "Thinking" and the newest finished sentence. Only the user opens it.
+ * One quiet row for a thought. While the model writes it: "Thinking" and the
+ * time. After that: the first words of a summary, as in Claude Code, or "Thought
+ * for 8s" for raw notes. Only the user opens it, and the whole text then takes
+ * the place of the row.
  */
 function ThinkingBlock({
   text,
   live: liveProp,
   blockId,
+  startedAt,
   durationMs: durationMsProp,
+  summary,
 }: {
   text: string;
   live?: boolean;
   blockId: string;
+  startedAt?: number;
   durationMs?: number | null;
+  /** The text is a summary that the provider wrote (`sendsThoughtSummary`). */
+  summary?: boolean;
 }) {
   const live = liveProp ?? false;
   const durationMs = durationMsProp ?? null;
   const [expanded, setExpanded] = useState(() => resolveThinkingExpanded(blockId));
   const rootRef = useRef<HTMLDivElement>(null);
   const shutHeight = useRef<number | null>(null);
+  const [mountedAt] = useState(() => Date.now());
+  const elapsed = useLineElapsed(live, startedAt ?? mountedAt);
   useLayoutEffect(() => {
     const root = rootRef.current;
     // A long thought grows down from its first line, also at the end of the chat.
@@ -3381,8 +3400,10 @@ function ThinkingBlock({
 
   if (!text || !text.trim()) return null;
 
-  const words = isWorkingEllipsisFallback(text) ? "" : thoughtLine(text, live);
+  const words = live || !summary || isWorkingEllipsisFallback(text) ? "" : thoughtLine(text);
   const foldLabel = thoughtFoldLabel({ live, durationMs });
+  const [lead, rest] = splitFoldLabel(foldLabel);
+  const time = live ? elapsed : rest;
   const toggle = () => {
     const next = !expanded;
     __thinkingExpanded.set(blockId, next);
@@ -3409,7 +3430,12 @@ function ThinkingBlock({
           ? "group/thought shrink-0 flex h-5 w-5 items-center justify-center bg-transparent border-0 p-0 cursor-pointer"
           : "transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"}
       >
-        {!expanded && (live || !words) ? <span className={`shrink-0 ${live ? "fold-shimmer" : "text-muted/90"}`}>{foldLabel}</span> : null}
+        {!expanded && !words ? (
+          <span className="truncate text-ui-12">
+            <span className={live ? "fold-shimmer" : "text-muted/90 group-hover/thought:text-txt/90 transition-colors"}>{lead}</span>
+            {time ? <span aria-hidden={live} className="tabular-nums text-faint/60 group-hover/thought:text-faint/80 transition-colors"> {time}</span> : null}
+          </span>
+        ) : null}
         {!expanded && words ? <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{words}</span> : null}
         <ChevronRight size={11} aria-hidden className={`shrink-0 text-faint/55 group-hover/thought:text-muted transition ${expanded ? "rotate-90" : ""}`} />
       </button>

@@ -58,7 +58,7 @@ function listProps(
 describe("prior investigation fold stays sealed on new prompt", () => {
   it("keeps a sealed prior fold collapsed and non-spinning until the new turn has tools", () => {
     const turn1: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "investigate auth" } },
+      { kind: "msg", msg: { role: "user", text: "investigate auth", model: "anthropic:claude-opus-5-5" } },
       { kind: "thinking", text: "looking at auth handlers", id: "th-t1-seal" },
       sealedCard("card-t1-a", "auth.ts"),
       sealedCard("card-t1-b", "session.ts"),
@@ -135,7 +135,7 @@ describe("prior investigation fold stays sealed on new prompt", () => {
       />,
     );
     // The row shows the time of the reasoning, not the busy clock of the turn.
-    expect(screen.getByRole("button", { name: /^Thought 1s: /i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought for 1s$/ })).toBeTruthy();
     expect(screen.queryByText(/Worked for/i)).toBeNull();
 
     rerender(
@@ -146,7 +146,7 @@ describe("prior investigation fold stays sealed on new prompt", () => {
         )}
       />,
     );
-    expect(screen.getByRole("button", { name: /^Thought 1s: /i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought for 1s$/ })).toBeTruthy();
     expect(screen.queryByText(/Worked for/i)).toBeNull();
   });
 });
@@ -215,7 +215,7 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
     // the live swarm fold below it. The live fold's own chrome is the busy cue.
     const folds = screen.getAllByTestId("activity-fold");
     expect(folds.map((fold) => fold.textContent)).toEqual([
-      "spawning swarm", expect.stringMatching(/Explored 2 files/), expect.stringMatching(/Running 1 swarm/),
+      "Thought", expect.stringMatching(/Explored 2 files/), expect.stringMatching(/Running 1 swarm/),
     ]);
     const prose = screen.getByText(/Workers flying — validating when they land/i);
     expect(folds[1].compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -273,7 +273,7 @@ describe("holdSwarmAwait transcript latch + awaiting_swarm pause-point", () => {
         })}
       />,
     );
-    expect(screen.getByRole("button", { name: /^Thought 2s: /i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Thought for 2s$/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ran 1 command, 1 swarm/i })).toBeTruthy();
     // The busy clock of the turn is its duration line, not a fold.
     expect(screen.getByTestId("turn-duration").textContent).toBe("Worked for 11m 22s");
