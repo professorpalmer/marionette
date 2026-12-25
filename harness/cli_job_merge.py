@@ -40,7 +40,11 @@ def is_marionette_host_scratch_dir(path: Any) -> bool:
         candidate = Path(raw).expanduser()
         name = candidate.name
         if name.startswith(HOST_SCRATCH_DIR_PREFIXES):
-            return True
+            from puppetmaster.state import projects_root
+
+            # The store of a user's project has the name of its folder, which can start the same.
+            if candidate.parent.resolve() != projects_root().resolve():
+                return True
         return (candidate / HOST_SCRATCH_MARKER_NAME).is_file()
     except Exception:
         return False

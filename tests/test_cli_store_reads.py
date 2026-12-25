@@ -84,3 +84,20 @@ def test_the_store_of_the_app_stays_open(tmp_path):
     ConversationalSession.durable.fget(own).store.init()
     first = ConversationalSession.durable.fget(own)
     assert Session.state(own) is first is ConversationalSession.durable.fget(own)
+
+
+def test_a_project_with_the_name_of_a_scratch_folder_has_its_store(tmp_path, monkeypatch):
+    from harness.cli_job_merge import (
+        _durable_workspace_state_dir, is_marionette_host_scratch_dir, mark_marionette_host_scratch,
+        resolve_cli_state_dir)
+
+    monkeypatch.setenv("PUPPETMASTER_APP_STATE_ROOT", str(tmp_path / "app"))
+    monkeypatch.delenv("PUPPETMASTER_STATE_DIR", raising=False)
+    project = tmp_path / "pmh-edit-tool"
+    project.mkdir()
+    store = _durable_workspace_state_dir(str(project))
+    open_cli_durable_at(str(store)).store.init()
+    assert resolve_cli_state_dir(str(project)) == str(store)
+    assert is_marionette_host_scratch_dir(tmp_path / "pmh-edit-abc")
+    mark_marionette_host_scratch(store)
+    assert resolve_cli_state_dir(str(project)) is None
