@@ -134,6 +134,19 @@ def _tool_call_extras_for(model: str, messages: list) -> list:
     return out
 
 
+def _content_text(content) -> str:
+    """The text of a reply. Some providers send it in parts, as in a request."""
+    if isinstance(content, dict):
+        content = [content]
+    if isinstance(content, list):
+        # A part of type "thinking" is reasoning and not a part of the answer.
+        texts = (part if isinstance(part, str) else part.get("text") for part in content
+                 if isinstance(part, str) or (isinstance(part, dict)
+                                              and part.get("type") not in ("thinking", "reasoning")))
+        return "".join(text for text in texts if isinstance(text, str))
+    return content if isinstance(content, str) else str(content or "")
+
+
 def _executable_stream_tool_calls(assembled: dict, finish_reason: str) -> list:
     """Return only tool calls that are safe to dispatch.
 
@@ -423,13 +436,7 @@ class _OpenAIChatSseAccumulator:
                 if self.on_reasoning_delta is not None:
                     self.on_reasoning_delta(piece)
 
-        content_delta = delta.get("content") or ""
-        if isinstance(content_delta, list):  # Parts, as in a request: [{"type": "text", "text": "..."}]
-            content_delta = "".join(
-                part["text"] for part in content_delta
-                if isinstance(part, dict) and isinstance(part.get("text"), str))
-        elif not isinstance(content_delta, str):
-            content_delta = str(content_delta)
+        content_delta = _content_text(delta.get("content"))
         if content_delta:
             piece = absorb_stream_snapshot(self.full_text, content_delta)
             self.stream_started = True
@@ -1137,8 +1144,6 @@ class OpenAICompatDriver:
         rejecting GLM-5.3 ``thinking`` in Sep 2026); dropping the named extra
         for the session keeps turns alive. Core fields are never dropped.
         """
-        if self._reasoning_unsupported(code, detail) and body.get("reasoning") is not None:
-            return "reasoning"
         if code != 400:
             return None
         param = None
@@ -1151,6 +1156,13 @@ class OpenAICompatDriver:
         if not param:
             match = re.search(r'unknown (?:field|parameter)[:\s]*\\?["\']?([A-Za-z_][\w.]*)', detail or "", re.I)
             param = match.group(1) if match else None
+        extra = isinstance(param, str) and param in self.extra_body and param in body
+        # "reasoning_effort" has the word "reasoning" in it, so the exact name goes first.
+        # An error that names another field is not about reasoning.
+        about_reasoning = not isinstance(param, str) or param.lower().startswith("reasoning")
+        if (not extra and body.get("reasoning") is not None and about_reasoning
+                and (param == "reasoning" or self._reasoning_unsupported(code, detail))):
+            return "reasoning"
         if (self._is_llama_cpp_host() and "stream_options" in body
                 and isinstance(param, str)):
             normalized = param.strip().lower()
@@ -1158,9 +1170,7 @@ class OpenAICompatDriver:
                     or (normalized == "include_usage"
                         and "stream_options" in (detail or "").lower())):
                 return "stream_options"
-        if isinstance(param, str) and param in self.extra_body and param in body:
-            return param
-        return None
+        return param if extra else None
 
     def _drop_optional_field(self, field: str) -> None:
         if field == "reasoning":
@@ -1495,8 +1505,8 @@ class OpenAICompatDriver:
 
             latency = (time.time() - t0) * 1000.0
             try:
-                text = raw["choices"][0]["message"]["content"] or ""
-            except (KeyError, IndexError, TypeError):
+                text = strip_think_blocks(_content_text(raw["choices"][0]["message"].get("content")))
+            except (KeyError, IndexError, TypeError, AttributeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
                     latency_ms=latency,
@@ -1515,8 +1525,11 @@ class OpenAICompatDriver:
             from .token_usage import coerce_token_usage_record
 
             usage_detail = coerce_token_usage_record(usage)
+            finish = _norm_chat_finish(meta["raw_finish"])
+            cut = finish and finish not in _SUCCESS_CHAT_FINISH | _TOOL_CHAT_FINISH
             return DriverResponse(
                 text=text,
+                error=f"OpenAI chat finished with finish_reason={finish}" if cut else None,
                 tokens_in=int(usage_detail.tokens_in),
                 tokens_out=int(usage_detail.tokens_out),
                 latency_ms=latency,
@@ -1583,11 +1596,12 @@ class OpenAICompatDriver:
 
         data = json.dumps(body).encode("utf-8")
         request_attempts = 0
+        refused_fields = 0
         fallback_attempted = False
         last_dispatched_body = None
 
         def _call() -> DriverResponse:
-            nonlocal data, fallback_attempted, last_dispatched_body, request_attempts
+            nonlocal data, fallback_attempted, last_dispatched_body, refused_fields, request_attempts
             request_attempts += 1
             headers = {
                 "Content-Type": "application/json",
@@ -1606,9 +1620,12 @@ class OpenAICompatDriver:
             except urllib.error.HTTPError as e:
                 detail = http_error_excerpt(e, headers, 500)
                 rejected = self._rejected_optional_field(e.code, detail, body)
-                if max_attempts > 1 and request_attempts == 1 and rejected:
+                # Only refusals of a field so far: no such retry after a timeout.
+                if rejected and request_attempts == 1 + refused_fields:
+                    refused_fields += 1
                     # Drop the rejected optional field for the rest of the
-                    # session and retry once so the pilot turn succeeds.
+                    # session and send again so the pilot turn succeeds. The
+                    # body gets smaller each time, so this ends.
                     self._drop_optional_field(rejected)
                     body.pop(rejected, None)
                     data = json.dumps(body).encode("utf-8")
@@ -1618,27 +1635,12 @@ class OpenAICompatDriver:
                             error="cancelled before provider fallback",
                             latency_ms=(time.time() - t0) * 1000.0,
                         )
-                    try:
-                        request_attempts += 1
-                        fallback_attempted = True
-                        req = http_request(self, url, data=data, headers=headers, method="POST")
-                        last_dispatched_body = dict(body)
-                        with http_pool.urlopen(req, timeout=self.timeout) as resp:
-                            raw = json.loads(resp.read().decode("utf-8"))
-                    except urllib.error.HTTPError as e2:
-                        d2 = http_error_excerpt(e2, headers, 500)
-                        return DriverResponse(
-                            text="", model=self.name,
-                            error=f"HTTP {e2.code}: {d2}",
-                            latency_ms=(time.time() - t0) * 1000.0,
-                            meta={"recovery_attempted": True,
-                                  "retry_attempts": request_attempts},
-                        )
-                    except Exception as e2:
-                        return DriverResponse(text="", model=self.name, error=repr(e2),
-                                              latency_ms=(time.time() - t0) * 1000.0,
-                                              meta={"recovery_attempted": True,
-                                                    "retry_attempts": request_attempts})
+                    fallback_attempted = True
+                    again = _call()
+                    if again.error:
+                        again.meta = {**(again.meta or {}), "recovery_attempted": True,
+                                      "retry_attempts": request_attempts}
+                    return again
                 else:
                     nxt = (
                         self._pool_rotate_on_http_error(e.code, detail)
@@ -1693,10 +1695,10 @@ class OpenAICompatDriver:
             try:
                 choice = raw["choices"][0]
                 message_obj = choice["message"]
-                text = message_obj.get("content") or ""
+                text = _content_text(message_obj.get("content"))
                 tool_calls = message_obj.get("tool_calls") or []
                 finish_reason = str(choice.get("finish_reason") or "")
-            except (KeyError, IndexError, TypeError):
+            except (KeyError, IndexError, TypeError, AttributeError):
                 return DriverResponse(
                     text="", model=self.name, error=f"unexpected response shape: {str(raw)[:300]}",
                     latency_ms=latency,
@@ -1716,7 +1718,8 @@ class OpenAICompatDriver:
             reasoning = extract_reasoning(message_obj)
             pure_text = strip_think_blocks(text)
             executable, incomplete_tools = _split_chat_tool_calls(tool_calls)
-            if _norm_chat_finish(finish_reason) not in _TOOL_CHAT_FINISH:
+            # A clean stop with whole calls counts, as in a stream (llama.cpp, Qwen).
+            if _norm_chat_finish(finish_reason) not in _TOOL_CHAT_FINISH | _SUCCESS_CHAT_FINISH:
                 executable, withheld = [], list(executable) + list(incomplete_tools)
                 incomplete_tools = withheld
             stream_terminal, chat_error = _openai_chat_terminal(

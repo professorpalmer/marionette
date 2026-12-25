@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
+from .child_env import model_child_env
 from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
 from .paths import (
     existing_respelling, is_safe_path, open_regular_file, targets_git_dir, tool_target_path,
@@ -1259,7 +1260,7 @@ class ToolDispatchMixin:
         # giving clean, fast results.
         from .codegraph_inject import index_in_scope
 
-        kind = (act.arguments.get("kind") or "search").strip().lower()
+        kind = str(act.arguments.get("kind") or "search").strip().lower()
         if not index_in_scope(self.config.repo):
             return True, "success", (kind, (
                 "CodeGraph has no index for this workspace (the nearest index "
@@ -1292,6 +1293,7 @@ class ToolDispatchMixin:
             p = subprocess.run(
                 cmd,
                 cwd=self.config.repo,
+                env=model_child_env(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
@@ -1796,8 +1798,8 @@ class ToolDispatchMixin:
             return False, "repo_not_open", "No workspace directory (config.repo) is open."
         args = act.arguments or {}
         language = args.get("language") or "auto"
-        mode = args.get("mode") or "diagnostics"
-        symbol = (args.get("symbol") or "").strip()
+        mode = str(args.get("mode") or "diagnostics").strip().lower()
+        symbol = str(args.get("symbol") or "").strip()
         timeout_ms = args.get("timeout_ms")
         root_arg = args.get("root") or ""
         root_path = tool_target_path(root_arg, self.config.repo)
@@ -1823,6 +1825,7 @@ class ToolDispatchMixin:
                 tools=tools,
                 symbol=symbol or None,
                 state_dir=getattr(self, "state_dir", None),
+                repo=self.config.repo,
             )
             return True, "success", text
         except Exception as e:
@@ -2349,7 +2352,7 @@ class ToolDispatchMixin:
             return None
         path = uri[len("artifact://"):].strip("/")
         parts = path.split("/")
-        if len(parts) < 2:
+        if len(parts) not in (2, 3):
             return None
         job_id, artifact_id = parts[0], parts[1]
         if not job_id.startswith("local-"):
@@ -2361,25 +2364,21 @@ class ToolDispatchMixin:
         artifacts = job.get("artifacts") or []
         if not isinstance(artifacts, list):
             return None
-        for index, artifact in enumerate(artifacts):
-            if not isinstance(artifact, dict):
-                continue
-            aid = str(artifact.get("id") or "").strip()
-            if not aid:
-                from .local_job_artifacts import finding_artifact_id
-                aid = finding_artifact_id(job_id, index)
-            if aid != artifact_id:
-                continue
-            data = dict(artifact)
-            data["id"] = aid
-            data["job_id"] = job_id
-            if len(parts) >= 3:
-                field = parts[2]
-                if field not in data:
-                    return None
-                return str(data[field])
-            return json.dumps(data, indent=2, ensure_ascii=False)
-        return None
+        from .internal_uri import _stringify, without_secret_fields
+        from .local_job_artifacts import finding_artifact_id
+
+        found = [
+            artifact for index, artifact in enumerate(artifacts) if isinstance(artifact, dict)
+            and (str(artifact.get("id") or "").strip() or finding_artifact_id(job_id, index)) == artifact_id
+        ]
+        if len(found) != 1:
+            return None  # None, or two with one id: the stored job tells them apart.
+        data = without_secret_fields(found[0])
+        data["id"] = artifact_id
+        data["job_id"] = job_id
+        if len(parts) >= 3:
+            return _stringify(data[parts[2]]) if parts[2] in data else None
+        return json.dumps(data, indent=2, ensure_ascii=False, default=str)
 
     def _do_peek_artifact(self, act: PilotAction) -> tuple[bool, str, str]:
         from .context_budget import truncate_bytes
@@ -2404,7 +2403,7 @@ class ToolDispatchMixin:
 
         try:
             max_bytes = int(args.get("max_bytes") if args.get("max_bytes") is not None else 8192)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             max_bytes = 8192
         # Clamp: 256..64 KiB (default 8 KiB).
         max_bytes = max(256, min(64 * 1024, max_bytes))
@@ -2425,12 +2424,12 @@ class ToolDispatchMixin:
         truncated = False
         encoded_len = len(content.encode("utf-8"))
         if encoded_len > max_bytes:
-            head = max(256, max_bytes // 2)
-            tail = max(256, max_bytes - head - 32)
+            omitted = "\n... [middle omitted; peek_artifact head+tail] ...\n"
+            head = max_bytes // 2
+            tail = max_bytes - head - len(omitted)
             content = (
-                truncate_bytes(content, head)
-                + "\n... [middle omitted; peek_artifact head+tail] ...\n"
-                + content[-tail:]
+                truncate_bytes(content, head) + omitted
+                + content.encode("utf-8")[-tail:].decode("utf-8", errors="ignore")
             )
             truncated = True
         header = f"uri={uri} bytes={encoded_len} max_bytes={max_bytes}"

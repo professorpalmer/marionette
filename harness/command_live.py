@@ -106,6 +106,11 @@ class LiveCommand:
         with self._lock:
             return self._cancel_event
 
+    def job_stopped(self) -> bool:
+        """True when the user stopped the job of this command, not the whole turn."""
+        owner = self._background_owner
+        return owner is not None and owner.is_set()
+
     def timeout(self) -> Optional[float]:
         with self._lock:
             return self._timeout

@@ -321,17 +321,40 @@ def _restore_active(prev_active: Optional[str], svc: SessionServices, diag_key: 
         svc.diag(diag_key, e)
 
 
+def _move_runner(runner: Any, row: Optional[dict], folder: str, svc: SessionServices) -> None:
+    """Point the live runner of a moved session at its new folder. A child
+    session stays in its own worktree."""
+    from ..deferred_attach import is_deferred_placeholder
+    from ..nested_sessions import run_repo
+
+    if run_repo(row):
+        return
+    try:
+        if is_deferred_placeholder(runner):
+            # The build started with the old folder.
+            runner = runner.ensure_ready(timeout=30.0)
+        runner.config.repo = folder
+        runner._checkpoint_store_for_repo()
+    except Exception as e:
+        svc.diag("server.session_relocate_runner", e)
+
+
 def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict]:
     """Move an existing session into a project workspace (no new blank session).
 
     Updates ``workspace_root``/``repo``, records the target in recents, opens
     the workspace as active, and keeps the same session id / transcript file.
     """
+    from ..paths import opened_workspace_path
+
     target_repo = (body.get("workspace_root") or body.get("path") or body.get("repo") or "").strip()
     if not target_repo:
         return 400, {"ok": False, "error": "workspace_root is required"}
+    # The model names a folder from the open project. The folder of the program is another one.
+    target_repo = os.path.join(svc.cfg.repo or "", os.path.expanduser(target_repo))
     if not os.path.isdir(target_repo):
         return 400, {"ok": False, "error": f"path is not an existing directory: {target_repo}"}
+    target_repo = opened_workspace_path(target_repo)
     if svc.is_app_install_root(target_repo):
         return 400, {"ok": False, "error": "refusing to relocate into the Marionette app checkout"}
 
@@ -405,7 +428,7 @@ def handle_session_relocate(body: dict, svc: SessionServices) -> tuple[int, dict
             svc.set_codegraph_status("unsupported")
 
     try:
-        svc.attach_view(sid, view_repo=target_repo)
+        _move_runner(svc.attach_view(sid, view_repo=target_repo), before, target_repo, svc)
     except (LeaseExhaustedError, SealLocked) as e:
         svc.sessions.undo_relocate(before)
         _restore_active(prev_active, svc, "server.session_relocate_lease_rollback")

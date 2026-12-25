@@ -509,10 +509,21 @@ def get_job_events(qs: dict, svc: JobServices) -> tuple[int, Any]:
             return _unknown_job_refusal(job_id)
         durable = sibling_durable
     else:
+        from ..cli_job_merge import open_cli_durable_state
+        from ..job_cancel import store_knows_job
+
         try:
             durable = svc.get_session().state()
         except Exception:
             durable = None
+        if not store_knows_job(getattr(durable, "store", None), job_id):
+            # A swarm of the project keeps its events in the store of the project.
+            try:
+                project = open_cli_durable_state(svc.cfg.repo or "")
+            except Exception:
+                project = None
+            if store_knows_job(getattr(project, "store", None), job_id):
+                durable = project
     if durable is None or not hasattr(durable, "events_since"):
         return 200, {"events": [], "cursor": cursor}
     try:

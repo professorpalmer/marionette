@@ -227,9 +227,10 @@ class SessionStore:
                     data = without_non_finite(json.load(f))
                 self._sessions = [
                     row for row in data.get("sessions") or []
-                    if isinstance(row, dict) and row.get("id")
+                    if isinstance(row, dict) and row.get("id") and isinstance(row["id"], str)
                 ]
-                self._active = data.get("active")
+                active = data.get("active")
+                self._active = active if isinstance(active, str) else None
             except Exception:
                 self._sessions, self._active = [], None
             for row in self._sessions:

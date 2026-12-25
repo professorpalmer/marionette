@@ -8,7 +8,7 @@ routing/cache savings aggregation used by ``/api/usage`` and swarm live cards.
 from __future__ import annotations
 
 from .cost_accounting import CACHE_READ_MULTIPLIER
-from .cost import _diag, _server_attr
+from .cost_deps import _diag, _server_attr
 
 def _by_model_rows_from_job_cost(job_cost) -> dict:
     """Normalize JobCost.by_model plus live-priced unpriced tasks."""

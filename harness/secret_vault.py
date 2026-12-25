@@ -51,6 +51,7 @@ _SECRET_ENV_NAMES = frozenset(
 # Vault path -> the secret values that this process has. Only in memory.
 _VALUES: dict[str, set[str]] = {}
 _MIN_MASKED_CHARS = 8
+_KEPT_KEYS = frozenset({"id", "call_id", "kind", "type", "role"})
 
 
 def _state_dir() -> str:
@@ -203,6 +204,36 @@ def mask_secret_values(text: str) -> str:
     for value in sorted(values, key=len, reverse=True):
         text = text.replace(value, "REDACTED")
     return text
+
+
+def mask_secrets_in(value: Any) -> Any:
+    """A copy of *value* where each submitted secret is REDACTED.
+
+    For a tool call and its events: the program got the real text, but the
+    transcript, the clients and the next request must not have it. The ids and
+    the keys stay. With no submitted secret *value* comes back as it is.
+    """
+    with _LOCK:
+        found = [item for item in _values_locked() if len(item) >= _MIN_MASKED_CHARS]
+    if not found:
+        return value
+    # The arguments of a call are JSON text, where a quote has a backslash.
+    texts = sorted({*found, *(json.dumps(item)[1:-1] for item in found),
+                    *(json.dumps(item, ensure_ascii=False)[1:-1] for item in found)}, key=len, reverse=True)
+
+    def mask(item: Any, key: str = "") -> Any:
+        if isinstance(item, str) and key not in _KEPT_KEYS:
+            for text in texts:
+                item = item.replace(text, "REDACTED")
+        elif isinstance(item, dict):
+            return {name: mask(part, name) for name, part in item.items()}
+        elif isinstance(item, list):
+            return [mask(part) for part in item]
+        elif isinstance(item, tuple):
+            return tuple(mask(part) for part in item)
+        return item
+
+    return mask(value)
 
 
 def put_secret(

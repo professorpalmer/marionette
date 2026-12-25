@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Union
 
@@ -24,6 +25,8 @@ class SettingsServices:
     get_settings_dict: Callable[[], dict]
     driver_provider_available: Callable[[str], bool] = lambda _spec: True
     resolve_available_driver: Callable[[], None] = lambda: None
+    # The check of the live model. The session can keep the driver of an earlier one.
+    pilot_preflight: Any = None
 
 
 JsonPayload = Union[dict, list]
@@ -86,7 +89,7 @@ def get_config(svc: SettingsServices) -> tuple[int, JsonPayload]:
         "agentic_ready": agentic_ready,
         "workers_ready": workers,
         "pilot_ready": pilot,
-        "preflight": session.preflight(),
+        "preflight": (svc.pilot_preflight or session.preflight)(),
         "reasoning_effort": reasoning_effort,
         "package_version": identity.get("package_version", ""),
         "checkout_sha": identity.get("checkout_sha", ""),
@@ -146,6 +149,11 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
     cfg = svc.cfg
     pilot = svc.get_pilot()
 
+    reach_to_use = body.get("reach", cfg.reach)
+    # The name goes into the name of an environment variable.
+    if "reach" in body and not (
+            isinstance(reach_to_use, str) and re.fullmatch(r"[A-Za-z0-9][\w.-]*", reach_to_use)):
+        return 400, {"error": "reach must be the name of a provider"}
     requires_rebuild = False
     if "api_key" in body or body.get("clear_api_key") is True:
         requires_rebuild = True
@@ -157,11 +165,13 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
             return 409, {"error": "pilot busy, try again"}
         pilot._busy.release()
 
-    reach_to_use = body.get("reach", cfg.reach)
     if "api_key" in body:
         val = str(body["api_key"]).strip()
         if val:
-            svc.set_api_key(reach_to_use, val)
+            try:
+                svc.set_api_key(reach_to_use, val)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
             svc.rebuild_pilot_and_session()
             from ..auto_registry import sync_agentic_registry_safe
             sync_agentic_registry_safe()
@@ -253,7 +263,7 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
         ste_val = svc.parse_bool(body["session_trace_export"])
         _set_env_setting("HARNESS_SESSION_TRACE_EXPORT", "1" if ste_val else "0")
     if "verifyCommand" in body:
-        vc_val = str(body["verifyCommand"]).strip()
+        vc_val = str(body["verifyCommand"] or "").strip()
         cfg.verify_command = pilot_cfg.verify_command = vc_val
         _set_env_setting("HARNESS_VERIFY_COMMAND", vc_val)
     if "commandTimeout" in body:
@@ -262,18 +272,24 @@ def post_settings(body: dict, svc: SettingsServices) -> tuple[int, JsonPayload]:
             _set_env_setting("HARNESS_COMMAND_TIMEOUT", "0")
         else:
             try:
-                _set_env_setting("HARNESS_COMMAND_TIMEOUT", str(max(1, int(raw))))
+                n = int(raw)
             except (ValueError, TypeError):
                 return 400, {"error": "Invalid commandTimeout"}
+            if n < 1:
+                return 400, {"error": "Invalid commandTimeout"}
+            _set_env_setting("HARNESS_COMMAND_TIMEOUT", str(n))
     if "maxPilotSteps" in body:
         raw = str(body["maxPilotSteps"]).strip().lower()
         if raw in ("0", "off", "none", "unlimited"):
             _set_env_setting("HARNESS_MAX_PILOT_STEPS", "0")
         else:
             try:
-                _set_env_setting("HARNESS_MAX_PILOT_STEPS", str(max(1, int(raw))))
+                n = int(raw)
             except (ValueError, TypeError):
                 return 400, {"error": "Invalid maxPilotSteps"}
+            if n < 1:
+                return 400, {"error": "Invalid maxPilotSteps"}
+            _set_env_setting("HARNESS_MAX_PILOT_STEPS", str(n))
     if "maxOutputTokens" in body:
         raw = str(body["maxOutputTokens"]).strip().lower()
         if raw in ("0", "off", "none", "unlimited"):

@@ -50,6 +50,17 @@ def normalize_loop_mode(requested: Optional[str]) -> Optional[str]:
     return None
 
 
+def _finite(value: Any) -> Optional[float]:
+    """A saved time as a number, or None when it is absent or damaged."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 @dataclass
 class SessionLoop:
     enabled: bool = False
@@ -88,7 +99,7 @@ class SessionLoop:
         if resolved is LoopMode.INTERVAL:
             try:
                 interval = float(interval_seconds)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SessionLoopError(
                     "interval_requires_seconds",
                     "interval loop requires interval_seconds",
@@ -104,7 +115,7 @@ class SessionLoop:
                 deadline = float(until)
                 if not math.isfinite(deadline):
                     raise ValueError(until)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise SessionLoopError(
                     "invalid_until",
                     "until must be a unix timestamp",
@@ -176,41 +187,20 @@ class SessionLoop:
         if not isinstance(data, dict):
             return loop
         mode = normalize_loop_mode(data.get("mode"))
-        loop.enabled = bool(data.get("enabled"))
         loop.mode = LoopMode(mode) if mode else None
-        loop.prompt = str(data.get("prompt") or "")
-        raw_interval = data.get("interval_seconds")
-        if raw_interval in (None, ""):
-            loop.interval_seconds = None
-        else:
-            try:
-                loop.interval_seconds = float(raw_interval)
-            except (TypeError, ValueError):
-                loop.interval_seconds = None
-        raw_until = data.get("until")
-        if raw_until in (None, ""):
-            loop.until = None
-        else:
-            try:
-                loop.until = float(raw_until)
-            except (TypeError, ValueError):
-                loop.until = None
+        loop.prompt = str(data.get("prompt") or "").strip()
+        seconds = _finite(data.get("interval_seconds"))
+        loop.interval_seconds = seconds if seconds is not None and seconds > 0 else None
+        # The same rules as start().
+        loop.enabled = data.get("enabled") is True and bool(loop.prompt and loop.mode) and (
+            loop.mode is not LoopMode.INTERVAL or loop.interval_seconds is not None)
+        loop.until = _finite(data.get("until"))
         digest = data.get("last_response_digest")
         loop.last_response_digest = (
             str(digest) if digest not in (None, "") else None
         )
-        try:
-            loop.started_at = float(data.get("started_at") or 0.0)
-        except (TypeError, ValueError):
-            loop.started_at = 0.0
-        raw_fired = data.get("last_fired_at")
-        if raw_fired in (None, ""):
-            loop.last_fired_at = None
-        else:
-            try:
-                loop.last_fired_at = float(raw_fired)
-            except (TypeError, ValueError):
-                loop.last_fired_at = None
+        loop.started_at = _finite(data.get("started_at")) or 0.0
+        loop.last_fired_at = _finite(data.get("last_fired_at"))
         return loop
 
 

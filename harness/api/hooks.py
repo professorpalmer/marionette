@@ -19,10 +19,14 @@ class HooksServices:
 JsonPayload = Union[dict, list]
 
 
-def _save(hooks: list, reply: dict) -> tuple[int, JsonPayload]:
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _save(hooks: list, reply: dict, only: str) -> tuple[int, JsonPayload]:
     from .. import hooks as _hk
     try:
-        _hk.save_hooks(hooks)
+        _hk.save_hooks(hooks, only=only)
     except OSError as exc:
         return 500, {"error": f"The hooks were not saved: {exc.strerror or exc}"}
     return 200, redact_api_secrets(reply)
@@ -40,7 +44,7 @@ def get_hooks() -> tuple[int, JsonPayload]:
 def post_hooks_add(body: dict) -> tuple[int, JsonPayload]:
     """POST /api/hooks/add."""
     from .. import hooks as _hk
-    event = (body.get("event") or "").strip()
+    event = _text(body.get("event"))
     raw = body.get("command")
     if event not in _hk.ALLOWED_EVENTS:
         return 400, {"error": f"Invalid event. Allowed: {_hk.ALLOWED_EVENTS}"}
@@ -60,13 +64,13 @@ def post_hooks_add(body: dict) -> tuple[int, JsonPayload]:
         "enabled": True,
     }
     hooks.append(new_hook)
-    return _save(hooks, new_hook)
+    return _save(hooks, new_hook, new_hook["id"])
 
 
 def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]:
     """POST /api/hooks/update."""
     from .. import hooks as _hk
-    hid = (body.get("id") or "").strip()
+    hid = _text(body.get("id"))
     if not hid:
         return 400, {"error": "missing hook id"}
     # As save_hooks does: the reply shows the command that the file gets.
@@ -87,17 +91,17 @@ def post_hooks_update(body: dict, svc: HooksServices) -> tuple[int, JsonPayload]
         except ValueError as exc:
             return 400, {"error": str(exc)}
         hook.pop("legacy_shell", None)
-    return _save(hooks, hook)
+    return _save(hooks, hook, hid)
 
 
 def post_hooks_remove(body: dict) -> tuple[int, JsonPayload]:
     """POST /api/hooks/remove."""
     from .. import hooks as _hk
-    hid = (body.get("id") or "").strip()
+    hid = _text(body.get("id"))
     if not hid:
         return 400, {"error": "missing hook id"}
     hooks = _hk.get_hooks()
     kept = [h for h in hooks if h.get("id") != hid]
     if len(kept) == len(hooks):
         return 404, {"error": "hook not found"}
-    return _save(kept, {"ok": True})
+    return _save(kept, {"ok": True}, hid)

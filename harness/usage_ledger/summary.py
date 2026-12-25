@@ -103,7 +103,7 @@ def summarize(events: Iterable[UsageEvent]) -> dict:
         ],
         "by_purpose": {k: _finish(v) for k, v in sorted(by_purpose.items())},
         "by_job": {k: _finish(v) for k, v in sorted(by_job.items())},
-        "since": min((e.recorded_at for e in rows), default=None),
+        "since": min((e.recorded_at for e in rows if e.recorded_at), default=None),
     }
 
 

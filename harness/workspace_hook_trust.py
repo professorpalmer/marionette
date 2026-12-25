@@ -73,7 +73,25 @@ def save_trust_map(hooks_json: str, mapping: Mapping[str, str]) -> None:
             pass
 
 
-def remember_hooks(hooks_json: str, hooks: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
+def stale_hooks(hooks_json: str, hooks: Iterable[Mapping[str, Any]]) -> Dict[str, str]:
+    """The digest to keep for each hook whose command changed without a save.
+
+    A damaged trust file does not say which command the user saved, so then
+    each hook is one of them."""
+    saved = load_trust_map(hooks_json)
+    out: Dict[str, str] = {}
+    for hook in hooks:
+        key = trust_key(str(hook.get("id") or "")) if isinstance(hook, Mapping) else ""
+        digest = UNKNOWN if saved is None else saved.get(key)
+        if key and digest and digest != hook_command_digest(hook):
+            out[key] = digest
+    return out
+
+
+def remember_hooks(
+    hooks_json: str, hooks: Iterable[Mapping[str, Any]], stale: Mapping[str, str] = {},
+) -> Dict[str, str]:
+    """Trust each command as it is now, but not the ones in *stale*."""
     mapping: Dict[str, str] = {}
     for hook in hooks:
         if not isinstance(hook, Mapping):
@@ -81,7 +99,7 @@ def remember_hooks(hooks_json: str, hooks: Iterable[Mapping[str, Any]]) -> Dict[
         key = trust_key(str(hook.get("id") or ""))
         if not key:
             continue
-        mapping[key] = hook_command_digest(hook)
+        mapping[key] = stale.get(key) or hook_command_digest(hook)
     save_trust_map(hooks_json, mapping)
     return mapping
 

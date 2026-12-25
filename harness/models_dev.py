@@ -68,7 +68,9 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
         return _MEM
     disk = _read_disk()
     cached = disk.get("registry") if isinstance(disk.get("registry"), dict) else {}
-    fetched_at = float(disk.get("fetched_at") or 0)
+    fetched_at = disk.get("fetched_at")
+    if not isinstance(fetched_at, (int, float)):
+        fetched_at = 0.0
     if cached and (now - fetched_at) < _CACHE_TTL:
         _MEM = cached
         _MEM_AT = fetched_at
@@ -76,7 +78,7 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
     if not allow_network:
         if cached:
             _MEM = cached
-            _MEM_AT = fetched_at or now
+            _MEM_AT = fetched_at  # An old list stays old, so the next online call fetches.
         return cached
     try:
         req = urllib.request.Request(
@@ -97,8 +99,8 @@ def _registry(*, allow_network: bool) -> dict[str, Any]:
         _diag("models_dev.fetch", e)
     if cached:
         _MEM = cached
-        _MEM_AT = fetched_at or now
-    return cached
+        _MEM_AT = fetched_at
+    return cached or _MEM  # An old list is better than none.
 
 
 # Capability lookups only. A model takes the same inputs whatever plan bills

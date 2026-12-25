@@ -363,7 +363,7 @@ class PilotAction:
                 raise PilotError(f"memory action {self.memory_action} requires 'entry_id'")
         if self.kind == "store_scratch":
             key = (self.path or (self.arguments or {}).get("key") or "").strip()
-            value = self.content if self.content is not None else (self.arguments or {}).get("value")
+            value = self.content if self.content not in (None, "") else (self.arguments or {}).get("value")
             if not key:
                 raise PilotError("store_scratch requires a non-empty 'key'")
             if value is None or str(value) == "":
@@ -521,8 +521,9 @@ class PilotAction:
             raise PilotError("search_tools action requires a 'query' and/or 'activate' list")
         if self.kind == "query_wiki" and not (self.arguments.get("question") or "").strip():
             raise PilotError("query_wiki action requires a 'question'")
-        if self.roles and not isinstance(self.roles, list):
-            raise PilotError("roles must be a list")
+        if self.roles and not (isinstance(self.roles, list)
+                               and all(isinstance(role, str) for role in self.roles)):
+            raise PilotError("roles must be a list of names")
         return self
 
 

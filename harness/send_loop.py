@@ -401,7 +401,9 @@ _FAULT_NOUN = r"(?:changes?|errors?|bugs?|fix(?:es)?|mistakes?|failures?)\b"
 _NOTHING_WRONG_RE = re.compile(
     r"(?i)\b(?:no|any|without)\s+(?:\w+\s+){0,2}?" + _FAULT_NOUN
     + r"(?:(?:,\s*" + _FAULT_NOUN + r")*,?\s+(?:or|nor)\s+(?:no\s+)?" + _FAULT_NOUN
-    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b)*"
+    + r"|(?:,\s*|\s+)(?:(?:or|and|nor)\s+)?(?:no\s+)?(?:changes|errors|bugs|fixes|mistakes|failures)\b"
+    # "no errors, changes to the title please" asks for work: the list must end here.
+    + r"(?=\s*(?:[.,;:!?)]|$|(?:and|or|nor|needed|required|necessary|found|left)\b)))*"
 )
 _AFTER_WORK_CORRECTION_RE = re.compile(
     r"(?i)(?<![\w-])(?:fix(?:es|ed|ing)?|correct (?:it|this|that|the)|incorrect|errors?|fail(?:s|ed|ing|ure|ures)?"
@@ -726,6 +728,7 @@ class SendLoopMixin:
         turn_native_prep_cards: dict = {}
         native_prep_settled_at_done = False
         turn_error = ""
+        from .secret_vault import mask_secrets_in
         from .turn_end import note_turn_end
         rows_before = len(self._display_transcript)
         try:
@@ -736,6 +739,8 @@ class SendLoopMixin:
                     still_owned = busy_gen == self._busy_gen
                 if not still_owned:
                     return
+                if ev.data:
+                    ev.data = mask_secrets_in(ev.data)
                 # Synthetic wait/idle notices prove the SSE transport is alive,
                 # not that the provider or tool owner made forward progress.
                 if ev.kind != "notice":
@@ -1931,7 +1936,8 @@ class SendLoopMixin:
                 if "reasoning_content" in (resp.meta or {}):
                     assistant_msg["reasoning_content"] = resp.meta["reasoning_content"]
                 if tool_calls:
-                    assistant_msg["tool_calls"] = tool_calls
+                    from .secret_vault import mask_secrets_in
+                    assistant_msg["tool_calls"] = mask_secrets_in(tool_calls)
             else:
                 assistant_msg["content"] = _history_text or ACTING_PLACEHOLDER
             stamp_assistant_phase(

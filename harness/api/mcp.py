@@ -74,21 +74,32 @@ def post_mcp_add(body: dict, svc: McpServices) -> tuple[int, dict]:
     or the unguarded one becomes the bypass. The MCP pane sets confirm for the
     human clicking Add.
     """
-    name = body.get("name", "")
+    name = body.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if not name:
+        return 200, {"ok": False, "error": "the server needs a name"}
     server = {
         k: body[k]
         for k in ("command", "args", "env", "cwd", "url", "headers")
         if k in body
     }
+    for key in ("url", "command"):
+        value = server.pop(key, None)
+        if isinstance(value, str):
+            value = value.strip()
+        if value:  # A blank one is none, and must not hide the other.
+            server[key] = value
+    if "url" not in server and "command" not in server:
+        return 200, {"ok": False, "error": "the server needs a url or a command"}
     refusal = stdio_add_confirmation_error(
         name=name,
         command=str(server.get("command") or ""),
-        confirm=bool(body.get("confirm")),
+        confirm=body.get("confirm") is True,
     )
     if refusal is not None:
         return 200, refusal
-    svc.mcp.save_server(name, server)
     try:
+        svc.mcp.save_server(name, server)
         tools = svc.mcp.start_server(name)
         _fire_tools_changed(svc)
         return 200, {"ok": True, "tools": len(tools)}

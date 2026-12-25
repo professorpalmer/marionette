@@ -26,7 +26,7 @@ from .cost_accounting import (
     _resolve_prices_for_runner,
     _session_cost_split,
 )
-from .cost import _cfg, _diag, _pilot, _runners, _sessions, _server_attr
+from .cost_deps import _cfg, _diag, _pilot, _runners, _sessions, _server_attr
 from .swarm_cost import _job_swarm_accounting
 
 _usage_response_cache: OrderedDict[str, Tuple[float, dict]] = OrderedDict()
@@ -181,7 +181,8 @@ def _job_in_cost_window(created_at: Any) -> bool:
         stamp = datetime.fromisoformat(str(created_at))
         if stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=timezone.utc)
-        return stamp >= _COST_EPOCH
+        # The job store writes whole seconds: a job of the first second counts.
+        return stamp >= (_COST_EPOCH if stamp.microsecond else _COST_EPOCH.replace(microsecond=0))
     except Exception:
         return True
 

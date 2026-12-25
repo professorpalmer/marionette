@@ -2146,6 +2146,7 @@ def _settings_services():
     from .api.settings import SettingsServices
     return SettingsServices(
         cfg=_cfg,
+        pilot_preflight=_pilot_preflight,
         get_pilot=lambda: _pilot,
         get_session=lambda: _session,
         parse_bool=_parse_bool,
@@ -3315,7 +3316,10 @@ class Handler(BaseHTTPRequestHandler):
             decoded = data.decode()
         except Exception as e:
             raise json.JSONDecodeError("Unicode decode error", doc="", pos=0) from e
-        return json.loads(decoded or "{}")
+        try:
+            return json.loads(decoded or "{}")
+        except RecursionError as e:
+            raise json.JSONDecodeError("too many nested levels", doc="", pos=0) from e
 
     def _handle_post_json(self, path):
         try:
@@ -3668,6 +3672,8 @@ def _jobs_snapshot() -> list:
 def _pilot_preflight():
     from pmharness.drivers.unavailable import UnavailablePilotDriver
     # The live pilot answers the turn. _session can keep an old driver after a change of the model.
+    if getattr(_pilot, "defer_building", False) is True:
+        return None  # The driver of this session is not made yet.
     live = getattr(_pilot, "pilot", None)
     if isinstance(live, UnavailablePilotDriver):
         return live.chat([]).error
@@ -3761,7 +3767,10 @@ def _get_settings_dict():
     except Exception:
         model_labels = {}
         reasoning_support = {}
-    max_output = os.environ.get("HARNESS_MAX_TOKENS", "").strip().lower()
+    from .command_policy import resolve_timeout
+    from .conversation import _hard_pilot_steps
+    from .pilot_guards import _explicit_or_default_tool_budget
+    from .providers import requested_max_output_tokens
     return {
         "driver": _cfg.driver,
         "reach": reach,
@@ -3779,12 +3788,11 @@ def _get_settings_dict():
         "jev_enabled": _jev_opted_in(),
         "jev_ready": _jev_ready(),
         "session_trace_export": session_trace_export_enabled(),
-        "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
-        "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
-        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") else "unlimited",
-        "pilotToolBudget": (
-            os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
-        ),
+        # Each limit is the one that counts, also when the environment has no number.
+        "commandTimeout": str(resolve_timeout() or 0),
+        "maxPilotSteps": str(max(0, _hard_pilot_steps())),
+        "maxOutputTokens": str(requested_max_output_tokens() or "unlimited"),
+        "pilotToolBudget": str(_explicit_or_default_tool_budget()),
         "autoMaxTokens": format_token_ceiling(
             parse_auto_token_ceiling(
                 os.environ.get("HARNESS_AUTO_MAX_TOKENS", ""),

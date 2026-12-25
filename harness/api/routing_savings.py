@@ -31,7 +31,7 @@ def _server_attr(name: str, fallback: Any) -> Any:
 
 def _diag(tag: str, err: BaseException, **kwargs) -> None:
     try:
-        from .cost import _diag as cost_diag
+        from .cost_deps import _diag as cost_diag
 
         cost_diag(tag, err, **kwargs)
     except Exception:
@@ -742,7 +742,8 @@ def _sum_job_set_savings_detail(
                 cbasis = str(cdetail.get("swarm_cache_savings_basis") or "")
                 if cbasis == ROUTING_SAVINGS_ACTUAL:
                     saw_swarm_cache_actual = True
-                elif cbasis == ROUTING_SAVINGS_UNKNOWN:
+                elif cbasis == ROUTING_SAVINGS_UNKNOWN and cdetail.get("swarm_cache_read_tokens") != 0:
+                    # A job that read nothing from a cache says nothing about the others.
                     saw_swarm_cache_unknown = True
         except Exception as e:
             _diag("server.usage_cache_saved_swarm", e, msg=f"job={jid}")

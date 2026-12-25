@@ -372,8 +372,18 @@ def reap_worktree_processes(path: str) -> int:
                     continue
             clear_worktree_process_registry(wt_key)
             return signaled
+        # The program of an index can be in a session of its own, where the
+        # signal to the group of its parent does not arrive.
+        from .command_policy import _descendants_outside_group
+        children = {
+            child: _start_identity(child)
+            for pid in targets for child in _descendants_outside_group(pid)
+            if child > 1 and child not in (me, parent) and child not in targets
+        }
+        targets += children
         # An indexer leads its own group, and the real program is its child.
-        groups = {pid for pid in targets if _leads_group(pid)}
+        # The own group never gets a signal.
+        groups = {pid for pid in targets if _leads_group(pid) and pid != os.getpgrp()}
 
         def send(pid: int, sig: int) -> None:
             (os.killpg if pid in groups else os.kill)(pid, sig)
@@ -388,6 +398,11 @@ def reap_worktree_processes(path: str) -> int:
             _time.sleep(0.6)
             survivors = set(_registered_pids_for_worktree(wt_key))
             for pid in targets:
+                if pid in children:
+                    # Another program can have the number of a child that ended.
+                    if not children[pid] or _start_identity(pid) != children[pid]:
+                        continue
+                    survivors.add(pid)
                 # A group can outlive its leader. While it does, the system
                 # gives its number to no new process.
                 if pid not in survivors and (pid not in groups or _pid_exists(pid)):

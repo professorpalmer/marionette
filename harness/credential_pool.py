@@ -573,6 +573,7 @@ def add_api_key(
             if first:
                 with _lock:
                     _move_first(pool, existing)
+                _mirror_pool_token_to_env(provider, pool)
             return existing
     entry = PooledCredential(
         provider=provider,
@@ -587,6 +588,8 @@ def add_api_key(
         pool.add_entry(entry)
         if first:
             _move_first(pool, entry)
+    if first:
+        _mirror_pool_token_to_env(provider, pool)
     return entry
 
 
@@ -775,8 +778,10 @@ def _adopt_newer_disk_token(entry: PooledCredential) -> bool:
 
 def _env_names_with(provider: str, token: str) -> List[str]:
     """The env vars of ``provider`` that hold ``token``."""
-    names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ())]
-    return [name for name in names if name and os.environ.get(name) == token]
+    names = [env_var_for_provider(provider), *_PROVIDER_TO_ENV_EXTRAS.get(provider, ()),
+             *(name for name, pool in _ENV_TO_PROVIDER.items() if pool == provider)]
+    names = list(dict.fromkeys(names)) if token else []
+    return [name for name in names if name and (os.environ.get(name) or "").strip() == token]
 
 
 def _drop_dead_copies(entry: PooledCredential) -> None:
@@ -1051,6 +1056,7 @@ _ENV_TO_PROVIDER = {
     "XAI_OAUTH_TOKEN": "xai-oauth",
     "NOUS_API_KEY": "nous",
     "GOOGLE_API_KEY": "google",
+    "GEMINI_API_KEY": "google",
     "GROQ_API_KEY": "groq",
     "DEEPSEEK_API_KEY": "deepseek",
     "MISTRAL_API_KEY": "mistral",
@@ -1091,7 +1097,7 @@ _PROVIDER_TO_ENV_EXTRAS: Dict[str, tuple[str, ...]] = {
 
 
 # The Settings provider that owns a pool, when the names differ.
-_POOL_OWNER: Dict[str, str] = {"xai-oauth": "xai"}
+_POOL_OWNER: Dict[str, str] = {"xai-oauth": "xai", "google": "gemini"}
 
 
 def pool_owner(pool_name: str) -> str:
@@ -1185,13 +1191,11 @@ def _mirror_pool_token_to_env(provider: str, pool: Optional[CredentialPool] = No
         return
     try:
         p = pool if pool is not None else load_pool(provider)
-        now = time.time()
-        for e in p.entries():
-            tok = e.runtime_token
-            if tok and p._healthy(e, now):
-                for env_name in env_names:
-                    os.environ[env_name] = tok
-                return
+        # A worker reads the env. It gets the key that the pilot takes next.
+        entry = p.select(take=False)
+        if entry is not None:
+            for env_name in env_names:
+                os.environ[env_name] = entry.runtime_token
     except Exception as e:
         _diag("credential_pool.mirror_env", e)
 
@@ -1214,9 +1218,8 @@ def _clear_mirrored_env_for_provider(provider: str, removed: str = "") -> None:
     for extra in _PROVIDER_TO_ENV_EXTRAS.get(provider, ()):
         if extra not in owned:
             owned.append(extra)
-    for env_name in owned:
-        if removed and os.environ.get(env_name) == removed:
-            os.environ.pop(env_name, None)
+    for env_name in _env_names_with(provider, removed) if removed else ():
+        os.environ.pop(env_name, None)
     for env_name in owned:
         still_needed = False
         for other in known_pool_providers():

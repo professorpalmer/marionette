@@ -28,13 +28,26 @@ def privacy_config_path(state_dir: Optional[str] = None) -> str:
     return os.path.join(os.path.expanduser(root), _CONFIG_NAME)
 
 
+def _has_empty_set(part: str) -> bool:
+    """True when a set of *part* holds no letter, as in "[b-a]"."""
+    # The sets as fnmatch finds them: the first "]" of a set is a letter of it.
+    for found in re.findall(r"\[!?\]?[^\]]*\]", part):
+        try:
+            if _fnmatch_body(found) == "(?!)":
+                return True
+            re.compile(_fnmatch_body(found))
+        except re.error:
+            return True
+    return False
+
+
 def normalize_pattern(value: object) -> str:
     """The saved form of a forbidden pattern. A second call gives the same text.
 
     The paths get the same spelling rule ("./.env" is ".env"), and a
     trailing slash names a directory ("secrets/" is "secrets/**").
     """
-    text = str(value or "").replace("\\", "/").strip()
+    text = value.replace("\\", "/").strip() if isinstance(value, str) else ""
     if not text or "\x00" in text:
         raise ValueError("forbidden pattern must be a nonempty path glob")
     directory = text.endswith("/")
@@ -48,6 +61,9 @@ def normalize_pattern(value: object) -> str:
         raise ValueError("forbidden patterns are workspace-relative")
     if directory and text.rsplit("/", 1)[-1] != "**":
         text += "/**"
+    for part in text.split("/"):
+        if _has_empty_set(part):
+            raise ValueError("a set such as [b-a] in a forbidden pattern matches no file")
     # The limit applies to the saved form, so a load does not drop it.
     if len(text) > _MAX_PATTERN_LEN:
         raise ValueError("forbidden pattern must be a nonempty path glob")

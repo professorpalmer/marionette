@@ -67,9 +67,13 @@ def note(where: str, exc: BaseException | None = None, msg: str = "") -> None:
         cid = get_correlation_id()
         prefix = f"[{cid}] " if cid else ""
         logger = _get_logger()
+        # The text of an error can hold an address with its password.
+        from .url_safety import redact_userinfo
+
         if exc is not None:
-            logger.warning("%s%s: %s%r", prefix, where, (msg + " " if msg else ""), exc)
+            text = redact_userinfo((msg + " " if msg else "") + repr(exc))
+            logger.warning("%s%s: %s", prefix, where, text)
         elif msg:
-            logger.info("%s%s: %s", prefix, where, msg)
+            logger.info("%s%s: %s", prefix, where, redact_userinfo(msg))
     except Exception:
         pass

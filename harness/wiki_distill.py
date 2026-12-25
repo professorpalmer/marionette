@@ -18,10 +18,9 @@ Method Resolution Order keeps behavior identical: ``_build_turn_wiki_section``,
 """
 
 import os
-import re
 
 from .skill_distiller import distill_session, distill_rules
-from .wiki import query_relevant_passage, session_digest
+from .wiki import ascii_slug, query_relevant_passage, session_digest
 
 
 def _local_side_call_costs_cache(session) -> bool:
@@ -47,7 +46,7 @@ def _local_side_call_costs_cache(session) -> bool:
 
 
 def _slugify(s: str) -> str:
-    return (re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-") or "session")[:60]
+    return ascii_slug(s, 60, "session")
 
 
 # Budget for the transcript digest sent to the hidden distill call.

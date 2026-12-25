@@ -285,7 +285,10 @@ def test_multiple_rejected_controls_are_stable_and_deduplicated(monkeypatch):
     second = d.chat([{"role": "user", "content": "two"}])
     third = d.chat([{"role": "user", "content": "three"}])
 
-    assert first.meta["omitted_provider_controls"] == ["reasoning_budget_tokens"]
+    assert first.error is None
+    assert first.meta["omitted_provider_controls"] == [
+        "reasoning_budget_tokens", "thinking",
+    ]
     assert second.meta["omitted_provider_controls"] == [
         "reasoning_budget_tokens", "thinking",
     ]
