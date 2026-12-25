@@ -4575,9 +4575,13 @@ class ConversationalSession(
         # apply, and Windows text mode would rewrite \n as \r\n.
         diff_bytes = diff_text.encode("utf-8")
 
+        from .git_spawn import git_extra_args
+
+        git = ["git", *git_extra_args()]  # Without the programs that the settings of the project name.
+
         def _git_apply(*flags: str, index: str = "") -> subprocess.CompletedProcess:
             done = subprocess.run(
-                ["git", "apply", *flags],
+                [*git, "apply", *flags],
                 cwd=repo_root,
                 env={**os.environ, "GIT_INDEX_FILE": index} if index else None,
                 input=diff_bytes,
@@ -4682,10 +4686,13 @@ class ConversationalSession(
                 # merge does not apply. An autonomous re-derive must read clean
                 # source -- never marker-polluted files -- and we must never
                 # clobber an earlier worker's already-landed (unstaged) edit.
-                pre_apply_bytes, pre_apply_modes = {}, {}
+                pre_apply_bytes, pre_apply_modes, pre_apply_links = {}, {}, {}
                 for rel_path in changed:
                     abs_path = os.path.join(repo_root, rel_path)
                     try:
+                        if os.path.islink(abs_path):
+                            pre_apply_links[rel_path] = os.readlink(abs_path)
+                            continue
                         with open(abs_path, "rb") as snap_f:
                             pre_apply_bytes[rel_path] = snap_f.read()
                             pre_apply_modes[rel_path] = os.fstat(snap_f.fileno()).st_mode & 0o777
@@ -4698,12 +4705,12 @@ class ConversationalSession(
                 # merges only into a file that is the same in the index, times included.
                 with tempfile.TemporaryDirectory(prefix="pmh-index-") as scratch:
                     index = os.path.join(scratch, "index")
-                    real = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=repo_root,
+                    real = subprocess.run([*git, "rev-parse", "--git-path", "index"], cwd=repo_root,
                                           stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").rstrip("\r\n")
                     if os.path.exists(os.path.join(repo_root, real)):
                         shutil.copy2(os.path.join(repo_root, real), index)
                     for rel_path in changed_paths(diff_text):
-                        subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
+                        subprocess.run([*git, "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
                                        env={**os.environ, "GIT_INDEX_FILE": index},
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     three_way_p = _git_apply("--3way", index=index)
@@ -4716,13 +4723,17 @@ class ConversationalSession(
                 # --3way failed: a genuine content conflict. Restore every target
                 # file to its exact pre-apply bytes so no conflict markers or
                 # half-applied hunks survive for the re-derive.
-                for rel_path, original in pre_apply_bytes.items():
+                for rel_path in changed:
                     abs_path = os.path.join(repo_root, rel_path)
+                    original = pre_apply_bytes.get(rel_path)
+                    target = pre_apply_links.get(rel_path)
                     try:
-                        if original is None:
-                            if os.path.exists(abs_path):
-                                os.remove(abs_path)
-                        else:
+                        # A write to a link goes to its target, so a link goes away first.
+                        if os.path.islink(abs_path) or (original is None and os.path.exists(abs_path)):
+                            os.remove(abs_path)
+                        if target is not None:
+                            os.symlink(target, abs_path)
+                        elif original is not None:
                             with open(abs_path, "wb") as restore_f:
                                 restore_f.write(original)
                             os.chmod(abs_path, pre_apply_modes[rel_path])

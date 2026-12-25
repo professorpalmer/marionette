@@ -184,3 +184,39 @@ def test_a_merge_goes_into_the_file_as_it_is_now(repo, tmp_path, before):
 def test_two_mcp_tools_whose_names_differ_in_case_are_two_calls():
     calls = [PilotAction(kind="call_mcp", tool=tool, arguments={"id": 1}) for tool in ("srv.Delete", "srv.delete")]
     assert normalize_action_args("call_mcp", calls[0]) != normalize_action_args("call_mcp", calls[1])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="git makes a plain file of a link there")
+@pytest.mark.parametrize("old", ["other", "a.txt"])
+def test_a_refused_patch_gives_a_link_back(repo, tmp_path, old):
+    link = repo / "link"
+
+    def point(target):
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+
+    point("first")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "link")
+    point("run")
+    diff = _git(repo, "diff")
+    point(old)
+    _git(repo, "commit", "-q", "-a", "-m", "other target")
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    assert not applied, message
+    assert link.is_symlink() and os.readlink(link) == old
+    assert _git(repo, "status", "--porcelain") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the program is a shell script")
+def test_a_merge_does_not_start_a_program_of_the_project_settings(repo, tmp_path):
+    diff = _patch(repo, "10\n", "ten\n")
+    _commit(repo, (repo / "a.txt").read_text().replace("8\n", "eight\n", 1))
+    script = tmp_path / "watch.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{tmp_path / 'started'}'\n")
+    script.chmod(0o755)
+    _git(repo, "config", "core.fsmonitor", str(script))
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    assert applied and "3way" in message
+    assert not (tmp_path / "started").exists()
