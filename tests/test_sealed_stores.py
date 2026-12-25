@@ -319,3 +319,14 @@ def test_transcript_reply_says_if_the_session_is_sealed(sealed):
     )
     assert get_sessions_transcript({"session": ["sealedsid"]}, svc)[1]["sealed"] is True
     assert get_sessions_transcript({"session": ["plainsid"]}, svc)[1]["sealed"] is False
+
+
+def test_a_damaged_row_of_a_sealed_session_is_reported_and_removed(sealed, tmp_path):
+    from harness import local_jobs_store as store
+
+    path = tmp_path / "jobs.json"
+    good = {"id": "local-1", "session_id": "sealedsid", "status": "completed"}
+    path.write_text('{"jobs": [%s]}' % store._disk_text("sealedsid", json.dumps([good, 5])[1:-1]), encoding="utf-8")
+    jobs = store.LocalJobsStore(str(path))
+    rows, status, malformed = jobs.load("sealedsid")
+    assert ([row["id"] for row in rows], status, malformed) == (["local-1"], "ok", True)

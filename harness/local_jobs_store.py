@@ -26,6 +26,7 @@ shrinks the file.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 from typing import Dict, List, Optional, Tuple
@@ -43,6 +44,19 @@ TERMINAL_STATUSES = _COMMAND_TERMINAL
 # receipts (a batch with its children counts once) keep the newest N.
 HISTORY_CAP = 200
 COMMAND_RECEIPT_CAP = 500
+
+
+def _parse(text: str) -> object:
+    """NaN and Infinity are not JSON: one of them made the reply of the job panel unreadable."""
+    def number(digits: str) -> Optional[float]:
+        value = float(digits)  # 1e999 is infinity
+        return value if math.isfinite(value) else None
+
+    return json.loads(text, parse_constant=lambda _name: None, parse_float=number)
+
+
+def _is_row(row: object) -> bool:
+    return isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
 
 
 def _is_command_row(row: dict) -> bool:
@@ -79,9 +93,40 @@ def cap_session_rows(rows: List[dict]) -> List[dict]:
     return commands + history
 
 
-def migrate_row(row: dict) -> bool:
-    """Bound legacy worker provenance in place. Returns True if it changed."""
+_ROW_LISTS = {"tasks": dict, "artifacts": dict, "recovery_artifacts": dict, "actions": dict, "children": dict,
+              "child_job_ids": str, "terminal_job_ids": str}
+
+
+def _repair_shape(row: dict) -> bool:
+    """Drop each value that the readers cannot use: one of them kept the backend from its start."""
     changed = False
+    for field, kind in _ROW_LISTS.items():
+        value = row.get(field)
+        if value is None:
+            continue
+        kept = [item for item in value if isinstance(item, kind)] if isinstance(value, list) else []
+        if kept != value:
+            row[field] = kept
+            changed = True
+    for field in ("created_at", "updated_at"):
+        if row.get(field) is not None and type(row[field]) not in (int, float):
+            row[field] = None
+            changed = True
+    if row.get("session_id") is not None and not isinstance(row["session_id"], str):
+        row["session_id"] = ""
+        changed = True
+    if row.get("canonical") is not None and not isinstance(row["canonical"], dict):
+        row["canonical"] = None
+        changed = True
+    if not isinstance(row.get("status", ""), str):
+        row["status"] = "unknown"
+        changed = True
+    return changed
+
+
+def migrate_row(row: dict) -> bool:
+    """Repair the shape and bound legacy worker provenance in place. Returns True if it changed."""
+    changed = _repair_shape(row)
     prov = row.get("worker_provenance")
     if isinstance(prov, dict):
         bounded = bound_live_dirty_provenance(prov)
@@ -89,8 +134,6 @@ def migrate_row(row: dict) -> bool:
             row["worker_provenance"] = bounded
             changed = True
     for art in row.get("artifacts") or []:
-        if not isinstance(art, dict):
-            continue
         prov = art.get("worker_provenance")
         if isinstance(prov, dict):
             slim = artifact_worker_provenance(prov)
@@ -166,7 +209,7 @@ class LocalJobsStore:
             return
         try:
             with open(self.path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                data = _parse(f.read())
         except Exception:
             self.status = "corrupt"
             return
@@ -183,16 +226,20 @@ class LocalJobsStore:
                     codec = seal.codec_for(sid)
                     if codec is None:
                         raise seal.SealError("sealed partition for a session with no seal")
-                    opened = json.loads("[" + codec.open_text(_SEALED_PURPOSE, row[_SEALED_FIELD]) + "]")
+                    opened = _parse("[" + codec.open_text(_SEALED_PURPOSE, row[_SEALED_FIELD]) + "]")
                 except (seal.SealLocked, seal.SealError, ValueError):
                     self._locked[sid] = row
                     continue
+                rows = [job for job in opened if _is_row(job)]
+                if len(rows) != len(opened):
+                    self.malformed = self._dirty = True
+                opened = rows
                 for job in opened:
                     if migrate_row(job):
                         self._dirty = True
                 grouped.setdefault(sid, []).extend(opened)
                 continue
-            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            if not _is_row(row):
                 self.malformed = True
                 self._dirty = True
                 continue

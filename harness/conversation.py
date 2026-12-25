@@ -4553,7 +4553,7 @@ class ConversationalSession(
             self._last_checkpoint_id = None
             return False, [], "no patch to apply"
 
-        from .diffreview import changed_paths, open_mode_changes, path_sources
+        from .diffreview import changed_paths, new_empty_files, open_mode_changes, path_sources
 
         # The patch itself says what it changes: a worker can leave out `files`.
         files = payload.get("files") or changed_paths(diff_text)
@@ -4574,13 +4574,15 @@ class ConversationalSession(
         # The diff goes to git on stdin as bytes: no temp file can outlive the
         # apply, and Windows text mode would rewrite \n as \r\n.
         diff_bytes = diff_text.encode("utf-8")
+        if not diff_bytes.endswith(b"\n"):
+            diff_bytes += b"\n"  # git calls a complete patch corrupt without it.
 
-        from .git_spawn import git_extra_args
+        from .git_spawn import git_extra_args, run_git
 
         git = ["git", *git_extra_args()]  # Without the programs that the settings of the project name.
 
         def _git_apply(*flags: str, index: str = "") -> subprocess.CompletedProcess:
-            done = subprocess.run(
+            done = run_git(
                 [*git, "apply", *flags],
                 cwd=repo_root,
                 env={**os.environ, "GIT_INDEX_FILE": index} if index else None,
@@ -4702,20 +4704,25 @@ class ConversationalSession(
                         self._last_checkpoint_id = checkpoint_id
                         return False, files, f"patch did not apply cleanly: cannot read {rel_path}: {read_err.strerror}"
 
+                # git reports a merge, and does nothing, for a new empty file where a file is.
+                for rel_path in new_empty_files(diff_text):
+                    if pre_apply_bytes.get(rel_path) or rel_path in pre_apply_links:
+                        self._last_checkpoint_id = checkpoint_id
+                        return False, files, f"patch did not apply cleanly: {rel_path} already exists and is not empty"
+
                 # The merge also writes to the git index, and a conflict stays there
                 # ("UU a.txt"): the next patch for the file then fails. So it runs on
                 # a copy of the index. The copy gets the files as they are now: git
                 # merges only into a file that is the same in the index, times included.
                 with tempfile.TemporaryDirectory(prefix="pmh-index-") as scratch:
                     index = os.path.join(scratch, "index")
-                    real = subprocess.run([*git, "rev-parse", "--git-path", "index"], cwd=repo_root,
-                                          stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").rstrip("\r\n")
+                    real = run_git([*git, "rev-parse", "--git-path", "index"], cwd=repo_root,
+                                   capture_output=True, check=True).stdout.decode("utf-8").rstrip("\r\n")
                     if os.path.exists(os.path.join(repo_root, real)):
                         shutil.copy2(os.path.join(repo_root, real), index)
                     for rel_path in changed_paths(diff_text):
-                        subprocess.run([*git, "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
-                                       env={**os.environ, "GIT_INDEX_FILE": index},
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        run_git([*git, "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
+                                env={**os.environ, "GIT_INDEX_FILE": index}, capture_output=True)
                     three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
                     _keep_private()

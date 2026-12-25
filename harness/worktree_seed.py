@@ -36,6 +36,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
+from harness.git_spawn import run_git
 from harness.implement_guards import extract_goal_paths, resolve_repo_file
 from harness.paths import path_within
 
@@ -241,8 +242,15 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
     paths = []
     seen: set[str] = set()
     for rel in seeded or []:
-        r = str(rel or "").replace("\\", "/").strip()
-        if not r or r in seen:
+        r = str(rel or "").replace(os.sep, "/")
+        if not r.strip():
+            continue
+        # git names a file by its real folder, and refuses a name that goes through a linked one.
+        folder = os.path.realpath(os.path.join(wt_path, os.path.dirname(r)))
+        if not path_within(folder, os.path.realpath(wt_path), allow_equal=True):
+            continue
+        r = os.path.relpath(os.path.join(folder, os.path.basename(r)), os.path.realpath(wt_path)).replace(os.sep, "/")
+        if r in seen:
             continue
         seen.add(r)
         paths.append(r)
@@ -256,13 +264,12 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
         paths = [rel for rel in paths if rel not in ignored]
         if not paths:
             return 0
-        subprocess.run(
+        run_git(
             ["git", "--literal-pathspecs", "-C", wt_path, "add",
              "--pathspec-from-file=-", "--pathspec-file-nul"],
-            input="\0".join(paths), capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=120, check=True,
+            input="\0".join(paths).encode("utf-8", "replace"), capture_output=True, timeout=120, check=True,
         )
-        staged = subprocess.run(
+        staged = run_git(
             ["git", "-C", wt_path, "diff", "--cached", "--name-only"],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=15, check=True,
@@ -279,7 +286,7 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
         env["GIT_COMMITTER_EMAIL"] = "seed@marionette.local"
         # Avoid interactive hooks / identity prompts in worker worktrees.
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
-        commit = subprocess.run(
+        commit = run_git(
             [
                 "git", "-C", wt_path, "commit",
                 "-m", "marionette: seed baseline (not a worker edit)",
@@ -300,16 +307,15 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
 
 def _ignored_paths(wt_path: str, paths: list[str]) -> list[str]:
     """Paths git would refuse to stage because a .gitignore excludes them."""
-    probe = subprocess.run(
+    probe = run_git(
         ["git", "-C", wt_path, "check-ignore", "-z", "--stdin"],
-        input="\0".join(paths) + "\0", capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=60,
+        input=("\0".join(paths) + "\0").encode("utf-8", "replace"), capture_output=True, timeout=60,
     )
     # 0: some ignored, 1: none ignored, anything else is a real failure.
     if probe.returncode not in (0, 1):
         raise RuntimeError(
-            f"seed baseline ignore check failed (exit {probe.returncode}): {probe.stderr}")
-    return [p for p in (probe.stdout or "").split("\0") if p]
+            f"seed baseline ignore check failed (exit {probe.returncode}): {probe.stderr!r}")
+    return [p for p in probe.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
 def goal_match_tokens(goal: str) -> set[str]:
@@ -387,7 +393,7 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
 
     def git(*args: str) -> Optional[str]:
         # Bytes: text mode turns a carriage return in a name into a newline.
-        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=30)
+        p = run_git(["git", "-C", repo, *args], capture_output=True, timeout=30)
         return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
 
     try:

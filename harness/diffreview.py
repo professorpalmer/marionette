@@ -261,6 +261,14 @@ def path_sources(diff_text: str) -> dict[str, str]:
     return found
 
 
+def new_empty_files(diff_text: str) -> list[str]:
+    """Each file that the patch makes with no text in it."""
+    return [path for file in parse_unified_diff(diff_text)
+            if _header_value(file, "new file mode ") and not file["hunks"]
+            and not any(line.startswith(("GIT binary patch", "Binary files ")) for line in file["headers"])
+            for path in changed_paths("".join(file["headers"]))]
+
+
 def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
     """Each file in *root* that the patch makes executable, or not, and that is not so yet, with its new mode."""
     found: dict[str, int] = {}

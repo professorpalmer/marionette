@@ -1161,7 +1161,7 @@ _resolve_available_driver()
 # Tracker Session may share the global view config; each ConversationalSession
 # runner gets its OWN HarnessConfig copy so mutating _cfg.repo (workspace open /
 # cross-repo switch) cannot retarget a busy turn's tools/cwd.
-_session = Session(_cfg)
+_session = Session(_cfg, needs_model=False)
 _pilot = ConversationalSession(_dc_replace(_cfg))
 # Session and pilot each fall back to their OWN mkdtemp() when config.state_dir
 # is blank (the default), landing run_swarm's job store (pilot's state_dir) and

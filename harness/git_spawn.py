@@ -9,7 +9,9 @@ look dirty. Never raises.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import time
 from typing import Mapping, Optional, Tuple
 
 # git 2.54+ also runs hooks that config defines (``hook.<name>.command`` with
@@ -98,3 +100,23 @@ def local_filters_off(repo: str, timeout: float) -> Tuple[frozenset, dict]:
 def git_extra_args() -> Tuple[str, ...]:
     """``git -c`` flags that disable hooks, fsmonitor, signature checks, ``alias.help`` and bare discovery."""
     return _GIT_EXTRA_ARGS
+
+
+# Two git calls in one repository can meet. Git then stops before it changes anything, and the next try works:
+# it reads the half-made entry of another worktree, or (Windows) the config file while another git replaces it.
+_MEETING = re.compile(rb"worktrees[\\/][^\n]*commondir|[\\/]config': Permission denied")
+
+
+def run_git(command, *, check: bool = False, **options) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a git command, with more tries when it met another git call."""
+    for pause in (0.05, 0.1, 0.2, 0.4, 0.8, 0):
+        done = subprocess.run(command, **options)
+        if done.returncode == 0 or not pause:
+            break
+        said = done.stderr or b""
+        if not _MEETING.search(said.encode("utf-8", "replace") if isinstance(said, str) else said):
+            break
+        time.sleep(pause)
+    if check:
+        done.check_returncode()
+    return done

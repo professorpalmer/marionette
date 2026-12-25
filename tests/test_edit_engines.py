@@ -752,7 +752,7 @@ def test_finalize_worktree_patch_name_only_failure_does_not_return_empty(monkeyp
                 if isinstance(cmd, (list, tuple)) and "--name-only" in cmd:
                     return type(
                         "P", (),
-                        {"returncode": 1, "stdout": "", "stderr": "name-only boom"},
+                        {"returncode": 1, "stdout": b"", "stderr": b"name-only boom"},
                     )()
                 return real_run(cmd, *a, **k)
 
@@ -2163,11 +2163,14 @@ def test_apply_cleanup_provenance_keeps_primary_and_patch():
     _apply_cleanup_provenance(clean, [
         {"stage": "worktree_remove", "exc": RuntimeError("worktree remove denied")},
     ])
-    assert clean.error == WORKER_CLEANUP_FAILED
-    assert clean.ok is False
+    assert (clean.ok, clean.error, clean.cleanup_status) == (True, "", "failed")
     assert clean.patch.startswith("diff --git")
     assert clean.cleanup_stage == "worktree_remove"
-    assert "Worker cleanup failed" in clean.summary
+    assert "was not removed: worktree_remove: worktree remove denied" in clean.summary
+
+    unknown = WorkerResult(ok=False)
+    _apply_cleanup_provenance(unknown, [{"stage": "store", "exc": OSError("denied")}])
+    assert unknown.error == WORKER_CLEANUP_FAILED
 
 
 def test_managed_worktree_records_remove_failure(monkeypatch):
@@ -2224,12 +2227,11 @@ def test_agentic_edit_worktree_remove_failure_keeps_patch(monkeypatch):
 
         monkeypatch.setattr("harness.worktrees.remove_worktree", boom_remove)
         result = run_agentic_edit(cfg, "goal")
-        assert result.ok is False
-        assert result.error == WORKER_CLEANUP_FAILED
+        assert result.ok is True and not result.error
         assert result.patch.startswith("diff --git")
         assert result.cleanup_status == "failed"
         assert "worktree_remove" in (result.cleanup_stage or "").split(",")
-        assert "Worker cleanup failed" in (result.summary or "")
+        assert "was not removed" in (result.summary or "")
     finally:
         for wt in list_worktrees(repo_dir):
             path = (wt.get("path") or "").strip()
@@ -2271,8 +2273,7 @@ def test_agentic_edit_branch_delete_failure_keeps_patch(monkeypatch):
         )
         monkeypatch.setattr("harness.worktrees.delete_branch", boom_delete)
         result = run_agentic_edit(cfg, "goal")
-        assert result.ok is False
-        assert result.error == WORKER_CLEANUP_FAILED
+        assert result.ok is True and not result.error
         assert result.patch.startswith("diff --git")
         assert result.cleanup_status == "failed"
         assert result.cleanup_stage == "branch_delete"

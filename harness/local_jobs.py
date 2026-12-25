@@ -2437,7 +2437,7 @@ class LocalJobsMixin:
                         "status": str(job.get("status")),
                         "summary": f"Command {job.get('status')} (rehydrated)",
                         "exit_code": int(job["exit_code"])
-                        if job.get("exit_code") is not None
+                        if isinstance(job.get("exit_code"), int)
                         else -1,
                         "finished_at": job.get("updated_at") or job.get("created_at"),
                         "recovery": "receipt_synthesized_on_restart",
@@ -2749,7 +2749,7 @@ class LocalJobsMixin:
                         task['status'] = terminal
                     local['actions'] = self._settle_post_terminal_actions(local.get('actions', []), terminal)
                     self._persist_local_jobs_locked()
-            except (OSError, ValueError, KeyError, AttributeError):
+            except (OSError, ValueError, KeyError, AttributeError, TypeError):
                 # A failed identity or snapshot read cannot authorize a terminal transition.
                 continue
 
