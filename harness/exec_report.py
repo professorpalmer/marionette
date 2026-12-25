@@ -412,7 +412,7 @@ def _runner_command(tokens: List[str]) -> List[str]:
     """The command after the options of "uv run" (or another runner). An option of the runner can take a value
     that no list here names ("uv run -P requests pytest"). So a word right after an option is its value when the
     words from the next one on are a check, and else the program."""
-    words = [_one_word(token) for token in tokens]
+    words = [re.sub(r"(?i)\.exe$", "", _one_word(token)) for token in tokens]
     line = " ".join(words)
     start = 0  # Where words[i] starts in the line.
     for i, word in enumerate(tokens):
@@ -426,7 +426,8 @@ def _runner_command(tokens: List[str]) -> List[str]:
         if previous in _RUNNER_VALUED:
             # The value of a known option ("--with pytest") is never the program.
             continue
-        if _CHECK_RE.match(line, start):
+        # The name of the program without its folder: ".venv/bin/pytest" is pytest.
+        if _CHECK_RE.match(line, start + len(words[i]) - len(_program(words[i]))):
             return tokens[i:]
         if previous.startswith("-") and "=" not in previous and i + 1 < len(tokens):
             continue

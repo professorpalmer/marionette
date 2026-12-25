@@ -1131,6 +1131,8 @@ class LocalJobsMixin:
                 raw = self._local_jobs.get(cid)
                 if isinstance(raw, dict):
                     child = copy.deepcopy(raw)
+            from harness.local_job_artifacts import READ_ONLY_JOB_ROLES
+
             # Jobs of an older version have no launch record: read it from the row.
             launch = child.get("launch") if isinstance(child.get("launch"), dict) else {}
             goal = str(launch.get("goal") or child.get("goal") or "")
@@ -1138,7 +1140,7 @@ class LocalJobsMixin:
                 self._fail_wave_retry_child(wave_id, cid, "retry child has no goal")
                 continue
             role = _normalize_job_role(child.get("role"))
-            expects_diff = bool(launch.get("expects_diff", role not in _ANALYSIS_ROLES))
+            expects_diff = bool(launch.get("expects_diff", role not in READ_ONLY_JOB_ROLES))
             adapter = str(child.get("adapter") or "")
             requested_adapter = str(launch.get(
                 "requested_adapter", adapter if adapter in ("agentic", "native") else "",
