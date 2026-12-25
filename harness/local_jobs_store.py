@@ -45,6 +45,10 @@ HISTORY_CAP = 200
 COMMAND_RECEIPT_CAP = 500
 
 
+def _is_row(row: object) -> bool:
+    return isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
+
+
 def _is_command_row(row: dict) -> bool:
     return row.get("job_kind") in _COMMAND_KINDS or row.get("role") in _COMMAND_ROLES
 
@@ -79,9 +83,34 @@ def cap_session_rows(rows: List[dict]) -> List[dict]:
     return commands + history
 
 
-def migrate_row(row: dict) -> bool:
-    """Bound legacy worker provenance in place. Returns True if it changed."""
+_ROW_LISTS = {"tasks": dict, "artifacts": dict, "recovery_artifacts": dict, "actions": dict, "children": dict,
+              "child_job_ids": str, "terminal_job_ids": str}
+
+
+def _repair_shape(row: dict) -> bool:
+    """Drop each value that the readers cannot use: one of them kept the backend from its start."""
     changed = False
+    for field, kind in _ROW_LISTS.items():
+        value = row.get(field)
+        if value is None:
+            continue
+        kept = [item for item in value if isinstance(item, kind)] if isinstance(value, list) else []
+        if kept != value:
+            row[field] = kept
+            changed = True
+    for field in ("created_at", "updated_at"):
+        if row.get(field) is not None and type(row[field]) not in (int, float):
+            row[field] = None
+            changed = True
+    if not isinstance(row.get("status", ""), str):
+        row["status"] = "unknown"
+        changed = True
+    return changed
+
+
+def migrate_row(row: dict) -> bool:
+    """Repair the shape and bound legacy worker provenance in place. Returns True if it changed."""
+    changed = _repair_shape(row)
     prov = row.get("worker_provenance")
     if isinstance(prov, dict):
         bounded = bound_live_dirty_provenance(prov)
@@ -89,8 +118,6 @@ def migrate_row(row: dict) -> bool:
             row["worker_provenance"] = bounded
             changed = True
     for art in row.get("artifacts") or []:
-        if not isinstance(art, dict):
-            continue
         prov = art.get("worker_provenance")
         if isinstance(prov, dict):
             slim = artifact_worker_provenance(prov)
@@ -187,12 +214,13 @@ class LocalJobsStore:
                 except (seal.SealLocked, seal.SealError, ValueError):
                     self._locked[sid] = row
                     continue
+                opened = [job for job in opened if _is_row(job)]
                 for job in opened:
                     if migrate_row(job):
                         self._dirty = True
                 grouped.setdefault(sid, []).extend(opened)
                 continue
-            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            if not _is_row(row):
                 self.malformed = True
                 self._dirty = True
                 continue
