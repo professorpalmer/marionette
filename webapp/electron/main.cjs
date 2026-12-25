@@ -1587,14 +1587,17 @@ async function ensurePackagedCheckout() {
   // One more tick so AppKit can composite the window before git/npm start.
   await new Promise((r) => setImmediate(r));
   const send = (msg, pct) => sendBootstrapProgress(win, msg, pct);
-  try {
-    await runBootstrap(repoRoot, send);
-    await ensurePuppetmasterParity(repoRoot);
-    return repoRoot;
-  } finally {
-    try { if (bootstrapWin) bootstrapWin.close(); } catch {}
-    bootstrapWin = null;
-  }
+  await runBootstrap(repoRoot, send);
+  await ensurePuppetmasterParity(repoRoot);
+  send("Starting Marionette...", 100);
+  return repoRoot;
+}
+
+// Call it after createWindow(). With no other window, Windows and Linux end the
+// app when the setup window closes.
+function closeBootstrapWindow() {
+  try { if (bootstrapWin) bootstrapWin.close(); } catch { /* the user closed it */ }
+  bootstrapWin = null;
 }
 
 // --- window bounds persistence -------------------------------------------
@@ -2479,6 +2482,7 @@ app.whenReady().then(async () => {
     }
   }
   createWindow();
+  closeBootstrapWindow();
   flushWikiConnectQueue();
   const coldLink = (process.argv || []).find(
     (a) => typeof a === "string" && a.startsWith("marionette://"),
