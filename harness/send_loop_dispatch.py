@@ -11,6 +11,7 @@ Public orchestration stays on ``SendLoopMixin``; helpers take an explicit
 ``session`` plus the small counters / loop indices the kernel owns.
 """
 
+import dataclasses
 import re
 import subprocess
 from typing import Any, Iterator, Optional
@@ -89,6 +90,28 @@ def _stamp_local_job_agentic_pin(session, job_id: str, pin) -> None:
             session._persist_local_jobs_locked()
     except Exception:
         return
+
+
+def _submit_local_worker(session, job_id: str, goal: str, requested_adapter: str, repo: str,
+                         expects_diff: bool, pin, strict_adapter: bool, effort: str,
+                         claimed_goal: str = "", **admission) -> bool:
+    """Start the worker of a registered job. The row keeps how it started, for a run again after a
+    crash. A refused worker never ran, so its row goes away."""
+    session._keep_local_job_launch(job_id, {
+        "goal": goal,
+        "requested_adapter": requested_adapter or "",
+        "expects_diff": bool(expects_diff),
+        "pin": dataclasses.asdict(pin) if pin is not None else None,
+        "strict_adapter": bool(strict_adapter),
+        "reasoning_effort": effort or "",
+    })
+    if session._submit_swarm(
+        session._run_provider_worker_background, job_id, goal, requested_adapter, repo,
+        expects_diff, pin, strict_adapter, effort, claimed_goal, **admission,
+    ):
+        return True
+    session._drop_unstarted_local_job(job_id)
+    return False
 
 
 def _artifact_ref(row: Any) -> dict[str, str]:
@@ -1676,10 +1699,9 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield ConvEvent('action_result', {'id': aid, 'error': err})
                 session._append_action_result(act, aid, f'(run_implement {aid} failed: {err})', is_native)
                 return None
-            session._session_job_ids.append(job_id)
             _prewarm_worker_imports()
-            if not session._submit_swarm(
-                session._run_provider_worker_background,
+            if not _submit_local_worker(
+                session,
                 job_id,
                 act.goal,
                 requested_adapter,
@@ -1694,6 +1716,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield ConvEvent('action_result', {'id': aid, 'status': 'deferred', 'message': cap_msg})
                 session._append_action_result(act, aid, f'(run_implement {aid} deferred: {cap_msg})', is_native)
                 return None
+            session._session_job_ids.append(job_id)
             dispatched = True
             yield ConvEvent('swarm_pending', {'job_ids': [job_id], 'objective': act.goal})
             dispatch_msg = f'Dispatched background swarm job {job_id}'
@@ -2213,8 +2236,8 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                         )
                             except Exception:
                                 pass
-                            submitted = session._submit_swarm(
-                                session._run_provider_worker_background,
+                            submitted = _submit_local_worker(
+                                session,
                                 job_id,
                                 sub_goal,
                                 requested_adapter,
@@ -2313,8 +2336,8 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                         _nj['acceptance_criteria'] = list(_crit)
                             except Exception:
                                 pass
-                            submitted = session._submit_swarm(
-                                session._run_provider_worker_background,
+                            submitted = _submit_local_worker(
+                                session,
                                 job_id,
                                 worker_goal,
                                 requested_adapter,
@@ -2383,8 +2406,8 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                                     _nj['acceptance_criteria'] = list(_parallel_criteria)
                         except Exception:
                             pass
-                    submitted = session._submit_swarm(
-                        session._run_provider_worker_background,
+                    submitted = _submit_local_worker(
+                        session,
                         job_id,
                         worker_goal,
                         requested_adapter,

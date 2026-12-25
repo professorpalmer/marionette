@@ -71,7 +71,7 @@ CHECK_PATTERNS = (
     r"ruff\s+check\b",
     r"tsc\b",
 )
-_CHECK_RE = re.compile(r"^(?:%s)" % "|".join(CHECK_PATTERNS))
+_CHECK_RE = re.compile(r"(?:%s)" % "|".join(CHECK_PATTERNS))  # Only for match(), also from a position.
 _ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # Wrappers that run the real command: "uv run pytest", "timeout 600 go test".
 # Each has the options that take a value, and the count of arguments before
@@ -412,33 +412,37 @@ def _runner_command(tokens: List[str]) -> List[str]:
     """The command after the options of "uv run" (or another runner). An option of the runner can take a value
     that no list here names ("uv run -P requests pytest"). So a word right after an option is its value when the
     words from the next one on are a check, and else the program."""
-    i = 0
-    while i < len(tokens):
-        word = tokens[i]
+    words = [_one_word(token) for token in tokens]
+    line = " ".join(words)
+    start = 0  # Where words[i] starts in the line.
+    for i, word in enumerate(tokens):
+        if i:
+            start += len(words[i - 1]) + 1
         if word == "--":
             return tokens[i + 1:]
         if word.startswith("-") and word != "-":
-            i += 1
             continue
         previous = tokens[i - 1] if i else ""
         if previous in _RUNNER_VALUED:
             # The value of a known option ("--with pytest") is never the program.
-            i += 1
             continue
-        if _CHECK_RE.match(_joined(tokens[i:])):
+        if _CHECK_RE.match(line, start):
             return tokens[i:]
         if previous.startswith("-") and "=" not in previous and i + 1 < len(tokens):
-            i += 1
             continue
         return tokens[i:]
     return []
 
 
-def _joined(tokens: List[str]) -> str:
-    """The words with one space between them. A space inside one word becomes "_", a word character, so a quoted
-    argument such as 'my test' stays one word for the check patterns and their \\b."""
+def _one_word(token: str) -> str:
+    """A space inside one word becomes "_", a word character, so a quoted argument such as 'my test' stays one
+    word for the check patterns and their \\b."""
     # An empty word ('' or "") stays a word: "go '' test" does not run go test.
-    return " ".join(re.sub(r"\s", "_", t) if t else "''" for t in tokens)
+    return re.sub(r"\s", "_", token) if token else "''"
+
+
+def _joined(tokens: List[str]) -> str:
+    return " ".join(_one_word(token) for token in tokens)
 
 
 def _strip_segment(segment: str) -> str:

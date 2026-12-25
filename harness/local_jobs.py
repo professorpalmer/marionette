@@ -1131,19 +1131,31 @@ class LocalJobsMixin:
                 raw = self._local_jobs.get(cid)
                 if isinstance(raw, dict):
                     child = copy.deepcopy(raw)
-            goal = str(child.get("goal") or "")
+            # Jobs of an older version have no launch record: read it from the row.
+            launch = child.get("launch") if isinstance(child.get("launch"), dict) else {}
+            goal = str(launch.get("goal") or child.get("goal") or "")
             if not goal:
                 self._fail_wave_retry_child(wave_id, cid, "retry child has no goal")
                 continue
             role = _normalize_job_role(child.get("role"))
-            expects_diff = role not in _ANALYSIS_ROLES
+            expects_diff = bool(launch.get("expects_diff", role not in _ANALYSIS_ROLES))
             adapter = str(child.get("adapter") or "")
-            requested_adapter = adapter if adapter in ("agentic", "native") else ""
+            requested_adapter = str(launch.get(
+                "requested_adapter", adapter if adapter in ("agentic", "native") else "",
+            ))
             target_repo = str(child.get("cwd") or getattr(self.config, "repo", "") or "")
             pin = None
             requested = str(child.get("requested_model") or "").strip()
             provider = str(child.get("provider") or "").strip()
-            if requested and provider:
+            if isinstance(launch.get("pin"), dict):
+                from harness.swarm_model_pin import AgenticModelPin
+                try:
+                    pin = AgenticModelPin(**launch["pin"])
+                except TypeError as exc:
+                    # Never run the work on another model than the one that was named.
+                    self._fail_wave_retry_child(wave_id, cid, f"retry has no usable model pin: {exc}")
+                    continue
+            elif requested and provider and not launch:
                 try:
                     from harness.swarm_model_pin import AgenticModelPin
                     model = str(child.get("model") or "")
@@ -1163,7 +1175,7 @@ class LocalJobsMixin:
                 except Exception:
                     pass
             try:
-                submit(
+                if not submit(
                     run_fn,
                     cid,
                     goal,
@@ -1171,8 +1183,11 @@ class LocalJobsMixin:
                     target_repo,
                     expects_diff,
                     pin,
-                    False,
-                )
+                    bool(launch.get("strict_adapter")),
+                    str(launch.get("reasoning_effort") or ""),
+                    goal,
+                ):
+                    self._fail_wave_retry_child(wave_id, cid, self._swarm_submit_reject_message())
             except Exception as exc:
                 self._fail_wave_retry_child(
                     wave_id, cid, f"retry launch failed: {exc}",
@@ -1566,6 +1581,21 @@ class LocalJobsMixin:
                     )
                 except Exception:
                     pass
+
+    def _keep_local_job_launch(self, job_id: str, launch: dict) -> None:
+        """Keep how the worker of this job started, for ``_launch_parallel_wave_retries``."""
+        with self._local_jobs_lock:
+            job = self._local_jobs.get(job_id)
+            if isinstance(job, dict):
+                job["launch"] = launch
+                self._persist_local_jobs_locked()
+
+    def _drop_unstarted_local_job(self, job_id: str) -> None:
+        """Remove the row of a worker that the pool refused. It would stay "running"."""
+        with self._local_jobs_lock:
+            self._local_job_cancels.pop(job_id, None)
+            if self._local_jobs.pop(job_id, None) is not None:
+                self._persist_local_jobs_locked()
 
     def _associate_local_job_with_pm(self, job_id: str, association: dict) -> None:
         """Bind a placeholder to the exact PM v2 reference created for its dispatch."""
