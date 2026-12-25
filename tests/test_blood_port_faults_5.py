@@ -121,3 +121,19 @@ def test_a_patch_with_a_new_executable_file_that_is_there_already(repo, tmp_path
     script.chmod(0o644)
     assert _apply(repo, tmp_path, diff)[0]
     assert script.stat().st_mode & 0o100
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
+def test_a_patch_with_a_link_leaves_the_mode_of_the_target(repo, tmp_path):
+    script = repo / "run.sh"
+    script.write_text("echo hi\n")
+    script.chmod(0o755)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "script")
+    (repo / "tool").symlink_to("run.sh")
+    _git(repo, "add", "-N", "tool")
+    diff = _git(repo, "diff")
+    _git(repo, "reset", "-q")
+    assert "120000" in diff
+    assert _apply(repo, tmp_path, diff)[2] == "already applied"
+    assert script.stat().st_mode & 0o777 == 0o755

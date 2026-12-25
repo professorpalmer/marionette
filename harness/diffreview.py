@@ -257,10 +257,12 @@ def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
         return found  # A file has no such mode there.
     for file in parse_unified_diff(diff_text):
         wanted = _header_value(file, "new mode ") or _header_value(file, "new file mode ")
-        path = os.path.join(root, changed_paths("".join(file["headers"]))[-1]) if wanted else ""
-        if path and os.path.isfile(path):
+        if wanted not in ("100644", "100755"):
+            continue  # A link or a submodule.
+        path = os.path.join(root, changed_paths("".join(file["headers"]))[-1])
+        if os.path.isfile(path) and not os.path.islink(path):
             mode = os.stat(path).st_mode & 0o777
-            if bool(mode & 0o100) != wanted.endswith("755"):
+            if bool(mode & 0o100) != (wanted == "100755"):
                 # As chmod +x: who can read the file can run it.
-                found[path] = mode | (mode & 0o444) >> 2 if wanted.endswith("755") else mode & ~0o111
+                found[path] = mode | (mode & 0o444) >> 2 if wanted == "100755" else mode & ~0o111
     return found
