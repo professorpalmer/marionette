@@ -42,6 +42,8 @@ import time
 import weakref
 import subprocess
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass, field, replace as _dc_replace
 from typing import Iterator, Literal, Optional, Any, get_args
 from uuid import uuid4
@@ -4569,10 +4571,11 @@ class ConversationalSession(
         # apply, and Windows text mode would rewrite \n as \r\n.
         diff_bytes = diff_text.encode("utf-8")
 
-        def _git_apply(*flags: str) -> subprocess.CompletedProcess:
+        def _git_apply(*flags: str, index: str = "") -> subprocess.CompletedProcess:
             done = subprocess.run(
                 ["git", "apply", *flags],
                 cwd=repo_root,
+                env={**os.environ, "GIT_INDEX_FILE": index} if index else None,
                 input=diff_bytes,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -4659,8 +4662,19 @@ class ConversationalSession(
                     except OSError:
                         pre_apply_bytes[rel_path] = None  # absent pre-apply
 
-                three_way_p = _git_apply("--3way")
+                # The merge also writes to the git index, and a conflict stays there
+                # ("UU a.txt"): the next patch for the file then fails. So it runs on
+                # a copy of the index, and the files are added after a success.
+                with tempfile.TemporaryDirectory(prefix="pmh-index-") as scratch:
+                    index = os.path.join(scratch, "index")
+                    real = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=repo_root,
+                                          stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").rstrip("\r\n")
+                    if os.path.exists(os.path.join(repo_root, real)):
+                        shutil.copy2(os.path.join(repo_root, real), index)
+                    three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
+                    subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", *files], cwd=repo_root,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self._last_checkpoint_id = checkpoint_id
                     _record_patch_agent_writes()
                     return True, files, "applied with 3way merge"

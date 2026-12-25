@@ -1285,7 +1285,9 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["arguments"] = args
         # Each field with a value: a model can write its fields beside an empty inner object.
         for attr, val in vars(act).items():
-            if val and attr not in ("kind", "arguments", "tool_call_id", "note"):
+            # The parser puts the category "general" in each action, and the name as the model wrote it.
+            if val and attr not in ("kind", "arguments", "tool_call_id", "note", "provider_name") and (
+                    attr != "memory_category" or val != "general"):
                 if attr == "path":
                     val = _norm_path(val)
                 payload[attr] = _norm_whitespace(val) if attr in ("query", "command", "goal") else val
