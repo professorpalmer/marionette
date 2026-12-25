@@ -16,6 +16,7 @@ import re
 from urllib.parse import parse_qs, urlparse, urlsplit
 
 from .secure_files import restrict_to_owner
+from .config import chats_in_install_root
 from .diag import note as _diag
 
 _LEGACY_WIKI_FILE = os.path.join(os.path.expanduser("~/.pmharness"), "wiki.json")
@@ -60,6 +61,8 @@ def _path() -> str:
         ):
             return _LEGACY_WIKI_FILE
         return preferred
+    if chats_in_install_root():
+        return _LEGACY_WIKI_FILE
     # Prefer the stable state path for new writes; still read legacy if that is
     # the only copy on disk.
     if os.path.exists(_DEFAULT_STATE_WIKI):

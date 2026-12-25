@@ -1,6 +1,7 @@
 """Faults that the port of the backend to another language found in v0.9.755."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -87,3 +88,21 @@ def test_a_patch_names_both_paths_of_a_rename():
     rename = 'diff --git a/old b.txt b/new.txt\nsimilarity index 90%\nrename from old b.txt\nrename to new.txt\n'
     gone = "diff --git a/x.py b/x.py\ndeleted file mode 100644\n--- a/x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
     assert changed_paths(rename + gone) == ["old b.txt", "new.txt", "x.py"]
+    moved = "diff --git a/a/x.py b/b/x.py\nsimilarity index 100%\nrename from a/x.py\nrename to b/x.py\n"
+    assert changed_paths(moved) == ["a/x.py", "b/x.py"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
+@pytest.mark.parametrize("text", ["", "ten\n"])
+def test_a_patch_that_makes_a_file_executable(repo, tmp_path, text):
+    file = repo / "a.txt"
+    before = file.read_bytes()
+    file.write_bytes(before.replace(b"10\n", text.encode() or b"10\n"))
+    file.chmod(0o755)
+    diff = _git(repo, "diff")
+    file.chmod(0o644)  # The text of the patch is there, the mode is not.
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    assert applied and message != "already applied"
+    assert file.stat().st_mode & 0o100
+    assert (text or "10\n") in file.read_text()
+    assert _apply(repo, tmp_path, diff)[2] == "already applied"

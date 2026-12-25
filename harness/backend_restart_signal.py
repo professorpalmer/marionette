@@ -16,6 +16,8 @@ import os
 import time
 from typing import Optional
 
+from .config import chats_in_install_root
+
 SIGNAL_NAME = "backend-restart.json"
 OUTCOME_NAME = "backend-restart-outcome.json"
 # Match Electron isFreshIntentionalRestartSignal (default 30s).
@@ -31,7 +33,7 @@ def _signal_dir(explicit: Optional[str] = None) -> str:
         return env
     root = os.path.expanduser("~/.pmharness")
     durable = os.path.join(root, "state")
-    if os.path.isdir(durable):
+    if os.path.isdir(durable) and not chats_in_install_root():
         return durable
     return root
 

@@ -4553,7 +4553,7 @@ class ConversationalSession(
             self._last_checkpoint_id = None
             return False, [], "no patch to apply"
 
-        from .diffreview import changed_paths
+        from .diffreview import changed_paths, open_mode_changes
 
         # The patch itself says what it changes: a worker can leave out `files`.
         files = payload.get("files") or changed_paths(diff_text)
@@ -4590,7 +4590,8 @@ class ConversationalSession(
         try:
             # a. First check if already applied (idempotent): git apply --reverse --check on the diff
             rev_p = _git_apply("--reverse", "--check")
-            if rev_p.returncode == 0:
+            text_is_there = rev_p.returncode == 0
+            if text_is_there and not open_mode_changes(diff_text, repo_root):  # The check only warns of a mode.
                 self._last_checkpoint_id = None
                 return True, files, "already applied"
 
@@ -4649,6 +4650,12 @@ class ConversationalSession(
                     err_msg = apply_p.stderr.strip() or "git apply failed"
                     self._last_checkpoint_id = checkpoint_id
                     return False, files, f"git apply failed: {err_msg}"
+            elif text_is_there:
+                for path, mode in open_mode_changes(diff_text, repo_root).items():
+                    os.chmod(path, mode)
+                self._last_checkpoint_id = checkpoint_id
+                _record_patch_agent_writes()
+                return True, files, "applied cleanly"
             else:
                 # c. --check failed (context drift / partial overlap). Try a REAL
                 # 3-way merge. git apply --3way can leave conflict markers in the

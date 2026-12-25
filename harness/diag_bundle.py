@@ -18,6 +18,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .config import chats_in_install_root
+
 DEFAULT_SESSION_LIMIT = 20
 MAX_SESSION_LIMIT = 200
 PIN_FALLBACK = "puppetmaster-ai==1.57.5"
@@ -40,7 +42,7 @@ def _state_root() -> str:
         return override
     root = os.path.join(os.path.expanduser("~"), ".pmharness")
     state = os.path.join(root, "state")  # As the server: an old install has no such folder.
-    return state if os.path.isdir(state) else root
+    return state if os.path.isdir(state) and not chats_in_install_root() else root
 
 
 def resolve_puppetmaster_pin() -> str:
