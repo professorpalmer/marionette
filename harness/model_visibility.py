@@ -259,7 +259,7 @@ def provider_models(p, *, force: bool = False) -> list:
             return list(dict.fromkeys(m for m in live if m))
         return list(dict.fromkeys(m for m in curated if m))
     extras = []
-    if keyed:
+    if keyed and live:  # Without a list of its own, the provider gets the curated list only.
         try:
             from .model_fetch import vendor_ids_from_openrouter
             extras = vendor_ids_from_openrouter(p.name, force=force)

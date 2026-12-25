@@ -307,6 +307,8 @@ def test_bare_run_implement_forces_analysis_for_audit_goal(monkeypatch):
         _session_job_ids=[],
         _register_local_job=MagicMock(),
         _submit_swarm=MagicMock(return_value=True),
+        _keep_local_job_launch=MagicMock(),
+        _drop_unstarted_local_job=MagicMock(),
         _run_provider_worker_background=MagicMock(),
         _append_action_result=MagicMock(),
         _answer_remaining_tool_calls=MagicMock(return_value=iter(())),

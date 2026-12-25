@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .working_set import is_user_request
+from .working_set import content_texts, is_user_request
 
 _ROLE_HEADER = re.compile(
     r"(?im)^(?=[ \t]*\[?[ \t]*(?:user|human|assistant|system|tool)\b[^\n:]{0,40}:)"
@@ -24,6 +24,10 @@ def defuse_role_headers(text: str) -> str:
 def flatten_message(message: dict) -> str:
     role = str(message.get("role") or "user").upper()
     content = message.get("content") or ""
+    if isinstance(content, list):
+        # Text parts and a mark for each picture. The bytes of a picture are no text.
+        pictures = sum(isinstance(part, dict) and "image" in str(part.get("type")) for part in content)
+        content = "\n".join(content_texts(content) + ["[image]"] * pictures)
     calls = message.get("tool_calls") or []
     if calls:
         call_text = [
@@ -32,9 +36,10 @@ def flatten_message(message: dict) -> str:
             for tc in calls
         ]
         content = (str(content) + "\n" + "\n".join(call_text)).strip()
-    if message.get("role") == "tool" or message.get("_action_result"):
+    is_result = message.get("role") == "tool" or bool(message.get("_action_result"))
+    if is_result:
         tc_id = message.get("tool_call_id") or ""
         role = f"TOOL RESULT ({tc_id})" if tc_id else "TOOL RESULT"
-    if isinstance(content, str) and not is_user_request(message):
+    if isinstance(content, str) and (is_result or not is_user_request(message)):
         content = defuse_role_headers(content)
     return f"{role}: {content}"
