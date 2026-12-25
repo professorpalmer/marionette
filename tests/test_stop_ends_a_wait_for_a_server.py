@@ -172,8 +172,14 @@ def test_a_pooled_connection_is_not_ended_by_the_stop_of_an_older_turn():
     """The pool gives the connection of one turn to the next one."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    connections = []
+
     class Reply(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            connections.append(self.client_address)
+            super().setup()
 
         def do_GET(self):
             self.send_response(200)
@@ -196,7 +202,8 @@ def test_a_pooled_connection_is_not_ended_by_the_stop_of_an_older_turn():
         with http_pool.urlopen(urllib.request.Request(url), 10) as resp:
             old.abort()
             assert resp.read() == b"ok"
-        assert http_pool.stats()["reused"] == 1
+        # Not http_pool.stats(): a leftover thread of another test can use the pool too.
+        assert len(connections) == 1
     finally:
         http_pool.reset()
         server.shutdown()
