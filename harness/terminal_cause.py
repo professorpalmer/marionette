@@ -292,22 +292,14 @@ def names_http_status(text: str, *codes: int) -> bool:
     ) is not None
 
 
+# "preset" is no reset, and "classless" has nothing to do with SSL.
+_TRANSPORT_WORD = re.compile(
+    r"http |timeout|timed out|connection|broken pipe|urlopen|network|(?<![a-z])(?:econn)?reset|(?<![a-z])(?:open)?ssl",
+    re.IGNORECASE)
+
+
 def _looks_like_transport_error(error: str) -> bool:
-    if not error:
-        return False
-    lowered = error.lower()
-    needles = (
-        "http ",
-        "timeout",
-        "timed out",
-        "connection",
-        "reset",
-        "broken pipe",
-        "urlopen",
-        "ssl",
-        "network",
-    )
-    return any(n in lowered for n in needles) or names_http_status(lowered, 429, 502, 503, 504)
+    return bool(_TRANSPORT_WORD.search(error or "")) or names_http_status(error or "", 429, 502, 503, 504)
 
 
 def _map_finish_reason(

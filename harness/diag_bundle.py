@@ -236,7 +236,7 @@ def collect_recent_logs(
                 continue
             raw = path.read_bytes()
             if len(raw) > max_bytes_per_file:
-                raw = raw[-max_bytes_per_file:]
+                raw = raw[len(raw) - max_bytes_per_file:]
             text = raw.decode("utf-8", errors="replace")
             out[path.name] = redact_secret_text(text)
         except OSError:

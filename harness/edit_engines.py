@@ -417,16 +417,7 @@ def classify_agentic_exception(
     snapshot: Optional[dict] = None,
 ) -> str:
     """Map orchestrator/snapshot exceptions onto a stage error code."""
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = getattr(exc, "status", None)
-    if status is None:
-        status = getattr(exc, "http_status", None)
-    try:
-        status_i = int(status) if status is not None else None
-    except (TypeError, ValueError):
-        status_i = None
-    if status_i == 429:
+    if _failure_http_hints(exc)[0] == 429:
         return AGENTIC_PROVIDER_RATE_LIMITED
     if isinstance(exc, TimeoutError):
         return AGENTIC_TIMEOUT
@@ -460,7 +451,7 @@ def _failure_http_hints(exc: BaseException) -> tuple:
             continue
         for attr in ("status_code", "status", "http_status"):
             raw = getattr(obj, attr, None)
-            if raw is None:
+            if raw is None or http_status is not None:
                 continue
             try:
                 http_status = int(raw)
@@ -469,17 +460,9 @@ def _failure_http_hints(exc: BaseException) -> tuple:
                 continue
         headers = getattr(obj, "headers", None)
         if isinstance(headers, dict):
-            if not retry_after:
-                retry_after = str(
-                    headers.get("Retry-After") or headers.get("retry-after") or ""
-                )
-            if not request_id:
-                request_id = str(
-                    headers.get("x-request-id")
-                    or headers.get("X-Request-Id")
-                    or headers.get("request-id")
-                    or ""
-                )
+            named = {str(name).lower(): value for name, value in headers.items()}
+            retry_after = retry_after or str(named.get("retry-after") or "")
+            request_id = request_id or str(named.get("x-request-id") or named.get("request-id") or "")
         if not retry_after:
             retry_after = str(getattr(obj, "retry_after", "") or "")
         if not request_id:

@@ -479,3 +479,31 @@ def test_a_first_setup_keeps_the_configured_address(isolated_state, monkeypatch,
     wiki_backend.ensure_wiki_backend_running(wait_secs=0.1)
     cmd = spawned[0]
     assert (cmd[cmd.index("--host") + 1], cmd[cmd.index("--port") + 1]) == (host, "8123")
+
+
+@pytest.mark.parametrize("base", ["http://localhost", "http://127.0.0.1/", "http://localhost:abc"])
+def test_a_local_address_with_no_port_starts_no_server(isolated_state, monkeypatch, base):
+    monkeypatch.delenv("MARIONETTE_NO_WIKI", raising=False)
+    monkeypatch.setenv("WIKI_API_BASE", base)
+    monkeypatch.setattr(wiki_backend, "_healthz", lambda *_a, **_k: False)
+    monkeypatch.setattr(wiki_backend, "_spawn", lambda *_a: pytest.fail("a server that nothing can find"))
+    status = wiki_backend.ensure_wiki_backend_running(wait_secs=0.1)
+    assert status["started"] is False and "no port" in status["reason"]
+
+
+def test_a_relative_wiki_folder_becomes_a_full_path(isolated_state, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _fake_backend("wiki", env_body="WIKI_ROOT=/x\nOWNER_TOKEN=abc\n")
+    monkeypatch.setenv("MARIONETTE_WIKI_HOME", "wiki")
+    monkeypatch.delenv("MARIONETTE_WIKI_DIR", raising=False)
+    assert os.path.isabs(wiki_backend._find_existing_backend_dir())
+    monkeypatch.setenv("MARIONETTE_WIKI_DIR", os.path.join("wiki", "backend"))
+    assert os.path.isabs(wiki_backend._find_existing_backend_dir())
+
+
+def test_the_setup_repairs_an_env_file_with_no_wiki_folder(isolated_state):
+    home, _ = isolated_state
+    _fake_backend(str(home), env_body="OWNER_TOKEN=abc")
+    backend = wiki_backend._provision_wiki(open(os.devnull, "ab"))
+    assert wiki_backend._backend_env_ready(backend)
+    assert wiki_backend._read_env_token(os.path.join(backend, ".env")) == "abc"

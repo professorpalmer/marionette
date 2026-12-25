@@ -1304,3 +1304,27 @@ def test_an_author_is_no_sign_in(text, expected):
 
     assert _job_has_auth_failure({"summary": text}) is expected
     assert _job_has_auth_failure({"artifacts": [{"failure": text}]}) is expected
+
+
+def test_the_cause_behind_an_exception_gives_the_status():
+    from harness.edit_engines import _failure_http_hints, classify_agentic_exception
+
+    inner = RuntimeError("provider error")
+    inner.status_code, inner.headers = 429, {"RETRY-AFTER": "7", "X-REQUEST-ID": "r1"}
+    outer = RuntimeError("swarm exited with incomplete tasks")
+    outer.__cause__ = inner
+    assert classify_agentic_exception(outer) == "agentic_provider_rate_limited"
+    assert _failure_http_hints(outer) == (429, "7", "r1")
+    outer.status_code = 503
+    assert _failure_http_hints(outer)[0] == 503
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("invalid preset value in classless config", False), ("", False), ("unknown model", False),
+    ("ECONNRESET", True), ("Connection reset by peer", True), ("stream was reset", True), ("ReadTimeout", True),
+    ("[SSL: WRONG_VERSION_NUMBER]", True), ("OpenSSL error", True), ("SSLError", True), ("HTTP 404 not found", True),
+])
+def test_a_preset_is_no_reset(text, expected):
+    from harness.terminal_cause import _looks_like_transport_error
+
+    assert _looks_like_transport_error(text) is expected

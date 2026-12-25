@@ -102,7 +102,8 @@ def _healthz(base: str, timeout: float = 2.0) -> bool:
 
 def _managed_home() -> str:
     override = os.environ.get("MARIONETTE_WIKI_HOME", "").strip()
-    return override or os.path.expanduser(os.path.join("~", ".marionette", "wiki"))
+    # A full path: the commands run in other folders.
+    return os.path.abspath(os.path.expanduser(override or os.path.join("~", ".marionette", "wiki")))
 
 
 def _is_backend_dir(path: str) -> bool:
@@ -139,7 +140,7 @@ def _find_existing_backend_dir() -> str | None:
     candidates = []
     override = os.environ.get("MARIONETTE_WIKI_DIR", "").strip()
     if override:
-        candidates.append(override)
+        candidates.append(os.path.abspath(os.path.expanduser(override)))
     # Managed provisioned checkout first: it always has a generated .env.
     # Developer ~/portable-llm-wiki/backend is second so a bare clone without
     # .env cannot shadow the working managed backend.
@@ -337,11 +338,11 @@ def _provision_wiki(log) -> str | None:
     # 3. backend/.env with a generated OWNER_TOKEN, pointed at the bundled demo.
     env_file = os.path.join(backend_dir, ".env")
     token = _read_env_token(env_file)
+    wiki_root = os.path.join(home, "wiki-demo")
+    if not os.path.isdir(wiki_root):
+        wiki_root = home
     if not token:
         token = secrets.token_hex(32)
-        wiki_root = os.path.join(home, "wiki-demo")
-        if not os.path.isdir(wiki_root):
-            wiki_root = home
         try:
             with open(env_file, "w", encoding="utf-8") as f:
                 f.write(
@@ -353,6 +354,12 @@ def _provision_wiki(log) -> str | None:
                     f"PUBLIC_BASE_URL={base.replace('127.0.0.1', 'localhost')}\n"
                 )
         except Exception:
+            return backend_dir
+    elif not _backend_env_ready(backend_dir):
+        try:
+            with open(env_file, "a", encoding="utf-8") as f:
+                f.write(f"\nWIKI_ROOT={wiki_root}\n")
+        except OSError:
             return backend_dir
 
     # 4. Register the token so Marionette's WikiClient authenticates as owner.
@@ -384,7 +391,7 @@ def _uvicorn_cmd(backend_dir: str, port: int, host: str = "127.0.0.1") -> list[s
     Returns None when nothing usable exists rather than spawning a dead stub.
     """
     args = ["app.main:app", "--host", host, "--port", str(port), "--no-access-log"]
-    venv_dir = os.path.join(backend_dir, ".venv")
+    venv_dir = os.path.abspath(os.path.join(backend_dir, ".venv"))
     venv_uvicorn = _venv_bin(venv_dir, "uvicorn")
     if os.path.isfile(venv_uvicorn):
         return [venv_uvicorn] + args
@@ -503,6 +510,13 @@ def ensure_wiki_backend_running(wait_secs: float = 90.0, allow_provision: bool =
 
 def _start_locked(base: str, log, wait_secs: float, allow_provision: bool) -> dict:
     global _started_proc
+    try:
+        port = urlparse(base).port
+    except ValueError:
+        port = None
+    if not port:
+        # Each request goes to port 80 then, and no server of ours is there.
+        return {"started": False, "reason": "the local wiki address has no port, for example :8000"}
     backend_dir = _find_existing_backend_dir()
     if not backend_dir and allow_provision:
         backend_dir = _provision_wiki(log)
@@ -512,7 +526,6 @@ def _start_locked(base: str, log, wait_secs: float, allow_provision: bool) -> di
     if not os.path.isfile(_venv_bin(os.path.join(backend_dir, ".venv"), "python")):
         _repair_backend_venv_once(backend_dir, log)
 
-    port = urlparse(base).port or 8000
     host = "::1" if urlparse(base).hostname == "::1" else "127.0.0.1"
     cmd = _uvicorn_cmd(backend_dir, port, host)
     if not cmd:
