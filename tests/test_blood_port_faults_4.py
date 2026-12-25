@@ -133,3 +133,29 @@ def test_an_old_read_only_row_runs_again_as_a_reader(session, monkeypatch):
     session._local_jobs["local-1"].update(status="cancelled", interrupted_by_restart=True)
     session._note_parallel_child_receipt("local-1")
     assert calls[0][4] is False
+
+
+def test_a_picture_counts_when_the_provider_gives_no_count(session):
+    from types import SimpleNamespace
+
+    from harness.image_fit import IMAGE_TOKEN_ESTIMATE
+    from harness.send_loop_phases import meter_pilot_step
+
+    def tokens(content):
+        session._history = [{"role": "user", "content": content}]
+        before = session._tokens_in
+        meter_pilot_step(session, SimpleNamespace(tokens_out=0, tokens_in=0, meta={}), session._render_history())
+        return session._tokens_in - before
+
+    text = {"type": "text", "text": "What is this?"}
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "QUJD" * 5000}}
+    assert 0 <= tokens([text, picture]) - tokens([text]) - IMAGE_TOKEN_ESTIMATE < 5
+
+
+def test_a_token_at_the_cut_of_a_log_stays_hidden(tmp_path):
+    from harness.diag_bundle import collect_recent_logs
+
+    url = "amqp://user:" + "Zq7" * 9 + "@host/queue"
+    (tmp_path / "diagnostics.log").write_text(f"one\n{url}\nlast\n", encoding="utf-8")
+    for size in range(60):
+        assert "Zq7" not in collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]
