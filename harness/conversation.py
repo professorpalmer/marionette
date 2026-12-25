@@ -4553,12 +4553,16 @@ class ConversationalSession(
             self._last_checkpoint_id = None
             return False, [], "no patch to apply"
 
-        files = payload.get("files") or []
+        from .diffreview import changed_paths
+
+        # The patch itself says what it changes: a worker can leave out `files`.
+        files = payload.get("files") or changed_paths(diff_text)
+        changed = list(dict.fromkeys([*changed_paths(diff_text), *files]))
 
         def _record_patch_agent_writes() -> None:
             try:
                 from harness.checkpoint_hunks import record_agent_write
-                for rel_path in files:
+                for rel_path in changed:
                     record_agent_write(
                         repo_root,
                         rel_path,
@@ -4654,7 +4658,7 @@ class ConversationalSession(
                 # source -- never marker-polluted files -- and we must never
                 # clobber an earlier worker's already-landed (unstaged) edit.
                 pre_apply_bytes = {}
-                for rel_path in files:
+                for rel_path in changed:
                     abs_path = os.path.join(repo_root, rel_path)
                     try:
                         with open(abs_path, "rb") as snap_f:
@@ -4673,8 +4677,10 @@ class ConversationalSession(
                         shutil.copy2(os.path.join(repo_root, real), index)
                     three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
-                    subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", *files], cwd=repo_root,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    # With no path at all, `git add -A` takes the whole project.
+                    for rel_path in changed_paths(diff_text):
+                        subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", rel_path],
+                                       cwd=repo_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self._last_checkpoint_id = checkpoint_id
                     _record_patch_agent_writes()
                     return True, files, "applied with 3way merge"

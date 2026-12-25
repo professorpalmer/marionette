@@ -44,9 +44,9 @@ def _patch(repo: Path, old: str, new: str) -> str:
     return diff
 
 
-def _apply(repo: Path, tmp_path: Path, diff: str):
+def _apply(repo: Path, tmp_path: Path, diff: str, **payload):
     session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path / "state"), repo=str(repo)))
-    return session._apply_worker_patch([{"type": "patch", "payload": {"files": ["a.txt"], "unified_diff": diff}}])
+    return session._apply_worker_patch([{"type": "patch", "payload": {"unified_diff": diff, **payload}}])
 
 
 def test_a_patch_with_a_conflict_leaves_the_git_index_as_it_was(repo, tmp_path):
@@ -60,13 +60,16 @@ def test_a_patch_with_a_conflict_leaves_the_git_index_as_it_was(repo, tmp_path):
     assert applied, message
 
 
-def test_a_merged_patch_is_in_the_file_and_in_the_index(repo, tmp_path):
+@pytest.mark.parametrize("named", [{"files": ["a.txt"]}, {}])
+def test_a_merged_patch_is_in_the_file_and_in_the_index(repo, tmp_path, named):
     diff = _patch(repo, "10\n", "ten\n")
     _commit(repo, (repo / "a.txt").read_text().replace("8\n", "eight\n", 1))
-    applied, _files, message = _apply(repo, tmp_path, diff)
-    assert applied and "3way" in message
+    (repo / "mine.txt").write_text("not part of the patch")
+    # A worker can leave out the names.
+    applied, files, message = _apply(repo, tmp_path, diff, **named)
+    assert applied and "3way" in message and files == ["a.txt"]
     assert "\neight\n9\nten\n" in (repo / "a.txt").read_text()
-    assert _git(repo, "status", "--porcelain") == "M  a.txt\n"
+    assert _git(repo, "status", "--porcelain") == "M  a.txt\n?? mine.txt\n"
 
 
 def test_the_words_of_the_parser_are_not_in_the_key_of_a_call():
@@ -76,3 +79,11 @@ def test_the_words_of_the_parser_are_not_in_the_key_of_a_call():
     assert "general" not in normalize_action_args("todo", plain)
     facts = PilotAction(kind="memory", memory_category="project")
     assert "project" in normalize_action_args("memory", facts)
+
+
+def test_a_patch_names_both_paths_of_a_rename():
+    from harness.diffreview import changed_paths
+
+    rename = 'diff --git a/old b.txt b/new.txt\nsimilarity index 90%\nrename from old b.txt\nrename to new.txt\n'
+    gone = "diff --git a/x.py b/x.py\ndeleted file mode 100644\n--- a/x.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n"
+    assert changed_paths(rename + gone) == ["old b.txt", "new.txt", "x.py"]

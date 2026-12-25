@@ -232,3 +232,12 @@ def reconstruct_diff(files: list, decisions: dict) -> str:
                 out_lines.append(hunk_line)
 
     return "".join(out_lines)
+
+
+def changed_paths(diff_text: str) -> list[str]:
+    """Each path that the patch writes or deletes. A rename has two."""
+    paths: list[str] = []
+    for file in parse_unified_diff(diff_text):
+        paths += [extract_path(line, "rename from ") for line in file["headers"] if line.startswith("rename from ")]
+        paths.append(file["path"])
+    return list(dict.fromkeys(path for path in paths if path))
