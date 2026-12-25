@@ -11,6 +11,8 @@ import threading
 
 import pytest
 
+from tests._isolation import isolate_module_attr
+
 from harness.mcp_client import McpRemoteError
 from harness.mcp_http_client import HttpMcpClient
 
@@ -338,8 +340,8 @@ def test_a_retry_after_longer_than_the_time_limit_is_not_sent_again(flaky):
 def test_a_short_retry_after_is_waited_before_the_resend(flaky, monkeypatch):
     import harness.mcp_http_client as mod
 
-    slept = []
-    monkeypatch.setattr(mod.time, "sleep", slept.append)
+    slept = []  # Only of this module: a thread of another test sleeps too.
+    isolate_module_attr(monkeypatch, mod, "time", sleep=slept.append)
     _Flaky.fail, _Flaky.status, _Flaky.retry_after = 1, 503, "2"
     client = HttpMcpClient("hosted", flaky)
     client.start()
