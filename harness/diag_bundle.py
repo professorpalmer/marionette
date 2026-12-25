@@ -38,7 +38,9 @@ def _state_root() -> str:
     override = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
     if override:
         return override
-    return os.path.join(os.path.expanduser("~"), ".pmharness")
+    root = os.path.join(os.path.expanduser("~"), ".pmharness")
+    state = os.path.join(root, "state")  # As the server: an old install has no such folder.
+    return state if os.path.isdir(state) else root
 
 
 def resolve_puppetmaster_pin() -> str:
@@ -212,10 +214,11 @@ def _candidate_log_paths(state_dir: Optional[str] = None) -> list[Path]:
         "electron.log",
         "backend.log",
         "harness.log",
+        "codegraph-index.log",
     )
-    paths = [root / name for name in names]
-    paths.append(root / "state" / "codegraph-index.log")
-    return paths
+    # Electron writes its log beside the state folder of the backend.
+    folders = [root, root.parent] if root.name == "state" else [root, root / "state"]
+    return [folder / name for folder in folders for name in names]
 
 
 def collect_recent_logs(
@@ -229,13 +232,12 @@ def collect_recent_logs(
     out: dict[str, str] = {}
     for path in _candidate_log_paths(state_dir):
         try:
-            if not path.is_file():
+            if path.name in out or not path.is_file():
                 continue
-            raw = path.read_bytes()
-            if len(raw) > max_bytes_per_file:
-                raw = raw[-max_bytes_per_file:]
-            text = raw.decode("utf-8", errors="replace")
-            out[path.name] = redact_secret_text(text)
+            # Redact before the cut: a key without its first line looks like plain text.
+            # The logs stay small (Electron starts a new one at 5 MB).
+            raw = redact_secret_text(path.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+            out[path.name] = raw[max(0, len(raw) - max_bytes_per_file):].decode("utf-8", errors="ignore")
         except OSError:
             continue
     return out

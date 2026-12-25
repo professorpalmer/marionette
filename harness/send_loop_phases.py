@@ -4804,23 +4804,26 @@ def dispatch_local_action(
             return
         try:
             from . import browser as _browser
+            from .pilot import text_of
             bargs = act.arguments or {}
+            url = text_of(bargs, "url") or act.url
             browser_session_id = str(getattr(session, "harness_session_id", "") or "")
             if act.kind == "computer_use":
                 from .desktop_browser import call
                 res = call(browser_session_id, "computer", bargs)
             elif act.kind == "browser_navigate":
-                res = _browser.browser_navigate(bargs.get("url") or act.url or "", session_id=browser_session_id)
+                res = _browser.browser_navigate(url, session_id=browser_session_id)
             elif act.kind == "browser_input":
                 res = _browser.browser_input(session_id=browser_session_id, **bargs)
             elif act.kind == "browser_snapshot":
                 res = _browser.browser_snapshot(session_id=browser_session_id)
             elif act.kind == "browser_click":
-                res = _browser.browser_click(bargs.get("ref") or "", session_id=browser_session_id)
+                res = _browser.browser_click(text_of(bargs, "ref") or act.ref, session_id=browser_session_id)
             elif act.kind == "browser_type":
-                res = _browser.browser_type(bargs.get("ref") or "", bargs.get("text") or bargs.get("value") or act.text or "", session_id=browser_session_id)
+                res = _browser.browser_type(
+                    text_of(bargs, "ref") or act.ref, text_of(bargs, "text", "value") or act.text, session_id=browser_session_id)
             elif act.kind == "browser_scroll":
-                res = _browser.browser_scroll(bargs.get("direction") or "down", session_id=browser_session_id)
+                res = _browser.browser_scroll(text_of(bargs, "direction") or act.direction or "down", session_id=browser_session_id)
             elif act.kind == "browser_back":
                 res = _browser.browser_back(session_id=browser_session_id)
             elif act.kind == "browser_get_text":
@@ -4828,16 +4831,16 @@ def dispatch_local_action(
             elif act.kind == "browser_auth_handoff":
                 from . import desktop_browser
                 if desktop_browser.configured():
-                    res = _browser.browser_navigate(bargs.get("url") or act.url or "", session_id=browser_session_id)
+                    res = _browser.browser_navigate(url, session_id=browser_session_id)
                     if res.startswith("Navigated"):
                         res += "\nComplete login in the visible Browser pane, then take a new snapshot. Do not paste passwords or cookies into chat."
                 else:
                     from .browser_auth import browser_auth_handoff
-                    res = browser_auth_handoff(bargs.get("url") or act.url or "")
+                    res = browser_auth_handoff(url)
             elif act.kind == "browser_tabs":
                 res = _browser.browser_tabs(session_id=browser_session_id)
             elif act.kind == "browser_tab_activate":
-                res = _browser.browser_tab_activate(bargs.get("tab_id") or "", session_id=browser_session_id)
+                res = _browser.browser_tab_activate(text_of(bargs, "tab_id"), session_id=browser_session_id)
             else:  # browser_screenshot
                 res = _browser.browser_screenshot(session_id=browser_session_id)
         except Exception as e:

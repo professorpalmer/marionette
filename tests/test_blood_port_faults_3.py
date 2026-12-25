@@ -1215,3 +1215,139 @@ def test_a_chat_that_moves_itself_keeps_the_clean_folder(monkeypatch, tmp_path, 
     assert session.config.repo == os.environ["HARNESS_REPO"] == clean
     done = next(e for e in events if e.kind == "action_result")
     assert done.data["workspace_root"] == clean and f"workspace_root={clean}" in session._history[-1]["content"]
+
+
+@pytest.mark.parametrize("text, named", [
+    ("HTTP 429: slow down", True), ("status=429", True), ("(429)", True), ("error_http_429", True),
+    ("HTTP429", True), ("got 429.", True), ("429", True), ("code:429,retry", True),
+    ("edit task produced no diff (job_4a9429c1 worker w1)", False), ("job 1429", False),
+    ("took 0.429 s", False), ("1,429 tokens", False), ("429.5 ms", False), ("4290", False), ("", False),
+])
+def test_a_status_number_inside_an_id_is_no_status(text, named):
+    from harness import edit_engines, terminal_cause
+
+    assert terminal_cause.names_http_status(text, 429) is named
+    code = edit_engines.classify_agentic_exception(RuntimeError(text))
+    assert (code == edit_engines.AGENTIC_PROVIDER_RATE_LIMITED) is named
+    assert (edit_engines._failure_http_hints(RuntimeError(text))[0] == 429) is named
+    if "http " not in text.lower():
+        assert terminal_cause._looks_like_transport_error(text) is named
+
+
+@pytest.mark.parametrize("name, given, expected", [
+    ("browser_click", {"ref": 5}, ("5",)),
+    ("browser_click", {"ref": "@e5"}, ("@e5",)),
+    ("browser_type", {"ref": 5, "text": 0}, ("5", "0")),
+    ("browser_type", {"ref": "e5", "value": "  two  "}, ("e5", "  two  ")),
+    ("browser_scroll", {"direction": 1.5}, ("1.5",)),
+    ("browser_scroll", {}, ("down",)),
+    ("browser_navigate", {"url": 7}, ("7",)),
+    ("browser_tab_activate", {"tab_id": 3}, ("3",)),
+])
+def test_the_browser_gets_each_value_as_text(monkeypatch, tmp_path, state, name, given, expected):
+    from harness import browser
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from harness.pilot import _tool_name_to_action
+    from harness.send_loop_phases import dispatch_local_action
+
+    seen = []
+    monkeypatch.setattr(browser, name, lambda *args, session_id="": seen.append(args) or "ok")
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(tmp_path), state_dir=str(state)))
+    list(dispatch_local_action(session, _tool_name_to_action(name, given, "c1"), "a1", True, []))
+    assert seen == [expected]
+    assert "ok" in session._history[-1]["content"]
+
+
+@pytest.mark.parametrize("new_install", [True, False])
+@pytest.mark.parametrize("in_the_app", [True, False])
+def test_the_doctor_bundle_has_the_sessions_and_each_log(monkeypatch, tmp_path, new_install, in_the_app):
+    from harness import diag_bundle
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = tmp_path / ".pmharness"
+    folder = root / "state" if new_install else root
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(folder)) if in_the_app else monkeypatch.delenv("HARNESS_STATE_DIR", raising=False)
+    (folder / "harness_sessions.json").write_text(
+        json.dumps({"active": "s1", "sessions": [{"id": "s1", "title": "My chat", "created": 1.0}]}))
+    (root / "electron.log").write_text("from the window")
+    (folder / "codegraph-index.log").write_text("from the index")
+    (folder / "diagnostics.log").write_text("from the backend")
+    if new_install:
+        (root / "diagnostics.log").write_text("old one")
+    assert [row["id"] for row in diag_bundle.collect_session_rows()] == ["s1"]
+    assert diag_bundle.collect_recent_logs() == {
+        "electron.log": "from the window", "codegraph-index.log": "from the index", "diagnostics.log": "from the backend"}
+
+
+@pytest.mark.parametrize("failure, expected", [
+    ("http_status:429", "agentic_provider_rate_limited"), ("timeout", "agentic_timeout"),
+    ("http_status:500", "agentic_orchestrator_failed"), ("", "agentic_orchestrator_failed"),
+])
+def test_the_failure_of_the_worker_names_the_cause(failure, expected):
+    from harness.edit_engines import classify_agentic_exception
+
+    stopped = RuntimeError("swarm exited with incomplete tasks")
+    assert classify_agentic_exception(stopped, {"worker_failure": failure}) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("author metadata missing, 2 tests fail", False), ("the authority check failed", False),
+    ("authorized user; 2 tests failed", False),
+    ("co-authored file failed", False), ("auth failure", True), ("oauth token failed", True),
+    ("not_authenticated: failed", True), ("Unauthorized, failed", True), ("authorization failed", True),
+    ("auth_error failed", True), ("unauthenticated, failed", True), ("authorisation failed", True),
+])
+def test_an_author_is_no_sign_in(text, expected):
+    from harness.validation_reuse import _job_has_auth_failure
+
+    assert _job_has_auth_failure({"summary": text}) is expected
+    assert _job_has_auth_failure({"artifacts": [{"failure": text}]}) is expected
+
+
+def test_the_cause_behind_an_exception_gives_the_status():
+    from harness.edit_engines import _failure_http_hints, classify_agentic_exception
+
+    inner = RuntimeError("provider error")
+    inner.status_code, inner.headers = 429, {"RETRY-AFTER": "7", "X-REQUEST-ID": "r1"}
+    outer = RuntimeError("swarm exited with incomplete tasks")
+    outer.__cause__ = inner
+    assert classify_agentic_exception(outer) == "agentic_provider_rate_limited"
+    assert _failure_http_hints(outer) == (429, "7", "r1")
+    outer.status_code = 503
+    assert _failure_http_hints(outer)[0] == 503
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("invalid preset value in classless config", False), ("", False), ("unknown model", False),
+    ("ECONNRESET", True), ("ECONNREFUSED", True), ("Connection reset by peer", True), ("stream was reset", True), ("ReadTimeout", True),
+    ("[SSL: WRONG_VERSION_NUMBER]", True), ("OpenSSL error", True), ("SSLError", True), ("HTTP 404 not found", True),
+])
+def test_a_preset_is_no_reset(text, expected):
+    from harness.terminal_cause import _looks_like_transport_error
+
+    assert _looks_like_transport_error(text) is expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("HTTP 429 no retry-after header present", ""), ("HTTP 429, Retry-After: 30.", "30"),
+    ("{'retry-after': '1.5'}", "1.5"), ("retry-after=20s", "20s"), ("HTTP 429", ""),
+])
+def test_only_a_number_is_a_wait(text, expected):
+    from harness.edit_engines import _failure_http_hints
+
+    assert _failure_http_hints(RuntimeError(text))[1] == expected
+
+
+def test_a_key_at_the_cut_of_a_log_stays_hidden(tmp_path):
+    from harness.diag_bundle import collect_recent_logs
+
+    body = "".join("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC%02d\n" % n for n in range(6))
+    text = "-----BEGIN PRIVATE KEY-----\n" + body + "-----END PRIVATE KEY-----\nlater line é\n"
+    (tmp_path / "diagnostics.log").write_text(text, encoding="utf-8")
+    for size in range(0, len(text) + 5, 7):
+        log = collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]
+        assert "MIIEv" not in log and "BAQ" not in log and len(log.encode()) <= size
+    assert log.endswith("later line é\n")

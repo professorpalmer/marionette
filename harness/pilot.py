@@ -620,7 +620,7 @@ def _worker_reasoning_effort_schema() -> dict:
     }
 
 
-def _text_of(raw: dict, *names: str) -> str:
+def text_of(raw: dict, *names: str) -> str:
     """The first of *names* that has a value, as text. A model writes 0 or 12 for "12"."""
     return next((str(raw[name]) for name in names if raw.get(name) not in (None, "")), "")
 
@@ -952,7 +952,7 @@ def from_wire(
 
     browser_text = ""
     if kind == "browser_type":
-        browser_text = _text_of(raw, "text", "value").strip()
+        browser_text = text_of(raw, "text", "value").strip()
 
     # Wire `kind` stays str (tolerant parse); validate() enforces ActionKind.
     return PilotAction(
@@ -978,9 +978,9 @@ def from_wire(
         memory_content=str(memory_content),
         memory_id=str(memory_id),
         memory_category=str(memory_category),
-        ref=_text_of(raw, "ref").strip(),
+        ref=text_of(raw, "ref").strip(),
         text=browser_text,
-        direction=_text_of(raw, "direction").strip(),
+        direction=text_of(raw, "direction").strip(),
         repo=str(repo_arg),
         model=str(model),
         worker_mode=str(worker_mode),

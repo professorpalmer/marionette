@@ -25,6 +25,7 @@ model) -- never when agentic ran and simply produced no changes.
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from harness.diag import note as _diag
 from harness.git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, git_spawn_env
+from harness.terminal_cause import names_http_status
 
 if TYPE_CHECKING:
     from harness.config import HarnessConfig
@@ -67,7 +69,6 @@ _FALLBACK_REASONS = (
     WORKTREE_CREATE_FAILED,
 )
 _RATE_LIMIT_MARKERS = (
-    "429",
     "retry-after",
     "rate limit",
     "rate_limit",
@@ -417,16 +418,7 @@ def classify_agentic_exception(
     snapshot: Optional[dict] = None,
 ) -> str:
     """Map orchestrator/snapshot exceptions onto a stage error code."""
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = getattr(exc, "status", None)
-    if status is None:
-        status = getattr(exc, "http_status", None)
-    try:
-        status_i = int(status) if status is not None else None
-    except (TypeError, ValueError):
-        status_i = None
-    if status_i == 429:
+    if _failure_http_hints(exc)[0] == 429:
         return AGENTIC_PROVIDER_RATE_LIMITED
     if isinstance(exc, TimeoutError):
         return AGENTIC_TIMEOUT
@@ -441,11 +433,10 @@ def classify_agentic_exception(
         )
     ):
         return AGENTIC_NO_DIFF
-    parts = [_redact_text(str(exc))]
-    if snapshot:
-        parts.append(str(snapshot.get("reason") or ""))
+    # The exception often says only "incomplete tasks"; the worker has the cause.
+    parts = [_redact_text(str(exc)), snapshot_reason, worker_failure]
     text = " ".join(parts).lower()
-    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+    if names_http_status(text, 429) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return AGENTIC_PROVIDER_RATE_LIMITED
     if any(marker in text for marker in _TIMEOUT_MARKERS):
         return AGENTIC_TIMEOUT
@@ -461,7 +452,7 @@ def _failure_http_hints(exc: BaseException) -> tuple:
             continue
         for attr in ("status_code", "status", "http_status"):
             raw = getattr(obj, attr, None)
-            if raw is None:
+            if raw is None or http_status is not None:
                 continue
             try:
                 http_status = int(raw)
@@ -470,17 +461,9 @@ def _failure_http_hints(exc: BaseException) -> tuple:
                 continue
         headers = getattr(obj, "headers", None)
         if isinstance(headers, dict):
-            if not retry_after:
-                retry_after = str(
-                    headers.get("Retry-After") or headers.get("retry-after") or ""
-                )
-            if not request_id:
-                request_id = str(
-                    headers.get("x-request-id")
-                    or headers.get("X-Request-Id")
-                    or headers.get("request-id")
-                    or ""
-                )
+            named = {str(name).lower(): value for name, value in headers.items()}
+            retry_after = retry_after or str(named.get("retry-after") or "")
+            request_id = request_id or str(named.get("x-request-id") or named.get("request-id") or "")
         if not retry_after:
             retry_after = str(getattr(obj, "retry_after", "") or "")
         if not request_id:
@@ -490,16 +473,11 @@ def _failure_http_hints(exc: BaseException) -> tuple:
                 or ""
             )
     text = _redact_text(str(exc))
-    if http_status is None and "429" in text:
+    if http_status is None and names_http_status(text, 429):
         http_status = 429
     if not retry_after:
-        lowered = text.lower()
-        key = "retry-after"
-        idx = lowered.find(key)
-        if idx >= 0:
-            rest = text[idx + len(key):].lstrip(":= \t")
-            token = rest.split()[0] if rest.split() else ""
-            retry_after = token.rstrip(".,;")
+        stated = re.search(r"retry-after[\"':=\s]*([0-9]+(?:\.[0-9]+)?[a-z]*)", text, re.IGNORECASE)
+        retry_after = stated.group(1) if stated else ""
     return http_status, retry_after, request_id
 
 

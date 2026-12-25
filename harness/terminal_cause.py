@@ -7,6 +7,7 @@ allowlist. Stdlib only; never raises on the hot path.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 
 # Canonical vocabulary. ``tool_calls`` is the intermediate/tool-use close;
@@ -280,26 +281,25 @@ def _has_incomplete_tools(meta: Dict[str, Any], executable: List[Any]) -> bool:
     ])
 
 
+def names_http_status(text: str, *codes: int) -> bool:
+    """True when *text* has one of *codes* as a number of its own.
+
+    A random id such as ``job_4a9429c1`` and a value such as ``0.429`` do not count.
+    """
+    number = "|".join(str(code) for code in codes)
+    return re.search(
+        rf"(?:(?<![0-9a-z])|(?<=http))(?<![0-9][.,])(?:{number})(?![0-9a-z]|[.,][0-9])", text, re.IGNORECASE,
+    ) is not None
+
+
+# "preset" is no reset, and "classless" has nothing to do with SSL.
+_TRANSPORT_WORD = re.compile(
+    r"http |timeout|timed out|connection|broken pipe|urlopen|network|econn|(?<![a-z])reset|(?<![a-z])(?:open)?ssl",
+    re.IGNORECASE)
+
+
 def _looks_like_transport_error(error: str) -> bool:
-    if not error:
-        return False
-    lowered = error.lower()
-    needles = (
-        "http ",
-        "timeout",
-        "timed out",
-        "connection",
-        "reset",
-        "broken pipe",
-        "urlopen",
-        "ssl",
-        "network",
-        "502",
-        "503",
-        "504",
-        "429",
-    )
-    return any(n in lowered for n in needles)
+    return bool(_TRANSPORT_WORD.search(error or "")) or names_http_status(error or "", 429, 502, 503, 504)
 
 
 def _map_finish_reason(
