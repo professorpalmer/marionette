@@ -230,7 +230,10 @@ class LocalJobsStore:
                 except (seal.SealLocked, seal.SealError, ValueError):
                     self._locked[sid] = row
                     continue
-                opened = [job for job in opened if _is_row(job)]
+                rows = [job for job in opened if _is_row(job)]
+                if len(rows) != len(opened):
+                    self.malformed = self._dirty = True
+                opened = rows
                 for job in opened:
                     if migrate_row(job):
                         self._dirty = True
