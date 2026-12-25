@@ -119,7 +119,7 @@ def _open_provider_by_urllib(url):
 @pytest.mark.parametrize("work", [_open_web, _open_web_unpinned, _open_provider, _open_provider_by_urllib])
 def test_stop_ends_the_wait_for_a_reply_and_for_tls(silent, work, scheme):
     url = silent.url.replace("http", scheme, 1)
-    seconds, result = _seconds_to_stop(lambda: work(url), lambda: silent.seen.wait(_FAST))
+    seconds, result = _seconds_to_stop(lambda: work(url), lambda: silent.seen.wait(_LIMIT))
     assert seconds < _FAST
     assert isinstance(result, RequestAborted), repr(result)
 
@@ -148,7 +148,7 @@ def test_stop_ends_a_connection_that_nobody_takes(monkeypatch):
     server = socket.create_server(("127.0.0.1", 0))
     try:
         seconds, result = _seconds_to_stop(
-            lambda: stoppable_net.open_connection(server.getsockname(), _LIMIT), lambda: waits.wait(_FAST))
+            lambda: stoppable_net.open_connection(server.getsockname(), _LIMIT), lambda: waits.wait(_LIMIT))
     finally:
         server.close()
     assert seconds < _FAST
@@ -205,7 +205,7 @@ def test_a_pooled_connection_is_not_ended_by_the_stop_of_an_older_turn():
 
 def test_stop_ends_a_question_to_the_wiki(silent):
     wiki = WikiClient(silent.url, token="t", timeout=_LIMIT)
-    seconds, _ = _seconds_to_stop(lambda: wiki.query("what"), lambda: silent.seen.wait(_FAST))
+    seconds, _ = _seconds_to_stop(lambda: wiki.query("what"), lambda: silent.seen.wait(_LIMIT))
     assert seconds < _FAST
 
 
@@ -213,7 +213,7 @@ def test_stop_ends_a_call_over_http_and_the_server_stays_connected(silent):
     client = HttpMcpClient("s", silent.url)
     client._initialized = True
     seconds, result = _seconds_to_stop(
-        lambda: client.call_tool("t", {}, timeout=_LIMIT), lambda: silent.seen.wait(_FAST))
+        lambda: client.call_tool("t", {}, timeout=_LIMIT), lambda: silent.seen.wait(_LIMIT))
     assert seconds < _FAST
     assert isinstance(result, McpError) and "stopped by the user" in str(result)
     assert client.alive
@@ -303,7 +303,7 @@ def test_a_stopped_turn_that_still_runs_keeps_its_runner():
 
 
 def _until(check):
-    end = time.monotonic() + _FAST
+    end = time.monotonic() + _LIMIT  # Only a guard: a busy machine starts late.
     while time.monotonic() < end:
         if check():
             return True
