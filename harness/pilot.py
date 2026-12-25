@@ -423,12 +423,12 @@ class PilotAction:
             raise PilotError("call_mcp action requires a 'tool' (server.tool)")
         if self.kind == "manage_mcp":
             args = self.arguments if isinstance(self.arguments, dict) else {}
-            action = (args.get("action") or self.memory_action or "").strip().lower()
+            action = str(args.get("action") or self.memory_action or "").strip().lower()
             if action not in ("list", "add", "start", "stop", "refresh", "remove"):
                 raise PilotError(
                     "manage_mcp requires action=list|add|start|stop|refresh|remove"
                 )
-            if action in ("add", "start", "stop", "remove") and not (
+            if action in ("add", "start", "stop", "remove") and not str(
                 args.get("name") or self.path or ""
             ).strip():
                 raise PilotError(f"manage_mcp {action} requires name")
@@ -519,7 +519,7 @@ class PilotAction:
                 raise PilotError("read_archived_chat requires a 'chat_id'")
         if self.kind == "search_tools" and not (self.query or "").strip() and not self.arguments.get("activate"):
             raise PilotError("search_tools action requires a 'query' and/or 'activate' list")
-        if self.kind == "query_wiki" and not (self.arguments.get("question") or "").strip():
+        if self.kind == "query_wiki" and not str(self.arguments.get("question") or "").strip():
             raise PilotError("query_wiki action requires a 'question'")
         if self.roles and not (isinstance(self.roles, list)
                                and all(isinstance(role, str) for role in self.roles)):
@@ -620,6 +620,11 @@ def _worker_reasoning_effort_schema() -> dict:
     }
 
 
+def _text_of(raw: dict, *names: str) -> str:
+    """The first of *names* that has a value, as text. A model writes 0 or 12 for "12"."""
+    return next((str(raw[name]) for name in names if raw.get(name) not in (None, "")), "")
+
+
 def from_wire(
     kind: str,
     raw: Optional[dict] = None,
@@ -643,6 +648,15 @@ def from_wire(
     else:
         arguments = dict(arguments)
 
+    if kind == "call_mcp":
+        # The arguments belong to the server: its "roles" or "ref" is no field
+        # of ours. A native MCP tool brings its name beside them.
+        return PilotAction(
+            kind="call_mcp", tool=str(tool or raw.get("tool") or ""),
+            arguments=dict(raw) if tool else arguments,
+            tool_call_id=str(tool_call_id or raw.get("tool_call_id") or ""),
+        ).validate()
+
     path = (
         raw.get("path")
         or raw.get("file_path")
@@ -660,7 +674,7 @@ def from_wire(
             or ""
         )
     if kind == "relocate_session":
-        if path and not (arguments.get("workspace_root") or "").strip():
+        if path and not str(arguments.get("workspace_root") or "").strip():
             arguments["workspace_root"] = str(path)
 
     if kind in ("store_scratch", "load_scratch", "clear_scratch") and not str(path).strip():
@@ -860,7 +874,7 @@ def from_wire(
         # Native tool calls often nest repo under arguments={...}; top-level
         # raw keys win when both are present. Dropping the nested form made
         # explicit C:\...\marionette\marionette fall back to the Home parent.
-        repo_arg = (
+        repo_arg = str(
             raw.get("repo")
             or raw.get("target_dir")
             or arguments.get("repo")
@@ -870,7 +884,7 @@ def from_wire(
             or ""
         ).strip()
     elif kind in ("relocate_session", "run_flow"):
-        repo_arg = (
+        repo_arg = str(
             raw.get("repo")
             or arguments.get("repo")
             or ""
@@ -938,7 +952,7 @@ def from_wire(
 
     browser_text = ""
     if kind == "browser_type":
-        browser_text = (raw.get("text") or raw.get("value") or "").strip()
+        browser_text = _text_of(raw, "text", "value").strip()
 
     # Wire `kind` stays str (tolerant parse); validate() enforces ActionKind.
     return PilotAction(
@@ -964,9 +978,9 @@ def from_wire(
         memory_content=str(memory_content),
         memory_id=str(memory_id),
         memory_category=str(memory_category),
-        ref=(raw.get("ref") or "").strip(),
+        ref=_text_of(raw, "ref").strip(),
         text=browser_text,
-        direction=(raw.get("direction") or "").strip(),
+        direction=_text_of(raw, "direction").strip(),
         repo=str(repo_arg),
         model=str(model),
         worker_mode=str(worker_mode),
@@ -2855,10 +2869,7 @@ def _tool_name_to_action(name: str, args: dict, tool_call_id: str = "") -> Pilot
         args = {}
     if name.startswith("mcp_"):
         tool = _parse_mcp_wire_name(name)
-        act = from_wire("call_mcp", args, tool_call_id=tool_call_id, tool=tool)
-        # A field of the tool can have the name "arguments" or "args".
-        act.arguments = dict(args)
-        return act
+        return from_wire("call_mcp", args, tool_call_id=tool_call_id, tool=tool)
     if name in VALID_ACTION_KINDS:
         return from_wire(name, args, tool_call_id=tool_call_id)
     raise PilotError(f"unknown native tool name: {name}")

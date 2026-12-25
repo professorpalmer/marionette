@@ -1143,3 +1143,75 @@ def test_the_settings_show_the_limits_that_count(monkeypatch, value, shown):
     monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
     got = server._get_settings_dict()
     assert (got["commandTimeout"], got["maxPilotSteps"], got["pilotToolBudget"]) == shown
+
+
+def _field_names():
+    import dataclasses
+    import inspect
+    import re
+
+    from harness import pilot
+
+    names = set(re.findall(r'\.get\("([a-z_]+)"', inspect.getsource(pilot.from_wire)))
+    return sorted(names | {field.name for field in dataclasses.fields(pilot.PilotAction)})
+
+
+_ODD = [0, 12, 1.5, True, None, "", "text", [], [1, 2], ["a"], {}, {"x": 1}]
+
+
+def test_an_mcp_tool_can_have_each_argument_name():
+    """v0.9.745 refused a server tool that takes roles=[1, 2]."""
+    from harness import pilot
+
+    names = _field_names()
+    assert {"roles", "ref", "direction", "arguments", "kind", "tool"} <= set(names)
+    for name in names:
+        for value in _ODD:
+            given = {name: value, "other": 5}
+            act = pilot._tool_name_to_action("mcp_srv_tool", dict(given), "c1")
+            assert (act.kind, act.arguments, act.tool_call_id) == ("call_mcp", given, "c1"), (name, value)
+            act = pilot._tool_name_to_action("call_mcp", {"tool": "srv.tool", "arguments": dict(given)}, "c1")
+            assert (act.kind, act.tool, act.arguments) == ("call_mcp", "srv.tool", given), (name, value)
+
+
+def test_no_odd_argument_breaks_the_reader_of_an_action():
+    from harness import pilot
+
+    for kind in pilot.VALID_ACTION_KINDS:
+        for name in _field_names():
+            for value in _ODD:
+                try:
+                    pilot._tool_name_to_action(kind, {"path": "a", name: value}, "c1")
+                except pilot.PilotError:
+                    pass  # A clear refusal, which the model can read.
+    assert pilot._tool_name_to_action("browser_click", {"ref": 12}).ref == "12"
+    assert pilot._tool_name_to_action("browser_type", {"ref": "e1", "text": 0}).text == "0"
+
+
+@pytest.mark.parametrize("asked", ["sub", "./sub/", "sub/../sub"])
+def test_a_chat_that_moves_itself_keeps_the_clean_folder(monkeypatch, tmp_path, state, asked):
+    from harness import server
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from harness.pilot import _tool_name_to_action
+    from harness.send_loop_phases import dispatch_local_action
+
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    monkeypatch.setenv("HARNESS_REPO", str(repo))
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(repo), state_dir=str(state)))
+    clean, seen = os.path.realpath(repo / "sub"), []
+
+    def relocate(body):
+        seen.append(body["workspace_root"])
+        assert os.path.isabs(seen[0])
+        folder = os.path.realpath(seen[0])
+        return 200, {"ok": True, "active": "s1", "workspace_root": folder}
+
+    monkeypatch.setattr(server, "_handle_session_relocate", relocate)
+    act = _tool_name_to_action("relocate_session", {"workspace_root": asked}, "c1")
+    events = list(dispatch_local_action(session, act, "a1", True, []))
+    assert os.path.realpath(seen[0]) == clean
+    assert session.config.repo == os.environ["HARNESS_REPO"] == clean
+    done = next(e for e in events if e.kind == "action_result")
+    assert done.data["workspace_root"] == clean and f"workspace_root={clean}" in session._history[-1]["content"]

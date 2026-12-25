@@ -1794,7 +1794,7 @@ def action_display_goal(act: PilotAction) -> Any:
     elif act.kind == "search_tools":
         act_goal = act.query or ",".join(act.arguments.get("activate") or [])
     elif act.kind == "query_wiki":
-        act_goal = act.arguments.get("question") or ""
+        act_goal = str(act.arguments.get("question") or "")
     elif act.kind.startswith("browser_"):
         _b = act.arguments or {}
         act_goal = sanitize_url_for_display(_b.get("url")) or _b.get("ref") or _b.get("direction") or act.kind
@@ -3769,6 +3769,9 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {"id": aid, "error": err_msg})
             session._append_action_result(act, aid, err_msg, is_native, ok=False)
             return
+        # A relative folder counts from the folder of this chat, not of the chat in view.
+        target_repo = os.path.join(
+            str(getattr(session.config, "repo", "") or ""), os.path.expanduser(target_repo))
         try:
             from harness.server import _handle_session_relocate
             status, payload = _handle_session_relocate({
@@ -3786,6 +3789,8 @@ def dispatch_local_action(
             yield ConvEvent("action_result", {"id": aid, "error": err_msg})
             session._append_action_result(act, aid, err_msg, is_native, ok=False)
             return
+        # The clean folder of the moved session: the model can write "sub" or "~/x".
+        target_repo = str(payload.get("workspace_root") or target_repo)
         # Keep this runner's config.repo aligned with the server. A move of
         # another session leaves the folder of this turn as it is.
         if not own_sid or sid == own_sid:
@@ -4845,7 +4850,7 @@ def dispatch_local_action(
         return
     # ---- query_wiki branch ----------------------------------------
     if act.kind == "query_wiki":
-        question = act.arguments.get("question") or ""
+        question = str(act.arguments.get("question") or "")
         if not session._wiki.configured:
             res = "wiki not configured"
             yield ConvEvent("action_result", {
