@@ -140,6 +140,18 @@ jobs:
           printf 'updater feeds:\n'
           printf '  %s\n' "${feeds[@]}"
 
+      - name: The first start of the app on a clean machine
+        if: steps.reuse.outputs.adopted != 'true' && matrix.platform != 'mac'
+        working-directory: webapp
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            node scripts/first-start-smoke.mjs release/win-unpacked/Marionette.exe
+          else
+            exe=$(find release/linux-unpacked -maxdepth 1 -type f -perm -u+x ! -name 'chrome*' ! -name '*.so*' | head -1)
+            xvfb-run -a node scripts/first-start-smoke.mjs "$exe"
+          fi
+
       # Stage installers as Actions artifacts. Do NOT call the Releases API from
       # the matrix -- three parallel softprops uploads race and flake hard when
       # GitHub returns HTML 503/unicorn pages for /releases.
