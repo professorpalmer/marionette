@@ -36,6 +36,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional, Union
 
+from .config import chats_in_install_root
 from .schedule_core import (
     SCHEDULE_FIELDS,
     Schedule,
@@ -148,7 +149,7 @@ def default_db_path() -> Path:
     Order:
       1. HARNESS_STATE_DIR/schedules.sqlite when set
       2. Under pytest: OS-temp per-test path (never Home)
-      3. ~/.pmharness/state/schedules.sqlite
+      3. The state folder of the app (config.default_state_dir)
       4. One-time WAL-safe backup from legacy ~/.harness/schedules.sqlite
     """
     explicit = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
@@ -160,7 +161,7 @@ def default_db_path() -> Path:
         return _pytest_test_db_path(pytest_test)
 
     new_default = host_scoped_state_path(
-        Path.home() / ".pmharness" / "state" / "schedules.sqlite",
+        Path.home() / ".pmharness" / ("" if chats_in_install_root() else "state") / "schedules.sqlite",
     )
     legacy = Path.home() / ".harness" / "schedules.sqlite"
     if not new_default.exists() and legacy.is_file():

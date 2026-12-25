@@ -17,6 +17,8 @@ import tempfile
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
+from .config import default_state_dir
+
 _VALID_MODES = frozenset({"off", "auto", "required"})
 
 _PROBE_CACHE: Optional["SandboxCapability"] = None
@@ -66,7 +68,7 @@ def _canonical_path(path: str) -> str:
 
 def _resolve_state_dir(env: Mapping[str, str]) -> str:
     raw = (env.get("HARNESS_STATE_DIR") or "").strip()
-    return _canonical_path(raw or "~/.pmharness/state")
+    return _canonical_path(raw or default_state_dir())
 
 
 def _sandbox_temp_root(cwd: str | None, env: Mapping[str, str]) -> str:

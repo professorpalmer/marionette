@@ -1248,6 +1248,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["roles"] = sorted(roles) if isinstance(roles, list) else []
         payload["repo"] = _norm_path(getattr(act, "repo", "") or "")
         payload["model"] = _swarm_model_key(act)
+        if getattr(act, "worker_mode", ""):  # After a failure, the other mode is another try.
+            payload["worker_mode"] = act.worker_mode
         if kind == "run_implement":
             payload["adapter"] = (
                 getattr(act, "adapter", "") or args.get("adapter", "") or ""
@@ -1279,13 +1281,15 @@ def normalize_action_args(kind: str, act: Any) -> str:
         if getattr(act, "extra_steps", 0):
             payload["extra_steps"] = int(act.extra_steps)
     elif kind == "call_mcp":
-        payload["tool"] = (getattr(act, "tool", "") or "").strip().lower()
+        payload["tool"] = (getattr(act, "tool", "") or "").strip()  # The server finds the exact name.
         payload["arguments"] = args
     else:
         payload["arguments"] = args
         # Each field with a value: a model can write its fields beside an empty inner object.
         for attr, val in vars(act).items():
-            if val and attr not in ("kind", "arguments", "tool_call_id", "note"):
+            # The parser puts the category "general" in each action, and the name as the model wrote it.
+            if val and attr not in ("kind", "arguments", "tool_call_id", "note", "provider_name") and (
+                    attr != "memory_category" or val != "general"):
                 if attr == "path":
                     val = _norm_path(val)
                 payload[attr] = _norm_whitespace(val) if attr in ("query", "command", "goal") else val

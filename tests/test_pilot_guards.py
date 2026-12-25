@@ -2351,7 +2351,7 @@ def test_a_flow_restart_with_more_steps_is_another_call():
 # each goal in a turn, and the others are notes for the reader.
 _NOT_IN_THE_KEY = {
     "run_command": {"description"},
-    "run_swarm": {"worker_mode", "reasoning_effort", "acceptance_criteria", "prior_findings"},
+    "run_swarm": {"reasoning_effort", "acceptance_criteria", "prior_findings"},
     "run_implement": {"reasoning_effort"},
     "run_parallel": {"reasoning_effort", "acceptance_criteria"},
     "run_flow": {"goal"},

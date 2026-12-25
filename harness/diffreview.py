@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Mapping, MutableMapping
 
@@ -232,3 +233,47 @@ def reconstruct_diff(files: list, decisions: dict) -> str:
                 out_lines.append(hunk_line)
 
     return "".join(out_lines)
+
+
+def _header_value(file: Mapping[str, Any], name: str) -> str:
+    line = next((line for line in file["headers"] if line.startswith(name)), "")
+    return line[len(name):].rstrip("\r\n")
+
+
+def changed_paths(diff_text: str) -> list[str]:
+    """Each path that the patch writes or deletes. A rename has two."""
+    paths: list[str] = []
+    for file in parse_unified_diff(diff_text):
+        # These lines have no a/ or b/ before the name.
+        old, new, copy = (_unquote(_header_value(file, name)) for name in ("rename from ", "rename to ", "copy to "))
+        paths += [old, new] if old and new else [copy or file["path"]]
+    return list(dict.fromkeys(path for path in paths if path))
+
+
+def path_sources(diff_text: str) -> dict[str, str]:
+    """The old path of each file that the patch renames or copies, by its new path."""
+    found: dict[str, str] = {}
+    for file in parse_unified_diff(diff_text):
+        for verb in ("rename", "copy"):
+            old, new = (_unquote(_header_value(file, f"{verb} {way} ")) for way in ("from", "to"))
+            if old and new:
+                found[new] = old
+    return found
+
+
+def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
+    """Each file in *root* that the patch makes executable, or not, and that is not so yet, with its new mode."""
+    found: dict[str, int] = {}
+    if os.name == "nt":
+        return found  # A file has no such mode there.
+    for file in parse_unified_diff(diff_text):
+        wanted = _header_value(file, "new mode ") or _header_value(file, "new file mode ")
+        if wanted not in ("100644", "100755"):
+            continue  # A link or a submodule.
+        path = os.path.join(root, changed_paths("".join(file["headers"]))[-1])
+        if os.path.isfile(path) and not os.path.islink(path):
+            mode = os.stat(path).st_mode & 0o777
+            if bool(mode & 0o100) != (wanted == "100755"):
+                # As chmod +x: who can read the file can run it.
+                found[path] = mode | (mode & 0o444) >> 2 if wanted == "100755" else mode & ~0o111
+    return found
