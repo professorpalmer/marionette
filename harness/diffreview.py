@@ -250,6 +250,17 @@ def changed_paths(diff_text: str) -> list[str]:
     return list(dict.fromkeys(path for path in paths if path))
 
 
+def path_sources(diff_text: str) -> dict[str, str]:
+    """The old path of each file that the patch renames or copies, by its new path."""
+    found: dict[str, str] = {}
+    for file in parse_unified_diff(diff_text):
+        for verb in ("rename", "copy"):
+            old, new = (_unquote(_header_value(file, f"{verb} {way} ")) for way in ("from", "to"))
+            if old and new:
+                found[new] = old
+    return found
+
+
 def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
     """Each file in *root* that the patch makes executable, or not, and that is not so yet, with its new mode."""
     found: dict[str, int] = {}

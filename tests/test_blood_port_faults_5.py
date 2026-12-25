@@ -137,3 +137,27 @@ def test_a_patch_with_a_link_leaves_the_mode_of_the_target(repo, tmp_path):
     assert "120000" in diff
     assert _apply(repo, tmp_path, diff)[2] == "already applied"
     assert script.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
+@pytest.mark.parametrize("case", ["clean", "merge", "conflict"])
+def test_a_patch_keeps_a_private_file_private(repo, tmp_path, case):
+    diff = _patch(repo, "10\n", "ten\n")
+    old, new = {"clean": ("", ""), "merge": ("8\n", "eight\n"), "conflict": ("10\n", "TEN\n")}[case]
+    if old:
+        _commit(repo, (repo / "a.txt").read_text().replace(old, new, 1))
+    (repo / "a.txt").chmod(0o600)
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    assert applied is (case != "conflict"), message
+    assert (repo / "a.txt").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file has no such mode there")
+def test_a_private_file_with_a_new_name_stays_private(repo, tmp_path):
+    _git(repo, "mv", "a.txt", "b.txt")
+    diff = _git(repo, "diff", "--cached", "-M")
+    _git(repo, "reset", "-q", "--hard")
+    (repo / "a.txt").chmod(0o600)
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    assert applied and not (repo / "a.txt").exists(), message
+    assert (repo / "b.txt").stat().st_mode & 0o777 == 0o600

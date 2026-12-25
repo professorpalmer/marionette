@@ -4553,7 +4553,7 @@ class ConversationalSession(
             self._last_checkpoint_id = None
             return False, [], "no patch to apply"
 
-        from .diffreview import changed_paths, open_mode_changes
+        from .diffreview import changed_paths, open_mode_changes, path_sources
 
         # The patch itself says what it changes: a worker can leave out `files`.
         files = payload.get("files") or changed_paths(diff_text)
@@ -4637,12 +4637,30 @@ class ConversationalSession(
                 except Exception:
                     pass
 
+            # git makes each file again, and then everyone can read a private one.
+            old_modes = {}
+            sources = path_sources(diff_text)
+            for rel_path in changed:
+                source = os.path.join(repo_root, sources.get(rel_path, rel_path))
+                if os.path.isfile(source) and not os.path.islink(source):
+                    old_modes[os.path.join(repo_root, rel_path)] = os.stat(source).st_mode & 0o777
+
+            def _keep_private() -> None:
+                for path, old in old_modes.items():
+                    if os.path.isfile(path) and not os.path.islink(path):
+                        now = os.stat(path).st_mode & 0o777
+                        # Who could read the file can run it, when the patch makes it executable.
+                        wanted = now & (old | (old & 0o444) >> 2)
+                        if now != wanted:
+                            os.chmod(path, wanted)
+
             # b. Else git apply --check to verify it applies cleanly
             check_p = _git_apply("--check")
             if check_p.returncode == 0:
                 # It applies cleanly, so apply it!
                 apply_p = _git_apply()
                 if apply_p.returncode == 0:
+                    _keep_private()
                     self._last_checkpoint_id = checkpoint_id
                     _record_patch_agent_writes()
                     return True, files, "applied cleanly"
@@ -4664,12 +4682,13 @@ class ConversationalSession(
                 # merge does not apply. An autonomous re-derive must read clean
                 # source -- never marker-polluted files -- and we must never
                 # clobber an earlier worker's already-landed (unstaged) edit.
-                pre_apply_bytes = {}
+                pre_apply_bytes, pre_apply_modes = {}, {}
                 for rel_path in changed:
                     abs_path = os.path.join(repo_root, rel_path)
                     try:
                         with open(abs_path, "rb") as snap_f:
                             pre_apply_bytes[rel_path] = snap_f.read()
+                            pre_apply_modes[rel_path] = os.fstat(snap_f.fileno()).st_mode & 0o777
                     except OSError:
                         pre_apply_bytes[rel_path] = None  # absent pre-apply
 
@@ -4684,6 +4703,7 @@ class ConversationalSession(
                         shutil.copy2(os.path.join(repo_root, real), index)
                     three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
+                    _keep_private()
                     # With no path at all, `git add -A` takes the whole project.
                     for rel_path in changed_paths(diff_text):
                         subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", rel_path],
@@ -4704,6 +4724,7 @@ class ConversationalSession(
                         else:
                             with open(abs_path, "wb") as restore_f:
                                 restore_f.write(original)
+                            os.chmod(abs_path, pre_apply_modes[rel_path])
                     except OSError:
                         pass
 
