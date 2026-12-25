@@ -145,6 +145,7 @@ jobs:
         working-directory: webapp
         shell: bash
         run: |
+          rm -f ~/.local/bin/uv* # The app gets its own on a machine without it.
           if [ "$RUNNER_OS" = Windows ]; then
             node scripts/first-start-smoke.mjs release/win-unpacked/Marionette.exe
           else

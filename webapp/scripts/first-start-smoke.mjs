@@ -8,9 +8,10 @@ import os from "node:os";
 import path from "node:path";
 
 const exe = path.resolve(process.argv[2]);
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "mn-first-start-"));
+// Windows keeps the real home: Chromium ends when the user folders of a made-up profile are absent.
+const home = process.platform === "win32" ? os.homedir() : fs.mkdtempSync(path.join(os.tmpdir(), "mn-first-start-"));
 const log = path.join(home, ".pmharness", "electron.log");
-const env = { ...process.env, HOME: home, USERPROFILE: home };
+const env = { ...process.env, HOME: home };
 const app = spawn(exe, process.platform === "linux" ? ["--no-sandbox"] : [], { env, stdio: "inherit", detached: process.platform !== "win32" });
 let ended = null;
 app.on("exit", (code) => { ended = code ?? "signal"; });

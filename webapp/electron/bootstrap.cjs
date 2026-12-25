@@ -243,6 +243,14 @@ function runAsync(cmd, args, opts = {}) {
   });
 }
 
+// Windows 10 and later have a tar that reads zip files. Expand-Archive failed without an error
+// code when the app started from PowerShell 7: Windows PowerShell then loads the module of 7.
+function unzip(archive, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  const tar = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
+  return runAsync(tar, ["-xf", archive, "-C", dest], { shell: false });
+}
+
 // On Windows, npm is a .cmd batch shim, not an executable. Node (post
 // CVE-2024-27980) refuses to spawn .cmd files without shell:true, and the
 // failed spawn surfaces as status:null -- the "npm ci failed (code null)"
@@ -379,7 +387,7 @@ async function ensurePortableNode(onProgress) {
   await downloadFile(url, zipPath);
   verifySha256(zipPath, expected);
   const extracted = path.join(root, `node-v${VERSIONS.NODE}-win-${arch}`);
-  await runAsync("powershell", ["-NoProfile", "-Command", `Expand-Archive -Force -Path '${zipPath}' -DestinationPath '${root}'`], { shell: false });
+  await unzip(zipPath, root);
   if (fs.existsSync(nodeDir)) fs.rmSync(nodeDir, { recursive: true, force: true });
   fs.renameSync(extracted, nodeDir);
   try { fs.unlinkSync(zipPath); } catch {}
@@ -409,7 +417,7 @@ async function ensurePortableGit(onProgress) {
   await downloadFile(url, zipPath);
   verifySha256(zipPath, expected);
   if (fs.existsSync(gitDir)) fs.rmSync(gitDir, { recursive: true, force: true });
-  await runAsync("powershell", ["-NoProfile", "-Command", `Expand-Archive -Force -Path '${zipPath}' -DestinationPath '${gitDir}'`], { shell: false });
+  await unzip(zipPath, gitDir);
   try { fs.unlinkSync(zipPath); } catch {}
   addToPath(path.join(gitDir, "cmd"));
   if (!commandExists("git")) throw new Error("Portable git install failed.");
@@ -449,10 +457,7 @@ async function ensureUv(onProgress) {
     await downloadFile(url, archive);
     verifySha256(archive, sha);
     if (ext === "zip") {
-      await runAsync("powershell", [
-        "-NoProfile", "-Command",
-        `Expand-Archive -Force -Path '${archive}' -DestinationPath '${tmp}'`,
-      ], { shell: false });
+      await unzip(archive, tmp);
     } else {
       await runAsync("tar", ["-xzf", archive, "-C", tmp], { shell: false });
     }
