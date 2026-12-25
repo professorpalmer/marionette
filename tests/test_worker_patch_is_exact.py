@@ -111,3 +111,12 @@ def test_a_seeded_file_in_a_linked_folder(repo, tmp_path):
     (repo / "b.txt").write_bytes(b"x\n")
     assert worktree_seed.commit_seed_baseline(str(repo), ["link/a.txt", "out/secret.txt", "b.txt", "link", "out"]) == 4
     assert _git(repo, "status", "--porcelain") == ""
+
+
+def test_an_empty_file_is_known_without_its_id():
+    from harness.diffreview import new_empty_files
+
+    head = "diff --git a/{0} b/{0}\nnew file mode 100644\nindex 0000..{1}\n"
+    diff = (head.format("a", "e69d") + head.format("b", "587b") + "--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+x\n"
+            + head.format("c", "f76d") + "Binary files /dev/null and b/c differ\n")
+    assert new_empty_files(diff) == ["a"]

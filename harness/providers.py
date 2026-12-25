@@ -542,6 +542,9 @@ _REQUIRED_MAX_TOKENS_FALLBACK = REQUIRED_MAX_OUTPUT_TOKENS
 REASONING_ANSWER_HEADROOM = 4096
 
 
+_LOCAL_NOT_USABLE = "local endpoint %r is not usable. Start the managed server or save an external endpoint."
+
+
 def local_output_limit(max_tokens: Optional[int], sampling: dict) -> Optional[int]:
     """The output limit for a local request that carries a reasoning budget.
 
@@ -711,6 +714,8 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
                     model = slug
             except Exception:
                 pass
+    if provider is not None and provider.name == "local" and not provider.available:
+        raise ProviderError(_LOCAL_NOT_USABLE % spec)
     if provider is None or not provider.available:
         raise ProviderError(
             f"no provider key available for pilot {spec!r}. Set one of: "
@@ -834,7 +839,7 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
         resolved = manager.resolve_spec(full_spec)
         if not resolved or not resolved.get("base_url"):
             raise ProviderError(
-                "local endpoint %r is not usable. Start the managed server or save an external endpoint."
+                _LOCAL_NOT_USABLE
                 % full_spec
             )
         base_url = resolved["base_url"]

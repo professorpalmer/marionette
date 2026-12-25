@@ -76,7 +76,7 @@ class Session:
     """One conversational task driven to termination. Stateless across tasks;
     durable state lives in Puppetmaster's store (read via DurableState)."""
 
-    def __init__(self, config: Optional[HarnessConfig] = None) -> None:
+    def __init__(self, config: Optional[HarnessConfig] = None, *, needs_model: bool = True) -> None:
         self.config = config or HarnessConfig.from_env()
         self.state_dir = self.config.state_dir or tempfile.mkdtemp(prefix="harness-")
         # Build the driver. Try the eval registry first (it owns stub drivers and
@@ -92,11 +92,12 @@ class Session:
             try:
                 self.driver = _prov.build_pilot(self.config.driver)
             except _prov.ProviderError as exc:
-                if self.config.driver.strip():
+                spec = self.config.driver.strip()
+                if spec and needs_model:
                     raise
-                # No model picked yet: the app must still start.
+                # No model is picked, or its key is gone: the app must still start, so the user can put it right.
                 from pmharness.drivers.unavailable import UnavailablePilotDriver
-                self.driver = UnavailablePilotDriver("", str(exc))
+                self.driver = UnavailablePilotDriver(spec, str(exc))
         # Propagate repo/adapter to env so the bridge's execute_intent picks them
         # up. Real analysis requires BOTH a repo and the openai adapter.
         # Do not clobber a different live workspace (deferred multi-session).
