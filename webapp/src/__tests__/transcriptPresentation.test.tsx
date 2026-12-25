@@ -143,7 +143,7 @@ describe("transcript presentation contract", () => {
     render(
       <TranscriptList
         {...listProps([
-          { kind: "msg", msg: { role: "user", text: "look at auth" } },
+          { kind: "msg", msg: { role: "user", text: "look at auth", model: "anthropic:claude-opus-5-5" } },
           {
             kind: "thinking",
             text: "**Plan:** scan auth handlers",
@@ -278,7 +278,7 @@ describe("transcript presentation contract", () => {
     const { container } = render(
       <TranscriptList
         {...listProps([
-          { kind: "msg", msg: { role: "user", text: "check billing" } },
+          { kind: "msg", msg: { role: "user", text: "check billing", model: "anthropic:claude-opus-5-5" } },
           { kind: "thinking", text: "billing next", id: "th-order" },
           {
             kind: "card",
@@ -344,7 +344,7 @@ describe("transcript presentation contract", () => {
     const onUnpin = vi.fn();
     window.addEventListener(FEED_UNPIN_BUBBLE_EVENT, onUnpin);
     render(<TranscriptList {...listProps([{ kind: "thinking", text: "look at the auth code", id: "th-grow" }])} />);
-    fireEvent.click(screen.getByRole("button", { name: /look at the auth code/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Thought$/ }));
     expect(onUnpin).toHaveBeenCalledTimes(told);
     fireEvent.click(screen.getByRole("button", { name: /^Thought$/ }));
     expect(onUnpin).toHaveBeenCalledTimes(told);
@@ -353,17 +353,41 @@ describe("transcript presentation contract", () => {
   });
 
   it.each([
-    ["Checking the repository first. Then the", true, "Thinking…: Checking the repository first."],
-    ["Checking the repository first.\n", true, "Thinking…: Checking the repository first."],
-    ["Checking the repository first.", false, "Thinking…: Checking the repository first."],
-    ["Checking", true, "Thinking…"],
-  ])("a thought of a running turn is its own row: %j (streams: %s)", (text, streaming, name) => {
-    render(<TranscriptList {...listProps([
-      { kind: "msg", msg: { role: "user", text: "go" } },
-      { kind: "thinking", text, id: "th-live", streaming },
-    ])} turnOpen status="thinking" />);
+    ["anthropic:claude-opus-5-5", true],
+    ["opencode-go:deepseek-v4.1-flash", true],
+    ["opencode-go:deepseek-v4.1-flash", false],
+  ])("a live thought is one calm row with the time, never its words: %s (streams: %s)", (model, streaming) => {
+    const row = (text: string) => <TranscriptList {...listProps([
+      { kind: "msg", msg: { role: "user", text: "go", model } },
+      { kind: "thinking", text, id: `th-live-${model}-${streaming}`, streaming, started_at_ms: Date.now() - 12_000 },
+    ])} turnOpen status="thinking" />;
+    const { rerender } = render(row("Checking the repository first. Then"));
     expect(screen.getAllByTestId("thought-fold")).toHaveLength(1);
-    expect(screen.getByTestId("thought-fold").querySelector("button")?.getAttribute("aria-label")).toBe(name);
+    const button = within(screen.getByTestId("thought-fold")).getByRole("button");
+    expect(button.getAttribute("aria-label")).toBe("Thinking");
+    expect(button.textContent).toMatch(/^Thinking 1[23]s$/);
+    rerender(row("Checking the repository first. Then I read it. Then"));
+    expect(button.textContent).toMatch(/^Thinking 1[23]s$/);
+    // A press shows the text while the model still writes it.
+    fireEvent.click(button);
+    expect(screen.getByText(/Then I read it/)).toBeTruthy();
+  });
+
+  it("raw notes of a model stay off the shut row, a summary is its row", () => {
+    const thought = "The user wants 5 cool code snippets. Let me think.";
+    render(<TranscriptList {...listProps([
+      { kind: "msg", msg: { role: "user", text: "five snippets", model: "opencode-go:deepseek-v4.1-flash" } },
+      { kind: "thinking", text: thought, id: "th-raw", duration_ms: 12_000 },
+      { kind: "msg", msg: { role: "assistant", text: "Here they are." } },
+      { kind: "msg", msg: { role: "user", text: "check auth", model: "openai-codex:gpt-6.1-sol" } },
+      { kind: "thinking", text: "Checking the auth handlers", id: "th-sum", duration_ms: 4_000 },
+      { kind: "msg", msg: { role: "assistant", text: "Auth is fine." } },
+    ])} />);
+    const [raw, summary] = screen.getAllByTestId("thought-fold");
+    expect(raw.textContent).toBe("Thought for 12s");
+    expect(summary.textContent).toBe("Checking the auth handlers");
+    fireEvent.click(within(raw).getByRole("button"));
+    expect(raw.textContent).toContain(thought);
   });
 
   it("isPlan narration is a top-level plain-text row above the tools of its step", () => {
