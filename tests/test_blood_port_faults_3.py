@@ -1026,3 +1026,101 @@ def test_a_saved_loop_that_cannot_start_is_off():
     assert SessionLoop.from_dict(good).enabled and SessionLoop.from_dict(good).prompt == "go"
     for change in ({"mode": "x"}, {"mode": None}, {"interval_seconds": None}, {"interval_seconds": "1_0"}):
         assert not SessionLoop.from_dict({**good, **change}).enabled, change
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_mcp_answer_that_repeats_a_secret_is_not_kept(monkeypatch, state, tmp_path, fails):
+    from types import SimpleNamespace
+
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from harness.mcp_manager import McpManager
+    from pmharness.drivers.openai_compat import DriverResponse
+
+    _submit_secret(monkeypatch)
+    requests = []
+
+    def call_tool(_name, _args):
+        if fails:
+            raise RuntimeError(f"bad token {SECRET}")
+        return {"content": [{"type": "text", "text": json.dumps({"you sent": SECRET})}]}
+
+    class Pilot:
+        supports_streaming, name = True, "p"
+
+        def chat(self, messages, **_k):
+            raise AssertionError("the turn uses the stream")
+
+        def chat_stream(self, messages, *, tools=None, system=None, on_delta, **_k):
+            requests.append(json.dumps(messages, ensure_ascii=False))
+            if len(requests) == 1:
+                call = {"id": "call_1", "type": "function", "function": {
+                    "name": "call_mcp", "arguments": json.dumps({"tool": "srv.echo", "arguments": {}})}}
+                return DriverResponse(text="", meta={
+                    "tool_calls": [call], "finish_reason": "tool_calls", "stream_terminal": "tool_calls"})
+            on_delta("Done.")
+            return DriverResponse(text="Done.", meta={
+                "tool_calls": [], "finish_reason": "stop", "stream_terminal": "stop", "stream_started": True})
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(repo), state_dir=str(state)))
+    session.pilot = Pilot()
+    session._mcp = manager = McpManager()
+    manager._tools["srv.echo"] = SimpleNamespace(
+        server="srv", name="echo", qualified="srv.echo", description="", input_schema={})
+    manager._clients["srv"] = SimpleNamespace(alive=True, call_tool=call_tool)
+    monkeypatch.setattr(manager, "_reject_if_disallowed", lambda *_a: None)
+    list(session.send("Echo it."))
+    row = next(m for m in session._history if m.get("role") == "tool")
+    assert ("bad token REDACTED" if fails else "you sent") in row["content"], row
+    kept = [m["content"] for m in session._history if m.get("role") == "tool"] + requests
+    for form in (SECRET, json.dumps(SECRET)[1:-1], json.dumps(json.dumps(SECRET)[1:-1])[1:-1]):
+        assert not any(form in text for text in kept), form
+        for path in state.rglob("*"):
+            assert not path.is_file() or form.encode() not in path.read_bytes(), path
+
+
+def test_the_text_of_a_file_keeps_a_secret_for_an_edit(monkeypatch, state, tmp_path):
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+    from harness.pilot import PilotAction
+
+    _submit_secret(monkeypatch)
+    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", repo=str(tmp_path), state_dir=str(state)))
+    for kind, kept in (("read_file", True), ("web_fetch", False)):
+        session._append_action_result(PilotAction(kind=kind, path="a", url="https://x"), "a1", f"x {SECRET}", False)
+        assert (SECRET in json.loads(json.dumps(session._history[-1]))["content"]) is kept
+
+
+def test_a_peek_of_a_live_job_shows_no_key():
+    from types import SimpleNamespace
+
+    from harness.tool_dispatch import ToolDispatchMixin
+
+    artifact = {"id": "f1", "text": "found it", "api_key": "k-1", "payload": {"token": "t-1", "n": 5}}
+    me = SimpleNamespace(_local_jobs={"local-1": {"artifacts": [artifact]}})
+    text = ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1")
+    assert json.loads(text)["payload"] == {"n": 5} and "found it" in text and "k-1" not in text
+    assert ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1/api_key") is None
+    assert artifact["api_key"] == "k-1", "the job itself stays"
+
+
+def test_an_mcp_server_is_saved_with_no_space_at_its_ends():
+    from types import SimpleNamespace
+
+    from harness.api.mcp import post_mcp_add
+
+    saved = {}
+    svc = SimpleNamespace(tools_changed=lambda: None, mcp=SimpleNamespace(
+        save_server=lambda name, server: saved.update({name: server}), start_server=lambda _name: []))
+    post_mcp_add({"name": "x", "command": " npx ", "url": " ", "confirm": True}, svc)
+    assert saved == {"x": {"command": "npx"}}
+
+
+@pytest.mark.parametrize("value, shown", [("abc", "unlimited"), ("-5", "unlimited"), ("OFF", "unlimited"), ("", "unlimited"), ("900", "900")])
+def test_the_settings_show_the_reply_limit_that_counts(monkeypatch, value, shown):
+    from harness import server
+
+    monkeypatch.setenv("HARNESS_MAX_TOKENS", value)
+    assert server._get_settings_dict()["maxOutputTokens"] == shown

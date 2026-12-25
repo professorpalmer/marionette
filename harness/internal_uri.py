@@ -146,6 +146,16 @@ def _local_jobs(ctx: InternalUriContext) -> list[dict]:
         return []
 
 
+def without_secret_fields(value: Any) -> Any:
+    """A copy of *value* with no secret-shaped field, at its full length."""
+    if isinstance(value, (list, tuple)):
+        return [without_secret_fields(item) for item in value]
+    if isinstance(value, dict):
+        return {name: without_secret_fields(item) for name, item in value.items()
+                if str(name).lower() not in _LOCAL_SECRET_KEYS}
+    return value
+
+
 def _sanitize_local_value(value: Any, *, key: str = "") -> Any:
     """Bound sidecar data and remove secret-shaped fields before serving it."""
     if key.lower() in _LOCAL_SECRET_KEYS:

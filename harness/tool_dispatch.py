@@ -2373,7 +2373,8 @@ class ToolDispatchMixin:
                 aid = finding_artifact_id(job_id, index)
             if aid != artifact_id:
                 continue
-            data = dict(artifact)
+            from .internal_uri import without_secret_fields
+            data = without_secret_fields(artifact)
             data["id"] = aid
             data["job_id"] = job_id
             if len(parts) >= 3:

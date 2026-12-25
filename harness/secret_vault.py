@@ -227,8 +227,10 @@ def mask_secrets_in(value: Any) -> Any:
                 item = item.replace(text, "REDACTED")
         elif isinstance(item, dict):
             return {name: mask(part, name) for name, part in item.items()}
-        elif isinstance(item, (list, tuple)):
-            return type(item)(mask(part) for part in item)
+        elif isinstance(item, list):
+            return [mask(part) for part in item]
+        elif isinstance(item, tuple):
+            return tuple(mask(part) for part in item)
         return item
 
     return mask(value)

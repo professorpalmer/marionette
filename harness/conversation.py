@@ -685,6 +685,9 @@ class ConvEvent:
     data: dict = field(default_factory=dict)
 
 
+# An edit must match the real text of a file, so these results have no mask.
+_SHOWS_FILE_TEXT = frozenset({"read_file", "search_files", "edit_file", "hash_edit"})
+
 # Stands in for a CodeGraph slice identical to one already in history.
 CG_SECTION_UNCHANGED = "[CodeGraph context unchanged from the previous turn -- see above]"
 
@@ -3847,6 +3850,11 @@ class ConversationalSession(
         from pmharness.drivers.base import tool_result_semantics
 
         content = replace_lone_surrogates(content)
+        if getattr(act, "kind", "") not in _SHOWS_FILE_TEXT:
+            # An MCP server or a web page can repeat a secret that the user submitted.
+            from .secret_vault import mask_secrets_in
+
+            content = mask_secrets_in(content)
         semantics = tool_result_semantics(content, ok=ok)
         tc_id = getattr(act, "tool_call_id", None) or aid
         if force_inline:

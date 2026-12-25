@@ -3767,7 +3767,7 @@ def _get_settings_dict():
     except Exception:
         model_labels = {}
         reasoning_support = {}
-    max_output = os.environ.get("HARNESS_MAX_TOKENS", "").strip().lower()
+    from .providers import requested_max_output_tokens
     return {
         "driver": _cfg.driver,
         "reach": reach,
@@ -3787,7 +3787,7 @@ def _get_settings_dict():
         "session_trace_export": session_trace_export_enabled(),
         "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
         "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
-        "maxOutputTokens": max_output if max_output not in ("", "0", "off", "none") and not max_output.startswith("-") else "unlimited",
+        "maxOutputTokens": str(requested_max_output_tokens() or "unlimited"),
         "pilotToolBudget": (
             os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
         ),
