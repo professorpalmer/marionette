@@ -220,3 +220,38 @@ def test_a_merge_does_not_start_a_program_of_the_project_settings(repo, tmp_path
     applied, _files, message = _apply(repo, tmp_path, diff)
     assert applied and "3way" in message
     assert not (tmp_path / "started").exists()
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_a_refused_patch_keeps_a_file_that_nobody_can_read(repo, tmp_path, monkeypatch, error):
+    import builtins
+
+    diff = _patch(repo, "10\n", "ten\n")
+    _commit(repo, (repo / "a.txt").read_text().replace("10\n", "TEN\n"))
+    file, real_open = repo / "a.txt", builtins.open
+    before = file.read_bytes()
+
+    def no_read(path, mode="r", *args, **kwargs):
+        if str(path) == str(file) and mode == "rb":
+            raise error(13, "no")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", no_read)
+    applied, _files, message = _apply(repo, tmp_path, diff)
+    monkeypatch.undo()
+    assert not applied, message
+    # Only a file that was not there goes away.
+    assert file.exists() == (error is PermissionError)
+    if error is PermissionError:
+        assert file.read_bytes() == before and "cannot read a.txt" in message
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="the user can read each file there")
+def test_a_refused_patch_keeps_a_file_with_no_rights(repo, tmp_path):
+    diff = _patch(repo, "10\n", "ten\n")
+    file = repo / "a.txt"
+    file.write_text("text that is in no commit\n")
+    file.chmod(0)
+    assert not _apply(repo, tmp_path, diff)[0]
+    file.chmod(0o600)
+    assert file.read_text() == "text that is in no commit\n"

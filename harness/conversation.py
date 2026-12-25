@@ -4696,8 +4696,11 @@ class ConversationalSession(
                         with open(abs_path, "rb") as snap_f:
                             pre_apply_bytes[rel_path] = snap_f.read()
                             pre_apply_modes[rel_path] = os.fstat(snap_f.fileno()).st_mode & 0o777
-                    except OSError:
+                    except (FileNotFoundError, NotADirectoryError):
                         pre_apply_bytes[rel_path] = None  # absent pre-apply
+                    except OSError as read_err:  # With no copy of the file, a merge can lose its text.
+                        self._last_checkpoint_id = checkpoint_id
+                        return False, files, f"patch did not apply cleanly: cannot read {rel_path}: {read_err.strerror}"
 
                 # The merge also writes to the git index, and a conflict stays there
                 # ("UU a.txt"): the next patch for the file then fails. So it runs on
