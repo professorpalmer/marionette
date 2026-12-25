@@ -345,9 +345,6 @@ def write_diag_bundle(
     dest = (outdir or "").strip() or _default_outdir()
     os.makedirs(dest, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    base = f"marionette-diag-{stamp}"
-    zip_path = os.path.join(dest, f"{base}.zip")
-    manifest_path = os.path.join(dest, f"{base}.manifest.json")
 
     root = (state_dir or "").strip() or _state_root()
     manifest = build_manifest(
@@ -361,7 +358,17 @@ def write_diag_bundle(
     logs = collect_recent_logs(state_dir=root)
     settings = manifest.get("settings") or collect_public_settings()
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    base, n = f"marionette-diag-{stamp}", 1
+    while True:
+        zip_path = os.path.join(dest, f"{base}.zip")
+        try:
+            zf = zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED)
+            break
+        except FileExistsError:  # A second bundle in the same second keeps the first one.
+            n += 1
+            base = f"marionette-diag-{stamp}-{n}"
+    manifest_path = os.path.join(dest, f"{base}.manifest.json")
+    with zf:
         zf.writestr(
             "manifest.json",
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",

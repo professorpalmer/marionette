@@ -1077,7 +1077,7 @@ def _resolve_available_driver(skip=()):
         if _cfg.driver.startswith("stub"):
             return
         from . import model_visibility as _mv
-        candidates = _mv.enabled_pilots()
+        candidates = [c for c in _mv.enabled_pilots() if c.split(":", 1)[0] not in skip]
         provider_ok = _driver_provider_available(_cfg.driver)
         if provider_ok and "HARNESS_DRIVER" in os.environ:
             return
@@ -1088,7 +1088,7 @@ def _resolve_available_driver(skip=()):
             _cfg.driver = spec
             return
         for spec in candidates:
-            if spec.split(":", 1)[0] not in skip and _driver_provider_available(spec):
+            if _driver_provider_available(spec):
                 _cfg.driver = spec
                 # Recompute the context window inline (the _apply_model_context_window
                 # helper is defined later in this module; avoid a forward reference).

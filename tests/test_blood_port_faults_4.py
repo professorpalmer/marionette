@@ -158,3 +158,31 @@ def test_a_token_at_the_cut_of_a_log_stays_hidden(tmp_path):
     (tmp_path / "diagnostics.log").write_text("one\nAIza" + "Zq7" * 11 + "\nlast\n", encoding="utf-8")
     for size in range(60):
         assert "Zq7" not in collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]
+
+
+def test_two_bundles_in_one_second_are_two_files(tmp_path, monkeypatch):
+    from harness import diag_bundle
+
+    monkeypatch.setattr(diag_bundle.time, "strftime", lambda *a: "20260101T000000Z")
+    paths = [diag_bundle.write_diag_bundle(str(tmp_path / "out"), state_dir=str(tmp_path), checks=[])[0] for _ in range(3)]
+    assert len(set(paths)) == 3 and len(list((tmp_path / "out").iterdir())) == 6
+
+
+def test_an_archived_chat_is_in_the_order_of_the_chat(tmp_path):
+    import json
+
+    from harness import chat_archive
+    from harness.compaction_archive import append_compaction_archive
+
+    def rows(*names):
+        return [{"role": "user", "content": name} for name in names]
+
+    root = str(tmp_path)
+    for part in (rows("one", "two"), rows("three")):
+        assert append_compaction_archive(root, "s", part, require_complete=True)
+    (tmp_path / "transcripts").mkdir(exist_ok=True)
+    (tmp_path / "transcripts" / "s.json").write_text(json.dumps({"history": rows("four", "five")}), encoding="utf-8")
+    assert chat_archive.ingest_marionette_session(root, "s", title="n").vault_present
+    said = json.dumps(chat_archive.read_archived_chat(root, "marionette:s"))
+    places = [said.index(f'"{name}"') for name in ("one", "two", "three", "four", "five")]
+    assert places == sorted(places)

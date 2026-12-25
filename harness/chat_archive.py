@@ -413,10 +413,12 @@ def _write_vault(state_dir: str, sid: str, raw: Any, bundle: Dict[str, Any], *,
                  name: str, workspace: str, updated_at: int) -> None:
     """Write one vault copy. The caller holds the native publication lock."""
     from .compaction_archive import _atomic_write_json, iter_archive_batches, json_digest
-    messages = _transcript_messages(raw)
+    # The rows that a compaction took out are older than the live rows.
+    messages: List[Tuple[str, str]] = []
     if bundle["compaction_files"]:
         for batch in reversed(list(iter_archive_batches(state_dir, sid))):
             messages.extend(_transcript_messages(batch))
+    messages.extend(_transcript_messages(raw))
     chat_id = "marionette:%s" % sid
     dst = _connect_archive(archive_db_path(state_dir))
     try:

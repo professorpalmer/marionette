@@ -704,6 +704,8 @@ class InputReceiptStore:
                     _write_transcript(self.root, self.session_id, transcript)
             except Exception as exc:
                 for row in selected:
+                    if row['status'] == 'injected':
+                        continue
                     row.update(status='uncertain', reason=getattr(exc, 'code', 'native_publication_failed'))
                 try:
                     self._write(data)
