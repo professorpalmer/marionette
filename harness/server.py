@@ -3767,6 +3767,9 @@ def _get_settings_dict():
     except Exception:
         model_labels = {}
         reasoning_support = {}
+    from .command_policy import resolve_timeout
+    from .conversation import _hard_pilot_steps
+    from .pilot_guards import _explicit_or_default_tool_budget
     from .providers import requested_max_output_tokens
     return {
         "driver": _cfg.driver,
@@ -3785,12 +3788,11 @@ def _get_settings_dict():
         "jev_enabled": _jev_opted_in(),
         "jev_ready": _jev_ready(),
         "session_trace_export": session_trace_export_enabled(),
-        "commandTimeout": (os.environ.get("HARNESS_COMMAND_TIMEOUT", "").strip() or "120"),
-        "maxPilotSteps": (os.environ.get("HARNESS_MAX_PILOT_STEPS", "").strip() or "40"),
+        # Each limit is the one that counts, also when the environment has no number.
+        "commandTimeout": str(resolve_timeout() or 0),
+        "maxPilotSteps": str(max(0, _hard_pilot_steps())),
         "maxOutputTokens": str(requested_max_output_tokens() or "unlimited"),
-        "pilotToolBudget": (
-            os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip() or "25"
-        ),
+        "pilotToolBudget": str(_explicit_or_default_tool_budget()),
         "autoMaxTokens": format_token_ceiling(
             parse_auto_token_ceiling(
                 os.environ.get("HARNESS_AUTO_MAX_TOKENS", ""),

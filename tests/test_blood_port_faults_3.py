@@ -1104,6 +1104,10 @@ def test_a_peek_of_a_live_job_shows_no_key():
     assert json.loads(text)["payload"] == {"n": 5} and "found it" in text and "k-1" not in text
     assert ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1/api_key") is None
     assert artifact["api_key"] == "k-1", "the job itself stays"
+    field = ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1/payload")
+    assert json.loads(field) == {"n": 5}
+    me._local_jobs["local-1"]["artifacts"].append({"id": "f1", "text": "another one"})
+    assert ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1") is None
 
 
 def test_an_mcp_server_is_saved_with_no_space_at_its_ends():
@@ -1124,3 +1128,15 @@ def test_the_settings_show_the_reply_limit_that_counts(monkeypatch, value, shown
 
     monkeypatch.setenv("HARNESS_MAX_TOKENS", value)
     assert server._get_settings_dict()["maxOutputTokens"] == shown
+
+
+@pytest.mark.parametrize("value, shown", [
+    ("abc", ("120", "40", "25")), ("", ("120", "40", "25")), ("0", ("0", "0", "0")), ("-5", ("0", "0", "0")), ("90", ("90", "90", "90"))])
+def test_the_settings_show_the_limits_that_count(monkeypatch, value, shown):
+    from harness import server
+
+    for name in ("HARNESS_COMMAND_TIMEOUT", "HARNESS_MAX_PILOT_STEPS", "HARNESS_PILOT_TOOL_BUDGET"):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
+    got = server._get_settings_dict()
+    assert (got["commandTimeout"], got["maxPilotSteps"], got["pilotToolBudget"]) == shown

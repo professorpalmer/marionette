@@ -2364,26 +2364,21 @@ class ToolDispatchMixin:
         artifacts = job.get("artifacts") or []
         if not isinstance(artifacts, list):
             return None
-        for index, artifact in enumerate(artifacts):
-            if not isinstance(artifact, dict):
-                continue
-            aid = str(artifact.get("id") or "").strip()
-            if not aid:
-                from .local_job_artifacts import finding_artifact_id
-                aid = finding_artifact_id(job_id, index)
-            if aid != artifact_id:
-                continue
-            from .internal_uri import without_secret_fields
-            data = without_secret_fields(artifact)
-            data["id"] = aid
-            data["job_id"] = job_id
-            if len(parts) >= 3:
-                field = parts[2]
-                if field not in data:
-                    return None
-                return str(data[field])
-            return json.dumps(data, indent=2, ensure_ascii=False)
-        return None
+        from .internal_uri import _stringify, without_secret_fields
+        from .local_job_artifacts import finding_artifact_id
+
+        found = [
+            artifact for index, artifact in enumerate(artifacts) if isinstance(artifact, dict)
+            and (str(artifact.get("id") or "").strip() or finding_artifact_id(job_id, index)) == artifact_id
+        ]
+        if len(found) != 1:
+            return None  # None, or two with one id: the stored job tells them apart.
+        data = without_secret_fields(found[0])
+        data["id"] = artifact_id
+        data["job_id"] = job_id
+        if len(parts) >= 3:
+            return _stringify(data[parts[2]]) if parts[2] in data else None
+        return json.dumps(data, indent=2, ensure_ascii=False)
 
     def _do_peek_artifact(self, act: PilotAction) -> tuple[bool, str, str]:
         from .context_budget import truncate_bytes
