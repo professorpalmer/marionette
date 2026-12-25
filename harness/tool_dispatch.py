@@ -2352,7 +2352,7 @@ class ToolDispatchMixin:
             return None
         path = uri[len("artifact://"):].strip("/")
         parts = path.split("/")
-        if len(parts) < 2:
+        if len(parts) not in (2, 3):
             return None
         job_id, artifact_id = parts[0], parts[1]
         if not job_id.startswith("local-"):
@@ -2378,7 +2378,7 @@ class ToolDispatchMixin:
         data["job_id"] = job_id
         if len(parts) >= 3:
             return _stringify(data[parts[2]]) if parts[2] in data else None
-        return json.dumps(data, indent=2, ensure_ascii=False)
+        return json.dumps(data, indent=2, ensure_ascii=False, default=str)
 
     def _do_peek_artifact(self, act: PilotAction) -> tuple[bool, str, str]:
         from .context_budget import truncate_bytes

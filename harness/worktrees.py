@@ -383,7 +383,7 @@ def reap_worktree_processes(path: str) -> int:
         targets += children
         # An indexer leads its own group, and the real program is its child.
         # The own group never gets a signal.
-        groups = {pid for pid in targets if pid != os.getpgrp() and _leads_group(pid)}
+        groups = {pid for pid in targets if _leads_group(pid) and pid != os.getpgrp()}
 
         def send(pid: int, sig: int) -> None:
             (os.killpg if pid in groups else os.kill)(pid, sig)

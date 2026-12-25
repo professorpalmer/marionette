@@ -1106,6 +1106,9 @@ def test_a_peek_of_a_live_job_shows_no_key():
     assert artifact["api_key"] == "k-1", "the job itself stays"
     field = ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1/payload")
     assert json.loads(field) == {"n": 5}
+    assert ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1/payload/n") is None
+    artifact["when"] = {"a set"}
+    assert "a set" in ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1")
     me._local_jobs["local-1"]["artifacts"].append({"id": "f1", "text": "another one"})
     assert ToolDispatchMixin._peek_live_local_artifact(me, "artifact://local-1/f1") is None
 
