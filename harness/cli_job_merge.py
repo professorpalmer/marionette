@@ -162,7 +162,7 @@ def resolve_cli_state_dir(workspace_root: str = "") -> Optional[str]:
 
 
 def open_cli_durable_state(workspace_root: str = ""):
-    """Open the CLI project store read-only-ish (list/read only, no writes)."""
+    """Open the CLI project store for reads. Only the first read of a process can write (its schema)."""
     state_dir = resolve_cli_state_dir(workspace_root)
     if not state_dir:
         return None
@@ -179,6 +179,22 @@ _CROSS_PROJECT_MAX_AGE_S = 48 * 3600
 _CROSS_PROJECT_WALL_S = 1.5
 
 
+# The first read of a new store object writes the schema, which moves the time of the file: a
+# polled workspace then never gets old for the 48 hour limit. So a store stays open here until
+# another file stands in its place. A store holds no connection between two calls.
+_OPEN_STORES: dict[tuple, Any] = {}
+_OPEN_STORES_MAX = 64
+
+
+def _open_store_key(state_dir: str, busy_timeout_ms: int):
+    """None while there is no database file yet."""
+    try:
+        info = os.stat(os.path.join(state_dir, "state.sqlite3"))
+    except OSError:
+        return None
+    return (os.path.abspath(state_dir), int(busy_timeout_ms), info.st_dev, info.st_ino)
+
+
 def open_cli_durable_at(state_dir: str, *, busy_timeout_ms: int = 5000):
     """Open a DurableState for an explicit project state dir.
 
@@ -193,10 +209,18 @@ def open_cli_durable_at(state_dir: str, *, busy_timeout_ms: int = 5000):
             return None
         from harness.state import DurableState
 
+        key = _open_store_key(state_dir, busy_timeout_ms)
+        durable = _OPEN_STORES.get(key) if key else None
+        if durable is not None:
+            return durable
         durable = DurableState(state_dir)
         store = durable.store
         if hasattr(store, "busy_timeout_ms"):
             store.busy_timeout_ms = int(busy_timeout_ms)
+        if key:
+            if len(_OPEN_STORES) >= _OPEN_STORES_MAX:
+                _OPEN_STORES.clear()
+            _OPEN_STORES[key] = durable
         return durable
     except Exception as exc:
         _log_merge_failure("cli_job_merge.open_at", exc, msg=state_dir)
