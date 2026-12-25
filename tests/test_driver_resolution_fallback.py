@@ -235,3 +235,45 @@ def test_no_driver_lands_on_the_first_runnable_picker_spec(monkeypatch):
     _install_cfg(monkeypatch, enabled=pilots, driver="")
     srv._resolve_available_driver()
     assert srv._cfg.driver == "openrouter:openai/gpt-6.1-sol"
+
+
+@pytest.mark.parametrize("down, expected", [
+    ({"openrouter"}, "opencode-go:glm-5.3"), ({"openrouter", "opencode-go"}, "anthropic:m"),
+])
+def test_a_model_that_does_not_load_gives_the_next_provider(monkeypatch, down, expected):
+    """Anthropic goes off. OpenRouter has a key, but its model list is down."""
+    enabled = ["anthropic:m", "openrouter:m", "openrouter:n", "opencode-go:glm-5.3"]
+    _install_cfg(monkeypatch, enabled=enabled, driver="anthropic:m")
+    monkeypatch.setattr(srv, "_driver_provider_available", lambda spec: not spec.startswith("anthropic:"))
+    tried, saved = [], []
+
+    def rebuild():
+        target = srv._cfg.driver
+        tried.append(target)
+        if target.split(":")[0] in down:
+            srv._cfg.driver = "anthropic:m"  # As rebuild_pilot_and_session does.
+            raise RuntimeError(f"could not load model {target!r}")
+
+    monkeypatch.setattr(srv, "_rebuild_pilot_and_session", rebuild)
+    monkeypatch.setattr(srv, "_save_workspace_driver", lambda repo, driver: saved.append(driver))
+    assert srv._resync_driver_after_model_curation() == {"driver": expected, "changed": expected != "anthropic:m"}
+    assert tried == ["openrouter:m", "opencode-go:glm-5.3"]
+    assert saved == ([expected] if expected != "anthropic:m" else [])
+
+
+def test_a_short_name_whose_model_does_not_load_gives_the_next_provider(monkeypatch):
+    """A saved 'glm-5.2' stands for the entry of the picker. That entry is not tried two times."""
+    _install_cfg(monkeypatch, enabled=["openrouter:z-ai/glm-5.2", "anthropic:m"], driver="glm-5.2")
+    monkeypatch.setattr(srv, "_driver_provider_available", lambda spec: True)
+    tried = []
+
+    def rebuild():
+        tried.append(srv._cfg.driver)
+        if srv._cfg.driver.startswith("openrouter:"):
+            srv._cfg.driver = "glm-5.2"
+            raise RuntimeError("could not load model")
+
+    monkeypatch.setattr(srv, "_rebuild_pilot_and_session", rebuild)
+    monkeypatch.setattr(srv, "_save_workspace_driver", lambda repo, driver: None)
+    assert srv._resync_driver_after_model_curation() == {"driver": "anthropic:m", "changed": True}
+    assert tried == ["openrouter:z-ai/glm-5.2", "anthropic:m"]

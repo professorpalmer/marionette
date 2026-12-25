@@ -533,7 +533,7 @@ def test_live_delivering_input_does_not_parse_transcript_on_list(tmp_path, monke
     store = InputReceiptStore(str(tmp_path), 'sess-live')
     row = store.admit('hello')
     store.transition(row['id'], 'delivering')
-    def must_not_parse():
+    def must_not_parse(_wanted):
         raise AssertionError('parsed transcript for a same-instance input')
     monkeypatch.setattr(store, '_durable_ids', must_not_parse)
     assert [r['status'] for r in store.list()] == ['delivering']

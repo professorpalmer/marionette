@@ -2754,15 +2754,20 @@ def meter_pilot_step(
     except (TypeError, ValueError, OverflowError):
         _t_out = 0
     try:
-        _reported_in = int(getattr(resp, "tokens_in", 0) or 0)
-    except (TypeError, ValueError):
+        _raw_in = getattr(resp, "tokens_in", 0)
+        _reported_in = 0 if isinstance(_raw_in, bool) else int(_raw_in or 0)
+    except (TypeError, ValueError, OverflowError):
         _reported_in = 0
     _tokens_in_basis = "provider" if _reported_in > 0 else "estimated"
     if _reported_in > 0:
         _t_in = _reported_in
     else:
-        from .image_fit import estimate_text_tokens
-        _t_in = estimate_text_tokens(prompt or "")
+        from .compaction_mixin import _image_count
+        from .image_fit import IMAGE_TOKEN_ESTIMATE, estimate_text_tokens
+        # The flat prompt has only a mark for each picture of the history.
+        _t_in = estimate_text_tokens(prompt or "") + (
+            _image_count(getattr(session, "_history", None) or []) * IMAGE_TOKEN_ESTIMATE
+        )
     session._tokens_used += _t_out + _t_in
     session._tokens_out += _t_out
     session._turn_output_tokens += _t_out

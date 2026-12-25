@@ -1062,8 +1062,10 @@ def _driver_in_picker(driver: str, pilots: list) -> bool:
     return _picker_spec_for(driver, pilots) is not None
 
 
-def _resolve_available_driver():
+def _resolve_available_driver(skip=()):
     """Keep the active driver inside the live picker catalog.
+
+    ``skip``: providers whose model did not load just now.
 
     The picker list (``enabled_pilots``) is the source of truth: a provider
     disconnect, Models toggle, or keyed-catalog change that drops the current
@@ -1075,7 +1077,7 @@ def _resolve_available_driver():
         if _cfg.driver.startswith("stub"):
             return
         from . import model_visibility as _mv
-        candidates = _mv.enabled_pilots()
+        candidates = [c for c in _mv.enabled_pilots() if c.split(":", 1)[0] not in skip]
         provider_ok = _driver_provider_available(_cfg.driver)
         if provider_ok and "HARNESS_DRIVER" in os.environ:
             return
@@ -1114,10 +1116,20 @@ def _resync_driver_after_model_curation() -> dict:
     prev = _cfg.driver
     _resolve_available_driver()
     changed = _cfg.driver != prev
-    if changed:
+    failed: set = set()
+    while changed:
+        target = _cfg.driver
         try:
             _rebuild_pilot_and_session()
         except Exception as e:
+            if _cfg.driver != target:
+                # The model did not load (its provider can be down), and the rebuild put the old
+                # model back. That one can be of a provider that is off: try the next provider.
+                _diag("server.model_curation_driver_rebuild", e)
+                failed.add(target.split(":", 1)[0])
+                _resolve_available_driver(failed)
+                changed = _cfg.driver != prev and _cfg.driver.split(":", 1)[0] not in failed
+                continue
             # Busy mid-turn: leave the resolved _cfg.driver for the next
             # rebuild; still report the intended driver so the picker label
             # matches what will run after the turn.
@@ -1134,6 +1146,7 @@ def _resync_driver_after_model_curation() -> dict:
             _save_workspace_driver(_cfg.repo, _cfg.driver)
         except Exception as e:
             _diag("server.model_curation_driver_persist", e)
+        break
     # A rebuild that fails puts the old model back.
     return {"driver": _cfg.driver, "changed": _cfg.driver != prev}
 

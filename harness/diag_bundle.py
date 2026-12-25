@@ -228,6 +228,7 @@ def collect_recent_logs(
 ) -> dict[str, str]:
     """Recent log tails, redacted. Missing files are omitted."""
     from harness.api.redaction import redact_secret_text
+    from harness.egress_redact import redact_egress_text
 
     out: dict[str, str] = {}
     for path in _candidate_log_paths(state_dir):
@@ -236,7 +237,8 @@ def collect_recent_logs(
                 continue
             # Redact before the cut: a key without its first line looks like plain text.
             # The logs stay small (Electron starts a new one at 5 MB).
-            raw = redact_secret_text(path.read_text(encoding="utf-8", errors="replace")).encode("utf-8")
+            text = redact_egress_text(redact_secret_text(path.read_text(encoding="utf-8", errors="replace")))
+            raw = text.encode("utf-8")
             out[path.name] = raw[max(0, len(raw) - max_bytes_per_file):].decode("utf-8", errors="ignore")
         except OSError:
             continue
@@ -343,9 +345,6 @@ def write_diag_bundle(
     dest = (outdir or "").strip() or _default_outdir()
     os.makedirs(dest, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    base = f"marionette-diag-{stamp}"
-    zip_path = os.path.join(dest, f"{base}.zip")
-    manifest_path = os.path.join(dest, f"{base}.manifest.json")
 
     root = (state_dir or "").strip() or _state_root()
     manifest = build_manifest(
@@ -357,17 +356,19 @@ def write_diag_bundle(
         checks=checks,
     )
     logs = collect_recent_logs(state_dir=root)
-    try:
-        from .egress_redact import redact_egress_text
-
-        logs = {
-            name: redact_egress_text(body) for name, body in logs.items()
-        }
-    except Exception:
-        pass
     settings = manifest.get("settings") or collect_public_settings()
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    base, n = f"marionette-diag-{stamp}", 1
+    while True:
+        zip_path = os.path.join(dest, f"{base}.zip")
+        try:
+            zf = zipfile.ZipFile(zip_path, "x", compression=zipfile.ZIP_DEFLATED)
+            break
+        except FileExistsError:  # A second bundle in the same second keeps the first one.
+            n += 1
+            base = f"marionette-diag-{stamp}-{n}"
+    manifest_path = os.path.join(dest, f"{base}.manifest.json")
+    with zf:
         zf.writestr(
             "manifest.json",
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
