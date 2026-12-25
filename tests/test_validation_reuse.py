@@ -181,6 +181,8 @@ def _session_with_jobs(jobs, cwd="/repo"):
         _claim_objective=MagicMock(return_value=True),
         _release_objective=MagicMock(),
         _submit_swarm=MagicMock(return_value=True),
+        _keep_local_job_launch=MagicMock(),
+        _drop_unstarted_local_job=MagicMock(),
         _last_swarm_submit_reason="",
         _swarm_submit_reject_message=MagicMock(return_value="cap"),
         _resolve_requested_implement_adapter=MagicMock(return_value=("", "")),

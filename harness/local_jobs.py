@@ -1595,6 +1595,7 @@ class LocalJobsMixin:
         with self._local_jobs_lock:
             self._local_job_cancels.pop(job_id, None)
             if self._local_jobs.pop(job_id, None) is not None:
+                self._local_metadata.publish(job_id, None)
                 self._persist_local_jobs_locked()
 
     def _associate_local_job_with_pm(self, job_id: str, association: dict) -> None:
