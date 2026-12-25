@@ -155,7 +155,6 @@ def test_a_picture_counts_when_the_provider_gives_no_count(session):
 def test_a_token_at_the_cut_of_a_log_stays_hidden(tmp_path):
     from harness.diag_bundle import collect_recent_logs
 
-    url = "amqp://user:" + "Zq7" * 9 + "@host/queue"
-    (tmp_path / "diagnostics.log").write_text(f"one\n{url}\nlast\n", encoding="utf-8")
+    (tmp_path / "diagnostics.log").write_text("one\nAIza" + "Zq7" * 11 + "\nlast\n", encoding="utf-8")
     for size in range(60):
         assert "Zq7" not in collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]

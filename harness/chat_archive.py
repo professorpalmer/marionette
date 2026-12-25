@@ -412,15 +412,11 @@ def _vault_has_inputs(state_dir: str, chat_id: str) -> bool:
 def _write_vault(state_dir: str, sid: str, raw: Any, bundle: Dict[str, Any], *,
                  name: str, workspace: str, updated_at: int) -> None:
     """Write one vault copy. The caller holds the native publication lock."""
-    from .compaction_archive import _atomic_write_json, json_digest, load_compaction_archive_page
+    from .compaction_archive import _atomic_write_json, iter_archive_batches, json_digest
     messages = _transcript_messages(raw)
-    offset = 0
-    while bundle["compaction_files"]:
-        page, total = load_compaction_archive_page(state_dir, sid, offset=offset, limit=400)
-        messages.extend(_transcript_messages(page))
-        offset += len(page)
-        if offset >= total:
-            break
+    if bundle["compaction_files"]:
+        for batch in reversed(list(iter_archive_batches(state_dir, sid))):
+            messages.extend(_transcript_messages(batch))
     chat_id = "marionette:%s" % sid
     dst = _connect_archive(archive_db_path(state_dir))
     try:

@@ -231,3 +231,31 @@ def test_pending_generation_republishes_missing_manifest(tmp_path, damage):
         manifest.write_text(json.dumps({'version': 2, 'session_id': SID, 'head': '', 'total': 0, 'commit_id': ''}))
     assert any(row.get('_compressed_summary') for row in load_transcript(str(tmp_path), SID)['history'])
     assert archive.load_compaction_archive_page(str(tmp_path), SID)[1] == 18
+
+
+def test_the_parts_of_an_archive_are_as_large_as_they_can_be(tmp_path, monkeypatch):
+    """One sum per part gives the same cuts as a new count of the whole part for each row."""
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_SERIALIZED_BYTES", 900)
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_MESSAGES", 7)
+    rows = [{"role": "user", "content": "é\n" * (n * 37 % 70 if n < 40 else 0), "n": n} for n in range(60)]
+    assert archive.append_compaction_archive(str(tmp_path), "s", rows, require_complete=True)
+    parts = list(reversed(list(archive.iter_archive_batches(str(tmp_path), "s"))))
+    assert [row for part in parts for row in part] == rows
+    assert {len(part) for part in parts} & {7} and all(archive._fits_retention(part) for part in parts)
+    assert not any(archive._fits_retention(part + after[:1]) for part, after in zip(parts, parts[1:]))
+
+
+def test_a_message_of_the_live_chat_does_not_read_the_archive(tmp_path, monkeypatch):
+    from harness.input_receipts import InputReceiptStore
+
+    old = [{"role": "user", "content": str(n), "input_id": f"old-{n}"} for n in range(900)]
+    assert archive.append_compaction_archive(str(tmp_path), "s", old, require_complete=True)
+    store = InputReceiptStore(str(tmp_path), "s")
+    path = store.path.with_name("s.json")
+    path.write_text(json.dumps({"history": [{"role": "user", "content": "x", "input_ids": ["new"]}]}), encoding="utf-8")
+    assert store._durable_ids({"new", "old-3", "old-899", "none"}) == {"new", "old-3", "old-899"}
+    reads = []
+    real = archive._archive_batches
+    monkeypatch.setattr(archive, "_archive_batches", lambda *a, **k: reads.append(1) or real(*a, **k))
+    assert store._durable_ids({"new"}) == {"new"} and not reads
+    assert store._durable_ids({"old-3"}) == {"old-3"} and reads == [1]

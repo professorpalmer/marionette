@@ -570,33 +570,35 @@ class InputReceiptStore:
         except (OSError, ValueError) as exc:
             raise InputReceiptError('input_transcript_unreadable', 'Native transcript is unreadable; original evidence was retained.') from exc
 
-    def _durable_ids(self):
-        from .compaction_archive import compaction_archive_path, load_compaction_archive_page
+    def _durable_ids(self, wanted):
+        """Those of the *wanted* input IDs that the transcript or the archive holds.
+
+        The archive of a long chat is large: it is read only for an ID that the
+        transcript does not have, one time, from its newest part.
+        """
+        from .compaction_archive import iter_archive_batches
         path = self.path.with_name(self.session_id + '.json')
-        rows = []
+        missing, found = set(wanted), set()
+
+        def look(rows):
+            for row in rows:
+                if row.get('role') == 'user':
+                    ids = {row.get('input_id'), *(row.get('input_ids') or [])} & missing
+                    found.update(ids)
+                    missing.difference_update(ids)
+
         try:
             if path.exists():
                 raw = read_json(str(path), self.session_id, 'transcript')
-                rows.extend(raw.get('history', []) if isinstance(raw, dict) else raw)
-            if os.path.exists(compaction_archive_path(self.root, self.session_id)):
-                offset = 0
-                while True:
-                    page, total = load_compaction_archive_page(self.root, self.session_id, offset=offset, limit=400)
-                    rows.extend(page)
-                    offset += len(page)
-                    if offset >= total:
+                look(raw.get('history', []) if isinstance(raw, dict) else raw)
+            if missing:
+                for batch in iter_archive_batches(self.root, self.session_id):
+                    look(batch)
+                    if not missing:
                         break
-                    if not page:
-                        raise ValueError('incomplete archive')
         except (OSError, ValueError, TypeError) as exc:
             raise InputReceiptError('input_evidence_unreadable', 'Native delivery evidence is unreadable; no status was inferred.') from exc
-        ids = set()
-        for row in rows:
-            if row.get('role') == 'user':
-                if row.get('input_id'):
-                    ids.add(row['input_id'])
-                ids.update(row.get('input_ids') or [])
-        return ids
+        return found
 
     def list(self):
         with self.transaction():
@@ -608,7 +610,7 @@ class InputReceiptStore:
             foreign = [r for r in document['inputs']
                        if r['status'] in ('delivering', 'uncertain') and r.get('owner_instance') != self.instance]
             if foreign:
-                ids = self._durable_ids()
+                ids = self._durable_ids({row['id'] for row in foreign})
                 changed = False
                 for row in foreign:
                     if row['id'] in ids:
@@ -686,7 +688,7 @@ class InputReceiptStore:
                 recover_compaction_commit(self.root, self.session_id)
                 current_digest = self._transcript_digest()
                 if any(row.get('transcript_digest') != current_digest for row in selected):
-                    if not set(input_ids).issubset(self._durable_ids()):
+                    if not set(input_ids).issubset(self._durable_ids(input_ids)):
                         raise InputReceiptError('input_publication_conflict', 'Native history changed during delivery; original input is held for review.')
                 else:
                     path = self.path.with_name(self.session_id + '.json')

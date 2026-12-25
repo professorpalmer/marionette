@@ -360,6 +360,15 @@ def _archive_batches(state_dir: str, session_id: str, document: dict, *, ancesto
         raise OSError("Archive generation is not visible")
 
 
+def iter_archive_batches(state_dir: str, session_id: str):
+    """The checked rows of the archive, newest part first. Raises when a part is missing or damaged."""
+    document = _load_archive_document(state_dir, session_id)
+    if document is not None:
+        yield from _archive_batches(state_dir, session_id, document)
+    elif os.path.exists(compaction_archive_path(state_dir, session_id)):
+        raise OSError("Compaction archive unavailable or corrupt")
+
+
 def load_compaction_archive_page(state_dir: str, session_id: str, *,
                                  offset: int = 0, limit: int = 20,
                                  role: str = "") -> tuple[list[dict], int]:
@@ -428,18 +437,20 @@ def _append_complete(state_dir: str, sid: str, incoming: list[dict],
         return digest, count + len(rows)
 
     def publish_batches(rows, parent, count):
-        batch = []
+        # "[a, b]" has the size of "[a]" and "[b]" together, so one sum gives the size of the part.
+        batch, batch_bytes = [], 0
         for row in rows:
-            if not _fits_retention([row]):
+            size = _serialized_message_bytes([row])
+            if size > ARCHIVE_MAX_SERIALIZED_BYTES:
                 row = age_history_images([row], keep_last_user=False)[0]
-            if not _fits_retention(batch + [row]):
-                if not batch:
+                size = _serialized_message_bytes([row])
+                if size > ARCHIVE_MAX_SERIALIZED_BYTES:
                     return None
+            if len(batch) >= ARCHIVE_MAX_MESSAGES or batch_bytes + size > ARCHIVE_MAX_SERIALIZED_BYTES:
                 parent, count = publish(batch, parent, count)
-                batch = []
-            if not _fits_retention([row]):
-                return None
+                batch, batch_bytes = [], 0
             batch.append(row)
+            batch_bytes += size
         if batch:
             parent, count = publish(batch, parent, count)
         return parent, count
