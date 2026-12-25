@@ -186,3 +186,14 @@ def test_an_archived_chat_is_in_the_order_of_the_chat(tmp_path):
     said = json.dumps(chat_archive.read_archived_chat(root, "marionette:s"))
     places = [said.index(f'"{name}"') for name in ("one", "two", "three", "four", "five")]
     assert places == sorted(places)
+
+
+def test_fields_beside_an_empty_inner_object_make_another_call():
+    from harness.pilot import from_wire
+    from harness.pilot_guards import normalize_action_args
+
+    add = from_wire("memory", {"action": "add", "content": "x", "arguments": {}}, tool_call_id="a")
+    again = from_wire("memory", {"action": "add", "content": "x", "arguments": {}}, tool_call_id="b")
+    listing = from_wire("memory", {"action": "list", "args": {}}, tool_call_id="c")
+    assert normalize_action_args("memory", add) == normalize_action_args("memory", again)
+    assert normalize_action_args("memory", add) != normalize_action_args("memory", listing)

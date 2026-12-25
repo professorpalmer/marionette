@@ -1282,12 +1282,14 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["arguments"] = args
     else:
         payload["arguments"] = args
-        for attr in ("path", "query", "command", "goal", "url"):
-            val = getattr(act, attr, None)
-            if val:
-                payload[attr] = _norm_whitespace(str(val)) if attr in ("query", "command", "goal") else _norm_path(str(val))
+        # Each field with a value: a model can write its fields beside an empty inner object.
+        for attr, val in vars(act).items():
+            if val and attr not in ("kind", "arguments", "tool_call_id", "note"):
+                if attr in ("path", "url"):
+                    val = _norm_path(str(val))
+                payload[attr] = _norm_whitespace(val) if attr in ("query", "command", "goal") else val
 
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def _shell_text(command: Any) -> str:
