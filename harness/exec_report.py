@@ -37,6 +37,8 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+from .config import default_state_dir
+
 logger = logging.getLogger(__name__)
 
 ENV = "HARNESS_EXEC_REPORT"
@@ -678,7 +680,7 @@ def report_dir(events_path: Optional[str], state_dir: Optional[str]) -> str:
     if events_path:
         return os.path.dirname(os.path.abspath(events_path)) or "."
     base = (state_dir or os.environ.get("HARNESS_STATE_DIR", "").strip()
-            or os.path.expanduser("~/.pmharness/state"))
+            or default_state_dir())
     stamp = time.strftime("%Y%m%d-%H%M%S") + "-%d" % os.getpid()
     return os.path.join(base, "exec-reports", stamp)
 

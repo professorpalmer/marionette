@@ -26,7 +26,7 @@ import uuid
 
 from dataclasses import replace as _dc_replace
 
-from .config import HarnessConfig, chats_in_install_root
+from .config import HarnessConfig, chats_in_install_root, default_state_dir
 from .output_style import WORKER_OUTPUT_STYLE_ENV
 from .session import Session
 from .conversation import ConversationalSession
@@ -836,7 +836,7 @@ elif not _cfg.state_dir:
     # throwaway mkdtemp(), landing swarm history / transcripts / job stores
     # in a fresh temp dir every launch that nothing ever reads again. Anchor
     # to a stable per-install dir so history survives close/reopen.
-    _stable = _pmharness_root() if chats_in_install_root() else os.path.join(_pmharness_root(), "state")
+    _stable = default_state_dir()
     try:
         os.makedirs(_stable, exist_ok=True)
         _cfg.state_dir = _stable

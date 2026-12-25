@@ -18,6 +18,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from .config import default_state_dir
+
 ALLOWLIST_FILENAME = "command_allowlist.json"
 
 _LOCK = threading.Lock()
@@ -29,7 +31,7 @@ def _state_dir(explicit: str | None = None) -> str:
     env = (os.environ.get("HARNESS_STATE_DIR") or "").strip()
     if env:
         return os.path.abspath(env)
-    return os.path.abspath(os.path.expanduser("~/.pmharness/state"))
+    return os.path.abspath(default_state_dir())
 
 
 def allowlist_path(state_dir: str | None = None) -> str:

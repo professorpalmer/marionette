@@ -20,6 +20,12 @@ def chats_in_install_root() -> bool:
             and not os.path.isfile(os.path.join(root, "state", "harness_sessions.json")))
 
 
+def default_state_dir() -> str:
+    """The state folder when ``HARNESS_STATE_DIR`` is not set."""
+    root = os.path.expanduser("~/.pmharness")
+    return root if chats_in_install_root() else os.path.join(root, "state")
+
+
 def parse_truthy(raw: object, default: str = "") -> bool:
     """Case-insensitive truthy parse for env / config file values."""
     return str(raw if raw is not None else default).strip().lower() in (

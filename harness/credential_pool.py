@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from pmharness.drivers.error_classifier import is_quota_message, quota_reset_seconds
 
+from .config import default_state_dir
 from .diag import note as _diag
 
 AUTH_TYPE_OAUTH = "oauth"
@@ -89,7 +90,7 @@ def _pool_path() -> str:
     state_dir = os.environ.get("HARNESS_STATE_DIR")
     if state_dir:
         return os.path.join(state_dir, "auth_pool.json")
-    return os.path.join(os.path.expanduser("~/.pmharness/state"), "auth_pool.json")
+    return os.path.join(default_state_dir(), "auth_pool.json")
 
 
 @dataclass

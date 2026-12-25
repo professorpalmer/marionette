@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from typing import Iterator, Optional
 
 from .child_env import register_secret_name
+from .config import default_state_dir
 from .reasoning_effort import (
     ENDPOINT_REASONING_EFFORT_ENV,
     REASONING_EFFORT_LEVELS,
@@ -279,7 +280,7 @@ def _run(args: argparse.Namespace, task: str) -> int:
         from .usage_ledger.recorder import install as install_ledger
         from .usage_ledger.store import ledger_for
 
-        install_ledger(ledger_for(cfg.state_dir or os.path.expanduser("~/.pmharness/state")))
+        install_ledger(ledger_for(cfg.state_dir or default_state_dir()))
         mirror = task_container.mirror()
         mirror.pull_all()
         cfg.repo = mirror.local_workdir
