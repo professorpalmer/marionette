@@ -100,8 +100,6 @@ class MemoryGraph:
         self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         self.journal_path.parent.mkdir(parents=True, exist_ok=True)
         open_or_set_aside(self.sqlite_path, self._connect)
-        with self._lock:
-            self._restore_edges()
 
     def _connect(self) -> None:
         self._conn = sqlite3.connect(
@@ -112,6 +110,7 @@ class MemoryGraph:
             with self._lock:
                 configure_sqlite_connection(self._conn, self.sqlite_path)
                 self._init_db()
+                self._restore_edges()
         except BaseException:
             self._conn.close()
             raise
@@ -150,7 +149,8 @@ class MemoryGraph:
 
     def _restore_edges(self) -> None:
         """Give an empty database the edges of the journal, after a damaged one was set aside (caller holds lock)."""
-        if self._conn.execute("SELECT 1 FROM edges LIMIT 1").fetchone() or not self.journal_path.is_file():
+        # The read of each edge also finds a file that was cut: its first page is good.
+        if self._list_edges_locked() or not self.journal_path.is_file():
             return
         with open(self.journal_path, encoding="utf-8", errors="replace") as fh:
             for line in fh:

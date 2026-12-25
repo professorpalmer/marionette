@@ -220,10 +220,7 @@ def _path_exists(path: Any) -> bool:
 
 def _path_resolved(path: Any) -> str:
     try:
-        resolve = getattr(path, "resolve", None)
-        if callable(resolve):
-            return str(resolve())
-        return os.path.abspath(os.path.expanduser(str(path)))
+        return os.path.realpath(os.path.expanduser(str(path)))
     except Exception:
         return str(path)
 

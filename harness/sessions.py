@@ -234,6 +234,9 @@ class SessionStore:
             except Exception:
                 self._sessions, self._active = [], None
             for row in self._sessions:
+                for name in ("workspace_root", "repo"):
+                    if not isinstance(row.get(name, ""), str):
+                        row[name] = ""  # A damaged row must not stop the start of the app.
                 if row.get("sealed"):
                     seal.mark_sealed(row["id"])
                     row["title"] = _open_title(row)

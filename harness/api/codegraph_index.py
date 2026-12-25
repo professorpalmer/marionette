@@ -139,12 +139,12 @@ def _mark_index_fresh(repo_path: str, started: float) -> None:
 
 
 def codegraph_index_alive() -> bool:
-    """True only while the tracked indexer subprocess is actually running."""
+    """True while the tracked indexer runs, and until its waiter wrote the result."""
     p = codegraph_index_proc
     if p is None:
         return False
     try:
-        return p[1].poll() is None
+        return p[1].poll() is None or getattr(p[1], "result_pending", False)
     except Exception:
         return False
 
@@ -349,6 +349,8 @@ def index_codegraph_bg(repo_path: str):
                 deps.puppetmaster_cmd("codegraph", *command),
                 **popen_kwargs,
             )
+            # A poll before the note of a failure would start the next indexer at once.
+            proc.result_pending = True
             codegraph_index_proc = (repo_path, proc)
             _register_exit_kill()
             try:
@@ -370,7 +372,7 @@ def index_codegraph_bg(repo_path: str):
     def wait_and_update():
         global codegraph_status, codegraph_status_reason, codegraph_index_proc
         global codegraph_suggested_action
-        timed_out = False
+        timed_out = ready = False
         try:
             proc.wait(timeout=index_timeout)
             if not _owns_index(proc):
@@ -379,8 +381,8 @@ def index_codegraph_bg(repo_path: str):
             if proc.returncode == 0 and codegraph_indexed(repo_path):
                 _mark_index_fresh(repo_path, index_started)
                 codegraph_status = "ready"
-                prewarm_codegraph_context(repo_path)
                 codegraph_status_reason = None
+                ready = True
             elif proc.returncode == 0:
                 codegraph_status = "unsupported"
                 codegraph_status_reason = (
@@ -422,6 +424,7 @@ def index_codegraph_bg(repo_path: str):
             from ..command_policy import kill_process_group
             kill_process_group(proc)
         finally:
+            proc.result_pending = False
             try:
                 from ..worktrees import release_worktree_subprocess
 
@@ -442,6 +445,8 @@ def index_codegraph_bg(repo_path: str):
                     "kind": "write_excludes",
                     "excludes": (pre.get("suggested_excludes") if isinstance(pre, dict) else None) or [],
                 }
+        if ready:
+            prewarm_codegraph_context(repo_path)
 
     threading.Thread(target=wait_and_update, daemon=True).start()
 

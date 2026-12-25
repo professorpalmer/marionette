@@ -101,3 +101,36 @@ def test_a_project_with_the_name_of_a_scratch_folder_has_its_store(tmp_path, mon
     assert is_marionette_host_scratch_dir(tmp_path / "pmh-edit-abc")
     mark_marionette_host_scratch(store)
     assert resolve_cli_state_dir(str(project)) is None
+
+
+def test_a_store_behind_a_link_is_counted_one_time(tmp_path, monkeypatch):
+    from harness.api.economics import _savings_state_dirs
+    from harness.cli_job_merge import _durable_workspace_state_dir
+
+    (tmp_path / "real").mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(tmp_path / "real", target_is_directory=True)
+    except OSError:
+        import pytest
+
+        pytest.skip("this account cannot make links")
+    monkeypatch.delenv("PUPPETMASTER_STATE_DIR", raising=False)
+    monkeypatch.setenv("PUPPETMASTER_APP_STATE_ROOT", str(link))
+    work = tmp_path / "work"
+    work.mkdir()
+    open_cli_durable_at(str(_durable_workspace_state_dir(str(work)))).store.init()
+    assert len(_savings_state_dirs("all_projects", str(work))) == 1
+
+
+def test_a_session_row_with_a_bad_folder_does_not_stop_the_start(tmp_path):
+    import json
+
+    from harness.sessions import SessionStore
+
+    file = tmp_path / "harness_sessions.json"
+    rows = [{"id": "a", "title": "one", "workspace_root": 7}, {"id": "b", "title": "two", "repo": ["x"]},
+            {"id": "c", "title": "three", "workspace_root": None, "repo": str(tmp_path)}]
+    file.write_text(json.dumps({"sessions": rows, "active": "a"}), encoding="utf-8")
+    roots = {row["id"]: row["workspace_root"] for row in SessionStore(str(file)).list()}
+    assert roots == {"a": "", "b": "", "c": str(tmp_path)}
