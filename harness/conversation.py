@@ -404,7 +404,7 @@ def _format_mcp_tools_section(mcp_manager, tool_catalog=None, *, no_delegation: 
 
 from .autobudget import AutoBudget
 from .config import HarnessConfig
-from .state import DurableState
+from .state import DurableState, open_durable_state
 
 
 _HARD_PILOT_STEPS_DEFAULT = 40  # safety cap on pilot<->swarm round-trips per user message
@@ -2104,7 +2104,7 @@ class ConversationalSession(
 
     @property
     def durable(self) -> DurableState:
-        return DurableState(self.state_dir)
+        return open_durable_state(self.state_dir)
 
     def export_history(self) -> list:
         """Returns the non-system messages (self._history minus the seeded system prompt) as a serializable list."""

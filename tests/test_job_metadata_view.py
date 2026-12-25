@@ -55,7 +55,7 @@ def test_session_state_not_stable_and_polls_never_construct(tmp_path, monkeypatc
     monkeypatch.setattr(Session, 'state', forbidden)
     monkeypatch.setattr('harness.job_metadata_view.discover_sources', forbidden)
     monkeypatch.setattr('harness.job_readmodel.create_store', forbidden)
-    monkeypatch.setattr('harness.session.DurableState', forbidden)
+    monkeypatch.setattr('harness.session.open_durable_state', forbidden)
     from puppetmaster.store import SwarmStore
     for name in ('get_job', 'list_jobs', 'list_tasks', 'list_artifacts'):
         monkeypatch.setattr(SwarmStore, name, forbidden)

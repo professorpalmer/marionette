@@ -214,7 +214,7 @@ def test_actual_sustained_polls_no_body_constructor_discovery(host, monkeypatch)
     def forbidden(*a, **kw):
         pytest.fail('metadata poll exceeded its lane')
     monkeypatch.setattr(Session, 'state', forbidden)
-    monkeypatch.setattr('harness.session.DurableState', forbidden)
+    monkeypatch.setattr('harness.session.open_durable_state', forbidden)
     monkeypatch.setattr('harness.job_readmodel.create_store', forbidden)
     monkeypatch.setattr('harness.job_metadata_view.discover_sources', forbidden)
     from puppetmaster.store import SwarmStore

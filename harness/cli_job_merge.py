@@ -40,7 +40,11 @@ def is_marionette_host_scratch_dir(path: Any) -> bool:
         candidate = Path(raw).expanduser()
         name = candidate.name
         if name.startswith(HOST_SCRATCH_DIR_PREFIXES):
-            return True
+            from puppetmaster.state import projects_root
+
+            # The store of a user's project has the name of its folder, which can start the same.
+            if candidate.parent.resolve() != projects_root().resolve():
+                return True
         return (candidate / HOST_SCRATCH_MARKER_NAME).is_file()
     except Exception:
         return False
@@ -61,12 +65,29 @@ def mark_marionette_host_scratch(path: Any) -> None:
         pass
 
 
+_PROJECT_DIRS: dict[tuple, Path] = {}
+
+
 def _durable_workspace_state_dir(workspace_root: str = "") -> Optional[Path]:
-    """Resolve the durable per-workspace store without honoring process env."""
-    from puppetmaster.state import default_state_dir
+    """Resolve the durable per-workspace store without honoring process env.
+
+    Puppetmaster starts ``git`` for each answer, and the app asks many times a minute. An answer
+    stays until the nearest ``.git`` is in another place, and only when git found that same place.
+    """
+    from puppetmaster.state import app_state_root, default_state_dir, project_state_dir_for
 
     cwd = Path(workspace_root or os.getcwd())
-    return default_state_dir(cwd)
+    folder = cwd.resolve()
+    root = next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
+    key = (folder, root, app_state_root())
+    found = _PROJECT_DIRS.get(key)
+    if found is None:
+        found = default_state_dir(cwd)
+        if found == project_state_dir_for(root or folder):
+            if len(_PROJECT_DIRS) >= 256:
+                _PROJECT_DIRS.clear()
+            _PROJECT_DIRS[key] = found
+    return found
 
 
 def reset_merge_diag_for_tests() -> None:
@@ -137,16 +158,15 @@ def resolve_cli_state_dir(workspace_root: str = "") -> Optional[str]:
     never mutated.
     """
     try:
-        from puppetmaster.state import resolve_state_dir
+        from puppetmaster.state import resolve_state_dir, state_dir_from_env
 
         cwd = Path(workspace_root or os.getcwd())
         env_value = (os.environ.get("PUPPETMASTER_STATE_DIR") or "").strip()
-        if env_value and is_marionette_host_scratch_dir(env_value):
-            state_path = _durable_workspace_state_dir(str(cwd))
-        else:
+        state_path = None
+        if state_dir_from_env() and not is_marionette_host_scratch_dir(env_value):
             state_path = resolve_state_dir(cwd=cwd)
-            if is_marionette_host_scratch_dir(state_path):
-                state_path = _durable_workspace_state_dir(str(cwd))
+        if state_path is None or is_marionette_host_scratch_dir(state_path):
+            state_path = _durable_workspace_state_dir(str(cwd))
         if state_path is None:
             return None
         if is_marionette_host_scratch_dir(state_path):
@@ -179,22 +199,6 @@ _CROSS_PROJECT_MAX_AGE_S = 48 * 3600
 _CROSS_PROJECT_WALL_S = 1.5
 
 
-# The first read of a new store object writes the schema, which moves the time of the file: a
-# polled workspace then never gets old for the 48 hour limit. So a store stays open here until
-# another file stands in its place. A store holds no connection between two calls.
-_OPEN_STORES: dict[tuple, Any] = {}
-_OPEN_STORES_MAX = 64
-
-
-def _open_store_key(state_dir: str, busy_timeout_ms: int):
-    """None while there is no database file yet."""
-    try:
-        info = os.stat(os.path.join(state_dir, "state.sqlite3"))
-    except OSError:
-        return None
-    return (os.path.abspath(state_dir), int(busy_timeout_ms), info.st_dev, info.st_ino)
-
-
 def open_cli_durable_at(state_dir: str, *, busy_timeout_ms: int = 5000):
     """Open a DurableState for an explicit project state dir.
 
@@ -207,21 +211,9 @@ def open_cli_durable_at(state_dir: str, *, busy_timeout_ms: int = 5000):
     try:
         if is_marionette_host_scratch_dir(state_dir):
             return None
-        from harness.state import DurableState
+        from harness.state import open_durable_state
 
-        key = _open_store_key(state_dir, busy_timeout_ms)
-        durable = _OPEN_STORES.get(key) if key else None
-        if durable is not None:
-            return durable
-        durable = DurableState(state_dir)
-        store = durable.store
-        if hasattr(store, "busy_timeout_ms"):
-            store.busy_timeout_ms = int(busy_timeout_ms)
-        if key:
-            if len(_OPEN_STORES) >= _OPEN_STORES_MAX:
-                _OPEN_STORES.clear()
-            _OPEN_STORES[key] = durable
-        return durable
+        return open_durable_state(state_dir, busy_timeout_ms=int(busy_timeout_ms))
     except Exception as exc:
         _log_merge_failure("cli_job_merge.open_at", exc, msg=state_dir)
         return None
