@@ -1025,8 +1025,9 @@ def clear_session_pending_swarm_mandate(session: Any) -> None:
 
 def _norm_path(path: str) -> str:
     p = str(path or "").strip().replace("\\", "/")
-    while "//" in p:
-        p = p.replace("//", "/")
+    # "//server/share" is another machine, not the local folder "/server/share".
+    network = "/" if re.match(r"//[^/]", p) else ""
+    p = network + re.sub("/+", "/", p)
     # The case stays: Notes.md and notes.md are two files on Linux. Two spellings
     # of one file on macOS or Windows only cost one more read.
     if re.fullmatch(r"[A-Za-z]:/", p):
@@ -1285,8 +1286,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         # Each field with a value: a model can write its fields beside an empty inner object.
         for attr, val in vars(act).items():
             if val and attr not in ("kind", "arguments", "tool_call_id", "note"):
-                if attr in ("path", "url"):
-                    val = _norm_path(str(val))
+                if attr == "path":
+                    val = _norm_path(val)
                 payload[attr] = _norm_whitespace(val) if attr in ("query", "command", "goal") else val
 
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)

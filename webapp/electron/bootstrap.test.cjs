@@ -59,3 +59,23 @@ test("runAsync keeps the event loop free during child lifetime", async () => {
   await bootstrap.runAsync(process.execPath, ["-e", "setTimeout(() => {}, 250)"]);
   assert.equal(breathed, true);
 });
+
+test("the setup takes the newest Node of nvm, not the last in the alphabet", { skip: process.platform === "win32" }, () => {
+  const { hydratePath } = require("./bootstrap.cjs");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "mn-node-"));
+  const bin = (v) => path.join(home, ".nvm", "versions", "node", v, "bin");
+  for (const v of ["v9.11.2", "v20.11.0", "v20.9.0"]) {
+    fs.mkdirSync(bin(v), { recursive: true });
+    fs.writeFileSync(path.join(bin(v), "node"), "");
+  }
+  const old = { HOME: process.env.HOME, PATH: process.env.PATH };
+  try {
+    process.env.HOME = home;
+    hydratePath();
+    const found = process.env.PATH.split(path.delimiter).filter((p) => p.startsWith(home));
+    assert.deepEqual(found, [bin("v20.11.0")]);
+  } finally {
+    Object.assign(process.env, old);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

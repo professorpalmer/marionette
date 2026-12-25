@@ -197,3 +197,16 @@ def test_fields_beside_an_empty_inner_object_make_another_call():
     listing = from_wire("memory", {"action": "list", "args": {}}, tool_call_id="c")
     assert normalize_action_args("memory", add) == normalize_action_args("memory", again)
     assert normalize_action_args("memory", add) != normalize_action_args("memory", listing)
+
+
+@pytest.mark.parametrize("kind,first,second", [
+    ("web_fetch", "https://a.example/?next=https://x", "https://a.example/?next=https:/x"),
+    ("read_file", "//server/share/a.txt", "/server/share/a.txt"),
+    ("read_file", "\\\\server\\share\\a.txt", "\\server\\share\\a.txt"),
+])
+def test_two_addresses_with_other_slashes_are_two_calls(kind, first, second):
+    from harness.pilot_guards import normalize_action_args
+
+    field = "url" if kind == "web_fetch" else "path"
+    keys = {normalize_action_args(kind, PilotAction(kind=kind, **{field: text})) for text in (first, second)}
+    assert len(keys) == 2

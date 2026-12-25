@@ -351,8 +351,7 @@ function hydratePath() {
     try {
       const versions = fs.readdirSync(vm)
         .filter((v) => /^v?\d/.test(v))
-        .sort()
-        .reverse();
+        .sort((a, b) => b.replace(/^v/, "").localeCompare(a.replace(/^v/, ""), "en", { numeric: true }));
       for (const v of versions) {
         const bin = path.join(vm, v, process.platform === "win32" ? "" : "bin");
         if (fs.existsSync(path.join(bin, "node"))) { candidates.unshift(bin); break; }
@@ -595,6 +594,7 @@ module.exports = {
   usesDevelopmentCheckout,
   bootstrapTarget,
   isInstallComplete,
+  hydratePath,
   runBootstrap,
   venvPython,
   reinjectPortableTools,
