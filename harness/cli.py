@@ -16,7 +16,7 @@ import json
 import os
 import sys
 
-from .config import HarnessConfig
+from .config import HarnessConfig, chats_in_install_root
 from .session import Session
 
 
@@ -76,7 +76,7 @@ def _run_gui(argv) -> int:
         # config state_dir leaves app files in the existing durable/legacy home.
         # Do not create durable here merely to select it for the lease.
         configured_state = HarnessConfig.from_env().state_dir
-        state = str(durable if durable.is_dir() or not configured_state else root)
+        state = str(root if chats_in_install_root() else durable if durable.is_dir() or not configured_state else root)
     ownership = exclusive_startup(Path(state), Path(args.lifetime_receipt) if args.lifetime_receipt else None)
     try:
         with ownership:
