@@ -12,7 +12,7 @@ const READ = 2400;
  * (`thought_fold::sends_summary`).
  */
 export function sendsThoughtSummary(model: string | null | undefined): boolean {
-  return /(?:^|[:/])(?:claude|gemini|gpt-(?!oss)|codex|o\d)/i.test(model || "");
+  return /(?:^|[:/.])(?:claude|gemini|gpt-(?!oss)|codex|o\d)/i.test(model || "");
 }
 
 /** The first words of a finished thought, with no Markdown marks. */
