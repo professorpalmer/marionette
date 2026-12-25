@@ -7,6 +7,7 @@ allowlist. Stdlib only; never raises on the hot path.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional
 
 # Canonical vocabulary. ``tool_calls`` is the intermediate/tool-use close;
@@ -280,6 +281,17 @@ def _has_incomplete_tools(meta: Dict[str, Any], executable: List[Any]) -> bool:
     ])
 
 
+def names_http_status(text: str, *codes: int) -> bool:
+    """True when *text* has one of *codes* as a number of its own.
+
+    A random id such as ``job_4a9429c1`` and a value such as ``0.429`` do not count.
+    """
+    number = "|".join(str(code) for code in codes)
+    return re.search(
+        rf"(?:(?<![0-9a-z])|(?<=http))(?<![0-9][.,])(?:{number})(?![0-9a-z]|[.,][0-9])", text, re.IGNORECASE,
+    ) is not None
+
+
 def _looks_like_transport_error(error: str) -> bool:
     if not error:
         return False
@@ -294,12 +306,8 @@ def _looks_like_transport_error(error: str) -> bool:
         "urlopen",
         "ssl",
         "network",
-        "502",
-        "503",
-        "504",
-        "429",
     )
-    return any(n in lowered for n in needles)
+    return any(n in lowered for n in needles) or names_http_status(lowered, 429, 502, 503, 504)
 
 
 def _map_finish_reason(

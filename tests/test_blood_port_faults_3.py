@@ -1215,3 +1215,20 @@ def test_a_chat_that_moves_itself_keeps_the_clean_folder(monkeypatch, tmp_path, 
     assert session.config.repo == os.environ["HARNESS_REPO"] == clean
     done = next(e for e in events if e.kind == "action_result")
     assert done.data["workspace_root"] == clean and f"workspace_root={clean}" in session._history[-1]["content"]
+
+
+@pytest.mark.parametrize("text, named", [
+    ("HTTP 429: slow down", True), ("status=429", True), ("(429)", True), ("error_http_429", True),
+    ("HTTP429", True), ("got 429.", True), ("429", True), ("code:429,retry", True),
+    ("edit task produced no diff (job_4a9429c1 worker w1)", False), ("job 1429", False),
+    ("took 0.429 s", False), ("1,429 tokens", False), ("429.5 ms", False), ("4290", False), ("", False),
+])
+def test_a_status_number_inside_an_id_is_no_status(text, named):
+    from harness import edit_engines, terminal_cause
+
+    assert terminal_cause.names_http_status(text, 429) is named
+    code = edit_engines.classify_agentic_exception(RuntimeError(text))
+    assert (code == edit_engines.AGENTIC_PROVIDER_RATE_LIMITED) is named
+    assert (edit_engines._failure_http_hints(RuntimeError(text))[0] == 429) is named
+    if "http " not in text.lower():
+        assert terminal_cause._looks_like_transport_error(text) is named

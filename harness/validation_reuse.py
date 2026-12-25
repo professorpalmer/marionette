@@ -39,6 +39,7 @@ from .local_job_artifacts import (
     is_read_only_job_role,
 )
 from .pilot_guards import normalize_objective_key
+from .terminal_cause import names_http_status
 
 REUSE_STATUSES = frozenset({"fresh", "reused", "partial", "invalidated"})
 GATE_OUTCOMES = frozenset({"reuse", "narrow_verify", "full_swarm"})
@@ -649,7 +650,7 @@ def _job_adapter_is_demo(job: Mapping[str, Any]) -> bool:
 def _job_has_auth_failure(job: Mapping[str, Any]) -> bool:
     for key in ("auth_failure", "reuse_reason", "summary"):
         text = str(job.get(key) or "").lower()
-        if "auth" in text and ("fail" in text or "401" in text or "403" in text):
+        if "auth" in text and ("fail" in text or names_http_status(text, 401, 403)):
             return True
     for art in job.get("artifacts") or []:
         if not isinstance(art, dict):

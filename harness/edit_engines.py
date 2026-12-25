@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from harness.diag import note as _diag
 from harness.git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, git_spawn_env
+from harness.terminal_cause import names_http_status
 
 if TYPE_CHECKING:
     from harness.config import HarnessConfig
@@ -67,7 +68,6 @@ _FALLBACK_REASONS = (
     WORKTREE_CREATE_FAILED,
 )
 _RATE_LIMIT_MARKERS = (
-    "429",
     "retry-after",
     "rate limit",
     "rate_limit",
@@ -445,7 +445,7 @@ def classify_agentic_exception(
     if snapshot:
         parts.append(str(snapshot.get("reason") or ""))
     text = " ".join(parts).lower()
-    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+    if names_http_status(text, 429) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return AGENTIC_PROVIDER_RATE_LIMITED
     if any(marker in text for marker in _TIMEOUT_MARKERS):
         return AGENTIC_TIMEOUT
@@ -490,7 +490,7 @@ def _failure_http_hints(exc: BaseException) -> tuple:
                 or ""
             )
     text = _redact_text(str(exc))
-    if http_status is None and "429" in text:
+    if http_status is None and names_http_status(text, 429):
         http_status = 429
     if not retry_after:
         lowered = text.lower()
