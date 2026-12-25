@@ -1280,3 +1280,27 @@ def test_the_doctor_bundle_has_the_sessions_and_each_log(monkeypatch, tmp_path, 
     assert [row["id"] for row in diag_bundle.collect_session_rows()] == ["s1"]
     assert diag_bundle.collect_recent_logs() == {
         "electron.log": "from the window", "codegraph-index.log": "from the index", "diagnostics.log": "from the backend"}
+
+
+@pytest.mark.parametrize("failure, expected", [
+    ("http_status:429", "agentic_provider_rate_limited"), ("timeout", "agentic_timeout"),
+    ("http_status:500", "agentic_orchestrator_failed"), ("", "agentic_orchestrator_failed"),
+])
+def test_the_failure_of_the_worker_names_the_cause(failure, expected):
+    from harness.edit_engines import classify_agentic_exception
+
+    stopped = RuntimeError("swarm exited with incomplete tasks")
+    assert classify_agentic_exception(stopped, {"worker_failure": failure}) == expected
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("author metadata missing, 2 tests fail", False), ("the authority check failed", False),
+    ("co-authored file failed", False), ("auth failure", True), ("oauth token failed", True),
+    ("not_authenticated: failed", True), ("Unauthorized, failed", True), ("authorization failed", True),
+    ("auth_error failed", True), ("unauthenticated, failed", True), ("authorisation failed", True),
+])
+def test_an_author_is_no_sign_in(text, expected):
+    from harness.validation_reuse import _job_has_auth_failure
+
+    assert _job_has_auth_failure({"summary": text}) is expected
+    assert _job_has_auth_failure({"artifacts": [{"failure": text}]}) is expected

@@ -441,9 +441,8 @@ def classify_agentic_exception(
         )
     ):
         return AGENTIC_NO_DIFF
-    parts = [_redact_text(str(exc))]
-    if snapshot:
-        parts.append(str(snapshot.get("reason") or ""))
+    # The exception often says only "incomplete tasks"; the worker has the cause.
+    parts = [_redact_text(str(exc)), snapshot_reason, worker_failure]
     text = " ".join(parts).lower()
     if names_http_status(text, 429) or any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return AGENTIC_PROVIDER_RATE_LIMITED

@@ -647,17 +647,21 @@ def _job_adapter_is_demo(job: Mapping[str, Any]) -> bool:
     return False
 
 
+# "author" and "authority" have nothing to do with a sign-in.
+_AUTH_WORD = re.compile(r"(?<![a-z])(?:un|re|o)?auth(?![a-z])|authenti|authori[sz](?!ing)")
+
+
 def _job_has_auth_failure(job: Mapping[str, Any]) -> bool:
     for key in ("auth_failure", "reuse_reason", "summary"):
         text = str(job.get(key) or "").lower()
-        if "auth" in text and ("fail" in text or names_http_status(text, 401, 403)):
+        if _AUTH_WORD.search(text) and ("fail" in text or names_http_status(text, 401, 403)):
             return True
     for art in job.get("artifacts") or []:
         if not isinstance(art, dict):
             continue
         failure = str(art.get("failure") or "").lower()
         headline = str(art.get("headline") or "").lower()
-        if "auth" in failure or "http_status:401" in failure or "http_status:403" in failure:
+        if _AUTH_WORD.search(failure) or "http_status:401" in failure or "http_status:403" in failure:
             return True
         if "auth failure" in headline or "unauthorized" in headline:
             return True
