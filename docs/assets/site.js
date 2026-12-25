@@ -50,9 +50,9 @@
     linux: 'AppImage for x86_64. Also for <a href="' + RELEASES + '">macOS and Windows</a>.'
   };
   var hrefs = {
-    mac: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.754-universal.dmg"),
-    win: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.754-Setup.exe"),
-    linux: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.754.AppImage")
+    mac: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.755-universal.dmg"),
+    win: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.755-Setup.exe"),
+    linux: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.755.AppImage")
   };
   function paintDownloads() {
     ["dl1", "dl2"].forEach(function (id) {
