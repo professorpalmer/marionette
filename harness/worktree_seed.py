@@ -36,6 +36,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
+from harness.git_spawn import run_git
 from harness.implement_guards import extract_goal_paths, resolve_repo_file
 from harness.paths import path_within
 
@@ -256,13 +257,13 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
         paths = [rel for rel in paths if rel not in ignored]
         if not paths:
             return 0
-        subprocess.run(
+        run_git(
             ["git", "--literal-pathspecs", "-C", wt_path, "add",
              "--pathspec-from-file=-", "--pathspec-file-nul"],
             input="\0".join(paths), capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=120, check=True,
         )
-        staged = subprocess.run(
+        staged = run_git(
             ["git", "-C", wt_path, "diff", "--cached", "--name-only"],
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=15, check=True,
@@ -279,7 +280,7 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
         env["GIT_COMMITTER_EMAIL"] = "seed@marionette.local"
         # Avoid interactive hooks / identity prompts in worker worktrees.
         env.setdefault("GIT_TERMINAL_PROMPT", "0")
-        commit = subprocess.run(
+        commit = run_git(
             [
                 "git", "-C", wt_path, "commit",
                 "-m", "marionette: seed baseline (not a worker edit)",
@@ -300,7 +301,7 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
 
 def _ignored_paths(wt_path: str, paths: list[str]) -> list[str]:
     """Paths git would refuse to stage because a .gitignore excludes them."""
-    probe = subprocess.run(
+    probe = run_git(
         ["git", "-C", wt_path, "check-ignore", "-z", "--stdin"],
         input="\0".join(paths) + "\0", capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=60,
@@ -387,7 +388,7 @@ def _list_git_status_porcelain_paths(repo: str) -> list[str]:
 
     def git(*args: str) -> Optional[str]:
         # Bytes: text mode turns a carriage return in a name into a newline.
-        p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=30)
+        p = run_git(["git", "-C", repo, *args], capture_output=True, timeout=30)
         return p.stdout.decode("utf-8", "replace") if p.returncode == 0 else None
 
     try:

@@ -4575,12 +4575,12 @@ class ConversationalSession(
         # apply, and Windows text mode would rewrite \n as \r\n.
         diff_bytes = diff_text.encode("utf-8")
 
-        from .git_spawn import git_extra_args
+        from .git_spawn import git_extra_args, run_git
 
         git = ["git", *git_extra_args()]  # Without the programs that the settings of the project name.
 
         def _git_apply(*flags: str, index: str = "") -> subprocess.CompletedProcess:
-            done = subprocess.run(
+            done = run_git(
                 [*git, "apply", *flags],
                 cwd=repo_root,
                 env={**os.environ, "GIT_INDEX_FILE": index} if index else None,
@@ -4708,14 +4708,13 @@ class ConversationalSession(
                 # merges only into a file that is the same in the index, times included.
                 with tempfile.TemporaryDirectory(prefix="pmh-index-") as scratch:
                     index = os.path.join(scratch, "index")
-                    real = subprocess.run([*git, "rev-parse", "--git-path", "index"], cwd=repo_root,
-                                          stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").rstrip("\r\n")
+                    real = run_git([*git, "rev-parse", "--git-path", "index"], cwd=repo_root,
+                                   capture_output=True, check=True).stdout.decode("utf-8").rstrip("\r\n")
                     if os.path.exists(os.path.join(repo_root, real)):
                         shutil.copy2(os.path.join(repo_root, real), index)
                     for rel_path in changed_paths(diff_text):
-                        subprocess.run([*git, "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
-                                       env={**os.environ, "GIT_INDEX_FILE": index},
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        run_git([*git, "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
+                                env={**os.environ, "GIT_INDEX_FILE": index}, capture_output=True)
                     three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
                     _keep_private()

@@ -13,7 +13,7 @@ from typing import Optional
 from .paths import path_within
 from .secure_files import restrict_to_owner
 from .diag import note as _diag
-from .git_spawn import git_extra_args, git_spawn_env
+from .git_spawn import git_extra_args, git_spawn_env, run_git
 
 logger = logging.getLogger("pmharness.worktrees")
 
@@ -164,7 +164,7 @@ def clear_managed_process_registry_for_tests() -> None:
 def _git(repo: str, *args: str, timeout: int = 15) -> tuple[int, str, str]:
     if not repo:
         return 1, "", "No repository configured"
-    p = subprocess.run(
+    p = run_git(
         ["git", "-C", repo, *git_extra_args(), *args],
         capture_output=True,
         text=True,
@@ -259,9 +259,6 @@ def _safe_branch_name(branch: str) -> str:
     safe = re.sub(r'[^a-zA-Z0-9_\-]', '_', branch)
     return safe.strip('._-')
 
-_HALF_MADE_ENTRY = re.compile(r"failed to read \S*worktrees\S*commondir")
-
-
 def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str] = None) -> dict:
     if not _is_repo(repo):
         raise RuntimeError("No git repository configured or invalid repository")
@@ -290,19 +287,14 @@ def add_worktree(repo: str, branch: str, base: str = "HEAD", path: Optional[str]
     if not _is_confined(path, managed_dir):
         raise ValueError("Path traversal detected or path outside managed directory")
             
-    for pause in (0.05, 0.1, 0.2, 0.4, 0.8, None):
-        # Checked each time: a try that failed can have made the branch.
-        if _branch_exists(repo, branch):
-            args = ["worktree", "add", path, branch]
-        else:
-            args = ["worktree", "add", "-b", branch, path, base]
-        rc, out, err = _git(repo, *args)
-        if rc == 0:
-            break
-        # git also reads the entries of the other worktrees, and fails on one that another git makes at this moment.
-        if pause is None or not _HALF_MADE_ENTRY.search(err or ""):
-            raise RuntimeError(err or out)
-        time.sleep(pause)
+    had_branch = _branch_exists(repo, branch)
+    args = ["worktree", "add", path, branch] if had_branch else ["worktree", "add", "-b", branch, path, base]
+    rc, out, err = _git(repo, *args)
+    if rc != 0 and not had_branch and _branch_exists(repo, branch):
+        # The try that met another git call made the branch, so the next one could not make it again.
+        rc, out, err = _git(repo, "worktree", "add", path, branch)
+    if rc != 0:
+        raise RuntimeError(err or out)
 
     try:
         cleanup_old_worktrees(

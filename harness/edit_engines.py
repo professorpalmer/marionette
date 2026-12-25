@@ -33,7 +33,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from harness.diag import note as _diag
-from harness.git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, git_spawn_env
+from harness.git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, git_spawn_env, run_git
 from harness.terminal_cause import names_http_status
 
 if TYPE_CHECKING:
@@ -581,9 +581,11 @@ def _apply_cleanup_provenance(
     wr.cleanup_stage = ",".join(stages)
     wr.cleanup_error = "; ".join(parts)
     extra = "Cleanup also failed: " + wr.cleanup_error
-    if not wr.error:
+    if wr.ok:
+        # A folder that stays behind is no reason to throw good work away.
+        extra = "The work is complete. Its private copy was not removed: " + wr.cleanup_error
+    elif not wr.error:
         wr.error = WORKER_CLEANUP_FAILED
-        wr.ok = False
         extra = "Worker cleanup failed: " + wr.cleanup_error
     if wr.summary:
         wr.summary = (wr.summary + "\n" + extra).strip()
@@ -718,7 +720,7 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
         _raise_git_failed(wt_path, reset_args, rc_reset, err_reset, out_reset)
 
     diff_args = ("diff", "--cached", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")
-    p_diff = subprocess.run(
+    p_diff = run_git(
         ["git", "-C", wt_path, *git_extra_args(), *diff_args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
         env=git_spawn_env(),
@@ -730,7 +732,7 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
     patch = p_diff.stdout
 
     name_args = ("diff", "--cached", "--name-only", base, "--")
-    p_files = subprocess.run(
+    p_files = run_git(
         ["git", "-C", wt_path, *git_extra_args(), *name_args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         env=git_spawn_env(),

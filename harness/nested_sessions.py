@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 from .display_rows import now_ms
+from .git_spawn import run_git
 
 NEST_STATUSES = ("working", "done", "failed", "stopped")
 REPORT_CHARS = 400
@@ -1105,7 +1106,7 @@ def deliver_when_ready(session_id: str, get_runner: Callable[[str], Any]) -> Non
 def lock_worktree(path: str, reason: str) -> None:
     """Keep worktree cleanup away from a child's tree."""
     try:
-        subprocess.run(["git", "-C", path, "worktree", "lock", "--reason", reason, path],
+        run_git(["git", "-C", path, "worktree", "lock", "--reason", reason, path],
                        capture_output=True, text=True, timeout=10)
     except Exception:
         pass
@@ -1113,7 +1114,7 @@ def lock_worktree(path: str, reason: str) -> None:
 
 def _git_out(cwd: str, *args: str) -> tuple:
     try:
-        proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30)
+        proc = run_git(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30)
     except Exception as exc:
         return 1, "", str(exc)
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
