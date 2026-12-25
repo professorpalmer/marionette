@@ -4574,6 +4574,8 @@ class ConversationalSession(
         # The diff goes to git on stdin as bytes: no temp file can outlive the
         # apply, and Windows text mode would rewrite \n as \r\n.
         diff_bytes = diff_text.encode("utf-8")
+        if not diff_bytes.endswith(b"\n"):
+            diff_bytes += b"\n"  # git calls a complete patch corrupt without it.
 
         from .git_spawn import git_extra_args, run_git
 

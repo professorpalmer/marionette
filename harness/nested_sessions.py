@@ -1117,7 +1117,7 @@ def _git_out(cwd: str, *args: str) -> tuple:
         proc = run_git(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30)
     except Exception as exc:
         return 1, "", str(exc)
-    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    return proc.returncode, proc.stdout.rstrip("\n"), proc.stderr.strip()  # A folder name can end in a space.
 
 
 def branch_state(root: str, worktree: str, branch: str) -> dict:

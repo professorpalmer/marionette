@@ -242,8 +242,8 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
     paths = []
     seen: set[str] = set()
     for rel in seeded or []:
-        r = str(rel or "").replace("\\", "/").strip()
-        if not r or r in seen:
+        r = str(rel or "").replace(os.sep, "/")
+        if not r.strip() or r in seen:
             continue
         seen.add(r)
         paths.append(r)
@@ -260,8 +260,7 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
         run_git(
             ["git", "--literal-pathspecs", "-C", wt_path, "add",
              "--pathspec-from-file=-", "--pathspec-file-nul"],
-            input="\0".join(paths), capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=120, check=True,
+            input="\0".join(paths).encode("utf-8", "replace"), capture_output=True, timeout=120, check=True,
         )
         staged = run_git(
             ["git", "-C", wt_path, "diff", "--cached", "--name-only"],
@@ -303,14 +302,13 @@ def _ignored_paths(wt_path: str, paths: list[str]) -> list[str]:
     """Paths git would refuse to stage because a .gitignore excludes them."""
     probe = run_git(
         ["git", "-C", wt_path, "check-ignore", "-z", "--stdin"],
-        input="\0".join(paths) + "\0", capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=60,
+        input=("\0".join(paths) + "\0").encode("utf-8", "replace"), capture_output=True, timeout=60,
     )
     # 0: some ignored, 1: none ignored, anything else is a real failure.
     if probe.returncode not in (0, 1):
         raise RuntimeError(
-            f"seed baseline ignore check failed (exit {probe.returncode}): {probe.stderr}")
-    return [p for p in (probe.stdout or "").split("\0") if p]
+            f"seed baseline ignore check failed (exit {probe.returncode}): {probe.stderr!r}")
+    return [p for p in probe.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
 def goal_match_tokens(goal: str) -> set[str]:

@@ -712,36 +712,42 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
 
     reset_specs: list[str] = []
     for spec in _ARTIFACT_PATHSPECS:
-        reset_specs.append(f":(glob){spec}")
         reset_specs.append(f":(glob)**/{spec}")
+        reset_specs.append(f":(glob)**/{spec}/**")
     reset_args = ("reset", "-q", base, "--") + tuple(reset_specs)
     rc_reset, out_reset, err_reset = _git(wt_path, *reset_args)
     if rc_reset != 0:
         _raise_git_failed(wt_path, reset_args, rc_reset, err_reset, out_reset)
+    # A project can keep a node_modules folder on purpose. An edit in it is work, not an artifact.
+    kept = ("--", ":(glob)**/node_modules/**")
+    if _git(wt_path, "ls-files", "-m", *kept)[1]:
+        rc_kept, out_kept, err_kept = _git(wt_path, "add", "-u", *kept)
+        if rc_kept != 0:
+            _raise_git_failed(wt_path, ("add", "-u", *kept), rc_kept, err_kept, out_kept)
 
     diff_args = ("diff", "--cached", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")
     p_diff = run_git(
         ["git", "-C", wt_path, *git_extra_args(), *diff_args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-        env=git_spawn_env(),
+        capture_output=True, timeout=30, env=git_spawn_env(),
     )
+    # Bytes: text mode turns the line ends of a CRLF file into LF, and the patch does not fit the file.
+    patch = p_diff.stdout.decode("utf-8", "replace")
     if p_diff.returncode != 0:
         _raise_git_failed(
-            wt_path, diff_args, p_diff.returncode, p_diff.stderr, p_diff.stdout,
+            wt_path, diff_args, p_diff.returncode, p_diff.stderr.decode("utf-8", "replace"), patch,
         )
-    patch = p_diff.stdout
 
-    name_args = ("diff", "--cached", "--name-only", base, "--")
+    name_args = ("diff", "--cached", "--name-only", "-z", base, "--")
     p_files = run_git(
         ["git", "-C", wt_path, *git_extra_args(), *name_args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-        env=git_spawn_env(),
+        capture_output=True, timeout=15, env=git_spawn_env(),
     )
+    names = p_files.stdout.decode("utf-8", "replace")
     if p_files.returncode != 0:
         _raise_git_failed(
-            wt_path, name_args, p_files.returncode, p_files.stderr, p_files.stdout,
+            wt_path, name_args, p_files.returncode, p_files.stderr.decode("utf-8", "replace"), names,
         )
-    files_changed = [ln.strip() for ln in p_files.stdout.splitlines() if ln.strip()]
+    files_changed = [name for name in names.split("\0") if name]
     return patch, files_changed
 
 

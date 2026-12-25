@@ -752,7 +752,7 @@ def test_finalize_worktree_patch_name_only_failure_does_not_return_empty(monkeyp
                 if isinstance(cmd, (list, tuple)) and "--name-only" in cmd:
                     return type(
                         "P", (),
-                        {"returncode": 1, "stdout": "", "stderr": "name-only boom"},
+                        {"returncode": 1, "stdout": b"", "stderr": b"name-only boom"},
                     )()
                 return real_run(cmd, *a, **k)
 
