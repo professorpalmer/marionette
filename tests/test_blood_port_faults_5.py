@@ -173,7 +173,7 @@ def test_a_merge_goes_into_the_file_as_it_is_now(repo, tmp_path, before):
     elif before == "touch":
         os.utime(repo / "a.txt", (1, 1))
     else:  # A worker or the user changed the file, and nobody staged it.
-        (repo / "a.txt").write_text((repo / "a.txt").read_text().replace("\n18\n", "\neighteen\n"))
+        (repo / "a.txt").write_bytes((repo / "a.txt").read_bytes().replace(b"\n18\n", b"\neighteen\n"))
     applied, _files, message = _apply(repo, tmp_path, good)
     assert applied, message
     text = (repo / "a.txt").read_text()
