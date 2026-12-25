@@ -86,3 +86,28 @@ def test_a_project_folder_that_ends_in_a_space(repo, tmp_path):
     odd = tmp_path / "app "
     repo.rename(odd)
     assert nested_sessions._git_out(str(odd), "rev-parse", "--show-toplevel")[1].endswith("app ")
+
+
+def test_a_new_empty_file_does_not_claim_the_place_of_another(repo, tmp_path):
+    patch, _files = _worker(repo, {"pkg/__init__.py": b"", "pkg/a.py": b"a = 1\n"})
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "__init__.py").write_bytes(b"mine\n")
+    applied, _files, message = _apply(repo, tmp_path, patch)
+    assert not applied and "pkg/__init__.py already exists" in message
+    assert (repo / "pkg" / "__init__.py").read_bytes() == b"mine\n" and not (repo / "pkg" / "a.py").exists()
+    (repo / "pkg" / "__init__.py").write_bytes(b"")
+    applied, _files, message = _apply(repo, tmp_path, patch)
+    assert applied, message
+    assert (repo / "pkg" / "a.py").read_bytes() == b"a = 1\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="A link needs special rights there")
+def test_a_seeded_file_in_a_linked_folder(repo, tmp_path):
+    (repo / "real").mkdir()
+    (repo / "real" / "a.txt").write_bytes(b"x\n")
+    (repo / "link").symlink_to("real")
+    (repo / "out").symlink_to(tmp_path)
+    (tmp_path / "secret.txt").write_bytes(b"x\n")
+    (repo / "b.txt").write_bytes(b"x\n")
+    assert worktree_seed.commit_seed_baseline(str(repo), ["link/a.txt", "out/secret.txt", "b.txt", "link", "out"]) == 4
+    assert _git(repo, "status", "--porcelain") == ""

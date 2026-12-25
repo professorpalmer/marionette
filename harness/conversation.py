@@ -4553,7 +4553,7 @@ class ConversationalSession(
             self._last_checkpoint_id = None
             return False, [], "no patch to apply"
 
-        from .diffreview import changed_paths, open_mode_changes, path_sources
+        from .diffreview import changed_paths, new_empty_files, open_mode_changes, path_sources
 
         # The patch itself says what it changes: a worker can leave out `files`.
         files = payload.get("files") or changed_paths(diff_text)
@@ -4703,6 +4703,12 @@ class ConversationalSession(
                     except OSError as read_err:  # With no copy of the file, a merge can lose its text.
                         self._last_checkpoint_id = checkpoint_id
                         return False, files, f"patch did not apply cleanly: cannot read {rel_path}: {read_err.strerror}"
+
+                # git reports a merge, and does nothing, for a new empty file where a file is.
+                for rel_path in new_empty_files(diff_text):
+                    if pre_apply_bytes.get(rel_path) or rel_path in pre_apply_links:
+                        self._last_checkpoint_id = checkpoint_id
+                        return False, files, f"patch did not apply cleanly: {rel_path} already exists and is not empty"
 
                 # The merge also writes to the git index, and a conflict stays there
                 # ("UU a.txt"): the next patch for the file then fails. So it runs on

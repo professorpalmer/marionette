@@ -261,6 +261,14 @@ def path_sources(diff_text: str) -> dict[str, str]:
     return found
 
 
+def new_empty_files(diff_text: str) -> list[str]:
+    """Each file that the patch makes with no text in it."""
+    empty = ("e69de29", "473a0f4")  # The id of an empty file in a SHA-1 and a SHA-256 repository.
+    return [path for file in parse_unified_diff(diff_text)
+            if _header_value(file, "new file mode ") and _header_value(file, "index ").split("..")[-1].startswith(empty)
+            for path in changed_paths("".join(file["headers"]))]
+
+
 def open_mode_changes(diff_text: str, root: str) -> dict[str, int]:
     """Each file in *root* that the patch makes executable, or not, and that is not so yet, with its new mode."""
     found: dict[str, int] = {}

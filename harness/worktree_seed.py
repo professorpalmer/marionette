@@ -243,7 +243,14 @@ def commit_seed_baseline(wt_path: str, seeded: Iterable[str]) -> int:
     seen: set[str] = set()
     for rel in seeded or []:
         r = str(rel or "").replace(os.sep, "/")
-        if not r.strip() or r in seen:
+        if not r.strip():
+            continue
+        # git names a file by its real folder, and refuses a name that goes through a linked one.
+        folder = os.path.realpath(os.path.join(wt_path, os.path.dirname(r)))
+        if not path_within(folder, os.path.realpath(wt_path), allow_equal=True):
+            continue
+        r = os.path.relpath(os.path.join(folder, os.path.basename(r)), os.path.realpath(wt_path)).replace(os.sep, "/")
+        if r in seen:
             continue
         seen.add(r)
         paths.append(r)
