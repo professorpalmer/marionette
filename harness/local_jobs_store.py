@@ -45,6 +45,11 @@ HISTORY_CAP = 200
 COMMAND_RECEIPT_CAP = 500
 
 
+def _parse(text: str) -> object:
+    """NaN and Infinity are not JSON: one of them made the reply of the job panel unreadable."""
+    return json.loads(text, parse_constant=lambda _name: None)
+
+
 def _is_row(row: object) -> bool:
     return isinstance(row, dict) and isinstance(row.get("id"), str) and bool(row["id"])
 
@@ -102,6 +107,12 @@ def _repair_shape(row: dict) -> bool:
         if row.get(field) is not None and type(row[field]) not in (int, float):
             row[field] = None
             changed = True
+    if row.get("session_id") is not None and not isinstance(row["session_id"], str):
+        row["session_id"] = ""
+        changed = True
+    if row.get("canonical") is not None and not isinstance(row["canonical"], dict):
+        row["canonical"] = None
+        changed = True
     if not isinstance(row.get("status", ""), str):
         row["status"] = "unknown"
         changed = True
@@ -193,7 +204,7 @@ class LocalJobsStore:
             return
         try:
             with open(self.path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                data = _parse(f.read())
         except Exception:
             self.status = "corrupt"
             return
@@ -210,7 +221,7 @@ class LocalJobsStore:
                     codec = seal.codec_for(sid)
                     if codec is None:
                         raise seal.SealError("sealed partition for a session with no seal")
-                    opened = json.loads("[" + codec.open_text(_SEALED_PURPOSE, row[_SEALED_FIELD]) + "]")
+                    opened = _parse("[" + codec.open_text(_SEALED_PURPOSE, row[_SEALED_FIELD]) + "]")
                 except (seal.SealLocked, seal.SealError, ValueError):
                     self._locked[sid] = row
                     continue

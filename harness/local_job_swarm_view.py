@@ -8,6 +8,7 @@ the merge boundary in ``harness.api.jobs.get_swarm_live`` so SwarmPane sees the
 same job/event/artifact vocabulary as durable store jobs.
 """
 
+import math
 from typing import Any, Iterable, Optional
 
 from harness.job_scoping import ACCOUNTING_SCOPE_MARIONETTE
@@ -25,15 +26,16 @@ _NONTERMINAL_TASK_STATUSES = frozenset({
 
 def _as_float(value: Any, default: float = 0.0) -> float:
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return number if math.isfinite(number) else default  # NaN and Infinity are not JSON
 
 
 def _as_int(value: Any, default: int = 0) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

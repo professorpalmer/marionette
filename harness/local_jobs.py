@@ -2749,7 +2749,7 @@ class LocalJobsMixin:
                         task['status'] = terminal
                     local['actions'] = self._settle_post_terminal_actions(local.get('actions', []), terminal)
                     self._persist_local_jobs_locked()
-            except (OSError, ValueError, KeyError, AttributeError):
+            except (OSError, ValueError, KeyError, AttributeError, TypeError):
                 # A failed identity or snapshot read cannot authorize a terminal transition.
                 continue
 
