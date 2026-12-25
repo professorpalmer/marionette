@@ -262,18 +262,18 @@ def test_a_native_call_with_a_wrong_type_does_not_end_the_turn(make, name, args,
         assert "not a visible tool" not in answers["c1"]
 
 
-@pytest.mark.parametrize("action", [
-    {"kind": "relocate_session", "workspace_root": 5},
-    {"kind": "session_bank", "limit": INF},
-    {"kind": "search_tools", "activate": 5},
-    {"kind": "search_files", "query": "a", "max_results": INF},
+@pytest.mark.parametrize("action, answer", [
+    ({"kind": "relocate_session", "workspace_root": 5}, "not an existing directory"),
+    ({"kind": "session_bank", "limit": INF}, "session_bank"),
+    ({"kind": "search_tools", "activate": 5}, "search_tools"),
+    ({"kind": "search_files", "query": "a", "max_results": INF}, "search_files"),
 ])
-def test_an_envelope_call_with_a_wrong_type_does_not_end_the_turn(make, action):
+def test_an_envelope_call_with_a_wrong_type_does_not_end_the_turn(make, action, answer):
     session = make(json.dumps({"say": "", "actions": [action]}))
     events = list(session.send("go"))
     assert events[-1].kind == "assistant_done"
     assert len(session.pilot.requests) == 2
-    assert action["kind"] in session.pilot.requests[1][-1]["content"]
+    assert answer in session.pilot.requests[1][-1]["content"]
 
 
 def test_a_model_that_repeats_a_call_with_a_wrong_type_is_stopped(make):
