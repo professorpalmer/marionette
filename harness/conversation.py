@@ -4694,20 +4694,21 @@ class ConversationalSession(
 
                 # The merge also writes to the git index, and a conflict stays there
                 # ("UU a.txt"): the next patch for the file then fails. So it runs on
-                # a copy of the index, and the files are added after a success.
+                # a copy of the index. The copy gets the files as they are now: git
+                # merges only into a file that is the same in the index, times included.
                 with tempfile.TemporaryDirectory(prefix="pmh-index-") as scratch:
                     index = os.path.join(scratch, "index")
                     real = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=repo_root,
                                           stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").rstrip("\r\n")
                     if os.path.exists(os.path.join(repo_root, real)):
                         shutil.copy2(os.path.join(repo_root, real), index)
+                    for rel_path in changed_paths(diff_text):
+                        subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", rel_path], cwd=repo_root,
+                                       env={**os.environ, "GIT_INDEX_FILE": index},
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     three_way_p = _git_apply("--3way", index=index)
                 if three_way_p.returncode == 0:
                     _keep_private()
-                    # With no path at all, `git add -A` takes the whole project.
-                    for rel_path in changed_paths(diff_text):
-                        subprocess.run(["git", "--literal-pathspecs", "add", "-A", "-f", "--", rel_path],
-                                       cwd=repo_root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     self._last_checkpoint_id = checkpoint_id
                     _record_patch_agent_writes()
                     return True, files, "applied with 3way merge"

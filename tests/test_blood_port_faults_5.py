@@ -62,7 +62,7 @@ def test_a_patch_with_a_conflict_leaves_the_git_index_as_it_was(repo, tmp_path):
 
 
 @pytest.mark.parametrize("named", [{"files": ["a.txt"]}, {}])
-def test_a_merged_patch_is_in_the_file_and_in_the_index(repo, tmp_path, named):
+def test_a_merged_patch_is_in_the_file_and_not_in_the_index(repo, tmp_path, named):
     diff = _patch(repo, "10\n", "ten\n")
     _commit(repo, (repo / "a.txt").read_text().replace("8\n", "eight\n", 1))
     (repo / "mine.txt").write_text("not part of the patch")
@@ -70,7 +70,7 @@ def test_a_merged_patch_is_in_the_file_and_in_the_index(repo, tmp_path, named):
     applied, files, message = _apply(repo, tmp_path, diff, **named)
     assert applied and "3way" in message and files == ["a.txt"]
     assert "\neight\n9\nten\n" in (repo / "a.txt").read_text()
-    assert _git(repo, "status", "--porcelain") == "M  a.txt\n?? mine.txt\n"
+    assert _git(repo, "status", "--porcelain") == " M a.txt\n?? mine.txt\n"  # As a patch that fits.
 
 
 def test_the_words_of_the_parser_are_not_in_the_key_of_a_call():
@@ -161,3 +161,21 @@ def test_a_private_file_with_a_new_name_stays_private(repo, tmp_path):
     applied, _files, message = _apply(repo, tmp_path, diff)
     assert applied and not (repo / "a.txt").exists(), message
     assert (repo / "b.txt").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("before", ["conflict", "touch", "edit"])
+def test_a_merge_goes_into_the_file_as_it_is_now(repo, tmp_path, before):
+    """git compares the times in its index, so the file of a refused patch did not match it."""
+    good, bad = _patch(repo, "12\n", "twelve\n"), _patch(repo, "9\n", "nine\n")
+    _commit(repo, (repo / "a.txt").read_text().replace("\n9\n", "\nNINE\n"))
+    if before == "conflict":
+        assert not _apply(repo, tmp_path, bad)[0]
+    elif before == "touch":
+        os.utime(repo / "a.txt", (1, 1))
+    else:  # A worker or the user changed the file, and nobody staged it.
+        (repo / "a.txt").write_text((repo / "a.txt").read_text().replace("\n18\n", "\neighteen\n"))
+    applied, _files, message = _apply(repo, tmp_path, good)
+    assert applied, message
+    text = (repo / "a.txt").read_text()
+    assert "\nNINE\n" in text and "\ntwelve\n" in text and ("\neighteen\n" in text) == (before == "edit")
+    assert _git(repo, "diff", "--cached") == ""
