@@ -451,3 +451,31 @@ def test_clean_exit_stops_the_spawned_backend(isolated_state, monkeypatch):
         for proc in spawned:
             if proc.poll() is None:
                 proc.kill()
+
+
+@pytest.mark.parametrize("base, host", [
+    ("http://127.0.0.1:8123", "127.0.0.1"), ("http://localhost:8123/", "127.0.0.1"), ("http://[::1]:8123", "::1"),
+])
+def test_a_first_setup_keeps_the_configured_address(isolated_state, monkeypatch, base, host):
+    """The file named port 8000 while the server started at the configured port."""
+    home, _ = isolated_state
+    backend = _fake_backend(str(home), env_body="") or os.path.join(str(home), "backend")
+    monkeypatch.delenv("MARIONETTE_NO_WIKI", raising=False)
+    wiki_config.set_wiki_config(api_base=base, owner_token="")
+    log, spawned = open(os.devnull, "ab"), []
+    wiki_backend._provision_wiki(log)
+    assert wiki_config.get_wiki_config()["api_base"].rstrip("/") == base.rstrip("/")
+    with open(os.path.join(backend, ".env"), encoding="utf-8") as f:
+        assert ":8123" in next(line for line in f if line.startswith("PUBLIC_BASE_URL="))
+
+    def spawn(cmd, *_a):
+        spawned.append(cmd)
+        raise OSError("no real server in a test")
+
+    monkeypatch.setattr(wiki_backend, "_spawn", spawn)
+    monkeypatch.setattr(wiki_backend, "_schedule_retry", lambda _log: None)
+    monkeypatch.setattr(wiki_backend, "_healthz", lambda *_a, **_k: False)
+    monkeypatch.setattr(wiki_backend, "_repair_backend_venv_once", lambda *_a: None)
+    wiki_backend.ensure_wiki_backend_running(wait_secs=0.1)
+    cmd = spawned[0]
+    assert (cmd[cmd.index("--host") + 1], cmd[cmd.index("--port") + 1]) == (host, "8123")

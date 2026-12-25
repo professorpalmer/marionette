@@ -1257,3 +1257,26 @@ def test_the_browser_gets_each_value_as_text(monkeypatch, tmp_path, state, name,
     list(dispatch_local_action(session, _tool_name_to_action(name, given, "c1"), "a1", True, []))
     assert seen == [expected]
     assert "ok" in session._history[-1]["content"]
+
+
+@pytest.mark.parametrize("new_install", [True, False])
+@pytest.mark.parametrize("in_the_app", [True, False])
+def test_the_doctor_bundle_has_the_sessions_and_each_log(monkeypatch, tmp_path, new_install, in_the_app):
+    from harness import diag_bundle
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = tmp_path / ".pmharness"
+    folder = root / "state" if new_install else root
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(folder)) if in_the_app else monkeypatch.delenv("HARNESS_STATE_DIR", raising=False)
+    (folder / "harness_sessions.json").write_text(
+        json.dumps({"active": "s1", "sessions": [{"id": "s1", "title": "My chat", "created": 1.0}]}))
+    (root / "electron.log").write_text("from the window")
+    (folder / "codegraph-index.log").write_text("from the index")
+    (folder / "diagnostics.log").write_text("from the backend")
+    if new_install:
+        (root / "diagnostics.log").write_text("old one")
+    assert [row["id"] for row in diag_bundle.collect_session_rows()] == ["s1"]
+    assert diag_bundle.collect_recent_logs() == {
+        "electron.log": "from the window", "codegraph-index.log": "from the index", "diagnostics.log": "from the backend"}

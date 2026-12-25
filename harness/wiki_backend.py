@@ -325,6 +325,15 @@ def _provision_wiki(log) -> str | None:
     # 2. venv + backend deps (uv preferred, stdlib venv fallback). Idempotent.
     _ensure_backend_venv(backend_dir, log)
 
+    from .wiki_config import get_wiki_config, is_remote_wiki_base, set_wiki_config
+    existing_base = (
+        (get_wiki_config().get("api_base") or "").strip()
+        or (os.environ.get("WIKI_API_BASE") or "").strip()
+        or (os.environ.get("HARNESS_WIKI_URL") or "").strip()
+    )
+    # The server starts at the configured address, so that one stays.
+    base = existing_base.rstrip("/") if _is_local(existing_base) else _DEFAULT_BASE
+
     # 3. backend/.env with a generated OWNER_TOKEN, pointed at the bundled demo.
     env_file = os.path.join(backend_dir, ".env")
     token = _read_env_token(env_file)
@@ -341,7 +350,7 @@ def _provision_wiki(log) -> str | None:
                     f"OWNER_TOKEN={token}\n"
                     "DEFAULT_TIER=private\n"
                     "CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000\n"
-                    "PUBLIC_BASE_URL=http://localhost:8000\n"
+                    f"PUBLIC_BASE_URL={base.replace('127.0.0.1', 'localhost')}\n"
                 )
         except Exception:
             return backend_dir
@@ -351,27 +360,20 @@ def _provision_wiki(log) -> str | None:
     # to overwrite api.portablellm.wiki with 127.0.0.1:8000 + a random token.
     if token:
         try:
-            from .wiki_config import get_wiki_config, is_remote_wiki_base, set_wiki_config
-            existing = get_wiki_config()
-            existing_base = (
-                (existing.get("api_base") or "").strip()
-                or (os.environ.get("WIKI_API_BASE") or "").strip()
-                or (os.environ.get("HARNESS_WIKI_URL") or "").strip()
-            )
             if is_remote_wiki_base(existing_base):
                 _log_line(
                     log,
                     "skipping wiki.json registration: remote wiki already configured",
                 )
             else:
-                set_wiki_config(api_base=_DEFAULT_BASE, owner_token=token)
+                set_wiki_config(api_base=base, owner_token=token)
         except Exception:
             pass
 
     return backend_dir if _is_backend_dir(backend_dir) else None
 
 
-def _uvicorn_cmd(backend_dir: str, port: int) -> list[str] | None:
+def _uvicorn_cmd(backend_dir: str, port: int, host: str = "127.0.0.1") -> list[str] | None:
     """Pick the best way to launch uvicorn, most-reliable first:
 
       1. the backend venv's uvicorn executable
@@ -381,7 +383,7 @@ def _uvicorn_cmd(backend_dir: str, port: int) -> list[str] | None:
 
     Returns None when nothing usable exists rather than spawning a dead stub.
     """
-    args = ["app.main:app", "--host", "127.0.0.1", "--port", str(port), "--no-access-log"]
+    args = ["app.main:app", "--host", host, "--port", str(port), "--no-access-log"]
     venv_dir = os.path.join(backend_dir, ".venv")
     venv_uvicorn = _venv_bin(venv_dir, "uvicorn")
     if os.path.isfile(venv_uvicorn):
@@ -511,7 +513,8 @@ def _start_locked(base: str, log, wait_secs: float, allow_provision: bool) -> di
         _repair_backend_venv_once(backend_dir, log)
 
     port = urlparse(base).port or 8000
-    cmd = _uvicorn_cmd(backend_dir, port)
+    host = "::1" if urlparse(base).hostname == "::1" else "127.0.0.1"
+    cmd = _uvicorn_cmd(backend_dir, port, host)
     if not cmd:
         _log_line(log, "no usable python for uvicorn; not spawning")
         return {"started": False, "reason": "no usable python for uvicorn"}
