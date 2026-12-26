@@ -458,6 +458,48 @@ def reconcile_shared_models(path: Optional[str] = None) -> dict[str, Any]:
     return report
 
 
+def ensure_claude_worker_row(model: str) -> bool:
+    """True when the registry has a Claude Code row for ``model``.
+
+    Puppetmaster runs a pin only when its registry has the model. A new
+    install has no row of a vendor program, so the row comes from the starter
+    list of Puppetmaster: the same model, else the newest one of its family.
+    """
+    from dataclasses import replace
+
+    from puppetmaster.interprocess_lock import InterProcessFileLock
+    from puppetmaster.model_registry import _spec_to_jsonable, starter_registry
+
+    from .registry_wizard import write_json_atomic
+
+    path = Path(ensure_marionette_models_env())
+    try:
+        with InterProcessFileLock.for_target(path):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            rows = data["models"]
+            if any(isinstance(row, dict) and row.get("adapter") == "claude-code"
+                   and row.get("adapter_model_name") == model for row in rows):
+                return True
+            family = "-".join(model.split("-")[:2]) + "-"  # "claude-opus-"
+            starters = [spec for spec in starter_registry()
+                        if spec.adapter == "claude-code" and spec.adapter_model_name.startswith(family)]
+            if not starters:
+                return False
+            same = [spec for spec in starters if spec.adapter_model_name == model]
+            newest = max(starters, key=lambda spec: _version(spec.adapter_model_name))
+            spec = same[0] if same else replace(newest, id=f"claude-code/{model}", adapter_model_name=model)
+            rows.append(_spec_to_jsonable(spec))
+            write_json_atomic(str(path), data)
+        return True
+    except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:
+        _diag("marionette_registry.claude_row", exc)
+        return False
+
+
+def _version(model: str) -> list[int]:
+    return [int(part) for part in model.split("-") if part.isdigit()]
+
+
 def boot_marionette_registry() -> None:
     """Boot hook: isolate env, reconcile catalog, apply ladder (best-effort)."""
     try:

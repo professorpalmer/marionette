@@ -191,6 +191,24 @@ def native_codex_available() -> bool:
         return False
 
 
+def native_claude_available() -> bool:
+    """Claude Code is installed, signed in with a Claude plan, and permitted."""
+    try:
+        from puppetmaster.platform_lock import is_adapter_enabled
+        if not is_adapter_enabled("claude-code"):
+            return False
+        from .claude_cli_auth import get_status
+        status = get_status()
+        return bool(status.get("installed") and status.get("authenticated"))
+    except Exception as exc:
+        _diag("swarm_worker_allowlist.claude", exc)
+        return False
+
+
+def native_cli_available(adapter: str) -> bool:
+    return native_claude_available() if adapter == "claude-code" else native_codex_available()
+
+
 def resolve_swarm_worker_allowlist(
     *,
     specs: Optional[list[str]] = None,

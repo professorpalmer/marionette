@@ -1962,8 +1962,8 @@ def build_tools_schema(
                     "type": "object",
                     "properties": {
                         "goal": {"type": "string", "description": "The coding objective / task description to implement"},
-                        "adapter": {"type": "string", "enum": ["agentic", "codex"], "description": "Optional adapter. Native codex requires an explicit codex/model pin; agentic routes among enabled provider/model pairs."},
-                        "model": {"type": "string", "description": "Optional exact worker model pin. codex/gpt-6-astra uses the official Codex CLI; openai-codex:gpt-6-astra uses the direct agentic OAuth provider. Pins never substitute. Omit for auto-routing."},
+                        "adapter": {"type": "string", "enum": ["agentic", "codex", "claude-code"], "description": "codex and claude-code need a model pin; agentic routes among enabled provider/model pairs."},
+                        "model": {"type": "string", "description": "Optional exact model pin. codex/model uses the Codex CLI, claude-code/model the Claude plan, openai-codex:model the direct OAuth provider. Pins never substitute. Omit to auto-route."},
                         "mode": {"type": "string", "enum": ["implement", "analysis", "review"], "description": "Worker execution mode: 'implement' (expects a patch; default) or 'analysis'/'review' (read-only report; empty diff is success)."},
                         "reasoning_effort": _worker_reasoning_effort_schema(),
                         "repo": {"type": "string", "description": "Optional absolute path to a DIFFERENT git repository to run this implementation in (defaults to the open workspace). Use when the task edits a repo other than the current one. Must be a git work tree."}
@@ -1998,8 +1998,8 @@ def build_tools_schema(
                                 "Example: [\"Fix the flaky login test\", \"Update CONTRIBUTING.md setup steps\"]."
                             ),
                         },
-                        "adapter": {"type": "string", "enum": ["agentic", "codex"], "description": "Optional adapter. Native codex requires an explicit codex/model pin; agentic routes among enabled provider/model pairs."},
-                        "model": {"type": "string", "description": "Optional exact model pin shared by every child goal. codex/model uses the official CLI; openai-codex:model uses the direct agentic provider. Disables fallback and substitution."},
+                        "adapter": {"type": "string", "enum": ["agentic", "codex", "claude-code"], "description": "codex and claude-code need a model pin; agentic routes among enabled provider/model pairs."},
+                        "model": {"type": "string", "description": "Optional exact model pin for every goal, as in run_implement."},
                         "mode": {"type": "string", "enum": ["implement", "analysis", "review"], "description": "Worker execution mode: 'implement' (can edit) or 'analysis'/'review' (read-only)"},
                         "reasoning_effort": _worker_reasoning_effort_schema(),
                         "repo": {"type": "string", "description": "Optional absolute path to a DIFFERENT git repository to run this implementation in (defaults to the open workspace). Use when the task edits a repo other than the current one. Must be a git work tree."},
@@ -3346,7 +3346,7 @@ EXECUTE, DON'T DICTATE (mandatory): `run_command` runs in the user's workspace w
 DELEGATION:
 1. Own the task directly. Delegate only when independent, bounded worker slices improve coverage, latency or cost enough to pay for the coordination. Small follow-ups and tightly coupled edits stay with you. Native edit tools are available for coherent multi-file work. Honor an explicit user request for workers when a route is available, and follow TURN POLICY.
 2. `run_swarm` runs a read-only investigation; give it several roles for a broad audit. `run_implement` makes a bounded patch in an isolated worktree. `run_parallel` runs disjoint file-scoped goals. `run_flow` runs a multi-step graph with checks, reviews and repair loops; `flow_control` answers its gates.
-3. Omit `model` to auto-route among the keyed worker providers. Pin `model="codex/gpt-6-astra"` with `adapter="codex"` only for the native Codex CLI. An unavailable explicit pin fails; never substitute another model.
+3. Omit `model` to auto-route among the keyed worker providers. Pin `model="codex/gpt-6-astra"` with `adapter="codex"` only for the native Codex CLI, or `claude-code/claude-opus-5-6` for the Claude plan. An unavailable explicit pin fails; never substitute another model.
 4. After `run_implement` or `run_parallel`, do other useful work, then call `wait` until the job settles. `run_flow` wakes you itself. `cancel_job` stops a worker. One objective gets one writer: never send overlapping writers to the same files.
 5. A worker status alone is not proof. Read the findings or the patch and the test evidence. When a worker returns thin evidence, either narrow the delegated slice or verify it directly. If a patch did not apply, read the current files and derive the change again.
 6. NEVER shell the Puppetmaster CLI via `run_command`. Use the native tools, and use `search_state` to find earlier jobs and artifacts.

@@ -257,13 +257,13 @@ def _resolve_pin(pin: Any, where: str, ctx: _Boundary) -> Optional[tuple]:
         ctx.problems.append(f"{where} model must be a non-empty string")
         return None
     pin = pin.strip()
-    from .swarm_model_pin import _parse_pin_provider_model, resolve_swarm_model_pin
+    from .swarm_model_pin import native_cli_for_pin, resolve_swarm_model_pin
 
     try:
         resolved = resolve_swarm_model_pin(
             pin,
             allowed_adapters=(
-                None if _parse_pin_provider_model(pin)[0] == "codex" else ctx.allowed_adapters
+                None if native_cli_for_pin(pin)[0] else ctx.allowed_adapters
             ),
         )
     except Exception as exc:
