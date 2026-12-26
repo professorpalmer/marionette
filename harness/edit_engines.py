@@ -420,12 +420,11 @@ def _failed_worker_label(gate: str, failure: str, provider: str, detail: str) ->
     its first model call.
     """
     failure = failure.strip()
-    from pmharness.bridge import (
-        _is_auth_failure_tag, _is_http_status_failure, _is_no_structure_failure,
-    )
+    from pmharness.bridge import _is_auth_failure_tag
 
-    if not failure or (
-        _is_no_structure_failure(failure) and not _is_http_status_failure(failure)
+    # These say the same as the gate: the worker ran, and it gave no findings.
+    if not failure or failure.lower().startswith(
+        ("no_tool_calls", "empty_or_unstructured_agentic_result")
     ):
         return gate
     if _is_auth_failure_tag(failure):
@@ -1561,6 +1560,11 @@ def run_agentic_edit(
                 worktree_diff_empty = None
                 _diag("edit_engines.run_agentic_edit.finalize", final_exc)
 
+            # Analysis/review: never report seed leftovers as applied edits.
+            if not expects_diff:
+                patch = ""
+                files_changed = []
+
             primary_error = ""
             if orchestrator_exc is not None:
                 primary_error = classify_agentic_exception(
@@ -1661,11 +1665,6 @@ def run_agentic_edit(
                         cost_known=cost_known,
                     ), result, worktree_existed=True, snap=failure_snap,
                         job_id_hint=pm_job_id)
-
-            # Analysis/review: never report seed leftovers as applied edits.
-            if not expects_diff:
-                patch = ""
-                files_changed = []
 
             if not patch.strip():
                 # Distinguish "engine could not run" (route/provider failure) from

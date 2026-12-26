@@ -484,7 +484,8 @@ def _allowed_pin_adapters(
 
 def _claude_plan_only_reason(provider: str, model: str) -> str:
     """Why a Claude pin has no worker when the app holds only a plan sign-in."""
-    model = model.split("/")[-1]
+    # A name such as "bedrock/claude-..." is another route with its own key.
+    model = model[10:] if model.lower().startswith("anthropic/") else model
     if provider not in ("", "anthropic") or not model.lower().startswith("claude"):
         return ""
     try:
@@ -622,7 +623,7 @@ def resolve_swarm_model_pin(
     return {
         "pin_fields": {},
         "auto_route": True,
-        "requested": requested,
+        "requested": original,
         "resolved": "",
         "demoted": True,
         "reason": reason,

@@ -227,6 +227,8 @@ def test_a_claude_plan_sign_in_is_no_worker_key(monkeypatch, tmp_path):
         assert resolved is None
         assert "needs an Anthropic API key" in why
         assert "plan sign-in" in why
+    # Another route has its own key.
+    assert "plan sign-in" not in resolve_agentic_model_pin("bedrock/claude-sonnet-4")[1]
 
     token["anthropic"] = "sk-ant-api03-key"
     assert keyed_agentic_providers() == {"anthropic", "openrouter"}
