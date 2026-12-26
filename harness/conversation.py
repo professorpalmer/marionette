@@ -749,6 +749,24 @@ def _join_timed_turn_context(future, started: float, deadline: float, timing: An
     return value or ""
 
 
+def _fit_context_parts(total: int, fixed: list, talk: list) -> tuple:
+    """The parts of the context as they add up to ``total``, the count of the provider.
+
+    The parts are an estimate of 4 characters for one token. Code, numbers and hidden
+    reasoning in the conversation take up to twice as many tokens, so a larger count belongs
+    to ``talk``. A smaller count makes each part smaller."""
+    guess = sum(fixed) + sum(talk)
+    if total <= 0 or guess <= 0 or total == guess:
+        return fixed, talk
+    if total < guess:
+        fixed = [n * total // guess for n in fixed]
+        talk = [n * total // guess for n in talk]
+    else:
+        room, spoken = total - sum(fixed), sum(talk)
+        talk = [n * room // spoken for n in talk] if spoken else talk
+    return fixed, talk[:-1] + [total - sum(fixed) - sum(talk[:-1])]
+
+
 def _session_tools_profile(session: Any, profile: Optional[str]) -> Optional[str]:
     """Highest task profile seen this session, for the tool schema only.
 
@@ -2720,11 +2738,11 @@ class ConversationalSession(
         # cache behind it, only changes when the toolset does: a MICRO first
         # turn used to freeze an 11-tool set without run_swarm for the rest
         # of the conversation.
-        sealed = sealed_workers.is_sealed(getattr(self, "harness_session_id", "") or "")
+        strict = sealed_workers.is_strict(getattr(self, "harness_session_id", "") or "")
         shape = (
             frozenset(core_visible_names(getattr(self.config, "no_delegation", False), profile)),
             _profile_compacts_descriptions(profile),
-            sealed,
+            strict,
         )
         snap = getattr(self, "_tools_schema_snapshot", None)
         if snap is not None:
@@ -2748,7 +2766,7 @@ class ConversationalSession(
         hidden: frozenset = frozenset()
         if not delegation_available:
             from .pilot_guards import DELEGATION_KINDS as hidden
-        elif sealed:
+        elif strict:
             hidden = sealed_workers.FLOW_TOOLS
         if schema and hidden:
 
@@ -2954,6 +2972,7 @@ class ConversationalSession(
         tool_definitions_tokens, cold_start_total, legacy_floor = (
             self._resolve_tool_definitions_tokens(tools_schema)
         )
+        estimated_tool_tokens = tool_definitions_tokens
 
         heuristic_total = (
             system_prompt_tokens
@@ -2967,6 +2986,10 @@ class ConversationalSession(
         # Same usage clock as compact: billed tokens plus growth since that
         # sample. Heuristic is fallback, not a peer that can win via max().
         total_tokens = self._usage_clock(heuristic_total)
+        fixed = [system_prompt_tokens, tool_definitions_tokens, rules_tokens, skills_tokens, mcp_tokens]
+        fixed, (summarized_tokens, conversation_tokens) = _fit_context_parts(
+            total_tokens, fixed, [summarized_tokens, conversation_tokens])
+        system_prompt_tokens, tool_definitions_tokens, rules_tokens, skills_tokens, mcp_tokens = fixed
 
         try:
             from harness.compaction_advisor import apply_manual_compaction_ack
@@ -2998,7 +3021,7 @@ class ConversationalSession(
             "categories": categories,
             **self._schema_token_calibration_fields(
                 cold_start_total=cold_start_total,
-                billed_tool_tokens=tool_definitions_tokens,
+                billed_tool_tokens=estimated_tool_tokens,
                 legacy_floor=legacy_floor,
             ),
             **self._tool_output_savings_fields(),
@@ -3091,7 +3114,7 @@ class ConversationalSession(
         from . import seal
 
         # Every session shares one persistent browser profile (history, cache).
-        return not seal.is_sealed(getattr(self, "harness_session_id", "") or "")
+        return not seal.is_strict(getattr(self, "harness_session_id", "") or "")
 
     def _worker_delegation_available(self) -> bool:
         """Whether this session currently has a runnable worker route.

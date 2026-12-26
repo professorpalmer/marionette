@@ -2230,6 +2230,16 @@ def _session_control_services():
     )
 
 
+_usage_job_rows: dict = {}
+
+
+def _job_owner_fingerprint() -> tuple:
+    """What decides the owner of a job, beside the job stores and the session."""
+    from .job_scoping import cli_cost_merge_enabled, current_app_run_id
+
+    return (tuple(getattr(_pilot, "_session_job_ids", None) or ()), current_app_run_id(), cli_cost_merge_enabled())
+
+
 def _usage_services():
     """Build UsageServices from live server module globals (call-time lookup)."""
     from .api.usage import UsageServices
@@ -2240,6 +2250,8 @@ def _usage_services():
         usage_cache_get=_usage_cache_get,
         usage_cache_put=_usage_cache_put,
         usage_request_lock=_usage_request_lock,
+        job_rows_cache=_usage_job_rows,
+        job_owner_fingerprint=_job_owner_fingerprint,
         ledger_view=_ledger_view,
         ledger_fingerprint=_ledger_fingerprint,
         active_session_fingerprint=_active_session_fingerprint,

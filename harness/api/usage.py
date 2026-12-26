@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Union
@@ -47,6 +48,9 @@ class UsageServices:
     active_session_fingerprint: Callable[[], Any] = lambda: ()
     usage_store_fingerprint: Callable[[str, set], Any] = lambda repo, roots: ()
     usage_request_lock: Callable[[], Any] = nullcontext
+    # Job rows of each workspace between two requests; None keeps them for one request only.
+    job_rows_cache: Optional[dict] = None
+    job_owner_fingerprint: Callable[[], Any] = tuple
     # Usage ledger: the session's accounting view, and a fingerprint that
     # changes on every recorded call (part of the response cache key).
     ledger_view: Optional[Callable[[str, list], dict]] = None
@@ -54,6 +58,10 @@ class UsageServices:
 
 
 JsonPayload = Union[dict, list]
+
+# Limits of ``UsageServices.job_rows_cache``: the time covers a store that changes unseen.
+_JOB_ROWS_TTL = 10.0
+_JOB_ROWS_MAX = 16
 
 
 def _registry_fingerprint(registry: list) -> list:
@@ -319,23 +327,34 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
 
         all_jobs_by_key: dict = {}
         stores_by_key: dict = {}
-        scoped_snapshots: dict = {}
+        # A turn moves the meters every few seconds. The jobs stay as they are until a store
+        # changes on disk, and a list of some hundred old jobs costs most of this request.
+        kept = svc.job_rows_cache if svc.job_rows_cache is not None and store_fingerprint is not None else {}
+        kept_for = (store_fingerprint, svc.job_owner_fingerprint())
 
-        def scoped_snapshot(repo_root):
+        def keyed_jobs(repo_root):
+            """The stores by job key, and the (key, job) rows, of one workspace."""
             effective_repo = (repo_root or "").strip() or (svc.cfg.repo or "")
-            if effective_repo not in scoped_snapshots:
-                scoped_snapshots[effective_repo] = svc.scoped_jobs_with_stores(repo_root=repo_root)
-            return scoped_snapshots[effective_repo]
+            place = (effective_repo, session_id)
+            hit = kept.get(place)
+            if hit is not None and hit[0] == kept_for and hit[1] > time.monotonic():
+                return hit[2]
+            scoped, st, cli_st = svc.scoped_jobs_with_stores(repo_root=repo_root)
+            rows = []
+            for job in scoped:
+                if job.get("id"):
+                    default = cli_st if job.get("source") == "cli" else st
+                    rows.append((job_read_key(job) if job.get("cli_state_dir") else job_read_key(job, default), job))
+            found = (job_stores_for_read(scoped, st, cli_st), rows)
+            if len(kept) >= _JOB_ROWS_MAX:
+                kept.clear()
+            kept[place] = (kept_for, time.monotonic() + _JOB_ROWS_TTL, found)
+            return found
 
-        def collect(scoped, st, cli_st):
-            resolved = job_stores_for_read(scoped, st, cli_st)
+        def collect(resolved, rows):
             stores_by_key.update(resolved)
             keys = []
-            for job in scoped:
-                if not job.get("id"):
-                    continue
-                default = cli_st if job.get("source") == "cli" else st
-                key = job_read_key(job) if job.get("cli_state_dir") else job_read_key(job, default)
+            for key, job in rows:
                 if key not in all_jobs_by_key or job.get("accounting_owned"):
                     all_jobs_by_key[key] = job
                 if job.get("accounting_owned"):
@@ -345,12 +364,12 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
         boot_keys = set()
         for repo_path in sorted(boot_repos) or [active_repo or None]:
             try:
-                boot_keys.update(collect(*scoped_snapshot(repo_path or None)))
+                boot_keys.update(collect(*keyed_jobs(repo_path or None)))
             except Exception as e:
                 usage_incomplete = True
                 svc.diag("server.usage_jobs_aggregate", e)
         try:
-            active_keys = collect(*scoped_snapshot(repo_override or None))
+            active_keys = collect(*keyed_jobs(repo_override or None))
         except Exception as e:
             active_keys = []
             session_incomplete = True
@@ -603,6 +622,8 @@ def _get_usage_body(repo_override: str, svc: UsageServices) -> tuple[int, JsonPa
             session_incomplete = True
             session_total = {"read_status": "unavailable"}
         svc.diag("server.usage_jobs_aggregate", e)
+    if svc.job_rows_cache and (usage_incomplete or session_incomplete):
+        svc.job_rows_cache.clear()  # A failed read is not kept.
     # Swarm store jobs: dollars come ONLY from here (usage artifacts x
     # registry). Token display = pilot-only meters (boot total minus
     # worker in/out already folded into pilot) + authoritative store
