@@ -148,6 +148,9 @@ test("a lost key gives a new one only when no recovery copy exists", () => {
   const denied = { ...safeStorage, isEncryptionAvailable: () => false };
   assert.equal(seal.ensureKey({ ...options, safeStorage: denied }), false);
   const other = { ...safeStorage, decryptString: () => { throw new Error("wrong key"); } };
+  const broken = { ...other, encryptString: () => { throw new Error("no store"); } };
+  assert.equal(seal.ensureKey({ ...options, safeStorage: broken }), false);
+  assert.equal(fs.existsSync(seal.sealPaths(stateDir).os), true);
   assert.equal(seal.ensureKey({ ...options, safeStorage: other }), true);
   assert.notEqual(seal.readConfig(stateDir).key_id, oldId);
   assert.equal(fs.existsSync(`${seal.sealPaths(stateDir).os}.${oldId}`), true);

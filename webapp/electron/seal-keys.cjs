@@ -227,8 +227,11 @@ function ensureKey({ stateDir, safeStorage, platform = process.platform, now = D
       if (!needed()) return false;
       const paths = sealPaths(stateDir);
       const old = readConfig(stateDir);
-      if (old && fs.existsSync(paths.os)) fs.renameSync(paths.os, `${paths.os}.${old.key_id}`);
       const masterKey = earlierKey(stateDir, safeStorage) || crypto.randomBytes(KEY_BYTES);
+      // A copy: the file of the lost key stays in its place until a new key is stored.
+      if (old && fs.existsSync(paths.os) && keyId(masterKey) !== old.key_id) {
+        fs.copyFileSync(paths.os, `${paths.os}.${old.key_id}`);
+      }
       storeWithOs(stateDir, safeStorage, masterKey);
       writeAtomic(paths.config, JSON.stringify({
         enabled: true, strict: Boolean(old), ...old, v: 1, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
