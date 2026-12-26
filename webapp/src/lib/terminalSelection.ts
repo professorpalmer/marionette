@@ -122,7 +122,9 @@ export function applyTerminalSelectionsToMessage(
     const label = quoted || bare || "";
     const body = Object.hasOwn(selections, label) ? selections[label] : "";
     if (!body) return full;
-    return "```terminal\n" + body.replace(/\s+$/g, "") + "\n```";
+    // One backtick more than the longest run in the text, so the text cannot end the block.
+    const fence = "`".repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
+    return `${fence}terminal\n${body.replace(/\s+$/g, "")}\n${fence}`;
   });
 }
 

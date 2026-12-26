@@ -87,6 +87,7 @@ describe("terminalSelection", () => {
     expect(
       applyTerminalSelectionsToMessage("see @terminal:missing", { "term:12": "x" }),
     ).toBe("see @terminal:missing");
+    expect(applyTerminalSelectionsToMessage("@terminal:a", { a: "x\n```\ny" })).toBe("````terminal\nx\n```\ny\n````");
     expect(applyTerminalSelectionsToMessage("see @terminal:constructor", {})).toBe("see @terminal:constructor");
   });
 
