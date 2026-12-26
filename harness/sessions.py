@@ -1022,10 +1022,11 @@ def session_belongs_to_workspace(session: dict, workspace_root: str, state_dir: 
 
     ``session_visible_for_workspace`` also takes a folder above or below, and a
     session with no known folder. To open or delete one of those is wrong: it can
-    be a session of another project.
+    be a session of another project. With no folder open, the sessions with no
+    folder match.
     """
     root = session_stored_root(session) or infer_legacy_session_root(session, state_dir)
-    return same_workspace_path(root, workspace_root)
+    return _same_root(root, workspace_root)
 
 
 _ACTIVITY_HEADLINE_RE = None

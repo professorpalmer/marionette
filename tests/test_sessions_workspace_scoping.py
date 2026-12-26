@@ -374,8 +374,8 @@ def test_clear_sessions_takes_an_old_row_only_when_its_folder_is_this_one(tmp_pa
         display = [{"type": "card", "id": "a1", "cwd": str(cwd)}] if cwd else []
         save_transcript(str(tmp_path), sid, {"history": [], "display": display})
 
-    assert store.clear_for_workspace("", str(tmp_path))[0] == []
     assert store.clear_for_workspace(str(cleared), str(tmp_path))[0] == ["here"]
+    assert store.clear_for_workspace("", str(tmp_path))[0] == ["unknown"]
 
 
 @pytest.mark.parametrize("newest", ["above", "below"])
