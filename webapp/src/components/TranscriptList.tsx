@@ -3362,8 +3362,8 @@ export function normalizeReasoningPreview(text: string, maxLen = 160): string {
 /**
  * One quiet row for a thought. While the model writes it: "Thinking" and the
  * time. After that: the first words of a summary, as in Claude Code, or "Thought
- * for 8s" for raw notes. Only the user opens it, and the whole text then takes
- * the place of the row.
+ * for 8s" for raw notes. Only the user opens it: the whole text then stands under
+ * the row, and a press at the same place shuts it.
  */
 function ThinkingBlock({
   text,
@@ -3411,34 +3411,33 @@ function ThinkingBlock({
     setExpanded(next);
   };
 
-  // One button for both states: it keeps the keyboard focus over a press.
+  // Open, the time stays in the row and the text is under it: a press at the same place shuts it.
+  const shownWords = expanded ? "" : words;
   return (
-    <div className="flex items-start gap-2 w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
-      {expanded ? (
-        <div key="text" className="flex-1 min-w-0 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
-          <Markdown text={normalizePlainTextNarration(text, true)} />
-        </div>
-      ) : null}
+    <div className="flex flex-col items-start w-full py-0.5 min-w-0" ref={rootRef} data-testid="thought-fold">
       <button
-        key="toggle"
         type="button"
         onClick={toggle}
         aria-expanded={expanded}
-        aria-label={words && !expanded ? `${foldLabel}: ${words}` : foldLabel}
+        aria-label={shownWords ? `${foldLabel}: ${shownWords}` : foldLabel}
         title={expanded ? "Collapse reasoning" : live ? undefined : foldLabel}
-        className={expanded
-          ? "group/thought shrink-0 flex h-5 w-5 items-center justify-center bg-transparent border-0 p-0 cursor-pointer"
-          : "transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"}
+        className="transcript-fold-chrome group/thought flex h-5 items-center gap-1.5 text-muted font-sans font-normal text-ui-13 leading-5 text-left w-fit max-w-full min-w-0 select-none bg-transparent border-0 p-0 cursor-pointer"
       >
-        {!expanded && !words ? (
+        {shownWords ? (
+          <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{shownWords}</span>
+        ) : (
           <span className="truncate text-ui-12">
             <span className={live ? "fold-shimmer" : "text-muted/90 group-hover/thought:text-txt/90 transition-colors"}>{lead}</span>
             {time ? <span aria-hidden={live} className="tabular-nums text-faint/60 group-hover/thought:text-faint/80 transition-colors"> {time}</span> : null}
           </span>
-        ) : null}
-        {!expanded && words ? <span className="thought-line min-w-0 group-hover/thought:text-txt/90 transition-colors">{words}</span> : null}
+        )}
         <ChevronRight size={11} aria-hidden className={`shrink-0 text-faint/55 group-hover/thought:text-muted transition ${expanded ? "rotate-90" : ""}`} />
       </button>
+      {expanded ? (
+        <div className="w-full min-w-0 pt-1 text-ui-13 leading-5 text-muted select-text [&_p]:text-ui-13 [&_p]:leading-5 [&_p]:text-muted [&_p]:my-1.5 [&_li]:text-ui-13 [&_li]:leading-5 [&_li]:text-muted [&_*:first-child]:mt-0 [&_*:last-child]:mb-0">
+          <Markdown text={normalizePlainTextNarration(text, true)} />
+        </div>
+      ) : null}
     </div>
   );
 }

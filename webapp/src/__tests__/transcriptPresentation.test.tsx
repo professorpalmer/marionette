@@ -386,8 +386,13 @@ describe("transcript presentation contract", () => {
     const [raw, summary] = screen.getAllByTestId("thought-fold");
     expect(raw.textContent).toBe("Thought for 12s");
     expect(summary.textContent).toBe("Checking the auth handlers");
-    fireEvent.click(within(raw).getByRole("button"));
+    // The row stays while the text shows, so the same button shuts it.
+    const button = within(raw).getByRole("button");
+    fireEvent.click(button);
     expect(raw.textContent).toContain(thought);
+    expect(button.textContent).toBe("Thought for 12s");
+    fireEvent.click(button);
+    expect(raw.textContent).toBe("Thought for 12s");
   });
 
   it("isPlan narration is a top-level plain-text row above the tools of its step", () => {
