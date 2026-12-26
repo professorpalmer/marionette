@@ -107,7 +107,7 @@ it('refuses image overflow before changing the draft or removing a queued origin
   const many = { ...original, attachments: Array.from({ length: 9 }, (_, i) => ({ ...original.attachments[0], ref: `input:A:${i}` })) };
   const remove = vi.spyOn(api, 'queueRemove');
   const { input } = await mount([{ id: original.id, text: 'converted' }], [many]);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit queued prompt 1: converted' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Edit waiting message: converted' }));
   expect(screen.getByText(/Maximum 8 images per message/)).toBeTruthy();
   expect(input).toHaveValue(''); expect(remove).not.toHaveBeenCalled();
 });
@@ -116,7 +116,7 @@ it('queue edit keeps the receipt original, retained attachments and existing dra
   vi.spyOn(api, 'queueRemove').mockRejectedValue(new Error('removal refused'));
   const { input } = await mount([{ id: original.id, text: 'converted' }], [original]);
   fireEvent.change(input, { target: { value: 'existing' } });
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit queued prompt 1: converted' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit waiting message: converted' }));
   await screen.findByText('removal refused');
   expect(input).toHaveValue('existing\n\n' + original.original_text);
   expect(screen.getByRole('button', { name: 'Remove document notes.txt' })).toBeTruthy();
@@ -489,7 +489,7 @@ it('queue edit gives the quote items back as items and the typed text with no la
   const receipt = { ...original, original_text: QUOTED_LITERAL, attachments: [] };
   const { input } = await mount([{ id: original.id, text: QUOTED_TEXT }], [receipt]);
   fireEvent.change(input, { target: { value: 'existing' } });
-  fireEvent.click(await screen.findByRole('button', { name: /^Edit queued prompt 1/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Edit waiting message: (?!never drain)/ }));
   expect(quoteItems()).toEqual(QUOTED.items);
   expect(input).toHaveValue('existing\n\ngeneral text');
   expect(screen.getAllByTestId('composer-quote-pill').map(pill => pill.textContent)).toEqual(['With reply', 'No reply']);

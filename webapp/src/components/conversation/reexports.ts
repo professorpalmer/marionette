@@ -188,8 +188,6 @@ export {
   formatSteerErrorMessage,
   formatInterruptErrorMessage,
   shouldClearSteerDraftOnResult,
-  steerResultChrome,
-  steerTranscriptItem,
   formatRenderCommandErrorMessage,
   EDIT_BUSY_PROGRESS_NOTICE,
   STOP_INTERRUPT_FAILED_NOTICE,

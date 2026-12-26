@@ -117,8 +117,6 @@ import {
   shouldBlockEmptySend,
   shouldClearSteerDraftOnResult,
   shouldSteerWhileBusy,
-  steerResultChrome,
-  steerTranscriptItem,
   documentChips,
   userOrdinalBeforeIndex,
   pilotSetupBlocksDispatch,
@@ -677,6 +675,9 @@ export default function Conversation({
   const [queueItems, setQueueItems] = useState<ServerQueueItem[]>([]);
   // Ref mirror so the status-transition effect (deps [status]) reads the CURRENT
   // queue when a turn ends, not a stale snapshot, without re-running on poll.
+  // Messages that the running turn did not read yet, and those that a Stop kept.
+  const [waitingSteers, setWaitingSteers] = useState<ServerQueueItem[]>([]);
+  const [heldItems, setHeldItems] = useState<ServerQueueItem[]>([]);
   const queueItemsRef = useRef<ServerQueueItem[]>([]);
   useEffect(() => { queueItemsRef.current = queueItems; }, [queueItems]);
   const [inputReceipts, setInputReceipts] = useState<InputReceipt[]>([]);
@@ -1066,6 +1067,8 @@ export default function Conversation({
         }
         if (Array.isArray(res.items)) {
           setQueueItems(res.items);
+          setWaitingSteers(res.steers || []);
+          setHeldItems(res.held_items || []);
           setQueueLoadError(null);
         }
       })
@@ -1092,6 +1095,8 @@ export default function Conversation({
     // Immediate honesty: blank A's playlist before the new session's refresh
     // returns — Clear All must not wipe B by accident.
     setQueueItems(blankQueueItemsOnSessionSwitch());
+    setWaitingSteers([]);
+    setHeldItems([]);
     setQueueLoadError(null);
     setQueueWriteError(null);
     setQueueRecovery([]);
@@ -1182,7 +1187,7 @@ export default function Conversation({
     const sid = activeSessionIdRef.current;
     const generation = streamGenRef.current;
     const receipt = inputReceipts.find(r => r.id === item.id);
-    const queued = queueItemsRef.current.find(q => q.id === item.id);
+    const queued = [...waitingSteers, ...queueItemsRef.current, ...heldItems].find(q => q.id === item.id);
     try {
       const original: OriginalDraft = receipt ? receiptDraft(receipt, sid || "") : {
         items: [],
@@ -1218,6 +1223,33 @@ export default function Conversation({
     }).catch((err: unknown) => {
       if (activeSessionIdRef.current !== sid) return;
       setQueueWriteError(inputFailureMessage(err) || (err instanceof Error ? err.message : "Queued prompt was not removed."));
+    });
+  };
+
+  // "Send now": the harness ends the open turn, and this message starts the next
+  // one. The end of the stream drains the queue; an idle chat drains it here.
+  const handleQueueSendNow = (id: string) => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || queueDrainPendingRef.current) return;
+    // The end of the stream can come before this reply. It must not send another message.
+    queueDrainPendingRef.current = true;
+    api.queueSendNow(id, sid).then((res) => {
+      if (activeSessionIdRef.current !== sid) return;
+      if (!res.ok) throw new Error("Message was not sent.");
+      userStoppedRef.current = false;
+      stopInputHoldRef.current = false;
+      setQueueWriteError(null);
+      queueItemsRef.current = [res.item, ...queueItemsRef.current.filter(it => it.id !== id)];
+      setQueueItems(queueItemsRef.current);
+      setWaitingSteers(rows => rows.filter(it => it.id !== id));
+      setHeldItems(rows => rows.filter(it => it.id !== id));
+    }).catch((err: unknown) => {
+      if (activeSessionIdRef.current !== sid) return;
+      setQueueWriteError(inputFailureMessage(err) || (err instanceof Error ? err.message : "Message was not sent."));
+      refreshQueue(sid);
+    }).finally(() => {
+      queueDrainPendingRef.current = false;
+      if (activeSessionIdRef.current === sid) maybeDrainQueueRef.current();
     });
   };
 
@@ -3997,23 +4029,8 @@ export default function Conversation({
             setAttachedDocuments(current => current === steerDocuments ? [] : current);
             inputRetryKeys.current.accepted(sid, retry_key);
           }
-          const chrome = steerResultChrome({
-            action: res?.action,
-            composerMode: mode,
-          });
-          if (chrome === "queue") {
-            refreshQueue();
-            return;
-          }
-          const row = steerTranscriptItem({
-            text: quoted,
-            literal,
-            chrome,
-            images: steerAttachments,
-            documents: documentChips(steerDocuments),
-          });
-          if (!row) return;
-          setItems((prev) => [...prev, row]);
+          // The message waits in the queue box until the turn reads it.
+          refreshQueue();
         })
         .catch((err) => {
           if (activeSessionIdRef.current !== steerSid || streamGenRef.current !== steerGeneration) return;
@@ -4155,6 +4172,8 @@ export default function Conversation({
         } catch {}
         return;
       }
+      // The messages that waited are in the queue box now.
+      if (sid) refreshQueue(sid);
       // Belt-and-suspenders: interrupt body notices if refresh missed them.
       for (const notice of result.notices) {
         if (!noticeIsStopHonesty(notice.reason)) continue;
@@ -4524,6 +4543,8 @@ export default function Conversation({
         memoryProposals={memoryProposals}
         distillNotice={distillNotice}
         queueItems={queueItems}
+        waitingSteers={waitingSteers}
+        heldItems={heldItems}
         swarmLiveJobs={swarmLiveJobs}
         sessionId={activeSessionId || cachedSessionIdRef.current || ""}
         pendingPilotModel={pendingPilotModel}
@@ -4596,6 +4617,7 @@ export default function Conversation({
         handleQueueDragEnd={handleQueueDragEnd}
         handleQueueEdit={handleQueueEdit}
         handleQueueRemove={handleQueueRemove}
+        handleQueueSendNow={handleQueueSendNow}
         handleComposerDragOver={handleComposerDragOver}
         handleComposerDragLeave={handleComposerDragLeave}
         handleComposerDrop={handleComposerDrop}

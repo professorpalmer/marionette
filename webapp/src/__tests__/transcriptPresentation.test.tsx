@@ -1479,18 +1479,6 @@ describe("steer clamp", () => {
     });
   });
 
-  it("labels an interrupt the same way", () => {
-    withClampBodyScrollHeight(400, () => {
-      render(
-        <TranscriptList
-          {...listProps([{ kind: "steer", text: "probe ".repeat(40), mode: "interrupt" }])}
-        />,
-      );
-      expect(screen.getByTestId("steer-tag")).toHaveAttribute("data-label", "stopped the turn and sent");
-      expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
-    });
-  });
-
   it("shows the images and files a steer was sent with", () => {
     render(
       <TranscriptList

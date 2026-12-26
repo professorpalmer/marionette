@@ -163,7 +163,8 @@ def test_a_stop_does_not_count_a_queued_start_as_a_steer(make):
     assert post_session_steer({"text": "a start", "turn_input_mode": "start_if_idle"},
                               services(session))[0] == 200
     session.enqueue_steer("a steer")
-    assert session.drop_queued_steers() == ["a steer"]
+    assert session.drop_queued_steers() == []
+    assert [row["text"] for row in session.held_prompts()] == ["a steer"]
 
 
 def test_a_start_leaves_the_list_when_its_turn_runs(make):

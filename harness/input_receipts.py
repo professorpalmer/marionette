@@ -718,8 +718,10 @@ class InputReceiptStore:
                 row.update(status='injected', reason='native_transcript_published')
             self._write(data)
 
-    def retire_after_stop(self, preserve_input_id=None):
-        """Hold the abandoned admission generation; never resume its attempts."""
+    def retire_after_stop(self, preserve_input_id=None, keep=()):
+        """Hold the abandoned admission generation; never resume its attempts.
+
+        *keep*: queued inputs that stay live, because the user sent one now and did not stop."""
         next_instance = uuid.uuid4().hex
         with self.transaction():
             try:
@@ -733,6 +735,8 @@ class InputReceiptStore:
                             # Only the explicit incoming interrupt/follow-up is
                             # preserved; attempted inputs are never reopened.
                             row.update(owner_instance=next_instance, reason='interrupt_followup')
+                        elif row['id'] in keep:
+                            row.update(owner_instance=next_instance)
                         else:
                             row.update(status='dropped', reason='stop')
                         changed = True

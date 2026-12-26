@@ -72,8 +72,12 @@ describe("tool rows show titles", () => {
   });
 
   it("shows the exact command in the opened card", () => {
-    render(list([user, card("c1", "run_command", COMMAND, { open: true })]));
-    expect(screen.getByText(COMMAND)).toBeInTheDocument();
+    const long = `${COMMAND}\nprint(1)`;
+    render(list([user, card("c1", "run_command", long, { open: true })]));
+    // The lines stay, and the box has a limit of its height and its width.
+    const box = screen.getByTestId("card-command");
+    expect(box.textContent).toBe(long);
+    expect(box).toHaveClass("max-h-48", "overflow-auto", "whitespace-pre-wrap");
   });
 
   it("keeps the exact command on the approval card", () => {

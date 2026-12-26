@@ -97,7 +97,7 @@ def test_text_only_steer_still_works(image_session):
     action, = list(s._session_actions)
     assert action.text == literal
     events = list(s._check_and_inject_steer())
-    assert any(e.kind == "steer" and e.data["text"] == literal for e in events)
+    assert any(e.kind == "steer" and e.data["text"] == literal.strip() and e.data["steer"] is True for e in events)
     receipt = s.input_receipts()[-1]
     assert receipt["original_text"] == literal
     assert receipt["id"] == action.id

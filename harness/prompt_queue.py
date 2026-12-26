@@ -212,12 +212,7 @@ class PromptQueueMixin:
                     receipt = store.admit(delivery_text, original_text=original_text, images=images, documents=documents,
                                           upload_root=upload_root or getattr(self, '_input_upload_root', None),
                                           model=item['model'], retry_key=retry_key)
-                if 'delivery_text' in receipt:
-                    item['text'] = receipt['delivery_text'].strip() or '(see attached file)'
-                item['id'] = receipt['id']
-                item['input_id'] = receipt['id']
-                item['images'] = [a['ref'] for a in receipt['attachments'] if a['kind'] == 'image']
-                item['documents'] = [a['ref'] for a in receipt['attachments'] if a['kind'] == 'document']
+                item.update(self._receipt_fields(receipt, item['text']))
             with self._input_queue_transaction() as (store, document, items):
                 if item.get('input_id'):
                     receipt = next(r for r in document['inputs'] if r['id'] == item['input_id'])
@@ -231,6 +226,14 @@ class PromptQueueMixin:
                     return copy.deepcopy(existing)
                 self._commit_queue(items + [item])
             return copy.deepcopy(item)
+
+    @staticmethod
+    def _receipt_fields(receipt: dict, text: str = '') -> dict:
+        """What a queue row takes from the receipt of its input."""
+        return {'text': receipt.get('delivery_text', text).strip() or '(see attached file)',
+                'id': receipt['id'], 'input_id': receipt['id'],
+                'images': [a['ref'] for a in receipt['attachments'] if a['kind'] == 'image'],
+                'documents': [a['ref'] for a in receipt['attachments'] if a['kind'] == 'document']}
 
     def list_prompts(self) -> list:
         with self._input_queue_transaction() as (store, document, items):
@@ -247,6 +250,53 @@ class PromptQueueMixin:
             return item.get('source') == 'goal_mode'
         receipt = receipts.get(item['input_id'])
         return bool(receipt and receipt['status'] == 'accepted' and receipt['owner_instance'] == store.instance)
+
+    def queued_input_ids(self) -> set:
+        """The inputs of the queue that can run."""
+        return {item['input_id'] for item in self.list_prompts() if item.get('input_id')}
+
+    def adopt_queued_inputs(self) -> None:
+        """After a redirect: the queue items follow their receipts to the new owner instance."""
+        with self._input_queue_transaction() as (store, document, items):
+            live = {r['id'] for r in document['inputs']
+                    if r['status'] == 'accepted' and r['owner_instance'] == store.instance}
+            for item in items:
+                if item.get('input_id') in live:
+                    item['owner_instance'] = store.instance
+            self._commit_queue(items)
+
+    def put_back_inputs(self, input_ids: list, reason: str = '') -> None:
+        """Put inputs that no turn read in front of the queue.
+
+        With a *reason* they are held: nothing runs them until ``send_prompt_next``."""
+        with self._input_queue_transaction() as (store, document, items):
+            receipts = {r['id']: r for r in document['inputs']}
+            rows = []
+            for input_id in input_ids:
+                # A steer that waited for its turn never reached the model, so it can go again.
+                receipt = receipts[input_id]
+                receipt.update(status='dropped' if reason else 'accepted', reason=reason)
+                rows.append({**self._receipt_fields(receipt, receipt['original_text']),
+                             'model': '', 'owner_instance': store.instance})
+            store._write(document)
+            self._commit_queue(rows + [item for item in items if item['id'] not in input_ids])
+
+    def send_prompt_next(self, id: str) -> dict:
+        """The user sends one queue item now: it is live and the first one. {} when it is gone.
+
+        A Stop or a restart holds an item that no turn took. Its receipt opens again here only."""
+        with self._input_queue_transaction() as (store, document, items):
+            item = next((row for row in items if row['id'] == id), None)
+            receipt = next((r for r in document['inputs'] if r['id'] == id), None)
+            if item is None or receipt is None:
+                return {}
+            if receipt['status'] != 'accepted' and (receipt['status'] != 'dropped' or receipt['reason'] != 'stop'):
+                return {}
+            receipt.update(status='accepted', reason='sent_from_queue', owner_instance=store.instance)
+            item['owner_instance'] = store.instance
+            store._write(document)
+            self._commit_queue([item] + [row for row in items if row['id'] != id])
+            return copy.deepcopy(item)
 
     def held_prompts(self) -> list:
         with self._input_queue_transaction() as (store, document, items):

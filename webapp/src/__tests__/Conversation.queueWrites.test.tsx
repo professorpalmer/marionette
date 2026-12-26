@@ -9,10 +9,12 @@ vi.mock('../components/PilotPicker', () => ({ default: () => null }));
 vi.mock('../components/conversation/WorkspaceChip', () => ({ default: () => null }));
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
-async function mount(items: { id: string; text: string; model?: string }[] = []) {
+type Row = { id: string; text: string; model?: string };
+
+async function mount(items: Row[] = [], waiting: { steers?: Row[]; held_items?: Row[] } = {}) {
   vi.stubGlobal('fetch', withEndpointDiscovery(async (input) => {
     const path = String(input).split('?')[0];
-    const payload = path === '/api/session/queue' ? { ok: true, session_id: 'queue-ui', items, recovery: [] }
+    const payload = path === '/api/session/queue' ? { ok: true, session_id: 'queue-ui', items, ...waiting, recovery: [] }
       : path === '/api/sessions/transcript' ? { history: [{ role: 'user', content: 'saved prior turn' }], display: [{ type: 'message', role: 'user', text: 'saved prior turn' }] }
       : path === '/api/session/state' ? { state: 'idle', runners: [], pending_swarms: false }
       : path === '/api/commands' ? { commands: [] }
@@ -49,7 +51,7 @@ it('keeps queued rows visible after clear or removal fails', async () => {
   await screen.findByText('Clear was not saved.');
   expect(screen.getByText('keep first')).toBeTruthy();
   expect(screen.getByText('keep second')).toBeTruthy();
-  fireEvent.click(screen.getAllByTitle('Remove from queue')[0]);
+  fireEvent.click(screen.getAllByTitle('Remove')[0]);
   await screen.findByText('Removal was not saved.');
   expect(screen.getByText('keep first')).toBeTruthy();
 });
@@ -93,13 +95,13 @@ it('does not start the next turn when queue handoff fails', async () => {
 it('keyboard reorders the owned queue and retains rows when persistence fails', async () => {
   const reorder = vi.spyOn(api, 'queueReorder').mockRejectedValue(new Error('Queue reorder was not saved.'));
   await mount([{ id: 'a', text: 'first' }, { id: 'b', text: 'second' }]);
-  const second = await screen.findByRole('button', { name: 'Edit queued prompt 2: second' });
+  const second = await screen.findByRole('button', { name: 'Edit waiting message: second' });
   second.focus();
   expect(second).toHaveFocus();
   fireEvent.keyDown(second, { key: 'ArrowUp', altKey: true });
   await waitFor(() => expect(reorder).toHaveBeenCalledWith(['b', 'a'], 'queue-ui'));
   await screen.findByText('Queue reorder was not saved.');
-  expect(screen.getByRole('button', { name: 'Edit queued prompt 1: first' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Edit waiting message: first' })).toBeTruthy();
   expect(second).toHaveFocus();
 });
 
@@ -203,4 +205,49 @@ it('serializes queue discovery and pauses periodic reads while hidden', async ()
     expect(read).toHaveBeenCalledTimes(2);
     expect(screen.getByText('externally queued')).toBeTruthy();
   } finally { cleanup(); vi.useRealTimers(); }
+});
+
+it('sends a message that a Stop kept, on one press', async () => {
+  const chat = vi.spyOn(api, 'chat').mockImplementation(() => () => {});
+  const item = { id: 'h1', input_id: 'h1', text: 'wrong room' };
+  const sendNow = vi.spyOn(api, 'queueSendNow').mockResolvedValue({ ok: true, interrupted: false, item });
+  const handoff = vi.spyOn(api, 'queueHandoff').mockResolvedValue({ ok: true, item: { ...item, handoff_token: 't' } });
+  const input = await mount([], { held_items: [item, { id: 'h2', text: 'go back up' }] });
+  await screen.findByText('2 not sent');
+  fireEvent.change(input, { target: { value: 'my draft' } });
+  // Nothing goes by itself.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+  expect(handoff).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Send now: wrong room' }));
+  await waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
+  expect(sendNow).toHaveBeenCalledWith('h1', 'queue-ui');
+  expect(handoff).toHaveBeenCalledWith('h1', 'queue-ui');
+  expect(chat.mock.calls[0][0]).toBe('wrong room');
+  expect(input).toHaveValue('my draft');
+});
+
+it('sends now in a running turn: the turn ends, then only this message starts', async () => {
+  const finish: (() => void)[] = [];
+  const chat = vi.spyOn(api, 'chat').mockImplementation((_message, onEvent, onDone) => {
+    finish.push(() => { onEvent({ kind: 'assistant_done', data: { stop_cause: 'cancelled' } }); onDone?.(); });
+    return () => {};
+  });
+  const item = { id: 's1', input_id: 's1', text: 'wrong room' };
+  let reply: () => void = () => { throw new Error('no press'); };
+  vi.spyOn(api, 'queueSendNow').mockImplementation(() => new Promise(resolve => {
+    reply = () => resolve({ ok: true, interrupted: true, item });
+  }));
+  const handoff = vi.spyOn(api, 'queueHandoff').mockResolvedValue({ ok: true, item: { ...item, handoff_token: 't' } });
+  const input = await mount([{ id: 'q1', text: 'later' }], { steers: [item] });
+  await screen.findByText('next step');
+  fireEvent.change(input, { target: { value: 'play' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole('button', { name: 'Send now: wrong room' }));
+  // The stream ends before the reply of the press.
+  await act(async () => { finish[0](); await new Promise(resolve => setTimeout(resolve, 100)); });
+  expect(handoff).not.toHaveBeenCalled();
+  await act(async () => reply());
+  await waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
+  expect(handoff.mock.calls[0][0]).toBe('s1');
 });

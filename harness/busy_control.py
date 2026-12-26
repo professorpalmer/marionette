@@ -106,8 +106,9 @@ class BusyControlMixin:
            (harness and CLI durable stores — same seam as /api/swarm/cancel),
         5. hold an idle status surface until the next user send (only after
            owned work is cancelled, or with an orphan notice if a kill stalls),
-        6. drop any queued steers with a durable/streamed notice (S2 boundary —
-           never inject into the abandoned generator or a later unrelated send).
+        6. move any queued steers to the prompt queue, held (S2 boundary — never
+           inject into the abandoned generator or a later unrelated send). One
+           that cannot be kept gets a durable/streamed notice.
 
         Cooperative quarantine: steps 1–2 arm cancel Events checked by
         write/edit/hash_edit and late patch-apply before further disk writes.
@@ -187,7 +188,8 @@ class BusyControlMixin:
         # Cooperative only for Python threads — never force-kills threads.
         try:
             drop = getattr(self, "drop_queued_steers", None)
-            dropped = drop() if callable(drop) else []
+            # A redirect ("Send now", "Interrupt") is no Stop: the other messages stay live.
+            dropped = drop(**({"keep_live": True} if preserve_input_id else {})) if callable(drop) else []
             if dropped:
                 record = getattr(self, "_record_steer_drop_notice", None)
                 if callable(record):
@@ -320,12 +322,11 @@ class BusyControlMixin:
             yield from flush_steer()
         yield from self._flush_owned_command_orphan_notice()
 
-    def peek_post_interrupt_notices(self) -> list[dict]:
-        """Snapshot pending Stop honesty notices without draining them.
+    def take_post_interrupt_notices(self) -> list[dict]:
+        """Take the pending Stop honesty notices.
 
-        Used by ``POST /api/session/interrupt`` so the UI can surface orphan /
-        steer-drop rows when the abandoned stream never flushes. Stream flush
-        sites still drain the pending fields for live SSE.
+        ``POST /api/session/interrupt`` gives them to the UI, and the display
+        transcript holds them. Left pending, the next turn would say them again.
         """
         out: list[dict] = []
         for attr in (
@@ -335,6 +336,7 @@ class BusyControlMixin:
             pending = getattr(self, attr, None)
             if pending:
                 out.append(dict(pending))
+                setattr(self, attr, None)
         return out
 
     def _drain_session_jobs_dual_store(self, job_ids: list | None = None) -> list:

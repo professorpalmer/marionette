@@ -236,6 +236,10 @@ def _apply_delivery(
         # Domain: redirect, then mailbox the text. HTTP still uses the existing
         # interrupt hook + prompt playlist (no second interrupt path).
         item = session.enqueue_prompt(text, images=imgs, **receipt_args)
+        # The messages that waited stay in the queue. This one runs before them.
+        send_next = getattr(session, "send_prompt_next", None)
+        if input_id and callable(send_next):
+            item = send_next(item["id"]) or item
         if not item.get('input_id'):
             _admit_delivery_kinds(
                 session, delivery_mode_action_kinds(requested), cleaned, imgs,

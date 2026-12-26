@@ -151,17 +151,15 @@ export function findStreamingBubbleIdx(
   }
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    // Tool activity is a hard phase fence — never resume a bubble above it.
-    if (it.kind === "card" || it.kind === "tool_prep") {
+    // Tool activity is a hard phase fence — never resume a bubble above it. The
+    // turn reads a steer between two steps, so it is one too.
+    if (it.kind === "card" || it.kind === "tool_prep" || it.kind === "steer") {
       return -1;
     }
-    // A steer row is the user's note, applied at the next safe boundary; the
-    // pilot's sentence still streams into the open bubble above it.
     if (
       it.kind === "thinking"
       || it.kind === "codegraph_context"
       || it.kind === "vault_cite"
-      || it.kind === "steer"
     ) {
       continue;
     }

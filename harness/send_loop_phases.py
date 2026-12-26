@@ -3034,7 +3034,10 @@ def drain_idle_turn(
             for content in contents:
                 session._history.append({'role': 'user', 'content': content})
         for index, steer in enumerate(pending_steers):
-            yield ConvEvent('steer', {'text': steer, 'input_id': pending_actions[index].id if pending_actions is not None else ''})
+            if pending_actions is not None:
+                yield session._steer_event(pending_actions[index])
+            else:
+                yield ConvEvent('steer', {'text': steer, 'input_id': ''})
         session._steer_pending = False
         return ("continue", user_message)
     mailbox_texts = []
