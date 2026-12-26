@@ -1,5 +1,6 @@
 /**
- * Master key custody for encrypted sessions (harness/seal.py).
+ * Master key custody for encrypted sessions (harness/seal.py) and for the saved
+ * API keys (harness/private_files.py).
  *
  * The main process owns the 32-byte master key. Two copies exist on disk,
  * both wrapped:
@@ -7,9 +8,14 @@
  *   seal/master.recovery.json   scrypt(recovery code) + AES-256-GCM
  * seal/config.json holds the switch and the key id only. The backend gets the
  * key on stdin at spawn, or through POST /api/seal/unlock.
+ *
+ * The first start makes the key by itself (ensureKey), with the switch for chats
+ * off. Such a key has no recovery copy until the user turns the switch on: it
+ * protects the saved keys only, and those can be entered again.
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { protectionOf } = require("./secret-vault.cjs");
 
@@ -145,13 +151,76 @@ function status({ stateDir, safeStorage, platform = process.platform }) {
     configured: Boolean(config),
     enabled: Boolean(config && config.enabled === true),
     protection: protectionOf(safeStorage, platform),
+    recoverable: fs.existsSync(sealPaths(stateDir).recovery),
     keyAvailable: Boolean(config && loadMasterKey({ stateDir, safeStorage, platform })),
   };
 }
 
+/** Run fn alone among the apps that share this state folder. Null when another one is in it. */
+function exclusive(stateDir, fn) {
+  const { dir } = sealPaths(stateDir);
+  const lock = path.join(dir, ".creating");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    // A crash leaves the lock. No start holds it for a minute.
+    if (Date.now() - fs.statSync(lock).mtimeMs > 60_000) fs.rmdirSync(lock);
+  } catch (_) { /* no lock */ }
+  try {
+    fs.mkdirSync(lock);
+  } catch (_) {
+    return null;
+  }
+  try {
+    return fn();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 /**
- * Turn on encryption for new sessions. The first call creates the master key
- * and returns the recovery code; the caller shows it once and never stores it.
+ * The OS key store works, but it does not open the stored copy (a new Keychain,
+ * a profile from another computer), and no recovery copy exists.
+ */
+function keyIsLost(stateDir, safeStorage, platform) {
+  const paths = sealPaths(stateDir);
+  if (fs.existsSync(paths.recovery) || loadMasterKey({ stateDir, safeStorage, platform })) return false;
+  try {
+    fs.readFileSync(paths.os);
+    return true;
+  } catch (e) {
+    return e.code === "ENOENT";
+  }
+}
+
+/**
+ * Make the master key when this profile has none, with the switch for chats off.
+ * Returns whether a key was made. Never throws: with no key, all stays as it was.
+ */
+function ensureKey({ stateDir, safeStorage, platform = process.platform, now = Date.now }) {
+  try {
+    if (protectionOf(safeStorage, platform) !== "os") return false;
+    const needed = () => !readConfig(stateDir) || keyIsLost(stateDir, safeStorage, platform);
+    if (!needed()) return false;
+    return exclusive(stateDir, () => {
+      if (!needed()) return false;
+      const paths = sealPaths(stateDir);
+      const old = readConfig(stateDir);
+      if (old && fs.existsSync(paths.os)) fs.renameSync(paths.os, `${paths.os}.${old.key_id}`);
+      const masterKey = crypto.randomBytes(KEY_BYTES);
+      storeWithOs(stateDir, safeStorage, masterKey);
+      writeAtomic(paths.config, JSON.stringify({
+        v: 1, enabled: false, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
+      }));
+      return true;
+    }) === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * Turn on encryption for new sessions. The first call returns the recovery code
+ * of the master key; the caller shows it once and never stores it.
  */
 function enable({ stateDir, safeStorage, platform = process.platform, now = Date.now }) {
   if (protectionOf(safeStorage, platform) !== "os") throw sealError("SEAL_NO_OS_PROTECTION");
@@ -160,8 +229,11 @@ function enable({ stateDir, safeStorage, platform = process.platform, now = Date
   if (config) {
     const masterKey = loadMasterKey({ stateDir, safeStorage, platform });
     if (!masterKey) throw sealError("SEAL_KEY_UNAVAILABLE");
+    // A key of ensureKey gets its recovery copy before a chat depends on it.
+    const recoveryCode = fs.existsSync(paths.recovery) ? null : newRecoveryCode();
+    if (recoveryCode) writeAtomic(paths.recovery, JSON.stringify(wrapWithCode(masterKey, recoveryCode)));
     writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true }));
-    return { masterKey, recoveryCode: null };
+    return { masterKey, recoveryCode };
   }
   const masterKey = crypto.randomBytes(KEY_BYTES);
   const recoveryCode = newRecoveryCode();
@@ -181,10 +253,13 @@ function disable({ stateDir }) {
   writeAtomic(sealPaths(stateDir).config, JSON.stringify({ ...config, enabled: false }));
 }
 
-/** Remove a key that no backend received. Only for a failed first enable. */
-function forget({ stateDir }) {
-  const paths = sealPaths(stateDir);
-  for (const file of [paths.config, paths.os, paths.recovery]) fs.rmSync(file, { force: true });
+/**
+ * Undo an enable that no backend heard of. A code that nobody saw goes, so the
+ * next enable makes a new one. The key stays: the saved API keys can need it.
+ */
+function undoEnable({ stateDir, recoveryCode }) {
+  disable({ stateDir });
+  if (recoveryCode) fs.rmSync(sealPaths(stateDir).recovery, { force: true });
 }
 
 /** Unwrap the key with the recovery code and store it in this system's key store. */
@@ -199,8 +274,15 @@ function recover({ stateDir, safeStorage, platform = process.platform, code }) {
   return masterKey;
 }
 
-/** The one stdin line for HARNESS_SEAL_STDIN, or null when encryption is not set up. */
-function spawnLine({ stateDir, safeStorage, platform = process.platform }) {
+/**
+ * The one stdin line for HARNESS_SEAL_STDIN, or null when encryption is not set up.
+ * An installed app makes the key first. An unsigned dev build and a test home (no
+ * Keychains folder) do not: macOS would show a Keychain dialog.
+ */
+function spawnLine({ stateDir, safeStorage, platform = process.platform, installed = false, home = os.homedir() }) {
+  if (installed && (platform !== "darwin" || fs.existsSync(path.join(home, "Library", "Keychains")))) {
+    ensureKey({ stateDir, safeStorage, platform });
+  }
   if (!readConfig(stateDir)) return null;
   const masterKey = loadMasterKey({ stateDir, safeStorage, platform });
   return JSON.stringify(masterKey ? { master_key: masterKey.toString("base64") } : {}) + "\n";
@@ -213,9 +295,10 @@ module.exports = {
   newRecoveryCode,
   loadMasterKey,
   status,
+  ensureKey,
   enable,
   disable,
-  forget,
+  undoEnable,
   recover,
   spawnLine,
 };

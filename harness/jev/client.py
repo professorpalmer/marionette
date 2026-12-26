@@ -11,6 +11,8 @@ from typing import Any, Dict, Optional
 from .questions import ENDPOINT, MODEL, TIMEOUT_SECONDS
 from pmharness.drivers import http_pool
 
+from .. import private_files
+
 
 def resolve_openrouter_key() -> str:
     """Return a usable OpenRouter key or empty. Never logs the secret.
@@ -44,13 +46,7 @@ def resolve_openrouter_key() -> str:
         if abs_path in seen:
             continue
         seen.add(abs_path)
-        try:
-            data = json.loads(open(path, encoding="utf-8").read())
-        except (OSError, ValueError, TypeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        value = data.get("openrouter")
+        value = private_files.read(path).get("openrouter")
         if isinstance(value, str) and value.strip():
             return value.strip()
     return (os.environ.get("OPENROUTER_API_KEY") or "").strip()

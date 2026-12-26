@@ -5,6 +5,7 @@ import json
 import tempfile
 from typing import Optional
 
+from . import private_files
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 
@@ -116,7 +117,7 @@ def legacy_keys_file_path() -> str:
     state_dir = os.environ.get("HARNESS_STATE_DIR")
     if not state_dir:
         return ""
-    if not os.path.exists(_KEYS_FILE):
+    if not private_files.exists(_KEYS_FILE):
         return ""
     if not _state_dir_under_product_home(state_dir):
         return ""
@@ -416,6 +417,8 @@ def _write_keys(keys: dict):
 
 def _write_keys_file(path: str, keys: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if private_files.write_sealed(path, keys):
+        return
     keep_unreadable(path)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="keys_")
     try:
@@ -433,18 +436,7 @@ def _write_keys_file(path: str, keys: dict):
         raise
 
 def _read_keys_file(path: str) -> dict:
-    if not path or not os.path.exists(path):
-        return {}
-    try:
-        with open(path, 'r', encoding="utf-8-sig", errors="replace") as f:
-            data = json.load(f)
-    except Exception as exc:
-        # A corrupted keys file must not crash callers, but silently treating
-        # it as "no keys" made every provider look disconnected with no trail.
-        from .diag import note
-        note("keys.read_keys", exc, msg=f"unreadable keys file at {path}")
-        return {}
-    return data if isinstance(data, dict) else {}
+    return private_files.read(path)
 
 
 def _read_keys() -> dict:
@@ -472,7 +464,8 @@ def migrate_legacy_keys_into_state() -> list:
     user re-entered in Settings.
     """
     legacy_path = legacy_keys_file_path()
-    if not legacy_path:
+    if not legacy_path or private_files.locked(get_keys_file_path()):
+        # A locked store hides its keys: an old one must not go over them.
         return []
     legacy = _read_keys_file(legacy_path)
     if not legacy:
@@ -876,6 +869,8 @@ def persist_env_api_keys() -> list[str]:
     Never overwrites a stored key, never persists placeholders, and never
     resurrects an explicitly disconnected provider.
     """
+    if private_files.locked(get_keys_file_path()):
+        return []
     disconnected = get_disconnected()
     keys = _read_keys()
     imported: list[str] = []

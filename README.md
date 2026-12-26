@@ -55,7 +55,7 @@ Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professo
 | Doc | What it covers |
 |---|---|
 | [Capabilities](docs/features/capabilities.md) | The three panes and the full capability table |
-| [Encrypted sessions](docs/features/encrypted-sessions.md) | Opt-in encryption at rest for new sessions |
+| [Encrypted data on disk](docs/features/encrypted-sessions.md) | Saved API keys are encrypted. Encryption of chats is opt-in |
 | [Computer use](docs/features/computer-use.md) | Pilot drives the in-app browser and native apps |
 | [MCP servers](docs/features/mcp.md) | Add stdio and HTTP MCP servers; how the pilot uses them |
 | [Discord MCP](docs/features/discord-mcp.md) | Optional recipe, not a first-party Discord product |

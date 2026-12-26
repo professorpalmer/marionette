@@ -8,7 +8,6 @@ Hermes ``agent/credential_pool.py``; Marionette-owned storage under
 
 from __future__ import annotations
 
-import json
 import os
 import random
 import threading
@@ -19,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from pmharness.drivers.error_classifier import is_quota_message, quota_reset_seconds
 
+from . import private_files
 from .config import default_state_dir
 from .diag import note as _diag
 
@@ -385,17 +385,35 @@ class CredentialPool:
 
 
 def _load_store() -> Dict[str, Any]:
-    path = _pool_path()
-    if not os.path.isfile(path):
-        return {"version": 1, "pools": {}, "strategies": {}}
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return data
-    except Exception as e:
-        _diag("credential_pool.load", e)
-    return {"version": 1, "pools": {}, "strategies": {}}
+    return private_files.read(_pool_path(), merge_stores) or {"version": 1, "pools": {}, "strategies": {}}
+
+
+def merge_stores(sealed: Dict[str, Any], plain: Dict[str, Any]) -> Dict[str, Any]:
+    """A plain store that was saved after the sealed one: its entries win, by id."""
+    def part(store: Dict[str, Any], key: str, kind: type) -> Any:
+        value = store.get(key)
+        return value if isinstance(value, kind) else kind()
+
+    pools: Dict[str, Any] = {}
+    for store in (sealed, plain):
+        for provider, entries in part(store, "pools", dict).items():
+            if isinstance(entries, list):
+                rows = pools.setdefault(provider, {})
+                rows.update({str(e.get("id") or ""): e for e in entries if isinstance(e, dict)})
+    return {
+        **sealed, **plain,
+        "pools": {provider: list(rows.values()) for provider, rows in pools.items()},
+        "strategies": {**part(sealed, "strategies", dict), **part(plain, "strategies", dict)},
+        "removed": sorted({i for s in (sealed, plain) for i in part(s, "removed", list) if isinstance(i, str)}),
+    }
+
+
+def reload_after_unlock() -> None:
+    """The store opened: the pools of this process came from an empty view of it."""
+    with _lock:
+        _pools.clear()
+        _rr_index.clear()
+        _strategies.clear()
 
 
 def _take_newer_token(entry: PooledCredential, stored: Dict[str, Any]) -> bool:
@@ -1009,14 +1027,10 @@ def _seed_from_env_and_keys(pool: CredentialPool) -> None:
             source = f"env:{env_name}"
     if not token:
         try:
-            path = get_keys_file_path()
-            if os.path.isfile(path):
-                with open(path, encoding="utf-8") as f:
-                    keys = json.load(f)
-                raw = keys.get(provider)
-                if isinstance(raw, str) and raw.strip() and not is_placeholder_credential(raw):
-                    token = raw.strip()
-                    source = "keys.json"
+            raw = private_files.read(get_keys_file_path()).get(provider)
+            if isinstance(raw, str) and raw.strip() and not is_placeholder_credential(raw):
+                token = raw.strip()
+                source = "keys.json"
         except Exception as e:
             _diag("credential_pool.seed_keys", e)
     if token:

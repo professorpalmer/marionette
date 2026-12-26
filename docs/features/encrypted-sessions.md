@@ -1,9 +1,40 @@
-# Encrypted sessions
+# Encrypted data on disk
 
-Encrypted sessions keep conversation data encrypted on disk. The switch is
-opt-in. It applies to new sessions only. Existing sessions do not change.
+Marionette encrypts two kinds of data on disk:
 
-## Turn it on
+- **Saved API keys and sign-ins.** Always, when the system has an OS key store.
+  There is no switch.
+- **Chats.** Only when you turn it on. The switch applies to new sessions only.
+  Existing sessions do not change. With the switch off, chats are plain files
+  in `~/.pmharness`.
+
+## Saved API keys
+
+At its first start, the desktop app makes a master key and puts it in your OS
+key store. The provider API keys, the sign-in tokens, and the wiki token are
+then encrypted with it (`keys.json.sealed`, `auth_pool.json.sealed`,
+`wiki.json.sealed`). The plain files are deleted.
+
+**Settings > Safety > Saved API keys** shows the state:
+
+- **Encrypted**: no plain copy stays in the Marionette folder.
+- **Not encrypted**: the system has no OS key store. The files are plain, and
+  only your user account can read them.
+- **Locked**: the OS key store did not give the key. Allow Marionette there and
+  start it again, or enter the keys again.
+
+A terminal command such as `harness exec` cannot open the encrypted keys. Set
+the key in the environment, for example `OPENROUTER_API_KEY`.
+
+Not covered: tokens that you write into an MCP server configuration
+(`mcp.json`), and keys that your shell exports.
+
+An older Marionette version cannot read the encrypted keys. After a downgrade,
+enter them again. The next update keeps the newer ones.
+
+## Encrypted sessions
+
+### Turn it on
 
 1. Open **Settings > Safety > Encrypted sessions**.
 2. Select **Encrypt new sessions**.
@@ -89,5 +120,8 @@ Hooks get only the session id and `"sealed": true`, not the prompt or title.
 
 Encryption protects data at rest: a copy of `~/.pmharness`, a backup, a sync
 folder, or another user account. A copy made while a worker job runs also
-holds that job's plain store. Encryption does not protect against software
-that runs as you while Marionette is unlocked.
+holds that job's plain store.
+
+Encryption does not protect against software that runs as you while Marionette
+is unlocked. On macOS, the Keychain asks you before another program reads the
+master key. On Windows, a program that runs as you can ask Windows for it.

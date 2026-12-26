@@ -55,6 +55,20 @@ def _render(ev) -> None:
         print(_c("31;1", "ERROR: ") + (d.get("error") or ""))
 
 
+# These read no saved key, or (gui) can still get the master key.
+_NO_SAVED_KEYS = ("artifact-bundle", "pm-exec", "import-selftest", "gui")
+
+
+def _say_when_keys_are_locked() -> None:
+    from . import private_files
+
+    try:
+        if private_files.status()["credentials_locked"]:
+            print(private_files.LOCKED_NOTICE, file=sys.stderr)
+    except Exception:
+        pass  # A notice must not stop the command.
+
+
 def _run_gui(argv) -> int:
     ap = argparse.ArgumentParser(prog="harness gui", description="Launch the harness GUI")
     ap.add_argument("--port", type=int, default=8799)
@@ -85,6 +99,7 @@ def _run_gui(argv) -> int:
             seal_state = unlock_from_stdin()
             if seal_state in ("timeout", "rejected"):
                 print(f"encrypted sessions stay locked: master key {seal_state}", file=sys.stderr)
+            _say_when_keys_are_locked()
             # The startup lease means no job of this state dir runs now. A job
             # store a crash left in a sealed folder goes before any job starts.
             from .sealed_workers import sweep_job_stores
@@ -165,6 +180,8 @@ def main(argv=None) -> int:
         from . import __version__
         print(f"harness {__version__}")
         return 0
+    if not raw or raw[0] not in _NO_SAVED_KEYS:
+        _say_when_keys_are_locked()
     # Subcommand dispatch. Default (no subcommand) = run a task.
     if raw and raw[0] == "artifact-bundle":
         from .artifact_bundle_cli import main as bundle_main

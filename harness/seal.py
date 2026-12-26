@@ -50,6 +50,7 @@ _HEADER_BYTES = len(MAGIC) + 1 + KEY_ID_BYTES
 ENVELOPE_OVERHEAD = _HEADER_BYTES + NONCE_BYTES + 16
 UPLOADS_ID = "~uploads"
 MEMORY_ID = "~memory"
+CREDENTIALS_ID = "~credentials"
 _KEY_ID_LABEL = b"marionette-seal-key-id"
 
 _LOCK = threading.RLock()
@@ -219,6 +220,9 @@ def unlock(master_key: bytes) -> None:
     with _LOCK:
         _master = master_key
         _codecs.clear()
+    from . import private_files
+
+    private_files.seal_all()
 
 
 _lock_listeners: list = []
@@ -433,6 +437,21 @@ def memory_codec() -> Codec:
         if codec is None:
             key = hmac.new(_master, b"marionette-seal-memory", hashlib.sha256).digest()
             codec = _codecs[MEMORY_ID] = Codec(MEMORY_ID, key)
+        return codec
+
+
+def credential_codec() -> Optional[Codec]:
+    """Codec for the credential files (``private_files``), or None with no master key.
+
+    The switch does not matter: it is about chats. A key that is here protects the
+    API keys too."""
+    with _LOCK:
+        if _master is None:
+            return None
+        codec = _codecs.get(CREDENTIALS_ID)
+        if codec is None:
+            key = hmac.new(_master, b"marionette-seal-credentials", hashlib.sha256).digest()
+            codec = _codecs[CREDENTIALS_ID] = Codec(CREDENTIALS_ID, key)
         return codec
 
 

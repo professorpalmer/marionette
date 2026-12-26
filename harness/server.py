@@ -1970,9 +1970,27 @@ def _commands_services():
     return CommandsServices(commands=_commands, cfg=_cfg)
 
 
+def _reload_credentials() -> None:
+    """The saved keys opened after the start: do what the start does with them."""
+    from .credential_pool import reload_after_unlock
+
+    reload_after_unlock()
+    load_api_keys_on_startup(_cfg.reach)
+    load_wiki_config_on_startup()
+    from .auto_registry import sync_agentic_registry_safe
+
+    sync_agentic_registry_safe()
+    try:
+        if _pilot is not None and _driver_provider_available(_cfg.driver):
+            _rebuild_pilot_and_session()
+    except Exception as e:
+        # A busy session keeps its pilot. The next turn reads the keys.
+        _diag("server.reload_credentials", e)
+
+
 def _seal_services():
     from .api.seal import SealServices
-    return SealServices(get_sessions=lambda: _sessions)
+    return SealServices(get_sessions=lambda: _sessions, reload_credentials=_reload_credentials)
 
 
 def _command_approval_services():

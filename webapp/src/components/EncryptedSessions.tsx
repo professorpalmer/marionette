@@ -4,8 +4,8 @@ import Switch from './SettingsSwitch';
 import { getHarnessIpc, getJSON } from '../lib/transport';
 
 type SealReply<T> = ({ ok: true } & T) | { ok: false; code: string; error: string };
-type KeyStatus = { configured: boolean; enabled: boolean; protection: 'os' | 'none'; keyAvailable: boolean };
-type BackendStatus = { configured: boolean; enabled: boolean; unlocked: boolean };
+type KeyStatus = { configured: boolean; enabled: boolean; protection: 'os' | 'none'; keyAvailable: boolean; recoverable?: boolean };
+type BackendStatus = { configured: boolean; enabled: boolean; unlocked: boolean; credentials_sealed?: boolean; credentials_locked?: boolean };
 type SealBridge = {
   status: () => Promise<SealReply<KeyStatus>>;
   enable: () => Promise<SealReply<{ recoveryCode: string | null }>>;
@@ -126,7 +126,7 @@ export default function EncryptedSessions() {
           </div>
         </div>
       )}
-      {locked && (
+      {locked && keys.recoverable !== false && (
         <form
           className="space-y-1.5"
           onSubmit={(e) => {
@@ -153,6 +153,15 @@ export default function EncryptedSessions() {
       )}
       {error && <p className="text-ui-10 text-risk" role="alert">{error}</p>}
     </SettingsRow>
+    <SettingsRow
+      label="Saved API keys"
+      description={backend.credentials_locked
+        ? 'The OS key store did not give the key. Allow Marionette there and start it again, or enter your API keys again.'
+        : backend.credentials_sealed
+          ? 'Your API keys and sign-ins are encrypted with a key in your OS key store.'
+          : 'Your API keys and sign-ins are in a file that only your user account can read.'}
+      state={backend.credentials_locked ? 'Locked' : backend.credentials_sealed ? 'Encrypted' : 'Not encrypted'}
+    />
     <SettingsRow label="What is encrypted">
       <ul className="list-disc pl-4 text-ui-10 text-faint space-y-0.5">
         <li>Encrypted: transcripts, titles, attachments, tool output, search index, todos, goal, scratch, and memory that encrypted sessions save.</li>

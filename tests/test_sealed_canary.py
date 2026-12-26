@@ -258,7 +258,10 @@ def test_sealed_session_writes_no_plaintext_and_fails_closed(tmp_path, model):
         assert code == 423 and "sealed_locked" in body
         assert f"x{tag}" not in backend.get("/api/sessions")
         code, body = backend.status("/api/seal/status")
-        assert json.loads(body) == {"configured": True, "enabled": True, "unlocked": False}
+        assert json.loads(body) == {
+            "configured": True, "enabled": True, "unlocked": False,
+            "credentials_sealed": False, "credentials_locked": False,
+        }
     finally:
         backend.stop()
     assert transcript.read_bytes() == before

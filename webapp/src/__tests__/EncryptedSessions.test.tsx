@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import EncryptedSessions from '../components/EncryptedSessions';
 
 let bridge: unknown;
-let backend = { configured: false, enabled: false, unlocked: false };
+let backend: Record<string, boolean> = { configured: false, enabled: false, unlocked: false };
 vi.mock('../lib/transport', () => ({
   getHarnessIpc: () => bridge,
   getJSON: async () => backend,
@@ -11,7 +11,7 @@ vi.mock('../lib/transport', () => ({
 
 // Fixture only, not a real recovery code.
 const fixtureCode = 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF';
-let keys = { configured: false, enabled: false, protection: 'os', keyAvailable: false };
+let keys: Record<string, unknown> = { configured: false, enabled: false, protection: 'os', keyAvailable: false };
 const seal = {
   status: vi.fn(async () => ({ ok: true, ...keys })),
   enable: vi.fn(async () => {
@@ -67,5 +67,24 @@ describe('Encrypted sessions', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Unlock' })); });
     expect(seal.recover).toHaveBeenCalledWith('wrong');
     expect(screen.getByRole('alert')).toHaveTextContent('not correct');
+  });
+
+  it.each([
+    [{}, 'Not encrypted'],
+    [{ credentials_sealed: true }, 'Encrypted'],
+    [{ credentials_sealed: true, credentials_locked: true }, 'Locked'],
+  ])('says how the saved API keys are kept (%o)', async (extra, state) => {
+    backend = { configured: true, enabled: false, unlocked: true, ...extra };
+    await mount();
+    expect(screen.getByText('Saved API keys')).toBeInTheDocument();
+    expect(screen.getByText(state)).toBeInTheDocument();
+  });
+
+  it('asks for a recovery code only when one was made', async () => {
+    keys = { ...keys, configured: true, recoverable: false };
+    backend = { configured: true, enabled: false, unlocked: false, credentials_locked: true };
+    await mount();
+    expect(screen.queryByLabelText('Recovery code')).not.toBeInTheDocument();
+    expect(screen.getByText(/enter your API keys again/)).toBeInTheDocument();
   });
 });

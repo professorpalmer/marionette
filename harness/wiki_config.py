@@ -15,6 +15,7 @@ import os
 import re
 from urllib.parse import parse_qs, urlparse, urlsplit
 
+from . import private_files
 from .secure_files import restrict_to_owner
 from .config import chats_in_install_root
 from .diag import note as _diag
@@ -56,8 +57,8 @@ def _path() -> str:
             return preferred
         if (
             resolved == stable_dir
-            and not os.path.exists(preferred)
-            and os.path.exists(_LEGACY_WIKI_FILE)
+            and not private_files.exists(preferred)
+            and private_files.exists(_LEGACY_WIKI_FILE)
         ):
             return _LEGACY_WIKI_FILE
         return preferred
@@ -65,9 +66,9 @@ def _path() -> str:
         return _LEGACY_WIKI_FILE
     # Prefer the stable state path for new writes; still read legacy if that is
     # the only copy on disk.
-    if os.path.exists(_DEFAULT_STATE_WIKI):
+    if private_files.exists(_DEFAULT_STATE_WIKI):
         return _DEFAULT_STATE_WIKI
-    if os.path.exists(_LEGACY_WIKI_FILE):
+    if private_files.exists(_LEGACY_WIKI_FILE):
         return _LEGACY_WIKI_FILE
     return _DEFAULT_STATE_WIKI
 
@@ -193,12 +194,8 @@ def normalize_wiki_config(cfg: dict) -> dict:
 
 def get_wiki_config() -> dict:
     p = _path()
-    if not os.path.exists(p):
-        return {"api_base": "", "has_token": False}
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            d = json.load(f)
-        d = normalize_wiki_config(d if isinstance(d, dict) else {})
+        d = normalize_wiki_config(private_files.read(p, private_files.latest))
         return {
             "api_base": d.get("api_base", ""),
             "has_token": bool(d.get("owner_token")),
@@ -209,15 +206,7 @@ def get_wiki_config() -> dict:
 
 def set_wiki_config(api_base: str = None, owner_token: str = None) -> dict:
     p = _path()
-    cur = {}
-    if os.path.exists(p):
-        try:
-            with open(p, encoding="utf-8", errors="replace") as f:
-                cur = json.load(f)
-        except Exception:
-            cur = {}
-        if not isinstance(cur, dict):
-            cur = {}
+    cur = private_files.read(p, private_files.latest)
 
     prev_base = (cur.get("api_base") or "").rstrip("/")
     url_token = None
@@ -270,6 +259,8 @@ def clear_wiki_config() -> dict:
 def _persist_cfg(p: str, cfg: dict) -> None:
     """Write wiki.json. Raises OSError: a caller must not report a save that failed."""
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    if private_files.write_sealed(p, cfg):
+        return
     tmp = p + ".tmp"
     # Owner-only from the first byte: the file can hold the owner token.
     with open(tmp, "w", encoding="utf-8", newline="\n",
@@ -283,13 +274,10 @@ def _persist_cfg(p: str, cfg: dict) -> None:
 
 def load_wiki_config_on_startup():
     p = _path()
-    if not os.path.exists(p):
+    if not private_files.exists(p) or private_files.locked(p):
         return
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            cfg = json.load(f)
-        if not isinstance(cfg, dict):
-            return
+        cfg = private_files.read(p, private_files.latest)
         normalized = normalize_wiki_config(cfg)
         _apply_to_env(normalized)
         preferred = (
@@ -304,6 +292,8 @@ def load_wiki_config_on_startup():
             _persist_cfg(preferred, normalized)
         if legacy:
             # A copy here would keep the token after a disconnect.
-            os.remove(p)
+            for copy in (p, p + private_files.SUFFIX):
+                if os.path.exists(copy):
+                    os.remove(copy)
     except Exception:
         pass
