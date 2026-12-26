@@ -482,6 +482,28 @@ def _allowed_pin_adapters(
     return [a for a in ("agentic", "codex") if a in allowed_adapters]
 
 
+def _claude_plan_only_reason(provider: str, model: str) -> str:
+    """Why a Claude pin has no worker when the app holds only a plan sign-in."""
+    # A name such as "bedrock/claude-..." is another route with its own key.
+    model = model[10:] if model.lower().startswith("anthropic/") else model
+    if provider not in ("", "anthropic") or not model.lower().startswith("claude"):
+        return ""
+    try:
+        from .auto_registry import is_plan_sign_in
+        from .providers import get_provider
+        from .registry_wizard import get_provider_key
+
+        if not is_plan_sign_in(get_provider_key(get_provider("anthropic")) or ""):
+            return ""
+    except Exception as e:
+        _diag("swarm_model_pin.plan_only", e)
+        return ""
+    return (
+        f"{model!r} needs an Anthropic API key to run as a worker. This app has "
+        "only a Claude plan sign-in, and that works for the chat, not for workers; "
+    )
+
+
 def resolve_swarm_model_pin(
     pin: str,
     *,
@@ -589,16 +611,19 @@ def resolve_swarm_model_pin(
             }
 
     available = list_available_worker_models(limit=8, adapters=set(adapters))
+    plan_only = _claude_plan_only_reason(provider, model)
     reason = (
+        f"{plan_only}" if plan_only else
         f"pin {original!r} not in keyed worker registry "
         f"(adapters={adapters}); "
+    ) + (
         f"choose an enabled model from {available or ['(none keyed)']}"
     )
     _diag("swarm_model_pin.demote", msg=reason)
     return {
         "pin_fields": {},
         "auto_route": True,
-        "requested": requested,
+        "requested": original,
         "resolved": "",
         "demoted": True,
         "reason": reason,

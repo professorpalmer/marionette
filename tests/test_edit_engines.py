@@ -141,6 +141,8 @@ def _install_agentic_mocks(
 
         def run(self, goal, specs=None, worker_mode="inline", **kwargs):
             runs_out.append({"goal": goal, "worker_mode": worker_mode, **kwargs})
+            if isinstance(orchestrator_result, Exception):
+                raise orchestrator_result
             return orchestrator_result or _fake_pm_result()
 
     monkeypatch.setattr("puppetmaster.workers.WorkerSpec", _CapturingWorkerSpec)
@@ -2412,5 +2414,62 @@ def test_agentic_edit_connection_error_is_orchestrator_failed(monkeypatch):
         monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
         result = run_agentic_edit(cfg, "implement the thing")
         assert result.error == AGENTIC_ORCHESTRATOR_FAILED
+    finally:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+def test_a_failed_analysis_worker_names_its_cause():
+    from harness.edit_engines import _failed_worker_label as label
+
+    gate = "no structured findings"
+    assert label(gate, "", "", "") == gate
+    assert label(gate, "empty_or_unstructured_agentic_result", "openrouter", "") == gate
+    refused = label(gate, "not_authenticated", "anthropic", "")
+    assert refused == (
+        "anthropic refused the worker: no working API key (not_authenticated); "
+        "no structured findings"
+    )
+    assert label(gate, "http_status:401", "openrouter", "User not found.") == (
+        "openrouter refused the worker: no working API key (http_status:401): "
+        "User not found.; no structured findings"
+    )
+    assert label(gate, "http_status:500", "openrouter", "").startswith(
+        "the worker failed: http_status:500; ")
+    for tag in ("timeout", "insufficient_credits", "model_not_found", "provider_error"):
+        assert label(gate, tag, "openrouter", "") == f"the worker failed: {tag}; {gate}"
+    assert "refused the worker" in label(gate, "auth_failed", "openrouter", "")
+
+
+def test_agentic_analysis_reports_a_refused_key(monkeypatch):
+    repo_dir = create_temp_git_repo()
+    try:
+        _install_agentic_mocks(
+            monkeypatch,
+            orchestrator_result=_fake_pm_result([
+                _fake_artifact(stdout="", tokens_out=0, tokens_in=0, failure="not_authenticated"),
+            ]),
+        )
+        monkeypatch.setattr(
+            "harness.edit_engines.finalize_worktree_patch", lambda _wt, _base: ("", []))
+        result = run_agentic_edit(_cfg(repo_dir), "audit auth", expects_diff=False)
+        assert result.ok is False
+        assert "refused the worker" in (result.error or "")
+    finally:
+        shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+def test_an_analysis_that_raises_reports_no_edits(monkeypatch):
+    repo_dir = create_temp_git_repo()
+    try:
+        _install_agentic_mocks(
+            monkeypatch, orchestrator_result=RuntimeError("the store went away"))
+        monkeypatch.setattr(
+            "harness.edit_engines.finalize_worktree_patch",
+            lambda _wt, _base: ("diff --git a/seed.txt b/seed.txt\n", ["seed.txt"]))
+        analysis = run_agentic_edit(_cfg(repo_dir), "audit auth", expects_diff=False)
+        assert (analysis.ok, analysis.files_changed, analysis.patch) == (False, [], "")
+        assert "seed.txt" not in (analysis.summary or "")
+        edit = run_agentic_edit(_cfg(repo_dir), "fix auth")
+        assert edit.files_changed == ["seed.txt"]
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)

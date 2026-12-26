@@ -413,6 +413,32 @@ def _raise_git_failed(wt_path: str, args: tuple, rc: int, stderr: str, stdout: s
     raise RuntimeError(_git_failed_message(wt_path, args, rc, stderr, stdout))
 
 
+def _failed_worker_label(gate: str, failure: str, provider: str, detail: str) -> str:
+    """The cause of a worker with no findings, then the gate that it missed.
+
+    "no structured findings" alone hid that a provider refused the worker before
+    its first model call.
+    """
+    failure = failure.strip()
+    from pmharness.bridge import _is_auth_failure_tag
+
+    # These say the same as the gate: the worker ran, and it gave no findings.
+    if not failure or failure.lower().startswith(
+        ("no_tool_calls", "empty_or_unstructured_agentic_result")
+    ):
+        return gate
+    if _is_auth_failure_tag(failure):
+        cause = (
+            f"{provider or 'the provider'} refused the worker: no working API key "
+            f"({failure})"
+        )
+    else:
+        cause = f"the worker failed: {failure}"
+    if detail.strip():
+        cause = f"{cause}: {_redact_text(detail.strip())[:200]}"
+    return f"{cause}; {gate}"
+
+
 def classify_agentic_exception(
     exc: BaseException,
     snapshot: Optional[dict] = None,
@@ -1534,6 +1560,11 @@ def run_agentic_edit(
                 worktree_diff_empty = None
                 _diag("edit_engines.run_agentic_edit.finalize", final_exc)
 
+            # Analysis/review: never report seed leftovers as applied edits.
+            if not expects_diff:
+                patch = ""
+                files_changed = []
+
             primary_error = ""
             if orchestrator_exc is not None:
                 primary_error = classify_agentic_exception(
@@ -1635,11 +1666,6 @@ def run_agentic_edit(
                     ), result, worktree_existed=True, snap=failure_snap,
                         job_id_hint=pm_job_id)
 
-            # Analysis/review: never report seed leftovers as applied edits.
-            if not expects_diff:
-                patch = ""
-                files_changed = []
-
             if not patch.strip():
                 # Distinguish "engine could not run" (route/provider failure) from
                 # "ran fine but changed nothing" so fallback only fires for the former.
@@ -1714,7 +1740,12 @@ def run_agentic_edit(
                             cost_known=cost_known,
                         ), result, worktree_existed=True, snap=failure_snap,
                             job_id_hint=pm_job_id)
-                    label = degrade_reason or "no structured findings"
+                    label = _failed_worker_label(
+                        degrade_reason or "no structured findings",
+                        str((failure_snap or {}).get("worker_failure") or failure or ""),
+                        str((failure_snap or {}).get("provider") or ""),
+                        str((failure_snap or {}).get("provider_body") or ""),
+                    )
                     summary_parts = [label]
                     if final_text:
                         summary_parts.append(

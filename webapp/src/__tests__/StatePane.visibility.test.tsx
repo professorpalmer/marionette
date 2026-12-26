@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import StatePane from "../components/StatePane";
 import { api } from "../lib/api";
+import { dispatchProjectSelected } from "../lib/panelTransition";
 import {
   DEFAULT_STATE_PANE_VISIBLE_CARDS,
   STATE_PANE_VISIBLE_CARDS_KEY,
@@ -57,6 +58,18 @@ describe("StatePane card visibility selector", () => {
     await waitFor(() => {
       expect(api.environmentReadiness).toHaveBeenCalled();
     });
+  });
+
+  it("says why a folder has no CodeGraph index", async () => {
+    const reason = "CodeGraph does not index your home folder. Open a project folder.";
+    vi.mocked(api.getCodegraph).mockResolvedValueOnce({ status: "none", reason } as Awaited<ReturnType<typeof api.getCodegraph>>);
+    dispatchProjectSelected("/Users/me");
+    render(<StatePane artifacts={[]} />);
+    expect(await screen.findByText("not indexed")).toBeInTheDocument();
+    if (!screen.queryByText(reason)) fireEvent.click(screen.getByText("CodeGraph"));
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText("no workspace")).toBeNull();
+    dispatchProjectSelected("");
   });
 
   it("toggles a card and persists the choice under the versioned key", async () => {

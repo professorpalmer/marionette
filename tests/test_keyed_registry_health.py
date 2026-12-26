@@ -206,3 +206,30 @@ def test_keyed_agentic_providers_maps_harness_names_to_slugs(monkeypatch, tmp_pa
     with patch("harness.registry_wizard.get_provider_key", _only("openai", "openrouter")), \
          patch("harness.keys.get_disconnected", lambda: set()):
         assert keyed_agentic_providers() == {"openai-api", "openrouter"}
+
+
+def test_a_claude_plan_sign_in_is_no_worker_key(monkeypatch, tmp_path):
+    """Four workers on ``agentic/claude-opus-5-6`` ended before their first call:
+    Anthropic refuses a plan token that a worker sends as an API key."""
+    _hermetic(monkeypatch, tmp_path)
+    from harness.auto_registry import keyed_agentic_providers
+    from harness.swarm_model_pin import resolve_agentic_model_pin
+
+    token = {"anthropic": "sk-ant-oat01-plan", "openrouter": "sk-or-test"}
+    monkeypatch.setattr("harness.registry_wizard.get_provider_key", lambda p: token.get(p.name))
+    monkeypatch.setattr("harness.keys.get_disconnected", lambda: set())
+    assert keyed_agentic_providers() == {"openrouter"}
+
+    monkeypatch.setattr(
+        "harness.auto_registry.ensure_keyed_provider_registry_health", lambda: {"ready": True})
+    for pin in ("agentic/claude-opus-5-6", "claude-opus-5-6", "agentic/anthropic/claude-opus-5-6"):
+        resolved, why = resolve_agentic_model_pin(pin)
+        assert resolved is None
+        assert "needs an Anthropic API key" in why
+        assert "plan sign-in" in why
+    # Another route has its own key.
+    assert "plan sign-in" not in resolve_agentic_model_pin("bedrock/claude-sonnet-4")[1]
+
+    token["anthropic"] = "sk-ant-api03-key"
+    assert keyed_agentic_providers() == {"anthropic", "openrouter"}
+    assert "plan sign-in" not in resolve_agentic_model_pin("agentic/claude-opus-5-6")[1]
