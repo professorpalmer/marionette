@@ -134,9 +134,9 @@ def prepare_pages(
         if kind not in _VALID_KINDS or not title or not body:
             continue
         slug = _slugify(title)
-        if slug in seen_slugs:
-            continue
-        seen_slugs.add(slug)
+        if (kind, slug) in seen_slugs:
+            continue  # The wiki files a page as kind-slug.
+        seen_slugs.add((kind, slug))
         pages.append({"kind": kind, "title": title, "slug": slug, "body": body})
 
     if not pages:

@@ -231,13 +231,18 @@ function ensureKey({ stateDir, safeStorage, platform = process.platform, now = D
       const masterKey = earlierKey(stateDir, safeStorage) || crypto.randomBytes(KEY_BYTES);
       storeWithOs(stateDir, safeStorage, masterKey);
       writeAtomic(paths.config, JSON.stringify({
-        enabled: true, strict: false, ...old, v: 1, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
+        enabled: true, strict: Boolean(old), ...old, v: 1, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
       }));
       return true;
     }) === true;
   } catch (_) {
     return false;
   }
+}
+
+/** The switch keeps a choice for strict. With no choice, a switch that was on is strict. */
+function strictAfterOn(config) {
+  return typeof config.strict === "boolean" ? config.strict : config.enabled === true;
 }
 
 /**
@@ -254,7 +259,7 @@ function enable({ stateDir, safeStorage, platform = process.platform, now = Date
     // A key of ensureKey gets its recovery copy before a chat depends on it.
     const recoveryCode = hasRecovery(stateDir, config) ? null : newRecoveryCode();
     if (recoveryCode) writeAtomic(paths.recovery, JSON.stringify(wrapWithCode(masterKey, recoveryCode)));
-    writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true, strict: config.enabled === true && config.strict !== false }));
+    writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true, strict: strictAfterOn(config) }));
     return { masterKey, recoveryCode };
   }
   const masterKey = crypto.randomBytes(KEY_BYTES);

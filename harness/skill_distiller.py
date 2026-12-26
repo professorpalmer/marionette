@@ -309,6 +309,15 @@ def distill_session(pilot, objective: str, findings: List[dict],
         return {"status": "skipped", "reason": "evidence not grounded in findings"}
 
     def _propose_new() -> dict:
+        same_name = store.get(Skill(name=cand.name).slug)
+        if same_name is not None and same_name.state == "active":
+            # A new file would take the place of the skill that the user approved.
+            if same_name.body.strip() == cand.body.strip():
+                return {"status": "duplicate", "slug": same_name.slug}
+            patch = store.propose_update(slug=same_name.slug, new_body=cand.body, new_name=cand.name,
+                                         new_description=cand.description, source=source, cue=cand.cue,
+                                         evidence=list(cand.evidence))
+            return {"status": "proposed", "slug": patch.slug, "name": patch.name}
         skill = Skill(name=cand.name, description=cand.description, body=cand.body,
                       state="pending", source=source, cue=cand.cue,
                       evidence=list(cand.evidence), **_provenance_fields())

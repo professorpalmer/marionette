@@ -39,6 +39,9 @@ def adapter_refused(adapter: str) -> str:
     )
 
 
+NO_FOLDER = "Strict encrypted sessions run workers only in a project folder. Open one, then try again."
+
+
 def is_strict(session_id: str) -> bool:
     return bool(session_id) and seal.is_strict(session_id)
 

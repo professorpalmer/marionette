@@ -957,7 +957,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         )
         intent = DriverIntent(
             action='run_swarm',
-            goal=f"{act.goal}\n\n{narrow_suffix}",
+            goal=f"{_swarm_goal}\n\n{narrow_suffix}",
             roles=_sync_narrow_roles,
             rationale='pilot-narrow-verify',
             model=(act.model or '').strip() or None,
@@ -974,7 +974,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         # Preserve prior/explicit criteria into the fresh full-swarm workers.
         intent = DriverIntent(
             action='run_swarm',
-            goal=act.goal,
+            goal=_swarm_goal,
             roles=act.roles or None,
             rationale='pilot',
             model=(act.model or '').strip() or None,

@@ -8,6 +8,7 @@ import {
   noteSessionSeals,
   peekComposerDraft,
   peekComposerQuotes,
+  setComposerQuoteReply,
   takeSealedDrafts,
   writeComposerDraft,
 } from "../components/conversation/composerDraftCache";
@@ -54,6 +55,26 @@ describe("composer draft store", () => {
     expect(save).toHaveBeenLastCalledWith("s", { text: "new words", quotes: [{ quote: "q", reply: "r" }] });
     writeComposerDraft("t", "");
     expect(save).toHaveBeenLastCalledWith("t", null);
+    expect(stored()).toBe("");
+  });
+
+  it("saves a quote reply that waits while the session list comes again", () => {
+    vi.useFakeTimers();
+    const save = vi.fn();
+    noteSessionSeals([{ id: "s", sealed: true }]);
+    takeSealedDrafts({}, save);
+    addComposerQuote("s", "quote", "");
+    setComposerQuoteReply("s", peekComposerQuotes("s")[0].id, "typed reply");
+    noteSessionSeals([{ id: "s", sealed: true }]);
+    vi.advanceTimersByTime(400);
+    expect(save).toHaveBeenLastCalledWith("s", { text: "", quotes: [{ quote: "quote", reply: "typed reply" }] });
+  });
+
+  it("removes the plain copy of a session that has an encrypted draft", () => {
+    noteSessionSeals([{ id: "s" }]);
+    writeComposerDraft("s", "plain words");
+    expect(stored()).toContain("plain words");
+    takeSealedDrafts({ s: { text: "sealed words" } }, vi.fn());
     expect(stored()).toBe("");
   });
 

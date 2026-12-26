@@ -24,20 +24,24 @@ def _clean(value: Any) -> dict:
     held = value.get("quotes") if isinstance(value.get("quotes"), list) else []
     quotes = [
         {"quote": q["quote"], "reply": q["reply"] if isinstance(q.get("reply"), str) else ""}
-        for q in held if isinstance(q, dict) and isinstance(q.get("quote"), str)
+        for q in held if isinstance(q, dict) and isinstance(q.get("quote"), str) and q["quote"].strip()
     ]
-    size = len(text) + sum(len(q["quote"]) + len(q["reply"]) for q in quotes)
-    if size > MAX_CHARS or not (text.strip() or quotes):
+    if not (text.strip() or quotes):
         return {}
     return {"text": text, "quotes": quotes}
 
 
 def save(session_id: str, draft: Any) -> bool:
-    """Keep the draft, or delete it when it is empty. False for a plain session."""
+    """Keep the draft, or delete it when it is empty. False for a plain session.
+
+    A draft over ``MAX_CHARS`` raises ValueError, and the draft before it stays."""
     if not session_id or not seal.is_sealed(session_id):
         return False
     path = session_files.sealed_data_path(session_id, _NAME)
     kept = _clean(draft)
+    size = len(kept.get("text", "")) + sum(len(q["quote"]) + len(q["reply"]) for q in kept.get("quotes", ()))
+    if size > MAX_CHARS:
+        raise ValueError("The draft is too long to keep.")
     if kept:
         session_files.write_json(path, kept, session_id, _PURPOSE)
         return True

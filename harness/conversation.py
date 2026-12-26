@@ -2766,8 +2766,8 @@ class ConversationalSession(
         hidden: frozenset = frozenset()
         if not delegation_available:
             from .pilot_guards import DELEGATION_KINDS as hidden
-        elif strict:
-            hidden = sealed_workers.FLOW_TOOLS
+        if strict:
+            hidden = hidden | sealed_workers.FLOW_TOOLS
         if schema and hidden:
 
             def _schema_name(item: Any) -> str:

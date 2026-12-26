@@ -186,12 +186,12 @@ def _is_default_title(row: dict) -> bool:
 
 
 def _map_nest_text(row: dict, change: Any) -> dict:
-    """``row`` with ``change`` on each text of a nested chat: its report, and the reports that
-    wait for this chat (``nest_inbox``)."""
+    """``row`` with ``change`` on each text of a nested chat: its plan step and its report, and
+    the reports that wait for this chat (``nest_inbox``)."""
     out = dict(row)
     nest = row.get("nest")
-    if isinstance(nest, dict) and nest.get("report"):
-        out["nest"] = {**nest, "report": change(nest["report"])}
+    if isinstance(nest, dict):
+        out["nest"] = {**nest, **{k: change(nest[k]) for k in ("todo", "report") if nest.get(k)}}
     if isinstance(row.get("nest_inbox"), list):
         out["nest_inbox"] = [{**n, "report": change(n["report"])} if isinstance(n, dict) and n.get("report") else n
                              for n in row["nest_inbox"]]
@@ -273,7 +273,10 @@ class SessionStore:
                     if not isinstance(row.get(name, ""), str):
                         row[name] = ""  # A damaged row must not stop the start of the app.
                 if row.get("sealed"):
-                    seal.mark_sealed(row["id"])
+                    try:
+                        seal.mark_sealed(row["id"])
+                    except (KeyError, seal.SealError):
+                        continue  # The same for an id that no session can have.
                     _open_row(row)
             self._prune_ephemeral_rows()
 
@@ -778,7 +781,13 @@ class SessionStore:
                         seal.erase_session(sid)
                     raise OSError("Could not save the forked transcript of the child")
             self._sessions.append(meta)
-            self._save(immediate=True)
+            try:
+                self._save(immediate=True)
+            except OSError:
+                self._sessions.remove(meta)
+                if sealed:
+                    seal.erase_session(sid)
+                raise
             return dict(meta)
 
     def nest_of(self, sid: str) -> Optional[dict]:

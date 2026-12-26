@@ -138,8 +138,7 @@ export function takeSealedDrafts(drafts: Record<string, unknown>, save: SealedDr
     const text = "text" in value && typeof value.text === "string" ? value.text : "";
     const held: unknown = "quotes" in value ? value.quotes : undefined;
     const quotes = Array.isArray(held) ? held.map(storedQuote).filter((quote): quote is QuoteItem => quote !== null) : [];
-    plainSessionIds.delete(id);
-    sealedSessionIds.add(id);
+    noteSessionSeals([{ id, sealed: true }]);
     sealedSaved.set(id, JSON.stringify({ text, quotes }));
     if (composerDraftBySessionId.get(id)?.trim() || composerQuotesBySessionId.get(id)?.length) continue;
     composerDraftBySessionId.set(id, text);
@@ -228,9 +227,9 @@ export function dropComposerDraft(sessionId: string) {
 export function noteSessionSeals(rows: readonly { id: string; sealed?: boolean }[]) {
   for (const row of rows) {
     if (row.sealed) {
+      if (sealedSessionIds.has(row.id)) continue;
       plainSessionIds.delete(row.id);
       unstore(row.id);
-      if (sealedSessionIds.has(row.id)) continue;
       sealedSessionIds.add(row.id);
       if (composerDraftBySessionId.has(row.id) || composerQuotesBySessionId.get(row.id)?.length) storeSealed(row.id);
     } else if (!plainSessionIds.has(row.id)) {

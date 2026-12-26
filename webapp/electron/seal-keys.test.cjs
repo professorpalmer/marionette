@@ -169,6 +169,10 @@ test("a switch that the user set stays, and an old profile stays strict", () => 
   assert.equal(seal.status(options).strict, true);
   seal.enable(options);
   assert.equal(seal.status(options).strict, true);
+  seal.setStrict({ stateDir, strict: true });
+  seal.disable(options);
+  seal.enable(options);
+  assert.equal(seal.status(options).strict, true);
   seal.setStrict({ stateDir, strict: false });
   assert.equal(seal.status(options).strict, false);
   assert.equal(seal.status(options).enabled, true);

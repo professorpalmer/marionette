@@ -445,6 +445,8 @@ def unlock_from_stdin(stream=None, timeout: float = 10.0) -> str:
         encoded = payload.get("master_key") if isinstance(payload, dict) else None
         if not encoded:
             return "none"
+        if not isinstance(encoded, str):
+            return "rejected"
         unlock(base64.b64decode(encoded, validate=True))
     except (ValueError, SealError):
         return "rejected"

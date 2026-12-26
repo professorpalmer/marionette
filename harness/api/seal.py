@@ -60,7 +60,7 @@ def post_session_draft(body: dict) -> tuple[int, dict]:
         return 400, {"ok": False, "error": "session is required"}
     try:
         kept = sealed_drafts.save(sid, body.get("draft"))
-    except (OSError, seal.SealError) as exc:
+    except (OSError, ValueError) as exc:
         return 500, {"ok": False, "error": str(exc)}
     if not kept:
         return 409, {"ok": False, "error": "This session is not encrypted."}

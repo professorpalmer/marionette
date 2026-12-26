@@ -17,6 +17,7 @@ Method Resolution Order keeps behavior identical: ``_build_turn_wiki_section``,
 ``distill``, ``prepare_wiki_pages``, etc. still resolve via inheritance.
 """
 
+import hashlib
 import os
 
 from .skill_distiller import distill_session, distill_rules
@@ -46,7 +47,11 @@ def _local_side_call_costs_cache(session) -> bool:
 
 
 def _slugify(s: str) -> str:
-    return ascii_slug(s, 60, "session")
+    slug = ascii_slug(s, 1000, "session")
+    if len(slug) <= 60:
+        return slug
+    # Two long texts with the same start keep two names.
+    return f"{slug[:51].strip('-')}-{hashlib.sha256((s or '').encode('utf-8', 'surrogatepass')).hexdigest()[:8]}"
 
 
 # Budget for the transcript digest sent to the hidden distill call.
@@ -218,7 +223,7 @@ class WikiDistillMixin:
                 self._first_objective = user_message
         if not (self._wiki_auto and self._wiki.configured and findings):
             return
-        if self._strict_session():
+        if self._strict_session() or not any((f.get("headline") or "").strip() for f in findings):
             return
         try:
             digest = session_digest(user_message, prose, findings)
@@ -256,6 +261,9 @@ class WikiDistillMixin:
         except Exception as e:
             return {"status": "error", "pages": [], "reason": str(e)}
 
+        if res.get("status") == "error":
+            # The next call tries the same findings again.
+            return {"status": "error", "pages": [], "reason": res.get("reason", "")}
         self._wiki_prepared_hwm = len(self._session_findings)
         pages = res.get("pages", [])
         if res.get("status") != "prepared" or not pages:
