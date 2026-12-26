@@ -191,12 +191,16 @@ def test_a_swarm_that_cannot_start_leaves_no_listener(monkeypatch, tmp_path):
 @pytest.mark.parametrize("pin,found", [
     ("meta/llama-3:free", "a"), ("openrouter/meta/llama-3:free", "a"), ("openrouter:meta/llama-3:free", "a"),
     ("agentic/openrouter/meta/llama-3:free", "a"), ("groq/llama-3:free", "b"), ("groq:llama-3:free", "b"),
-    ("groq/meta/llama-3:free", None), ("llama-3", None),
+    ("groq/meta/llama-3:free", None), ("llama-3", None), ("qwen3:8b", "c"), ("agentic/qwen3:8b", "c"),
+    ("openrouter/deepseek-v4.1-flash", None), ("opencode-go/deepseek-v4.1-flash", "e"),
 ])
 def test_a_registry_pin_with_a_colon_in_the_model(pin, found):
     rows = [
         {"id": "a", "adapter_model_name": "meta/llama-3:free", "payload_defaults": {"provider": "openrouter"}},
         {"id": "b", "adapter_model_name": "llama-3:free", "payload_defaults": {"provider": "groq"}},
+        {"id": "c", "adapter_model_name": "qwen3:8b", "payload_defaults": {"provider": "ollama"}},
+        {"id": "d", "adapter_model_name": "deepseek-v4-flash", "payload_defaults": {"provider": "openrouter"}},
+        {"id": "e", "adapter_model_name": "deepseek-v4-flash", "payload_defaults": {"provider": "opencode-go"}},
     ]
     match = pins._exact_registry_pin(pin, rows)
     assert (match or {}).get("pinned_model") == found
@@ -205,10 +209,11 @@ def test_a_registry_pin_with_a_colon_in_the_model(pin, found):
 def test_the_program_path_does_not_depend_on_the_folder(monkeypatch, tmp_path):
     import os
     from pmharness.drivers.claude_cli import resolve_claude_binary
-    monkeypatch.setenv("CLAUDE_CODE_COMMAND", "./mycl")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("shutil.which", lambda name: name)
-    assert os.path.isabs(resolve_claude_binary())
+    for command in ("./mycl", ""):
+        monkeypatch.setenv("CLAUDE_CODE_COMMAND", command)
+        assert os.path.isabs(resolve_claude_binary())
 
 
 def test_an_mcp_tool_with_null_properties_gets_an_empty_object():

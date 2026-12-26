@@ -206,14 +206,14 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
     return "", body
 
 
-def _same_pin_model(left: str, right: str) -> bool:
-    """Exact model id, or the OpenCode Go DeepSeek flash live/curated pair."""
+def _same_pin_model(left: str, right: str, provider: str) -> bool:
+    """Exact model id, or, at OpenCode Go, the DeepSeek flash live/curated pair."""
     a = (left or "").strip().lower()
     b = (right or "").strip().lower()
     if not a or not b:
         return False
-    if a == b:
-        return True
+    if a == b or provider != "opencode-go":
+        return a == b
     try:
         from .opencode_go import same_go_flash_model
         return same_go_flash_model(a, b)
@@ -296,7 +296,7 @@ def _row_matches_enabled_settings(row: dict, enabled: Optional[list[str]]) -> bo
     if not provider or not model:
         return False
     return any(
-        _normalize_pin_provider(_provider) == provider and _same_pin_model(_model, model)
+        _normalize_pin_provider(_provider) == provider and _same_pin_model(_model, model, provider)
         for spec in enabled
         if ":" in str(spec)
         for _provider, _model in [str(spec).split(":", 1)]
@@ -430,6 +430,11 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
             return None
     provider, model = _parse_pin_provider_model(requested)
     found = _registry_matches(provider, model, rows)
+    if not found and provider:
+        # "qwen3:8b" is one model id. Only that exact id counts: a named provider never changes.
+        whole = re.sub(r"^agentic/", "", requested, flags=re.I)
+        found = [match for match in _registry_matches("", whole, rows)
+                 if match["model"].lower() == whole.lower()]
     if not found and not provider and "/" in model:
         # "groq/model": a provider that the parser has no name for.
         provider, model = model.split("/", 1)
@@ -449,7 +454,7 @@ def _registry_matches(provider: str, model: str, rows: list[dict]) -> list[dict]
         if not row_model:
             row_model = str(defaults.get("model") or "").strip()
         row_id = str(row.get("id") or "").strip()
-        if not row_id or not _same_pin_model(row_model, model):
+        if not row_id or not _same_pin_model(row_model, model, row_provider):
             continue
         if provider and row_provider != provider:
             continue
@@ -818,4 +823,4 @@ def agentic_pin_matches_routed_model(
         _normalized(f"{pin.provider}/{pin.model}"),
         _normalized(pin.model),
     }
-    return any(_same_pin_model(served, name) for name in accepted)
+    return any(_same_pin_model(served, name, pin.provider) for name in accepted)
