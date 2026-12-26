@@ -7,6 +7,8 @@ import {
   forgetComposerDraftMemory,
   noteSessionSeals,
   peekComposerDraft,
+  peekComposerQuotes,
+  takeSealedDrafts,
   writeComposerDraft,
 } from "../components/conversation/composerDraftCache";
 import { api } from "../lib/api";
@@ -36,6 +38,32 @@ describe("composer draft store", () => {
     expect(stored()).not.toContain("private words");
     forgetComposerDraftMemory();
     expect(peekComposerDraft("secret")).toBeUndefined();
+  });
+
+  it("sends the draft of an encrypted session to the backend, and only when it changed", () => {
+    const save = vi.fn();
+    noteSessionSeals([{ id: "s", sealed: true }]);
+    writeComposerDraft("s", "");
+    takeSealedDrafts({ s: { text: "kept words", quotes: [{ quote: "q", reply: "r" }] }, t: { text: "old" } }, save);
+    expect(save).not.toHaveBeenCalled();
+    expect(peekComposerDraft("s")).toBe("kept words");
+    expect(peekComposerQuotes("s")).toMatchObject([{ quote: "q", reply: "r" }]);
+    writeComposerDraft("s", "kept words");
+    expect(save).not.toHaveBeenCalled();
+    writeComposerDraft("s", "new words");
+    expect(save).toHaveBeenLastCalledWith("s", { text: "new words", quotes: [{ quote: "q", reply: "r" }] });
+    writeComposerDraft("t", "");
+    expect(save).toHaveBeenLastCalledWith("t", null);
+    expect(stored()).toBe("");
+  });
+
+  it("keeps words that were typed before the kept drafts came", () => {
+    const save = vi.fn();
+    noteSessionSeals([{ id: "s", sealed: true }]);
+    writeComposerDraft("s", "typed first");
+    takeSealedDrafts({ s: { text: "old" } }, save);
+    expect(peekComposerDraft("s")).toBe("typed first");
+    expect(save).toHaveBeenCalledWith("s", { text: "typed first", quotes: [] });
   });
 
   it("keeps a draft in memory until a session list says the session is not encrypted", () => {

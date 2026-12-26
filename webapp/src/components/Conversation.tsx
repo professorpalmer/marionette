@@ -3,6 +3,7 @@ import { inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity, type OriginalDraft } from "./conversation/inputDraft";
 import { restoredPreEditDraft, restoredPreEditQuotes, sentComposerContent, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
+import { useSealedDrafts } from "./conversation/useSealedDrafts";
 import { addComposerQuote, clearComposerQuotes, dropComposerQuotes, loadComposerQuotes, peekComposerQuotes, setComposerQuotes, writeComposerDraft } from "./conversation/composerDraftCache";
 import { composeQuotedSubmission } from "../lib/quotedInput";
 import type { SessionViewport, TranscriptViewportHandle } from "./conversation/sessionViewport";
@@ -540,6 +541,7 @@ export default function Conversation({
   }, [input, activeSessionId]);
   // Live session id for async queue fences (Clear All / late refresh).
   const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  useSealedDrafts(activeSessionIdRef, setInput);
   const [sessionTools, setSessionTools] = useState<SessionToolsView | null>(null);
   const sessionToolRequests = useRef(new Map<string, string>());
   useEffect(() => { setSessionTools(null); }, [activeSessionId]);
