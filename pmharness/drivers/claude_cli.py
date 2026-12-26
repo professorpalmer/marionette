@@ -69,7 +69,7 @@ def resolve_claude_binary() -> Optional[str]:
             return explicit
         found = shutil.which(explicit)
         if found:
-            return found
+            return os.path.abspath(found)  # a worker runs in another folder
     found = shutil.which("claude")
     if found:
         return found

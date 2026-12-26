@@ -188,8 +188,7 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
         "cursor-cli",
         "codex",
         "claude-code",
-        "claude-cli",
-        "claude-max",
+        *_PIN_PROVIDER_ALIASES,
         "openai",
         "openai-codex",
         "opencode-go",
@@ -429,17 +428,17 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
                     "_registry_row": row,
                 }
             return None
-    body = requested
-    if body.lower().startswith("agentic/"):
-        body = body[8:].strip()
-    provider = ""
-    model = body
-    if ":" in body:
-        provider, model = body.split(":", 1)
-    elif "/" in body:
-        provider, model = body.split("/", 1)
-    provider = _normalize_pin_provider(provider)
-    model = model.strip()
+    provider, model = _parse_pin_provider_model(requested)
+    found = _registry_matches(provider, model, rows)
+    if not found and not provider and "/" in model:
+        # "groq/model": a provider that the parser has no name for.
+        provider, model = model.split("/", 1)
+        found = _registry_matches(_normalize_pin_provider(provider), model.strip(), rows)
+    return found[0] if len(found) == 1 else None
+
+
+def _registry_matches(provider: str, model: str, rows: list[dict]) -> list[dict]:
+    """Each row that serves this model, at this provider when one is named."""
     matches: list[dict] = []
     for row in rows:
         defaults = row.get("payload_defaults")
@@ -461,9 +460,7 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
             "pinned_adapter_model_name": row_model,
             "_registry_row": row,
         })
-    if len(matches) != 1:
-        return None
-    return matches[0]
+    return matches
 
 
 def _apply_exact_registry_pin(row: dict) -> dict[str, Any]:

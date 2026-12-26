@@ -1986,7 +1986,7 @@ def _summarize_agentic_result(result) -> tuple[int, int, str, str]:
             failure = str(payload.get("failure"))
         stdout = payload.get("stdout")
         # The stdout of a vendor program is its event stream, not a message.
-        if stdout and not final_text and "last_message" not in payload:
+        if str(stdout or "").strip() and not final_text and "last_message" not in payload:
             final_text = str(stdout)[:2000]
         message = payload.get("last_message")
         if isinstance(message, str) and message.strip():

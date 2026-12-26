@@ -158,6 +158,7 @@ def test_a_missing_model_row_comes_from_the_starter_list(monkeypatch, tmp_path):
     ("openrouter:deepseek/deepseek-r1:free", "openrouter", "deepseek/deepseek-r1:free"),
     ("deepseek/deepseek-r1:free", "", "deepseek/deepseek-r1:free"),
     ("agentic/opencode-go/kimi:thinking", "opencode-go", "kimi:thinking"),
+    ("codex-plan/gpt-5", "openai-codex", "gpt-5"), ("codex-plan:gpt-5", "openai-codex", "gpt-5"),
 ])
 def test_a_model_name_can_hold_a_colon(pin, provider, model):
     assert pins._parse_pin_provider_model(pin) == (provider, model)
@@ -185,3 +186,34 @@ def test_a_swarm_that_cannot_start_leaves_no_listener(monkeypatch, tmp_path):
         bridge.execute_intent(DriverIntent(action="run_swarm", goal="g"), cwd=str(tmp_path),
                               state_dir=str(tmp_path / "file" / "state"), on_delta=print)
     assert not installed
+
+
+@pytest.mark.parametrize("pin,found", [
+    ("meta/llama-3:free", "a"), ("openrouter/meta/llama-3:free", "a"), ("openrouter:meta/llama-3:free", "a"),
+    ("agentic/openrouter/meta/llama-3:free", "a"), ("groq/llama-3:free", "b"), ("groq:llama-3:free", "b"),
+    ("groq/meta/llama-3:free", None), ("llama-3", None),
+])
+def test_a_registry_pin_with_a_colon_in_the_model(pin, found):
+    rows = [
+        {"id": "a", "adapter_model_name": "meta/llama-3:free", "payload_defaults": {"provider": "openrouter"}},
+        {"id": "b", "adapter_model_name": "llama-3:free", "payload_defaults": {"provider": "groq"}},
+    ]
+    match = pins._exact_registry_pin(pin, rows)
+    assert (match or {}).get("pinned_model") == found
+
+
+def test_the_program_path_does_not_depend_on_the_folder(monkeypatch, tmp_path):
+    import os
+    from pmharness.drivers.claude_cli import resolve_claude_binary
+    monkeypatch.setenv("CLAUDE_CODE_COMMAND", "./mycl")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    assert os.path.isabs(resolve_claude_binary())
+
+
+def test_an_mcp_tool_with_null_properties_gets_an_empty_object():
+    from harness.pilot import build_tools_schema
+    tool = SimpleNamespace(server="s", name="t", description="d", input_schema={"properties": None})
+    schema = [item for item in build_tools_schema([tool]) if item["function"]["name"] == "s__t"
+              or item["function"]["name"].endswith("t") and "s__" in item["function"]["name"]]
+    assert schema and schema[0]["function"]["parameters"] == {"type": "object", "properties": {}}

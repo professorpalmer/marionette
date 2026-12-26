@@ -2640,7 +2640,8 @@ def build_tools_schema(
                     "name": mcp_name,
                     "description": tool.description or f"MCP tool from server {tool.server}",
                     # A server can leave the type out. Providers require it.
-                    "parameters": {"type": "object", "properties": {}, **(tool.input_schema or {})}
+                    "parameters": {"type": "object", **(tool.input_schema or {}),
+                                   "properties": (tool.input_schema or {}).get("properties") or {}}
                 }
             })
 
