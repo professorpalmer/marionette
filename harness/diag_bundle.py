@@ -22,7 +22,7 @@ from .config import chats_in_install_root
 
 DEFAULT_SESSION_LIMIT = 20
 MAX_SESSION_LIMIT = 200
-PIN_FALLBACK = "puppetmaster-ai==1.57.8"
+PIN_FALLBACK = "puppetmaster-ai==1.57.9"
 _PIN_RE = re.compile(r"puppetmaster-ai==[0-9]+(?:\.[0-9]+)*")
 _SECRET_KEY_FRAGMENTS = (
     "api_key",

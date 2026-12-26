@@ -436,7 +436,7 @@ wheels = [
 
 [[package]]
 name = "pm-harness"
-version = "0.9.760"
+version = "0.9.761"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography", version = "47.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version <= '3.9'" },
@@ -456,7 +456,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=44" },
-    { name = "puppetmaster-ai", specifier = "==1.57.8" },
+    { name = "puppetmaster-ai", specifier = "==1.57.9" },
     { name = "pypdf" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5" },
@@ -466,11 +466,11 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "puppetmaster-ai"
-version = "1.57.8"
+version = "1.57.9"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4d/0b/2a6623b54e3b35a77d74d4fbc673e65e75dc498983a1230c5c841115f513/puppetmaster_ai-1.57.8.tar.gz", hash = "sha256:ec0585bb4e60330dd7cddd2c9523b5c4fddcc0fced994ef949e25767f6e9f595", size = 2635277, upload-time = "2026-12-25T23:54:58.548Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/17/0a/2d248df90cfac79c37ab371a12c9a92cc5714b5c893831dd960a124e7022/puppetmaster_ai-1.57.9.tar.gz", hash = "sha256:28818821a7ee3adaa33228bcc04af8b99d08ef31789bdf0693daa9b9942f38db", size = 2643133, upload-time = "2026-12-26T04:49:55.562Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/c1/9156f5ee6300991bda5b15b1317323bb5faa96dd39cebbd38050faeb826a/puppetmaster_ai-1.57.8-py3-none-any.whl", hash = "sha256:45c6aac87c52f2e6cfd1cac2939d2a6d8594b42c48fdcd1935d3f156452fe7ee", size = 1367657, upload-time = "2026-12-25T23:54:56.845Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/69/2c9a71efe8c2eeb09b4c6f0fa47cc28c83a93f72752796c8733608d2b6fc/puppetmaster_ai-1.57.9-py3-none-any.whl", hash = "sha256:1985a7a06d3870caa235b55acc1b2b40cac514bcdc7c5a2b54805ed16f76183d", size = 1368439, upload-time = "2026-12-26T04:49:54.129Z" },
 ]
 
 [[package]]
