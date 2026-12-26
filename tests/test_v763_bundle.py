@@ -268,3 +268,18 @@ def test_a_draft_that_is_too_long_does_not_delete_the_kept_one(tmp_path, monkeyp
     assert "kept" in (tmp_path / "draft.json").read_text()
     assert sealed_drafts.save("s", {"text": "", "quotes": [{"quote": " ", "reply": ""}]})
     assert not (tmp_path / "draft.json").exists()
+
+
+def test_a_blank_state_folder_counts_as_not_set(tmp_path, monkeypatch):
+    from harness.config import HarnessConfig
+
+    monkeypatch.setenv("HARNESS_CONFIG", str(tmp_path / "none.json"))
+    monkeypatch.setenv("HARNESS_STATE_DIR", "   ")
+    assert HarnessConfig.from_env().state_dir == ""
+
+
+def test_a_strict_session_with_no_folder_names_the_folder():
+    from harness.sealed_workers import adapter_refused
+
+    assert "project folder" in adapter_refused("agentic")
+    assert "'codex' keeps its own plain history" in adapter_refused("codex")

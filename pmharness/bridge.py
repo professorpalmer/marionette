@@ -1660,9 +1660,9 @@ def execute_intent(
         from harness.swarm_worker_route import resolve_product_worker_adapter
         swarm_adapter = resolve_product_worker_adapter()
         if sealed and (swarm_adapter != "agentic" or not repo_cwd):
-            from harness.sealed_workers import NO_FOLDER, adapter_refused
+            from harness.sealed_workers import adapter_refused
 
-            raise ValueError(NO_FOLDER if swarm_adapter == "agentic" else adapter_refused(swarm_adapter or "none"))
+            raise ValueError(adapter_refused(swarm_adapter or "none"))
 
         if swarm_adapter == "cursor" and repo_cwd:
             # Platform Cursor SDK workers (CURSOR_API_KEY). Used when no agentic

@@ -33,13 +33,12 @@ FLOW_REFUSED = (
 
 
 def adapter_refused(adapter: str) -> str:
+    if adapter == "agentic":  # The adapter is right: it has no folder to work in.
+        return "Strict encrypted sessions run workers only in a project folder. Open one, then try again."
     return (
         f"Strict encrypted sessions run workers only on the agentic adapter. "
         f"Adapter {adapter!r} keeps its own plain history."
     )
-
-
-NO_FOLDER = "Strict encrypted sessions run workers only in a project folder. Open one, then try again."
 
 
 def is_strict(session_id: str) -> bool:
