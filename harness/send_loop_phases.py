@@ -2718,6 +2718,20 @@ def account_provider_attempt(
     meter_pilot_step(session, resp, prompt)
 
 
+def _never_answered(resp: Any) -> bool:
+    """A failed request that gave no part of a reply and no numbers."""
+    if not getattr(resp, "error", None):
+        return False
+    meta = getattr(resp, "meta", None)
+    meta = meta if isinstance(meta, dict) else {}
+    timing = meta.get(STREAM_PERFORMANCE_KEY)
+    return not (
+        getattr(resp, "text", None) or getattr(resp, "tokens_in", 0) or getattr(resp, "tokens_out", 0)
+        or (isinstance(timing, dict) and timing.get("content_delta_count"))
+        or any(meta.get(key) for key in ("tool_calls", "provider_cost_usd", "cache_read_tokens", "cache_write_tokens"))
+    )
+
+
 def meter_pilot_step(
     session: Any,
     resp: Any,
@@ -2740,6 +2754,8 @@ def meter_pilot_step(
     enters measured session/provider TTL counters; fallback cost estimation
     then charges the aggregate write at the undifferentiated write multiplier.
     """
+    if _never_answered(resp):
+        return  # No provider took this request, so nothing was used. A guess is only for an answer with no numbers.
     # real token metering: prompt + completion (drivers report tokens_out;
     # estimate tokens_in from prompt length when not provided).
     # Preserve the effective total / fallback for compaction + UI meters, but

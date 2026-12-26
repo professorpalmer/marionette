@@ -96,7 +96,7 @@ def test_estimate_counts_an_image_not_its_base64():
     assert estimate_text_tokens("hello " + url) == len("hello ") // 4 + IMAGE_TOKEN_ESTIMATE
 
 
-def test_refused_image_request_does_not_inflate_the_prompt_clock(monkeypatch):
+def test_an_image_request_does_not_inflate_the_prompt_clock():
     from harness.send_loop_phases import meter_pilot_step
 
     session = SimpleNamespace(
@@ -111,9 +111,10 @@ def test_refused_image_request_does_not_inflate_the_prompt_clock(monkeypatch):
         _history=[], config=SimpleNamespace(driver="anthropic:claude-opus-5-5"),
         _accumulate_session_meters=lambda **kw: None,
     )
-    resp = SimpleNamespace(tokens_out=0, tokens_in=0, meta={}, error="HTTP 400")
     prompt = "ask " + "data:image/png;base64," + "A" * 14_000_000
-    meter_pilot_step(session, resp, prompt=prompt)
+    meter_pilot_step(session, SimpleNamespace(tokens_out=0, tokens_in=0, meta={}, error="HTTP 400"), prompt=prompt)
+    assert session._tokens_in == session._last_prompt_tokens == 0  # A refused request used nothing.
+    meter_pilot_step(session, SimpleNamespace(tokens_out=0, tokens_in=0, meta={}, error=None), prompt=prompt)
     # Before: len(prompt) // 4, about 3.5M tokens for a 14 MB image.
     assert session._tokens_in == len("ask ") // 4 + IMAGE_TOKEN_ESTIMATE
     assert session._last_prompt_tokens == session._tokens_in
