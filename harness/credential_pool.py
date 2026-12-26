@@ -394,17 +394,20 @@ def merge_stores(sealed: Dict[str, Any], plain: Dict[str, Any]) -> Dict[str, Any
         value = store.get(key)
         return value if isinstance(value, kind) else kind()
 
+    # An id is never used again, so a removal in one of the two is final.
+    removed = {i for s in (sealed, plain) for i in part(s, "removed", list) if isinstance(i, str)}
     pools: Dict[str, Any] = {}
     for store in (sealed, plain):
         for provider, entries in part(store, "pools", dict).items():
             if isinstance(entries, list):
                 rows = pools.setdefault(provider, {})
-                rows.update({str(e.get("id") or ""): e for e in entries if isinstance(e, dict)})
+                rows.update({str(e.get("id") or e.get("access_token")): e for e in entries
+                             if isinstance(e, dict) and e.get("id") not in removed})
     return {
         **sealed, **plain,
         "pools": {provider: list(rows.values()) for provider, rows in pools.items()},
         "strategies": {**part(sealed, "strategies", dict), **part(plain, "strategies", dict)},
-        "removed": sorted({i for s in (sealed, plain) for i in part(s, "removed", list) if isinstance(i, str)}),
+        "removed": sorted(removed),
     }
 
 

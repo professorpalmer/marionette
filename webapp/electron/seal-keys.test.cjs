@@ -168,3 +168,14 @@ test("two apps that start together make one key", () => {
   assert.equal(seal.ensureKey(options), true);
   assert.equal(fs.existsSync(lock), false);
 });
+
+test("a recovery copy of another key does not count", () => {
+  const stateDir = tmpDir();
+  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin" };
+  seal.enable(options);
+  fs.rmSync(seal.sealPaths(stateDir).config);
+  assert.equal(seal.ensureKey(options), true);
+  assert.equal(seal.status(options).recoverable, false);
+  assert.equal(seal.enable(options).recoveryCode.length, 29);
+  assert.equal(seal.status(options).recoverable, true);
+});

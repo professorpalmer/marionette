@@ -17,7 +17,7 @@ import os
 from typing import Callable, Optional
 
 from . import seal
-from .secure_files import restrict_to_owner
+from .secure_files import keep_unreadable, restrict_to_owner
 
 SUFFIX = ".sealed"
 Merge = Callable[[dict, dict], dict]
@@ -54,7 +54,7 @@ def locked(path: str) -> bool:
 def _read_plain(path: str) -> Optional[dict]:
     """The object of the plain file, None when there is none to read."""
     try:
-        with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             data = json.load(fh)
     except FileNotFoundError:
         return None
@@ -118,6 +118,7 @@ def write_sealed(path: str, data: dict) -> bool:
     restrict_to_owner(path + SUFFIX)
     if _open_sealed(path) != json.loads(json.dumps(data)):
         raise OSError("sealed credentials do not read back")
+    keep_unreadable(path)
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -147,6 +148,7 @@ def _all_files() -> list:
         (keys.legacy_keys_file_path(), _over),
         (credential_pool._pool_path(), credential_pool.merge_stores),
         (wiki_config._path(), latest),
+        (wiki_config.legacy_path(), latest),
     ]
 
 

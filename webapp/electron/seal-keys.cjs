@@ -151,9 +151,15 @@ function status({ stateDir, safeStorage, platform = process.platform }) {
     configured: Boolean(config),
     enabled: Boolean(config && config.enabled === true),
     protection: protectionOf(safeStorage, platform),
-    recoverable: fs.existsSync(sealPaths(stateDir).recovery),
+    recoverable: hasRecovery(stateDir, config),
     keyAvailable: Boolean(config && loadMasterKey({ stateDir, safeStorage, platform })),
   };
+}
+
+/** A recovery copy of this key exists. One that a broken setup left is for another key. */
+function hasRecovery(stateDir, config) {
+  const record = readJson(sealPaths(stateDir).recovery);
+  return Boolean(config && record && record.key_id === config.key_id);
 }
 
 /** Run fn alone among the apps that share this state folder. Null when another one is in it. */
@@ -183,7 +189,7 @@ function exclusive(stateDir, fn) {
  */
 function keyIsLost(stateDir, safeStorage, platform) {
   const paths = sealPaths(stateDir);
-  if (fs.existsSync(paths.recovery) || loadMasterKey({ stateDir, safeStorage, platform })) return false;
+  if (hasRecovery(stateDir, readConfig(stateDir)) || loadMasterKey({ stateDir, safeStorage, platform })) return false;
   try {
     fs.readFileSync(paths.os);
     return true;
@@ -230,7 +236,7 @@ function enable({ stateDir, safeStorage, platform = process.platform, now = Date
     const masterKey = loadMasterKey({ stateDir, safeStorage, platform });
     if (!masterKey) throw sealError("SEAL_KEY_UNAVAILABLE");
     // A key of ensureKey gets its recovery copy before a chat depends on it.
-    const recoveryCode = fs.existsSync(paths.recovery) ? null : newRecoveryCode();
+    const recoveryCode = hasRecovery(stateDir, config) ? null : newRecoveryCode();
     if (recoveryCode) writeAtomic(paths.recovery, JSON.stringify(wrapWithCode(masterKey, recoveryCode)));
     writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true }));
     return { masterKey, recoveryCode };

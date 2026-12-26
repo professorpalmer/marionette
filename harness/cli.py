@@ -80,7 +80,7 @@ def _run_gui(argv) -> int:
         ap.error("--lifetime-receipt requires loopback and cannot be combined with --force")
     from pathlib import Path
     from .backend_lifetime import exclusive_startup
-    state = os.environ.get("HARNESS_STATE_DIR", "")
+    state = os.environ.get("HARNESS_STATE_DIR", "").strip()
     if args.lifetime_receipt and (not state or not Path(state).is_absolute()):
         ap.error("--lifetime-receipt requires an explicit absolute HARNESS_STATE_DIR")
     if not state:
@@ -283,7 +283,7 @@ def main(argv=None) -> int:
         if ev.kind == "final":
             final_action = ev.data.get("action")
             if ev.data.get("forced"):
-                exit_code = 2
+                exit_code = 1 if final_action == "error" else 2
         elif ev.kind == "error":
             exit_code = 1
 

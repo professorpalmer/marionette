@@ -41,36 +41,38 @@ _TRUSTED_WIKI_CONNECT_HOSTS = frozenset(
 )
 
 
-def _path() -> str:
+def _same_dir(a: str, b: str) -> bool:
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except Exception:
+        return False
+
+
+def _home_path() -> str:
+    """Where this app keeps wiki.json."""
     state_dir = os.environ.get("HARNESS_STATE_DIR", "")
     if state_dir:
-        preferred = os.path.join(state_dir, "wiki.json")
-        # Arbitrary explicit state dirs (tests, alternate app states) are an
-        # isolation boundary — never fall through to the user's legacy Home
-        # file. The production stable anchor (~/.pmharness/state) is the one
-        # exception: if state/wiki.json is missing, adopt the legacy file so
-        # credentials survive the state-dir migration.
-        try:
-            stable_dir = os.path.realpath(os.path.dirname(_DEFAULT_STATE_WIKI))
-            resolved = os.path.realpath(state_dir)
-        except Exception:
-            return preferred
-        if (
-            resolved == stable_dir
-            and not private_files.exists(preferred)
-            and private_files.exists(_LEGACY_WIKI_FILE)
-        ):
-            return _LEGACY_WIKI_FILE
-        return preferred
-    if chats_in_install_root():
-        return _LEGACY_WIKI_FILE
-    # Prefer the stable state path for new writes; still read legacy if that is
-    # the only copy on disk.
-    if private_files.exists(_DEFAULT_STATE_WIKI):
-        return _DEFAULT_STATE_WIKI
-    if private_files.exists(_LEGACY_WIKI_FILE):
-        return _LEGACY_WIKI_FILE
-    return _DEFAULT_STATE_WIKI
+        return os.path.join(state_dir, "wiki.json")
+    return _LEGACY_WIKI_FILE if chats_in_install_root() else _DEFAULT_STATE_WIKI
+
+
+def legacy_path() -> str:
+    """The older ``~/.pmharness/wiki.json``, or "" when it is not for this app.
+
+    An explicit state dir (a test, another app state) is an isolation boundary:
+    it never reads the user's own file. ``~/.pmharness/state`` is the one
+    exception, so a token survives the move into it."""
+    home = _home_path()
+    if _same_dir(home, _LEGACY_WIKI_FILE):
+        return ""
+    return _LEGACY_WIKI_FILE if _same_dir(os.path.dirname(home), os.path.dirname(_DEFAULT_STATE_WIKI)) else ""
+
+
+def _path() -> str:
+    home, legacy = _home_path(), legacy_path()
+    if legacy and not private_files.exists(home) and private_files.exists(legacy):
+        return legacy
+    return home
 
 
 def is_hosted_portablellm_base(base: str) -> bool:
@@ -280,11 +282,7 @@ def load_wiki_config_on_startup():
         cfg = private_files.read(p, private_files.latest)
         normalized = normalize_wiki_config(cfg)
         _apply_to_env(normalized)
-        preferred = (
-            os.path.join(os.environ["HARNESS_STATE_DIR"], "wiki.json")
-            if os.environ.get("HARNESS_STATE_DIR")
-            else _DEFAULT_STATE_WIKI
-        )
+        preferred = _home_path()
         legacy = os.path.normpath(p) != os.path.normpath(preferred)
         # Rewrite when frontend tenant URLs or personal LLM URLs need migration
         # to api.portablellm.wiki/t/<tenant>, or when we read the legacy path.

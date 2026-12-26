@@ -170,3 +170,49 @@ def test_a_terminal_command_says_why_it_has_no_key(state, capsys):
     seal.lock()
     cli._say_when_keys_are_locked()
     assert private_files.LOCKED_NOTICE in capsys.readouterr().err
+
+
+def test_a_key_that_was_removed_while_locked_stays_removed():
+    row = lambda i: {"id": i, "access_token": "t" + i}
+    merged = credential_pool.merge_stores(
+        {"pools": {"p": [row("a"), row("b"), {"access_token": "x"}, {"access_token": "y"}]}},
+        {"pools": {"p": [row("b")]}, "removed": ["a"]},
+    )
+    assert merged["pools"]["p"] == [row("b"), {"access_token": "x"}, {"access_token": "y"}]
+
+
+@pytest.mark.parametrize("damage", [b'{"openrouter": "sk-old"', b'{"openrouter": "sk-\xff\xfeold"}'])
+def test_a_save_keeps_a_damaged_plain_file_aside(state, damage):
+    (state / "keys.json").write_bytes(damage)
+    seal.unlock(MASTER)
+    assert keys._read_keys() == {}
+    keys.set_api_key("groq", "gsk_" + "new2" * 10)
+    kept = list(state.glob("keys.json.unreadable-*"))
+    assert [p.read_bytes() for p in kept] == [damage]
+    assert not (state / "keys.json").exists()
+
+
+def test_a_disconnected_gemini_does_not_come_back_as_google(state, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza" + "a1b2" * 9)
+    monkeypatch.setattr(keys, "get_disconnected", lambda: {"gemini"})
+    assert not {"gemini", "google"} & set(keys.persist_env_api_keys())
+    monkeypatch.setattr(keys, "get_disconnected", lambda: set())
+    assert len({"gemini", "google"} & set(keys.persist_env_api_keys())) == 1
+
+
+def test_the_wiki_connection_of_a_fresh_install_survives_a_start(tmp_path, monkeypatch):
+    legacy, stable = tmp_path / "wiki.json", tmp_path / "state" / "wiki.json"
+    monkeypatch.setattr(wiki_config, "_LEGACY_WIKI_FILE", str(legacy))
+    monkeypatch.setattr(wiki_config, "_DEFAULT_STATE_WIKI", str(stable))
+    monkeypatch.delenv("HARNESS_STATE_DIR", raising=False)
+    monkeypatch.setenv("WIKI_API_BASE", "")
+    monkeypatch.setenv("WIKI_OWNER_TOKEN", "")
+    legacy.write_text(json.dumps({"api_base": "https://wiki.example", "owner_token": "tok"}))
+    monkeypatch.setattr(wiki_config, "chats_in_install_root", lambda: True)
+    wiki_config.load_wiki_config_on_startup()
+    assert wiki_config.get_wiki_config() == {"api_base": "https://wiki.example", "has_token": True}
+    assert wiki_config.legacy_path() == ""
+    monkeypatch.setattr(wiki_config, "chats_in_install_root", lambda: False)
+    assert wiki_config.legacy_path() == str(legacy)
+    wiki_config.load_wiki_config_on_startup()
+    assert stable.exists() and not legacy.exists()

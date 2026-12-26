@@ -871,17 +871,15 @@ def persist_env_api_keys() -> list[str]:
     """
     if private_files.locked(get_keys_file_path()):
         return []
-    disconnected = get_disconnected()
+    # "gemini" and "google" are two names of one key: a disconnect of one is for both.
+    disconnected = {get_env_var_for_reach(name) for name in get_disconnected()}
     keys = _read_keys()
+    stored = {get_env_var_for_reach(name) for name, value in keys.items()
+              if isinstance(value, str) and value.strip() and not is_placeholder_credential(value)}
     imported: list[str] = []
     for name in _PERSISTABLE_ENV_PROVIDERS:
-        if name in disconnected:
-            continue
-        existing = keys.get(name)
-        if isinstance(existing, str) and existing.strip() and not is_placeholder_credential(existing):
-            continue
         env_var = get_env_var_for_reach(name)
-        if not env_var:
+        if not env_var or env_var in disconnected or env_var in stored:
             continue
         value = (os.environ.get(env_var) or "").strip()
         # Zen prefers its own key, then OPENCODE_API_KEY. The Go subscription
@@ -900,6 +898,7 @@ def persist_env_api_keys() -> list[str]:
             if is_anthropic_oauth_token(value):
                 continue
         keys[name] = value
+        stored.add(env_var)
         imported.append(name)
     if imported:
         try:
