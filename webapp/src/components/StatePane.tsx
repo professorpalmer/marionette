@@ -455,6 +455,8 @@ export default function StatePane({ artifacts, networkEnabled = true }: {
         : cg?.status === "unsupported"
           ? "failed"
           : "none";
+  // The backend does not index some folders (your home folder, Marionette Home) and says why.
+  const cgRefused = cg?.status === "none" ? cg.reason || "" : "";
   const cgMetric = cgReady && cg?.nodes != null
     ? `${cg.nodes.toLocaleString()} nodes`
     : cgIndexing
@@ -462,7 +464,7 @@ export default function StatePane({ artifacts, networkEnabled = true }: {
       : cgNeedsScope
         ? "scope tree"
         : cg?.status === "none"
-          ? "no workspace"
+          ? (cgRefused ? "not indexed" : "no workspace")
           : "";
 
   const wikiOk = wiki?.status === "ok";
@@ -588,6 +590,11 @@ export default function StatePane({ artifacts, networkEnabled = true }: {
             {cgMetric && <span className="text-faint tabular-nums truncate">{cgMetric}</span>}
           </button>
 
+          {cgOpen && cgRefused && (
+            <div className="px-2.5 pb-2 pt-1 border-t border-edge/30 text-ui-10 text-muted leading-snug">
+              {cgRefused}
+            </div>
+          )}
           {cgOpen && cg?.status !== "none" && (
             <div className="px-2.5 pb-2 pt-1 border-t border-edge/30">
               {cgNeedsScope && (
