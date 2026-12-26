@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { steerTranscriptItem } from "../components/conversation/composerSend";
 import { appendQueuedPromptUserBubble } from "../components/conversation/streamApply";
-import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
+import { steerRow, transcriptResponseToItems } from "../components/conversation/transcriptItems";
 import { optimisticUserEchoMsg } from "../components/conversation/transcriptRowIdentity";
 import { composeQuotedLiteral, composeQuotedMessage, quoteSegments } from "../lib/quotedInput";
 
@@ -27,9 +26,9 @@ describe("the literal text on a transcript row", () => {
   });
 
   it("stays on a steer row", () => {
-    const row = steerTranscriptItem({ text: model, literal, chrome: "steer" });
-    expect(row?.text).toBe(model);
-    expect(quoteSegments(row?.literal ?? "")).toEqual(layout);
+    const row = steerRow({ text: model, literal });
+    expect(row.text).toBe(model);
+    expect(quoteSegments(row.literal ?? "")).toEqual(layout);
   });
 
   it("stays on the row of a queued prompt that starts", () => {
@@ -55,7 +54,7 @@ describe("the literal text on a transcript row", () => {
 
   it("is not kept when it has no layout mark, so a plain message has one text", () => {
     expect("literal" in optimisticUserEchoMsg({ text: "hello", literal: "hello", id: "in-2" })).toBe(false);
-    expect("literal" in (steerTranscriptItem({ text: "nudge", literal: "nudge", chrome: "steer" }) ?? {})).toBe(false);
+    expect("literal" in steerRow({ text: "nudge", literal: "nudge" })).toBe(false);
     const [queued] = appendQueuedPromptUserBubble([], "> typed", [], "> typed");
     expect(queued.kind === "msg" && "literal" in queued.msg).toBe(false);
     const [row] = transcriptResponseToItems({

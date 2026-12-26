@@ -4,12 +4,13 @@ import Switch from './SettingsSwitch';
 import { getHarnessIpc, getJSON } from '../lib/transport';
 
 type SealReply<T> = ({ ok: true } & T) | { ok: false; code: string; error: string };
-type KeyStatus = { configured: boolean; enabled: boolean; protection: 'os' | 'none'; keyAvailable: boolean };
-type BackendStatus = { configured: boolean; enabled: boolean; unlocked: boolean };
+type KeyStatus = { configured: boolean; enabled: boolean; protection: 'os' | 'none'; keyAvailable: boolean; recoverable?: boolean; strict?: boolean };
+type BackendStatus = { configured: boolean; enabled: boolean; unlocked: boolean; credentials_sealed?: boolean; credentials_locked?: boolean };
 type SealBridge = {
   status: () => Promise<SealReply<KeyStatus>>;
   enable: () => Promise<SealReply<{ recoveryCode: string | null }>>;
   disable: () => Promise<SealReply<Record<string, never>>>;
+  setStrict: (strict: boolean) => Promise<SealReply<Record<string, never>>>;
   recover: (code: string) => Promise<SealReply<Record<string, never>>>;
 };
 
@@ -17,7 +18,7 @@ type SealBridge = {
 function isSealBridge(value: unknown): value is SealBridge {
   if (typeof value !== 'object' || value === null) return false;
   const fields = value as Record<string, unknown>;
-  return ['status', 'enable', 'disable', 'recover'].every((name) => typeof fields[name] === 'function');
+  return ['status', 'enable', 'disable', 'setStrict', 'recover'].every((name) => typeof fields[name] === 'function');
 }
 
 function sealBridge(): SealBridge | null {
@@ -81,6 +82,8 @@ export default function EncryptedSessions() {
   const locked = keys.configured && !backend.unlocked;
   const state = keys.protection === 'none' ? 'Not available' : locked ? 'Locked' : keys.enabled ? 'On' : 'Off';
 
+  const turnOn = () => run(() => bridge.enable(), (r) => { if (r.recoveryCode) setRecoveryCode(r.recoveryCode); });
+
   return group(<>
     <SettingsRow
       label="Encrypt new sessions"
@@ -95,7 +98,7 @@ export default function EncryptedSessions() {
           disabled={busy || (locked && !keys.enabled)}
           onChange={(on) => {
             if (on) {
-              void run(() => bridge.enable(), (r) => { if (r.recoveryCode) setRecoveryCode(r.recoveryCode); });
+              void turnOn();
             } else {
               void run(() => bridge.disable());
             }
@@ -126,7 +129,7 @@ export default function EncryptedSessions() {
           </div>
         </div>
       )}
-      {locked && (
+      {locked && keys.recoverable !== false && (
         <form
           className="space-y-1.5"
           onSubmit={(e) => {
@@ -153,12 +156,46 @@ export default function EncryptedSessions() {
       )}
       {error && <p className="text-ui-10 text-risk" role="alert">{error}</p>}
     </SettingsRow>
+    {keys.enabled && !locked && keys.recoverable === false && !recoveryCode && (
+      <SettingsRow
+        label="Recovery code"
+        description="Without a code, encrypted sessions stay unreadable if this system loses its key store."
+        state="None"
+        control={(
+          <button type="button" className={SETTINGS_QUIET_BUTTON} disabled={busy} onClick={() => void turnOn()}>
+            Make a code
+          </button>
+        )}
+      />
+    )}
+    {keys.enabled && (
+      <SettingsRow
+        label="Strict encryption"
+        description="New encrypted sessions get no feature that keeps its own plain files: flows, the browser tool, CLI pilots, CLI workers, and wiki capture."
+        control={(
+          <Switch
+            on={keys.strict === true}
+            label="Strict encryption"
+            disabled={busy}
+            onChange={(on) => void run(() => bridge.setStrict(on))}
+          />
+        )}
+      />
+    )}
+    <SettingsRow
+      label="Saved API keys"
+      description={backend.credentials_locked
+        ? 'The OS key store did not give the key. Allow Marionette there and start it again, or enter your API keys again.'
+        : backend.credentials_sealed
+          ? 'Your API keys and sign-ins are encrypted with a key in your OS key store.'
+          : 'Your API keys and sign-ins are in a file that only your user account can read.'}
+      state={backend.credentials_locked ? 'Locked' : backend.credentials_sealed ? 'Encrypted' : 'Not encrypted'}
+    />
     <SettingsRow label="What is encrypted">
       <ul className="list-disc pl-4 text-ui-10 text-faint space-y-0.5">
-        <li>Encrypted: transcripts, titles, attachments, tool output, search index, todos, goal, scratch, and memory that encrypted sessions save.</li>
+        <li>Encrypted: transcripts, titles, drafts, attachments, tool output, search index, todos, goal, scratch, and memory that encrypted sessions save.</li>
         <li>Not encrypted: your workspace files, and what providers and MCP servers receive.</li>
-        <li>Workers run only on the agentic adapter. A job's files are plain text on disk while the job runs. Then Marionette deletes them.</li>
-        <li>Flows, the browser tool, and CLI pilots are off in encrypted sessions.</li>
+        <li>Not encrypted unless strict: worker jobs, flows, the browser profile, the history of CLI pilots, and wiki pages.</li>
         <li>Deleting an encrypted session destroys its key.</li>
       </ul>
     </SettingsRow>

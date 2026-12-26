@@ -8,6 +8,7 @@ import ComposerQuoteStack, { useComposerQuotes } from "./ComposerQuoteStack";
 import { clearComposerQuotes } from "./composerDraftCache";
 import { imagePath } from "../../lib/transport";
 import QueueRecoveryNotice from "./QueueRecoveryNotice";
+import QueueRow from "./QueueRow";
 import type { InputDocument, QueueRecovery, ReasoningEffort } from "../../lib/api";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
@@ -15,8 +16,6 @@ import {
   Code,
   FileText,
   Folder,
-  GripVertical,
-  Image as ImageIcon,
   Library,
   ListChecks,
   Loader2,
@@ -86,6 +85,8 @@ export default function ComposerDock({
   memoryProposals,
   distillNotice,
   queueItems,
+  waitingSteers = [],
+  heldItems = [],
   swarmLiveJobs = [],
   sessionId = "",
   pendingPilotModel,
@@ -146,6 +147,7 @@ export default function ComposerDock({
   handleQueueDragEnd,
   handleQueueEdit,
   handleQueueRemove,
+  handleQueueSendNow,
   handleComposerDragOver,
   handleComposerDragLeave,
   handleComposerDrop,
@@ -180,6 +182,10 @@ export default function ComposerDock({
   memoryProposals: MemoryProposal[];
   distillNotice: string | null;
   queueItems: ServerQueueItem[];
+  /** Messages that the running turn reads at its next step. */
+  waitingSteers?: ServerQueueItem[];
+  /** Messages that a Stop or a restart kept. Only the user sends them. */
+  heldItems?: ServerQueueItem[];
   swarmLiveJobs?: Job[];
   sessionId?: string;
   pendingPilotModel?: string;
@@ -246,6 +252,7 @@ export default function ComposerDock({
   handleQueueDragEnd: () => void;
   handleQueueEdit: (item: ServerQueueItem) => void;
   handleQueueRemove: (id: string) => void;
+  handleQueueSendNow: (id: string) => void;
   handleComposerDragOver: (e: React.DragEvent) => void;
   handleComposerDragLeave: () => void;
   handleComposerDrop: (e: React.DragEvent) => void;
@@ -270,6 +277,8 @@ export default function ComposerDock({
   onRecover?: () => void;
 }) {
   const queueNotice = usePanelNotice(queueLoadError);
+  const waitingCount = waitingSteers.length + queueItems.length + heldItems.length;
+  const queueActions = { onEdit: handleQueueEdit, onRemove: handleQueueRemove, onSendNow: handleQueueSendNow };
   const busyChrome = composerBusy && !sessionSwitching;
   const quotes = useComposerQuotes(sessionId);
   const hasDraft = !!input.trim() || attachedImages.length > 0 || attachedDocuments.length > 0 || quotes.length > 0;
@@ -502,13 +511,13 @@ export default function ComposerDock({
             so the "runs next" items are always visible right over the input.
             These prompts are drained by the backend one full turn at a time. */}
         <QueueRecoveryNotice entries={queueRecovery} onCopy={onCopyQueueRecovery} />
-        {queueItems.length > 0 && (
+        {waitingCount > 0 && (
           <div className="mb-2 space-y-1">
             <div className="flex items-center justify-between px-1">
               <span className="text-ui-10 uppercase tracking-wider text-faint font-semibold">
-                {queueItems.length} queued to send
+                {waitingCount} {waitingCount > heldItems.length ? "queued to send" : "not sent"}
               </span>
-              {queueItems.length >= 2 && (
+              {waitingCount >= 2 && (
                 <button
                   onClick={handleQueueClearAll}
                   className="text-ui-10 text-faint hover:text-muted transition font-semibold"
@@ -517,68 +526,31 @@ export default function ComposerDock({
                 </button>
               )}
             </div>
-            {queueItems.map((item, idx) => {
-              const isDragging = queueDragIndex === idx;
-              const isDragOverQ = queueDragOverIndex === idx;
-              return (
-                <div
-                  key={item.id}
-                  draggable
-                  onDragStart={() => handleQueueDragStart(idx)}
-                  onDragOver={(e) => handleQueueDragOver(e, idx)}
-                  onDragLeave={() => handleQueueDragLeave(idx)}
-                  onDrop={(e) => handleQueueDrop(e, idx)}
-                  onDragEnd={handleQueueDragEnd}
-                  className={`flex items-center gap-2 bg-panel2/60 border rounded-lg px-2.5 py-1 text-ui-11 text-muted transition-colors select-none
-                    ${isDragging ? "opacity-40" : ""}
-                    ${isDragOverQ ? "border-accent/40 bg-accent/5" : "border-edge/60 hover:border-edge2"}`}
-                >
-                  <div className="text-faint hover:text-muted cursor-grab active:cursor-grabbing flex items-center justify-center shrink-0">
-                    <GripVertical size={11} />
-                  </div>
-                  {idx === 0 && (
-                    <span
-                      title="Runs next"
-                      className="shrink-0 text-ui-9 uppercase font-bold px-1 py-0.5 bg-accent/15 text-accent rounded"
-                    >
-                      next
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleQueueEdit(item)}
-                    onKeyDown={(event) => {
-                      if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-                        event.preventDefault();
-                        moveServerQueueItem(idx, idx + (event.key === "ArrowUp" ? -1 : 1));
-                      }
-                    }}
-                    aria-label={`Edit queued prompt ${idx + 1}: ${item.text}`}
-                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                    title={`${item.text}\nEdit prompt; Alt+Up or Alt+Down to reorder`}
-                    className="truncate flex-1 min-w-0 min-h-6 text-left rounded cursor-pointer hover:text-txt hover:underline focus-visible:outline focus-visible:outline-accent transition-colors"
-                  >
-                    {item.text}
-                  </button>
-                  {item.images && item.images.length > 0 && (
-                    <span
-                      title={`${item.images.length} image attachment(s)`}
-                      className="shrink-0 flex items-center gap-0.5 text-ui-9 font-semibold px-1 py-0.5 bg-panel border border-edge/60 text-faint rounded"
-                    >
-                      <ImageIcon size={9} />{item.images.length}
-                    </span>
-                  )}
-                  <button
-                    onClick={() => handleQueueRemove(item.id)}
-                    title="Remove from queue"
-                    aria-label={`Remove queued prompt ${idx + 1}`}
-                    className="min-w-6 min-h-6 flex items-center justify-center rounded text-faint hover:text-risk hover:bg-risk/10 focus-visible:outline focus-visible:outline-accent border border-transparent hover:border-risk/20 transition-colors shrink-0"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              );
-            })}
+            {waitingSteers.map((item) => (
+              <QueueRow key={item.id} item={item} tag="next step" tagTitle="The agent reads this at its next step" {...queueActions} />
+            ))}
+            {queueItems.map((item, idx) => (
+              <QueueRow
+                key={item.id}
+                item={item}
+                {...(idx === 0 ? { tag: "next", tagTitle: "Runs next" } : {})}
+                {...queueActions}
+                onMove={(by) => moveServerQueueItem(idx, idx + by)}
+                drag={{
+                  draggable: true,
+                  onDragStart: () => handleQueueDragStart(idx),
+                  onDragOver: (e) => handleQueueDragOver(e, idx),
+                  onDragLeave: () => handleQueueDragLeave(idx),
+                  onDrop: (e) => handleQueueDrop(e, idx),
+                  onDragEnd: handleQueueDragEnd,
+                }}
+                dragging={queueDragIndex === idx}
+                dragOver={queueDragOverIndex === idx}
+              />
+            ))}
+            {heldItems.map((item) => (
+              <QueueRow key={item.id} item={item} tag="not sent" quietTag tagTitle="The agent stopped before it read this" {...queueActions} />
+            ))}
           </div>
         )}
         </div>

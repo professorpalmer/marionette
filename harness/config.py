@@ -219,7 +219,7 @@ class HarnessConfig:
             driver=driver_val,
             reach=pick("HARNESS_REACH", "reach", "openrouter"),
             budget=budget_val,
-            state_dir=pick("HARNESS_STATE_DIR", "state_dir", ""),
+            state_dir=str(pick("HARNESS_STATE_DIR", "state_dir", "") or "").strip(),
             repo=repo_val,
             swarm_adapter=swarm_adapter_val,
             wiki_url=pick("HARNESS_WIKI_URL", "wiki_url", ""),

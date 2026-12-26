@@ -175,11 +175,11 @@ def _root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def _configure_seal(state: Path) -> bytes:
+def _configure_seal(state: Path, **more) -> bytes:
     master = secrets.token_bytes(32)
     (state / "seal").mkdir(parents=True)
     kid = hmac.new(master, b"marionette-seal-key-id", hashlib.sha256).digest()[:8].hex()
-    (state / "seal" / "config.json").write_text(json.dumps({"v": 1, "enabled": True, "key_id": kid}))
+    (state / "seal" / "config.json").write_text(json.dumps({"v": 1, "enabled": True, "key_id": kid, **more}))
     return master
 
 
@@ -231,10 +231,11 @@ def test_plain_session_writes_canaries(tmp_path, model):
     assert any(h.endswith(".json") and "transcripts" in h for h in hits), hits
 
 
-def test_sealed_session_writes_no_plaintext_and_fails_closed(tmp_path, model):
+@pytest.mark.parametrize("strict", [True, False])
+def test_sealed_session_writes_no_plaintext_and_fails_closed(tmp_path, model, strict):
     root = _root(tmp_path)
     tag = secrets.token_hex(4)
-    master = _configure_seal(root / "home" / ".pmharness" / "state")
+    master = _configure_seal(root / "home" / ".pmharness" / "state", strict=strict)
     backend = Backend(root, model, master, seal_line=True)
     try:
         sid = _scenario(backend, tag)
@@ -258,7 +259,10 @@ def test_sealed_session_writes_no_plaintext_and_fails_closed(tmp_path, model):
         assert code == 423 and "sealed_locked" in body
         assert f"x{tag}" not in backend.get("/api/sessions")
         code, body = backend.status("/api/seal/status")
-        assert json.loads(body) == {"configured": True, "enabled": True, "unlocked": False}
+        assert json.loads(body) == {
+            "configured": True, "enabled": True, "strict": strict, "unlocked": False,
+            "credentials_sealed": True, "credentials_locked": True,
+        }
     finally:
         backend.stop()
     assert transcript.read_bytes() == before
@@ -338,6 +342,24 @@ def test_plain_session_workers_write_canaries(tmp_path, model):
     finally:
         backend.stop()
     assert "home/.pmharness/state/state.sqlite3" in _canary_files(root, tag)
+
+
+def test_workers_of_a_default_encrypted_session_use_the_shared_store(tmp_path, model):
+    """The default mode keeps each feature. Its worker data is plain; the chat is not."""
+    root = _root(tmp_path)
+    tag = secrets.token_hex(4)
+    master = _configure_seal(root / "home" / ".pmharness" / "state", strict=False)
+    backend = Backend(root, model, master, seal_line=True)
+    try:
+        sid = _worker_scenario(backend, tag)
+        child = json.loads(backend.post("/api/sessions/create", {}))["id"]
+    finally:
+        backend.stop()
+    hits = _canary_files(root, tag)
+    assert "home/.pmharness/state/state.sqlite3" in hits
+    assert not [h for h in hits if "transcripts" in h or "harness_sessions" in h or "sealed/" in h]
+    assert (backend.state / "seal" / "sessions" / f"{sid}.full").exists()
+    assert (backend.state / "seal" / "sessions" / f"{child}.full").exists()
 
 
 def test_sealed_session_workers_write_no_plaintext(tmp_path, model):

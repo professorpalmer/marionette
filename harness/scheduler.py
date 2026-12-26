@@ -194,7 +194,7 @@ def _continuity_digest_for_ok(schedule: Schedule, status: str, result_text: str)
     schedule.continuity_digest = digest
     from . import seal
 
-    if seal.enabled():
+    if seal.seals_new_chats():
         # The digest is model output: the plain schedule store keeps it sealed.
         try:
             return seal.memory_codec().seal_text(CONTINUITY_PURPOSE, digest)
@@ -209,7 +209,7 @@ def _stored_result(text: str) -> str:
 
     if not text:
         return text
-    if not seal.enabled():
+    if not seal.seals_new_chats():
         if text.startswith((seal.TEXT_PREFIX, PLAIN_RESULT_PREFIX)):
             return PLAIN_RESULT_PREFIX + text
         return text
@@ -327,7 +327,7 @@ def _default_session_factory(schedule: Schedule):
     session_id = "routine-" + uuid.uuid4().hex
     from . import seal
 
-    if seal.enabled():
+    if seal.seals_new_chats():
         # Encryption is on: the run is a sealed session. Without the key
         # (a locked process) this raises and the fire fails closed.
         seal.create_session(session_id)

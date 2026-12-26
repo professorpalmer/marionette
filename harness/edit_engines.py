@@ -744,12 +744,20 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
     rc_reset, out_reset, err_reset = _git(wt_path, *reset_args)
     if rc_reset != 0:
         _raise_git_failed(wt_path, reset_args, rc_reset, err_reset, out_reset)
-    # A project can keep a node_modules folder on purpose. An edit in it is work, not an artifact.
-    kept = ("--", ":(glob)**/node_modules/**")
-    if _git(wt_path, "ls-files", "-m", *kept)[1]:
-        rc_kept, out_kept, err_kept = _git(wt_path, "add", "-u", *kept)
+    # A project can keep a node_modules folder on purpose. An edit or a new file in it is work,
+    # not an artifact.
+    tracked = _git(wt_path, "ls-files", "-z", "--", ":(glob)**/node_modules/**")[1].split("\0")
+    kept = sorted({name[:(name.index("node_modules/") if name.startswith("node_modules/")
+                          else name.index("/node_modules/") + 1) + len("node_modules")] for name in tracked if name})
+    # Where git ignores the folder, only the edits of its tracked files are work.
+    shown = [folder for folder in kept if _git(wt_path, "check-ignore", "-q", "--no-index", "--", folder)[0] == 1]
+    for flag, folders in (("-u", kept), ("-A", shown)):
+        if not folders:
+            continue
+        kept_args = ("add", flag, "--", *(f":(literal){folder}" for folder in folders))
+        rc_kept, out_kept, err_kept = _git(wt_path, *kept_args)
         if rc_kept != 0:
-            _raise_git_failed(wt_path, ("add", "-u", *kept), rc_kept, err_kept, out_kept)
+            _raise_git_failed(wt_path, kept_args, rc_kept, err_kept, out_kept)
 
     diff_args = ("diff", "--cached", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")
     p_diff = run_git(
@@ -999,13 +1007,13 @@ def run_edit_worker(
     """Run the selected in-process edit engine and return a normalized result.
 
     Falls back from agentic/cursor to native only when those could not run.
-    An encrypted session runs only the agentic engine, with no fallback.
+    A strict encrypted session runs only the agentic engine, with no fallback.
     """
     from harness.worker import WorkerResult
     from harness import sealed_workers
 
     requested = (requested_adapter or "").strip().lower()
-    if sealed_workers.is_sealed(session_id):
+    if sealed_workers.is_strict(session_id):
         adapter = agentic_pin.adapter if agentic_pin is not None else (requested or "agentic")
         if adapter != "agentic":
             return _stamp_agentic(WorkerResult(
@@ -1510,7 +1518,7 @@ def run_agentic_edit(
             # Map any structured tool/action events BEFORE deleting the store;
             # never parse prose/stdout. Without the rmtree every agentic
             # implement worker leaked a pmh-edit-* dir (audit finding #3).
-            if sealed_workers.is_sealed(session_id):
+            if sealed_workers.is_strict(session_id):
                 tmp = sealed_workers.new_job_store(session_id, "pmh-edit-")
             else:
                 tmp = tempfile.mkdtemp(prefix="pmh-edit-")

@@ -1,21 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { transcriptResponseToItems } from "../components/Conversation";
-import { documentChips, steerTranscriptItem } from "../components/conversation/composerSend";
+import { documentChips } from "../components/conversation/composerSend";
+import { appendSteer, steerRow } from "../components/conversation/transcriptItems";
 
 describe("steer and message attachments", () => {
   it("live steer rows carry what was attached", () => {
-    expect(steerTranscriptItem({
+    const row = steerRow({
       text: "look",
-      chrome: "steer",
-      images: [{ path: "/up/a.png", name: "a.png", previewUrl: "blob:x" }],
-      documents: [{ name: "notes.txt" }],
-    })).toEqual({
+      input_id: "in-1",
+      attachments: [{ kind: "image", name: "a.png", ref: "input:a" }, { kind: "document", name: "notes.txt", ref: "input:n" }],
+    });
+    expect(row).toEqual({
       kind: "steer",
+      id: "in-1",
       text: "look",
-      images: [{ path: "/up/a.png", name: "a.png", previewUrl: "blob:x" }],
+      images: [{ path: "input:a", name: "a.png", previewUrl: "" }],
       documents: [{ name: "notes.txt" }],
     });
-    expect(steerTranscriptItem({ text: "look", chrome: "queue", images: [] })).toBeNull();
+    // The same event of a stream that attached again.
+    expect(appendSteer([row], { ...row })).toEqual([row]);
+    expect(appendSteer([row], { ...row, id: "in-2" })).toHaveLength(2);
   });
 
   it("names document chips from the name, else the locator basename", () => {
@@ -42,7 +46,7 @@ describe("steer and message attachments", () => {
         images: [{ path: "input:a", name: "a.png", previewUrl: "" }], documents: [{ name: "n.txt" }] },
     });
     expect(items[2]).toEqual({
-      kind: "steer", text: "also this", images: [{ path: "input:b", name: "b.png", previewUrl: "" }],
+      kind: "steer", id: "in-2", text: "also this", images: [{ path: "input:b", name: "b.png", previewUrl: "" }],
     });
   });
 
@@ -60,15 +64,17 @@ import { appendStreamingTextToItems } from "../components/conversation/streamBub
 import type { Item } from "../components/TranscriptList";
 
 describe("a steer row mid-stream", () => {
-  it("does not split the pilot's open bubble (no duplicated tail)", () => {
+  it("ends the bubble above it: the pilot answers under it", () => {
     const items: Item[] = [
       { kind: "msg", msg: { role: "user", text: "run the probes" } },
-      { kind: "msg", msg: { role: "assistant", text: "Now let me run probe", streaming: true } },
+      { kind: "msg", msg: { role: "assistant", text: "The probes ran.", streaming: true } },
       { kind: "steer", text: "look at this too" },
     ];
-    const next = appendStreamingTextToItems(items, " 1 and see what it prints.");
-    expect(next).toHaveLength(3);
-    expect(next[1]).toMatchObject({ msg: { text: "Now let me run probe 1 and see what it prints." } });
-    expect(next[2]).toEqual({ kind: "steer", text: "look at this too" });
+    const next = appendStreamingTextToItems(items, "Looking at it.");
+    expect(next.slice(1)).toMatchObject([
+      { msg: { text: "The probes ran." } },
+      { kind: "steer", text: "look at this too" },
+      { msg: { text: "Looking at it." } },
+    ]);
   });
 });

@@ -1597,7 +1597,7 @@ export type ServerQueueItem = {
   model?: string;
 };
 export type QueueReadResult =
-  | { ok: true; state?: "ready"; available?: true; session_id: string; items: ServerQueueItem[]; recovery: QueueRecovery[]; receipts?: InputReceipt[]; held_items?: ServerQueueItem[] }
+  | { ok: true; state?: "ready"; available?: true; session_id: string; items: ServerQueueItem[]; recovery: QueueRecovery[]; receipts?: InputReceipt[]; steers?: ServerQueueItem[]; held_items?: ServerQueueItem[] }
   | { ok: true; state: "loading"; available: false; session_id: string }
   | { ok: false; state?: "error"; available?: false; session_id: string; code: string; error: string; recovery: QueueRecovery[] };
 
@@ -2515,6 +2515,7 @@ export const api = {
   queueAdd: (text: string, images?: string[], session_id?: string | null, submission: InputSubmission = {}) => postJSON<{ ok: boolean; item: ServerQueueItem }>("/api/session/queue", { text, images: images || [], session_id, ...submission }, { failureKind: "action" }),
   queueHandoff: (id: string, session_id: string) => postJSON<{ ok: true; item: ServerQueueItem & { input_id: string; handoff_token: string } } | { ok: false; error: string }>("/api/session/queue", { handoff: id, session_id }, { failureKind: "action" }),
   queueRemove: (id: string, session_id?: string | null) => postJSON<{ ok: boolean; id: string }>("/api/session/queue", { id, session_id }, { failureKind: "action" }),
+  queueSendNow: (id: string, session_id: string) => postJSON<{ ok: boolean; interrupted: boolean; item: ServerQueueItem }>("/api/session/queue", { send_now: id, session_id }, { failureKind: "action" }),
   queueReorder: (ids: string[], session_id?: string | null) => postJSON<{ ok: boolean; items: { id: string; text: string; images?: string[]; model?: string }[] }>("/api/session/queue/reorder", { ids, session_id }, { failureKind: "action" }),
   queueClear: (session_id?: string | null) => postJSON<{ ok: boolean; cleared: number }>("/api/session/queue", { clear: true, session_id }, { failureKind: "action" }),
   getContextUsage: async (sessionId: string) => {

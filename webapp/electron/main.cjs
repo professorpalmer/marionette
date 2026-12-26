@@ -964,12 +964,15 @@ async function _startBackendOnce() {
   // installed Puppetmaster (the installer ensures both). No bundled-node shim is
   // needed in the source-run model.
 
-  // Encrypted sessions: the master key goes to the backend on stdin, never in
-  // env or argv. "{}" tells it encryption is set up but the key is not here.
+  // The master key of the saved API keys and of encrypted sessions goes to the
+  // backend on stdin, never in env or argv. "{}" tells it encryption is set up
+  // but the key is not here.
   let sealLine = null;
   try {
     const { safeStorage } = require("electron");
-    sealLine = sealKeys.spawnLine({ stateDir: customEnv.HARNESS_STATE_DIR, safeStorage });
+    sealLine = sealKeys.spawnLine({
+      stateDir: customEnv.HARNESS_STATE_DIR, safeStorage, installed: isPackaged,
+    });
   } catch (e) {
     logMain(`[seal] key read failed: ${e && e.message ? e.message : e}`);
   }
@@ -1224,15 +1227,18 @@ ipcMain.handle("seal:enable", sealReply(async () => {
     await sendSealKey(masterKey);
   } catch (e) {
     // A switch that is on while the backend has no key blocks every new
-    // session. Undo it. A key nobody received yet sealed nothing: remove it.
-    if (recoveryCode) sealKeys.forget({ stateDir });
-    else sealKeys.disable({ stateDir });
+    // session. Undo it.
+    sealKeys.undoEnable({ stateDir, recoveryCode });
     throw e;
   }
   return { recoveryCode };
 }));
 ipcMain.handle("seal:disable", sealReply(() => {
   sealKeys.disable({ stateDir: sealStateDir() });
+  return {};
+}));
+ipcMain.handle("seal:strict", sealReply((payload) => {
+  sealKeys.setStrict({ stateDir: sealStateDir(), strict: payload.strict });
   return {};
 }));
 ipcMain.handle("seal:recover", sealReply(async (payload) => {

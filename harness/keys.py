@@ -5,6 +5,7 @@ import json
 import tempfile
 from typing import Optional
 
+from . import private_files
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
 
@@ -116,7 +117,7 @@ def legacy_keys_file_path() -> str:
     state_dir = os.environ.get("HARNESS_STATE_DIR")
     if not state_dir:
         return ""
-    if not os.path.exists(_KEYS_FILE):
+    if not private_files.exists(_KEYS_FILE):
         return ""
     if not _state_dir_under_product_home(state_dir):
         return ""
@@ -416,6 +417,8 @@ def _write_keys(keys: dict):
 
 def _write_keys_file(path: str, keys: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if private_files.write_sealed(path, keys):
+        return
     keep_unreadable(path)
     tmp_fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(path), prefix="keys_")
     try:
@@ -433,18 +436,7 @@ def _write_keys_file(path: str, keys: dict):
         raise
 
 def _read_keys_file(path: str) -> dict:
-    if not path or not os.path.exists(path):
-        return {}
-    try:
-        with open(path, 'r', encoding="utf-8-sig", errors="replace") as f:
-            data = json.load(f)
-    except Exception as exc:
-        # A corrupted keys file must not crash callers, but silently treating
-        # it as "no keys" made every provider look disconnected with no trail.
-        from .diag import note
-        note("keys.read_keys", exc, msg=f"unreadable keys file at {path}")
-        return {}
-    return data if isinstance(data, dict) else {}
+    return private_files.read(path)
 
 
 def _read_keys() -> dict:
@@ -472,7 +464,8 @@ def migrate_legacy_keys_into_state() -> list:
     user re-entered in Settings.
     """
     legacy_path = legacy_keys_file_path()
-    if not legacy_path:
+    if not legacy_path or private_files.locked(get_keys_file_path()):
+        # A locked store hides its keys: an old one must not go over them.
         return []
     legacy = _read_keys_file(legacy_path)
     if not legacy:
@@ -864,6 +857,18 @@ _PERSISTABLE_ENV_PROVIDERS = (
 )
 
 
+def _persistable_env_vars(name: str) -> tuple:
+    """The variables that can hold a key of this provider, the first one first."""
+    if name == "opencode-zen":
+        # The Go subscription key may authorize Zen at lookup time but must not
+        # be copied into Zen's stored Settings identity.
+        return (get_env_var_for_reach(name), "OPENCODE_API_KEY")
+    from .providers import get_provider
+
+    provider = get_provider(name)
+    return tuple(provider.env_vars) if provider and provider.env_vars else (get_env_var_for_reach(name),)
+
+
 def persist_env_api_keys() -> list[str]:
     """Copy shell-exported API keys into keys.json when the store has none.
 
@@ -876,35 +881,29 @@ def persist_env_api_keys() -> list[str]:
     Never overwrites a stored key, never persists placeholders, and never
     resurrects an explicitly disconnected provider.
     """
-    disconnected = get_disconnected()
+    if private_files.locked(get_keys_file_path()):
+        return []
+    # A sign-in token in the env is the pool's own copy (or a child process
+    # inherited it). Stored here, it outlives its sign-in.
+    from .oauth_anthropic import is_anthropic_oauth_token
+
+    # "gemini" and "google" are two names of one key: a disconnect of one is for both.
+    disconnected = {get_env_var_for_reach(name) for name in get_disconnected()}
     keys = _read_keys()
+    stored = {get_env_var_for_reach(name) for name, value in keys.items()
+              if isinstance(value, str) and value.strip() and not is_placeholder_credential(value)}
     imported: list[str] = []
     for name in _PERSISTABLE_ENV_PROVIDERS:
-        if name in disconnected:
-            continue
-        existing = keys.get(name)
-        if isinstance(existing, str) and existing.strip() and not is_placeholder_credential(existing):
-            continue
         env_var = get_env_var_for_reach(name)
-        if not env_var:
+        if not env_var or env_var in disconnected or env_var in stored:
             continue
-        value = (os.environ.get(env_var) or "").strip()
-        # Zen prefers its own key, then OPENCODE_API_KEY. The Go subscription
-        # key may authorize Zen at lookup time but must not be copied into
-        # Zen's stored Settings identity.
-        if name == "opencode-zen" and (
-            not value or is_placeholder_credential(value)
-        ):
-            value = (os.environ.get("OPENCODE_API_KEY") or "").strip()
-        if not value or is_placeholder_credential(value):
+        value = next((v for v in (os.environ.get(n, "").strip() for n in _persistable_env_vars(name))
+                      if v and not is_placeholder_credential(v)
+                      and not (name == "anthropic" and is_anthropic_oauth_token(v))), "")
+        if not value:
             continue
-        if name == "anthropic":
-            # A sign-in token in the env is the pool's own copy (or a child
-            # process inherited it). Stored here, it outlives its sign-in.
-            from .oauth_anthropic import is_anthropic_oauth_token
-            if is_anthropic_oauth_token(value):
-                continue
         keys[name] = value
+        stored.add(env_var)
         imported.append(name)
     if imported:
         try:

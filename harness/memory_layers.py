@@ -395,12 +395,12 @@ def latest_layer_snapshot(state_dir: str, session_id: str) -> dict[str, Any]:
     sid = session_id or "default"
     newest: Optional[dict[str, Any]] = None
     newest_ts = -1.0
+    needle = json.dumps(sid)
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
+                if needle not in line:
+                    continue  # Another session: most lines, and a parse costs the most.
                 try:
                     record = json.loads(line)
                 except Exception:

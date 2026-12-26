@@ -239,7 +239,7 @@ class HarnessRefineController:
             return None
         from . import seal
 
-        if seal.is_sealed(str(getattr(self.session, "harness_session_id", "") or "")):
+        if seal.is_strict(str(getattr(self.session, "harness_session_id", "") or "")):
             # Rules, skills and refine history are plain files every session reads.
             return None
         prop = RefineProposal(

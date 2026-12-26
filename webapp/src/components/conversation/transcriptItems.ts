@@ -1,4 +1,4 @@
-import type { Item, Msg } from "../TranscriptList";
+import type { Item, Msg, SteerItem } from "../TranscriptList";
 import { stampTranscriptMessageIds } from "./transcriptRowIdentity";
 import { parseSessionNote } from "./SessionNoteRow";
 import {
@@ -646,15 +646,7 @@ export function transcriptResponseToItems(res: {
         const role = m.role as "user" | "assistant";
         const { images, documents } = displayAttachments(m.attachments);
         const literal = role === "user" && typeof m.literal === "string" && hasLayoutMarks(m.literal) ? m.literal : "";
-        if (role === "user" && m.steer === true) {
-          return [{
-            kind: "steer" as const,
-            text: stripUserVisibleText(rawText),
-            ...(literal ? { literal } : {}),
-            ...(images ? { images } : {}),
-            ...(documents ? { documents } : {}),
-          }];
-        }
+        if (role === "user" && m.steer === true) return [steerRow(m)];
         const persistedId = String(m.id || m.input_id || "").trim();
         const channel = typeof m.channel === "string" && m.channel.trim()
           ? m.channel.trim()
@@ -891,6 +883,26 @@ export function mergeLocalTurnTerminals(remote: Item[], local: Item[]): Item[] {
  * path, remote swarm_result / swarm_pending rows still reconcile by stable
  * identity (latest-explicit reuse merge + terminal pending merge).
  */
+/** A message that the running turn read: the stored row, and the `steer` stream event. */
+export function steerRow(m: { text?: string; literal?: unknown; attachments?: unknown; input_id?: unknown }): SteerItem {
+  const { images, documents } = displayAttachments(m.attachments as Parameters<typeof displayAttachments>[0]);
+  const id = String(m.input_id || "").trim();
+  return {
+    kind: "steer",
+    ...(id ? { id } : {}),
+    text: stripUserVisibleText(m.text || ""),
+    ...(typeof m.literal === "string" && hasLayoutMarks(m.literal) ? { literal: m.literal } : {}),
+    ...(images ? { images } : {}),
+    ...(documents ? { documents } : {}),
+  };
+}
+
+/** The turn read a steer. A stream that attaches again can send the event twice. */
+export function appendSteer(items: Item[], row: SteerItem): Item[] {
+  if (row.id && items.some((it) => it.kind === "steer" && it.id === row.id)) return items;
+  return [...items, row];
+}
+
 export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {
   if (!shouldPreferLocalTranscript(local, remote)) {
     // Equal card counts take remote, but never drop a still-pending approval

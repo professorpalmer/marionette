@@ -106,25 +106,65 @@ class SteerMixin:
         with self._steer_lock:
             return self._action_store().admit(kind, text, **kwargs)
 
-    def drop_queued_steers(self) -> list[str]:
-        """Atomically discard pending steers and clear the mid-spree pending flag.
+    def waiting_steers(self) -> list:
+        """The steers that the running turn did not read yet, as queue rows."""
+        from .input_receipts import session_input_store
+        with self._steer_lock:
+            waiting = [a.id for a in list(self._action_store()) if a.kind is ActionKind.STEER]
+            if not waiting:
+                return []
+            receipts = {r['id']: r for r in session_input_store(self).list()}
+            return [self._receipt_fields(receipts[i], receipts[i]['original_text']) for i in waiting if i in receipts]
+
+    def remove_steer(self, input_id: str) -> bool:
+        """Take one waiting steer back before the turn reads it."""
+        from .input_receipts import session_input_store
+        with self._steer_lock:
+            store = self._action_store()
+            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in list(store)):
+                return False
+            session_input_store(self).transition(input_id, 'dropped', 'removed_from_playlist')
+            store.settle(input_id)
+            return True
+
+    def _shelve_steers(self, actions, reason: str) -> list:
+        """Move unread steers to the front of the prompt queue. Returns those that it cannot keep.
+
+        With a *reason* they are held: they show in the queue, and only the user sends them.
+        """
+        if not actions or not hasattr(self, '_queue_lock'):
+            return list(actions)
+        try:
+            self.put_back_inputs([a.id for a in actions], reason)
+            return []
+        except Exception as exc:
+            from .diag import note
+            note("steer.shelve", exc)
+            return list(actions)
+
+    def drop_queued_steers(self, keep_live: bool = False) -> list[str]:
+        """Take the pending steers out of the turn and clear the mid-spree pending flag.
 
         Used at the Stop/interrupt boundary so queued content cannot inject into
-        an abandoned generator or contaminate a later unrelated user send.
+        an abandoned generator or contaminate a later unrelated user send. The
+        messages go to the prompt queue, so the user does not lose them. Returns
+        the texts that could not be kept.
         """
         with self._steer_lock:
             store = self._action_store()
-            if hasattr(self, '_queue_lock'):
+            # A start is an item of the prompt queue, which decides about it.
+            waiting = [action for action in store.clear() if action.kind is not ActionKind.START]
+            steers = [action for action in waiting if action.kind is ActionKind.STEER]
+            dropped = self._shelve_steers(steers, '' if keep_live else 'stop')
+            others = [action for action in waiting if action.kind is not ActionKind.STEER]
+            if others and hasattr(self, '_queue_lock'):
                 from .input_receipts import session_input_store
                 receipts = session_input_store(self)
                 known = {r['id']: r for r in receipts.list()}
-                for action in list(store):
-                    if action.kind is ActionKind.START:
-                        continue
+                for action in others:
                     if action.id in known and known[action.id]['status'] not in ('injected', 'dropped'):
                         receipts.transition(action.id, 'dropped', 'stop')
-            # A start is an item of the prompt queue, which decides about it.
-            dropped = [action for action in store.clear() if action.kind is not ActionKind.START]
+            dropped += others
         try:
             self._steer_pending = False
         except Exception:
@@ -137,7 +177,10 @@ class SteerMixin:
             note_input_stop(self, preserve_input_id)
             receipts = getattr(self, '_input_receipts', None)
             if receipts is not None:
-                receipts.retire_after_stop(preserve_input_id)
+                keep = {item['id'] for item in self.list_prompts()} if preserve_input_id else set()
+                receipts.retire_after_stop(preserve_input_id, keep)
+                if keep:
+                    self.adopt_queued_prompts(keep)
 
     @staticmethod
     def _steer_drop_notice_text(dropped: list[str]) -> str:
@@ -357,11 +400,11 @@ class SteerMixin:
                 from .input_receipts import session_input_store
                 receipts = session_input_store(self)
             if self._steer_boundary_blocks_inject():
-                if receipts is not None:
-                    for action in actions:
-                        receipts.transition(action.id, 'dropped', 'stop_before_injection')
+                lost = self._shelve_steers(actions, 'stop')
+                if lost and receipts is not None:
+                    receipts.transition([a.id for a in lost], 'dropped', 'stop_before_injection')
                 self._settle_input_actions(actions)
-                self._record_steer_drop_notice([a.text for a in actions])
+                self._record_steer_drop_notice([a.text for a in lost])
                 return False
             for action, content in zip(actions, contents):
                 content = self._with_input_images(action, content, receipts)
@@ -377,6 +420,12 @@ class SteerMixin:
                 publish_session_injected(self, [a.id for a in actions])
             self._settle_input_actions(actions)
             return True
+
+    def _steer_event(self, action) -> "ConvEvent":
+        """The turn read a steer: the event holds the row that the transcript stores."""
+        from .conversation import ConvEvent
+        from .input_receipts import user_display_row
+        return ConvEvent('steer', user_display_row(self, action.text, action.id, steer=True))
 
     def _with_input_images(self, action, content, receipts):
         """*content* plus the action's image parts when the pilot takes pixels.
@@ -539,7 +588,7 @@ class SteerMixin:
         if self._publish_input_actions(actions, contents):
             self._steer_pending = True
             for action in actions:
-                yield ConvEvent('steer', {'text': action.text, 'input_id': action.id})
+                yield self._steer_event(action)
 
     def _inject_at_step_start(self) -> Iterator["ConvEvent"]:
         """Step start, before the next model call: pending steers, then child reports.

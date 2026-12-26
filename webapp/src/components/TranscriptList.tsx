@@ -147,13 +147,14 @@ import {
 /** Divider before the first user turn that runs on a different pilot model. */
 export type ModelSwitchItem = { kind: "model_switch"; from: string; to: string };
 
-/** Mid-turn steer/interrupt row; carries the attachments it was sent with. */
+/** A message that the turn read while it worked; carries the attachments it was sent with. */
 export type SteerItem = {
   kind: "steer";
+  /** The input id. */
+  id?: string;
   text: string;
   /** The text with the quote layout marks (lib/quoteText). Only an input with a quote item has it. */
   literal?: string;
-  mode?: "steer" | "interrupt";
   images?: Msg["images"];
   documents?: Msg["documents"];
 };
@@ -3907,10 +3908,6 @@ function ClampedSegment({
 }
 
 /** Tag under a mid-turn user message: why it is not a new turn. */
-function steerTagLabel(mode: SteerItem["mode"]): string {
-  return mode === "interrupt" ? "stopped the turn and sent" : "sent while working";
-}
-
 function SteerNote({
   item,
   onImageClick,
@@ -3925,7 +3922,6 @@ function SteerNote({
     <div className="flex flex-col items-end gap-0.5 my-1 w-full">
       <div
         data-testid="steer-note"
-        data-mode={item.mode === "interrupt" ? "interrupt" : "steer"}
         className="transcript-msg-body select-text font-normal rounded-xl px-3 py-1 min-w-0 max-w-[85%] text-ui-13 leading-relaxed whitespace-pre-wrap break-words border bg-accent2 text-txt border-edge/30"
       >
         <ClampedProse text={item.text} literal={item.literal} fadeClassName="from-accent2" />
@@ -3933,7 +3929,7 @@ function SteerNote({
       </div>
       <span
         data-testid="steer-tag"
-        data-label={steerTagLabel(item.mode)}
+        data-label="sent while working"
         className="px-1 text-ui-10 text-faint select-none before:content-[attr(data-label)]"
       />
     </div>
@@ -4203,6 +4199,7 @@ function ActionCard({
   const multiGoals = Array.isArray(card.goals) && card.goals.length > 1
     ? card.goals.map((g) => shortenGoal(g, 40, card.kind || "")).join(" · ")
     : "";
+  const commandKind = classifyActionGoal(card.kind || "", commandKv).linkKind;
   const rawGoal = multiGoals || commandKv || cliInput;
   // Model-junk goals ("null | wc -l") and kind restatements read as noise.
   const goalPreview = isRedundantToolGoal(card.kind || "", rawGoal) ? "" : shortenGoal(rawGoal, 72, card.kind || "");
@@ -4367,7 +4364,8 @@ function ActionCard({
           <ChevronRight
             size={11}
             aria-hidden
-            className={`text-faint/50 transition shrink-0 ${card.open ? "rotate-90" : ""}`}
+            onClick={onToggle}
+            className={`text-faint/50 transition shrink-0 cursor-pointer ${card.open ? "rotate-90" : ""}`}
           />
         </div>
 
@@ -4472,12 +4470,12 @@ function ActionCard({
         <div className="mt-1 ml-5 pl-3 border-l border-edge/50 py-1.5 pr-3 bg-panel2/25 rounded-r-sm text-ui-11 max-w-full text-muted space-y-1 font-sans">
           {/* Never render an empty key row — that was the "goal" with no value. */}
           {commandKv && !diffBody ? (
-            <KV
-              k={inputKey}
-              v={commandKv}
-              linkKind={classifyActionGoal(card.kind || "", commandKv).linkKind}
-              onCommandClick={() => openCommandReveal(commandKv)}
-            />
+            commandKind === "command" ? (
+              // The title of the row opens the command. Here it is a text to read, as its output is.
+              <pre className={`${CARD_TEXT_BOX} text-txt/85`} data-testid="card-command">{commandKv}</pre>
+            ) : (
+              <KV k={inputKey} v={commandKv} linkKind={commandKind} />
+            )
           ) : null}
           {Array.isArray(card.goals) && card.goals.length > 1 && (
             <div className="space-y-0.5">
@@ -4560,11 +4558,15 @@ function ActionCard({
     </div>
   );
 }
+/** The exact text of a command and its output: at most 12rem tall, then it scrolls. */
+const CARD_TEXT_BOX =
+  "max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-ui-10 leading-snug bg-panel/60 border border-edge/40 rounded px-2 py-1.5";
+
 function ClickableProcessOutput({ text }: { text: string }) {
   const segments = tokenizeClickableOutput(text);
   return (
     <pre
-      className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-ui-10 leading-snug text-muted bg-panel/60 border border-edge/40 rounded px-2 py-1.5"
+      className={`mt-1 ${CARD_TEXT_BOX} text-muted`}
       data-testid="run-command-output"
     >
       {segments.map((seg, i) => {
@@ -4629,12 +4631,10 @@ const KV = ({
   k,
   v,
   linkKind,
-  onCommandClick,
 }: {
   k: string;
   v: string;
   linkKind?: AgentLinkKind;
-  onCommandClick?: () => void;
 }) => {
   const openSwarmJob = useOpenSwarmJob();
   const clickable =
@@ -4674,7 +4674,6 @@ const KV = ({
             else if (linkKind === "workspace") openAgentWorkspace(v);
             else if (linkKind === "job") openSwarmJob(v);
             else if (linkKind === "spill") openAgentSpill(v);
-            else if (onCommandClick) onCommandClick();
             else openAgentCommand(v, { id: v, run: false });
           }}
         >

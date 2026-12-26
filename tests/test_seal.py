@@ -15,15 +15,18 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
     seal.lock()
     seal._sealed_ids.clear()
+    seal._full_ids.clear()
+    monkeypatch.setattr(seal, "_from_app", False)
     yield tmp_path
     seal.lock()
     seal._sealed_ids.clear()
+    seal._full_ids.clear()
 
 
-def _configure(master: bytes, enabled: bool = True) -> None:
+def _configure(master: bytes, enabled: bool = True, **more) -> None:
     os.makedirs(seal.seal_dir(), exist_ok=True)
     with open(seal.config_path(), "w", encoding="utf-8") as fh:
-        json.dump({"v": 1, "enabled": enabled, "key_id": seal.key_id(master).hex()}, fh)
+        json.dump({"v": 1, "enabled": enabled, "key_id": seal.key_id(master).hex(), **more}, fh)
 
 
 def test_envelope_round_trip_and_layout():
@@ -71,7 +74,7 @@ def test_unlock_needs_matching_master(state):
         seal.unlock(master[:16])
     assert not seal.unlocked()
     seal.unlock(master)
-    assert seal.status() == {"configured": True, "enabled": True, "unlocked": True}
+    assert seal.status() == {"configured": True, "enabled": True, "strict": True, "unlocked": True}
 
 
 def test_session_codec_round_trip_and_isolation(state):
@@ -152,3 +155,100 @@ def test_erase_session_makes_ciphertext_unreadable(state):
 def test_bad_session_ids_are_refused(state, sid):
     with pytest.raises(seal.SealError):
         seal.session_key_path(sid)
+
+
+def test_a_chat_of_the_default_switch_keeps_its_features(state):
+    master = secrets.token_bytes(32)
+    _configure(master, strict=False)
+    seal.unlock(master)
+    seal.create_session("full1")
+    assert seal.is_sealed("full1") and not seal.is_strict("full1")
+    seal._full_ids.clear()
+    assert not seal.is_strict("full1"), "the marker file survives a restart"
+
+    _configure(master, strict=True)
+    assert not seal.is_strict("full1"), "the switch does not change an old chat"
+    seal.create_session("child", like="full1")
+    seal.create_session("strict1")
+    assert not seal.is_strict("child") and seal.is_strict("strict1")
+    _configure(master, strict=False)
+    seal.create_session("child2", like="strict1")
+    assert seal.is_strict("child2")
+
+    os.unlink(seal._full_marker("full1"))
+    seal._full_ids.clear()
+    assert seal.is_strict("full1"), "a lost marker makes a chat strict"
+    assert not seal.is_strict("never-made")
+
+
+def test_a_terminal_command_makes_plain_chats_with_the_default_switch(state, monkeypatch):
+    master = secrets.token_bytes(32)
+    assert not seal.seals_new_chats()
+    _configure(master, strict=False)
+    assert not seal.seals_new_chats(), "a terminal command has no key"
+    monkeypatch.setattr(seal, "_from_app", True)
+    assert seal.seals_new_chats(), "the app got no key: it does not write plain text"
+    monkeypatch.setattr(seal, "_from_app", False)
+    seal.unlock(master)
+    assert seal.seals_new_chats()
+    seal.lock()
+    _configure(master, strict=True)
+    assert seal.seals_new_chats()
+    _configure(master, enabled=False, strict=False)
+    assert not seal.seals_new_chats()
+
+
+def test_drafts_of_encrypted_chats_are_kept_encrypted(state):
+    from harness import sealed_drafts
+    from harness.api.seal import get_session_drafts, post_session_draft
+
+    master = secrets.token_bytes(32)
+    _configure(master, strict=False)
+    seal.unlock(master)
+    seal.create_session("s1")
+    draft = {"text": "half a thought", "quotes": [{"quote": "q", "reply": "r"}], "at": 5}
+    assert post_session_draft({"session": "s1", "draft": draft})[0] == 200
+    assert get_session_drafts()[1] == {
+        "locked": False, "drafts": {"s1": {"text": "half a thought", "quotes": [{"quote": "q", "reply": "r"}]}}}
+    assert not any(b"half a thought" in p.read_bytes() for p in state.rglob("*") if p.is_file())
+    assert post_session_draft({"session": "plain", "draft": draft})[0] == 409
+    assert post_session_draft({"draft": draft})[0] == 400
+    seal.lock()
+    assert get_session_drafts()[1] == {"drafts": {}, "locked": True}
+    seal.unlock(master)
+    assert sealed_drafts.save("s1", {"text": "  "})
+    assert sealed_drafts.load_all() == {}
+    sealed_drafts.save("s1", draft)
+    seal.erase_session("s1")
+    assert sealed_drafts.load_all() == {}
+
+
+def test_a_new_key_leaves_the_old_chats_in_the_list(state):
+    """The OS key store was lost: old chats do not open, and the app works on."""
+    from harness.sessions import SessionStore
+
+    master = secrets.token_bytes(32)
+    _configure(master, strict=False)
+    seal.unlock(master)
+    path = str(state / "harness_sessions.json")
+    store = SessionStore(path)
+    old = store.create("secret title", repo="/w")["id"]
+    store.flush()
+
+    seal.lock()
+    other = secrets.token_bytes(32)
+    _configure(other, strict=False)
+    seal.unlock(other)
+    store = SessionStore(path)
+    titles = {row["id"]: row["title"] for row in store.list()}
+    assert titles == {old: "Encrypted session"}
+    new = store.create("next", repo="/w")["id"]
+    store.flush()
+    with pytest.raises(seal.SealError):
+        seal.codec_for(old)
+
+    seal.lock()
+    _configure(master, strict=False)
+    seal.unlock(master)
+    titles = {row["id"]: row["title"] for row in SessionStore(path).list()}
+    assert titles == {old: "secret title", new: "Encrypted session"}

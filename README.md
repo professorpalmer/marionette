@@ -9,7 +9,7 @@ It makes $0 off your tokens, so its whole job is spending fewer of them, and it 
 
 [Watch the demo on the site](https://professorpalmer.github.io/marionette/).
 
-Current release: **v0.9.762**. Still pre-1.0 on purpose.
+Current release: **v0.9.763**. Still pre-1.0 on purpose.
 Puppetmaster is the bundled kernel, not a second thing to set up: `puppetmaster-ai==1.57.9` gets pinned into the venv for you.
 
 ## Quick start
@@ -55,7 +55,7 @@ Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professo
 | Doc | What it covers |
 |---|---|
 | [Capabilities](docs/features/capabilities.md) | The three panes and the full capability table |
-| [Encrypted sessions](docs/features/encrypted-sessions.md) | Opt-in encryption at rest for new sessions |
+| [Encrypted data on disk](docs/features/encrypted-sessions.md) | Saved API keys and new chats are encrypted by default in the desktop app |
 | [Computer use](docs/features/computer-use.md) | Pilot drives the in-app browser and native apps |
 | [MCP servers](docs/features/mcp.md) | Add stdio and HTTP MCP servers; how the pilot uses them |
 | [Discord MCP](docs/features/discord-mcp.md) | Optional recipe, not a first-party Discord product |

@@ -4,8 +4,9 @@
  *
  * A draft of a session that is known to be not encrypted also goes to
  * localStorage, so it survives a reload and a restart of the app.
- * localStorage is plain text. A draft of an encrypted session, or of a session
- * that no session list named yet, stays in memory only.
+ * localStorage is plain text. A draft of an encrypted session goes to the
+ * backend, which keeps it encrypted (`harness/sealed_drafts.py`). A draft of a
+ * session that no session list named yet stays in memory only.
  *
  * A draft is the typed text and the quote items. A quote item is a quote from
  * the transcript with the reply that belongs to it. The typed text lives in
@@ -53,6 +54,14 @@ function withId(item: QuoteItem): ComposerQuote {
 }
 const quoteListeners = new Set<() => void>();
 const plainSessionIds = new Set<string>();
+
+type DraftBody = { text: string; quotes: readonly QuoteItem[] };
+type SealedDraftSaver = (sessionId: string, draft: DraftBody | null) => void;
+const sealedSessionIds = new Set<string>();
+/** What the backend holds for each encrypted session, as JSON. */
+const sealedSaved = new Map<string, string>();
+/** Null until the kept drafts came: an empty composer must not delete one before that. */
+let saveSealedDraft: SealedDraftSaver | null = null;
 
 function readStore(): StoredDrafts {
   try {
@@ -102,6 +111,43 @@ function store(sessionId: string) {
   writeStore(drafts);
 }
 
+/** The draft of an encrypted session goes to the backend when it changed. */
+function storeSealed(sessionId: string) {
+  if (!saveSealedDraft) return;
+  const text = composerDraftBySessionId.get(sessionId) ?? "";
+  const quotes = (composerQuotesBySessionId.get(sessionId) ?? []).map(({ quote, reply }) => ({ quote, reply }));
+  const size = quotes.reduce((sum, item) => sum + item.quote.length + item.reply.length, text.length);
+  const draft = (text.trim() || quotes.length > 0) && size <= MAX_STORED_CHARS ? { text, quotes } : null;
+  const body = draft ? JSON.stringify(draft) : "";
+  if (body === (sealedSaved.get(sessionId) ?? "")) return;
+  sealedSaved.set(sessionId, body);
+  saveSealedDraft(sessionId, draft);
+}
+
+/** Keep the draft where drafts of this kind of session go. */
+function persist(sessionId: string) {
+  if (plainSessionIds.has(sessionId)) store(sessionId);
+  else if (sealedSessionIds.has(sessionId)) storeSealed(sessionId);
+}
+
+/** The kept drafts of the encrypted sessions, at the start. A draft typed since then stays. */
+export function takeSealedDrafts(drafts: Record<string, unknown>, save: SealedDraftSaver) {
+  saveSealedDraft = save;
+  for (const [id, value] of Object.entries(drafts)) {
+    if (!value || typeof value !== "object") continue;
+    const text = "text" in value && typeof value.text === "string" ? value.text : "";
+    const held: unknown = "quotes" in value ? value.quotes : undefined;
+    const quotes = Array.isArray(held) ? held.map(storedQuote).filter((quote): quote is QuoteItem => quote !== null) : [];
+    noteSessionSeals([{ id, sealed: true }]);
+    sealedSaved.set(id, JSON.stringify({ text, quotes }));
+    if (composerDraftBySessionId.get(id)?.trim() || composerQuotesBySessionId.get(id)?.length) continue;
+    composerDraftBySessionId.set(id, text);
+    composerQuotesBySessionId.set(id, quotes.length > 0 ? quotes.map(withId) : NO_QUOTES);
+  }
+  for (const id of sealedSessionIds) storeSealed(id);
+  quotesChanged();
+}
+
 function unstore(sessionId: string) {
   cancelReplyStore(sessionId);
   const drafts = readStore();
@@ -120,7 +166,7 @@ function cancelReplyStore(key: string) {
 export function flushComposerQuoteStore() {
   for (const key of Array.from(replyStoreTimers.keys())) {
     cancelReplyStore(key);
-    if (plainSessionIds.has(key)) store(key);
+    persist(key);
   }
 }
 
@@ -146,6 +192,9 @@ export function forgetComposerDraftMemory() {
   composerDraftBySessionId.clear();
   composerQuotesBySessionId.clear();
   plainSessionIds.clear();
+  sealedSessionIds.clear();
+  sealedSaved.clear();
+  saveSealedDraft = null;
   quotesChanged();
 }
 
@@ -157,7 +206,7 @@ export function peekComposerDraft(sessionId: string): string | undefined {
 /** Seed or overwrite the draft for a session. */
 export function writeComposerDraft(sessionId: string, draft: string) {
   composerDraftBySessionId.set(sessionId, draft);
-  if (plainSessionIds.has(sessionId)) store(sessionId);
+  persist(sessionId);
 }
 
 /** A deleted session has no draft. */
@@ -165,6 +214,8 @@ export function dropComposerDraft(sessionId: string) {
   composerDraftBySessionId.delete(sessionId);
   composerQuotesBySessionId.set(sessionId, NO_QUOTES);
   plainSessionIds.delete(sessionId);
+  sealedSessionIds.delete(sessionId);
+  sealedSaved.delete(sessionId);
   unstore(sessionId);
   quotesChanged();
 }
@@ -176,8 +227,11 @@ export function dropComposerDraft(sessionId: string) {
 export function noteSessionSeals(rows: readonly { id: string; sealed?: boolean }[]) {
   for (const row of rows) {
     if (row.sealed) {
+      if (sealedSessionIds.has(row.id)) continue;
       plainSessionIds.delete(row.id);
       unstore(row.id);
+      sealedSessionIds.add(row.id);
+      if (composerDraftBySessionId.has(row.id) || composerQuotesBySessionId.get(row.id)?.length) storeSealed(row.id);
     } else if (!plainSessionIds.has(row.id)) {
       plainSessionIds.add(row.id);
       if (composerDraftBySessionId.has(row.id) || composerQuotesBySessionId.get(row.id)?.length) store(row.id);
@@ -208,15 +262,13 @@ function writeComposerQuotes(sessionId: string, quotes: readonly ComposerQuote[]
   const key = quoteKey(sessionId);
   composerQuotesBySessionId.set(key, quotes.length > 0 ? quotes : NO_QUOTES);
   cancelReplyStore(key);
-  if (plainSessionIds.has(key)) {
-    if (soon) {
-      replyStoreTimers.set(key, setTimeout(() => {
-        replyStoreTimers.delete(key);
-        if (plainSessionIds.has(key)) store(key);
-      }, REPLY_STORE_DELAY_MS));
-    } else {
-      store(key);
-    }
+  if (soon) {
+    replyStoreTimers.set(key, setTimeout(() => {
+      replyStoreTimers.delete(key);
+      persist(key);
+    }, REPLY_STORE_DELAY_MS));
+  } else {
+    persist(key);
   }
   quotesChanged();
 }

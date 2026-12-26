@@ -276,8 +276,10 @@ def test_stop_admission_barrier(session, monkeypatch):
         stopping = pool.submit(session.interrupt)
         assert session._cancel.wait(3)
         release.set()
-        assert admission.result(timeout=3)[0] == 200
+        code, reply = admission.result(timeout=3)
         stopping.result(timeout=3)
+    # Each order of the two keeps the text: the app keeps the draft on both replies.
+    assert reply.get('code') == 'input_stopped' if code == 503 else reply['status'] == 'dropped'
     assert len(session._session_actions) == 0
     assert session.input_receipts()[0]['status'] == 'dropped'
     assert session.input_receipts()[0]['original_text'] == 'racing original'
@@ -480,18 +482,20 @@ def test_stale_runner_cannot_erase_an_already_published_input(session):
     assert load_transcript(session.state_dir, session.harness_session_id) == other
 
 
-def test_stop_drops_playlist_originals_and_preserves_only_new_interrupt_request(session):
+def test_an_interrupt_keeps_the_queue_and_a_stop_holds_it(session):
     svc = services(session)
     session._busy.acquire()
     first = post_session_queue({'text': 'abandoned queued original'}, svc)[1]
     code, next_request = post_session_steer({'text': 'new interrupt original', 'delivery_mode': 'interrupt'}, svc)
     assert code == 200, next_request
     rows = {r['id']: r for r in session.input_receipts()}
-    assert rows[first['input_id']]['status'] == 'dropped'
+    assert rows[first['input_id']]['status'] == 'accepted'
     assert rows[next_request['input_id']]['status'] == 'accepted'
-    assert [item['input_id'] for item in session.list_prompts()] == [next_request['input_id']]
+    both = [next_request['input_id'], first['input_id']]
+    assert [item['input_id'] for item in session.list_prompts()] == both
     session.interrupt()
     assert session.list_prompts() == []
+    assert [item['input_id'] for item in session.held_prompts()] == both
     assert all(row['status'] == 'dropped' for row in session.input_receipts())
 
 

@@ -87,6 +87,13 @@ describe("terminalSelection", () => {
     expect(
       applyTerminalSelectionsToMessage("see @terminal:missing", { "term:12": "x" }),
     ).toBe("see @terminal:missing");
+    expect(applyTerminalSelectionsToMessage("@terminal:a", { a: "x\n```\ny" })).toBe("````terminal\nx\n```\ny\n````");
+    expect(applyTerminalSelectionsToMessage("see @terminal:constructor", {})).toBe("see @terminal:constructor");
+  });
+
+  it("adds a mention whose label is the start of another one", () => {
+    expect(appendTerminalMention("see @terminal:zsh:12 ", "zsh:1")).toBe("see @terminal:zsh:12 @terminal:zsh:1 ");
+    expect(appendTerminalMention("see @terminal:zsh:1 ", "zsh:1")).toBe("see @terminal:zsh:1 ");
   });
 });
 

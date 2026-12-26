@@ -459,7 +459,7 @@ def test_post_unwind_steer_survives_next_acquire_after_abandoned_release(tmp_pat
     s._release_busy(s._busy_gen)
 
 
-def test_post_stop_late_steer_cleanup_records_drop_notice(tmp_path):
+def test_post_stop_late_steer_goes_to_the_queue(tmp_path):
     """Late steers that race past interrupt must not vanish silently on acquire."""
     import time as _t
 
@@ -487,16 +487,9 @@ def test_post_stop_late_steer_cleanup_records_drop_notice(tmp_path):
     s._mark_busy_acquired()
 
     assert list(s._steer_queue) == []
-    notice = s._pending_steer_drop_notice
-    assert notice is not None
-    assert notice["reason"] == "steer_dropped"
-    assert notice["count"] == 1
-    assert "Dropped 1 queued steer" in notice["message"]
-    assert any(
-        row.get("type") == "message"
-        and "Dropped 1 queued steer" in (row.get("text") or "")
-        for row in s._display_transcript
-    )
+    assert [row["text"] for row in s.held_prompts()] == ["raced late steer after stop"]
+    assert s._pending_steer_drop_notice is None
+    assert s._display_transcript == []
 
 
 def test_interrupt_source_still_has_no_unsafe_thread_kill_after_steer_boundary():

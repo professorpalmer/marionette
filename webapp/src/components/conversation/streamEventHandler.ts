@@ -80,6 +80,7 @@ import {
 } from "./swarmPoll";
 import { refreshSessionStateFeed } from "../../lib/sessionStateFeed";
 import { parseSessionNote } from "./SessionNoteRow";
+import { appendSteer, steerRow } from "./transcriptItems";
 import { publishSessionTodos } from "../../lib/sessionTodos";
 import {
   hasPartialAssistantAnswer,
@@ -657,6 +658,11 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
     } else if (ev.kind === "session_note") {
       const note = parseSessionNote(d);
       if (note) setItems((p) => appendSessionNote(p, note));
+    } else if (ev.kind === "steer") {
+      // The turn read a waiting message: it leaves the queue box and joins the chat here.
+      flushTypewriter();
+      setItems((p) => appendSteer(p, steerRow(d)));
+      refreshQueue();
     } else if (ev.kind === "pending_review") {
       // DiffReview hold: transcript receipt + pop Review tab (R1 parity).
       setItems((p) => appendPendingReview(p, d));

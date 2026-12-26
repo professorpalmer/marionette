@@ -22,6 +22,11 @@ A session is sealed when the registry marks it or its key file exists. Either
 marker alone is enough, so a lost marker never turns a sealed session plain.
 A sealed session with no master key in this process raises ``SealLocked``. A
 sealed write never falls back to plaintext.
+
+Two modes. A sealed session keeps each feature, also those that keep their own
+plain files (worker jobs, flows, the browser profile, CLI pilots, the wiki). A
+strict one has those features off. The file ``<sid>.full`` beside the key marks
+the first kind, so a lost marker makes a session strict.
 """
 from __future__ import annotations
 
@@ -50,12 +55,15 @@ _HEADER_BYTES = len(MAGIC) + 1 + KEY_ID_BYTES
 ENVELOPE_OVERHEAD = _HEADER_BYTES + NONCE_BYTES + 16
 UPLOADS_ID = "~uploads"
 MEMORY_ID = "~memory"
+CREDENTIALS_ID = "~credentials"
 _KEY_ID_LABEL = b"marionette-seal-key-id"
 
 _LOCK = threading.RLock()
 _master: Optional[bytes] = None
 _codecs: dict = {}
 _sealed_ids: set = set()
+_full_ids: set = set()
+_from_app = False
 
 
 class SealError(ValueError):
@@ -98,6 +106,10 @@ def config_path() -> str:
 
 def session_key_path(session_id: str) -> str:
     return os.path.join(seal_dir(), "sessions", f"{_safe_sid(session_id)}.key")
+
+
+def _full_marker(session_id: str) -> str:
+    return os.path.join(seal_dir(), "sessions", f"{_safe_sid(session_id)}.full")
 
 
 def _safe_sid(session_id: str) -> str:
@@ -205,6 +217,24 @@ def enabled() -> bool:
     return read_config().get("enabled") is True
 
 
+def strict() -> bool:
+    """New sealed sessions have no feature that keeps its own plain files.
+
+    A config with no field is from the time when each sealed session was so."""
+    return read_config().get("strict") is not False
+
+
+def seals_new_chats() -> bool:
+    """A chat that starts now in this process is sealed.
+
+    The app turns the switch on by itself. A command in a terminal cannot get the key,
+    so with that default its chats are plain. With the strict switch it fails closed."""
+    config = read_config()
+    if config.get("enabled") is not True:
+        return False
+    return config.get("strict") is not False or unlocked() or _from_app
+
+
 def unlock(master_key: bytes) -> None:
     """Hold the master key in this process. It must match the configured key id."""
     global _master
@@ -219,6 +249,9 @@ def unlock(master_key: bytes) -> None:
     with _LOCK:
         _master = master_key
         _codecs.clear()
+    from . import private_files
+
+    private_files.seal_all()
 
 
 _lock_listeners: list = []
@@ -254,6 +287,7 @@ def status() -> dict:
     return {
         "configured": bool(cfg.get("key_id")),
         "enabled": cfg.get("enabled") is True,
+        "strict": strict(),
         "unlocked": unlocked(),
     }
 
@@ -272,6 +306,20 @@ def is_sealed(session_id: str) -> bool:
     except SealError:
         return False  # create_session refuses such an id, so it is never sealed.
     return sid in _sealed_ids or os.path.exists(session_key_path(sid))
+
+
+def is_strict(session_id: str) -> bool:
+    """A sealed session with the features off that keep their own plain files."""
+    if not is_sealed(session_id):
+        return False
+    sid = _safe_sid(session_id)
+    if sid in _full_ids:
+        return False
+    if os.path.exists(_full_marker(sid)):
+        with _LOCK:
+            _full_ids.add(sid)
+        return False
+    return True
 
 
 def _atomic_write(path: str, data: bytes) -> None:
@@ -294,9 +342,12 @@ def _atomic_write(path: str, data: bytes) -> None:
     restrict_to_owner(path)
 
 
-def create_session(session_id: str) -> Codec:
-    """Create the key of a new sealed session. Needs the master key."""
+def create_session(session_id: str, like: str = "") -> Codec:
+    """Create the key of a new sealed session. Needs the master key.
+
+    It is strict when the sealed session ``like`` is, else as the switch says."""
     sid = _safe_sid(session_id)
+    full = not (is_strict(like) if like and is_sealed(like) else strict())
     with _LOCK:
         if _master is None:
             raise SealLocked("Encrypted sessions are locked. Unlock them in Settings > Encrypted sessions, or turn off encryption for new sessions.")
@@ -304,6 +355,9 @@ def create_session(session_id: str) -> Codec:
             raise SealError("session already has a key")
         session_key = secrets.token_bytes(KEY_BYTES)
         _atomic_write(session_key_path(sid), encrypt(_master, f"session-key:{sid}", session_key))
+        if full:
+            _atomic_write(_full_marker(sid), b"")
+            _full_ids.add(sid)
         _sealed_ids.add(sid)
         codec = Codec(sid, session_key)
         _codecs[sid] = codec
@@ -353,6 +407,11 @@ def erase_session(session_id: str) -> None:
             os.unlink(path)
         except FileNotFoundError:
             pass
+        _full_ids.discard(sid)
+        try:
+            os.unlink(_full_marker(sid))
+        except OSError:
+            pass
         # Per-session sealed stores (scratch, todos, goal) go with the key.
         shutil.rmtree(sealed_data_dir(sid), ignore_errors=True)
     _notify_lock()
@@ -368,8 +427,10 @@ def unlock_from_stdin(stream=None, timeout: float = 10.0) -> str:
     not set up. The key never passes through the environment, so children do
     not inherit it. Returns "unlocked", "none", "timeout" or "rejected".
     """
+    global _from_app
     if os.environ.pop(STDIN_ENV, "") != "1":
         return "none"
+    _from_app = True
     import sys
 
     source = stream if stream is not None else sys.stdin.buffer
@@ -384,6 +445,8 @@ def unlock_from_stdin(stream=None, timeout: float = 10.0) -> str:
         encoded = payload.get("master_key") if isinstance(payload, dict) else None
         if not encoded:
             return "none"
+        if not isinstance(encoded, str):
+            return "rejected"
         unlock(base64.b64decode(encoded, validate=True))
     except (ValueError, SealError):
         return "rejected"
@@ -408,7 +471,7 @@ def upload_codec() -> Optional[Codec]:
     Uploads arrive before the composer names a session, so they use one key
     derived from the master key, not a session key.
     """
-    if not enabled():
+    if not seals_new_chats():
         return None
     with _LOCK:
         return _upload_codec_locked()
@@ -433,6 +496,21 @@ def memory_codec() -> Codec:
         if codec is None:
             key = hmac.new(_master, b"marionette-seal-memory", hashlib.sha256).digest()
             codec = _codecs[MEMORY_ID] = Codec(MEMORY_ID, key)
+        return codec
+
+
+def credential_codec() -> Optional[Codec]:
+    """Codec for the credential files (``private_files``), or None with no master key.
+
+    The switch does not matter: it is about chats. A key that is here protects the
+    API keys too."""
+    with _LOCK:
+        if _master is None:
+            return None
+        codec = _codecs.get(CREDENTIALS_ID)
+        if codec is None:
+            key = hmac.new(_master, b"marionette-seal-credentials", hashlib.sha256).digest()
+            codec = _codecs[CREDENTIALS_ID] = Codec(CREDENTIALS_ID, key)
         return codec
 
 

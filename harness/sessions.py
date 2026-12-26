@@ -185,11 +185,46 @@ def _is_default_title(row: dict) -> bool:
     return current in (folder, "Workspace")
 
 
+def _map_nest_text(row: dict, change: Any) -> dict:
+    """``row`` with ``change`` on each text of a nested chat: its plan step and its report, and
+    the reports that wait for this chat (``nest_inbox``)."""
+    out = dict(row)
+    nest = row.get("nest")
+    if isinstance(nest, dict):
+        out["nest"] = {**nest, **{k: change(nest[k]) for k in ("todo", "report") if nest.get(k)}}
+    if isinstance(row.get("nest_inbox"), list):
+        out["nest_inbox"] = [{**n, "report": change(n["report"])} if isinstance(n, dict) and n.get("report") else n
+                             for n in row["nest_inbox"]]
+    return out
+
+
 def _disk_row(row: dict) -> dict:
-    """The registry row as written: a sealed row keeps only its sealed title."""
+    """The registry row as written: a sealed row keeps no text of its chat."""
     if not row.get("sealed"):
         return row
-    return {**row, "title": SEALED_TITLE}
+
+    def close(text: Any) -> Any:
+        if seal.is_sealed_text(text):
+            return text  # read while locked
+        try:
+            return seal.codec_for(row["id"]).seal_text("nest", str(text))
+        except (seal.SealLocked, seal.SealError):
+            return ""
+
+    return {**_map_nest_text(row, close), "title": SEALED_TITLE}
+
+
+def _open_row(row: dict) -> None:
+    """Show the title and the reports of a sealed row, where the key is here."""
+    row["title"] = _open_title(row)
+
+    def show(text: Any) -> Any:
+        try:
+            return seal.codec_for(row["id"]).open_text("nest", text) if seal.is_sealed_text(text) else text
+        except (seal.SealLocked, seal.SealError):
+            return text
+
+    row.update(_map_nest_text(row, show))
 
 @dataclass
 class SessionMeta:
@@ -238,8 +273,11 @@ class SessionStore:
                     if not isinstance(row.get(name, ""), str):
                         row[name] = ""  # A damaged row must not stop the start of the app.
                 if row.get("sealed"):
-                    seal.mark_sealed(row["id"])
-                    row["title"] = _open_title(row)
+                    try:
+                        seal.mark_sealed(row["id"])
+                    except (KeyError, seal.SealError):
+                        continue  # The same for an id that no session can have.
+                    _open_row(row)
             self._prune_ephemeral_rows()
 
     def reopen_sealed_titles(self) -> None:
@@ -247,7 +285,7 @@ class SessionStore:
         with self._lock:
             for row in self._sessions:
                 if row.get("sealed"):
-                    row["title"] = _open_title(row)
+                    _open_row(row)
 
     def _prune_ephemeral_rows(self) -> None:
         """Drop non-active sessions rooted in temp dirs (worker worktrees,
@@ -424,13 +462,13 @@ class SessionStore:
         *,
         sealed: Optional[bool] = None,
     ) -> dict:
-        """New session. ``sealed`` defaults to the switch (``seal.enabled()``).
+        """New session. ``sealed`` defaults to ``seal.seals_new_chats()``.
 
         A sealed create needs the master key and raises ``SealLocked`` before
         any row exists.
         """
         if sealed is None:
-            sealed = seal.enabled()
+            sealed = seal.seals_new_chats()
         with self._lock:
             sid = uuid.uuid4().hex[:12]
             ws_root = (workspace_root or repo or "").strip()
@@ -499,7 +537,7 @@ class SessionStore:
             child["forked_from"] = origin
             if parent.get("sealed") or seal.is_sealed(parent_id):
                 # Sealed text never flows into a plain session.
-                seal.create_session(child_id)
+                seal.create_session(child_id, like=parent_id)
                 child["sealed"] = True
                 _seal_title(child)
             if parent.get("pilot_preferences"):
@@ -719,8 +757,9 @@ class SessionStore:
             parent = next((r for r in self._sessions if r.get("id") == parent_id), None)
             if parent is None:
                 raise ValueError("unknown parent session")
-            if parent.get("sealed") or seal.is_sealed(parent_id):
-                raise ValueError("nested sessions are off in encrypted sessions")
+            sealed = bool(parent.get("sealed") or seal.is_sealed(parent_id))
+            if sealed and seal.is_strict(parent_id):
+                raise ValueError("nested sessions are off in strict encrypted sessions")
             sid = uuid.uuid4().hex[:12]
             meta = asdict(SessionMeta(
                 id=sid, title=title, created=time.time(),
@@ -730,13 +769,25 @@ class SessionStore:
             prefs = {**(parent.get("pilot_preferences") or {}), **(pilot_preferences or {})}
             if prefs:
                 meta["pilot_preferences"] = prefs
+            if sealed:
+                seal.create_session(sid, like=parent_id)
+                meta["sealed"] = True
+                _seal_title(meta)
             if history is not None:
                 payload = {"history": history}
                 save_transcript(state_dir, sid, payload)
                 if load_transcript(state_dir, sid) != payload:
+                    if sealed:
+                        seal.erase_session(sid)
                     raise OSError("Could not save the forked transcript of the child")
             self._sessions.append(meta)
-            self._save(immediate=True)
+            try:
+                self._save(immediate=True)
+            except OSError:
+                self._sessions.remove(meta)
+                if sealed:
+                    seal.erase_session(sid)
+                raise
             return dict(meta)
 
     def nest_of(self, sid: str) -> Optional[dict]:

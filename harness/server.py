@@ -83,6 +83,7 @@ from .api.sse import (
 # Cost / usage / swarm-accounting helpers live under harness.api.cost*
 # (cost facade + cost_accounting / usage_meters / swarm_cost). Re-export
 # historical names so tests and send_loop keep importing harness.server.
+from .api.usage_meters import _usage_job_rows  # noqa: E402
 from .api.cost import (  # noqa: E402
     CACHE_READ_MULTIPLIER,
     CACHE_WRITE_5M_MULTIPLIER,
@@ -1970,9 +1971,27 @@ def _commands_services():
     return CommandsServices(commands=_commands, cfg=_cfg)
 
 
+def _reload_credentials() -> None:
+    """The saved keys opened after the start: do what the start does with them."""
+    from .credential_pool import reload_after_unlock
+
+    reload_after_unlock()
+    load_api_keys_on_startup(_cfg.reach)
+    load_wiki_config_on_startup()
+    from .auto_registry import sync_agentic_registry_safe
+
+    sync_agentic_registry_safe()
+    try:
+        if _pilot is not None and _driver_provider_available(_cfg.driver):
+            _rebuild_pilot_and_session()
+    except Exception as e:
+        # A busy session keeps its pilot. The next turn reads the keys.
+        _diag("server.reload_credentials", e)
+
+
 def _seal_services():
     from .api.seal import SealServices
-    return SealServices(get_sessions=lambda: _sessions)
+    return SealServices(get_sessions=lambda: _sessions, reload_credentials=_reload_credentials)
 
 
 def _command_approval_services():
@@ -2212,6 +2231,13 @@ def _session_control_services():
     )
 
 
+def _job_owner_fingerprint() -> tuple:
+    """What decides the owner of a job, beside the job stores and the session."""
+    from .job_scoping import cli_cost_merge_enabled, current_app_run_id
+
+    return (tuple(getattr(_pilot, "_session_job_ids", None) or ()), current_app_run_id(), cli_cost_merge_enabled())
+
+
 def _usage_services():
     """Build UsageServices from live server module globals (call-time lookup)."""
     from .api.usage import UsageServices
@@ -2222,6 +2248,8 @@ def _usage_services():
         usage_cache_get=_usage_cache_get,
         usage_cache_put=_usage_cache_put,
         usage_request_lock=_usage_request_lock,
+        job_rows_cache=_usage_job_rows,
+        job_owner_fingerprint=_job_owner_fingerprint,
         ledger_view=_ledger_view,
         ledger_fingerprint=_ledger_fingerprint,
         active_session_fingerprint=_active_session_fingerprint,

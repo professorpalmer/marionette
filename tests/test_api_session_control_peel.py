@@ -88,18 +88,19 @@ def test_interrupt_returns_pending_honesty_notices():
         def interrupt(self):
             self.n += 1
 
-        def peek_post_interrupt_notices(self):
-            return list(self._pending)
+        def take_post_interrupt_notices(self):
+            pending, self._pending = self._pending, []
+            return pending
 
     p = _P()
     svc = _svc(pilot=p)
     code, payload = post_session_interrupt({}, "", svc)
     assert code == 200
     assert payload["ok"] is True
-    assert payload["notices"] == p._pending
+    assert [n["reason"] for n in payload["notices"]] == ["owned_command_orphan", "steer_dropped"]
     assert p.n == 1
-    # Interrupt API must not drain — stream flush still owns pending.
-    assert len(p.peek_post_interrupt_notices()) == 2
+    # A second Stop does not say them again.
+    assert "notices" not in post_session_interrupt({}, "", svc)[1]
 
 
 def test_steer_and_queue(tmp_path):

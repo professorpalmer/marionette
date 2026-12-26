@@ -27,8 +27,11 @@ def repo(tmp_path):
     (folder / "é.txt").write_bytes(b"old\n")
     (folder / "fixture" / "node_modules").mkdir(parents=True)
     (folder / "fixture" / "node_modules" / "kept.js").write_bytes(b"old\n")
-    (folder / ".gitignore").write_bytes(b"*.log\n")
+    (folder / "hidden" / "node_modules").mkdir(parents=True)
+    (folder / "hidden" / "node_modules" / "kept.js").write_bytes(b"old\n")
+    (folder / ".gitignore").write_bytes(b"*.log\nhidden/node_modules\n")
     _git(folder, "add", "-A")
+    _git(folder, "add", "-f", "hidden/node_modules/kept.js")
     _git(folder, "commit", "-q", "-m", "c")
     return folder
 
@@ -67,9 +70,11 @@ def test_no_build_artifact_is_part_of_the_change(repo):
     patch, files = _worker(repo, {
         "node_modules/a/b.js": b"x\n", "pkg/node_modules/a/b.js": b"x\n", "pkg/__pycache__/m.txt": b"x\n",
         "x.egg-info/PKG": b"x\n", "pkg/x.egg-info/PKG": b"x\n", "pkg/.mypy_cache/3/c.json": b"{}\n", "pkg/m.pyc": b"x\n",
-        "pkg/real.py": b"x = 1\n", "fixture/node_modules/kept.js": b"new\n", "fixture/node_modules/junk.js": b"x\n",
+        "pkg/real.py": b"x = 1\n", "fixture/node_modules/kept.js": b"new\n", "fixture/node_modules/new.js": b"x\n",
+        "hidden/node_modules/kept.js": b"new\n", "hidden/node_modules/junk.js": b"x\n",
     })
-    assert files == ["fixture/node_modules/kept.js", "pkg/real.py"]  # The project keeps kept.js in git.
+    # The project keeps both kept.js files in git, and git shows new.js as a new file.
+    assert files == ["fixture/node_modules/kept.js", "fixture/node_modules/new.js", "hidden/node_modules/kept.js", "pkg/real.py"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such names")

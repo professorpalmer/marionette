@@ -48,6 +48,7 @@ window.fetch = withEndpointDiscovery(async input => {
       reserved_usd: 0,
     }
     : path === '/api/context/usage' ? { available: true, session_id: activeSession, total: 0, limit: 10000, categories: [] }
+    : path === '/api/session/drafts' ? { drafts: {}, locked: false }
     : path === '/api/commands' ? { commands: [] }
     : path === '/api/sessions' ? []
     : path === '/api/swarm/live' ? []

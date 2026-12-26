@@ -3034,7 +3034,10 @@ def drain_idle_turn(
             for content in contents:
                 session._history.append({'role': 'user', 'content': content})
         for index, steer in enumerate(pending_steers):
-            yield ConvEvent('steer', {'text': steer, 'input_id': pending_actions[index].id if pending_actions is not None else ''})
+            if pending_actions is not None:
+                yield session._steer_event(pending_actions[index])
+            else:
+                yield ConvEvent('steer', {'text': steer, 'input_id': ''})
         session._steer_pending = False
         return ("continue", user_message)
     mailbox_texts = []
@@ -4817,8 +4820,8 @@ def dispatch_local_action(
                     "browser_get_text", "browser_screenshot",
                     "browser_auth_handoff", "browser_tabs", "browser_tab_activate", "computer_use", "browser_input"):
         from . import seal
-        if seal.is_sealed(str(getattr(session, "harness_session_id", "") or "")):
-            err = (f"{act.kind} is not available in an encrypted session: the browser "
+        if seal.is_strict(str(getattr(session, "harness_session_id", "") or "")):
+            err = (f"{act.kind} is not available in a strict encrypted session: the browser "
                    "keeps one plain-text profile for every session")
             yield ConvEvent("action_result", {"id": aid, "error": err})
             session._append_action_result(act, aid, f"({act.kind} failed: {err})", is_native)

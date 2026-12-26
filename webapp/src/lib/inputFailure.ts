@@ -36,6 +36,8 @@ export function inputFailureMessage(error: unknown): string | null {
     case "input_stop_uncertain":
     case "input_publication_conflict":
       return "Input delivery could not be confirmed. Review your draft before sending again.";
+    case "input_sent":
+      return "The agent already read this message.";
     case "input_held":
     case "input_already_attempted":
     case "input_handoff_conflict":

@@ -564,11 +564,11 @@ def _explicit_swarm_worker_mode(act) -> str:
 
 
 def _sealed_adapter_refusal(session, act, agentic_pin) -> Optional[str]:
-    """None for a plain session. For an encrypted one: the refusal text when
+    """None with no strict encryption. With it: the refusal text when
     the call names a non-agentic adapter or pin, else "" (run agentic)."""
     from . import sealed_workers
 
-    if not sealed_workers.is_sealed(getattr(session, 'harness_session_id', '') or ''):
+    if not sealed_workers.is_strict(getattr(session, 'harness_session_id', '') or ''):
         return None
     named = (agentic_pin.adapter if agentic_pin is not None else (getattr(act, 'adapter', '') or '')).strip().lower()
     return sealed_workers.adapter_refused(named) if named not in ('', 'agentic') else ''
@@ -718,13 +718,13 @@ def dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findin
 Yields the same ConvEvent stream. Generator return value is ``None``
 (continue the action loop) or ``"return"`` (close the turn / exit send).
 
-An encrypted session's swarm uses its own store in the sealed folder. The
+The swarm of a strict encrypted session uses its own store in the sealed folder. The
 store goes when the swarm thread ends: the result is then in the transcript.
 """
     from . import sealed_workers
 
     sid = getattr(session, 'harness_session_id', '') or ''
-    if not sealed_workers.is_sealed(sid):
+    if not sealed_workers.is_strict(sid):
         return (yield from _dispatch_swarm_action(
             session, act, aid, is_native, counters=counters, turn_findings=turn_findings,
             store_dir="", sealed=False, owner={},
@@ -957,7 +957,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         )
         intent = DriverIntent(
             action='run_swarm',
-            goal=f"{act.goal}\n\n{narrow_suffix}",
+            goal=f"{_swarm_goal}\n\n{narrow_suffix}",
             roles=_sync_narrow_roles,
             rationale='pilot-narrow-verify',
             model=(act.model or '').strip() or None,
@@ -974,7 +974,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         # Preserve prior/explicit criteria into the fresh full-swarm workers.
         intent = DriverIntent(
             action='run_swarm',
-            goal=act.goal,
+            goal=_swarm_goal,
             roles=act.roles or None,
             rationale='pilot',
             model=(act.model or '').strip() or None,

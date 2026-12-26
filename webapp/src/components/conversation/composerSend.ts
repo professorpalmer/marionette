@@ -6,8 +6,7 @@ import { inputFailureMessage } from "../../lib/inputFailure";
 import type { CommandPaletteActionId } from "../../lib/commandPalette";
 import { isPilotMouthBusy } from "./runnersBusy";
 import type { InputDocument, ReasoningEffort } from "../../lib/api";
-import type { Item, SteerItem } from "../TranscriptList";
-import { hasLayoutMarks } from "../../lib/quotedInput";
+import type { Item } from "../TranscriptList";
 import { appendCompaction } from "./streamApply";
 
 export type PilotSetupGate =
@@ -183,42 +182,6 @@ export function formatInterruptErrorMessage(err: unknown): string {
  */
 export function shouldClearSteerDraftOnResult(ok: boolean): boolean {
   return ok;
-}
-
-/**
- * Chrome after POST /api/session/steer. Match the action the harness took —
- * a vision busy-Enter queues a follow-up and must not also paint `steer:`.
- */
-export function steerResultChrome(opts: {
-  action?: string;
-  composerMode?: "send" | "queue" | "interrupt" | "noop";
-}): "steer" | "queue" | "interrupt" {
-  if (opts.composerMode === "interrupt" || opts.action === "interrupt_then_queue") {
-    return "interrupt";
-  }
-  if (opts.action === "enqueue_prompt") return "queue";
-  return "steer";
-}
-
-/** Transcript `steer:` / `interrupt:` row — never for a queued follow-up.
- *  Carries what was attached so the row matches what was sent. */
-export function steerTranscriptItem(opts: {
-  text: string;
-  /** The literal text of the input. The row keeps it only when it has layout marks. */
-  literal?: string;
-  chrome: "steer" | "queue" | "interrupt";
-  images?: SteerItem["images"];
-  documents?: SteerItem["documents"];
-}): SteerItem | null {
-  if (opts.chrome === "queue") return null;
-  return {
-    kind: "steer",
-    text: opts.text,
-    ...(opts.literal && hasLayoutMarks(opts.literal) ? { literal: opts.literal } : {}),
-    ...(opts.chrome === "interrupt" ? { mode: "interrupt" as const } : {}),
-    ...(opts.images?.length ? { images: opts.images } : {}),
-    ...(opts.documents?.length ? { documents: opts.documents } : {}),
-  };
 }
 
 /** Chip names for attached documents (name, else the path/ref basename). */

@@ -755,14 +755,14 @@ def post_session_interrupt(
             pilot.interrupt()
         target = pilot
     # Snapshot Stop honesty notices (owned-command orphan / steer drop) so the
-    # UI can paint them when the abandoned stream never live-flushes. Do not
-    # drain — stream flush sites still own pending → ConvEvent("notice").
+    # UI can paint them when the abandoned stream never live-flushes. The
+    # reply takes them: the next turn does not say them again.
     notices: list[dict] = []
     if target is not None:
-        peek = getattr(target, "peek_post_interrupt_notices", None)
-        if callable(peek):
+        take = getattr(target, "take_post_interrupt_notices", None)
+        if callable(take):
             try:
-                notices = list(peek() or [])
+                notices = list(take() or [])
             except Exception:
                 notices = []
     payload: dict = {"ok": True}
@@ -1085,6 +1085,26 @@ def post_session_steer(body: dict, svc: SessionControlServices, pilot=None) -> t
     return 200, _input_admission_response(pilot, {"ok": True, "action": "enqueue_steer", **receipt_args})
 
 
+def _waiting_steers(pilot) -> list:
+    waiting = getattr(pilot, "waiting_steers", None)
+    return waiting() if callable(waiting) else []
+
+
+def _send_waiting_now(pilot, input_id: str) -> tuple[int, JsonPayload]:
+    """"Send now": the open turn ends, and this message starts the next one.
+
+    The other messages that wait stay in the queue behind it."""
+    known = {row["id"] for row in _waiting_steers(pilot) + pilot.list_prompts() + pilot.held_prompts()}
+    busy = _pilot_turn_busy(pilot)
+    if input_id in known and busy:
+        pilot.interrupt(preserve_input_id=input_id)
+    with input_publication(pilot):
+        item = pilot.send_prompt_next(input_id) if input_id in known else {}
+    if not item:
+        return 409, {"ok": False, "code": "input_sent", "error": "The agent already read this message."}
+    return 200, _input_admission_response(pilot, {"ok": True, "interrupted": busy, "item": item})
+
+
 @_queue_failure_response
 @_owned_input_route
 def post_session_queue(body: dict, svc: SessionControlServices, pilot=None) -> tuple[int, JsonPayload]:
@@ -1105,12 +1125,14 @@ def post_session_queue(body: dict, svc: SessionControlServices, pilot=None) -> t
         return 200, _input_admission_response(pilot, {'ok': True, 'item': item})
     if body.get("clear") is True:
         with input_publication(pilot):
-            n = pilot.clear_prompts()
+            n = pilot.clear_prompts() + sum(pilot.remove_steer(row["id"]) for row in _waiting_steers(pilot))
         return 200, {"ok": True, "cleared": n}
+    if body.get("send_now"):
+        return _send_waiting_now(pilot, str(body["send_now"]))
     rid = (body.get("id") or "").strip() if isinstance(body.get("id"), str) else ""
     if rid:
         with input_publication(pilot):
-            ok = pilot.remove_prompt(rid)
+            ok = pilot.remove_prompt(rid) or (hasattr(pilot, "remove_steer") and pilot.remove_steer(rid))
         return 200, {"ok": bool(ok), "id": rid}
     text = body.get("text") or ""
     if not isinstance(text, str) or (not text.strip() and not body.get("images") and not body.get("documents")):
@@ -1250,4 +1272,4 @@ def get_session_queue(
         receipts = pilot.input_receipts() if hasattr(pilot, "input_receipts") else []
     except PromptQueueError as exc:
         return 503, exc.payload()
-    return 200, {"ok": True, "state": "ready", "available": True, "items": items, "receipts": receipts, "held_items": pilot.held_prompts() if hasattr(pilot, "held_prompts") else [], "recovery": recovery, "session_id": session_id}
+    return 200, {"ok": True, "state": "ready", "available": True, "items": items, "receipts": receipts, "steers": _waiting_steers(pilot), "held_items": [row for row in pilot.held_prompts() if row.get("input_id")] if hasattr(pilot, "held_prompts") else [], "recovery": recovery, "session_id": session_id}

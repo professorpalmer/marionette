@@ -1148,11 +1148,11 @@ class SendLoopMixin:
                 return
             from . import seal
             if (getattr(self.pilot, "keeps_own_history", False)
-                    and seal.is_sealed(getattr(self, "harness_session_id", "") or "")):
+                    and seal.is_strict(getattr(self, "harness_session_id", "") or "")):
                 yield ConvEvent("error", {
                     "code": "sealed_pilot_unsupported",
                     "error": ("This pilot keeps its own plain-text history on disk. "
-                              "Choose an API pilot for an encrypted session."),
+                              "Choose an API pilot for a strict encrypted session."),
                 })
                 return
             yield from self._send_locked_inner(user_message, images=images, plan=plan, resume=resume, **({"input_id": input_id, "handoff_token": handoff_token} if input_id else {}))
