@@ -25,7 +25,7 @@ from ..diag import note as _diag_default
 from ..sessions import (
     load_transcript,
     session_stored_root,
-    session_visible_for_workspace,
+    session_belongs_to_workspace,
 )
 from ..seal import SealLocked
 from ..text_clean import finite_json
@@ -635,7 +635,7 @@ def post_sessions_clear(svc: SessionServices) -> tuple[int, dict]:
     state_dir = svc.sessions_state_dir()
     with svc.pilot_swap_lock or nullcontext(), ExitStack() as gates:
         candidates = [row['id'] for row in svc.sessions.rows()
-                      if session_visible_for_workspace(row, repo_root, state_dir)]
+                      if session_belongs_to_workspace(row, repo_root, state_dir)]
         runners = [svc.runners.get(sid) for sid in candidates]
         for runner in runners:
             if runner is not None:

@@ -640,7 +640,7 @@ class SessionStore:
             deleted: list[str] = []
             kept: list[dict] = []
             for s in self._sessions:
-                if session_visible_for_workspace(s, workspace_root, state_dir):
+                if session_belongs_to_workspace(s, workspace_root, state_dir):
                     deleted.append(s["id"])
                 else:
                     kept.append(s)
@@ -1015,6 +1015,18 @@ def session_visible_for_workspace(session: dict, workspace_root: str, state_dir:
             return True
         return cwd_under_repo(inferred, workspace_root)
     return True
+
+
+def session_belongs_to_workspace(session: dict, workspace_root: str, state_dir: str = "") -> bool:
+    """True when ``session`` is a session of this very folder.
+
+    ``session_visible_for_workspace`` also takes a folder above or below, and a
+    session with no known folder. To open or delete one of those is wrong: it can
+    be a session of another project. With no folder open, the sessions with no
+    folder match.
+    """
+    root = session_stored_root(session) or infer_legacy_session_root(session, state_dir)
+    return _same_root(root, workspace_root)
 
 
 _ACTIVITY_HEADLINE_RE = None
