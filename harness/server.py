@@ -83,6 +83,7 @@ from .api.sse import (
 # Cost / usage / swarm-accounting helpers live under harness.api.cost*
 # (cost facade + cost_accounting / usage_meters / swarm_cost). Re-export
 # historical names so tests and send_loop keep importing harness.server.
+from .api.usage_meters import _usage_job_rows  # noqa: E402
 from .api.cost import (  # noqa: E402
     CACHE_READ_MULTIPLIER,
     CACHE_WRITE_5M_MULTIPLIER,
@@ -2228,9 +2229,6 @@ def _session_control_services():
         checkpoint_transcript=_checkpoint_transcript,
         context_at=_context_at,
     )
-
-
-_usage_job_rows: dict = {}
 
 
 def _job_owner_fingerprint() -> tuple:

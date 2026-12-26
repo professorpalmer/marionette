@@ -67,7 +67,12 @@ def _usage_request_lock():
     return _usage_request_guard
 
 
+# The job list of each project between two usage reads (UsageServices.job_rows_cache).
+_usage_job_rows: dict = {}
+
+
 def _usage_cache_clear_for_tests() -> None:
+    _usage_job_rows.clear()
     with _usage_response_lock:
         _usage_response_cache.clear()
 
