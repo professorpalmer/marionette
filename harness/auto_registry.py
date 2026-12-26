@@ -876,8 +876,16 @@ _AGENTIC_PROVIDER_SLUGS = {
 }
 
 
+def is_plan_sign_in(key: str) -> bool:
+    """True for a Claude plan sign-in. The chat can use it, but a Puppetmaster
+    worker sends each Anthropic credential as an API key, and Anthropic refuses
+    a plan token there."""
+    from .oauth_anthropic import is_anthropic_oauth_token
+    return is_anthropic_oauth_token(key)
+
+
 def keyed_agentic_providers() -> set:
-    """Agentic provider slugs that currently hold a usable, connected key."""
+    """Agentic provider slugs that currently hold a key that a worker can use."""
     try:
         from .providers import PROVIDERS
         from .keys import get_disconnected
@@ -892,7 +900,8 @@ def keyed_agentic_providers() -> set:
         if not slug or p.name in disconnected:
             continue
         try:
-            if get_provider_key(p):
+            key = get_provider_key(p)
+            if key and not (slug == "anthropic" and is_plan_sign_in(key)):
                 keyed.add(slug)
         except Exception as e:
             _diag("auto_registry.keyed_providers", e, msg=f"provider={p.name}")

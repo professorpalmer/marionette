@@ -2414,3 +2414,40 @@ def test_agentic_edit_connection_error_is_orchestrator_failed(monkeypatch):
         assert result.error == AGENTIC_ORCHESTRATOR_FAILED
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+def test_a_failed_analysis_worker_names_its_cause():
+    from harness.edit_engines import _failed_worker_label as label
+
+    gate = "no structured findings"
+    assert label(gate, "", "", "") == gate
+    assert label(gate, "empty_or_unstructured_agentic_result", "openrouter", "") == gate
+    refused = label(gate, "not_authenticated", "anthropic", "")
+    assert refused == (
+        "anthropic refused the worker: no working API key (not_authenticated); "
+        "no structured findings"
+    )
+    assert label(gate, "http_status:401", "openrouter", "User not found.") == (
+        "openrouter refused the worker: no working API key (http_status:401): "
+        "User not found.; no structured findings"
+    )
+    assert label(gate, "http_status:500", "openrouter", "").startswith(
+        "the worker failed: http_status:500; ")
+
+
+def test_agentic_analysis_reports_a_refused_key(monkeypatch):
+    repo_dir = create_temp_git_repo()
+    try:
+        _install_agentic_mocks(
+            monkeypatch,
+            orchestrator_result=_fake_pm_result([
+                _fake_artifact(stdout="", tokens_out=0, tokens_in=0, failure="not_authenticated"),
+            ]),
+        )
+        monkeypatch.setattr(
+            "harness.edit_engines.finalize_worktree_patch", lambda _wt, _base: ("", []))
+        result = run_agentic_edit(_cfg(repo_dir), "audit auth", expects_diff=False)
+        assert result.ok is False
+        assert "refused the worker" in (result.error or "")
+    finally:
+        shutil.rmtree(repo_dir, ignore_errors=True)
