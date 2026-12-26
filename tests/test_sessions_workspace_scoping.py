@@ -363,6 +363,21 @@ def test_record_recent_workspace_keeps_prior_repo_on_temp_target(tmp_path, monke
         shutil.rmtree(real_repo, ignore_errors=True)
 
 
+def test_clear_sessions_takes_an_old_row_only_when_its_folder_is_this_one(tmp_path):
+    """An old row has no stored folder: its transcript can name one."""
+    store = SessionStore(str(tmp_path / "sessions.json"))
+    cleared = tmp_path / "rea"
+    below = cleared / "tools"
+    below.mkdir(parents=True)
+    for sid, cwd in {"here": cleared, "below": below, "unknown": None}.items():
+        store._sessions.append({"id": sid, "title": sid, "created": 1.0})
+        display = [{"type": "card", "id": "a1", "cwd": str(cwd)}] if cwd else []
+        save_transcript(str(tmp_path), sid, {"history": [], "display": display})
+
+    assert store.clear_for_workspace("", str(tmp_path))[0] == []
+    assert store.clear_for_workspace(str(cleared), str(tmp_path))[0] == ["here"]
+
+
 @pytest.mark.parametrize("newest", ["above", "below"])
 def test_open_folder_never_picks_a_session_of_a_folder_above_or_below(tmp_path, newest):
     """Home holds each project folder. To open "home/rea" picked the newest session

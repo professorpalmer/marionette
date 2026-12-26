@@ -1020,13 +1020,12 @@ def session_visible_for_workspace(session: dict, workspace_root: str, state_dir:
 def session_belongs_to_workspace(session: dict, workspace_root: str, state_dir: str = "") -> bool:
     """True when ``session`` is a session of this very folder.
 
-    ``session_visible_for_workspace`` also takes a folder above or below. To open
-    or delete one of those is wrong: it is a session of another project.
+    ``session_visible_for_workspace`` also takes a folder above or below, and a
+    session with no known folder. To open or delete one of those is wrong: it can
+    be a session of another project.
     """
-    stored = session_stored_root(session)
-    if stored and workspace_root:
-        return same_workspace_path(stored, workspace_root)
-    return session_visible_for_workspace(session, workspace_root, state_dir)
+    root = session_stored_root(session) or infer_legacy_session_root(session, state_dir)
+    return same_workspace_path(root, workspace_root)
 
 
 _ACTIVITY_HEADLINE_RE = None
