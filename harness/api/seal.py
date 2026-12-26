@@ -41,3 +41,27 @@ def post_seal_unlock(body: dict, svc: SealServices) -> tuple[int, dict]:
     if sessions is not None:
         sessions.reopen_sealed_titles()
     return 200, {"ok": True, **seal.status(), **private_files.status()}
+
+
+def get_session_drafts() -> tuple[int, dict]:
+    """GET /api/session/drafts: the unsent draft of each encrypted session."""
+    from .. import sealed_drafts
+
+    locked = bool(seal.read_config().get("key_id")) and not seal.unlocked()
+    return 200, {"drafts": sealed_drafts.load_all(), "locked": locked}
+
+
+def post_session_draft(body: dict) -> tuple[int, dict]:
+    """POST /api/session/draft {session, draft}: keep one draft; an empty one is deleted."""
+    from .. import sealed_drafts
+
+    sid = body.get("session")
+    if not isinstance(sid, str) or not sid:
+        return 400, {"ok": False, "error": "session is required"}
+    try:
+        kept = sealed_drafts.save(sid, body.get("draft"))
+    except (OSError, seal.SealError) as exc:
+        return 500, {"ok": False, "error": str(exc)}
+    if not kept:
+        return 409, {"ok": False, "error": "This session is not encrypted."}
+    return 200, {"ok": True}

@@ -112,6 +112,7 @@ contextBridge.exposeInMainWorld("harnessIPC", {
     status: () => ipcRenderer.invoke("seal:status"),
     enable: () => ipcRenderer.invoke("seal:enable"),
     disable: () => ipcRenderer.invoke("seal:disable"),
+    setStrict: (strict) => ipcRenderer.invoke("seal:strict", { strict }),
     recover: (code) => ipcRenderer.invoke("seal:recover", { code }),
   },
 

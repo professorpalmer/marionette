@@ -59,8 +59,8 @@ def build_session_trace(session: Any) -> Dict[str, Any]:
 
 def export_session_trace(session: Any) -> Optional[Dict[str, Any]]:
     """Write state_dir/session_trace.json when export is opted in. Default no-op."""
-    # The trace is plain text and has the goal: an encrypted session gets none.
-    if not session_trace_export_enabled() or seal.is_sealed(_session_id(session)):
+    # The trace is plain text and has the goal: a strict encrypted session gets none.
+    if not session_trace_export_enabled() or seal.is_strict(_session_id(session)):
         return None
     state_dir = _state_dir(session)
     if not state_dir:

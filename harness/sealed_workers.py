@@ -1,7 +1,7 @@
-"""Puppetmaster stores for the worker jobs of encrypted sessions.
+"""Puppetmaster stores for the worker jobs of strict encrypted sessions.
 
 A worker job keeps its goal, prompts, and results in a Puppetmaster store.
-For an encrypted session, each job gets its own store in the session's
+For a strict session (``seal.is_strict``), each job gets its own store in the session's
 sealed folder, not the shared store. Marionette deletes that store when the
 job ends, after the result is in the encrypted transcript. While the job
 runs, the store is plain text on disk.
@@ -11,8 +11,8 @@ delete removes the whole sealed folder.
 
 Only the agentic adapter runs: it calls HTTP providers and keeps all job
 data in the store. CLI adapters (Codex, Claude Code, Cursor) keep their own
-plain history. Flow runs keep their state after the run. Encrypted sessions
-refuse both.
+plain history. Flow runs keep their state after the run. Strict sessions
+refuse both. Another encrypted session runs each worker as a plain one does.
 """
 from __future__ import annotations
 
@@ -27,20 +27,20 @@ JOBS_DIR = "jobs"
 FLOW_TOOLS = frozenset({"run_flow", "flow_control"})
 
 FLOW_REFUSED = (
-    "Encrypted sessions cannot run flows: a flow run keeps its state on disk "
+    "Strict encrypted sessions cannot run flows: a flow run keeps its state on disk "
     "after the run. Use run_swarm, run_implement, or run_parallel."
 )
 
 
 def adapter_refused(adapter: str) -> str:
     return (
-        f"Encrypted sessions run workers only on the agentic adapter. "
+        f"Strict encrypted sessions run workers only on the agentic adapter. "
         f"Adapter {adapter!r} keeps its own plain history."
     )
 
 
-def is_sealed(session_id: str) -> bool:
-    return bool(session_id) and seal.is_sealed(session_id)
+def is_strict(session_id: str) -> bool:
+    return bool(session_id) and seal.is_strict(session_id)
 
 
 def new_job_store(session_id: str, prefix: str) -> str:

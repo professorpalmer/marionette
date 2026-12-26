@@ -1237,6 +1237,10 @@ ipcMain.handle("seal:disable", sealReply(() => {
   sealKeys.disable({ stateDir: sealStateDir() });
   return {};
 }));
+ipcMain.handle("seal:strict", sealReply((payload) => {
+  sealKeys.setStrict({ stateDir: sealStateDir(), strict: payload.strict });
+  return {};
+}));
 ipcMain.handle("seal:recover", sealReply(async (payload) => {
   const { safeStorage } = require("electron");
   const masterKey = sealKeys.recover({ stateDir: sealStateDir(), safeStorage, code: payload.code });

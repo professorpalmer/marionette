@@ -338,6 +338,7 @@ def build_post_json_routes(svc: Any) -> dict[str, PostHandler]:
             _advice_api.post_routine, services=svc.session_control_services),
         "/api/session/loop": post_json(
             _sc_api.post_session_loop, services=svc.session_control_services),
+        "/api/session/draft": post_json(_seal_api.post_session_draft),
         "/api/session/todo": post_json(
             _sc_api.post_session_todo, services=svc.session_control_services),
         "/api/refine": post_json(
@@ -850,6 +851,7 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
         "/api/session/goal": get_json(
             _sc_api.get_session_goal, services=svc.session_control_services,
             qs_arg="session_id", empty_as_none=True),
+        "/api/session/drafts": get_json(_seal_api.get_session_drafts),
         "/api/session/cache": get_json(_cache_api.get_session_cache, services=svc.session_control_services, qs_arg="session_id"),
         "/api/session/advice": get_json(
             _advice_api.get_advice, services=svc.session_control_services,

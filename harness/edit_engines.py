@@ -999,13 +999,13 @@ def run_edit_worker(
     """Run the selected in-process edit engine and return a normalized result.
 
     Falls back from agentic/cursor to native only when those could not run.
-    An encrypted session runs only the agentic engine, with no fallback.
+    A strict encrypted session runs only the agentic engine, with no fallback.
     """
     from harness.worker import WorkerResult
     from harness import sealed_workers
 
     requested = (requested_adapter or "").strip().lower()
-    if sealed_workers.is_sealed(session_id):
+    if sealed_workers.is_strict(session_id):
         adapter = agentic_pin.adapter if agentic_pin is not None else (requested or "agentic")
         if adapter != "agentic":
             return _stamp_agentic(WorkerResult(
@@ -1510,7 +1510,7 @@ def run_agentic_edit(
             # Map any structured tool/action events BEFORE deleting the store;
             # never parse prose/stdout. Without the rmtree every agentic
             # implement worker leaked a pmh-edit-* dir (audit finding #3).
-            if sealed_workers.is_sealed(session_id):
+            if sealed_workers.is_strict(session_id):
                 tmp = sealed_workers.new_job_store(session_id, "pmh-edit-")
             else:
                 tmp = tempfile.mkdtemp(prefix="pmh-edit-")

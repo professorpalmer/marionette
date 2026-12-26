@@ -9,9 +9,9 @@
  * seal/config.json holds the switch and the key id only. The backend gets the
  * key on stdin at spawn, or through POST /api/seal/unlock.
  *
- * The first start makes the key by itself (ensureKey), with the switch for chats
- * off. Such a key has no recovery copy until the user turns the switch on: it
- * protects the saved keys only, and those can be entered again.
+ * The first start makes the key by itself (ensureKey) and turns the switch on, not
+ * strict: a chat keeps each feature. A switch that the user set stays as it is.
+ * Such a key has no recovery copy until the user makes a recovery code in Settings.
  */
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -152,6 +152,7 @@ function status({ stateDir, safeStorage, platform = process.platform }) {
     enabled: Boolean(config && config.enabled === true),
     protection: protectionOf(safeStorage, platform),
     recoverable: hasRecovery(stateDir, config),
+    strict: Boolean(config && config.strict !== false),
     keyAvailable: Boolean(config && loadMasterKey({ stateDir, safeStorage, platform })),
   };
 }
@@ -198,9 +199,24 @@ function keyIsLost(stateDir, safeStorage, platform) {
   }
 }
 
+/** An earlier key that the OS key store opens again (the user went back to the old one), or null. */
+function earlierKey(stateDir, safeStorage) {
+  const paths = sealPaths(stateDir);
+  const prefix = `${path.basename(paths.os)}.`;
+  for (const name of fs.readdirSync(paths.dir)) {
+    if (!/^[0-9a-f]{16}$/.test(name.startsWith(prefix) ? name.slice(prefix.length) : "")) continue;
+    try {
+      const wrapped = fs.readFileSync(path.join(paths.dir, name));
+      const key = Buffer.from(safeStorage.decryptString(wrapped), "base64");
+      if (key.length === KEY_BYTES && keyId(key) === name.slice(prefix.length)) return key;
+    } catch (_) { /* not for this key store */ }
+  }
+  return null;
+}
+
 /**
- * Make the master key when this profile has none, with the switch for chats off.
- * Returns whether a key was made. Never throws: with no key, all stays as it was.
+ * Make the master key when this profile has none, and turn the switch for chats on.
+ * Returns whether the key changed. Never throws: with no key, all stays as it was.
  */
 function ensureKey({ stateDir, safeStorage, platform = process.platform, now = Date.now }) {
   try {
@@ -212,10 +228,10 @@ function ensureKey({ stateDir, safeStorage, platform = process.platform, now = D
       const paths = sealPaths(stateDir);
       const old = readConfig(stateDir);
       if (old && fs.existsSync(paths.os)) fs.renameSync(paths.os, `${paths.os}.${old.key_id}`);
-      const masterKey = crypto.randomBytes(KEY_BYTES);
+      const masterKey = earlierKey(stateDir, safeStorage) || crypto.randomBytes(KEY_BYTES);
       storeWithOs(stateDir, safeStorage, masterKey);
       writeAtomic(paths.config, JSON.stringify({
-        v: 1, enabled: false, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
+        enabled: true, strict: false, ...old, v: 1, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
       }));
       return true;
     }) === true;
@@ -225,8 +241,8 @@ function ensureKey({ stateDir, safeStorage, platform = process.platform, now = D
 }
 
 /**
- * Turn on encryption for new sessions. The first call returns the recovery code
- * of the master key; the caller shows it once and never stores it.
+ * Turn on encryption for new sessions. A key with no recovery copy gets one: the
+ * call returns the recovery code, and the caller shows it once and never stores it.
  */
 function enable({ stateDir, safeStorage, platform = process.platform, now = Date.now }) {
   if (protectionOf(safeStorage, platform) !== "os") throw sealError("SEAL_NO_OS_PROTECTION");
@@ -238,7 +254,7 @@ function enable({ stateDir, safeStorage, platform = process.platform, now = Date
     // A key of ensureKey gets its recovery copy before a chat depends on it.
     const recoveryCode = hasRecovery(stateDir, config) ? null : newRecoveryCode();
     if (recoveryCode) writeAtomic(paths.recovery, JSON.stringify(wrapWithCode(masterKey, recoveryCode)));
-    writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true }));
+    writeAtomic(paths.config, JSON.stringify({ ...config, enabled: true, strict: config.enabled === true && config.strict !== false }));
     return { masterKey, recoveryCode };
   }
   const masterKey = crypto.randomBytes(KEY_BYTES);
@@ -247,7 +263,7 @@ function enable({ stateDir, safeStorage, platform = process.platform, now = Date
   writeAtomic(paths.recovery, JSON.stringify(wrapWithCode(masterKey, recoveryCode)));
   storeWithOs(stateDir, safeStorage, masterKey);
   writeAtomic(paths.config, JSON.stringify({
-    v: 1, enabled: true, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
+    v: 1, enabled: true, strict: false, key_id: keyId(masterKey), created_at: Math.floor(now() / 1000),
   }));
   return { masterKey, recoveryCode };
 }
@@ -257,6 +273,13 @@ function disable({ stateDir }) {
   const config = readConfig(stateDir);
   if (!config) return;
   writeAtomic(sealPaths(stateDir).config, JSON.stringify({ ...config, enabled: false }));
+}
+
+/** Strict: a new encrypted session has no feature that keeps its own plain files. */
+function setStrict({ stateDir, strict }) {
+  const config = readConfig(stateDir);
+  if (!config) throw sealError("SEAL_NOT_CONFIGURED");
+  writeAtomic(sealPaths(stateDir).config, JSON.stringify({ ...config, strict: strict === true }));
 }
 
 /**
@@ -304,6 +327,7 @@ module.exports = {
   ensureKey,
   enable,
   disable,
+  setStrict,
   undoEnable,
   recover,
   spawnLine,

@@ -20,6 +20,7 @@ const seal = {
     return { ok: true, recoveryCode: fixtureCode };
   }),
   disable: vi.fn(async () => { keys = { ...keys, enabled: false }; return { ok: true }; }),
+  setStrict: vi.fn(async (strict: boolean) => { keys = { ...keys, strict }; return { ok: true }; }),
   recover: vi.fn(async () => ({ ok: false, code: 'SEAL_RECOVERY_REJECTED', error: 'The recovery code is not correct.' })),
 };
 
@@ -78,6 +79,26 @@ describe('Encrypted sessions', () => {
     await mount();
     expect(screen.getByText('Saved API keys')).toBeInTheDocument();
     expect(screen.getByText(state)).toBeInTheDocument();
+  });
+
+  it('makes a recovery code for the key that the app made by itself', async () => {
+    keys = { configured: true, enabled: true, protection: 'os', keyAvailable: true, recoverable: false, strict: false };
+    backend = { configured: true, enabled: true, unlocked: true };
+    await mount();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Make a code' })); });
+    expect(screen.getByText(fixtureCode)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make a code' })).not.toBeInTheDocument();
+  });
+
+  it('shows and changes the strict switch while encryption is on', async () => {
+    await mount();
+    expect(screen.queryByRole('switch', { name: 'Strict encryption' })).not.toBeInTheDocument();
+    keys = { configured: true, enabled: true, protection: 'os', keyAvailable: true, recoverable: true, strict: false };
+    backend = { configured: true, enabled: true, unlocked: true };
+    await mount();
+    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Strict encryption' })); });
+    expect(seal.setStrict).toHaveBeenCalledWith(true);
+    expect(screen.getByRole('switch', { name: 'Strict encryption' })).toHaveAttribute('aria-checked', 'true');
   });
 
   it('asks for a recovery code only when one was made', async () => {

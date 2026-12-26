@@ -88,14 +88,15 @@ test("a key that does not match config.json is never used", () => {
   assert.equal(seal.status({ stateDir, safeStorage, platform: "darwin" }).keyAvailable, false);
 });
 
-test("the first start makes a key with the chat switch off, and a later one keeps it", () => {
+test("the first start makes a key with the chat switch on, and a later one keeps it", () => {
   const stateDir = tmpDir();
   const safeStorage = fakeSafe();
   assert.equal(seal.ensureKey({ stateDir, safeStorage, platform: "darwin" }), true);
   const key = seal.loadMasterKey({ stateDir, safeStorage, platform: "darwin" });
   assert.equal(key.length, 32);
-  assert.equal(seal.readConfig(stateDir).enabled, false);
+  assert.equal(seal.readConfig(stateDir).enabled, true);
   assert.equal(seal.status({ stateDir, safeStorage, platform: "darwin" }).recoverable, false);
+  assert.equal(seal.status({ stateDir, safeStorage, platform: "darwin" }).strict, false);
   assert.equal(seal.ensureKey({ stateDir, safeStorage, platform: "darwin" }), false);
   assert.deepEqual(seal.loadMasterKey({ stateDir, safeStorage, platform: "darwin" }), key);
   assert.equal(JSON.parse(seal.spawnLine({ stateDir, safeStorage, platform: "darwin" })).master_key, key.toString("base64"));
@@ -154,6 +155,51 @@ test("a lost key gives a new one only when no recovery copy exists", () => {
   seal.enable(options);
   fs.rmSync(seal.sealPaths(stateDir).os);
   assert.equal(seal.ensureKey(options), false);
+});
+
+test("a switch that the user set stays, and an old profile stays strict", () => {
+  const stateDir = tmpDir();
+  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin" };
+  const paths = seal.sealPaths(stateDir);
+  seal.enable(options);
+  const { strict, ...old } = seal.readConfig(stateDir);
+  assert.equal(strict, false);
+  fs.writeFileSync(paths.config, JSON.stringify(old));
+  assert.equal(seal.ensureKey(options), false);
+  assert.equal(seal.status(options).strict, true);
+  seal.enable(options);
+  assert.equal(seal.status(options).strict, true);
+  seal.setStrict({ stateDir, strict: false });
+  assert.equal(seal.status(options).strict, false);
+  assert.equal(seal.status(options).enabled, true);
+
+  seal.disable(options);
+  fs.rmSync(paths.recovery);
+  fs.rmSync(paths.os);
+  assert.equal(seal.ensureKey(options), true);
+  assert.equal(seal.status(options).enabled, false);
+});
+
+test("an earlier key comes back when the key store opens it again", () => {
+  const stateDir = tmpDir();
+  const store = (name) => ({
+    ...fakeSafe(),
+    encryptString: (s) => Buffer.from(`${name}:${s}`),
+    decryptString: (b) => {
+      if (!b.toString().startsWith(`${name}:`)) throw new Error("other store");
+      return b.toString().slice(name.length + 1);
+    },
+  });
+  const start = (safeStorage) => {
+    const options = { stateDir, safeStorage, platform: "linux" };
+    seal.ensureKey(options);
+    return seal.loadMasterKey(options);
+  };
+  const first = start(store("gnome"));
+  const second = start(store("kde"));
+  assert.notDeepEqual(second, first);
+  assert.deepEqual(start(store("gnome")), first);
+  assert.deepEqual(start(store("kde")), second);
 });
 
 test("two apps that start together make one key", () => {

@@ -175,7 +175,7 @@ def run_hooks(event: str, context: dict) -> list[dict[str, str]]:
     from . import seal
 
     sid = context.get("session_id") if isinstance(context, dict) else ""
-    if isinstance(sid, str) and sid and seal.is_sealed(sid):
+    if isinstance(sid, str) and sid and seal.is_strict(sid):
         # A hook command can log anything it gets: no prompt or title text.
         context = {"session_id": sid, "sealed": True}
     context_json = _safe_context(context)
