@@ -589,6 +589,9 @@ def add_api_key(
     key = (api_key or "").strip()
     if not key:
         raise ValueError("api_key required")
+    from .keys import _UNUSABLE_KEY, _env_can_hold
+    if not _env_can_hold(key):
+        raise ValueError(_UNUSABLE_KEY)
     pool = load_pool(provider)
     for existing in pool.entries():
         if existing.runtime_token == key:
