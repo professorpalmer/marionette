@@ -212,7 +212,7 @@ def _bind_workspace_open(svc, sessions, tmp_path):
     svc.apply_model_context_window = lambda: None
     svc.record_recent_workspace = lambda r, as_active=True: []
     svc.sessions_state_dir = lambda: str(tmp_path)
-    svc.session_visible_for_workspace = lambda s, r, d: True
+    svc.session_belongs_to_workspace = lambda s, r, d: True
     svc.attach_view = lambda sid, defer_cold_build=False, view_repo=None: attached.__setitem__(
         "n", attached["n"] + 1
     )
@@ -394,7 +394,7 @@ def test_workspace_open_existing_sessions_does_not_create(tmp_path):
     svc.apply_model_context_window = lambda: None
     svc.record_recent_workspace = lambda r, as_active=True: []
     svc.sessions_state_dir = lambda: str(tmp_path)
-    svc.session_visible_for_workspace = lambda s, r, d: True
+    svc.session_belongs_to_workspace = lambda s, r, d: True
     svc.attach_view = lambda sid, defer_cold_build=False, view_repo=None: None
     svc.puppetmaster_available = lambda: False
     svc.set_codegraph_status = lambda status, reason=None: None
@@ -444,7 +444,7 @@ def test_workspace_open_lease_exhausted_rolls_back(tmp_path):
     svc.apply_model_context_window = lambda: None
     svc.record_recent_workspace = lambda r, as_active=True: []
     svc.sessions_state_dir = lambda: str(tmp_path)
-    svc.session_visible_for_workspace = lambda s, r, d: True
+    svc.session_belongs_to_workspace = lambda s, r, d: True
     svc.attach_view = lambda sid, defer_cold_build=False, view_repo=None: (_ for _ in ()).throw(
         _LeaseErr("full")
     )
@@ -476,7 +476,7 @@ def test_workspace_open_failed_attach_leaves_no_blank_or_recent(tmp_path, newer_
     other = store.create(repo=str(newer))["id"]
     store.switch(previous)
     svc.sessions = store
-    svc.session_visible_for_workspace = lambda s, r, d: s["repo"] == r
+    svc.session_belongs_to_workspace = lambda s, r, d: s["repo"] == r
     recents = []
     svc.record_recent_workspace = lambda r: recents.append(r)
     class Full(Exception):

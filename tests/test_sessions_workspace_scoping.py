@@ -363,6 +363,53 @@ def test_record_recent_workspace_keeps_prior_repo_on_temp_target(tmp_path, monke
         shutil.rmtree(real_repo, ignore_errors=True)
 
 
+@pytest.mark.parametrize("newest", ["above", "below"])
+def test_open_folder_never_picks_a_session_of_a_folder_above_or_below(tmp_path, newest):
+    """Home holds each project folder. To open "home/rea" picked the newest session
+    of "home", and the switch to it added "home" to the project list."""
+    httpd, port, srv = _server()
+    above = tmp_path / "home"
+    opened = above / "rea"
+    below = opened / "tools"
+    below.mkdir(parents=True)
+    _setup_server(tmp_path, srv)
+    other = {"above": above, "below": below}[newest]
+
+    try:
+        own = srv._sessions.create("Own", repo=str(opened), workspace_root=str(opened))
+        srv._sessions._sessions[-1]["created"] = 1.0
+        srv._sessions.create("Newer", repo=str(other), workspace_root=str(other))
+
+        resp = _post(
+            port,
+            "/api/workspace/open",
+            {"path": str(opened)},
+            {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN},
+        )
+        data = json.loads(resp.read().decode())
+        assert data["active_session"] == own["id"]
+        assert data["created_session"] is False
+    finally:
+        httpd.shutdown()
+
+
+def test_clear_sessions_keeps_folders_above_and_below(tmp_path):
+    store = SessionStore(str(tmp_path / "sessions.json"))
+    above = tmp_path / "home"
+    cleared = above / "rea"
+    below = cleared / "tools"
+    below.mkdir(parents=True)
+    ids = {
+        name: store.create(name, repo=str(root), workspace_root=str(root))["id"]
+        for name, root in {"above": above, "cleared": cleared, "below": below}.items()
+    }
+
+    deleted, _ = store.clear_for_workspace(str(cleared), str(tmp_path))
+
+    assert deleted == [ids["cleared"]]
+    assert {s["id"] for s in store.list()} == {ids["above"], ids["below"]}
+
+
 def test_clear_sessions_only_current_workspace(tmp_path):
     httpd, port, srv = _server()
     repo_a = tmp_path / "repo_a"

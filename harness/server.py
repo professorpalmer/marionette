@@ -45,7 +45,7 @@ from .sessions import (
     load_runner_transcript,
     load_transcript,
     session_stored_root,
-    session_visible_for_workspace,
+    session_belongs_to_workspace,
 )
 from .session_runners import (
     SessionRunnerRegistry,
@@ -2143,7 +2143,7 @@ def _workspace_services():
         apply_model_context_window=_apply_model_context_window,
         record_recent_workspace=_record_recent_workspace,
         sessions_state_dir=_sessions_state_dir,
-        session_visible_for_workspace=session_visible_for_workspace,
+        session_belongs_to_workspace=session_belongs_to_workspace,
         attach_view=_attach_view,
         lease_exhausted_body=_lease_exhausted_body,
         lease_exhausted_error=LeaseExhaustedError,

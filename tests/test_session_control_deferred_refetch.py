@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from harness.api.session_control import (
     SessionControlServices,
+    get_session_swarm_results,
     post_session_queue,
     post_session_rewind,
     post_session_steer,
@@ -123,3 +124,10 @@ def test_queue_refetches_pilot_after_deferred_gate_swap():
     assert box["gate_calls"] == 1
     assert any(p is placeholder for p in box["get_snapshots"])
     assert box["get_snapshots"][-1] is real
+
+
+def test_swarm_result_poll_answers_while_the_session_loads(tmp_path):
+    """The poll starts at a session switch, before the pilot is built. It gave a 500."""
+    placeholder = DeferredPilotPlaceholder(session_id="s1", state_dir=str(tmp_path))
+    svc = _svc_with_gate_swap(placeholder, _RealPilot())[0]
+    assert get_session_swarm_results(svc) == (200, {"results": []})

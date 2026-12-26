@@ -126,6 +126,10 @@ class DeferredPilotPlaceholder:
     def has_pending_swarms(self) -> bool:
         return False
 
+    def drain_swarm_results(self) -> list:
+        """Nothing to drain yet: the poll after the swap reads the real pilot."""
+        return []
+
     def interrupt(self) -> None:
         """No-op: cold build has no in-flight turn to cancel (Stop must not 500)."""
         return

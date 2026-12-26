@@ -208,7 +208,7 @@ class WorkspaceServices:
     apply_model_context_window: Optional[Callable[[], None]] = None
     record_recent_workspace: Optional[Callable[..., list]] = None
     sessions_state_dir: Optional[Callable[[], str]] = None
-    session_visible_for_workspace: Optional[Callable[..., bool]] = None
+    session_belongs_to_workspace: Optional[Callable[..., bool]] = None
     attach_view: Optional[Callable[..., Any]] = None
     lease_exhausted_body: Optional[Callable[..., dict]] = None
     lease_exhausted_error: Optional[Type[BaseException]] = None
@@ -306,11 +306,11 @@ def post_workspace_open(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPa
     # Select/create the target project's session, then attach via registry
     # (do not rebuild in a way that orphans busy runners).
     created_session = False
-    if svc.sessions is not None and svc.session_visible_for_workspace is not None:
+    if svc.sessions is not None and svc.session_belongs_to_workspace is not None:
         state_dir = svc.sessions_state_dir() if svc.sessions_state_dir else ""
         target_sessions = [
             s for s in svc.sessions.list()
-            if svc.session_visible_for_workspace(s, target_repo, state_dir)
+            if svc.session_belongs_to_workspace(s, target_repo, state_dir)
             and not s.get("archived")
         ]
         if target_sessions:
