@@ -276,7 +276,8 @@ def _persist_cfg(p: str, cfg: dict) -> None:
 
 def load_wiki_config_on_startup():
     p = _path()
-    if not private_files.exists(p) or private_files.locked(p):
+    # A damaged file stays for a repair, and an address from the shell stays in use.
+    if not private_files.exists(p) or private_files.locked(p) or private_files.damaged(p):
         return
     try:
         cfg = private_files.read(p, private_files.latest)

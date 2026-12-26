@@ -251,17 +251,11 @@ class PromptQueueMixin:
         receipt = receipts.get(item['input_id'])
         return bool(receipt and receipt['status'] == 'accepted' and receipt['owner_instance'] == store.instance)
 
-    def queued_input_ids(self) -> set:
-        """The inputs of the queue that can run."""
-        return {item['input_id'] for item in self.list_prompts() if item.get('input_id')}
-
-    def adopt_queued_inputs(self) -> None:
-        """After a redirect: the queue items follow their receipts to the new owner instance."""
+    def adopt_queued_prompts(self, ids: set) -> None:
+        """After a redirect: the queue items *ids*, which could run, go to the new owner instance."""
         with self._input_queue_transaction() as (store, document, items):
-            live = {r['id'] for r in document['inputs']
-                    if r['status'] == 'accepted' and r['owner_instance'] == store.instance}
             for item in items:
-                if item.get('input_id') in live:
+                if item['id'] in ids:
                     item['owner_instance'] = store.instance
             self._commit_queue(items)
 
@@ -288,13 +282,15 @@ class PromptQueueMixin:
         with self._input_queue_transaction() as (store, document, items):
             item = next((row for row in items if row['id'] == id), None)
             receipt = next((r for r in document['inputs'] if r['id'] == id), None)
-            if item is None or receipt is None:
+            if item is None:
                 return {}
-            if receipt['status'] != 'accepted' and (receipt['status'] != 'dropped' or receipt['reason'] != 'stop'):
-                return {}
-            receipt.update(status='accepted', reason='sent_from_queue', owner_instance=store.instance)
+            if item.get('source') != 'goal_mode':  # A step of the goal has no receipt.
+                if receipt is None or (receipt['status'] != 'accepted' and (
+                        receipt['status'] != 'dropped' or receipt['reason'] != 'stop')):
+                    return {}
+                receipt.update(status='accepted', reason='sent_from_queue', owner_instance=store.instance)
+                store._write(document)
             item['owner_instance'] = store.instance
-            store._write(document)
             self._commit_queue([item] + [row for row in items if row['id'] != id])
             return copy.deepcopy(item)
 

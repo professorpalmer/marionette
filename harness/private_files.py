@@ -65,6 +65,19 @@ def _read_plain(path: str) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def damaged(path: str) -> bool:
+    """A file is there, and ``read`` gives ``{}`` for it because it does not open."""
+    if _read_plain(path) is not None:
+        return False
+    if not os.path.isfile(path + SUFFIX) or not seal.unlocked():
+        return os.path.isfile(path)
+    try:
+        _open_sealed(path)
+    except Exception:
+        return True
+    return False
+
+
 def _open_sealed(path: str) -> dict:
     """The sealed content. Raises when the file does not open with this key."""
     with open(path + SUFFIX, "rb") as fh:

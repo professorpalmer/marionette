@@ -857,6 +857,18 @@ _PERSISTABLE_ENV_PROVIDERS = (
 )
 
 
+def _persistable_env_vars(name: str) -> tuple:
+    """The variables that can hold a key of this provider, the first one first."""
+    if name == "opencode-zen":
+        # The Go subscription key may authorize Zen at lookup time but must not
+        # be copied into Zen's stored Settings identity.
+        return (get_env_var_for_reach(name), "OPENCODE_API_KEY")
+    from .providers import get_provider
+
+    provider = get_provider(name)
+    return tuple(provider.env_vars) if provider and provider.env_vars else (get_env_var_for_reach(name),)
+
+
 def persist_env_api_keys() -> list[str]:
     """Copy shell-exported API keys into keys.json when the store has none.
 
@@ -871,6 +883,10 @@ def persist_env_api_keys() -> list[str]:
     """
     if private_files.locked(get_keys_file_path()):
         return []
+    # A sign-in token in the env is the pool's own copy (or a child process
+    # inherited it). Stored here, it outlives its sign-in.
+    from .oauth_anthropic import is_anthropic_oauth_token
+
     # "gemini" and "google" are two names of one key: a disconnect of one is for both.
     disconnected = {get_env_var_for_reach(name) for name in get_disconnected()}
     keys = _read_keys()
@@ -881,22 +897,11 @@ def persist_env_api_keys() -> list[str]:
         env_var = get_env_var_for_reach(name)
         if not env_var or env_var in disconnected or env_var in stored:
             continue
-        value = (os.environ.get(env_var) or "").strip()
-        # Zen prefers its own key, then OPENCODE_API_KEY. The Go subscription
-        # key may authorize Zen at lookup time but must not be copied into
-        # Zen's stored Settings identity.
-        if name == "opencode-zen" and (
-            not value or is_placeholder_credential(value)
-        ):
-            value = (os.environ.get("OPENCODE_API_KEY") or "").strip()
-        if not value or is_placeholder_credential(value):
+        value = next((v for v in (os.environ.get(n, "").strip() for n in _persistable_env_vars(name))
+                      if v and not is_placeholder_credential(v)
+                      and not (name == "anthropic" and is_anthropic_oauth_token(v))), "")
+        if not value:
             continue
-        if name == "anthropic":
-            # A sign-in token in the env is the pool's own copy (or a child
-            # process inherited it). Stored here, it outlives its sign-in.
-            from .oauth_anthropic import is_anthropic_oauth_token
-            if is_anthropic_oauth_token(value):
-                continue
         keys[name] = value
         stored.add(env_var)
         imported.append(name)

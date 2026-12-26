@@ -177,10 +177,10 @@ class SteerMixin:
             note_input_stop(self, preserve_input_id)
             receipts = getattr(self, '_input_receipts', None)
             if receipts is not None:
-                keep = self.queued_input_ids() if preserve_input_id else ()
+                keep = {item['id'] for item in self.list_prompts()} if preserve_input_id else set()
                 receipts.retire_after_stop(preserve_input_id, keep)
                 if keep:
-                    self.adopt_queued_inputs()
+                    self.adopt_queued_prompts(keep)
 
     @staticmethod
     def _steer_drop_notice_text(dropped: list[str]) -> str:
