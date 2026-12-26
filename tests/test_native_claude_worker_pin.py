@@ -21,7 +21,7 @@ def claude(monkeypatch):
 @pytest.mark.parametrize("pin", [
     "claude-code/claude-opus-5-6", "claude-code/opus-5-6", "claude-code:claude-opus-5-6",
     "agentic/claude-opus-5-6", "claude-opus-5-6", "anthropic:claude-opus-5-6",
-    "anthropic/claude-opus-5-6",
+    "anthropic/claude-opus-5-6", "claude-code/anthropic/claude-opus-5-6",
 ])
 def test_a_claude_pin_runs_through_claude_code(claude, pin):
     resolved, error = pins.resolve_worker_model_pin(pin, "low")
@@ -74,7 +74,9 @@ def test_what_makes_claude_code_available(monkeypatch, lock, status, available):
     ("claude-code/claude-opus-5-6", "", False), ("claude-code/claude-opus-5-6", "claude-code", False),
     ("claude-code/claude-opus-5-6", "agentic", True), ("claude-code/claude-opus-5-6", "codex", True),
     ("agentic/claude-opus-5-6", "agentic", False), ("claude-opus-5-6", "claude-code", False),
-    ("", "claude-code", True),
+    ("", "claude-code", True), ("agentic/claude-opus-5-6", "claude-code", False),
+    ("anthropic/claude-opus-5-6", "claude-code", False), ("opus-5-6", "claude-code", False),
+    ("gpt-6-astra", "claude-code", True),
 ])
 def test_the_adapter_beside_the_pin(claude, model, adapter, fails):
     from harness.send_loop_dispatch import _strict_agentic_dispatch
@@ -144,7 +146,42 @@ def test_a_missing_model_row_comes_from_the_starter_list(monkeypatch, tmp_path):
     monkeypatch.setenv("PUPPETMASTER_MODELS_PATH", str(path))
     path.write_text(json.dumps({"version": 1, "models": [{"id": "keep", "adapter": "agentic"}]}), encoding="utf-8")
     assert ensure_claude_worker_row("claude-opus-9-1") and ensure_claude_worker_row("claude-opus-9-1")
-    assert not ensure_claude_worker_row("claude-unknown-1")
+    for name in ("claude-unknown-1", "claude", "claude-opus", "gpt-6"):
+        assert not ensure_claude_worker_row(name)
     rows = json.loads(path.read_text(encoding="utf-8"))["models"]
     assert [row["id"] for row in rows] == ["keep", "claude-code/claude-opus-9-1"]
     assert rows[1]["adapter_model_name"] == "claude-opus-9-1"
+
+
+@pytest.mark.parametrize("pin,provider,model", [
+    ("openrouter/deepseek/deepseek-r1:free", "openrouter", "deepseek/deepseek-r1:free"),
+    ("openrouter:deepseek/deepseek-r1:free", "openrouter", "deepseek/deepseek-r1:free"),
+    ("deepseek/deepseek-r1:free", "", "deepseek/deepseek-r1:free"),
+    ("agentic/opencode-go/kimi:thinking", "opencode-go", "kimi:thinking"),
+])
+def test_a_model_name_can_hold_a_colon(pin, provider, model):
+    assert pins._parse_pin_provider_model(pin) == (provider, model)
+
+
+@pytest.mark.parametrize("pin,expected", [
+    ("openrouter:openai/gpt-5.6-luna-pro", "openrouter:openai/gpt-5.6-luna"),
+    ("agentic/openai-codex/gpt-5.6-luna-pro", "agentic/openai-codex/gpt-5.6-luna"),
+    ("gpt-5.6-luna-pro", "gpt-5.6-luna"),
+    ("openrouter/openai/gpt-5.6-luna-max", "openrouter:openai/gpt-5.6-luna"),
+    ("openai-codex/gpt-5.6-luna-max", "openai-codex:gpt-5.6-luna"),
+    ("agentic/luna max", "agentic/gpt-5.6-luna"), ("luna max", "gpt-5.6-luna"),
+])
+def test_a_changed_model_name_keeps_its_provider_and_vendor(pin, expected):
+    assert pins.normalize_swarm_model_pin_request(pin)[0] == expected
+
+
+def test_a_swarm_that_cannot_start_leaves_no_listener(monkeypatch, tmp_path):
+    from pmharness import bridge
+    from pmharness.intent import DriverIntent
+    installed = []
+    monkeypatch.setattr(bridge, "_install_delta_sink", lambda sink: installed.append(sink) or (lambda: installed.clear()))
+    (tmp_path / "file").write_text("x", encoding="utf-8")
+    with pytest.raises(Exception):
+        bridge.execute_intent(DriverIntent(action="run_swarm", goal="g"), cwd=str(tmp_path),
+                              state_dir=str(tmp_path / "file" / "state"), on_delta=print)
+    assert not installed

@@ -10,6 +10,7 @@ into ``~/.pmharness/marionette-models.json`` and point
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Optional
@@ -480,9 +481,9 @@ def ensure_claude_worker_row(model: str) -> bool:
             if any(isinstance(row, dict) and row.get("adapter") == "claude-code"
                    and row.get("adapter_model_name") == model for row in rows):
                 return True
-            family = "-".join(model.split("-")[:2]) + "-"  # "claude-opus-"
-            starters = [spec for spec in starter_registry()
-                        if spec.adapter == "claude-code" and spec.adapter_model_name.startswith(family)]
+            family = re.match(r"claude-[a-z]+-(?=\d)", model)  # "claude-opus-"
+            starters = [spec for spec in starter_registry() if family and spec.adapter == "claude-code"
+                        and spec.adapter_model_name.startswith(family.group())]
             if not starters:
                 return False
             same = [spec for spec in starters if spec.adapter_model_name == model]
@@ -497,7 +498,8 @@ def ensure_claude_worker_row(model: str) -> bool:
 
 
 def _version(model: str) -> list[int]:
-    return [int(part) for part in model.split("-") if part.isdigit()]
+    # "claude-sonnet-4-20250514": eight digits are a date.
+    return [int(part) for part in model.split("-") if part.isdigit() and len(part) < 8]
 
 
 def boot_marionette_registry() -> None:

@@ -1584,7 +1584,6 @@ def execute_intent(
     from puppetmaster.orchestrator import Orchestrator
     from harness.job_scoping import job_label_for_session, stamp_task_payload
 
-    _clear_delta_sink = _install_delta_sink(on_delta)
     tmp = state_dir or tempfile.mkdtemp(prefix="pmh-exec-")
     store = create_store("sqlite", tmp)
     job_label = job_label_for_session(
@@ -1634,6 +1633,7 @@ def execute_intent(
 
     _sync_agentic_credential_env()
 
+    _clear_delta_sink = _install_delta_sink(on_delta)
     try:
         if intent.action == "run_prewalk":
             if not repo_cwd:

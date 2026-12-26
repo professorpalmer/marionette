@@ -89,15 +89,9 @@ def remap_codex_oauth_pro_model(model_id: str) -> tuple[str, str]:
                 break
     if not base:
         return raw, ""
-    # Preserve any provider/agentic prefix, swap only the model tail.
-    if ":" in raw:
-        prov, _rest = raw.split(":", 1)
-        return f"{prov}:{base}", f"codex_oauth_pro_remap:{bare}->{base}"
-    if "/" in raw:
-        head, _tail = raw.rsplit("/", 1)
-        # agentic/openai-codex/gpt-5.6-luna-pro → agentic/openai-codex/gpt-5.6-luna
-        return f"{head}/{base}", f"codex_oauth_pro_remap:{bare}->{base}"
-    return base, f"codex_oauth_pro_remap:{bare}->{base}"
+    # Swap only the model tail: agentic/openai-codex/gpt-5.6-luna-pro, openrouter:openai/...
+    head = raw[:max(raw.rfind("/"), raw.rfind(":")) + 1]
+    return f"{head}{base}", f"codex_oauth_pro_remap:{bare}->{base}"
 
 
 def normalize_swarm_model_pin_request(pin: str) -> tuple[str, dict[str, str]]:
@@ -113,12 +107,10 @@ def normalize_swarm_model_pin_request(pin: str) -> tuple[str, dict[str, str]]:
     if _parse_pin_provider_model(requested)[0] in NATIVE_CLI_ADAPTERS:
         return requested, meta
     if is_luna_max_pin(requested):
-        # Preserve an explicit openai-codex / agentic provider prefix when present.
-        prov, _model = _parse_pin_provider_model(requested)
-        if prov in ("openai-codex", "codex", "chatgpt-codex", "codex-plan"):
-            out = f"{_normalize_pin_provider(prov)}:gpt-5.6-luna"
-        elif requested.lower().startswith("agentic/openai-codex/"):
-            out = "agentic/openai-codex/gpt-5.6-luna"
+        # Keep the provider that the pin names, and the vendor in the model id.
+        prov, model = _parse_pin_provider_model(requested)
+        if prov:
+            out = f"{prov}:{model[:model.rfind('/') + 1]}gpt-5.6-luna"
         elif requested.lower().startswith("agentic/"):
             out = "agentic/gpt-5.6-luna"
         else:
@@ -191,9 +183,6 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
     body = (pin or "").strip()
     if body.lower().startswith("agentic/"):
         body = body.split("/", 1)[1].strip()
-    if ":" in body:
-        provider, model = body.split(":", 1)
-        return _normalize_pin_provider(provider), model.strip()
     known = {
         "cursor",
         "cursor-cli",
@@ -212,6 +201,9 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
         head, rest = body.split("/", 1)
         if head.lower() in known:
             return _normalize_pin_provider(head), rest.strip()
+    provider, colon, model = body.partition(":")
+    if colon and "/" not in provider:  # "vendor/model:free" names no provider
+        return _normalize_pin_provider(provider), model.strip()
     return "", body
 
 
@@ -511,6 +503,12 @@ def claude_plan_worker_pins(limit: int = 3) -> list[str]:
     return [f"claude-code/{model}" for model in DEFAULT_CLAUDE_CLI_MODELS[:limit]]
 
 
+def is_claude_model(model: str) -> bool:
+    """True for ``claude-opus-5-6``, ``anthropic/claude-opus-5-6`` and ``opus-5-6``."""
+    body = (model or "").strip().lower().removeprefix("anthropic/")
+    return body.startswith("claude-") or bool(_CLAUDE_SHORT_ID.match(body))
+
+
 def native_cli_for_pin(pin: str) -> tuple[str, str]:
     """``(adapter, model)`` when a vendor program runs this pin, else ``("", "")``.
 
@@ -521,9 +519,9 @@ def native_cli_for_pin(pin: str) -> tuple[str, str]:
     provider, model = _parse_pin_provider_model(normalize_swarm_model_pin_request(pin)[0])
     if provider == "codex":
         return provider, model
+    model = model[10:] if model.lower().startswith("anthropic/") else model
     if provider == "claude-code":
         return provider, f"claude-{model}" if _CLAUDE_SHORT_ID.match(model) else model
-    model = model[10:] if model.lower().startswith("anthropic/") else model
     if provider not in ("", "anthropic") or not model.lower().startswith("claude"):
         return "", ""
     try:
@@ -823,4 +821,4 @@ def agentic_pin_matches_routed_model(
         _normalized(f"{pin.provider}/{pin.model}"),
         _normalized(pin.model),
     }
-    return served in accepted
+    return any(_same_pin_model(served, name) for name in accepted)

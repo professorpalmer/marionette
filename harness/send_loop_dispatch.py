@@ -43,11 +43,12 @@ def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
     requested_model = str(getattr(act, "model", "") or "").strip()
     requested_adapter = str(getattr(act, "adapter", "") or "").strip().lower()
     from harness.swarm_model_pin import (
-        NATIVE_CLI_ADAPTERS, _parse_pin_provider_model, native_cli_for_pin, resolve_worker_model_pin,
+        NATIVE_CLI_ADAPTERS, _parse_pin_provider_model, is_claude_model, native_cli_for_pin,
+        resolve_worker_model_pin,
     )
-    named = _parse_pin_provider_model(requested_model)[0]
-    if requested_adapter == "claude-code" and requested_model and not named:
-        named, requested_model = requested_adapter, f"{requested_adapter}/{requested_model}"
+    named, model = _parse_pin_provider_model(requested_model)
+    if requested_adapter == "claude-code" and not named and is_claude_model(model):
+        named, requested_model = requested_adapter, f"{requested_adapter}/{model}"
     native = native_cli_for_pin(requested_model)[0] if requested_model else ""
     if native:
         # A plain Claude pin names no program, so "agentic" beside it is no conflict.

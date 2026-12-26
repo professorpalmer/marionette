@@ -206,7 +206,9 @@ def native_claude_available() -> bool:
 
 
 def native_cli_available(adapter: str) -> bool:
-    return native_claude_available() if adapter == "claude-code" else native_codex_available()
+    if adapter == "claude-code":
+        return native_claude_available()
+    return adapter == "codex" and native_codex_available()
 
 
 def resolve_swarm_worker_allowlist(
