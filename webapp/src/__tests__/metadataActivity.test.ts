@@ -42,9 +42,20 @@ describe("metadataActivity live dot", () => {
     const state = withLocals([
       localObs("local-cmd-1", "run_command"),
       localObs("local-cmdbatch-2", "run_command_batch"),
-      localObs("leaf-provider", "provider"),
+      localObs("local-wave-run_parallel_1", "parallel_wave"),
     ]);
     expect(metadataActivity(state).count).toBe(0);
+  });
+
+  it("pulses for each running worker of run_parallel", () => {
+    // Four audits ran and the tracker listed them, but no dot showed: these rows have a plain id.
+    const state = withLocals([
+      localObs("local-wave-run_parallel_1", "parallel_wave"),
+      localObs("local-1f17606a", "provider"),
+      localObs("local-d21aca8c", "provider"),
+      localObs("local-0c2e8ad6", "provider", "failed"),
+    ]);
+    expect(metadataActivity(state).count).toBe(2);
   });
 
   it("pulses for a running local swarm hire", () => {

@@ -6,7 +6,7 @@ import type { Job } from './api';
 import { canonicalExpertSelection, canonicalPMReplacesLocal, metadataSelectionKey, pmActiveStatuses } from './jobMetadata';
 import type { LocalObservation } from './localJobMetadata';
 import { localKey, nativeActiveStatuses } from './localJobMetadata';
-import { isCommandJob, isTrackerHire, isWaveCoordinator } from './jobClassification';
+import { isSwarmTrackerJob } from './jobClassification';
 
 /** Prefer the freshest local observation when the same job_id appears under multiple keys. */
 function preferFresherLocal(a: LocalObservation, b: LocalObservation): LocalObservation {
@@ -78,8 +78,9 @@ export function useSharedJobMetadataFields<K extends keyof JobMetadataState>(key
   }, [store, keys]);
   return { store, state: useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot) };
 }
-/** Live-dot / Jobs pulse: real swarm/implement hires only, never run_command. */
-function isObservedTrackerHire(
+/** Live-dot / Jobs pulse: each worker that the tracker lists, never run_command. A worker of
+ * run_parallel has a plain `local-<id>` and no job kind. */
+function isObservedTrackerJob(
   freshness: string,
   lifecycle: string | null | undefined,
   signals: { id?: string | null; job_kind?: string | null; role?: string | null; adapter?: string | null },
@@ -87,13 +88,11 @@ function isObservedTrackerHire(
   const status = String(lifecycle || '').toLowerCase();
   return freshness === 'observed'
     && nativeActiveStatuses.includes(status)
-    && isTrackerHire(signals)
-    && !isCommandJob(signals)
-    && !isWaveCoordinator(signals);
+    && isSwarmTrackerJob(signals);
 }
 
 export function metadataActivity(state: JobMetadataState): { count: number; label: string } {
-  const count = metadataJobs(state).filter(job => isObservedTrackerHire(
+  const count = metadataJobs(state).filter(job => isObservedTrackerJob(
     job.read_status === 'unavailable' ? 'stale' : 'observed', job.status,
     { id: job.id, job_kind: job.job_kind, role: job.role, adapter: job.adapter },
   )).length;
