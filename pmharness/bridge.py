@@ -1392,7 +1392,7 @@ def _resolve_prewalk_implement_adapter(requested: str = "") -> str:
     return pick_implement_adapter(enabled, requested or None)
 
 
-def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent) -> dict:
+def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent, instruction: str = "") -> dict:
     """Stamp the pilot's effort, else the Settings one. On Auto with neither,
     Puppetmaster applies its own worker default."""
     out = dict(payload or {})
@@ -1413,9 +1413,10 @@ def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent) -> dict:
         )
     elif worker_effort_setting():
         out.setdefault("reasoning_effort", worker_effort_setting())
-    if out.get("pinned_adapter") == "codex":
-        from harness.swarm_model_pin import codex_worker_payload
-        out = codex_worker_payload(out, expects_diff=False)
+    if out.get("pinned_adapter") in ("codex", "claude-code"):
+        from harness.swarm_model_pin import native_worker_payload
+        out = native_worker_payload(
+            out["pinned_adapter"], out, expects_diff=False, instruction=instruction)
     return out
 
 
@@ -1583,7 +1584,6 @@ def execute_intent(
     from puppetmaster.orchestrator import Orchestrator
     from harness.job_scoping import job_label_for_session, stamp_task_payload
 
-    _clear_delta_sink = _install_delta_sink(on_delta)
     tmp = state_dir or tempfile.mkdtemp(prefix="pmh-exec-")
     store = create_store("sqlite", tmp)
     job_label = job_label_for_session(
@@ -1633,6 +1633,7 @@ def execute_intent(
 
     _sync_agentic_credential_env()
 
+    _clear_delta_sink = _install_delta_sink(on_delta)
     try:
         if intent.action == "run_prewalk":
             if not repo_cwd:
@@ -1741,13 +1742,13 @@ def execute_intent(
             pin_fields: dict = {}
             pin_adapter = primary_adapter
             if pinned_model:
-                # Resolve either an explicit native Codex pin or an exact
+                # Resolve either a pin of a vendor program or an exact
                 # Models-enabled direct-provider row.
-                from harness.swarm_model_pin import _parse_pin_provider_model, resolve_swarm_model_pin
+                from harness.swarm_model_pin import native_cli_for_pin, resolve_swarm_model_pin
 
                 resolved = resolve_swarm_model_pin(
                     pinned_model, allowed_adapters=(
-                        None if _parse_pin_provider_model(pinned_model)[0] == "codex"
+                        None if native_cli_for_pin(pinned_model)[0]
                         else allowed_adapters
                     ),
                 )
@@ -1816,17 +1817,19 @@ def execute_intent(
                 base_payload = _payload_with_acceptance_criteria(
                     base_payload, getattr(intent, "acceptance_criteria", None),
                 )
+                instruction = _analysis_instruction(
+                    intent.goal, repo_cwd, r, browser=_browser,
+                    via_tool=pin_adapter == "agentic",
+                    acceptance_criteria=getattr(
+                        intent, "acceptance_criteria", None
+                    ),
+                )
                 specs.append(WorkerSpec(
                     role=r,
-                    instruction=_analysis_instruction(
-                        intent.goal, repo_cwd, r, browser=_browser,
-                        acceptance_criteria=getattr(
-                            intent, "acceptance_criteria", None
-                        ),
-                    ),
+                    instruction=instruction,
                     adapter=pin_adapter,
                     payload=stamp_task_payload(
-                        _payload_with_swarm_reasoning(base_payload, intent),
+                        _payload_with_swarm_reasoning(base_payload, intent, instruction),
                         session_id=session_id or "",
                         cwd=repo_cwd,
                     ),

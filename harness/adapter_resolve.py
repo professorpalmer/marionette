@@ -178,13 +178,19 @@ class AdapterResolveMixin:
         return "", note
 
     def _active_adapters_system_note(self) -> str:
-        """Describe direct provider routing and explicit native Codex pins."""
-        from .swarm_worker_allowlist import native_codex_available
+        """Describe direct provider routing and the pins of vendor programs."""
+        from .swarm_model_pin import claude_plan_worker_pins
+        from .swarm_worker_allowlist import native_claude_available, native_codex_available
         codex_note = (
             " Explicit codex/model pins use the official Codex CLI."
             if native_codex_available()
             else " Native Codex pins are unavailable and must fail without substitution."
         )
+        if native_claude_available():
+            codex_note += (
+                " Claude workers run on the user's Claude plan through Claude Code. Pin one of: "
+                + ", ".join(claude_plan_worker_pins()) + "."
+            )
         from .edit_engines import agentic_platform_enabled
         if not agentic_platform_enabled():
             return "PRODUCT WORKERS: agentic is disabled by the platform lock." + codex_note

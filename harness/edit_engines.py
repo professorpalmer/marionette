@@ -1013,12 +1013,13 @@ def run_edit_worker(
                 summary=sealed_workers.adapter_refused(adapter),
             ), execution_pin=agentic_pin)
         strict_adapter = True
-    if agentic_pin is not None and agentic_pin.adapter == "codex":
-        from harness.swarm_worker_allowlist import native_codex_available
-        if requested not in ("", "codex") or not native_codex_available():
+    if agentic_pin is not None and agentic_pin.adapter != "agentic":
+        from harness.swarm_model_pin import native_cli_unavailable
+        from harness.swarm_worker_allowlist import native_cli_available
+        if requested not in ("", agentic_pin.adapter) or not native_cli_available(agentic_pin.adapter):
             return _stamp_agentic(WorkerResult(
                 ok=False, error=AGENTIC_ROUTE_FAILED,
-                summary="Native Codex pin requires its allowed, available CLI; no substitution.",
+                summary=native_cli_unavailable(agentic_pin.adapter),
             ), execution_pin=agentic_pin)
         return run_agentic_edit(
             config, goal, session_id=session_id, cwd=cwd or config.repo,
@@ -1363,12 +1364,14 @@ def run_agentic_edit(
         pending["wr"] = wr
         return wr
 
-    from harness.swarm_worker_allowlist import native_codex_available
-    available = native_codex_available() if worker_adapter == "codex" else agentic_available()
+    from harness.swarm_model_pin import native_cli_unavailable, native_worker_payload
+    from harness.swarm_worker_allowlist import native_cli_available
+    native = worker_adapter != "agentic"
+    available = native_cli_available(worker_adapter) if native else agentic_available()
     if not available:
         return finish(WorkerResult(
             ok=False, error=AGENTIC_UNAVAILABLE,
-            summary=("Native Codex CLI/platform is unavailable." if worker_adapter == "codex"
+            summary=(native_cli_unavailable(worker_adapter) if native
                      else "No provider key visible for the agentic engine."),
             patch_capture_status="skipped",
         ), worktree_existed=False)
@@ -1445,11 +1448,11 @@ def run_agentic_edit(
                     base_payload, session_id=session_id, cwd=wt_path,
                 )
                 instruction = _analysis_instruction(
-                    goal, wt_path, "explore", via_tool=True,
+                    goal, wt_path, "explore", via_tool=not native,
                 )
-                if worker_adapter == "codex":
-                    from harness.swarm_model_pin import codex_worker_payload
-                    payload = codex_worker_payload(payload, expects_diff=expects_diff)
+                if native:
+                    payload = native_worker_payload(
+                        worker_adapter, payload, expects_diff=False, instruction=instruction)
                 spec = WorkerSpec(
                     role="explore",
                     instruction=instruction,
@@ -1495,9 +1498,8 @@ def run_agentic_edit(
                 elif not (provider and model):
                     _stamp_settings_model_allowlist(payload)
 
-                if worker_adapter == "codex":
-                    from harness.swarm_model_pin import codex_worker_payload
-                    payload = codex_worker_payload(payload, expects_diff=expects_diff)
+                if native:
+                    payload = native_worker_payload(worker_adapter, payload, expects_diff=True)
                 spec = WorkerSpec(
                     role="implement",
                     instruction=goal,
@@ -1637,7 +1639,7 @@ def run_agentic_edit(
             usage_known = _artifacts_usage_known(result)
             cost_known = False if usage_known else None
             routed_model = _routed_model_id(result)
-            if worker_adapter == "codex":
+            if native:
                 routed_model = str(failure_snap.get("model") or routed_model)
             if agentic_pin is not None:
                 from harness.swarm_model_pin import agentic_pin_matches_routed_model
@@ -1707,7 +1709,8 @@ def run_agentic_edit(
                         analysis_text,
                         halt_reason=failure or "",
                     )
-                    if not has_structured and not structured_ok:
+                    # The text of a vendor program that failed is an error, not a finding.
+                    if not has_structured and not structured_ok and not (native and failure):
                         coerced = coerce_unlabeled_analysis_prose(analysis_text)
                         if coerced != analysis_text:
                             structured_ok, degrade_reason = (
@@ -1982,7 +1985,8 @@ def _summarize_agentic_result(result) -> tuple[int, int, str, str]:
         if not failure and payload.get("failure"):
             failure = str(payload.get("failure"))
         stdout = payload.get("stdout")
-        if stdout and not final_text:
+        # The stdout of a vendor program is its event stream, not a message.
+        if str(stdout or "").strip() and not final_text and "last_message" not in payload:
             final_text = str(stdout)[:2000]
         message = payload.get("last_message")
         if isinstance(message, str) and message.strip():
@@ -2026,7 +2030,7 @@ def _stamp_agentic(
         if routed:
             result.model = routed
     if execution_pin is not None:
-        if not result.model and execution_pin.adapter == "codex":
+        if not result.model and execution_pin.adapter != "agentic":
             result.model = execution_pin.model
         result.requested_model = execution_pin.requested
         result.provider = execution_pin.provider

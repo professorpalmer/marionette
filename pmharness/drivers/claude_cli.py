@@ -25,9 +25,11 @@ from .cli_process import current_turn_text, end_tree, group_kwargs, owned
 from .metering import metered
 
 DEFAULT_CLAUDE_CLI_MODELS = (
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
     "claude-opus-5-5",
     "claude-sonnet-5-5",
-    "claude-haiku-5-5",
     "claude-fable-5-1",
     "claude-opus-5",
     "claude-opus-4-8",
@@ -67,10 +69,10 @@ def resolve_claude_binary() -> Optional[str]:
             return explicit
         found = shutil.which(explicit)
         if found:
-            return found
+            return os.path.abspath(found)  # a worker runs in another folder
     found = shutil.which("claude")
     if found:
-        return found
+        return os.path.abspath(found)
     home = Path.home()
     for candidate in (
         home / ".local" / "bin" / "claude",

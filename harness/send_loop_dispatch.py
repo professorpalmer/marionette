@@ -38,14 +38,23 @@ DISPATCH_ACTION_KINDS: frozenset[str] = frozenset({
 
 
 def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
-    """Resolve explicit native Codex or direct provider pins without fallback."""
+    """Resolve an explicit vendor program pin or a direct provider pin without fallback."""
 
     requested_model = str(getattr(act, "model", "") or "").strip()
     requested_adapter = str(getattr(act, "adapter", "") or "").strip().lower()
-    from harness.swarm_model_pin import _parse_pin_provider_model, resolve_worker_model_pin
-    if _parse_pin_provider_model(requested_model)[0] == "codex":
-        if requested_adapter not in ("", "codex"):
-            return None, True, "Native Codex model pin conflicts with the requested adapter"
+    from harness.swarm_model_pin import (
+        NATIVE_CLI_ADAPTERS, _parse_pin_provider_model, is_claude_model, native_cli_for_pin,
+        resolve_worker_model_pin,
+    )
+    named, model = _parse_pin_provider_model(requested_model)
+    if requested_adapter == "claude-code" and not named and is_claude_model(model):
+        named, requested_model = requested_adapter, f"{requested_adapter}/{model}"
+    native = native_cli_for_pin(requested_model)[0] if requested_model else ""
+    if native:
+        # A plain Claude pin names no program, so "agentic" beside it is no conflict.
+        fits = ("", native) if named in NATIVE_CLI_ADAPTERS else ("", native, "agentic")
+        if requested_adapter not in fits:
+            return None, True, f"Native {native} model pin conflicts with the requested adapter"
         pin, error = resolve_worker_model_pin(
             requested_model, _worker_effort(act),
         )
@@ -64,7 +73,7 @@ def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
             None,
             True,
             f"adapter={requested_adapter!r} is unsupported for product "
-            "implement/parallel actions; use adapter='agentic'",
+            "implement/parallel actions with no model; use adapter='agentic', or name a model",
         )
     if not requested_model:
         return None, True, ""

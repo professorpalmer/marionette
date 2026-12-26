@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Resolve exact native Codex pins and enabled direct provider/model rows."""
+"""Resolve exact native CLI pins (Codex, Claude Code) and enabled direct provider/model rows."""
 
 import re
 from dataclasses import dataclass
@@ -11,7 +11,13 @@ from .diag import note as _diag
 _PIN_PROVIDER_ALIASES = {
     "chatgpt-codex": "openai-codex",
     "codex-plan": "openai-codex",
+    "claude-cli": "claude-code",
+    "claude-max": "claude-code",
 }
+
+# Vendor programs that run a worker with their own sign-in.
+NATIVE_CLI_ADAPTERS = ("codex", "claude-code")
+_CLAUDE_SHORT_ID = re.compile(r"(?:opus|sonnet|haiku|fable)-\d", re.I)
 
 # ChatGPT Codex OAuth (OPENAI_CODEX_TOKEN) rejects gpt-5.6-*-pro with HTTP 400.
 # Luna/Sol/Terra Max = base id + reasoning_effort=max — never the -pro slug.
@@ -83,15 +89,9 @@ def remap_codex_oauth_pro_model(model_id: str) -> tuple[str, str]:
                 break
     if not base:
         return raw, ""
-    # Preserve any provider/agentic prefix, swap only the model tail.
-    if ":" in raw:
-        prov, _rest = raw.split(":", 1)
-        return f"{prov}:{base}", f"codex_oauth_pro_remap:{bare}->{base}"
-    if "/" in raw:
-        head, _tail = raw.rsplit("/", 1)
-        # agentic/openai-codex/gpt-5.6-luna-pro → agentic/openai-codex/gpt-5.6-luna
-        return f"{head}/{base}", f"codex_oauth_pro_remap:{bare}->{base}"
-    return base, f"codex_oauth_pro_remap:{bare}->{base}"
+    # Swap only the model tail: agentic/openai-codex/gpt-5.6-luna-pro, openrouter:openai/...
+    head = raw[:max(raw.rfind("/"), raw.rfind(":")) + 1]
+    return f"{head}{base}", f"codex_oauth_pro_remap:{bare}->{base}"
 
 
 def normalize_swarm_model_pin_request(pin: str) -> tuple[str, dict[str, str]]:
@@ -104,15 +104,13 @@ def normalize_swarm_model_pin_request(pin: str) -> tuple[str, dict[str, str]]:
     meta: dict[str, str] = {}
     if not requested:
         return "", meta
-    if _parse_pin_provider_model(requested)[0] == "codex":
+    if _parse_pin_provider_model(requested)[0] in NATIVE_CLI_ADAPTERS:
         return requested, meta
     if is_luna_max_pin(requested):
-        # Preserve an explicit openai-codex / agentic provider prefix when present.
-        prov, _model = _parse_pin_provider_model(requested)
-        if prov in ("openai-codex", "codex", "chatgpt-codex", "codex-plan"):
-            out = f"{_normalize_pin_provider(prov)}:gpt-5.6-luna"
-        elif requested.lower().startswith("agentic/openai-codex/"):
-            out = "agentic/openai-codex/gpt-5.6-luna"
+        # Keep the provider that the pin names, and the vendor in the model id.
+        prov, model = _parse_pin_provider_model(requested)
+        if prov:
+            out = f"{prov}:{model[:model.rfind('/') + 1]}gpt-5.6-luna"
         elif requested.lower().startswith("agentic/"):
             out = "agentic/gpt-5.6-luna"
         else:
@@ -144,10 +142,11 @@ class AgenticModelPin:
     reasoning_effort: str = ""
 
     def payload_fields(self) -> dict[str, Any]:
-        if self.adapter == "codex":
+        if self.adapter in NATIVE_CLI_ADAPTERS:
             return {
+                **(_claude_run_fields() if self.adapter == "claude-code" else {}),
                 "model": self.model, "auto_route": False,
-                "allowed_adapters": ["codex"], "pinned_adapter": "codex",
+                "allowed_adapters": [self.adapter], "pinned_adapter": self.adapter,
                 "pinned_model": self.router_model_id,
                 "pinned_adapter_model_name": self.model,
                 "requested_model": self.requested, "pin_policy": self.policy,
@@ -166,6 +165,14 @@ class AgenticModelPin:
         }
 
 
+def _claude_run_fields() -> dict[str, Any]:
+    """The plan sign-in of Claude Code, and the program itself: an app that the
+    desktop starts can have no ``claude`` on its PATH."""
+    from pmharness.drivers.claude_cli import resolve_claude_binary
+    binary = resolve_claude_binary()
+    return {"billing": "plan", **({"executable": [binary]} if binary else {})}
+
+
 def _normalize_pin_provider(provider: str) -> str:
     raw = (provider or "").strip().lower()
     return _PIN_PROVIDER_ALIASES.get(raw, raw)
@@ -176,13 +183,12 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
     body = (pin or "").strip()
     if body.lower().startswith("agentic/"):
         body = body.split("/", 1)[1].strip()
-    if ":" in body:
-        provider, model = body.split(":", 1)
-        return _normalize_pin_provider(provider), model.strip()
     known = {
         "cursor",
         "cursor-cli",
         "codex",
+        "claude-code",
+        *_PIN_PROVIDER_ALIASES,
         "openai",
         "openai-codex",
         "opencode-go",
@@ -194,17 +200,20 @@ def _parse_pin_provider_model(pin: str) -> tuple[str, str]:
         head, rest = body.split("/", 1)
         if head.lower() in known:
             return _normalize_pin_provider(head), rest.strip()
+    provider, colon, model = body.partition(":")
+    if colon and "/" not in provider:  # "vendor/model:free" names no provider
+        return _normalize_pin_provider(provider), model.strip()
     return "", body
 
 
-def _same_pin_model(left: str, right: str) -> bool:
-    """Exact model id, or the OpenCode Go DeepSeek flash live/curated pair."""
+def _same_pin_model(left: str, right: str, provider: str) -> bool:
+    """Exact model id, or, at OpenCode Go, the DeepSeek flash live/curated pair."""
     a = (left or "").strip().lower()
     b = (right or "").strip().lower()
     if not a or not b:
         return False
-    if a == b:
-        return True
+    if a == b or provider != "opencode-go":
+        return a == b
     try:
         from .opencode_go import same_go_flash_model
         return same_go_flash_model(a, b)
@@ -287,7 +296,7 @@ def _row_matches_enabled_settings(row: dict, enabled: Optional[list[str]]) -> bo
     if not provider or not model:
         return False
     return any(
-        _normalize_pin_provider(_provider) == provider and _same_pin_model(_model, model)
+        _normalize_pin_provider(_provider) == provider and _same_pin_model(_model, model, provider)
         for spec in enabled
         if ":" in str(spec)
         for _provider, _model in [str(spec).split(":", 1)]
@@ -380,11 +389,16 @@ def swarm_model_pin_hint(*, limit: int = 16) -> str:
     available = list_available_worker_models(limit=limit, adapters=allow)
     rule = (
         "Explicit codex/model pins use the native Codex CLI when allowed and available. "
-        "openai-codex:model uses the direct agentic provider. Omit model for auto-routing within "
+        "openai-codex:model uses the direct agentic provider. "
+        "claude-code/model pins use the Claude Code program and the user's Claude plan. "
+        "Omit model for auto-routing within "
         "enabled, available provider/model pairs. An explicit model must match "
         "an enabled provider:model pair or registry ID; unavailable pins fail "
         "without choosing a different model."
     )
+    from .swarm_worker_allowlist import native_claude_available
+    if native_claude_available():
+        rule += " Claude plan models: " + ", ".join(claude_plan_worker_pins()) + "."
     if not available:
         return rule + " No eligible worker models are currently available."
     return rule + " Live catalog: " + ", ".join(available) + "."
@@ -414,17 +428,22 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
                     "_registry_row": row,
                 }
             return None
-    body = requested
-    if body.lower().startswith("agentic/"):
-        body = body[8:].strip()
-    provider = ""
-    model = body
-    if ":" in body:
-        provider, model = body.split(":", 1)
-    elif "/" in body:
-        provider, model = body.split("/", 1)
-    provider = _normalize_pin_provider(provider)
-    model = model.strip()
+    provider, model = _parse_pin_provider_model(requested)
+    found = _registry_matches(provider, model, rows)
+    if not found and provider:
+        # "qwen3:8b" is one model id. Only that exact id counts: a named provider never changes.
+        whole = re.sub(r"^agentic/", "", requested, flags=re.I)
+        found = [match for match in _registry_matches("", whole, rows)
+                 if match["model"].lower() == whole.lower()]
+    if not found and not provider and "/" in model:
+        # "groq/model": a provider that the parser has no name for.
+        provider, model = model.split("/", 1)
+        found = _registry_matches(_normalize_pin_provider(provider), model.strip(), rows)
+    return found[0] if len(found) == 1 else None
+
+
+def _registry_matches(provider: str, model: str, rows: list[dict]) -> list[dict]:
+    """Each row that serves this model, at this provider when one is named."""
     matches: list[dict] = []
     for row in rows:
         defaults = row.get("payload_defaults")
@@ -435,7 +454,7 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
         if not row_model:
             row_model = str(defaults.get("model") or "").strip()
         row_id = str(row.get("id") or "").strip()
-        if not row_id or not _same_pin_model(row_model, model):
+        if not row_id or not _same_pin_model(row_model, model, row_provider):
             continue
         if provider and row_provider != provider:
             continue
@@ -446,9 +465,7 @@ def _exact_registry_pin(pin: str, rows: list[dict]) -> Optional[dict[str, Any]]:
             "pinned_adapter_model_name": row_model,
             "_registry_row": row,
         })
-    if len(matches) != 1:
-        return None
-    return matches[0]
+    return matches
 
 
 def _apply_exact_registry_pin(row: dict) -> dict[str, Any]:
@@ -479,7 +496,57 @@ def _allowed_pin_adapters(
             allowed_adapters = resolve_swarm_worker_allowlist().get("allowed_adapters") or []
         except Exception:
             return []
-    return [a for a in ("agentic", "codex") if a in allowed_adapters]
+    return [a for a in ("agentic", *NATIVE_CLI_ADAPTERS) if a in allowed_adapters]
+
+
+def claude_plan_worker_pins(limit: int = 3) -> list[str]:
+    """Pins that run on the Claude plan, in the order of the chat's model list."""
+    from pmharness.drivers.claude_cli import DEFAULT_CLAUDE_CLI_MODELS
+    return [f"claude-code/{model}" for model in DEFAULT_CLAUDE_CLI_MODELS[:limit]]
+
+
+def is_claude_model(model: str) -> bool:
+    """True for ``claude-opus-5-6``, ``anthropic/claude-opus-5-6`` and ``opus-5-6``."""
+    body = (model or "").strip().lower().removeprefix("anthropic/")
+    return body.startswith("claude-") or bool(_CLAUDE_SHORT_ID.match(body))
+
+
+def native_cli_for_pin(pin: str) -> tuple[str, str]:
+    """``(adapter, model)`` when a vendor program runs this pin, else ``("", "")``.
+
+    ``codex/model`` and ``claude-code/model`` name their program. A plain Claude
+    pin goes to Claude Code when Anthropic gives this app no worker key: the
+    model stays the same, and the plan sign-in of that program is allowed to run it.
+    """
+    provider, model = _parse_pin_provider_model(normalize_swarm_model_pin_request(pin)[0])
+    if provider == "codex":
+        return provider, model
+    model = model[10:] if model.lower().startswith("anthropic/") else model
+    if provider == "claude-code":
+        return provider, f"claude-{model}" if _CLAUDE_SHORT_ID.match(model) else model
+    if provider not in ("", "anthropic") or not model.lower().startswith("claude"):
+        return "", ""
+    try:
+        from .auto_registry import keyed_agentic_providers
+        from .swarm_worker_allowlist import native_claude_available
+        if "anthropic" in keyed_agentic_providers() or not native_claude_available():
+            return "", ""
+    except Exception as e:
+        _diag("swarm_model_pin.native_cli", e)
+        return "", ""
+    if _exact_registry_pin(pin, _usable_registry_rows(adapters={"agentic"})):
+        return "", ""
+    return "claude-code", model
+
+
+def native_cli_unavailable(adapter: str) -> str:
+    """Why a pin of a vendor program cannot run."""
+    if adapter == "claude-code":
+        return (
+            "A Claude Code pin needs the Claude Code program, signed in with a Claude plan, "
+            "and claude-code on in Settings > Accounts > Worker platforms."
+        )
+    return "Native Codex pin requires an allowed, available Codex CLI/platform."
 
 
 def _claude_plan_only_reason(provider: str, model: str) -> str:
@@ -500,7 +567,9 @@ def _claude_plan_only_reason(provider: str, model: str) -> str:
         return ""
     return (
         f"{model!r} needs an Anthropic API key to run as a worker. This app has "
-        "only a Claude plan sign-in, and that works for the chat, not for workers; "
+        "only a Claude plan sign-in, and Anthropic refuses that from workers. To run "
+        "it on the plan, install Claude Code, sign in there, and turn on claude-code "
+        "in Settings > Accounts > Worker platforms; "
     )
 
 
@@ -542,19 +611,25 @@ def resolve_swarm_model_pin(
         requested = original
 
     provider, model = _parse_pin_provider_model(requested)
-    if provider == "codex":
-        from .swarm_worker_allowlist import native_codex_available
-        adapters = ["codex"] if allowed_adapters is None else _allowed_pin_adapters(allowed_adapters)
-        if "codex" not in adapters or not native_codex_available() or not model:
+    native, native_model = native_cli_for_pin(requested)
+    if native and (allowed_adapters is None or provider in NATIVE_CLI_ADAPTERS):
+        from .swarm_worker_allowlist import native_cli_available
+        adapters = [native] if allowed_adapters is None else _allowed_pin_adapters(allowed_adapters)
+        if native not in adapters or not native_cli_available(native) or not native_model:
             return {**empty, "auto_route": False, "demoted": True,
-                    "reason": "Native Codex pin requires an allowed, available Codex CLI/platform."}
+                    "reason": native_cli_unavailable(native)}
+        if native == "claude-code":
+            from .marionette_registry import ensure_claude_worker_row
+            if not ensure_claude_worker_row(native_model):
+                return {**empty, "auto_route": False, "demoted": True,
+                        "reason": f"{native_model!r} is not a Claude model that Claude Code workers know."}
         native_pin = AgenticModelPin(
-            requested=original, provider="", model=model,
-            router_model_id=f"codex/{model}", adapter="codex",
+            requested=original, provider="", model=native_model,
+            router_model_id=f"{native}/{native_model}", adapter=native,
         )
         return {**empty, "pin_fields": native_pin.payload_fields(),
                 "auto_route": False, "resolved": native_pin.router_model_id,
-                "adapter": "codex", "reason": "exact_native_codex_pin"}
+                "adapter": native, "reason": f"exact_native_{native.replace('-', '_')}_pin"}
 
     # Refresh catalog against live keys so alias resolution sees OpenCode Go /
     # OpenRouter / etc. as they exist *now*, not a stale peer machine catalog.
@@ -673,7 +748,7 @@ def resolve_agentic_model_pin(pin: str) -> tuple[Optional[AgenticModelPin], str]
 
 def resolve_worker_model_pin(pin: str, reasoning_effort: str = "") -> tuple[Optional[AgenticModelPin], str]:
     """Resolve an explicit native CLI pin or a direct provider pin."""
-    if _parse_pin_provider_model(pin)[0] != "codex":
+    if not native_cli_for_pin(pin)[0]:
         return resolve_agentic_model_pin(pin)
     resolved = resolve_swarm_model_pin(pin)
     if resolved.get("demoted"):
@@ -681,7 +756,7 @@ def resolve_worker_model_pin(pin: str, reasoning_effort: str = "") -> tuple[Opti
     fields = resolved["pin_fields"]
     return AgenticModelPin(
         requested=pin, provider="", model=fields["model"],
-        router_model_id=resolved["resolved"], adapter="codex",
+        router_model_id=resolved["resolved"], adapter=resolved["adapter"],
         reasoning_effort=reasoning_effort,
     ), ""
 
@@ -700,6 +775,33 @@ def codex_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     return out
 
 
+def claude_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
+    """The permissions, the time limit and the effort flag of a Claude Code worker."""
+    from .reasoning_effort import DEFAULT_SWARM_REASONING_EFFORT, worker_effort_setting
+    out = dict(payload)
+    out.pop("provider", None)
+    effort = str(out.get("reasoning_effort") or worker_effort_setting()
+                 or DEFAULT_SWARM_REASONING_EFFORT)
+    effort = "low" if effort == "none" else effort  # The program has no lower level.
+    out.update(permission_mode="acceptEdits" if expects_diff else "plan",
+               auto_route=False, allowed_adapters=["claude-code"], reasoning_effort=effort,
+               timeout_seconds=900, extra_args=["--effort", effort])
+    return out
+
+
+def native_worker_payload(adapter: str, payload: dict, *, expects_diff: bool, instruction: str = "") -> dict:
+    """The payload for the vendor program ``adapter``.
+
+    ``instruction``: the full text of a read-only worker. These programs read
+    ``prompt`` first, and it holds only the goal of the job.
+    """
+    build = claude_worker_payload if adapter == "claude-code" else codex_worker_payload
+    out = build(payload, expects_diff=expects_diff)
+    if instruction:
+        out["prompt"] = instruction
+    return out
+
+
 def agentic_pin_matches_routed_model(
     pin: Optional[AgenticModelPin],
     routed_model: str,
@@ -711,8 +813,8 @@ def agentic_pin_matches_routed_model(
 
     def _normalized(value: str) -> str:
         text = (value or "").strip().lower()
-        if text.startswith("agentic/"):
-            text = text.split("/", 1)[1]
+        for prefix in ("agentic/", "claude-code/"):
+            text = text[len(prefix):] if text.startswith(prefix) else text
         return text
 
     served = _normalized(routed_model)
@@ -721,4 +823,4 @@ def agentic_pin_matches_routed_model(
         _normalized(f"{pin.provider}/{pin.model}"),
         _normalized(pin.model),
     }
-    return served in accepted
+    return any(_same_pin_model(served, name, pin.provider) for name in accepted)
