@@ -289,6 +289,15 @@ def list_commands(session_id: str = "") -> List[Dict[str, Any]]:
     return out
 
 
+def background_session_commands(session_id: str) -> int:
+    """Move the running foreground commands of one session to the background."""
+    if not session_id:
+        return 0
+    with _registry_lock:
+        rows = [r for r in _registry.values() if r.session_id == session_id]
+    return sum(1 for r in rows if r.request_background())
+
+
 def stop_session_commands(session_id: str) -> int:
     """Stop the background commands of a session. Returns how many it stopped."""
     sid = str(session_id or "")

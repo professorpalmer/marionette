@@ -10,6 +10,10 @@ const usage = (over: Partial<ContextUsageResponse>): ContextUsageResponse => ({
   ...over,
 });
 
+it("writes a count that rounds to a million as 1M", () => {
+  expect([999_949, 999_950, 1_000_000].map(formatTokenCount)).toEqual(["999.9k", "1M", "1M"]);
+});
+
 describe("contextRingFacts", () => {
   it("returns null without a finite total and window", () => {
     expect(contextRingFacts(null)).toBeNull();

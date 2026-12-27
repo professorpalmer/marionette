@@ -1,10 +1,9 @@
 /**
- * One message that the agent did not read yet, above the composer: a message
- * for the running turn, a queued prompt, or one that a Stop kept. A press on the
+ * One message above the composer: a queued prompt, or one that a Stop kept. A press on the
  * text moves it to the draft.
  */
 import type { HTMLAttributes } from "react";
-import { GripVertical, Image as ImageIcon, X } from "lucide-react";
+import { ArrowUp, GripVertical, Image as ImageIcon, X } from "lucide-react";
 import type { ServerQueueItem } from "../../lib/api";
 
 export default function QueueRow({
@@ -81,11 +80,11 @@ export default function QueueRow({
       <button
         type="button"
         onClick={() => onSendNow(item.id)}
-        title="Send now. A running turn stops first."
-        aria-label={`Send now: ${item.text}`}
-        className="shrink-0 min-h-6 px-2 rounded border border-edge/60 bg-panel text-ui-10 font-semibold text-muted hover:text-txt hover:border-edge2 focus-visible:outline focus-visible:outline-accent transition-colors"
+        title="Send. A running turn stops first."
+        aria-label={`Send: ${item.text}`}
+        className="min-w-6 min-h-6 flex items-center justify-center rounded text-faint hover:text-txt hover:bg-panel2 focus-visible:outline focus-visible:outline-accent transition-colors shrink-0"
       >
-        Send now
+        <ArrowUp size={12} />
       </button>
       <button
         type="button"

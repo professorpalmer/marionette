@@ -18,7 +18,7 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 /** "950", "6.6k", "1.05M": compact token counts for the tooltip. */
 export function formatTokenCount(tokens: number): string {
   if (!finite(tokens) || tokens <= 0) return "0";
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (tokens >= 999_950) return `${(tokens / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1).replace(/\.0$/, "")}k`;
   return String(Math.round(tokens));
 }

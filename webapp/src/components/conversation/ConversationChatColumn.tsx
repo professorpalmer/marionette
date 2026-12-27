@@ -83,6 +83,7 @@ export default function ConversationChatColumn({
   emptySession,
   planJobs = NO_JOBS,
   planActive = false,
+  waitingSteers = null,
 }: {
   feedRef: RefObject<HTMLDivElement | null>;
   /** Direct child of the feed scrollport — observed for height-driven stick. */
@@ -128,6 +129,8 @@ export default function ConversationChatColumn({
   planJobs?: readonly Job[];
   /** The pilot's turn is open (the composer shows Stop). */
   planActive?: boolean;
+  /** The messages that the running turn did not read yet. */
+  waitingSteers?: ReactNode;
 }) {
   useSessionPlanSync(sessionId || "");
   const planBodyJobs = useMemo(() => planJobs.filter((job) => !job.metadata_only), [planJobs]);
@@ -224,6 +227,7 @@ export default function ConversationChatColumn({
                   onAuthFailureRetry={onAuthFailureRetry}
                   sessionId={id}
                 />
+                {visible && live && id ? waitingSteers : null}
                 {visible && live && id ? (
                   <PlanCard jobs={planBodyJobs} sessionId={id} active={planActive} />
                 ) : null}

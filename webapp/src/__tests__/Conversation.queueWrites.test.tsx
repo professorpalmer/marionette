@@ -218,7 +218,7 @@ it('sends a message that a Stop kept, on one press', async () => {
   // Nothing goes by itself.
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
   expect(handoff).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Send now: wrong room' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send: wrong room' }));
   await waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
   expect(sendNow).toHaveBeenCalledWith('h1', 'queue-ui');
   expect(handoff).toHaveBeenCalledWith('h1', 'queue-ui');
@@ -226,7 +226,7 @@ it('sends a message that a Stop kept, on one press', async () => {
   expect(input).toHaveValue('my draft');
 });
 
-it('sends now in a running turn: the turn ends, then only this message starts', async () => {
+it('sends a queued message in a running turn: the turn ends, then only this message starts', async () => {
   const finish: (() => void)[] = [];
   const chat = vi.spyOn(api, 'chat').mockImplementation((_message, onEvent, onDone) => {
     finish.push(() => { onEvent({ kind: 'assistant_done', data: { stop_cause: 'cancelled' } }); onDone?.(); });
@@ -238,16 +238,54 @@ it('sends now in a running turn: the turn ends, then only this message starts', 
     reply = () => resolve({ ok: true, interrupted: true, item });
   }));
   const handoff = vi.spyOn(api, 'queueHandoff').mockResolvedValue({ ok: true, item: { ...item, handoff_token: 't' } });
-  const input = await mount([{ id: 'q1', text: 'later' }], { steers: [item] });
-  await screen.findByText('next step');
+  const input = await mount([{ id: 'q1', text: 'later' }, item]);
+  await screen.findByText('2 queued to send');
   fireEvent.change(input, { target: { value: 'play' } });
   fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(chat).toHaveBeenCalledTimes(1));
-  fireEvent.click(screen.getByRole('button', { name: 'Send now: wrong room' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send: wrong room' }));
   // The stream ends before the reply of the press.
   await act(async () => { finish[0](); await new Promise(resolve => setTimeout(resolve, 100)); });
   expect(handoff).not.toHaveBeenCalled();
   await act(async () => reply());
   await waitFor(() => expect(chat).toHaveBeenCalledTimes(2));
   expect(handoff.mock.calls[0][0]).toBe('s1');
+});
+
+it('shows a steer under the running work, and one press puts it into the turn', async () => {
+  let onEvent: (ev: { kind: string; data?: unknown }) => void = () => {};
+  vi.spyOn(api, 'chat').mockImplementation((_message, on) => { onEvent = on as typeof onEvent; return () => {}; });
+  const steer = vi.spyOn(api, 'steerSession').mockResolvedValue({ ok: true, action: 'enqueue_steer', input_id: 's1' });
+  const sendNow = vi.spyOn(api, 'queueSendNow').mockResolvedValue({ ok: true, interrupted: false, steer: true } as never);
+  const waiting = { steers: [] as Row[] };
+  const input = await mount([], waiting);
+  fireEvent.change(input, { target: { value: 'play' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(api.chat).toHaveBeenCalledTimes(1));
+  waiting.steers = [{ id: 's1', text: 'wrong room' }];
+  fireEvent.change(input, { target: { value: 'wrong room' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
+  const box = await screen.findByTestId('waiting-steers');
+  expect(box).toHaveTextContent('wrong room');
+  expect(screen.queryByTestId('steer-tag')).toBeNull();
+  expect(input).toHaveValue('');
+  expect(screen.queryByText(/queued to send/)).toBeNull();
+  const button = screen.getByRole('button', { name: 'Send now' });
+  fireEvent.click(button);
+  expect(sendNow).toHaveBeenCalledWith('s1', 'queue-ui');
+  expect(button).toBeDisabled();
+  // The queue read still names it: the row of the stream is the only one.
+  await act(async () => onEvent({ kind: 'steer', data: { text: 'wrong room', input_id: 's1' } }));
+  expect(screen.queryByTestId('waiting-steers')).toBeNull();
+  expect(screen.getAllByTestId('steer-note')).toHaveLength(1);
+});
+
+it('says nothing when a message is gone before the press', async () => {
+  vi.spyOn(api, 'queueRemove').mockResolvedValue({ ok: false, id: 'a' });
+  await mount([{ id: 'a', text: 'taken' }]);
+  await screen.findByText('taken');
+  fireEvent.click(screen.getByTitle('Remove'));
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText(/not removed/)).toBeNull();
 });

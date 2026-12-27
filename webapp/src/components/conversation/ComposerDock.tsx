@@ -85,7 +85,6 @@ export default function ComposerDock({
   memoryProposals,
   distillNotice,
   queueItems,
-  waitingSteers = [],
   heldItems = [],
   swarmLiveJobs = [],
   sessionId = "",
@@ -182,8 +181,6 @@ export default function ComposerDock({
   memoryProposals: MemoryProposal[];
   distillNotice: string | null;
   queueItems: ServerQueueItem[];
-  /** Messages that the running turn reads at its next step. */
-  waitingSteers?: ServerQueueItem[];
   /** Messages that a Stop or a restart kept. Only the user sends them. */
   heldItems?: ServerQueueItem[];
   swarmLiveJobs?: Job[];
@@ -277,7 +274,7 @@ export default function ComposerDock({
   onRecover?: () => void;
 }) {
   const queueNotice = usePanelNotice(queueLoadError);
-  const waitingCount = waitingSteers.length + queueItems.length + heldItems.length;
+  const waitingCount = queueItems.length + heldItems.length;
   const queueActions = { onEdit: handleQueueEdit, onRemove: handleQueueRemove, onSendNow: handleQueueSendNow };
   const busyChrome = composerBusy && !sessionSwitching;
   const quotes = useComposerQuotes(sessionId);
@@ -526,9 +523,6 @@ export default function ComposerDock({
                 </button>
               )}
             </div>
-            {waitingSteers.map((item) => (
-              <QueueRow key={item.id} item={item} tag="next step" tagTitle="The agent reads this at its next step" {...queueActions} />
-            ))}
             {queueItems.map((item, idx) => (
               <QueueRow
                 key={item.id}

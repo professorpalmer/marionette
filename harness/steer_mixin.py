@@ -116,16 +116,32 @@ class SteerMixin:
             receipts = {r['id']: r for r in session_input_store(self).list()}
             return [self._receipt_fields(receipts[i], receipts[i]['original_text']) for i in waiting if i in receipts]
 
-    def remove_steer(self, input_id: str) -> bool:
-        """Take one waiting steer back before the turn reads it."""
-        from .input_receipts import session_input_store
+    def send_steer_now(self, input_id: str) -> bool:
+        """The turn reads its waiting steers at once: the running step ends, the turn goes on.
+
+        A foreground command moves to the background, so its work is not lost.
+        A request, a cell or a command that cannot move is cut.
+        """
+        # The id comes first: a request that starts now reads it.
+        self._steer_now_id = input_id
+        if not self._steer_waits(input_id):
+            return False
+        for scope in list(self._stop_scopes):
+            scope.abort()
+        from .command_live import background_session_commands
+        from .command_policy import kill_owned_command_procs
+        background_session_commands(getattr(self, "harness_session_id", "") or "")
+        kill_owned_command_procs([self._cancel])
+        return True
+
+    def steer_cut_due(self) -> bool:
+        """True while a steer that the user sent now waits for the running step."""
+        now = getattr(self, "_steer_now_id", "")
+        return bool(now) and not self._cancel.is_set() and self._steer_waits(now)
+
+    def _steer_waits(self, input_id: str) -> bool:
         with self._steer_lock:
-            store = self._action_store()
-            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in list(store)):
-                return False
-            session_input_store(self).transition(input_id, 'dropped', 'removed_from_playlist')
-            store.settle(input_id)
-            return True
+            return any(a.id == input_id and a.kind is ActionKind.STEER for a in self._action_store())
 
     def _shelve_steers(self, actions, reason: str) -> list:
         """Move unread steers to the front of the prompt queue. Returns those that it cannot keep.

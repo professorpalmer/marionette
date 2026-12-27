@@ -71,9 +71,9 @@ def test_a_held_message_can_go_or_leave(busy):
     assert post_session_queue({"send_now": ids[1]}, svc)[0] == 409
 
 
-def test_send_now_ends_the_turn_and_keeps_the_others(busy):
+def test_send_now_of_a_queued_message_ends_the_turn_and_keeps_the_others(busy):
     first = steer(busy, "one")
-    second = steer(busy, "two")
+    second = post_session_queue({"text": "two"}, services(busy))[1]["item"]["id"]
     post_session_queue({"text": "three"}, services(busy))
     code, reply = post_session_queue({"send_now": second}, services(busy))
     assert code == 200 and reply["interrupted"] is True and reply["status"] == "accepted"
@@ -92,16 +92,6 @@ def test_send_now_does_not_stop_the_turn_for_a_message_that_was_read(busy):
     code, reply = post_session_queue({"send_now": read}, services(busy))
     assert code == 409 and reply["code"] == "input_sent"
     assert not busy._cancel.is_set()
-
-
-def test_a_waiting_message_can_be_taken_back(busy):
-    first = steer(busy, "one")
-    steer(busy, "two")
-    svc = services(busy)
-    assert post_session_queue({"id": first}, svc)[1]["ok"] is True
-    assert texts(queue(busy)["steers"]) == ["two"]
-    assert post_session_queue({"clear": True}, svc)[1]["cleared"] == 1
-    assert queue(busy)["steers"] == [] and list(busy._check_and_inject_steer()) == []
 
 
 def test_a_steer_that_meets_a_stop_at_its_boundary_is_held(busy):

@@ -715,6 +715,21 @@ def keep_cut_prose(
         session._history.append({"role": "assistant", "content": text})
 
 
+def steer_cut_due(session: Any) -> bool:
+    due = getattr(session, "steer_cut_due", None)
+    return callable(due) and due() is True
+
+
+def cut_for_steer(session: Any, step_display_start: int, resp: Any = None) -> bool:
+    """The user sent a steer now: end this step. What the user saw of the reply stays."""
+    if not steer_cut_due(session):
+        return False
+    if resp is not None:
+        record_step_reasoning(session, resp, step_display_start)
+    keep_cut_prose(session, step_display_start, resp)
+    return True
+
+
 def yield_dispatch_failure(
     session: Any, exc: BaseException, step_display_start: int,
 ) -> Iterator[Any]:
@@ -1192,7 +1207,7 @@ def stoppable_request(session: Any) -> Iterator[Any]:
     try:
         # After the add: a Stop from now on finds the scope, an older one is read here.
         cancel = getattr(session, "_cancel", None)
-        if cancel is not None and cancel.is_set():
+        if (cancel is not None and cancel.is_set()) or steer_cut_due(session):
             abort.abort()
         with request_scope(abort):
             yield abort

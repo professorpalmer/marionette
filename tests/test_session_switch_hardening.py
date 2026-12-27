@@ -63,6 +63,7 @@ def test_session_create_does_not_wipe_repointed_pilot(owned_server, monkeypatch,
     p = srv._sessions.active
     p_pilot = _seed_active_history(srv)
     monkeypatch.setattr(srv._cfg, "repo", str(tmp_path))
+    monkeypatch.setattr(srv._cfg, "driver", "zai:glm-5.3")
     monkeypatch.setattr(attach, "schedule_deferred_build", lambda build, **kwargs: None)
     real_attach = srv._attach_view
 
@@ -73,8 +74,10 @@ def test_session_create_does_not_wipe_repointed_pilot(owned_server, monkeypatch,
         return runner
 
     monkeypatch.setattr(srv, "_attach_view", attach_then_repoint)
-    status, _ = post_sessions_create({"title": "New"}, srv._session_services())
+    status, reply = post_sessions_create({"title": "New"}, srv._session_services())
     assert status == 200
+    # The composer shows the model of the new chat with the first paint.
+    assert reply["pilot_preferences"]["driver"] == "zai:glm-5.3"
     assert srv._pilot is p_pilot
     assert [m.get("content") for m in p_pilot.export_history()] == [
         m["content"] for m in P_HISTORY

@@ -79,6 +79,7 @@ from .send_loop_phases import (
     iter_stream_fault_retry,
     resolve_emit_say_texts,
     StreamFaultWaits,
+    cut_for_steer,
     run_auto_verify,
     stoppable_request,
     stoppable_steps,
@@ -1589,8 +1590,7 @@ class SendLoopMixin:
                 yield from yield_session_interrupted(self)
                 return
 
-            # Consume any pending steer at the start of the step: it's now in
-            # history and the model will see it this iteration, so clear the flag.
+            # The model sees a pending steer in this step, so clear the flag.
             # (_check_and_inject_steer itself refuses inject after Stop.)
             self._steer_pending = False
             yield from self._inject_at_step_start()
@@ -1784,6 +1784,9 @@ class SendLoopMixin:
                     if self._cancel.is_set():
                         yield from yield_session_interrupted(self, step_display_start)
                         return
+                    if cut_for_steer(self, step_display_start):
+                        resp = None
+                        break
                     if (yield from iter_stream_fault_retry(
                             self, e, attempt, OVERFLOW_RETRY_MAX_ATTEMPTS, fault_waits)):
                         if self._cancel.is_set():
@@ -1800,7 +1803,9 @@ class SendLoopMixin:
                     self, resp, prompt,
                     provider_step=step, provider_attempt=attempt,
                 )
-
+                if cut_for_steer(self, step_display_start, resp):
+                    resp = None
+                    break
                 action = yield from iter_provider_attempt_recovery(
                     self, resp, attempt, timing,
                 )
@@ -1809,7 +1814,8 @@ class SendLoopMixin:
                 if action == PROVIDER_ATTEMPT_ABORT:
                     return
                 break
-
+            if resp is None:
+                continue  # The next step reads the steer.
             record_step_reasoning(self, resp, step_display_start)
             last_classified, blocked = yield from settle_provider_step_terminal(
                 self,
@@ -1888,9 +1894,8 @@ class SendLoopMixin:
             # deltas already painted reasoning mid-turn. Pilot JSON "thinking"
             # stays on turn.thinking for internals only.
             #
-            # Exception: Cursor CLI/ACP (Grok) often ends the step with the
-            # real readout only on the thought channel. Promote that into a
-            # message so the turn gets a finished summary bubble.
+            # Exception: Cursor CLI/ACP (Grok) often ends the step with the real
+            # readout only on the thought channel. That becomes a message.
             cleaned_say_text, _extracted_secret = peel_secret_request_message(
                 clean_say(turn.say) if turn.say else "")
             cleaned_say_text, commentary_history_text, _promoted_say = (
@@ -1903,9 +1908,7 @@ class SendLoopMixin:
             )
             if cleaned_say_text:
                 step_emitted_user_prose = True
-                # If this prose was already streamed token-by-token, flag it so the
-                # frontend finalizes the existing streaming bubble in place instead
-                # of treating it as a brand-new message (which would re-dump it).
+                # Streamed prose has a flag: the client ends its open bubble in place.
                 _already_streamed = bool(self._streamed_prose.strip())
                 _say_row = assistant_message_row(cleaned_say_text)
                 yield ConvEvent("message", {"role": "assistant", "text": cleaned_say_text, "streamed": _already_streamed, "ts": _say_row["ts"]})

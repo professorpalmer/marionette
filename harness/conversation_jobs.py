@@ -21,6 +21,7 @@ Method Resolution Order keeps behavior identical: callers still resolve these
 via ConversationalSession inheritance.
 """
 
+import threading
 from typing import Iterator, Optional
 
 from ._exec import _puppetmaster_cmd
@@ -321,14 +322,17 @@ def _should_meter_worker_usage(res) -> bool:
         return True
 
 
-def _worker_provenance_text(provenance: dict, *, expects_diff: bool = True) -> str:
+def _worker_provenance_text(provenance: dict, *, expects_diff: Optional[bool] = None) -> str:
     """Render measured worker/live-tree facts for pilot-facing text.
 
     Analysis (expects_diff=False) leaving the disposable worktree unchanged is
     expected for read-only jobs — never word that as a failure cue.
+    With no *expects_diff*, the ``requested_mode`` of the facts decides.
     """
     if not isinstance(provenance, dict) or not provenance:
         return ""
+    if expects_diff is None:
+        expects_diff = provenance.get("requested_mode") != "analysis"
     bounded = bound_live_dirty_provenance(provenance)
     before = list(bounded.get("live_dirty_paths_before") or [])
     after = list(bounded.get("live_dirty_paths_after") or [])
@@ -492,13 +496,18 @@ def _background_evidence_boundary(
         )
 
 
+# The row of a finished worker is written in milliseconds. After this time the
+# reader goes on with the raw worker rows.
+_ROW_READY_WAIT_SECONDS = 10.0
+
+
 def _background_artifacts(res_job: dict, stamped: dict) -> list:
     """The rows a finished background job actually produced.
 
     The queued result usually carries only ``ar_list`` — raw worker rows with no
-    ``execution_ref`` — while the settled local job has fully attributed rows,
-    because ``_finish_local_job`` runs before the result is enqueued and stamps
-    a terminal artifact plus normalized findings. Preferring the attributed
+    ``execution_ref`` — while the settled local job has fully attributed rows:
+    ``_finish_local_job`` stamps a terminal artifact plus normalized findings,
+    and the reader waits for it (``row_ready``). Preferring the attributed
     sources is what keeps a completed run from reporting a misleading ``0/0``;
     the raw list is a last resort so counts stay honest rather than empty.
     """
@@ -772,6 +781,7 @@ class ConversationJobsMixin:
         live_repo = target_repo or self.config.repo or ""
         live_dirty_before: list[str] = []
         live_dirty_after: list[str] = []
+        row_ready = threading.Event()
         try:
             from harness.worker import WorkerResult
             from harness.worktree_seed import _list_git_status_porcelain_paths
@@ -1381,7 +1391,8 @@ class ConversationJobsMixin:
                 "job_id": job_id,
                 "objective": objective,
                 "result": res_dict,
-                "state_dir": None
+                "state_dir": None,
+                "row_ready": row_ready,
             })
             # Queue the chat continuation before publishing terminal tracker
             # status. Otherwise swarm/live can prune the final pending id and
@@ -1475,7 +1486,8 @@ class ConversationJobsMixin:
                     "ar_list": [],
                     "worker_provenance": failure_provenance,
                 },
-                "state_dir": None
+                "state_dir": None,
+                "row_ready": row_ready,
             })
             # The result queue owns the durable/visible terminal continuation;
             # publish failed tracker state only after that continuation exists.
@@ -1484,6 +1496,7 @@ class ConversationJobsMixin:
                 worker_provenance=failure_provenance,
             )
         finally:
+            row_ready.set()
             # Free the objective for legitimate future dispatch regardless of
             # how this worker settled (applied, failed, or crashed).
             self._release_objective(claimed_objective or objective)
@@ -1608,6 +1621,12 @@ class ConversationJobsMixin:
                         yield ConvEvent(res_job["kind"], res_job["data"])
                         self._swarm_results.task_done()
                         continue
+
+                    # The worker queues its result before the job row has its
+                    # findings, so a read in between waits for the row.
+                    row_ready = item.get("row_ready")
+                    if row_ready is not None:
+                        row_ready.wait(_ROW_READY_WAIT_SECONDS)
 
                     # Stamped local job carries the subject cwd / criteria the
                     # dispatch recorded; needed for both the evidence boundary

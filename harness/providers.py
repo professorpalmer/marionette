@@ -824,8 +824,7 @@ def build_pilot(spec: str, *, max_tokens: int | None = None):
         )
     extra_body = None
     effort_fields = None
-    bare = (model or "").lower().replace("_", "-")
-    if any(tok in bare for tok in ("glm-5.3", "glm-5-3", "glm-5p3")):
+    if _opencode_go._is_glm_5_3((model or "").lower()):
         effort_fields = _opencode_go.reasoning_body_extras
         extra_body = _opencode_go.reasoning_body_extras(model) or None
     timeout = 90

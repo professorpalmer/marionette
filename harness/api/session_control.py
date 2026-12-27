@@ -1091,9 +1091,17 @@ def _waiting_steers(pilot) -> list:
 
 
 def _send_waiting_now(pilot, input_id: str) -> tuple[int, JsonPayload]:
-    """"Send now": the open turn ends, and this message starts the next one.
+    """Send a waiting message now.
 
-    The other messages that wait stay in the queue behind it."""
+    A steer goes into the open turn: the running step ends for it. A queued or a
+    held message starts the next turn: an open turn ends, and the others stay
+    in the queue behind it."""
+    if input_id in {row["id"] for row in _waiting_steers(pilot)}:
+        if _pilot_turn_busy(pilot):
+            if pilot.send_steer_now(input_id):
+                return 200, _input_admission_response(pilot, {"ok": True, "interrupted": False, "steer": True})
+        else:
+            pilot.drop_queued_steers(keep_live=True)  # No turn reads it, so it is the next prompt.
     known = {row["id"] for row in _waiting_steers(pilot) + pilot.list_prompts() + pilot.held_prompts()}
     busy = _pilot_turn_busy(pilot)
     if input_id in known and busy:
@@ -1125,14 +1133,14 @@ def post_session_queue(body: dict, svc: SessionControlServices, pilot=None) -> t
         return 200, _input_admission_response(pilot, {'ok': True, 'item': item})
     if body.get("clear") is True:
         with input_publication(pilot):
-            n = pilot.clear_prompts() + sum(pilot.remove_steer(row["id"]) for row in _waiting_steers(pilot))
+            n = pilot.clear_prompts()
         return 200, {"ok": True, "cleared": n}
     if body.get("send_now"):
         return _send_waiting_now(pilot, str(body["send_now"]))
     rid = (body.get("id") or "").strip() if isinstance(body.get("id"), str) else ""
     if rid:
         with input_publication(pilot):
-            ok = pilot.remove_prompt(rid) or (hasattr(pilot, "remove_steer") and pilot.remove_steer(rid))
+            ok = pilot.remove_prompt(rid)
         return 200, {"ok": bool(ok), "id": rid}
     text = body.get("text") or ""
     if not isinstance(text, str) or (not text.strip() and not body.get("images") and not body.get("documents")):
