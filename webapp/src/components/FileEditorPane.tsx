@@ -173,6 +173,7 @@ export default function FileEditorPane({ path, line, col, onClose, onDirtyChange
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [readOnly, setReadOnly] = useState(false);
   const [contentTruncated, setContentTruncated] = useState(false);
+  const [readOnlyReason, setReadOnlyReason] = useState("");
   const [kind, setKind] = useState<EditorKind>("code");
   const [textMode, setTextMode] = useState<TextBinaryMode>("code");
   const [binaryMeta, setBinaryMeta] = useState<BinaryMeta | null>(null);
@@ -303,6 +304,7 @@ export default function FileEditorPane({ path, line, col, onClose, onDirtyChange
       setError(null);
       setBinaryMeta(null);
       setContentTruncated(false);
+      setReadOnlyReason("");
       try {
         const res = await api.readFile(path);
         if (!active) return;
@@ -320,6 +322,7 @@ export default function FileEditorPane({ path, line, col, onClose, onDirtyChange
           setDocPath(path);
           setReadOnly(!!res.truncated || !!res.read_only);
           setContentTruncated(!!res.truncated);
+          setReadOnlyReason(res.read_only_reason || "");
           setIsDirty(false);
           setDiskConflict(false);
           onDirtyChangeRef.current(false);
@@ -607,6 +610,11 @@ export default function FileEditorPane({ path, line, col, onClose, onDirtyChange
           {(readOnly || !isTextEditable) && (
             <span className="px-1.5 py-0.5 rounded bg-panel2 border border-edge text-ui-9 font-mono uppercase text-muted tracking-wider select-none shrink-0">
               Read-only
+            </span>
+          )}
+          {readOnlyReason && (
+            <span className="text-ui-10 text-muted truncate min-w-0" title={readOnlyReason}>
+              {readOnlyReason}
             </span>
           )}
           {contentTruncated && (

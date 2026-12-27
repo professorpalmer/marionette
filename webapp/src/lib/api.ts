@@ -2425,6 +2425,7 @@ export const api = {
       content?: string;
       truncated?: boolean;
       read_only?: boolean;
+      read_only_reason?: string;
       error?: string;
       binary?: boolean;
       name?: string;

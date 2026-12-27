@@ -67,6 +67,15 @@ describe("FileEditorPane keeps the document on screen", () => {
     expect(mounts.count).toBe(1);
   });
 
+  it("a file that is not UTF-8 says why it is read-only", async () => {
+    vi.mocked(api.readFile).mockResolvedValue({
+      ok: true, content: "caf\ufffd", read_only: true, read_only_reason: "This file is not UTF-8 text.",
+    } as any);
+    render(<FileEditorPane path="old.txt" onClose={() => {}} onDirtyChange={() => {}} />);
+    await screen.findByText("This file is not UTF-8 text.");
+    expect(screen.getByText("Read-only")).toBeTruthy();
+  });
+
   it("a readiness diagnostic shows a banner above the open editor", async () => {
     render(<FileEditorPane path="src/a.ts" onClose={() => {}} onDirtyChange={() => {}} />);
     await screen.findByTestId("cm-value");
