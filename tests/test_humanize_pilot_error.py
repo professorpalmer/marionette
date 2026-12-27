@@ -300,3 +300,17 @@ def test_a_provider_message_with_newlines_is_one_line():
     s = _s()
     assert "\n" not in s._humanize_pilot_error('HTTP 400: {"error":{"message":"bad\\nline"}}')
     assert "\n" not in s._humanize_pilot_error("odd failure\nsecond line")
+
+
+def test_a_long_history_is_not_a_missing_model():
+    text = _s()._humanize_pilot_error(
+        "HTTP 413: Request too large for model, service unavailable for this size. "
+        "Reduce the length of the messages.")
+    assert "/compact" in text
+
+
+def test_a_refused_key_is_not_a_missing_model():
+    text = _s()._humanize_pilot_error("HTTP 401: Invalid API key. The model does not exist")
+    assert "isn't available" not in text
+    text = _s()._humanize_pilot_error("HTTP 401: You do not have access to this model")
+    assert "isn't available" in text

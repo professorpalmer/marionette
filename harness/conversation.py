@@ -810,6 +810,7 @@ def _tag_pilot_for_metering(driver: Any, session: "ConversationalSession") -> No
 _QUOTED_MISSING_MODEL = re.compile(
     r"\bmodel\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?not\s+found"
 )
+_BAD_KEY = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key|\bapi key not valid")
 _MISSING_TOOL = re.compile(
     r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
 )
@@ -4146,10 +4147,13 @@ class ConversationalSession(
             or _QUOTED_MISSING_MODEL.search(low)
             or status == 404
         )
-        # A 429 is a rate limit and used-up credit is a quota: the classifier
-        # names them below. A missing tool is not a missing model.
-        if (names_model and status != 429 and not transient
-                and getattr(cls, "name", "") != "QUOTA" and not _MISSING_TOOL.search(low)):
+        # A 429 is a rate limit, used-up credit is a quota and a long history is
+        # an overflow: the classifier names them below. A missing tool is not a
+        # missing model, and a refused key is not one either.
+        bad_key = status == 401 and _BAD_KEY.search(low)
+        if (names_model and status != 429 and not transient and not bad_key
+                and getattr(cls, "name", "") not in ("QUOTA", "CONTEXT_OVERFLOW")
+                and not _MISSING_TOOL.search(low)):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
                     f"API key or plan. Switch to a model your key includes (model "
