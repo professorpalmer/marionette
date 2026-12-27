@@ -78,7 +78,7 @@ def test_one_long_chat_does_not_hide_the_other_chats(tmp_path, word):
 
 
 def test_the_shown_text_has_the_word_after_letters_that_fold_longer(tmp_path):
-    text = "\u00df" * 400 + " \u7f13\u5b58 " + "x" * 400
+    text = "\u0130" * 400 + " \u7f13\u5b58 " + "x" * 400
     index_session_transcript(str(tmp_path), "s", {
         "history": [], "display": [{"type": "message", "role": "user", "text": text}], "job_ids": []})
     (hit,) = search_sessions(str(tmp_path), "\u7f13\u5b58")

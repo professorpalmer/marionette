@@ -541,8 +541,8 @@ def index_session_transcript(
 
 
 def _fold(text: str) -> str:
-    """One form for the case and the width of *text*."""
-    return _nfkc(_nfkc(text).casefold())
+    """One form for the case and the width of *text*. As in the index, a letter stays one letter."""
+    return _nfkc(_nfkc(text).lower())
 
 
 def _around(text: str, part: str) -> str:
@@ -574,7 +574,7 @@ def _needs_scan(word: str) -> bool:
     a word (Hindi). The index then does not have the word, so it needs a text
     scan. Idea from DeepSeek harness (MIT).
     """
-    return any(unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L" for c in word)
+    return any(unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L" for c in _nfkc(word))
 
 
 def _scan_parts(query: str) -> List[str]:
