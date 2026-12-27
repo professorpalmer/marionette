@@ -85,8 +85,8 @@ def _redact_index_text(text: str) -> str:
     """Bounded redaction before FTS indexing — not perfect secret detection."""
     if not text:
         return ""
-    # The one form first: a key in wide letters is a key.
-    return str(redact_api_secrets(_nfkc(text)) or "")
+    # Again in the one form: a key in wide letters is a key.
+    return str(redact_api_secrets(_nfkc(redact_api_secrets(text))) or "")
 
 
 def _nfkc(text: str) -> str:
@@ -577,8 +577,8 @@ def _needs_scan(word: str) -> bool:
     scan. Idea from DeepSeek harness (MIT).
     """
     return any(
-        unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L"
-        and not unicodedata.name(c, "").startswith("LATIN")
+        unicodedata.category(c) in ("Lo", "Lm") and unicodedata.bidirectional(c) == "L"
+        and not unicodedata.name(c, "").startswith(("LATIN", "MODIFIER"))
         for c in _nfkc(word)
     )
 
