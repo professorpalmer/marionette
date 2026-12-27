@@ -322,14 +322,17 @@ def _should_meter_worker_usage(res) -> bool:
         return True
 
 
-def _worker_provenance_text(provenance: dict, *, expects_diff: bool = True) -> str:
+def _worker_provenance_text(provenance: dict, *, expects_diff: Optional[bool] = None) -> str:
     """Render measured worker/live-tree facts for pilot-facing text.
 
     Analysis (expects_diff=False) leaving the disposable worktree unchanged is
     expected for read-only jobs — never word that as a failure cue.
+    With no *expects_diff*, the ``requested_mode`` of the facts decides.
     """
     if not isinstance(provenance, dict) or not provenance:
         return ""
+    if expects_diff is None:
+        expects_diff = provenance.get("requested_mode") != "analysis"
     bounded = bound_live_dirty_provenance(provenance)
     before = list(bounded.get("live_dirty_paths_before") or [])
     after = list(bounded.get("live_dirty_paths_after") or [])

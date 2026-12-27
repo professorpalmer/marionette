@@ -122,11 +122,10 @@ class SteerMixin:
         A foreground command moves to the background, so its work is not lost.
         A request, a cell or a command that cannot move is cut.
         """
-        with self._steer_lock:
-            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in list(self._action_store())):
-                return False
-        # The flag comes first: a request that starts now reads it.
-        self._steer_now.set()
+        # The id comes first: a request that starts now reads it.
+        self._steer_now_id = input_id
+        if not self._steer_waits(input_id):
+            return False
         for scope in list(self._stop_scopes):
             scope.abort()
         from .command_live import background_session_commands
@@ -137,8 +136,12 @@ class SteerMixin:
 
     def steer_cut_due(self) -> bool:
         """True while a steer that the user sent now waits for the running step."""
-        flag = getattr(self, "_steer_now", None)
-        return flag is not None and flag.is_set() and not self._cancel.is_set() and self.has_pending_steer()
+        now = getattr(self, "_steer_now_id", "")
+        return bool(now) and not self._cancel.is_set() and self._steer_waits(now)
+
+    def _steer_waits(self, input_id: str) -> bool:
+        with self._steer_lock:
+            return any(a.id == input_id and a.kind is ActionKind.STEER for a in self._action_store())
 
     def _shelve_steers(self, actions, reason: str) -> list:
         """Move unread steers to the front of the prompt queue. Returns those that it cannot keep.
@@ -432,9 +435,6 @@ class SteerMixin:
                 from .input_receipts import publish_session_injected
                 publish_session_injected(self, [a.id for a in actions])
             self._settle_input_actions(actions)
-            flag = getattr(self, "_steer_now", None)
-            if flag is not None:
-                flag.clear()
             return True
 
     def _steer_event(self, action) -> "ConvEvent":

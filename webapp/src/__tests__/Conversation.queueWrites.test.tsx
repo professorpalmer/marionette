@@ -268,6 +268,7 @@ it('shows a steer under the running work, and one press puts it into the turn', 
   await waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
   const box = await screen.findByTestId('waiting-steers');
   expect(box).toHaveTextContent('wrong room');
+  expect(screen.queryByTestId('steer-tag')).toBeNull();
   expect(input).toHaveValue('');
   expect(screen.queryByText(/queued to send/)).toBeNull();
   const button = screen.getByRole('button', { name: 'Send now' });

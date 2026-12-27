@@ -100,7 +100,7 @@ def _check(session, events):
     assert "error" not in kinds
     assert events[-1].data.get("stop_cause") != "cancelled"
     assert session.pilot.calls == 2, "the turn went on with one more step"
-    assert not session._cancel.is_set() and not session._steer_now.is_set()
+    assert not session._cancel.is_set() and not session.steer_cut_due()
     rows = [(r.get("role"), r.get("text")) for r in session._display_transcript if r.get("role")]
     assert rows[-2:] == [("user", "wrong room"), ("assistant", "Going back.")]
 
@@ -148,7 +148,7 @@ def test_send_now_of_a_steer_that_was_read_sends_nothing(tmp_path, busy):
     sent = post_session_steer({"text": "wrong room"}, svc)[1]["input_id"]
     assert len(list(session._check_and_inject_steer())) == 1
     assert post_session_queue({"send_now": sent}, svc)[0] == 409
-    assert not session._steer_now.is_set() and not session._cancel.is_set()
+    assert not session.steer_cut_due() and not session._cancel.is_set()
 
 
 def test_send_now_after_the_turn_makes_the_steer_the_next_prompt(tmp_path):
@@ -157,3 +157,19 @@ def test_send_now_after_the_turn_makes_the_steer_the_next_prompt(tmp_path):
     code, reply = post_session_queue({"send_now": sent}, svc)
     assert code == 200 and reply["item"]["text"] == "wrong room"
     assert session.handoff_prompt()["id"] == sent
+
+
+def test_a_later_steer_does_not_cut_after_a_stop(tmp_path):
+    session, _svc = _session(tmp_path)
+    first = session.enqueue_steer("wrong room")
+    session.send_steer_now(first.id)
+    assert session.steer_cut_due()
+    session.drop_queued_steers()
+    session.enqueue_steer("go back up")
+    assert not session.steer_cut_due()
+
+
+def test_the_facts_of_a_read_only_worker_are_no_failure():
+    from harness.conversation_jobs import _worker_provenance_text
+    text = _worker_provenance_text({"requested_mode": "analysis", "worktree_diff_empty": True})
+    assert "expected for read-only" in text

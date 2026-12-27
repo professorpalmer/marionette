@@ -3930,7 +3930,7 @@ export function SteerNote({
         <ClampedProse text={item.text} literal={item.literal} fadeClassName="from-accent2" />
         <MessageAttachments images={item.images} documents={item.documents} onImageClick={onImageClick} />
       </div>
-      {children ?? (
+      {children !== undefined ? children : (
         <span
           data-testid="steer-tag"
           data-label="sent while working"
