@@ -28,6 +28,26 @@ def test_answers_are_not_stalls(say):
     assert not announces_next_action(say)
 
 
+# The nudge is a user row: after one of these it would read as consent.
+@pytest.mark.parametrize("say", [
+    "Once you approve, I will now inspect the repo.",
+    "Next, I will need your approval before I deploy.",
+    "Should I delete the branch? If yes, I will now delete it.",
+    "If you want, I will now push the tag.",
+])
+def test_a_reply_that_waits_on_the_user_is_not_a_stall(say):
+    assert not announces_next_action(say)
+    assert not announces_next_action("", say)
+
+
+@pytest.mark.parametrize("say", [
+    "I will now check the logs and wait for your decision.",
+    "You asked for the tests. Let me now run them.",
+])
+def test_work_before_the_wait_is_still_announced(say):
+    assert announces_next_action(say)
+
+
 def test_promoted_reasoning_that_ends_on_a_plan_is_a_stall():
     assert announces_next_action("", "The file is at x. Let me run the tests to check.")
     assert not announces_next_action("", "Let me check. The answer is 42.")
@@ -41,6 +61,13 @@ def test_stalled_turn_is_nudged_then_finishes(monkeypatch):
     _, events = _run_post_swarm_turn(monkeypatch, pilot)
     assert len(pilot.calls) == 2
     assert pilot.calls[1]["messages"][-1] == {"role": "user", "content": STALL_PROMPT}
+    assert events[-1].kind == "assistant_done"
+
+
+def test_a_turn_that_asks_for_approval_ends_with_the_question(monkeypatch):
+    pilot = _SequencePilot([_pilot_envelope(say="Once you approve, I will now delete the branch.")])
+    _, events = _run_post_swarm_turn(monkeypatch, pilot)
+    assert len(pilot.calls) == 1
     assert events[-1].kind == "assistant_done"
 
 
