@@ -4086,7 +4086,7 @@ class ConversationalSession(
         low = s.lower()
         model = getattr(self, "config", None) and getattr(self.config, "driver", "") or ""
         # Bound + redacted: never echo raw provider JSON / token-ish fragments.
-        tail = f" [provider said: {s[:160]}]"
+        tail = f" [provider said: {' '.join(s.split())[:160]}]"
         from harness.send_loop_phases import (
             STREAM_IDLE_STUCK_MESSAGE,
             STREAM_REPETITION_MESSAGE,

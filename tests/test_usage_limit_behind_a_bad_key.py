@@ -97,3 +97,24 @@ def test_the_accounts_row_shows_the_limit_before_the_bad_key(state):
     cp.report_failure("opencode-go", good.id, status_code=429, message=GO_LIMIT)
     row = accounts.account_row(accounts.find_provider("opencode-go"))
     assert (row.state, row.action) == ("limited", "")
+
+
+def test_a_plain_429_also_waits_for_a_limit(state, tmp_path):
+    bad = cp.add_api_key("opencode-go", "sk-old-22222222222", label="old")
+    good = cp.add_api_key("opencode-go", "sk-good-1111111111", label="new")
+    cp.report_failure("opencode-go", bad.id, status_code=401, message="Invalid API key.")
+    cp.report_failure("opencode-go", good.id, status_code=429, message="Too many requests")
+    assert accounts.account_row(accounts.find_provider("opencode-go")).state == "limited"
+    assert "rate-limiting" in _session(tmp_path)._humanize_pilot_error("HTTP 401: Invalid API key.")
+
+
+def test_a_stored_reset_time_counts_from_the_time_it_came():
+    came = 1_800_000_000.0
+    body = json.dumps({"error": {"type": "usage_limit_reached", "message": "You have hit your usage limit",
+                                 "resets_at": int(came + 3600)}})
+    text = accounts.usage_limit_text("openai-codex", body, came)
+    assert "Try again at 2027-01-15 09:00:00 UTC" in text
+
+
+def test_an_error_text_stays_on_one_line(tmp_path):
+    assert "\n" not in _session(tmp_path)._humanize_pilot_error("HTTP 429: Too many\nrequests")

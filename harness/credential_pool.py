@@ -255,11 +255,14 @@ def waiting_limit(entry: PooledCredential, model: Optional[str] = None) -> Optio
     from the end of its rest.
     """
     now = time.time()
-    if entry.last_status == STATUS_EXHAUSTED and is_plan_limit_message(entry.last_error_message or ""):
+    text = entry.last_error_message or ""
+    if entry.last_status == STATUS_EXHAUSTED and (
+        entry.last_error_code in (402, 429) or is_plan_limit_message(text)
+    ):
         since = float(entry.last_status_at or 0)
         ttl = _exhausted_ttl(entry.last_error_code, entry.last_error_message, since or None)
         if since and now - since < ttl:
-            return entry.last_error_message, since
+            return text, since
     if entry.last_status != STATUS_DEAD and _model_cooling(entry, model, now):
         left = float(entry.extra[MODEL_COOLDOWNS][model]) - now
         return f"HTTP 429: too many requests, retry after {max(1, round(left))} seconds", now

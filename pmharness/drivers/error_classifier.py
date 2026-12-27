@@ -522,14 +522,15 @@ def _wait_run_seconds(run: str) -> float:
     )
 
 
-def parse_retry_after(message: Optional[str]) -> Optional[float]:
+def parse_retry_after(message: Optional[str], now: Optional[float] = None) -> Optional[float]:
     """Best-effort Retry-After seconds parsed from a 429 body/header text.
 
     The response header (``retry_after_note``) comes first. Then the body:
     'retry-after: 12', 'retry-after: 500ms', 'try again in 8s', 'retry after
     5 minutes'. A number with a unit is converted to seconds. A number with
     no unit after 'retry-after' is seconds. Returns None when no explicit
-    delay is present.
+    delay is present. ``now`` is the time the message came, for a reset that
+    is a clock time.
     """
     stated = header_retry_after(message)
     if stated is not None:
@@ -542,7 +543,7 @@ def parse_retry_after(message: Optional[str]) -> Optional[float]:
         if m.group(1):
             return _wait_run_seconds(m.group(1))
         return float(m.group(2))
-    return _body_reset_seconds(msg)
+    return _body_reset_seconds(msg, now)
 
 
 # Reset fields of a usage-limit body. ChatGPT (Codex sign-in) sends
@@ -593,7 +594,7 @@ def retry_at_text(message: Optional[str], now: Optional[float] = None) -> str:
     The response header note wins, then a body wait, then a stated quota reset.
     A wait over a week is not believed.
     """
-    seconds = parse_retry_after(message)
+    seconds = parse_retry_after(message, now)
     if seconds is None:
         seconds = _stated_reset_seconds(message, now)
     if seconds is None or not 0 < seconds <= 7 * 86400:
