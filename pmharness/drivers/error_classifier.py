@@ -49,6 +49,8 @@ _QUOTA_PATTERNS = [
     "usage limit reached", "hit your usage limit", "plan limit",
     "billing hard limit", "check your plan and billing",
     "insufficient balance",
+    # OpenCode Go: {"error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"}}.
+    "gousagelimiterror",
 ] + _SPEND_LIMIT_PATTERNS
 
 
@@ -56,6 +58,21 @@ def is_spend_limit_message(message: Optional[str]) -> bool:
     """True when a gateway or proxy names a spend cap that its administrator set."""
     msg = _norm(message)
     return any(p in msg for p in _SPEND_LIMIT_PATTERNS)
+
+
+_USAGE_LIMIT = re.compile(r"usage ?limit", re.IGNORECASE)
+_LIMIT_WINDOW = re.compile(
+    r'"limitname"\s*:\s*"([\w -]{1,24})"'
+    r"|\b(hourly|daily|weekly|monthly|\d{1,2}[ -]hour)\s+usage limit")
+
+
+def plan_window(message: Optional[str]) -> Optional[str]:
+    """The window of a used-up plan ("weekly", "5 hour"), "" when the text names
+    none, or None when *message* is not about a usage limit."""
+    if not is_quota_message(message) or not _USAGE_LIMIT.search(message or ""):
+        return None
+    match = _LIMIT_WINDOW.search(_norm(message))
+    return (match.group(1) or match.group(2)) if match else ""
 
 
 _AFFORDABLE_OUTPUT = re.compile(r"can only afford (\d+)", re.IGNORECASE)

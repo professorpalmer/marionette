@@ -4190,13 +4190,24 @@ class ConversationalSession(
             EC = _ec.ErrorClass
             if cls == EC.AUTH:
                 # No provider tail — AUTH bodies often echo key material.
-                from harness.accounts import auth_failure_text
-                return auth_failure_text(str(model).split(":", 1)[0])
+                from harness.accounts import auth_failure_text, usage_limit_text, waiting_limit
+                provider_name, _, model_id = str(model).partition(":")
+                # The pool tries its keys in order, and the last answer comes
+                # here. A good key that waits for a limit is the real cause.
+                held = waiting_limit(provider_name, model_id)
+                if held is None:
+                    return auth_failure_text(provider_name)
+                return (usage_limit_text(provider_name, *held)
+                        or self._humanize_pilot_error(f"HTTP 429: {held[0]}"))
             if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
                 return ("pilot: the gateway reports that this key reached its spend "
                         "limit or budget. Ask its administrator for more budget, or "
                         "switch to another provider/model." + tail)
             if cls == EC.QUOTA:
+                from harness.accounts import usage_limit_text
+                named = usage_limit_text(str(model).split(":", 1)[0], s)
+                if named:
+                    return named
                 return ("pilot: the provider reports insufficient credit/quota on this "
                         "key. Top up or switch to a provider/model with available "
                         "budget." + _ec.retry_at_text(s) + tail)
