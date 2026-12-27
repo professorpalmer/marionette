@@ -22,7 +22,27 @@ def _watched_pid(env) -> int:
         return 0
     # Only a pid that is our real parent: a relaunch under another
     # supervisor must not inherit a stale claim.
-    return pid if pid > 1 and pid == os.getppid() else 0
+    if pid <= 1:
+        return 0
+    parent = os.getppid()
+    if pid == parent or (os.name == "nt" and pid == _windows_parent(parent)):
+        return pid
+    return 0
+
+
+def _windows_parent(pid: int) -> int:
+    """The parent of ``pid``, or 0.
+
+    ``python.exe`` of a venv is a small launcher on Windows: it starts the real
+    interpreter as its child, so the app is the parent of our parent.
+    """
+    try:
+        from puppetmaster.win_process import _snapshot_children_by_parent
+
+        rows = _snapshot_children_by_parent() or {}
+    except Exception:
+        return 0
+    return next((parent for parent, children in rows.items() if pid in children), 0)
 
 
 def _wait_windows(pid: int) -> Optional[Callable[[], None]]:

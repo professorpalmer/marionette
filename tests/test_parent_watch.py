@@ -90,6 +90,16 @@ def test_backend_exits_when_its_parent_is_killed(tmp_path):
         parent.stdout.close()
 
 
+def test_the_app_is_two_steps_up_behind_a_windows_venv_launcher(monkeypatch):
+    from harness import parent_watch
+    from puppetmaster import win_process
+
+    app, launcher = 4100, os.getppid()
+    monkeypatch.setattr(win_process, "_snapshot_children_by_parent", lambda: {1: [app], app: [launcher]})
+    assert parent_watch._windows_parent(launcher) == app
+    assert parent_watch._windows_parent(app + 1) == 0
+
+
 def test_no_watch_without_our_real_parent_pid():
     calls = []
     assert start_parent_watch(lambda: calls.append(1), env={}) is None
