@@ -3908,12 +3908,15 @@ function ClampedSegment({
 }
 
 /** Tag under a mid-turn user message: why it is not a new turn. */
-function SteerNote({
+export function SteerNote({
   item,
   onImageClick,
+  children,
 }: {
   item: SteerItem;
   onImageClick?: (url: string) => void;
+  /** In place of the tag: the "Send now" of a steer that waits. */
+  children?: ReactNode;
 }) {
   // A steer is a user message sent mid-turn: same bubble as a user message,
   // with a small tag. The tag is generated content, so it stays out of
@@ -3927,11 +3930,13 @@ function SteerNote({
         <ClampedProse text={item.text} literal={item.literal} fadeClassName="from-accent2" />
         <MessageAttachments images={item.images} documents={item.documents} onImageClick={onImageClick} />
       </div>
-      <span
-        data-testid="steer-tag"
-        data-label="sent while working"
-        className="px-1 text-ui-10 text-faint select-none before:content-[attr(data-label)]"
-      />
+      {children ?? (
+        <span
+          data-testid="steer-tag"
+          data-label="sent while working"
+          className="px-1 text-ui-10 text-faint select-none before:content-[attr(data-label)]"
+        />
+      )}
     </div>
   );
 }

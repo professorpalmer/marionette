@@ -1018,6 +1018,7 @@ class ConversationalSession(
         self._loop_state = SessionLoop()
         self._steer_lock = threading.Lock()
         self._steer_pending = False
+        self._steer_now = threading.Event()  # "Send now": the running step ends for a steer.
         # Set by drop_queued_steers / interrupt; flushed as ConvEvent("notice")
         # by the abandoned stream or the next inject/drain boundary check.
         self._pending_steer_drop_notice = None

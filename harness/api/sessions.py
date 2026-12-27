@@ -508,6 +508,14 @@ def post_sessions_create(body: dict, svc: SessionServices) -> tuple[int, dict]:
     from ..hooks import run_hooks
     run_hooks("sessionStart", {"session_id": sid, "title": title})
 
+    if sid:
+        # The model of the new chat, so the composer shows it with the first
+        # paint and not after a config read.
+        try:
+            prefs = svc.sessions.pilot_preferences(sid, seed_driver=svc.cfg.driver)
+            res = {**res, "pilot_preferences": prefs}
+        except Exception as e:
+            svc.diag("server.session_create_pilot", e)
     return 200, res
 
 

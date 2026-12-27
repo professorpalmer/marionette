@@ -2,7 +2,7 @@
 const UNBOUND_SESSION_MESSAGE =
   "Open a workspace or pick a project session before sending. Your draft is retained.";
 
-function failureCode(error: unknown): string | null {
+export function inputFailureCode(error: unknown): string | null {
   if (!error || typeof error !== "object") return null;
   const body = "body" in error ? error.body : error;
   if (!body || typeof body !== "object" || !("code" in body) || typeof body.code !== "string") {
@@ -12,7 +12,7 @@ function failureCode(error: unknown): string | null {
 }
 
 export function inputFailureMessage(error: unknown): string | null {
-  const code = failureCode(error);
+  const code = inputFailureCode(error);
   if (!code) return null;
   switch (code) {
     case "input_stopped":

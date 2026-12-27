@@ -21,7 +21,7 @@ from pmharness.intent import DriverIntent
 from ._exec import _puppetmaster_available, _puppetmaster_cmd
 from .egress_redact import SLACK_TOKEN
 from .repo_resolve import resolve_effective_repo
-from .send_loop_phases import read_stdout_thread, stream_swarm
+from .send_loop_phases import read_stdout_thread, steer_cut_due, stream_swarm
 from .swarm_run_facts import (
     build_swarm_run_facts,
     digest_line,
@@ -1071,6 +1071,10 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
                     break
             except Exception:
                 pass
+        if steer_cut_due(session):
+            session.cancel_local_job(_sync_local_id)
+            swarm_error = "stopped, because the user sent a message"
+            break
         try:
             msg_kind, msg_val = _delta_q.get(timeout=2.0)
         except _queue.Empty:

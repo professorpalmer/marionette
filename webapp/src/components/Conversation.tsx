@@ -1,5 +1,5 @@
 import { METADATA_JOBS_FIELDS, useSharedJobMetadataFields, metadataJobs } from '../lib/jobMetadataContext';
-import { inputFailureMessage } from "../lib/inputFailure";
+import { inputFailureCode, inputFailureMessage } from "../lib/inputFailure";
 import { imagePath, nativeFs } from "../lib/transport";
 import { InputRetryKeys, receiptDraft, requireImageCapacity, type OriginalDraft } from "./conversation/inputDraft";
 import { restoredPreEditDraft, restoredPreEditQuotes, sentComposerContent, stashPreEditDraft, type PreEditDraft } from "./conversation/preEditDraft";
@@ -172,6 +172,7 @@ import {
   streamOnErrorDecision,
 } from "./conversation/streamTerminal";
 import ConversationChatColumn from "./conversation/ConversationChatColumn";
+import WaitingSteers from "./conversation/WaitingSteers";
 import {
   appendMentionsToInput,
   buildCodebaseInsert,
@@ -679,6 +680,7 @@ export default function Conversation({
   // queue when a turn ends, not a stale snapshot, without re-running on poll.
   // Messages that the running turn did not read yet, and those that a Stop kept.
   const [waitingSteers, setWaitingSteers] = useState<ServerQueueItem[]>([]);
+  const [sendingSteer, setSendingSteer] = useState("");
   const [heldItems, setHeldItems] = useState<ServerQueueItem[]>([]);
   const queueItemsRef = useRef<ServerQueueItem[]>([]);
   useEffect(() => { queueItemsRef.current = queueItems; }, [queueItems]);
@@ -1189,7 +1191,7 @@ export default function Conversation({
     const sid = activeSessionIdRef.current;
     const generation = streamGenRef.current;
     const receipt = inputReceipts.find(r => r.id === item.id);
-    const queued = [...waitingSteers, ...queueItemsRef.current, ...heldItems].find(q => q.id === item.id);
+    const queued = [...queueItemsRef.current, ...heldItems].find(q => q.id === item.id);
     try {
       const original: OriginalDraft = receipt ? receiptDraft(receipt, sid || "") : {
         items: [],
@@ -1217,9 +1219,9 @@ export default function Conversation({
 
   const handleQueueRemove = (id: string) => {
     const sid = activeSessionIdRef.current;
-    api.queueRemove(id, sid).then((res) => {
+    api.queueRemove(id, sid).then(() => {
       if (activeSessionIdRef.current !== sid) return;
-      if (!res.ok) throw new Error("Queued prompt was not removed.");
+      // Not there: a turn took it before this press. The queue read shows that.
       setQueueWriteError(null);
       refreshQueue(sid);
     }).catch((err: unknown) => {
@@ -1228,8 +1230,32 @@ export default function Conversation({
     });
   };
 
-  // "Send now": the harness ends the open turn, and this message starts the next
-  // one. The end of the stream drains the queue; an idle chat drains it here.
+  // "Send now" under a steer: the harness ends the running step, and the turn
+  // reads the steer. The stream shows it.
+  const handleSteerSendNow = (id: string) => {
+    const sid = activeSessionIdRef.current;
+    if (!sid) return;
+    setSendingSteer(id);
+    api.queueSendNow(id, sid).then((res) => {
+      if (activeSessionIdRef.current !== sid) return;
+      if (res.steer) return;
+      // The turn ended before it read the steer: the steer is the next prompt.
+      userStoppedRef.current = false;
+      stopInputHoldRef.current = false;
+      queueItemsRef.current = [res.item, ...queueItemsRef.current.filter(it => it.id !== id)];
+      setQueueItems(queueItemsRef.current);
+      setWaitingSteers(rows => rows.filter(it => it.id !== id));
+      maybeDrainQueueRef.current();
+    }).catch((err: unknown) => {
+      if (activeSessionIdRef.current !== sid) return;
+      setSendingSteer("");
+      if (inputFailureCode(err) !== "input_sent") setQueueWriteError(inputFailureMessage(err) || "Message was not sent.");
+      refreshQueue(sid);
+    });
+  };
+
+  // The arrow of a queue row: the harness ends the open turn, and this message
+  // starts the next one. The end of the stream drains the queue; an idle chat drains it here.
   const handleQueueSendNow = (id: string) => {
     const sid = activeSessionIdRef.current;
     if (!sid || queueDrainPendingRef.current) return;
@@ -1243,7 +1269,6 @@ export default function Conversation({
       setQueueWriteError(null);
       queueItemsRef.current = [res.item, ...queueItemsRef.current.filter(it => it.id !== id)];
       setQueueItems(queueItemsRef.current);
-      setWaitingSteers(rows => rows.filter(it => it.id !== id));
       setHeldItems(rows => rows.filter(it => it.id !== id));
     }).catch((err: unknown) => {
       if (activeSessionIdRef.current !== sid) return;
@@ -4031,7 +4056,11 @@ export default function Conversation({
             setAttachedDocuments(current => current === steerDocuments ? [] : current);
             inputRetryKeys.current.accepted(sid, retry_key);
           }
-          // The message waits in the queue box until the turn reads it.
+          // The message shows under the running work until the turn reads it.
+          const { input_id: steerId } = res;
+          if (steerId && res.action === "enqueue_steer") {
+            setWaitingSteers(rows => rows.some(it => it.id === steerId) ? rows : [...rows, { id: steerId, text: quoted }]);
+          }
           refreshQueue();
         })
         .catch((err) => {
@@ -4462,6 +4491,10 @@ export default function Conversation({
       : undefined
     );
 
+  // The stream shows a steer that the turn read. The queue read can still name it for a moment.
+  const unreadSteers = waitingSteers.length === 0 ? waitingSteers
+    : waitingSteers.filter((it) => !items.some((row) => row.kind === "steer" && row.id === it.id));
+
   return (
     <main className="flex flex-col h-full min-w-0 bg-transparent" data-active-editor-tab={activeTab}>
       {/* Brand + idle share equal inset so they line up with the floating dock. */}
@@ -4530,6 +4563,15 @@ export default function Conversation({
           emptySession={emptySessionContext(config)}
           planJobs={swarmLiveJobs}
           planActive={composerBusy}
+          waitingSteers={unreadSteers.length ? (
+            <WaitingSteers
+              steers={unreadSteers}
+              receipts={inputReceipts}
+              sending={unreadSteers.some((it) => it.id === sendingSteer)}
+              onSendNow={handleSteerSendNow}
+              onImageClick={handleTranscriptImageClick}
+            />
+          ) : null}
           composerRef={taRef}
           composerDock={(
       <ComposerDock
@@ -4545,7 +4587,6 @@ export default function Conversation({
         memoryProposals={memoryProposals}
         distillNotice={distillNotice}
         queueItems={queueItems}
-        waitingSteers={waitingSteers}
         heldItems={heldItems}
         swarmLiveJobs={swarmLiveJobs}
         sessionId={activeSessionId || cachedSessionIdRef.current || ""}

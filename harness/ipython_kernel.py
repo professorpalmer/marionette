@@ -169,7 +169,7 @@ class PersistentPythonKernel:
         # kernel that replaces the one of an earlier backend process.
         self._has_state = bool(had_state)
         # The Stop of the session. A set event interrupts the running cell.
-        self.cancel: Optional[threading.Event] = None
+        self.cancel: Any = None  # is_set() is true when the running cell must end.
 
     @property
     def backend(self) -> str:
@@ -361,10 +361,22 @@ def _history_has_cells(session: Any) -> bool:
     return False
 
 
+class _StopOrSteer:
+    """Stop, or a steer that the user sent now, ends the running cell."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    def is_set(self) -> bool:
+        cancel = getattr(self._session, "_cancel", None)
+        due = getattr(self._session, "steer_cut_due", None)
+        return bool((cancel is not None and cancel.is_set()) or (callable(due) and due()))
+
+
 def get_or_create_kernel(session: Any) -> PersistentPythonKernel:
     """Lazy session attribute ``_ipython_kernel``."""
     existing = getattr(session, "_ipython_kernel", None)
-    cancel = getattr(session, "_cancel", None)
+    cancel = _StopOrSteer(session)
     if isinstance(existing, PersistentPythonKernel) and not existing._closed:
         # Retarget cwd if workspace moved.
         config = getattr(session, "config", None)

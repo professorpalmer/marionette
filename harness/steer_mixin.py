@@ -116,16 +116,29 @@ class SteerMixin:
             receipts = {r['id']: r for r in session_input_store(self).list()}
             return [self._receipt_fields(receipts[i], receipts[i]['original_text']) for i in waiting if i in receipts]
 
-    def remove_steer(self, input_id: str) -> bool:
-        """Take one waiting steer back before the turn reads it."""
-        from .input_receipts import session_input_store
+    def send_steer_now(self, input_id: str) -> bool:
+        """The turn reads its waiting steers at once: the running step ends, the turn goes on.
+
+        A foreground command moves to the background, so its work is not lost.
+        A request, a cell or a command that cannot move is cut.
+        """
         with self._steer_lock:
-            store = self._action_store()
-            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in list(store)):
+            if not any(a.id == input_id and a.kind is ActionKind.STEER for a in list(self._action_store())):
                 return False
-            session_input_store(self).transition(input_id, 'dropped', 'removed_from_playlist')
-            store.settle(input_id)
-            return True
+        # The flag comes first: a request that starts now reads it.
+        self._steer_now.set()
+        for scope in list(self._stop_scopes):
+            scope.abort()
+        from .command_live import background_session_commands
+        from .command_policy import kill_owned_command_procs
+        background_session_commands(getattr(self, "harness_session_id", "") or "")
+        kill_owned_command_procs([self._cancel])
+        return True
+
+    def steer_cut_due(self) -> bool:
+        """True while a steer that the user sent now waits for the running step."""
+        flag = getattr(self, "_steer_now", None)
+        return flag is not None and flag.is_set() and not self._cancel.is_set() and self.has_pending_steer()
 
     def _shelve_steers(self, actions, reason: str) -> list:
         """Move unread steers to the front of the prompt queue. Returns those that it cannot keep.
@@ -419,6 +432,9 @@ class SteerMixin:
                 from .input_receipts import publish_session_injected
                 publish_session_injected(self, [a.id for a in actions])
             self._settle_input_actions(actions)
+            flag = getattr(self, "_steer_now", None)
+            if flag is not None:
+                flag.clear()
             return True
 
     def _steer_event(self, action) -> "ConvEvent":
