@@ -27,6 +27,7 @@ from typing import Any, Iterable, List, Optional, Tuple
 
 from harness import seal
 from harness.api.redaction import redact_api_secrets
+from harness.secret_vault import mask_secret_values
 
 DB_FILENAME = "session_fts.sqlite"
 _SCHEMA_VERSION = "2"
@@ -85,8 +86,9 @@ def _redact_index_text(text: str) -> str:
     """Bounded redaction before FTS indexing — not perfect secret detection."""
     if not text:
         return ""
-    # Again in the one form: a key in wide letters is a key.
-    return str(redact_api_secrets(_nfkc(redact_api_secrets(text))) or "")
+    # A submitted secret is known letter by letter. The patterns for the other
+    # secrets read the one form: a key in wide letters is a key.
+    return str(redact_api_secrets(_nfkc(mask_secret_values(text))) or "")
 
 
 def _nfkc(text: str) -> str:
@@ -568,6 +570,10 @@ def _words(query: str) -> List[str]:
     return [word for word in "".join(kept).split() if any(map(str.isalnum, word))][:32]
 
 
+# Scripts with case that have some letters with no case, by the start of the name.
+_CASED_SCRIPTS = ("LATIN", "GREEK", "CYRILLIC", "ARMENIAN", "WARANG CITI", "MODIFIER")
+
+
 def _needs_scan(word: str) -> bool:
     """Whether *word* has a letter of a script with no case, written left to right.
 
@@ -578,7 +584,7 @@ def _needs_scan(word: str) -> bool:
     """
     return any(
         unicodedata.category(c) in ("Lo", "Lm") and unicodedata.bidirectional(c) == "L"
-        and not unicodedata.name(c, "").startswith(("LATIN", "MODIFIER"))
+        and not unicodedata.name(c, "").startswith(_CASED_SCRIPTS)
         for c in _nfkc(word)
     )
 

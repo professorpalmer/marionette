@@ -97,9 +97,17 @@ def test_a_key_in_wide_letters_is_not_in_the_index(tmp_path):
     assert key.encode() not in (tmp_path / "session_fts.sqlite").read_bytes()
 
 
+def test_a_password_in_wide_quotes_is_not_in_the_index(tmp_path):
+    text = "zebra PASSWORD=\uff02my secret phrase\uff02 ok"
+    index_session_transcript(str(tmp_path), "s", {
+        "history": [], "display": [{"type": "message", "role": "user", "text": text}], "job_ids": []})
+    (hit,) = search_sessions(str(tmp_path), "zebra")
+    assert "secret" not in hit["snippet"] and "phrase" not in hit["snippet"]
+
+
 def test_a_submitted_secret_in_wide_letters_is_not_in_the_index(tmp_path, monkeypatch):
     secret = "pw" + "".join(chr(ord(c) + 0xFEE0) for c in "ABzzzz1234")
-    monkeypatch.setattr("harness.session_fts.redact_api_secrets", lambda text: text.replace(secret, "[hidden]"))
+    monkeypatch.setattr("harness.session_fts.mask_secret_values", lambda text: text.replace(secret, "[hidden]"))
     index_session_transcript(str(tmp_path), "s", {
         "history": [], "display": [{"type": "message", "role": "user", "text": f"zebra {secret}"}], "job_ids": []})
     (hit,) = search_sessions(str(tmp_path), "zebra")
@@ -110,5 +118,5 @@ def test_a_latin_letter_with_no_case_uses_the_word_index():
     from harness.session_fts import _needs_scan
 
     assert not _needs_scan("\u0294a") and not _needs_scan("n\u00ba")
-    assert not _needs_scan("\u02bbokina")
+    assert not any(map(_needs_scan, ("\u02bbokina", "\u0561\u0559", "\u0431\ua66e")))
     assert all(map(_needs_scan, ("a\u65e5", "\u3005", "\u30fc", "\u0e46")))
