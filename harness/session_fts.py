@@ -37,7 +37,14 @@ _MAX_HEADLINE_CHARS = 300
 
 _SAFE_SID = re.compile(r"^[A-Za-z0-9_-]+$")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9_-]+$")
-_FTS_TOKEN = re.compile(r"[A-Za-z0-9_]+", re.UNICODE)
+_FTS_TOKEN = re.compile(r"\w+")
+# Scripts with no space between words (Thai to Khmer, Chinese, Japanese), and
+# Korean, where an ending joins its word. The index holds a whole run as one
+# word, so a part of it needs a text scan. Idea from DeepSeek harness (MIT).
+_UNSPACED = re.compile(
+    r"[\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3040-\u30ff\u3130-\u318f"
+    r"\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]"
+)
 
 _SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS session_chunks USING fts5(
@@ -533,13 +540,16 @@ def index_session_transcript(
         return False
 
 
+def _scan_parts(query: str) -> List[str]:
+    """The words of *query* that need a text scan (see ``_UNSPACED``)."""
+    return [t for t in _FTS_TOKEN.findall(query or "")[:32] if _UNSPACED.search(t)]
+
+
 def _fts_match_query(query: str) -> str:
-    """Build a safe FTS5 MATCH expression from free-text user input."""
-    tokens = _FTS_TOKEN.findall(query or "")
-    if not tokens:
-        return ""
+    """Build a safe FTS5 MATCH expression from the other words of *query*."""
+    tokens = [t for t in _FTS_TOKEN.findall(query or "")[:32] if not _UNSPACED.search(t)]
     # Quote each token so FTS5 operators in user input cannot alter the plan.
-    return " AND ".join('"' + t.replace('"', "") + '"' for t in tokens[:32])
+    return " AND ".join('"' + t + '"' for t in tokens)
 
 
 def _search_table(
@@ -547,34 +557,38 @@ def _search_table(
     table: str,
     text_col: str,
     match: str,
+    parts: List[str],
     fetch_limit: int,
 ) -> List[Tuple[str, str, float, str]]:
+    """Rows of *table* that satisfy *match* (words) and hold each of *parts*."""
     if not _table_exists(conn, table):
         return []
+    column = {"session_chunks": "chunk", "session_previews": "preview"}.get(table, "headline")
+    where = [f"{table} MATCH ?"] if match else []
+    where += [f"instr({column}, ?) > 0"] * len(parts)
+    if match:
+        shown, rank = f"snippet({table}, -1, '', '', '...', 32)", f"bm25({table})"
+    else:
+        shown, rank = f"substr({column}, max(1, instr({column}, ?) - 40), 160)", "0.0"
+    values: List[Any] = ([] if match else parts[:1]) + ([match] if match else []) + parts
     try:
         rows = conn.execute(
-            f"SELECT session_id,"
-            f" snippet({table}, 1, '', '', '...', 32) AS snip,"
-            f" bm25({table}) AS rank,"
-            f" '{text_col}' AS kind"
-            f" FROM {table}"
-            f" WHERE {table} MATCH ?"
-            f" ORDER BY rank"
-            f" LIMIT ?",
-            (match, fetch_limit),
+            f"SELECT session_id, {shown}, {rank} AS rank FROM {table}"
+            f" WHERE {' AND '.join(where)} ORDER BY rank LIMIT ?",
+            (*values, fetch_limit),
         ).fetchall()
     except Exception:
         return []
     out: List[Tuple[str, str, float, str]] = []
-    for session_id, snip, rank, kind in rows:
+    for session_id, snip, rank_value in rows:
         sid = str(session_id or "")
         if not sid:
             continue
         try:
-            rank_f = float(rank)
+            rank_f = float(rank_value)
         except (TypeError, ValueError):
             rank_f = 0.0
-        out.append((sid, (snip or "").strip(), rank_f, str(kind or text_col)))
+        out.append((sid, (snip or "").strip(), rank_f, text_col))
     return out
 
 
@@ -592,8 +606,8 @@ def search_sessions(
     q = (query or "").strip()
     if not state_dir or not q:
         return []
-    match = _fts_match_query(q)
-    if not match:
+    match, parts = _fts_match_query(q), _scan_parts(q)
+    if not match and not parts:
         return []
     try:
         cap = max(1, min(int(limit or _DEFAULT_LIMIT), _MAX_LIMIT))
@@ -603,9 +617,9 @@ def search_sessions(
 
     def search(conn: sqlite3.Connection) -> List[Tuple[str, str, float, str]]:
         return (
-            _search_table(conn, "session_chunks", "transcript", match, fetch_limit)
-            + _search_table(conn, "session_previews", "preview", match, fetch_limit)
-            + _search_table(conn, "artifact_headlines", "artifact", match, fetch_limit)
+            _search_table(conn, "session_chunks", "transcript", match, parts, fetch_limit)
+            + _search_table(conn, "session_previews", "preview", match, parts, fetch_limit)
+            + _search_table(conn, "artifact_headlines", "artifact", match, parts, fetch_limit)
         )
 
     merged_rows: List[Tuple[str, str, float, str]] = []
