@@ -1,7 +1,22 @@
 # Contributing to Marionette
 
-Welcome. This is the Marionette desktop app plus its research/eval rig. These are
-the conventions that keep the codebase coherent -- please follow them.
+This is the Marionette desktop app plus its research/eval rig.
+
+## How to help
+
+Please open an issue. I do not take pull requests from outside: I write and test
+each change myself. This is safer for the people who run this code.
+
+A good issue has:
+
+- What you did, what you expected, and what happened.
+- The version, the system, and the provider or model.
+- Steps or a small script that shows the fault, if you can.
+
+A patch or an idea for a fix in the issue is welcome, but it is not necessary.
+When I use it, I name you in the commit.
+
+The rest of this page is for work on the code itself, also in your own fork.
 
 ## Ground rules (non-negotiable)
 
