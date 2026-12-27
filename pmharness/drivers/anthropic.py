@@ -65,6 +65,7 @@ class _SignOfLife:
         self._last: float | None = None
         self._thinking = 0
         self._input = 0
+        self._block = None
 
     def thinking(self, delta: dict) -> None:
         tokens = delta.get("estimated_tokens")
@@ -72,10 +73,11 @@ class _SignOfLife:
             self._thinking += int(tokens)
         self._show("Thinking", self._thinking, "tokens")
 
-    def tool_input(self, piece: str) -> None:
+    def tool_input(self, block, piece: str) -> None:
+        if block != self._block:
+            # The time starts again with each call: a short input needs no line.
+            self._block, self._input, self._last = block, 0, time.monotonic()
         self._input += len(piece)
-        if self._last is None:
-            self._last = time.monotonic()  # A short input needs no line.
         self._show("Writing the tool input", self._input, "characters")
 
     def _show(self, what: str, count: int, unit: str) -> None:
@@ -948,7 +950,7 @@ class AnthropicDriver(CacheRefreshDriver):
                             if idx in tool_blocks:
                                 piece = delta.get("partial_json") or ""
                                 tool_blocks[idx]["args"] += piece
-                                life.tool_input(piece)
+                                life.tool_input(idx, piece)
 
                     elif etype == "message_delta":
                         usage = evt.get("usage") or {}

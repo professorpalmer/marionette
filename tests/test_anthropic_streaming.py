@@ -179,6 +179,10 @@ def test_a_long_tool_input_is_a_sign_of_life(monkeypatch):
     assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 3.0) == [
         "Writing the tool input, about 1,515 characters"]
     assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 0.1) == []
+    # A short input after a long thought needs no line.
+    short = [_delta(type="thinking_delta", thinking="", estimated_tokens=100), events[0],
+             _delta(type="input_json_delta", partial_json='{"a":1}'), events[-1]]
+    assert _run_with_clock(monkeypatch, _opus56(monkeypatch), short, 3.0) == ["Thinking, about 100 tokens"]
 
 
 def test_only_anthropic_and_the_silent_models_get_the_token_count_beta(monkeypatch):
