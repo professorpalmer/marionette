@@ -312,5 +312,5 @@ def test_a_long_history_is_not_a_missing_model():
 def test_a_refused_key_is_not_a_missing_model():
     text = _s()._humanize_pilot_error("HTTP 401: Invalid API key. The model does not exist")
     assert "isn't available" not in text
-    text = _s()._humanize_pilot_error("HTTP 401: You do not have access to this model")
+    text = _s()._humanize_pilot_error("HTTP 401: This key does not have access to model x")
     assert "isn't available" in text
