@@ -47,7 +47,14 @@ _REASONING_ANNOUNCES = re.compile(
 # as consent. Idea from Hermes Agent (MIT, Nous Research).
 _ANSWER = (
     r"(?:explicit |final |written )?(?:approval|permission|consent|confirmation|go[- ]ahead|sign[- ]?off"
-    r"|ok(?:ay)?|reply|response|answer|decision|input|choice|feedback|instructions?)\b"
+    r"|ok(?:ay)?|decision)\b"
+)
+# The user can also own these as a thing to work on ("validate your input"), so
+# they count only as something that the reply waits for.
+_WAITED_FOR = (
+    r"\b(?:need|want|require|get|have|await|awaiting|pending|for|on|upon|per|with|without|after|once|until|before) "
+    r"(?:your|the user['\u2019]s) (?:next |final |further )?"
+    r"(?:reply|response|answer|input|choice|feedback|instructions?)\b(?! \w*(?:file|field|form|text|string|data))"
 )
 _WAITS_ON_USER = re.compile(
     r"\?(?=[\s\"')*_\]]|$)"
@@ -56,6 +63,7 @@ _WAITS_ON_USER = re.compile(
     r"(?:want|like|agree|approve|confirm|prefer|say|reply|answer|give|need|are (?:ok|okay|happy|fine|good))"
     r"|\bif (?:yes|so|approved|confirmed|that(?:['\u2019]s| is| works| sounds| looks))\b"
     r"|\b(?:your|the user(?:['\u2019]s)?) " + _ANSWER
+    + "|" + _WAITED_FOR
     + r"|\b(?:need|want|ask|wait(?:ing)? (?:for|on)) (?:you|the user)\b"
     r"|\b(?:let me know|say the word|tell me (?:if|when|which|what|how))\b",
     re.IGNORECASE,

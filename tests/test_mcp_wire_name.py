@@ -8,11 +8,12 @@ client (MIT).
 """
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
 
-from harness.mcp_client import McpTool, mcp_wire_tool_name
+from harness.mcp_client import McpError, McpTool, mcp_wire_tool_name
 from harness.mcp_manager import McpManager
 from harness.pilot import _parse_mcp_wire_name, build_tools_schema
 
@@ -69,3 +70,27 @@ def test_a_call_on_the_wire_name_sends_the_listed_name(tmp_path, monkeypatch):
                if t["function"]["name"].startswith("mcp_")]
     mgr.call(_parse_mcp_wire_name(wire), {"q": "x"})
     assert client.names == ["files.read"]
+
+
+@pytest.mark.parametrize("allowed", [None, ["files.read"], ["other"]])
+def test_the_first_call_of_a_server_that_is_not_started_sends_the_listed_name(tmp_path, monkeypatch, allowed):
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
+    cfg = {"command": "x", **({"allowed_tools": allowed} if allowed else {})}
+    path = tmp_path / "mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"fs": cfg}}), encoding="utf-8")
+    mgr = McpManager(config_path=str(path))
+    client = _Client()
+    tool = McpTool(server="fs", name="files.read", description="", input_schema=GOOD)
+
+    def start(name):
+        mgr._clients[name] = client
+        mgr._tools[tool.qualified] = tool
+
+    monkeypatch.setattr(mgr, "ensure_server", start)
+    if allowed == ["other"]:
+        with pytest.raises(McpError, match="allowlist"):
+            mgr.call(tool.qualified, {"q": "x"})
+        assert client.names == []
+    else:
+        mgr.call(tool.qualified, {"q": "x"})
+        assert client.names == ["files.read"]

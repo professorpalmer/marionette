@@ -34,6 +34,8 @@ def test_answers_are_not_stalls(say):
     "Next, I will need your approval before I deploy.",
     "Should I delete the branch? If yes, I will now delete it.",
     "If you want, I will now push the tag.",
+    "I will now wait for your input.",
+    "Next, I need the user's answer.",
 ])
 def test_a_reply_that_waits_on_the_user_is_not_a_stall(say):
     assert not announces_next_action(say)
@@ -43,6 +45,8 @@ def test_a_reply_that_waits_on_the_user_is_not_a_stall(say):
 @pytest.mark.parametrize("say", [
     "I will now check the logs and wait for your decision.",
     "You asked for the tests. Let me now run them.",
+    "I will now validate your input.",
+    "Let me now read the user's instructions file.",
 ])
 def test_work_before_the_wait_is_still_announced(say):
     assert announces_next_action(say)

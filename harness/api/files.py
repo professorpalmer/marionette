@@ -217,11 +217,15 @@ _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 def _is_utf8(raw: bytes, *, cut: bool = False) -> bool:
     """Whether *raw* is UTF-8. A *cut* text can end inside a character."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
-        codecs.getincrementaldecoder("utf-8")().decode(raw, not cut)
+        decoder.decode(raw, not cut)
     except UnicodeDecodeError:
         return False
-    return True
+    # The decoder keeps the start of a surrogate for the next bytes, but no
+    # next byte can make it a character.
+    rest = decoder.getstate()[0]
+    return not (rest[:1] == b"\xed" and rest[1:2] > b"\x9f")
 
 
 def _keep_line_endings(old: str, new: str) -> str:

@@ -21,6 +21,7 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterable, List, Optional, Tuple
 
@@ -37,15 +38,6 @@ _MAX_HEADLINE_CHARS = 300
 
 _SAFE_SID = re.compile(r"^[A-Za-z0-9_-]+$")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9_-]+$")
-_FTS_TOKEN = re.compile(r"\w+")
-# Scripts with no space between words (Thai to Khmer, Chinese, Japanese), and
-# Korean, where an ending joins its word. The index holds a whole run as one
-# word, so a part of it needs a text scan. Idea from DeepSeek harness (MIT).
-_UNSPACED = re.compile(
-    r"[\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3040-\u30ff\u3130-\u318f"
-    r"\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003ffff]"
-)
-
 _SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS session_chunks USING fts5(
     session_id UNINDEXED,
@@ -540,16 +532,39 @@ def index_session_transcript(
         return False
 
 
+def _fold(text: str) -> str:
+    """One form for case, for half and full width, and for composed letters."""
+    whole = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return unicodedata.normalize("NFKC", whole)
+
+
+def _words(query: str) -> List[str]:
+    """The words of *query*. A vowel sign or a tone mark is part of its word."""
+    text = unicodedata.normalize("NFC", query or "")
+    kept = (c if c.isalnum() or c == "_" or unicodedata.category(c)[0] == "M" else " " for c in text)
+    return "".join(kept).split()[:32]
+
+
+def _needs_scan(word: str) -> bool:
+    """Whether *word* has a letter of a script with no case, written left to right.
+
+    Such scripts can put no space between words (Chinese, Japanese, Thai), join
+    an ending to its word (Korean), or have vowel signs at which the index cuts
+    a word (Hindi). The index then does not have the word, so it needs a text
+    scan. Idea from DeepSeek harness (MIT).
+    """
+    return any(unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L" for c in word)
+
+
 def _scan_parts(query: str) -> List[str]:
-    """The words of *query* that need a text scan (see ``_UNSPACED``)."""
-    return [t for t in _FTS_TOKEN.findall(query or "")[:32] if _UNSPACED.search(t)]
+    """The words of *query* that need a text scan, folded."""
+    return [_fold(word) for word in _words(query) if _needs_scan(word)]
 
 
 def _fts_match_query(query: str) -> str:
     """Build a safe FTS5 MATCH expression from the other words of *query*."""
-    tokens = [t for t in _FTS_TOKEN.findall(query or "")[:32] if not _UNSPACED.search(t)]
-    # Quote each token so FTS5 operators in user input cannot alter the plan.
-    return " AND ".join('"' + t + '"' for t in tokens)
+    # Quote each word so FTS5 operators in user input cannot alter the plan.
+    return " AND ".join('"' + word + '"' for word in _words(query) if not _needs_scan(word))
 
 
 def _search_table(
@@ -558,38 +573,47 @@ def _search_table(
     text_col: str,
     match: str,
     parts: List[str],
-    fetch_limit: int,
+    cap: int,
 ) -> List[Tuple[str, str, float, str]]:
-    """Rows of *table* that satisfy *match* (words) and hold each of *parts*."""
+    """The best row of up to *cap* sessions in *table*.
+
+    A row satisfies *match* (words) and holds each of *parts* (folded text).
+    """
     if not _table_exists(conn, table):
         return []
     column = {"session_chunks": "chunk", "session_previews": "preview"}.get(table, "headline")
     where = [f"{table} MATCH ?"] if match else []
-    where += [f"instr({column}, ?) > 0"] * len(parts)
-    if match:
-        shown, rank = f"snippet({table}, -1, '', '', '...', 32)", f"bm25({table})"
-    else:
-        shown, rank = f"substr({column}, max(1, instr({column}, ?) - 40), 160)", "0.0"
-    values: List[Any] = ([] if match else parts[:1]) + ([match] if match else []) + parts
+    where += [f"instr(fold({column}), ?) > 0"] * len(parts)
+    values: List[Any] = ([match] if match else []) + parts
+    rank = f"bm25({table})" if match else "0.0"
+    best: dict = {}
     try:
-        rows = conn.execute(
-            f"SELECT session_id, {shown}, {rank} AS rank FROM {table}"
-            f" WHERE {' AND '.join(where)} ORDER BY rank LIMIT ?",
-            (*values, fetch_limit),
-        ).fetchall()
+        conn.create_function("fold", 1, _fold)
+        # One long chat can have more matching rows than any limit here.
+        for rowid, sid, rank_value in conn.execute(
+            f"SELECT rowid, session_id, {rank} AS score FROM {table}"
+            f" WHERE {' AND '.join(where)} ORDER BY score",
+            values,
+        ):
+            if sid and sid not in best:
+                best[sid] = (rowid, float(rank_value or 0.0))
+                if len(best) >= cap:
+                    break
+        out: List[Tuple[str, str, float, str]] = []
+        for sid, (rowid, score) in best.items():
+            if match:
+                snip = conn.execute(
+                    f"SELECT snippet({table}, -1, '', '', '...', 32) FROM {table}"
+                    f" WHERE {table} MATCH ? AND rowid = ?", (match, rowid),
+                ).fetchone()[0]
+            else:
+                text = conn.execute(f"SELECT {column} FROM {table} WHERE rowid = ?", (rowid,)).fetchone()[0]
+                start = max(0, _fold(text).find(parts[0]) - 40)
+                snip = text[start:start + 160]
+            out.append((str(sid), (snip or "").strip(), score, text_col))
+        return out
     except Exception:
         return []
-    out: List[Tuple[str, str, float, str]] = []
-    for session_id, snip, rank_value in rows:
-        sid = str(session_id or "")
-        if not sid:
-            continue
-        try:
-            rank_f = float(rank_value)
-        except (TypeError, ValueError):
-            rank_f = 0.0
-        out.append((sid, (snip or "").strip(), rank_f, text_col))
-    return out
 
 
 def search_sessions(
@@ -613,13 +637,12 @@ def search_sessions(
         cap = max(1, min(int(limit or _DEFAULT_LIMIT), _MAX_LIMIT))
     except (TypeError, ValueError):
         cap = _DEFAULT_LIMIT
-    fetch_limit = cap * 8
 
     def search(conn: sqlite3.Connection) -> List[Tuple[str, str, float, str]]:
         return (
-            _search_table(conn, "session_chunks", "transcript", match, parts, fetch_limit)
-            + _search_table(conn, "session_previews", "preview", match, parts, fetch_limit)
-            + _search_table(conn, "artifact_headlines", "artifact", match, parts, fetch_limit)
+            _search_table(conn, "session_chunks", "transcript", match, parts, cap)
+            + _search_table(conn, "session_previews", "preview", match, parts, cap)
+            + _search_table(conn, "artifact_headlines", "artifact", match, parts, cap)
         )
 
     merged_rows: List[Tuple[str, str, float, str]] = []

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from . import seal
-from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError, reply_lost
+from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError, mcp_wire_tool_name, reply_lost
 from .mcp_http_client import HttpMcpClient
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
@@ -745,7 +745,7 @@ class McpManager:
         allowed = _allowed_tool_names(cfg)
         if allowed is None:
             return
-        if tool_name not in allowed:
+        if tool_name not in allowed and tool_name not in {mcp_wire_tool_name(server, n) for n in allowed}:
             raise McpError(
                 f"MCP tool '{server}.{tool_name}' is not on the server allowlist"
             )
@@ -842,6 +842,11 @@ class McpManager:
                     self._breaker_failure(server)
                     raise
                 client = self._clients.get(server)
+                if cached is None and qualified in self._tools:
+                    # The name in the call can be the wire form of the real name.
+                    cached = self._tools[qualified]
+                    tool_name = cached.name
+                    self._reject_if_disallowed(server, tool_name)
             if not client or not client.alive:
                 raise McpError(f"unknown MCP tool '{qualified}'")
             from .tool_discovery import coerce_mcp_arguments
