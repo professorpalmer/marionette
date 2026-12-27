@@ -88,6 +88,14 @@ def _redact_index_text(text: str) -> str:
     return str(redact_api_secrets(text) or "")
 
 
+def _nfkc(text: str) -> str:
+    """One form for half and full width and for composed letters.
+
+    The index gets its text in this form, and a query goes to the same form.
+    """
+    return unicodedata.normalize("NFKC", str(text or ""))
+
+
 def _normalize_index_text(text: str, cap: int) -> str:
     cleaned = " ".join(_redact_index_text(str(text or "")).split())
     if not cleaned:
@@ -338,7 +346,7 @@ def _replace_session_preview(conn: sqlite3.Connection, sid: str, preview: str) -
     if preview:
         conn.execute(
             "INSERT INTO session_previews(session_id, preview) VALUES (?, ?)",
-            (sid, preview),
+            (sid, _nfkc(preview)),
         )
 
 
@@ -357,7 +365,7 @@ def _replace_session_display_artifacts(
         conn.execute(
             "INSERT INTO artifact_headlines(session_id, job_id, artifact_id, headline)"
             " VALUES (?, ?, ?, ?)",
-            (sid, "", artifact_id, f"{art_type}: {headline}"),
+            (sid, "", artifact_id, _nfkc(f"{art_type}: {headline}")),
         )
 
 
@@ -448,7 +456,7 @@ def index_session_artifacts(
                 conn.execute(
                     "INSERT INTO artifact_headlines(session_id, job_id, artifact_id, headline)"
                     " VALUES (?, ?, ?, ?)",
-                    (sid, jid, aid, headline),
+                    (sid, jid, aid, _nfkc(headline)),
                 )
             conn.commit()
         return True
@@ -522,7 +530,7 @@ def index_session_transcript(
             for chunk in chunks:
                 conn.execute(
                     "INSERT INTO session_chunks(session_id, chunk) VALUES (?, ?)",
-                    (sid, chunk),
+                    (sid, _nfkc(chunk)),
                 )
             _replace_session_preview(conn, sid, preview)
             _replace_session_display_artifacts(conn, sid, transcript_or_messages)
@@ -533,16 +541,29 @@ def index_session_transcript(
 
 
 def _fold(text: str) -> str:
-    """One form for case, for half and full width, and for composed letters."""
-    whole = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    return unicodedata.normalize("NFKC", whole)
+    """One form for the case and the width of *text*."""
+    return _nfkc(_nfkc(text).casefold())
+
+
+def _around(text: str, part: str) -> str:
+    """The text around the first *part*, which is folded. A fold can change the length."""
+    at = max(0, _fold(text).find(part))
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high) // 2
+        if len(_fold(text[:middle])) < at:
+            low = middle + 1
+        else:
+            high = middle
+    start = max(0, low - 40)
+    return text[start:start + 160]
 
 
 def _words(query: str) -> List[str]:
     """The words of *query*. A vowel sign or a tone mark is part of its word."""
-    text = unicodedata.normalize("NFC", query or "")
-    kept = (c if c.isalnum() or c == "_" or unicodedata.category(c)[0] == "M" else " " for c in text)
-    return "".join(kept).split()[:32]
+    kept = (c if c.isalnum() or c == "_" or unicodedata.category(c)[0] == "M" else " " for c in _nfkc(query))
+    # A run with no letter and no digit is not in the index.
+    return [word for word in "".join(kept).split() if any(map(str.isalnum, word))][:32]
 
 
 def _needs_scan(word: str) -> bool:
@@ -608,8 +629,7 @@ def _search_table(
                 ).fetchone()[0]
             else:
                 text = conn.execute(f"SELECT {column} FROM {table} WHERE rowid = ?", (rowid,)).fetchone()[0]
-                start = max(0, _fold(text).find(parts[0]) - 40)
-                snip = text[start:start + 160]
+                snip = _around(text, parts[0])
             out.append((str(sid), (snip or "").strip(), score, text_col))
         return out
     except Exception:

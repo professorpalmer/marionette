@@ -17,6 +17,8 @@ CHATS = {
     "hangul_half": "\uffa1\uffa2\uffa3",
     "hi": "\u0928\u092e\u0938\u094d\u0924\u0947 \u0926\u0941\u0928\u093f\u092f\u093e",
     "th_parts": "\u0e2a\u0e27\u0e22 \u0e41\u0e25\u0e30 \u0e2a\u0e14\u0e43\u0e2a",
+    "wide": "\uff21\uff22\uff23 page",
+    "number": "page n\u00ba 7 of FTS5",
     "ar": "\u0645\u0631\u062d\u0628\u0627 \u0628\u0643",
 }
 
@@ -44,6 +46,12 @@ def state(tmp_path):
     ("hello\u65e5\u672c\u8a9e", "mixed"),
     ("\uff28ello\u65e5\u672c", "mixed"),
     ("\u31f1\u31f2", "ainu"),
+    ("abc", "wide"),
+    ("\uff21\uff22\uff23", "wide"),
+    ("\uff26\uff34\uff33\uff15", "number"),
+    ("n\u00ba", "number"),
+    ("deploy _ build", "en"),
+    ("deploy \u0301 build", "en"),
     ("\uffa1\uffa2", "hangul_half"),
     ("\u0928\u092e\u0938\u094d\u0924\u0947", "hi"),
     ("\u0645\u0631\u062d\u0628\u0627", "ar"),
@@ -67,3 +75,11 @@ def test_one_long_chat_does_not_hide_the_other_chats(tmp_path, word):
     hits = search_sessions(str(tmp_path), word, limit=5)
     assert {hit["session_id"] for hit in hits} == {"long", "b", "c"}
     assert all(word in hit["snippet"] for hit in hits)
+
+
+def test_the_shown_text_has_the_word_after_letters_that_fold_longer(tmp_path):
+    text = "\u00df" * 400 + " \u7f13\u5b58 " + "x" * 400
+    index_session_transcript(str(tmp_path), "s", {
+        "history": [], "display": [{"type": "message", "role": "user", "text": text}], "job_ids": []})
+    (hit,) = search_sessions(str(tmp_path), "\u7f13\u5b58")
+    assert "\u7f13\u5b58" in hit["snippet"]
