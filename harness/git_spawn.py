@@ -50,8 +50,11 @@ _GIT_EXTRA_ARGS = (
 
 # Content diffs also ignore a configured external diff program and textconv
 # drivers. Both run programs named in repo config, and their output is not a
-# patch that git apply or the diff view can read.
-GIT_DIFF_CONTENT_ARGS = ("--no-ext-diff", "--no-textconv")
+# patch that git apply or the diff view can read. The a/ and b/ prefixes are
+# fixed: with diff.noprefix in the user config, git apply looks for src/a.py
+# at a.py (idea from OpenCode 870f71a94d, MIT).
+GIT_DIFF_CONTENT_ARGS = (
+    "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def git_spawn_env(base: Optional[Mapping[str, str]] = None) -> dict:

@@ -36,8 +36,9 @@ const GIT_EXTRA_ARGS = [
 ];
 
 // Content diffs ignore a configured external diff and textconv drivers: both
-// run programs named in repo config (see harness/git_spawn.py).
-const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv"];
+// run programs named in repo config. The prefixes are fixed, whatever
+// diff.noprefix says (see harness/git_spawn.py).
+const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 function git(repo, args) {
   return new Promise((resolve) => {

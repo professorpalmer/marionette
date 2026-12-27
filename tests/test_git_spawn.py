@@ -1,6 +1,8 @@
 """Dest git spawn neutralization (env + -c flags)."""
 from __future__ import annotations
 
+import pytest
+
 from tests._isolation import isolated_patch
 from unittest.mock import MagicMock, patch
 
@@ -102,3 +104,45 @@ def test_the_electron_git_bridge_uses_the_same_git_flags():
     script = "process.stdout.write(JSON.stringify(require(%s).GIT_EXTRA_ARGS))" % json.dumps(str(bridge))
     out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == list(git_extra_args())
+
+
+def test_the_electron_git_bridge_uses_the_same_diff_flags():
+    from pathlib import Path
+
+    from harness.git_spawn import GIT_DIFF_CONTENT_ARGS
+
+    bridge = Path(__file__).resolve().parents[1] / "webapp" / "electron" / "git-bridge.cjs"
+    line = next(row for row in bridge.read_text(encoding="utf-8").splitlines()
+                if row.startswith("const GIT_DIFF_CONTENT_ARGS"))
+    assert [part for part in line.split('"') if part.startswith("--")] == list(GIT_DIFF_CONTENT_ARGS)
+
+
+@pytest.mark.parametrize("setting", ["diff.noprefix", "diff.mnemonicPrefix"])
+def test_a_worker_patch_applies_with_each_prefix_setting(tmp_path, monkeypatch, setting):
+    import subprocess
+
+    from harness.git_spawn import GIT_DIFF_CONTENT_ARGS
+
+    config = tmp_path / "gitconfig"
+    config.write_text("[diff]\n\t%s = true\n[user]\n\tname = T\n\temail = t@example.com\n"
+                      % setting.split(".")[1], encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+
+    def git(*args, **kwargs):
+        return subprocess.run(["git", "-C", str(repo), *git_extra_args(), *args],
+                              check=True, capture_output=True, **kwargs).stdout
+
+    git("init", "-q")
+    (repo / "src" / "a.py").write_bytes(b"old\n")
+    git("add", "src/a.py")
+    git("commit", "-qm", "first")
+    (repo / "src" / "a.py").write_bytes(b"new\n")
+    git("add", "src/a.py")
+    patch_text = git("diff", "--cached", *GIT_DIFF_CONTENT_ARGS, "--no-color", "HEAD", "--")
+    assert b"--- a/src/a.py" in patch_text
+    git("reset", "-q", "--hard")
+    git("apply", input=patch_text)
+    assert (repo / "src" / "a.py").read_bytes() == b"new\n"
