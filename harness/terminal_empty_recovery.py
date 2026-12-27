@@ -42,14 +42,54 @@ _REASONING_ANNOUNCES = re.compile(
     re.IGNORECASE,
 )
 
+# The next step belongs to the user: a question, a condition on the user, or a
+# request for an approval. The nudge is a user row, so the model could read it
+# as consent. Idea from Hermes Agent (MIT, Nous Research).
+_ANSWER = (
+    r"(?:explicit |final |written )?(?:approval|permission|consent|confirmation|go[- ]ahead|sign[- ]?off"
+    r"|ok(?:ay)?|decision)\b"
+)
+# The user can also own these as a thing to work on ("validate your input"), so
+# they count only as something that the reply waits for.
+_WAITED_FOR = (
+    r"\b(?:need|want|require|get|have|await|awaiting|pending|for|on|upon|per|with|without|after|once|until|before) "
+    r"(?:your|the user['\u2019]s) (?:next |final |further )?"
+    r"(?:reply|response|answer|input|choice|feedback|instructions?)\b(?! \w*(?:file|field|form|text|string|data))"
+)
+_WAITS_ON_USER = re.compile(
+    r"\?(?=[\s\"')*_\]]|$)"
+    r"|\b(?:once|after|when|as soon as|until|unless) (?:you|the user)\b"
+    r"|\bif (?:you|the user)(?:['\u2019]d)? (?:would )?"
+    r"(?:want|like|agree|approve|confirm|prefer|say|reply|answer|give|need|are (?:ok|okay|happy|fine|good))"
+    r"|\bif (?:yes|so|approved|confirmed|that(?:['\u2019]s| is| works| sounds| looks))\b"
+    r"|\b(?:your|the user(?:['\u2019]s)?) " + _ANSWER
+    + "|" + _WAITED_FOR
+    + r"|\b(?:need|want|ask|wait(?:ing)? (?:for|on)) (?:you|the user)\b"
+    r"|\b(?:let me know|say the word|tell me (?:if|when|which|what|how))\b",
+    re.IGNORECASE,
+)
+# Work that comes before the wait is still announced work.
+_WAIT_AFTER_WORK = re.compile(
+    r",? (?:and|then|and then) (?:wait|ask|report|check (?:in|back)|come back)\b[^.!?\n]*[.:\u2026]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def waits_on_user(text: str) -> bool:
+    """Whether the end of a reply leaves the next step to the user."""
+    return bool(_WAITS_ON_USER.search(_WAIT_AFTER_WORK.sub("", text)))
+
 
 def announces_next_action(say: str, promoted: str = "") -> bool:
     """Whether a reply with no tool call ends on a plan to act."""
     text = (say or "").strip()
+    if waits_on_user(text[-_STALL_REPLY_MAX_CHARS:]):
+        return False
     if text and len(text) <= _STALL_REPLY_MAX_CHARS and _SAY_ANNOUNCES.search(text[-160:]):
         return True
     thought = (promoted or "").strip()
-    return bool(thought and _REASONING_ANNOUNCES.search(thought[-240:]))
+    announced = _REASONING_ANNOUNCES.search(thought[-240:])
+    return bool(announced and not waits_on_user(announced.group(0)))
 
 
 def stall_nudge_due(session: Any, *, say: str, promoted: str = "") -> bool:

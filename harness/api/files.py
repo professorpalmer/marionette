@@ -8,7 +8,9 @@ and thin path delegates. Path containment and preview modes are unchanged.
 
 from __future__ import annotations
 
+import codecs
 import os
+import re
 import shutil
 import unicodedata
 import uuid
@@ -209,6 +211,50 @@ def _repo_or_error(svc: FileServices) -> tuple[str | None, tuple[int, dict] | No
 # POST mutators
 # ---------------------------------------------------------------------------
 
+NOT_UTF8 = "This file is not UTF-8 text, so a save here can lose characters."
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+def _is_utf8(raw: bytes, *, cut: bool = False) -> bool:
+    """Whether *raw* is UTF-8. A *cut* text can end inside a character."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        decoder.decode(raw, not cut)
+    except UnicodeDecodeError:
+        return False
+    # The decoder keeps the start of a surrogate for the next bytes, but no
+    # next byte can make it a character.
+    rest = decoder.getstate()[0]
+    return not (rest[:1] == b"\xed" and rest[1:2] > b"\x9f")
+
+
+def _keep_line_endings(old: str, new: str) -> str:
+    """*new* with the line endings of *old*, for an editor that joins with LF.
+
+    Lines before and after the edit keep their own ending. A changed line gets
+    the ending that most lines of the file have. A text that has a CR already
+    knows its endings. Idea from Hermes Agent (MIT, Nous Research).
+    """
+    if "\r" in new or "\r" not in old:
+        return new
+    olds, news = _LINE.findall(old), _LINE.findall(new)
+    ends = [line[len(line.rstrip("\r\n")):] for line in olds]
+    usual = max(("\r\n", "\n", "\r"), key=ends.count)
+
+    def same(a: str, b: str) -> bool:
+        return a.rstrip("\r\n") == b.rstrip("\n") and a.endswith(("\r", "\n")) == b.endswith("\n")
+
+    shortest = min(len(olds), len(news))
+    head = 0
+    while head < shortest and same(olds[head], news[head]):
+        head += 1
+    tail = 0
+    while tail < shortest - head and same(olds[-1 - tail], news[-1 - tail]):
+        tail += 1
+    middle = [line[:-1] + usual if line.endswith("\n") else line for line in news[head:len(news) - tail]]
+    return "".join(olds[:head] + middle + olds[len(olds) - tail:])
+
+
 def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
     """POST /api/file/write — atomic UTF-8 write under the open workspace."""
     repo, err = _repo_or_error(svc)
@@ -237,6 +283,12 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
             import sys
             print(f"Checkpoint error before write: {cp_err}", file=sys.stderr)
 
+        if os.path.isfile(target_path):
+            with open(target_path, "rb") as f:
+                old = f.read()
+            if not _is_utf8(old):
+                return 409, {"error": NOT_UTF8}
+            content = _keep_line_endings(old.decode("utf-8"), content)
         target_dir = os.path.dirname(target_path)
         os.makedirs(target_dir, exist_ok=True)
         # Not mkstemp: its mode 0600 would become the mode of the saved file.
@@ -742,13 +794,17 @@ def get_file_read(rel_path: str, svc: FileServices) -> tuple[int, dict]:
                 raw = f.read()
         # errors="ignore" drops a trailing partial multibyte sequence
         # when the byte cap splits a character; replace would inject U+FFFD.
-        content = raw.decode("utf-8", errors="ignore")
+        # A file in another encoding shows U+FFFD and opens read-only: a save
+        # would lose its characters.
+        not_utf8 = not _is_utf8(raw, cut=truncated)
+        content = raw.decode("utf-8", errors="replace" if not_utf8 else "ignore")
         return 200, {
             "ok": True,
             "path": rel_posix or rel_path,
             "content": content,
             "truncated": truncated,
-            **({"read_only": True} if read_only else {}),
+            **({"read_only": True} if read_only or not_utf8 else {}),
+            **({"read_only_reason": NOT_UTF8} if not_utf8 else {}),
         }
     except Exception as e:
         return 500, {"error": f"Failed to read file: {e}"}

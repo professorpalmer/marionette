@@ -4089,11 +4089,13 @@ def serve(host: str = "127.0.0.1", port: int = 8799, force: bool = False,
     port = srv.server_address[1]
 
     try:
+        from puppetmaster.proc_identity import own_identity
         os.makedirs(marker_dir, exist_ok=True)
         with open(marker_path, "w", encoding="utf-8", newline="\n") as f:
             json.dump({
                 "port": port,
                 "pid": os.getpid(),
+                "process_identity": own_identity(),
                 "at": int(time.time() * 1000)
             }, f)
     except Exception:

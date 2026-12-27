@@ -3676,6 +3676,7 @@ def dispatch_local_action(
     import os
 
     from .conversation import ConvEvent
+    from .mcp_manager import lost_reply_text
     from .mcp_result import mcp_result_parts
     from .vision import session_supports_native_images
     from .tool_dispatch import is_safe_path
@@ -4964,7 +4965,8 @@ def dispatch_local_action(
             text, images = mcp_result_parts(out)
         except Exception as e:
             yield ConvEvent("action_result", {"id": aid, "error": f"mcp: {e}"})
-            session._append_action_result(act, aid, f"(mcp {act.tool} failed: {e})", is_native)
+            session._append_action_result(
+                act, aid, f"(mcp {act.tool} failed: {e}){lost_reply_text(session._mcp, act.tool, e)}", is_native)
             return
         sees_images = bool(images) and session_supports_native_images(session)
         if images and not sees_images:

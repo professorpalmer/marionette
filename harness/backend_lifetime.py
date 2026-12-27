@@ -113,27 +113,40 @@ def _lock_state(fd):
         raise RuntimeError('Backend launch lease is unsupported on this platform')
 
 
+def _process_gone(pid: int, identity) -> bool:
+    """True when the process that wrote the marker ended. Raises OSError when that is not known."""
+    import errno
+    from puppetmaster.proc_identity import pid_reused
+    if pid_reused(pid, identity):
+        return True
+    # os.kill(pid, 0) is an existence probe on POSIX only. Never use it on Windows.
+    if os.name == 'nt':
+        from puppetmaster.win_process import pid_alive_windows
+        return not pid_alive_windows(pid)
+    try:
+        os.kill(pid, 0)
+    except OSError as exc:
+        if exc.errno != errno.ESRCH:
+            raise
+        return True
+    return False
+
+
 def _require_stale_marker(marker: Path):
     import errno
     import socket
     diagnostic = 'Backend owner is active or uncertain; stop/restart through its owner. State retained.'
+    # Windows tries a closed loopback port for about 2 s before it says "refused".
+    timeout = 5 if os.name == 'nt' else 1
     try:
         data = json.loads(marker.read_text())
         pid, port = data['pid'], data['port']
         if type(pid) is not int or pid <= 0 or type(port) is not int or not 0 < port < 65536:
             raise ValueError('invalid marker')
-        # os.kill(pid, 0) is an existence probe on POSIX only. Never use it on Windows.
-        if os.name != 'posix':
-            raise RuntimeError(diagnostic + ' Stale-marker recovery requires a POSIX ESRCH probe.')
-        try:
-            os.kill(pid, 0)
-        except OSError as exc:
-            if exc.errno != errno.ESRCH:
-                raise RuntimeError(diagnostic) from exc
-        else:
+        if not _process_gone(pid, data.get('process_identity')):
             raise RuntimeError(diagnostic)
         try:
-            with socket.create_connection(('127.0.0.1', port), timeout=1):
+            with socket.create_connection(('127.0.0.1', port), timeout=timeout):
                 pass
         except OSError as exc:
             if exc.errno == errno.ECONNREFUSED:
@@ -150,7 +163,7 @@ def exclusive_startup(state: Path, receipt: Path = None):
 
     Keep the lock inode. Direct server imports and network filesystems are not
     serialized. Receipt mode requires fresh evidence; normal mode may recover
-    an absent POSIX owner and refused loopback endpoint in the same state.
+    an absent owner and a refused loopback endpoint in the same state.
     """
     state = state.resolve()
     state.mkdir(parents=True, exist_ok=True)

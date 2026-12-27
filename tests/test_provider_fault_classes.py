@@ -28,6 +28,25 @@ def test_a_request_above_the_per_minute_limit_stays_a_context_overflow():
     assert classify(429, text) == ErrorClass.CONTEXT_OVERFLOW
 
 
+def test_too_many_tokens_per_minute_is_a_rate_limit():
+    assert classify(429, "Too many tokens processed per minute") == ErrorClass.RATE_LIMIT
+    assert classify(400, "Too many tokens in the prompt") == ErrorClass.CONTEXT_OVERFLOW
+
+
+@pytest.mark.parametrize("text", [
+    "Input too long: model context limit 1048576 tokens exceeded",
+    "This text request is too large for the model's configured input limit.",
+    "[400001] Input tokens (1185478) exceed the model context limit 1048576",
+])
+def test_an_opencode_go_overflow_text_is_a_context_overflow(text):
+    assert classify(400, text) == ErrorClass.CONTEXT_OVERFLOW
+
+
+@pytest.mark.parametrize("status", [402, 429])
+def test_an_empty_balance_is_a_quota(status):
+    assert classify(status, "Insufficient Balance") == ErrorClass.QUOTA
+
+
 @pytest.mark.parametrize(
     "text",
     [

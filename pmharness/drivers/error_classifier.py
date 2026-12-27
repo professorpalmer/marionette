@@ -48,6 +48,7 @@ _QUOTA_PATTERNS = [
     "credit balance is too low", "insufficient credit", "out of credits",
     "usage limit reached", "hit your usage limit", "plan limit",
     "billing hard limit", "check your plan and billing",
+    "insufficient balance",
 ] + _SPEND_LIMIT_PATTERNS
 
 
@@ -205,6 +206,12 @@ _CONTEXT_PATTERNS = [
     "prompt is too long", "input is too long",
     "exceeds the maximum context", "exceeded the context",
     "context_length_exceeded", "request too large",
+    # OpenCode Go 400: "Input too long: model context limit 1048576 tokens
+    # exceeded" and "This text request is too large for the model's configured
+    # input limit." (texts from Hermes Agent, MIT, Nous Research). TokenHub:
+    # "Input tokens (N) exceed the model context limit" (OpenCode, MIT).
+    "input too long: model context limit", "configured input limit",
+    "the model context limit",
 ]
 
 # A request over a provider cap on images or on body bytes. These come as a
@@ -338,7 +345,12 @@ def classify(http_status: Optional[int] = None, message: Optional[str] = None) -
 
     # Context-overflow can surface as a 400 OR (rarely) a 413; the body text is
     # the reliable signal, so check it before the generic 400=fatal rule.
-    throttled = any(p in msg for p in _THROTTLE_PATTERNS)
+    throttled = any(p in msg for p in _THROTTLE_PATTERNS) or (
+        # "Too many tokens processed per minute" is a rate, not a history that
+        # is too long. "Request too large ... per min" can never fit.
+        "too many tokens" in msg and "request too large" not in msg
+        and _SHORT_WINDOW.search(msg) is not None
+    )
     if not throttled and (
         any(p in msg for p in _CONTEXT_PATTERNS) or media_or_size_limit(msg)
     ):

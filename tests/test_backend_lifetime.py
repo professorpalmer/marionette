@@ -277,6 +277,34 @@ def test_recovery_requires_both_absent_pid_and_refused_endpoint(tmp_path, monkey
     assert (tmp_path / 'token').read_text() == 'original'
 
 
+def test_a_killed_backend_does_not_hold_the_next_start(tmp_path):
+    """A forced stop leaves the marker. Windows never accepted it as stale."""
+    import socket
+    import subprocess
+    import sys
+    from puppetmaster.proc_identity import process_identity
+    with socket.socket() as closed:
+        closed.bind(('127.0.0.1', 0))
+        port = closed.getsockname()[1]
+    owner = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)
+    try:
+        marker = {'pid': owner.pid, 'port': port, 'process_identity': process_identity(owner.pid)}
+        (tmp_path / 'backend.json').write_text(json.dumps(marker))
+        with pytest.raises(RuntimeError, match='State retained'):
+            with lifetime.exclusive_startup(tmp_path):
+                pytest.fail('a live owner lost its state')
+        # The pid belongs to a later process now.
+        (tmp_path / 'backend.json').write_text(json.dumps({**marker, 'process_identity': 'other'}))
+        with lifetime.exclusive_startup(tmp_path):
+            pass
+        (tmp_path / 'backend.json').write_text(json.dumps(marker))
+    finally:
+        owner.kill()
+        owner.communicate()
+    with lifetime.exclusive_startup(tmp_path):
+        pass
+
+
 @pytest.mark.parametrize('configured', [False, True])
 @pytest.mark.parametrize('durable_exists', [False, True])
 @pytest.mark.parametrize('explicit', [False, True])

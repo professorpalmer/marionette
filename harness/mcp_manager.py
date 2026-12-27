@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from . import seal
-from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError
+from .mcp_client import StdioMcpClient, McpTool, McpError, McpRemoteError, McpTimeoutError, mcp_wire_tool_name, reply_lost
 from .mcp_http_client import HttpMcpClient
 from .secure_files import keep_unreadable, restrict_to_owner
 from .diag import note as _diag
@@ -75,6 +75,23 @@ def _prepend_note(out: dict, note: str) -> dict:
     content = out.get("content")
     blocks = list(content) if isinstance(content, list) else []
     return {**out, "content": [{"type": "text", "text": note}, *blocks]}
+
+
+def lost_reply_text(manager: object, qualified: str, exc: BaseException) -> str:
+    """What the pilot must know when a sent call got no usable answer, or "".
+
+    A tool that the server names read-only is safe to call again. Idea from
+    Hermes Agent (MIT, Nous Research).
+    """
+    if not (isinstance(exc, TimeoutError) or getattr(exc, "outcome_unknown", False) is True):
+        return ""
+    tool = (getattr(manager, "_tools", None) or {}).get(qualified)
+    if getattr(tool, "read_only", False) is True:
+        return ""
+    return (
+        "\nThe call was sent, but no usable answer came back. The tool may have "
+        "done its work. Check the current state before you call it again."
+    )
 
 
 def _invocations_path() -> Path:
@@ -728,7 +745,7 @@ class McpManager:
         allowed = _allowed_tool_names(cfg)
         if allowed is None:
             return
-        if tool_name not in allowed:
+        if tool_name not in allowed and tool_name not in {mcp_wire_tool_name(server, n) for n in allowed}:
             raise McpError(
                 f"MCP tool '{server}.{tool_name}' is not on the server allowlist"
             )
@@ -825,6 +842,11 @@ class McpManager:
                     self._breaker_failure(server)
                     raise
                 client = self._clients.get(server)
+                if cached is None and qualified in self._tools:
+                    # The name in the call can be the wire form of the real name.
+                    cached = self._tools[qualified]
+                    tool_name = cached.name
+                    self._reject_if_disallowed(server, tool_name)
             if not client or not client.alive:
                 raise McpError(f"unknown MCP tool '{qualified}'")
             from .tool_discovery import coerce_mcp_arguments
@@ -845,10 +867,10 @@ class McpManager:
             except McpTimeoutError as exc:
                 self._breaker_failure(server)
                 if self._retire_if_stuck(server, client):
-                    raise McpTimeoutError(
+                    raise reply_lost("tools/call", McpTimeoutError(
                         f"{exc}. The server missed {RESTART_AFTER_TIMEOUTS} answers in a row, "
                         "so it was stopped. The next call starts it again."
-                    ) from exc
+                    )) from exc
                 raise
             except McpError:
                 self._breaker_failure(server)

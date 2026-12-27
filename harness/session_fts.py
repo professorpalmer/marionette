@@ -21,11 +21,13 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
 from typing import Any, Iterable, List, Optional, Tuple
 
 from harness import seal
 from harness.api.redaction import redact_api_secrets
+from harness.secret_vault import mask_secret_values
 
 DB_FILENAME = "session_fts.sqlite"
 _SCHEMA_VERSION = "2"
@@ -37,8 +39,6 @@ _MAX_HEADLINE_CHARS = 300
 
 _SAFE_SID = re.compile(r"^[A-Za-z0-9_-]+$")
 _SAFE_REF = re.compile(r"^[A-Za-z0-9_-]+$")
-_FTS_TOKEN = re.compile(r"[A-Za-z0-9_]+", re.UNICODE)
-
 _SCHEMA = """
 CREATE VIRTUAL TABLE IF NOT EXISTS session_chunks USING fts5(
     session_id UNINDEXED,
@@ -86,7 +86,17 @@ def _redact_index_text(text: str) -> str:
     """Bounded redaction before FTS indexing — not perfect secret detection."""
     if not text:
         return ""
-    return str(redact_api_secrets(text) or "")
+    # A submitted secret is known letter by letter. The patterns for the other
+    # secrets read the one form: a key in wide letters is a key.
+    return str(redact_api_secrets(_nfkc(mask_secret_values(text))) or "")
+
+
+def _nfkc(text: str) -> str:
+    """One form for half and full width and for composed letters.
+
+    The index gets its text in this form, and a query goes to the same form.
+    """
+    return unicodedata.normalize("NFKC", str(text or ""))
 
 
 def _normalize_index_text(text: str, cap: int) -> str:
@@ -533,13 +543,61 @@ def index_session_transcript(
         return False
 
 
+def _fold(text: str) -> str:
+    """One form for the case and the width of *text*. As in the index, a letter stays one letter."""
+    # The end of a word changes how ``lower`` writes a sigma.
+    return _nfkc(_nfkc(text).lower()).replace("\u03c2", "\u03c3")
+
+
+def _around(text: str, part: str) -> str:
+    """The text around the first *part*, which is folded. A fold can change the length."""
+    at = max(0, _fold(text).find(part))
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high) // 2
+        if len(_fold(text[:middle])) < at:
+            low = middle + 1
+        else:
+            high = middle
+    start = max(0, low - 40)
+    return text[start:start + 160]
+
+
+def _words(query: str) -> List[str]:
+    """The words of *query*. A vowel sign or a tone mark is part of its word."""
+    kept = (c if c.isalnum() or c == "_" or unicodedata.category(c)[0] == "M" else " " for c in _nfkc(query))
+    # A run with no letter and no digit is not in the index.
+    return [word for word in "".join(kept).split() if any(map(str.isalnum, word))][:32]
+
+
+# Scripts with case that have some letters with no case, by the start of the name.
+_CASED_SCRIPTS = ("LATIN", "GREEK", "CYRILLIC", "ARMENIAN", "WARANG CITI", "MODIFIER")
+
+
+def _needs_scan(word: str) -> bool:
+    """Whether *word* has a letter of a script with no case, written left to right.
+
+    Such scripts can put no space between words (Chinese, Japanese, Thai), join
+    an ending to its word (Korean), or have vowel signs at which the index cuts
+    a word (Hindi). The index then does not have the word, so it needs a text
+    scan. Idea from DeepSeek harness (MIT).
+    """
+    return any(
+        unicodedata.category(c) in ("Lo", "Lm") and unicodedata.bidirectional(c) == "L"
+        and not unicodedata.name(c, "").startswith(_CASED_SCRIPTS)
+        for c in _nfkc(word)
+    )
+
+
+def _scan_parts(query: str) -> List[str]:
+    """The words of *query* that need a text scan, folded."""
+    return [_fold(word) for word in _words(query) if _needs_scan(word)]
+
+
 def _fts_match_query(query: str) -> str:
-    """Build a safe FTS5 MATCH expression from free-text user input."""
-    tokens = _FTS_TOKEN.findall(query or "")
-    if not tokens:
-        return ""
-    # Quote each token so FTS5 operators in user input cannot alter the plan.
-    return " AND ".join('"' + t.replace('"', "") + '"' for t in tokens[:32])
+    """Build a safe FTS5 MATCH expression from the other words of *query*."""
+    # Quote each word so FTS5 operators in user input cannot alter the plan.
+    return " AND ".join('"' + word + '"' for word in _words(query) if not _needs_scan(word))
 
 
 def _search_table(
@@ -547,35 +605,47 @@ def _search_table(
     table: str,
     text_col: str,
     match: str,
-    fetch_limit: int,
+    parts: List[str],
+    cap: int,
 ) -> List[Tuple[str, str, float, str]]:
+    """The best row of up to *cap* sessions in *table*.
+
+    A row satisfies *match* (words) and holds each of *parts* (folded text).
+    """
     if not _table_exists(conn, table):
         return []
+    column = {"session_chunks": "chunk", "session_previews": "preview"}.get(table, "headline")
+    where = [f"{table} MATCH ?"] if match else []
+    where += [f"instr(fold({column}), ?) > 0"] * len(parts)
+    values: List[Any] = ([match] if match else []) + parts
+    rank = f"bm25({table})" if match else "0.0"
+    best: dict = {}
     try:
-        rows = conn.execute(
-            f"SELECT session_id,"
-            f" snippet({table}, 1, '', '', '...', 32) AS snip,"
-            f" bm25({table}) AS rank,"
-            f" '{text_col}' AS kind"
-            f" FROM {table}"
-            f" WHERE {table} MATCH ?"
-            f" ORDER BY rank"
-            f" LIMIT ?",
-            (match, fetch_limit),
-        ).fetchall()
+        conn.create_function("fold", 1, _fold)
+        # One long chat can have more matching rows than any limit here.
+        for rowid, sid, rank_value in conn.execute(
+            f"SELECT rowid, session_id, {rank} AS score FROM {table}"
+            f" WHERE {' AND '.join(where)} ORDER BY score",
+            values,
+        ):
+            if sid and sid not in best:
+                best[sid] = (rowid, float(rank_value or 0.0))
+                if len(best) >= cap:
+                    break
+        out: List[Tuple[str, str, float, str]] = []
+        for sid, (rowid, score) in best.items():
+            if match:
+                snip = conn.execute(
+                    f"SELECT snippet({table}, -1, '', '', '...', 32) FROM {table}"
+                    f" WHERE {table} MATCH ? AND rowid = ?", (match, rowid),
+                ).fetchone()[0]
+            else:
+                text = conn.execute(f"SELECT {column} FROM {table} WHERE rowid = ?", (rowid,)).fetchone()[0]
+                snip = _around(text, parts[0])
+            out.append((str(sid), (snip or "").strip(), score, text_col))
+        return out
     except Exception:
         return []
-    out: List[Tuple[str, str, float, str]] = []
-    for session_id, snip, rank, kind in rows:
-        sid = str(session_id or "")
-        if not sid:
-            continue
-        try:
-            rank_f = float(rank)
-        except (TypeError, ValueError):
-            rank_f = 0.0
-        out.append((sid, (snip or "").strip(), rank_f, str(kind or text_col)))
-    return out
 
 
 def search_sessions(
@@ -592,20 +662,19 @@ def search_sessions(
     q = (query or "").strip()
     if not state_dir or not q:
         return []
-    match = _fts_match_query(q)
-    if not match:
+    match, parts = _fts_match_query(q), _scan_parts(q)
+    if not match and not parts:
         return []
     try:
         cap = max(1, min(int(limit or _DEFAULT_LIMIT), _MAX_LIMIT))
     except (TypeError, ValueError):
         cap = _DEFAULT_LIMIT
-    fetch_limit = cap * 8
 
     def search(conn: sqlite3.Connection) -> List[Tuple[str, str, float, str]]:
         return (
-            _search_table(conn, "session_chunks", "transcript", match, fetch_limit)
-            + _search_table(conn, "session_previews", "preview", match, fetch_limit)
-            + _search_table(conn, "artifact_headlines", "artifact", match, fetch_limit)
+            _search_table(conn, "session_chunks", "transcript", match, parts, cap)
+            + _search_table(conn, "session_previews", "preview", match, parts, cap)
+            + _search_table(conn, "artifact_headlines", "artifact", match, parts, cap)
         )
 
     merged_rows: List[Tuple[str, str, float, str]] = []

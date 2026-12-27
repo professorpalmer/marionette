@@ -388,12 +388,14 @@ def mcp_tools_from_list_result(server: str, result: Any) -> List["McpTool"]:
             skipped.append(name)
             continue
         description = entry.get("description", "")
+        annotations = entry.get("annotations")
         out.append(
             McpTool(
                 server=server,
                 name=name,
                 description=description if isinstance(description, str) else "",
                 input_schema=schema,
+                read_only=isinstance(annotations, dict) and annotations.get("readOnlyHint") is True,
             )
         )
     if skipped:
