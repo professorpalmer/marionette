@@ -85,7 +85,8 @@ def _redact_index_text(text: str) -> str:
     """Bounded redaction before FTS indexing — not perfect secret detection."""
     if not text:
         return ""
-    return str(redact_api_secrets(text) or "")
+    # The one form first: a key in wide letters is a key.
+    return str(redact_api_secrets(_nfkc(text)) or "")
 
 
 def _nfkc(text: str) -> str:
@@ -346,7 +347,7 @@ def _replace_session_preview(conn: sqlite3.Connection, sid: str, preview: str) -
     if preview:
         conn.execute(
             "INSERT INTO session_previews(session_id, preview) VALUES (?, ?)",
-            (sid, _nfkc(preview)),
+            (sid, preview),
         )
 
 
@@ -365,7 +366,7 @@ def _replace_session_display_artifacts(
         conn.execute(
             "INSERT INTO artifact_headlines(session_id, job_id, artifact_id, headline)"
             " VALUES (?, ?, ?, ?)",
-            (sid, "", artifact_id, _nfkc(f"{art_type}: {headline}")),
+            (sid, "", artifact_id, f"{art_type}: {headline}"),
         )
 
 
@@ -456,7 +457,7 @@ def index_session_artifacts(
                 conn.execute(
                     "INSERT INTO artifact_headlines(session_id, job_id, artifact_id, headline)"
                     " VALUES (?, ?, ?, ?)",
-                    (sid, jid, aid, _nfkc(headline)),
+                    (sid, jid, aid, headline),
                 )
             conn.commit()
         return True
@@ -530,7 +531,7 @@ def index_session_transcript(
             for chunk in chunks:
                 conn.execute(
                     "INSERT INTO session_chunks(session_id, chunk) VALUES (?, ?)",
-                    (sid, _nfkc(chunk)),
+                    (sid, chunk),
                 )
             _replace_session_preview(conn, sid, preview)
             _replace_session_display_artifacts(conn, sid, transcript_or_messages)
@@ -542,7 +543,8 @@ def index_session_transcript(
 
 def _fold(text: str) -> str:
     """One form for the case and the width of *text*. As in the index, a letter stays one letter."""
-    return _nfkc(_nfkc(text).lower())
+    # The end of a word changes how ``lower`` writes a sigma.
+    return _nfkc(_nfkc(text).lower()).replace("\u03c2", "\u03c3")
 
 
 def _around(text: str, part: str) -> str:
@@ -574,7 +576,11 @@ def _needs_scan(word: str) -> bool:
     a word (Hindi). The index then does not have the word, so it needs a text
     scan. Idea from DeepSeek harness (MIT).
     """
-    return any(unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L" for c in _nfkc(word))
+    return any(
+        unicodedata.category(c) == "Lo" and unicodedata.bidirectional(c) == "L"
+        and not unicodedata.name(c, "").startswith("LATIN")
+        for c in _nfkc(word)
+    )
 
 
 def _scan_parts(query: str) -> List[str]:

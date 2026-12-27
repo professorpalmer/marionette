@@ -19,6 +19,7 @@ CHATS = {
     "th_parts": "\u0e2a\u0e27\u0e22 \u0e41\u0e25\u0e30 \u0e2a\u0e14\u0e43\u0e2a",
     "wide": "\uff21\uff22\uff23 page",
     "number": "page n\u00ba 7 of FTS5",
+    "sigma": "\u65e5\u0391\u03a3\u0391\u03a3 x",
     "ar": "\u0645\u0631\u062d\u0628\u0627 \u0628\u0643",
 }
 
@@ -46,6 +47,7 @@ def state(tmp_path):
     ("hello\u65e5\u672c\u8a9e", "mixed"),
     ("\uff28ello\u65e5\u672c", "mixed"),
     ("\u31f1\u31f2", "ainu"),
+    ("\u65e5\u0391\u03a3", "sigma"),
     ("abc", "wide"),
     ("\uff21\uff22\uff23", "wide"),
     ("\uff26\uff34\uff33\uff15", "number"),
@@ -83,3 +85,20 @@ def test_the_shown_text_has_the_word_after_letters_that_fold_longer(tmp_path):
         "history": [], "display": [{"type": "message", "role": "user", "text": text}], "job_ids": []})
     (hit,) = search_sessions(str(tmp_path), "\u7f13\u5b58")
     assert "\u7f13\u5b58" in hit["snippet"]
+
+
+def test_a_key_in_wide_letters_is_not_in_the_index(tmp_path):
+    key = "sk-abcdefghijklmnopqrstuvwxyz0123456789"
+    text = "zebra " + "".join(chr(ord(c) + 0xFEE0) for c in key)
+    index_session_transcript(str(tmp_path), "s", {
+        "history": [{"role": "user", "content": text}],
+        "display": [{"type": "message", "role": "user", "text": text}], "job_ids": []})
+    assert search_sessions(str(tmp_path), "zebra")
+    assert key.encode() not in (tmp_path / "session_fts.sqlite").read_bytes()
+
+
+def test_a_latin_letter_with_no_case_uses_the_word_index():
+    from harness.session_fts import _needs_scan
+
+    assert not _needs_scan("\u0294a") and not _needs_scan("n\u00ba")
+    assert _needs_scan("a\u65e5")
