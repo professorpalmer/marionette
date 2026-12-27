@@ -85,6 +85,8 @@ class McpTool:
     name: str
     description: str
     input_schema: dict = field(default_factory=dict)
+    # The server says that the tool changes nothing (annotations.readOnlyHint).
+    read_only: bool = False
 
     @property
     def wire_name(self) -> Optional[str]:
@@ -171,7 +173,16 @@ def _nothing() -> None:
 
 
 class McpError(RuntimeError):
-    pass
+    # True: the request went out and no usable answer came back, so the
+    # server may have done the work.
+    outcome_unknown = False
+
+
+def reply_lost(method: object, exc: McpError) -> McpError:
+    """Mark *exc* for a sent request. Only a tools/call can have done work."""
+    if method == "tools/call":
+        exc.outcome_unknown = True
+    return exc
 
 
 class McpRemoteError(McpError):
@@ -219,6 +230,24 @@ def _scrub_stderr(text: str, env: Dict[str, str]) -> str:
         if len(value) >= 6:
             text = text.replace(value, "REDACTED")
     return redact_secret_text(text)
+
+
+# Where the id of an oversized reply can stand. Our ids are integers. The id
+# counts only beside the outer brace, so an "id" in the payload never matches.
+_ID_WINDOW = 256
+_VERSION = r'"jsonrpc"\s*:\s*"2\.0"\s*'
+_HEAD_ID = re.compile(
+    r'\s*\{\s*(?:' + _VERSION + r',\s*)?"id"\s*:\s*(\d+)\s*,\s*(?:' + _VERSION + r',\s*)?"(?:result|error)"')
+_HEAD_BODY = re.compile(r'\s*\{\s*(?:' + _VERSION + r',\s*)?"(?:result|error)"')
+_TAIL_ID = re.compile(r',\s*(?:' + _VERSION + r',\s*)?"id"\s*:\s*(\d+)\s*(?:,\s*' + _VERSION + r')?\}\s*$')
+
+
+def _oversized_reply_id(head: str, tail: str) -> Optional[int]:
+    """The id of the call that a cut JSON-RPC reply answers, or None."""
+    match = _HEAD_ID.match(head)
+    if match is None and _HEAD_BODY.match(head):
+        match = _TAIL_ID.search(tail)
+    return int(match.group(1)) if match else None
 
 
 class StdioMcpClient:
@@ -399,7 +428,8 @@ class StdioMcpClient:
 
     @property
     def alive(self) -> bool:
-        return bool(self._proc and self._proc.poll() is None)
+        # With no reader, no call gets an answer: the manager must restart it.
+        return bool(self._proc and self._proc.poll() is None and self._reader_error is None)
 
     # ---- JSON-RPC -----------------------------------------------------------
     def _next_id(self) -> int:
@@ -418,19 +448,37 @@ class StdioMcpClient:
             self._send({"jsonrpc": "2.0", "method": method, "params": params})
 
     def _readline_bounded(self) -> Optional[str]:
-        """Read one stdout line, rejecting bodies larger than MCP_MAX_RESPONSE_BYTES."""
+        """Read one stdout line. An oversized line gives a small error reply for
+        the call that it answers, so the later replies on the pipe stay usable
+        (idea from Codex oversized_reply.rs, Apache-2.0).
+        """
         assert self._proc is not None and self._proc.stdout is not None
         # TextIO.readline(size) returns at most `size` characters; a full line
         # longer than the cap arrives without a trailing newline.
         line = self._proc.stdout.readline(MCP_MAX_RESPONSE_BYTES + 2)
         if line == "":
             return None
-        if len(line.rstrip("\n").encode("utf-8", "surrogatepass")) > MCP_MAX_RESPONSE_BYTES:
-            raise McpError(
-                f"MCP server '{self.name}': response exceeded "
-                f"{MCP_MAX_RESPONSE_BYTES} bytes"
-            )
-        return line
+        if len(line.rstrip("\n").encode("utf-8", "surrogatepass")) <= MCP_MAX_RESPONSE_BYTES:
+            return line
+        too_large = McpError(
+            f"MCP server '{self.name}': response exceeded "
+            f"{MCP_MAX_RESPONSE_BYTES} bytes. Ask for less output."
+        )
+        head, tail, size = line[:_ID_WINDOW], line[-_ID_WINDOW:], len(line)
+        while not tail.endswith("\n"):
+            chunk = self._proc.stdout.readline(1 << 20)
+            size += len(chunk)
+            if not chunk or size > MCP_MAX_RESPONSE_BYTES * 8:
+                raise too_large
+            tail = (tail + chunk)[-_ID_WINDOW:]
+        rid = _oversized_reply_id(head, tail)
+        if rid is None:
+            raise too_large
+        with self._lock:
+            waiter = self._pending.get(rid)
+        if waiter is not None:
+            waiter.put(too_large)
+        return "\n"
 
     def _fail_pending(self, exc: BaseException) -> None:
         self._reader_error = exc
@@ -559,7 +607,7 @@ class StdioMcpClient:
                 self._pending.pop(rid, None)
             # Tell the server to stop, so a slow call does not keep working.
             self._cancel_request(rid, method, f"timeout waiting for {method}")
-            raise McpTimeoutError(f"MCP server '{self.name}': timeout waiting for {method}")
+            raise reply_lost(method, McpTimeoutError(f"MCP server '{self.name}': timeout waiting for {method}"))
         finally:
             detach()
         with self._lock:
@@ -567,7 +615,8 @@ class StdioMcpClient:
         if msg is stopped:
             self._cancel_request(rid, method, STOPPED)
         if isinstance(msg, BaseException):
-            raise msg if isinstance(msg, McpError) else McpError(str(msg))
+            # One reader error goes to each waiter, so each call gets its own copy.
+            raise reply_lost(method, type(msg)(str(msg)) if isinstance(msg, McpError) else McpError(str(msg)))
         if msg.get("error") is not None:
             raise remote_error(method, msg["error"])
         result = msg.get("result")

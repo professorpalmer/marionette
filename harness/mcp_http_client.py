@@ -33,6 +33,7 @@ from .mcp_client import (
     MCP_MAX_RESPONSE_BYTES,
     STOPPED,
     ToolsRevision,
+    reply_lost,
     list_server_tools,
     remote_error,
 )
@@ -358,6 +359,7 @@ class HttpMcpClient:
 
     def _post(self, payload: dict, timeout: float) -> Optional[dict]:
         body = json.dumps(payload).encode()
+        method = payload.get("method")
         headers = {
             "Content-Type": "application/json",
             # streamable-http servers may reply as JSON or an SSE stream
@@ -365,7 +367,7 @@ class HttpMcpClient:
         }
         headers.update(self.headers)
         # initialize starts a session, so it never names one.
-        sent_session = None if payload.get("method") == "initialize" else self._session_id
+        sent_session = None if method == "initialize" else self._session_id
         if sent_session:
             headers["Mcp-Session-Id"] = sent_session
         req = urllib.request.Request(
@@ -380,19 +382,19 @@ class HttpMcpClient:
                 # Cap body size so a malicious MCP server cannot OOM the harness.
                 raw_bytes = r.read(MCP_MAX_RESPONSE_BYTES + 1)
                 if len(raw_bytes) > MCP_MAX_RESPONSE_BYTES:
-                    raise McpError(
+                    raise reply_lost(method, McpError(
                         f"MCP server '{self.name}': response exceeded "
                         f"{MCP_MAX_RESPONSE_BYTES} bytes"
-                    )
+                    ))
                 try:
                     raw = raw_bytes.decode()
                 except UnicodeDecodeError:
-                    raise McpError(f"MCP server '{self.name}': non-UTF-8 response")
+                    raise reply_lost(method, McpError(f"MCP server '{self.name}': non-UTF-8 response"))
                 ctype = r.headers.get("Content-Type", "")
         except McpError:
             raise
         except RequestAborted:
-            raise self._stopped() from None
+            raise reply_lost(method, self._stopped()) from None
         except urllib.error.HTTPError as e:
             # Application HTTP errors (4xx/5xx) do not clear liveness; the
             # server answered. Redirect/SSRF blocks also arrive as HTTPError.
@@ -402,7 +404,7 @@ class HttpMcpClient:
                 err_body = b""
             error = _body_error(err_body)
             if 400 <= e.code < 500 and error is not None and error.get("code") == _METHOD_NOT_FOUND:
-                raise remote_error(str(payload.get("method") or ""), error)
+                raise remote_error(str(method or ""), error)
             if sent_session and (e.code == 404 or (e.code == 400 and _session_gate_400(err_body))):
                 raise _SessionExpired(
                     f"MCP server '{self.name}' HTTP {e.code} (session expired)", sent_session)
@@ -415,8 +417,9 @@ class HttpMcpClient:
             err = McpError(f"MCP server '{self.name}' HTTP {e.code}{stated}")
             err.retry_after = wait
             # A 3xx here is a refused or unfollowed redirect: it fails the same way again.
-            raise _transient(err) if e.code >= 500 and e.code != 501 else err
+            raise _transient(reply_lost(method, err)) if e.code >= 500 and e.code != 501 else err
         except urllib.error.URLError as e:
+            # urllib gives URLError only for a request that it could not send.
             if is_aborted():
                 raise self._stopped() from None
             # Transport failure → not alive (do not keep sticky init).
@@ -424,15 +427,15 @@ class HttpMcpClient:
             raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
         except (TimeoutError, OSError, socket.timeout) as e:
             if is_aborted():
-                raise self._stopped() from None
+                raise reply_lost(method, self._stopped()) from None
             self._initialized = False
-            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e}"))
+            raise _transient(reply_lost(method, McpError(f"MCP server '{self.name}' unreachable: {e}")))
         except http.client.HTTPException as e:
             if is_aborted():
-                raise self._stopped() from None
+                raise reply_lost(method, self._stopped()) from None
             # A body cut short (IncompleteRead) is a transport failure too.
             self._initialized = False
-            raise _transient(McpError(f"MCP server '{self.name}' unreachable: {e!r}"))
+            raise _transient(reply_lost(method, McpError(f"MCP server '{self.name}' unreachable: {e!r}")))
         except ValueError as e:
             # A damaged proxy address, or a header that Python cannot send. Both
             # texts can hold a secret, so the first error is not chained.
@@ -454,10 +457,10 @@ class HttpMcpClient:
         try:
             msg = json.loads(raw)
         except (ValueError, RecursionError):  # RecursionError: a deeply nested body.
-            raise McpError(f"MCP server '{self.name}': non-JSON response")
+            raise reply_lost(method, McpError(f"MCP server '{self.name}': non-JSON response"))
         # Callers read the reply as one JSON-RPC object; a batch array is not one.
         if not isinstance(msg, dict):
-            raise McpError(f"MCP server '{self.name}': JSON response is not an object")
+            raise reply_lost(method, McpError(f"MCP server '{self.name}': JSON response is not an object"))
         return msg
 
     def _stopped(self) -> McpError:
@@ -508,7 +511,7 @@ class HttpMcpClient:
             self._renew_session(exc.session_id)
             msg = self._post(self._call(method, params), timeout)
         if msg is None:
-            raise McpError(f"MCP server '{self.name}': empty response to {method}")
+            raise reply_lost(method, McpError(f"MCP server '{self.name}': empty response to {method}"))
         if msg.get("error") is not None:
             raise remote_error(method, msg["error"])
         result = msg.get("result")
