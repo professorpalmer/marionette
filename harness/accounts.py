@@ -22,6 +22,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from pmharness.drivers import error_classifier
 from pmharness.drivers.http_pool import urlopen_once
 
 from . import credential_pool as cp
@@ -120,6 +121,11 @@ def _pool_entries(provider: str) -> List[cp.PooledCredential]:
     return out
 
 
+def account_name(provider) -> str:
+    """The name of a provider that a person knows."""
+    return _NAMES.get(provider.name) or getattr(provider, "display_name", "") or provider.name
+
+
 def _is_sign_in(entry: cp.PooledCredential) -> bool:
     return entry.auth_type == cp.AUTH_TYPE_OAUTH
 
@@ -138,7 +144,9 @@ def _row_from_pool(provider: str, entries: List[cp.PooledCredential]) -> Optiona
                           "Sign-in token without renewal. Sign in again when it expires.")
                 return "signed_in", _account_label(entry), detail
             return "api_key", _account_label(entry), "API key set."
-    entry = entries[0]
+    # A key that waits for a limit works again later. A refused key beside it
+    # must not ask for a new key.
+    entry = next((e for e in entries if cp.waiting_limit(e)), entries[0])
     account = _account_label(entry)
     if entry.last_status == cp.STATUS_DEAD or entry.last_error_code in (401, 403):
         if _is_sign_in(entry):
@@ -183,7 +191,7 @@ def account_row(provider) -> AccountRow:
     """The one row for a provider (a ``harness.providers.Provider``)."""
     name = provider.name
     methods = _METHODS.get(name, (_API_KEY,))
-    display = _NAMES.get(name) or getattr(provider, "display_name", "") or name
+    display = account_name(provider)
     state = account = detail = ""
     if provider._is_disconnected():
         state, detail = "off", "Turned off. The pilot does not use it."
@@ -240,6 +248,27 @@ def find_provider(name: str):
     for provider in _providers():
         if provider.name == name:
             return provider
+    return None
+
+
+def usage_limit_text(provider_name: str, message: str, since: Optional[float] = None) -> str:
+    """Pilot error text for a used-up plan, or '' when *message* names none."""
+    window = error_classifier.plan_window(message)
+    if window is None:
+        return ""
+    provider = find_provider(provider_name)
+    name = account_name(provider) if provider else "the provider"
+    return (f"pilot: {name} reached its {window + ' ' if window else ''}usage limit."
+            + error_classifier.retry_at_text(message, since)
+            + " To continue now, pick a model of another provider.")
+
+
+def waiting_limit(provider_name: str, model: str = "") -> Optional[Tuple[str, float]]:
+    """The limit that the first waiting key of this provider waits for."""
+    for entry in _pool_entries(provider_name):
+        found = cp.waiting_limit(entry, model or None)
+        if found:
+            return found
     return None
 
 

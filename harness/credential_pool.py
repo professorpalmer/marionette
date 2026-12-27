@@ -248,6 +248,27 @@ def is_plan_limit_message(message: str) -> bool:
     return is_quota_message(message)
 
 
+def waiting_limit(entry: PooledCredential, model: Optional[str] = None) -> Optional[tuple]:
+    """(failure text, time it came) of a key that waits for a limit now, or None.
+
+    A key that only rests for ``model`` has no stored text, so the text is made
+    from the end of its rest.
+    """
+    now = time.time()
+    text = entry.last_error_message or ""
+    if entry.last_status == STATUS_EXHAUSTED and (
+        entry.last_error_code in (402, 429) or is_plan_limit_message(text)
+    ):
+        since = float(entry.last_status_at or 0)
+        ttl = _exhausted_ttl(entry.last_error_code, entry.last_error_message, since or None)
+        if since and now - since < ttl:
+            return text, since
+    if entry.last_status != STATUS_DEAD and _model_cooling(entry, model, now):
+        left = float(entry.extra[MODEL_COOLDOWNS][model]) - now
+        return f"HTTP 429: too many requests, retry after {max(1, round(left))} seconds", now
+    return None
+
+
 def _fixed_order_pick(healthy: List[PooledCredential], strategy: str) -> Optional[PooledCredential]:
     """The entry the next request takes, or None when the strategy has no fixed order.
 

@@ -810,6 +810,7 @@ def _tag_pilot_for_metering(driver: Any, session: "ConversationalSession") -> No
 _QUOTED_MISSING_MODEL = re.compile(
     r"\bmodel\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?not\s+found"
 )
+_BAD_KEY = re.compile(r"\b(?:invalid|incorrect)[ _](?:x-)?api[ _-]?key|\bapi key not valid")
 _MISSING_TOOL = re.compile(
     r"\btool\s+(['\"`])[^'\"`\s]{1,200}\1\s+(?:was\s+|is\s+)?(?:not\s+found|does\s+not\s+exist)"
 )
@@ -4086,7 +4087,7 @@ class ConversationalSession(
         low = s.lower()
         model = getattr(self, "config", None) and getattr(self.config, "driver", "") or ""
         # Bound + redacted: never echo raw provider JSON / token-ish fragments.
-        tail = f" [provider said: {s[:160]}]"
+        tail = f" [provider said: {' '.join(s.split())[:160]}]"
         from harness.send_loop_phases import (
             STREAM_IDLE_STUCK_MESSAGE,
             STREAM_REPETITION_MESSAGE,
@@ -4146,10 +4147,13 @@ class ConversationalSession(
             or _QUOTED_MISSING_MODEL.search(low)
             or status == 404
         )
-        # A 429 is a rate limit and used-up credit is a quota: the classifier
-        # names them below. A missing tool is not a missing model.
-        if (names_model and status != 429 and not transient
-                and getattr(cls, "name", "") != "QUOTA" and not _MISSING_TOOL.search(low)):
+        # A 429 is a rate limit, used-up credit is a quota and a long history is
+        # an overflow: the classifier names them below. A missing tool is not a
+        # missing model, and a refused key is not one either.
+        bad_key = status == 401 and _BAD_KEY.search(low)
+        if (names_model and status != 429 and not transient and not bad_key
+                and getattr(cls, "name", "") not in ("QUOTA", "CONTEXT_OVERFLOW")
+                and not _MISSING_TOOL.search(low)):
             mtxt = f" '{model}'" if model else ""
             return (f"pilot: the selected model{mtxt} isn't available on your current "
                     f"API key or plan. Switch to a model your key includes (model "
@@ -4190,13 +4194,24 @@ class ConversationalSession(
             EC = _ec.ErrorClass
             if cls == EC.AUTH:
                 # No provider tail — AUTH bodies often echo key material.
-                from harness.accounts import auth_failure_text
-                return auth_failure_text(str(model).split(":", 1)[0])
+                from harness.accounts import auth_failure_text, usage_limit_text, waiting_limit
+                provider_name, _, model_id = str(model).partition(":")
+                # The pool tries its keys in order, and the last answer comes
+                # here. A good key that waits for a limit is the real cause.
+                held = waiting_limit(provider_name, model_id)
+                if held is None:
+                    return auth_failure_text(provider_name)
+                return (usage_limit_text(provider_name, *held)
+                        or self._humanize_pilot_error(f"HTTP 429: {held[0]}"))
             if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
                 return ("pilot: the gateway reports that this key reached its spend "
                         "limit or budget. Ask its administrator for more budget, or "
                         "switch to another provider/model." + tail)
             if cls == EC.QUOTA:
+                from harness.accounts import usage_limit_text
+                named = usage_limit_text(str(model).split(":", 1)[0], s)
+                if named:
+                    return named
                 return ("pilot: the provider reports insufficient credit/quota on this "
                         "key. Top up or switch to a provider/model with available "
                         "budget." + _ec.retry_at_text(s) + tail)
