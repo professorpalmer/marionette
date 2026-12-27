@@ -122,3 +122,91 @@ def test_chat_stream_handles_error_event(monkeypatch):
         resp = d.chat_stream([{"role": "user", "content": "hi"}])
     assert resp.error and "overloaded_error" in resp.error
     assert resp.meta["retry_attempts"] == 4
+
+
+def _opus56(monkeypatch, **kw):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-test")
+    return AnthropicDriver("anthropic:claude-opus-5-6", kw.pop("model", "claude-opus-5-6"), **kw)
+
+
+def _delta(**delta):
+    return "content_block_delta", {"type": "content_block_delta", "index": 0, "delta": delta}
+
+
+def _run_with_clock(monkeypatch, driver, events, step):
+    """The status lines of one reply whose events come ``step`` seconds apart."""
+    clock = [100.0]
+
+    class Slow(io.BytesIO):
+        def __next__(self):
+            line = super().__next__()
+            clock[0] += step if line.startswith(b"data:") else 0
+            return line
+
+    monkeypatch.setattr("pmharness.drivers.anthropic.time.monotonic", lambda: clock[0])
+    lines = []
+    with patch("urllib.request.urlopen", return_value=Slow(_sse(events).getvalue())):
+        resp = driver.chat_stream([{"role": "user", "content": "hi"}], on_wait_notice=lines.append)
+    assert resp.error is None
+    return lines
+
+
+def test_silent_thinking_shows_its_progress(monkeypatch):
+    events = [
+        ("message_start", {"type": "message_start", "message": {"usage": {}}}),
+        _delta(type="thinking_delta", thinking=""),
+        _delta(type="thinking_delta", thinking="", estimated_tokens=900),
+        _delta(type="thinking_delta", thinking="", estimated_tokens=None),
+        _delta(type="thinking_delta", thinking="", estimated_tokens=350),
+        _delta(type="thinking_delta", thinking="The summary."),
+        _delta(type="text_delta", text="Hi"),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}}),
+    ]
+    assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 3.0) == [
+        "Thinking", "Thinking, about 900 tokens", "Thinking, about 900 tokens", "Thinking, about 1,250 tokens"]
+    # Fast events do not fill the chat with lines.
+    assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 0.1) == ["Thinking"]
+
+
+def test_a_long_tool_input_is_a_sign_of_life(monkeypatch):
+    events = [
+        ("content_block_start", {"type": "content_block_start", "index": 0,
+                                 "content_block": {"type": "tool_use", "id": "t", "name": "write_file"}}),
+        _delta(type="input_json_delta", partial_json='{"content": "' + "a" * 1500),
+        _delta(type="input_json_delta", partial_json='"}'),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {}}),
+    ]
+    assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 3.0) == [
+        "Writing the tool input, about 1,515 characters"]
+    assert _run_with_clock(monkeypatch, _opus56(monkeypatch), events, 0.1) == []
+
+
+def test_only_anthropic_and_the_silent_models_get_the_token_count_beta(monkeypatch):
+    beta = "thinking-token-count-2026-05-13"
+    assert beta in _opus56(monkeypatch)._headers()["anthropic-beta"]
+    assert beta in _opus56(monkeypatch, model="claude-sonnet-5-6")._headers()["anthropic-beta"]
+    assert beta not in _opus56(monkeypatch, model="claude-opus-5-5")._headers().get("anthropic-beta", "")
+    assert beta not in _opus56(monkeypatch, base_url="https://relay.test/v1")._headers().get("anthropic-beta", "")
+    oauth = _opus56(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-oat01-test")
+    assert beta in oauth._headers()["anthropic-beta"]
+
+
+def test_a_refused_token_count_beta_is_left_out_of_the_next_request(monkeypatch):
+    import urllib.error
+
+    beta = "thinking-token-count-2026-05-13"
+    d = _opus56(monkeypatch)
+    sent = []
+
+    def urlopen(req, *a, **k):
+        sent.append({name.lower(): value for name, value in req.header_items()}.get("anthropic-beta", ""))
+        if beta in sent[-1]:
+            text = json.dumps({"error": {"message": f"Unexpected value(s) `{beta}` for the `anthropic-beta` header."}})
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(text.encode()))
+        return _sse([_delta(type="text_delta", text="Hi")])
+
+    with patch("urllib.request.urlopen", side_effect=urlopen):
+        assert d.chat_stream([{"role": "user", "content": "hi"}]).text == "Hi"
+        assert d.chat_stream([{"role": "user", "content": "hi"}]).text == "Hi"
+    assert [beta in b for b in sent] == [True, False, False]

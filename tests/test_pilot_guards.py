@@ -17,7 +17,6 @@ from harness.pilot_guards import (
     POST_IMPLEMENT_TOOL_ALLOWANCE_DEFAULT,
     SWARM_GATE_FULL_REDIRECT_CAP,
     SWARM_GATE_READ_ALLOWANCE,
-    TINY_WORKSPACE_TOOL_BUDGET_DEFAULT,
     TURN_TOOL_BUDGET_DEFAULT,
     TurnGuardState,
     apply_session_pending_swarm_mandate,
@@ -1926,36 +1925,29 @@ def test_tiny_workspace_classifier_counts_source_ignores_vendor(tmp_path):
     assert is_tiny_workspace(str(tmp_path)) is True
 
 
-def test_tiny_workspace_budget_tightens_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
+def test_a_small_or_empty_folder_keeps_the_normal_tool_budget(tmp_path, monkeypatch):
+    for name in ("HARNESS_PILOT_TOOL_BUDGET", "HARNESS_TURN_BUDGET", "HARNESS_TINY_WORKSPACE_TOOL_BUDGET"):
+        monkeypatch.delenv(name, raising=False)
+    for step in ("empty", "small"):
+        if step == "small":
+            (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
+        assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TURN_TOOL_BUDGET_DEFAULT
+        state = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
+        assert state.tiny_workspace is True
+        assert state.iteration_budget is not None
+        assert state.iteration_budget.cap == TURN_TOOL_BUDGET_DEFAULT
+
+
+def test_a_set_tiny_workspace_budget_only_tightens(tmp_path, monkeypatch):
     (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
-    (tmp_path / "b.js").write_text("b\n", encoding="utf-8")
-
-    assert turn_tool_budget_cap() == TURN_TOOL_BUDGET_DEFAULT
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-
-    state = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
-    assert state.tiny_workspace is True
-    assert state.iteration_budget is not None
-    assert state.iteration_budget.cap == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-
-
-def test_tiny_workspace_budget_only_tightens_explicit_ceiling(tmp_path, monkeypatch):
-    (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "8")
-    monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 8
-    assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == 8
-
-    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "20")
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-    assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == 20
-
     monkeypatch.setenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "10")
     assert tiny_workspace_tool_budget() == 10
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 10
+    for ceiling, cap in (("8", 8), ("20", 10), ("0", 0)):
+        monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", ceiling)
+        assert turn_tool_budget_cap(repo_path=str(tmp_path)) == cap
+        budget = new_turn_guard_state("polish", repo_path=str(tmp_path)).iteration_budget
+        assert (budget.cap if budget else 0) == cap
+        assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == int(ceiling)
 
 
 def test_large_workspace_keeps_default_budget(tmp_path, monkeypatch):
@@ -2213,17 +2205,17 @@ def test_post_implement_allowance_env_override(monkeypatch):
 
 
 def test_tiny_foreground_vs_nested_implement_budget(tmp_path, monkeypatch):
-    """Foreground tiny pilots tighten to 12; nested implement workers do not."""
+    """A set tiny budget tightens the foreground pilot, not a nested worker."""
     monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
     monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
+    monkeypatch.setenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "12")
     (tmp_path / "app.js").write_text("console.log(1);\n", encoding="utf-8")
 
     foreground = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
     assert foreground.tiny_workspace is True
     assert foreground.nested_implement is False
     assert foreground.iteration_budget is not None
-    assert foreground.iteration_budget.cap == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
+    assert foreground.iteration_budget.cap == 12
 
     nested = new_turn_guard_state(
         "IMPLEMENT TASK: polish app.js",
