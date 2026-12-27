@@ -646,3 +646,9 @@ def test_opencode_session_header_skipped_for_non_opencode_hosts():
         session_id="sess-x",
     )
     assert "x-opencode-session" not in headers
+
+
+@pytest.mark.parametrize("model", ["glm_5_3", "glm_5.3", "GLM_5_3"])
+def test_an_underscore_name_gets_the_reasoning_fields(model):
+    assert go.reasoning_body_extras(model, "max", go_relay=True) == {"reasoning_effort": "max"}
+    assert go.reasoning_body_extras(model.replace("3", "2"), "low") == {"reasoning_effort": "high"}

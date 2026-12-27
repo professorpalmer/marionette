@@ -189,6 +189,7 @@ def temperature_for_model(model: Optional[str], requested: float = 0.0):
 
 def _is_glm_5_3(bare: str) -> bool:
     """GLM-5.3 across the alias spellings config files carry."""
+    bare = bare.replace("_", "-")
     return any(token in bare for token in ("glm-5.3", "glm-5-3", "glm-5p3"))
 
 
@@ -196,6 +197,7 @@ def _is_glm_5_2(bare: str) -> bool:
     """GLM-5.2 across the alias spellings config files carry."""
     if _is_glm_5_3(bare):
         return False
+    bare = bare.replace("_", "-")
     return any(token in bare for token in ("glm-5.2", "glm-5-2", "glm-5p2"))
 
 
