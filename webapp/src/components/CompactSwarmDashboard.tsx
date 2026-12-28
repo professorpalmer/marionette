@@ -1,8 +1,9 @@
 import { CheckCircle2, Circle, Cpu, Loader2, XCircle } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { expertWorkerModel, isExpertEngineStamp, resolveExpertRouting, rosterRoleName, workerIsRouting } from '../lib/expertRoutingFacts';
+import { expertWorkerModel, isExpertEngineStamp, resolveExpertRouting, rosterWorkerName, workerIsRouting } from '../lib/expertRoutingFacts';
 import { expertTaskOutcome } from '../lib/expertOutcomeFacts';
 import type { ExpertArtifact, ExpertMetadata, ExpertTask } from '../lib/expertMetadata';
+import { displayModelId } from '../lib/modelIdentity';
 import { nativeActiveStatuses } from '../lib/localJobMetadata';
 import type { LocalRoute, LocalTask } from '../lib/localJobMetadata';
 import WorkerInstruction from './WorkerInstruction';
@@ -27,7 +28,8 @@ type WorkerFact = {
 function statusIcon(status: string) {
   if (/^(running|in_progress|started|stitching)$/i.test(status)) return <Loader2 size={12} className="semantic-activity-spinner swarm-worker-icon swarm-worker-icon-active" aria-hidden />;
   if (/^(complete|completed|done)$/i.test(status)) return <CheckCircle2 size={12} className="swarm-worker-icon swarm-worker-icon-good" aria-hidden />;
-  if (/^(failed|timeout|timed_out|truncated|interrupted|cancelled|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
+  if (/^(failed|stalled|timeout|timed_out|truncated|interrupted|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
+  if (/^cancelled$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon" aria-hidden />;
   return <Circle size={12} className="swarm-worker-icon" aria-hidden />;
 }
 
@@ -45,7 +47,7 @@ function newestEvidence(artifacts: ExpertArtifact[], taskId: string): ExpertArti
 
 function knownModel(value: string | null | undefined): string | null {
   const model = value?.trim() || null;
-  return model && !isExpertEngineStamp(model) ? model : null;
+  return model && !isExpertEngineStamp(model) ? displayModelId(model) : null;
 }
 
 function nativeFact(task: LocalTask, index: number, route?: LocalRoute, headerModel?: string): WorkerFact {
@@ -58,7 +60,7 @@ function nativeFact(task: LocalTask, index: number, route?: LocalRoute, headerMo
   return {
     key: `native:${task.task_id ?? index}`,
     taskId: task.task_id,
-    name: rosterRoleName(task.role, task.adapter),
+    name: rosterWorkerName(task.role, task.adapter, task.instruction),
     status: task.status || 'unknown',
     model,
     modelSource: realized ? 'recorded realized route' : assigned ? 'assigned task model' : routed ? 'recorded route forecast'
@@ -80,7 +82,7 @@ function expertFact(task: ExpertTask, status: string, expert: ExpertMetadata, ro
   return {
     key: `expert:${task.id}`,
     taskId: task.id,
-    name: rosterRoleName(task.role, task.adapter),
+    name: rosterWorkerName(task.role, task.adapter, task.instruction),
     status,
     model: model ?? (pending ? 'routing…' : null),
     modelSource: routed ? `recorded ${route?.created_by || 'route'}` : model ? 'assigned task model'
@@ -140,9 +142,10 @@ export default function CompactSwarmDashboard({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [instructionKey, setInstructionKey] = useState<string | null>(null);
   const selected = workers.find(worker => worker.key === selectedKey) ?? workers[0] ?? null;
-  const finished = workers.filter(worker => /^(complete|completed|done|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
+  const finished = workers.filter(worker => /^(complete|completed|done|partial|skipped|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
   const active = workers.filter(worker => nativeActiveStatuses.includes(worker.status)).length;
-  const failed = workers.filter(worker => /^(failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || worker.quality === 'degraded').length;
+  const failed = workers.filter(worker => /^(partial|failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || (worker.quality === 'degraded' && worker.status !== 'cancelled')).length;
+  const stopped = workers.filter(worker => worker.status === 'cancelled').length;
   const allWorkersKnown = workerCoverage === 'complete' && (!expert || expert.coverage.tasks === 'complete')
     && (workerCount == null || workerCount === workers.length);
   const totalWorkers = workerCount ?? (allWorkersKnown ? workers.length : null);
@@ -158,7 +161,7 @@ export default function CompactSwarmDashboard({
     <header className="swarm-overview-heading" title={title}>
       <h3>Worker orchestration</h3>
       <span className="swarm-overview-status" data-status={lifecycle}>{lifecycle || 'unknown'}</span>
-      <p className="swarm-overview-caption">{active} active{failed ? ` · ${failed} with issues` : ''} · {routed}/{workers.length} routes recorded</p>
+      <p className="swarm-overview-caption">{active} active{failed ? ` · ${failed} with issues` : ''}{stopped ? ` · ${stopped} stopped` : ''} · {routed}/{workers.length} routes recorded</p>
     </header>
     <div className="swarm-metric-strip" aria-label="Known swarm metrics">
       {metric('Workers', totalWorkers === null ? `${workers.length}+` : String(totalWorkers), allWorkersKnown ? 'All worker records loaded' : `${workers.length} worker records loaded; coverage incomplete`)}
@@ -177,9 +180,9 @@ export default function CompactSwarmDashboard({
           data-status={worker.status} className="swarm-worker-row" onClick={() => setSelectedKey(worker.key)}
           onKeyDown={event => { if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) { event.preventDefault(); setSelectedKey(worker.key); } }}>
           {statusIcon(worker.status)}
-          <span className="swarm-worker-name">{worker.name}</span>
+          <span className="swarm-worker-name" title={worker.name}>{worker.name}</span>
           <span className="swarm-worker-model" title={worker.modelKind && worker.model ? `Model: ${worker.model}` : worker.model ?? 'No model recorded'}><Cpu size={11} aria-hidden /><span>{worker.model ?? 'No model recorded'}</span><small>{worker.modelKind}</small></span>
-          <span className="swarm-worker-status">{worker.status}</span>
+          <span className="swarm-worker-status">{worker.status === 'cancelled' ? 'stopped' : worker.status}</span>
         </button>)}
       </div>
       {selected && <section className="swarm-worker-inspector" aria-label="Selected worker">

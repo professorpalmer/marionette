@@ -682,12 +682,14 @@ body.is-row-resizing iframe {
 .swarm-overview-caption { grid-column: 1 / -1; margin: 4px 0 0; color: theme('colors.faint'); font-size: theme('fontSize.ui-9'); line-height: 1.5; }
 .swarm-coverage-note { margin: 0; padding: 5px 10px; color: theme('colors.warn'); font-size: theme('fontSize.ui-9'); }
 .swarm-worker-progress { display: flex; gap: 3px; height: 4px; padding: 0 10px; margin: 8px 0; }
+.swarm-worker-progress:has(> :nth-child(40)) { gap: 0; }
 .swarm-worker-progress > span { flex: 1; min-width: 0; border-radius: 2px; background: theme('colors.edge2'); }
 .swarm-worker-progress > [data-status='running'], .swarm-worker-progress > [data-status='in_progress'] { background: theme('colors.accent'); }
 .swarm-worker-progress > [data-status='complete'], .swarm-worker-progress > [data-status='completed'] { background: theme('colors.good'); }
-.swarm-worker-progress > [data-status='failed'], .swarm-worker-progress > [data-quality='degraded'] { background: theme('colors.risk'); }
+.swarm-worker-progress > [data-status='failed'], .swarm-worker-progress > [data-quality='degraded']:not([data-status='cancelled']) { background: theme('colors.risk'); }
 .swarm-dashboard-body { min-width: 0; }
-.swarm-worker-roster { min-width: 0; }
+/* The selected worker is below the list, so a long list scrolls in its own box. */
+.swarm-worker-roster { min-width: 0; max-height: 22rem; overflow-y: auto; }
 .swarm-worker-row {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
@@ -724,7 +726,7 @@ body.is-row-resizing iframe {
 .swarm-worker-row[aria-pressed='true'] { box-shadow: inset 2px 0 var(--swarm-accent); }
 .swarm-worker-row[data-status='complete'] .swarm-worker-status { color: theme('colors.good'); border-color: color-mix(in srgb, theme('colors.good') 25%, transparent); }
 .swarm-worker-row[data-status='failed'] .swarm-worker-status { color: theme('colors.risk'); border-color: color-mix(in srgb, theme('colors.risk') 25%, transparent); }
-.swarm-worker-row[data-status='queued'] .swarm-worker-status { color: theme('colors.muted'); border-color: theme('colors.edge'); }
+.swarm-worker-row[data-status='queued'] .swarm-worker-status, .swarm-worker-row[data-status='cancelled'] .swarm-worker-status { color: theme('colors.muted'); border-color: theme('colors.edge'); }
 .swarm-detail-prose { margin: 8px 0 0; font-size: theme('fontSize.ui-11'); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .swarm-worker-inspector summary { cursor: pointer; }
 .swarm-evidence-preview summary { color: theme('colors.txt'); line-height: 1.5; }

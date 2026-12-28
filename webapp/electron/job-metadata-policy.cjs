@@ -2,7 +2,8 @@ const {parse} = require('node:url');
 
 const policies = new Map([
   ['GET /api/jobs/metadata', 64],
-  ['GET /api/jobs/metadata/detail', 96],
+  // Each worker of the job is in this reply (DETAIL_BYTES in harness/job_readmodel.py).
+  ['GET /api/jobs/metadata/detail', 16 * 1024],
   ['GET /api/jobs/metadata/local', 32],
   ['GET /api/jobs/metadata/local/detail', 32],
   ['GET /api/jobs/metadata/view', 16],

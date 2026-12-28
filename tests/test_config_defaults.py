@@ -40,7 +40,10 @@ def test_from_env_env_driver_overrides_file(monkeypatch, tmp_path):
 def test_from_env_max_workers_defaults_and_overrides(monkeypatch, tmp_path):
     monkeypatch.setenv("HARNESS_CONFIG", str(tmp_path / "absent.json"))
     monkeypatch.delenv("HARNESS_MAX_WORKERS", raising=False)
-    assert HarnessConfig.from_env().max_workers == 4
+    assert HarnessConfig.from_env().max_workers == 0
+
+    monkeypatch.setenv("HARNESS_MAX_WORKERS", "many")
+    assert HarnessConfig.from_env().max_workers == 0
 
     monkeypatch.setenv("HARNESS_MAX_WORKERS", "12")
     assert HarnessConfig.from_env().max_workers == 12

@@ -20,8 +20,6 @@ def runtime_available(store=None):
         'list_job_summaries', 'list_task_refs', 'get_task_by_id',
         'get_cancellation_receipt', 'request_cancellation'))
 
-MAX_BINDINGS = 200
-
 
 def parse_job_ref(value):
     from puppetmaster.contracts import JobRef
@@ -33,8 +31,8 @@ def parse_job_ref(value):
 
 def parse_bindings(value):
     from puppetmaster.contracts import TaskBinding
-    if not isinstance(value, list) or not 1 <= len(value) <= MAX_BINDINGS:
-        raise ValueError('provide 1..200 task bindings')
+    if not isinstance(value, list) or not value:
+        raise ValueError('provide at least one task binding')
     bindings = []
     for item in value:
         if not isinstance(item, dict) or set(item) != {'task_id', 'generation', 'lease_id', 'owner'}:
@@ -51,8 +49,11 @@ def parse_bindings(value):
 
 
 def task_page(store, ref):
-    # A writer's lock burst reads as read_snapshot_unavailable; retry it a
-    # bounded number of times like every other job read.
-    from ..job_readmodel import _read_page
+    from ..job_pages import read_lane
 
-    return _read_page(store.list_task_refs, ref, limit=MAX_BINDINGS, max_bytes=262144, max_scan=201)
+    return read_lane(store.list_task_refs, ref)
+
+
+def follow_workers(store):
+    """A worker that started or ended since the view was read stays selected."""
+    return {'follow': True} if 'follow' in signature(store.request_cancellation).parameters else {}

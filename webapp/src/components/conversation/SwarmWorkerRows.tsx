@@ -12,14 +12,15 @@ function statusTone(status: string): string {
 
 /**
  * One row per worker of a swarm: role, model, state, tokens, and the last
- * thing it did. A row opens the Swarm Tracker on that job.
+ * thing it did. A row opens the Swarm Tracker on that job. A large swarm scrolls
+ * in its own box, so it does not push the chat away.
  */
 export function SwarmWorkerRows({ swarmKey, running }: { swarmKey: string; running: boolean }) {
   const workers = useSwarmWorkers(swarmKey, running);
   const openSwarmJob = useOpenSwarmJob();
   if (!workers || workers.rows.length === 0) return null;
   return (
-    <ul className="ml-1 mt-0.5 mb-1 pl-3 border-l border-edge/50 space-y-px" data-testid="swarm-worker-rows">
+    <ul className="ml-1 mt-0.5 mb-1 pl-3 border-l border-edge/50 space-y-px max-h-60 overflow-y-auto" data-testid="swarm-worker-rows">
       {workers.rows.map((row) => (
         <li key={row.taskId}>
           <button

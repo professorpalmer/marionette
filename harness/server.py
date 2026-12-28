@@ -4091,13 +4091,14 @@ def serve(host: str = "127.0.0.1", port: int = 8799, force: bool = False,
     try:
         from puppetmaster.proc_identity import own_identity
         os.makedirs(marker_dir, exist_ok=True)
-        with open(marker_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump({
-                "port": port,
-                "pid": os.getpid(),
-                "process_identity": own_identity(),
-                "at": int(time.time() * 1000)
-            }, f)
+        from pathlib import Path
+        from .plugin_recovery import atomic_bytes
+        atomic_bytes(Path(marker_path), json.dumps({
+            "port": port,
+            "pid": os.getpid(),
+            "process_identity": own_identity(),
+            "at": int(time.time() * 1000)
+        }).encode("utf-8"))
     except Exception:
         pass
 

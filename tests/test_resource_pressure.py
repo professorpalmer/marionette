@@ -82,8 +82,8 @@ def test_thresholds_default_off():
 def test_config_max_workers_default_and_env(monkeypatch, tmp_path):
     monkeypatch.setenv("HARNESS_CONFIG", str(tmp_path / "absent.json"))
     monkeypatch.delenv("HARNESS_MAX_WORKERS", raising=False)
-    assert HarnessConfig().max_workers == 4
-    assert HarnessConfig.from_env().max_workers == 4
+    assert HarnessConfig().max_workers == 0  # no limit
+    assert HarnessConfig.from_env().max_workers == 0
 
     monkeypatch.setenv("HARNESS_MAX_WORKERS", "8")
     assert HarnessConfig.from_env().max_workers == 8
@@ -373,6 +373,7 @@ def test_hard_reject_does_not_touch_pool(monkeypatch: pytest.MonkeyPatch):
 
 def test_existing_swarm_capacity_still_applies(monkeypatch: pytest.MonkeyPatch):
     sess = _fresh_session(monkeypatch)
+    sess._swarm_capacity = 16  # A limit that the user set.
     fake_pool: _FakePool = sess._swarm_pool  # type: ignore[assignment]
     with sess._swarm_futures_lock:
         for _ in range(sess._swarm_capacity):
@@ -389,7 +390,7 @@ def test_session_uses_config_max_workers():
 
 
 def test_session_max_workers_fallback_without_attribute():
-    """Config-like test/extension objects without max_workers keep default 4."""
+    """Config-like test/extension objects without max_workers have no limit."""
 
     class _MinimalConfig:
         repo = ""
@@ -399,7 +400,7 @@ def test_session_max_workers_fallback_without_attribute():
         max_context_tokens = 96_000
 
     sess = ConversationalSession(_MinimalConfig())  # type: ignore[arg-type]
-    assert sess._swarm_capacity == 16
+    assert sess._swarm_capacity == 0
     sess._swarm_pool.shutdown(wait=False)
 
 

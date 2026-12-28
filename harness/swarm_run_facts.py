@@ -40,8 +40,14 @@ CLASSIFICATION_POLICY = "policy"
 
 # file/path.ext or file/path.ext:123 — the first one in an artifact is its
 # evidence locus, the thing a reader can open to check the claim.
+# The path of a web page is not a file of the project.
+_WEB_ADDRESS_RE = re.compile(r"\b(?!file:)[a-z][a-z0-9+.-]{0,30}://\S+", re.IGNORECASE)
+# file:///etc/a.conf names /etc/a.conf, and file:///C:/a.py names C:/a.py.
+_FILE_ADDRESS_RE = re.compile(r"\bfile:(?://(?:localhost(?=/))?)?(?:/(?=[a-z]:[/\\]))?", re.IGNORECASE)
 _LOCUS_RE = re.compile(
-    r"\b([\w./\\-]+\.[A-Za-z0-9]{1,6})(?::(\d+))?\b"
+    # The start of the path belongs to it: /etc/a.conf, ~/a.md, ../a.py, .github/a.yml, C:\a.py.
+    r"((?:(?<![\w./\\-])(?:(?:~|[A-Za-z]:)(?=[/\\]))?(?:\.{0,2}[/\\])*\.?|(?<![\w/\\])(?<!\w[.-]))"
+    r"\b[\w./\\-]+\.[A-Za-z0-9]{1,6})(?![/\\])(?::(\d+))?\b"
 )
 
 # Bare filenames and path segments we treat as checkable loci. Dotted symbols
@@ -202,7 +208,9 @@ def _is_file_path(path: str) -> bool:
     if not candidate:
         return False
     if "/" in candidate or "\\" in candidate:
-        return True
+        # 3/4.5 and v1/v2.0 are numbers: a name has a word before the dot or a letter after it.
+        stem, dot, ext = re.split(r"[/\\]", candidate)[-1].rpartition(".")
+        return not dot or ext[:1].isalpha() or bool(re.search(r"[A-Za-z]{2}", stem))
     if "." not in candidate:
         return False
     ext = candidate.rsplit(".", 1)[-1].casefold()
@@ -211,7 +219,7 @@ def _is_file_path(path: str) -> bool:
 
 def _extract_locus(text: str) -> str:
     """First concrete ``path[:line]`` in *text*, or empty when none qualify."""
-    for match in _LOCUS_RE.finditer(str(text or "")):
+    for match in _LOCUS_RE.finditer(_FILE_ADDRESS_RE.sub(" ", _WEB_ADDRESS_RE.sub(" ", str(text or "")))):
         path, line = match.group(1), match.group(2)
         if not _is_file_path(path):
             continue
@@ -350,22 +358,19 @@ def artifact_type_counts(artifacts: Sequence[Mapping[str, Any]]) -> dict[str, in
 
 
 def digest_line(artifact: Mapping[str, Any], job_id: str) -> str:
-    """One digest row that names the run, the locus, and the attribution."""
+    """One digest row with the locus. A row that is not of ``job_id`` says so."""
     kind = str(artifact.get("type") or "unknown").strip() or "unknown"
     headline = str(artifact.get("headline") or "").strip() or "(no headline)"
     locus = first_evidence_locus(artifact) or "none"
     ref_job = _parent_job_id(artifact)
     current = str(job_id or "").strip()
     if ref_job and ref_job == current:
-        provenance = "direct"
+        provenance = ""
     elif ref_job:
-        provenance = f"foreign:{ref_job}"
+        provenance = f", provenance=foreign:{ref_job}"
     else:
-        provenance = "unstamped"
-    return (
-        f"  - [{kind}] {headline} "
-        f"(job={current or 'unknown'}, locus={locus}, provenance={provenance})"
-    )
+        provenance = ", provenance=unstamped"
+    return f"  - [{kind}] {headline} (locus={locus}{provenance})"
 
 
 def _normalized_text(value: Any) -> str:
@@ -375,7 +380,7 @@ def _normalized_text(value: Any) -> str:
 _VERIFY_STATUSES = frozenset({"passed", "verified"})
 _FAIL_STATUSES = frozenset({"failed", "fail", "error", "blocked", "rejected"})
 _MAX_EVIDENCE_ENTRIES = 64
-_MAX_ARTIFACT_ROWS = 500
+_MAX_ARTIFACT_ROWS = 20_000
 
 
 def _criterion_text(value: Any) -> str:

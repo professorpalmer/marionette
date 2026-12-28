@@ -139,7 +139,12 @@ def _require_stale_marker(marker: Path):
     # Windows tries a closed loopback port for about 2 s before it says "refused".
     timeout = 5 if os.name == 'nt' else 1
     try:
-        data = json.loads(marker.read_text())
+        try:
+            data = json.loads(marker.read_bytes())
+        except ValueError:
+            # A write that did not end (power loss, full disk) names no owner. This launch
+            # holds the lock, so no other backend lives here, and the start writes a new one.
+            return
         pid, port = data['pid'], data['port']
         if type(pid) is not int or pid <= 0 or type(port) is not int or not 0 < port < 65536:
             raise ValueError('invalid marker')

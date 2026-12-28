@@ -2707,6 +2707,7 @@ class LocalJobsMixin:
         from puppetmaster.state import state_identity
         from puppetmaster.store_factory import create_store
         from .job_lifecycle import terminal_task_lifecycle
+        from .job_pages import read_lane
 
         with self._local_jobs_lock:
             candidates = [(jid, copy.deepcopy(job.get('canonical'))) for jid, job in self._local_jobs.items()
@@ -2728,7 +2729,7 @@ class LocalJobsMixin:
                     continue
                 lifecycle = row.status if row.status in ('complete', 'failed', 'cancelled', 'stalled') else None
                 if lifecycle is None and row.status != 'stitching':
-                    tasks = store.list_task_refs(ref, limit=200, max_scan=201, max_bytes=65536)
+                    tasks = read_lane(store.list_task_refs, ref)
                     current = store.list_job_summaries(job_ref=ref, limit=1, max_scan=2, max_bytes=8192)
                     if (tasks.outcome != 'complete' or len(tasks.items) != row.task_count
                             or current.outcome != 'complete' or len(current.items) != 1

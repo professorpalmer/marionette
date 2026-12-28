@@ -226,6 +226,10 @@ class DriverIntent:
     # Optional per-dispatch worker reasoning override. Empty means the harness
     # Settings blanket (factory medium). Not the chat-pilot picker.
     reasoning_effort: Optional[str] = None
+    # One worker for each task, in place of the roles. No upper limit.
+    tasks: Optional[list] = None
+    # The workers research on the public internet.
+    web: bool = False
     # Free-form, model-supplied; never trusted for control flow, kept for audit.
     raw: Optional[dict] = field(default=None, compare=False, repr=False)
 

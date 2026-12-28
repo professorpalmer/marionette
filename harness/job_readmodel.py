@@ -29,23 +29,9 @@ from .paths import same_workspace_path
 from .job_metadata_capability import ActiveContext, ViewChanged
 from . import job_expert
 from .job_expert_compaction import read_selected_compaction
+from .job_pages import MAX_ARTIFACT_ROWS, PAGE_BUDGET, read_lane, read_page as _read_page
 
-PAGE_BUDGET = dict(limit=50, max_scan=51, max_bytes=32768)
 EXACT_BUDGET = dict(limit=1, max_scan=2, max_bytes=8192)
-SNAPSHOT_RETRIES = 3
-
-
-def _read_page(method, *args, **kwargs):
-    """Live workers hold SQLite write locks for short bursts; the store reports that as
-    ``read_snapshot_unavailable`` with a retry hint. Honor it a bounded number of times so a
-    lock burst does not surface as an unavailable roster."""
-    page = method(*args, **kwargs)
-    for _ in range(SNAPSHOT_RETRIES - 1):
-        if page.outcome != 'unavailable' or getattr(page, 'reason', None) != 'read_snapshot_unavailable':
-            break
-        time.sleep(min(max(getattr(page, 'retry_after_ms', None) or 100, 20), 250) / 1000)
-        page = method(*args, **kwargs)
-    return page
 HISTORY_BUDGET = dict(limit=20, max_scan=21, max_bytes=8192)
 HISTORY_LANES = {
     'attempts': 'list_attempt_refs', 'runs': 'list_run_refs',
@@ -56,6 +42,30 @@ RUNNING = frozenset(('queued', 'running', 'stitching', 'in_progress', 'pending',
 PM_STATUSES = RUNNING | frozenset(('complete', 'failed', 'stalled', 'cancelled'))
 ATTENTION = frozenset(('failed', 'stalled'))
 MEMBERSHIP_IDS = 200
+# The selected detail names each worker of the job. These bounds keep a job with a
+# very large record list from an endless reply, they do not limit a swarm.
+DETAIL_BYTES = 16 * 1024 * 1024
+EXPERT_BYTES = 49152
+EXPERT_BYTES_FOR_EACH_WORKER = 4096
+
+
+def _read_selected(store, job_ref, lane, cursor):
+    """One page after a cursor, or the whole lane when there is no cursor."""
+    method = store.list_task_refs if lane == 'tasks' else store.list_artifact_refs
+    if cursor:
+        return _read_page(method, job_ref, cursor=cursor, **PAGE_BUDGET)
+    return read_lane(method, job_ref, most=MAX_ARTIFACT_ROWS if lane == 'artifacts' else None)
+
+
+def _selected_pages(store, job_ref, cursors):
+    """Both lanes at the revision of the tasks. A live swarm writes between the two reads:
+    what landed after the first one belongs to the next view."""
+    tasks = _read_selected(store, job_ref, 'tasks', cursors['tasks'])
+    artifacts = _read_selected(store, job_ref, 'artifacts', cursors['artifacts'])
+    if artifacts.revision > tasks.revision and {tasks.outcome, artifacts.outcome} <= {'complete', 'partial'}:
+        artifacts = replace(artifacts, revision=tasks.revision,
+                            items=tuple(item for item in artifacts.items if item.revision <= tasks.revision))
+    return dict(tasks=tasks, artifacts=artifacts)
 
 
 class InvalidReadRequest(ValueError):
@@ -585,16 +595,8 @@ class MetadataReader:
             return result
         result.update(lifecycle=row.status, display=self._display(row),
                       task_count=row.task_count, artifact_count=row.artifact_count)
-        # Task and artifact lanes are separate bounded reads; a write landing between
-        # them skews their revisions. Re-read a bounded number of times for a matched pair.
-        selected_pages = {}
-        for _ in range(3):
-            selected_pages = {}
-            for lane, method in (('tasks', store.list_task_refs), ('artifacts', store.list_artifact_refs)):
-                self.check(ctx)
-                selected_pages[lane] = _read_page(method, selection.job_ref, cursor=cursors[lane], **PAGE_BUDGET)
-            if selected_pages['tasks'].revision == selected_pages['artifacts'].revision:
-                break
+        self.check(ctx)
+        selected_pages = _selected_pages(store, selection.job_ref, cursors)
         for lane, page in selected_pages.items():
             rows = []
             for item in page.items:
@@ -623,6 +625,11 @@ class MetadataReader:
             result['expert'] = job_expert.unavailable('lane_revision_skew')
         else:
             result['expert'] = self._expert(store, row, selection, selected_pages, cursors)
+            # Puppetmaster stores a worker that the user stopped as a failed task.
+            stopped = {a['task_id'] for a in result['expert'].get('artifacts', ()) if a['failure'] == 'cancelled'}
+            for task in result['tasks']['rows']:
+                if task['status'] == 'failed' and task['id'] in stopped:
+                    task['status'] = 'cancelled'
         # Separate bounded reads are not a transaction. Never return lanes from a
         # selection that lost ownership or identity while they were being read. A live
         # job's summary revision advances under every worker write; that is the same
@@ -638,7 +645,7 @@ class MetadataReader:
                 and len(selected_pages['tasks'].items) == row.task_count):
             from .job_lifecycle import terminal_task_lifecycle
 
-            terminal = terminal_task_lifecycle(item.status for item in selected_pages['tasks'].items)
+            terminal = terminal_task_lifecycle(task['status'] for task in result['tasks']['rows'])
             if terminal:
                 result['lifecycle'] = terminal
         if not reason and current.revision != row.revision:
@@ -651,9 +658,9 @@ class MetadataReader:
                           cost=dict(kind='unavailable', reason='selection_changed'),
                           missing=['selection_changed', 'history', 'cost'],
                           expert=job_expert.unavailable('selection_changed'))
-        if _size(result) > 98304:
+        if _size(result) > DETAIL_BYTES:
             result['expert'] = job_expert.unavailable('response_budget')
-        if _size(result) > 98304:
+        if _size(result) > DETAIL_BYTES:
             result.update(tasks=dict(page=_page(), rows=[]), artifacts=dict(page=_page(), rows=[]),
                           history=dict(kind='unavailable', reason='response_budget'),
                           cost=dict(kind='unavailable', reason='response_budget'))
@@ -673,11 +680,7 @@ class MetadataReader:
         if job.id != row.job_ref.job_id or str(job.status) != row.status:
             return None
         cursors = dict(tasks=None, artifacts=None)
-        for _ in range(3):
-            pages = {lane: _read_page(method, selection.job_ref, cursor=None, **PAGE_BUDGET)
-                     for lane, method in (('tasks', store.list_task_refs), ('artifacts', store.list_artifact_refs))}
-            if pages['tasks'].revision == pages['artifacts'].revision:
-                break
+        pages = _selected_pages(store, selection.job_ref, cursors)
         if pages['tasks'].revision != pages['artifacts'].revision:
             header = job_expert.summary_header(job, job_expert.unavailable('lane_revision_skew'))
         else:
@@ -695,7 +698,7 @@ class MetadataReader:
             return job_expert.unavailable('legacy_ref')
         if pages['tasks'].revision != pages['artifacts'].revision:
             return job_expert.unavailable('lane_revision_skew')
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + min(2 + 0.02 * len(pages['tasks'].items), 8)
         _, current, reason = self._selected(selection, pin=pin)
         if reason or current.job_ref != row.job_ref:
             return job_expert.unavailable('selection_changed')
@@ -705,13 +708,20 @@ class MetadataReader:
         tasks = []
         coverage = {lane: 'complete' if page.outcome == 'complete' and cursors[lane] is None else 'partial'
                     for lane, page in pages.items()}
-        for ref in pages['tasks'].items:
+        # The workers of a live job write all the time, so a body can be newer than its
+        # reference. That is no other selection. A job at rest must match exactly.
+        live = str(job.status) in RUNNING
+        refs = pages['tasks'].items
+        # One read for each worker is slow for a large swarm.
+        many = {task.id: task for task in store.list_tasks(job.id)} if len(refs) > 20 else {}
+        for ref in refs:
             self.check(selection.context)
             if time.monotonic() >= deadline:
                 coverage['tasks'] = 'partial'
                 break
-            task = store.get_task_by_id(ref.id)
-            if not job_expert.task_matches(task, ref, job.id):
+            task = many.get(ref.id) or store.get_task_by_id(ref.id)
+            if task.id != ref.id or task.job_id != job.id or not (
+                    live and ref.binding is not None or job_expert.task_matches(task, ref, job.id)):
                 return job_expert.unavailable('task_changed')
             if task.payload.get('session_id') not in (None, row.session_id):
                 return job_expert.unavailable('task_scope_changed')
@@ -726,6 +736,9 @@ class MetadataReader:
                 if (artifact is None or artifact.job_id != job.id or artifact.id != ref.id
                         or artifact.sha256 != ref.sha256 or artifact.task_id != ref.task_id
                         or str(artifact.type) != ref.artifact_type):
+                    if live and artifact is not None and artifact.job_id == job.id:
+                        coverage['artifacts'] = 'partial'
+                        continue
                     return job_expert.unavailable('artifact_changed')
                 if artifact.task_id:
                     task = by_id.get(artifact.task_id)
@@ -745,13 +758,11 @@ class MetadataReader:
         if known is not None and job.session_id and created_at and time.monotonic() < deadline:
             compaction = read_selected_compaction(known.root, session_id=job.session_id, job_id=job.id,
                 created_at=datetime.fromisoformat(created_at.replace('Z', '+00:00')).timestamp())
-        # Re-read the identical finite reference pages. A row hydrated above that was revised
-        # meanwhile would publish stale content, so that still invalidates the projection.
-        # Rows appended by a live job (a task bound, an artifact landed) leave this projection
-        # one step behind: report partial coverage rather than no roster. The page revision
+        # A job at rest gives the same references again. A row that was revised meanwhile
+        # would publish stale content, so that invalidates the projection. The page revision
         # alone advances under every store write and is not a change to the selection.
-        for lane, method in (('tasks', store.list_task_refs), ('artifacts', store.list_artifact_refs)):
-            current = _read_page(method, selection.job_ref, cursor=cursors[lane], **PAGE_BUDGET)
+        for lane in () if live else ('tasks', 'artifacts'):
+            current = _read_selected(store, selection.job_ref, lane, cursors[lane])
             hydrated = tuple(pages[lane].items)
             if current.outcome != pages[lane].outcome or tuple(current.items[:len(hydrated)]) != hydrated:
                 return job_expert.unavailable('selection_changed')
@@ -764,33 +775,10 @@ class MetadataReader:
         projected = job_expert.project(job, tasks, artifacts, coverage, registry=self._registry, compaction=compaction)
         if for_header:
             return projected
-        # Preserve useful rows while refusing to turn a capped response into a
-        # complete verification verdict. No extra pages or body scans are started.
-        while _size(projected) > 49152 and (projected['tasks'] or projected['artifacts']):
-            lane = 'artifacts' if projected['artifacts'] else 'tasks'
-            omitted = projected[lane].pop()
-            if lane == 'tasks':
-                projected['economics']['tasks'].pop(omitted['id'], None)
-                header = projected['economics']['header']
-                remaining = len(projected['tasks'])
-                header['selected_workers'] = remaining
-                header['completed_workers'] = min(header.get('completed_workers', 0), remaining)
-                header['usage']['selected_workers'] = remaining
-                header['usage']['tokens_known_workers'] = min(header['usage']['tokens_known_workers'], remaining)
-                header['usage']['cost_known_workers'] = min(header['usage']['cost_known_workers'], remaining)
-                if header['cost'].get('plan_workers') is not None:
-                    header['cost']['plan_workers'] = min(header['cost']['plan_workers'], remaining)
-            else:
-                omitted_id = omitted['id']
-                for usage in projected['economics']['tasks'].values():
-                    if usage.get('source_artifact_id') == omitted_id:
-                        usage['source_artifact_id'] = None
-            projected['coverage'][lane] = 'partial'
-            projected.update(kind='partial', reason='response_budget', quality='unverified')
-            projected['economics']['header']['usage']['complete'] = False
-            projected['economics']['header']['cost']['complete'] = False
-            if lane == 'tasks':
-                projected['economics']['header']['workers_complete'] = False
+        # Each worker stays in the reply. When the records are too large, the older
+        # ones go first, and the view then says that its coverage is partial.
+        room = max(EXPERT_BYTES, EXPERT_BYTES_FOR_EACH_WORKER * len(tasks))
+        job_expert.fit(projected, room - _size(projected), _size)
         self.check(selection.context)
         return projected
 
