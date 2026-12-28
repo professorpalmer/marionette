@@ -6,6 +6,8 @@ import harness.model_fetch as mf
 from harness import opencode_go as go
 from harness import opencode_zen as zen
 from harness import providers as prov
+import json
+from harness import keys as hkeys
 
 
 @pytest.fixture(autouse=True)
@@ -64,3 +66,17 @@ _OX_PROVIDERS = [
     pytest.param("opencode-go", go, "ox-alpha-free", go.API_KEY_ENV, "sk-go-test", id="go"),
     pytest.param("opencode-zen", zen, "x-preview-f-free", zen.API_KEY_ENV, "sk-zen-test", id="zen"),
 ]
+
+
+def test_persist_does_not_copy_go_key_into_zen_identity(monkeypatch):
+    monkeypatch.delenv(zen.API_KEY_ENV, raising=False)
+    monkeypatch.delenv("OPENCODE_API_KEY", raising=False)
+    monkeypatch.setenv(go.API_KEY_ENV, "sk-go-shared")
+    open(hkeys.get_keys_file_path(), "w", encoding="utf-8").write("{}")
+    imported = hkeys.persist_env_api_keys()
+    assert "opencode-zen" not in imported
+    with open(hkeys.get_keys_file_path(), encoding="utf-8") as f:
+        stored = json.load(f)
+    assert "opencode-zen" not in stored
+    assert stored.get("opencode-go") == "sk-go-shared"
+    assert prov.get_provider("opencode-zen").key() == "sk-go-shared"

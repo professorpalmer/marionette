@@ -81,3 +81,11 @@ def test_redact_process_list_and_artifacts():
         leaked, extra_values=["pypi-fixture-token-ABCDEF"]
     )
     assert "REDACTED" in redact_secret_text(leaked)
+
+
+def test_unreadable_store_keeps_legacy_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
+    (tmp_path / "secret-vault.json").write_text("{not json")
+    (tmp_path / "secret-vault.key").write_bytes(b"k" * 32)
+    assert presence("default", "pypi", "token")["present"] is False
+    assert (tmp_path / "secret-vault.key").exists()

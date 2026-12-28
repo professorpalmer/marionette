@@ -216,3 +216,15 @@ def test_only_the_exact_path_is_a_device_route(device, target, path, status):
     identity = SimpleNamespace(endpoint_id="endpoint", describe=dict, validate=lambda *a, **kw: None)
     assert handle(handler, lambda: store, lambda: identity, lambda: "", lambda *a: None) is True
     assert replies == [status]
+
+
+@pytest.mark.parametrize("value", [
+    "a\0b-long-enough",
+    pytest.param("half \ud800 emoji", marks=pytest.mark.skipif(os.name == "nt", reason="POSIX only")),
+])
+def test_secret_that_no_environment_takes_is_not_marked_present(clean_env, value):
+    from harness.secret_vault import presence
+
+    assert _submit(value)[0] == 400
+    assert presence("s", "pypi", "token")["present"] is False
+    assert "TWINE_USERNAME" not in os.environ

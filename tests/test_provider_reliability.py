@@ -370,3 +370,18 @@ def test_sync_timeout_recovery_uses_frozen_model(monkeypatch):
     assert recovered.error is None
     assert bodies[0]["model"] == "gpt-4o"
     assert request.wire_receipt()["wire_status"] == "verified"
+
+
+@pytest.mark.parametrize("error,meta", [
+    ("HTTP 401: TimeoutError", {}),
+    ("HTTP 403: read timed out", {}),
+    ("HTTP 400: configuration timeout invalid", {}),
+    ("ValueError('invalid timeout configuration')", {}),
+    ("SSLError('certificate verify failed')", {}),
+    ("TimeoutError('read timed out')", {"recovery_attempted": True}),
+    ("TimeoutError('read timed out')", {"retry_attempts": 2}),
+    ("TimeoutError('read timed out')", {"finish_reason": "length"}),
+])
+def test_nonretryable_or_exhausted_request_never_recovers(error, meta):
+    from pmharness.drivers.retry import is_transport_timeout
+    assert not is_transport_timeout(_response(error=error, **meta))

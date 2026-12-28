@@ -136,3 +136,22 @@ def test_an_odd_reply_to_the_codex_exchange_ends_the_session(answers, reply):
 
 
 # -- damaged stores --------------------------------------------------------
+
+
+@pytest.mark.parametrize("reach, name", [
+    ("openai", "OPENAI_API_KEY"), ("bedrock", "AWS_BEARER_TOKEN_BEDROCK")])
+def test_a_placeholder_key_does_not_come_back_from_the_env_cache(monkeypatch, reach, name):
+    monkeypatch.setenv(name, "test-abc123")
+    keys.set_provider_enabled(reach, False)
+    keys.set_provider_enabled(reach, True)
+    assert name not in os.environ
+
+
+def test_a_real_key_comes_back_when_the_provider_is_turned_on(monkeypatch):
+    keys.set_api_key("openai", KEY_A)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-from-the-shell")
+    for reach in ("openai", "deepseek"):
+        keys.set_provider_enabled(reach, False)
+        keys.set_provider_enabled(reach, True)
+    assert os.environ["OPENAI_API_KEY"] == KEY_A
+    assert os.environ["DEEPSEEK_API_KEY"] == "sk-from-the-shell"

@@ -100,3 +100,23 @@ def test_fsync_failure_retains_original_transcript(tmp_path, monkeypatch, public
     assert load_transcript(state, sid) == source
     assert load_transcript(state, sid) == source
     assert archive.load_compaction_archive_messages(state, sid) == []
+
+
+def test_archive_readback_mismatch_aborts(tmp_path, monkeypatch):
+    import json
+    import os
+    session = fat_session(tmp_path, monkeypatch)
+    monkeypatch.setenv('HARNESS_COMPACTION_RESIDUAL', 'catalog')
+    original = copy.deepcopy(session._history)
+    replace = os.replace
+
+    def tampered(src, dst):
+        replace(src, dst)
+        if str(dst).endswith('.archive.json'):
+            with open(dst, 'w') as handle:
+                json.dump({'version': 1, 'session_id': 'default', 'messages': []}, handle)
+    monkeypatch.setattr(os, 'replace', tampered)
+    events = list(session._maybe_compact_history(force=True))
+    assert events[-1].data['aborted']
+    assert session._history == original
+    assert load_transcript(str(tmp_path), 'default')['history'] == original[1:]

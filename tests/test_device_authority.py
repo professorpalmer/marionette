@@ -230,3 +230,8 @@ def test_unsupported_storage_refuses_management_and_reads(env, monkeypatch, disa
         assert (status, payload) == (503, {'ok': False, 'code': 'device_unavailable'})
         assert b'Cache-Control: no-store' in head
     assert not env[1].directory.exists()
+
+
+@pytest.mark.parametrize('query', ['session_id=a&session_id=b', 'session_id=a&session=b', 'session_id=a&workspace=b', 'session_id=a&token=owner', 'session_id=', 'session_id=%20a', 'session_id=a&watch=1'])
+def test_aliases_and_extra_query_rejected(env, query):
+    assert request(env[0], '/api/device/session?' + query, device_headers(env, 'bad'))[0] == 400

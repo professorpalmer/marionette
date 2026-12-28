@@ -144,3 +144,31 @@ def test_projection_is_command_batch_not_provider_swarm(session):
         assert child_row["role"] == "command"
         assert child_row["adapter"] == "command"
         assert child_row["job_kind"] == "run_command"
+
+
+def test_partial_batch_failure_preserves_sibling_receipts(session):
+    sess, state_dir, repo = session
+    commands = ["echo ok-a", "echo fail-b", "echo ok-c"]
+
+    def _fake_run(command, cwd=None, timeout=None, cancel_event=None, live=None):
+        if "fail-b" in command:
+            return ("fail\n", 2, "error")
+        return ("ok\n", 0, "ok")
+
+    with patch(
+        "harness.command_policy.run_cancellable",
+        side_effect=_fake_run,
+    ):
+        receipt = start_command_batch(sess, commands, "a-partial")
+        batch = _wait_batch_terminal(sess, receipt["batch_id"])
+
+    assert batch["status"] == "failed"
+    completed = [
+        lookup_command_job(sess, cid)
+        for cid in batch["child_job_ids"]
+        if lookup_command_job(sess, cid)["status"] == "completed"
+    ]
+    assert len(completed) == 2
+    for child in completed:
+        assert child["terminal_receipt"]["status"] == "completed"
+        assert child["exit_code"] == 0

@@ -11,6 +11,7 @@ import tempfile
 from harness.paths import (
     resolve_workspace_path,
 )
+from harness.worktrees import _is_confined
 
 
 
@@ -48,3 +49,11 @@ def test_resolve_workspace_path_symlink_escape():
             assert False, "expected symlink escape to raise"
         except ValueError as e:
             assert "escapes workspace" in str(e)
+
+
+def test_is_confined_rejects_boundary():
+    with tempfile.TemporaryDirectory() as tmp:
+        managed = os.path.realpath(tmp)
+        assert _is_confined(managed, managed) is False               # confinement: strictly inside only
+        assert _is_confined(os.path.join(managed, "wt-1"), managed) is True
+        assert _is_confined("/tmp", managed) is False

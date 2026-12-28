@@ -236,3 +236,17 @@ def test_ipv4_address_in_ipv6_form():
     assert _ip_kind("1.example") == "name"
     assert _ip_kind("2002:808:808::") == "public"
     assert _ip_kind("::ffff:8.8.8.8") == "public"
+
+
+def test_a_password_in_json_text_and_in_a_joined_name():
+    for text in ('error: {\\"password\\": \\"hunter2\\"}', '{\\\\\\"token\\\\\\": \\\\\\"hunter2\\\\\\"}',
+                 "dbpassword=hunter2", "myDbPassword: hunter2"):
+        assert "hunter2" not in redact_secret_text(text)
+        assert redact_secret_text(redact_secret_text(text)) == redact_secret_text(text)
+    text = '{\\"password\\": \\"hunter2 \\\\\\"hunter2\\\\\\" hunter2\\", \\"b\\": 1}'
+    assert redact_secret_text(text) == '{\\"password\\": \\"REDACTED\\", \\"b\\": 1}'
+    assert redact_secret_text('password=\\"a\\"hunter2 x') == "password=REDACTED x"
+    assert redact_secret_text('{"Cookie": "sid=hunter2; b=c", "x": 1}') == '{"Cookie": "REDACTED", "x": 1}'
+    assert redact_secret_text("{'set-cookie': 'sid=hunter2'}") == "{'set-cookie': 'REDACTED'}"
+    for text in ("max_tokens=5", "cookie = read()", "tokens: 7", "keyboard=us", "password reset"):
+        assert redact_secret_text(text) == text

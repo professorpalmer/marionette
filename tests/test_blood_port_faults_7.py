@@ -15,6 +15,7 @@ from harness.mcp_http_client import HttpMcpClient
 from harness.sessions import SessionStore
 from test_agent_plugins import plugins_home  # noqa: F401 - a fixture
 from test_blood_port_faults import _steps, session  # noqa: F401 - a fixture
+from harness.local_jobs_store import local_jobs_store
 
 KEY = "ghp_" + "Zq7Lk2Vw9Xb4" * 3
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX processes")
@@ -120,3 +121,11 @@ def test_an_open_event_stream_does_not_hold_the_answer():
         _OpenStream.gone.set()
         server.shutdown()
         server.server_close()
+
+
+@posix
+def test_the_list_of_workers_is_private(tmp_path):
+    path = tmp_path / "swarm_local_jobs.json"
+    store = local_jobs_store(str(path))
+    store.write("s", [{"job_id": "local-1", "goal": "g"}])
+    assert oct(path.stat().st_mode & 0o777) == "0o600"

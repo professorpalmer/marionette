@@ -2,6 +2,7 @@
 import importlib
 
 import pytest
+import os
 
 
 @pytest.fixture
@@ -65,3 +66,15 @@ def test_disconnect_authoritative_over_stored_and_env_key(monkeypatch, keys_mod)
     # Simulate restart: shell re-exports the key; disconnect must still hold.
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-shell-5678")
     assert p.available is False
+
+
+def test_disconnect_clears_env_backed_cache(monkeypatch, keys_mod):
+    """Disconnect must drop the env cache so Settings can show a paste field."""
+    K = keys_mod
+
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-old-key-1234")
+    K.snapshot_env_keys()
+    assert K.provider_has_env("opencode-go") is True
+    K.clear_api_key("opencode-go")
+    assert K.provider_has_env("opencode-go") is False
+    assert "OPENCODE_GO_API_KEY" not in os.environ

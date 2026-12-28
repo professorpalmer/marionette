@@ -75,3 +75,19 @@ def test_post_install_accepts_resolved_git_https_github(
         assert status == 200, payload
         assert payload["ok"] is True
         assert payload["plugin"]["name"] == "portable.test"
+
+
+def test_resolve_git_and_https() -> None:
+    git = resolve_plugin_source("git@github.com:acme/widget.git")
+    assert git.kind == "git"
+    assert git.clone_url == "git@github.com:acme/widget.git"
+    assert git.owner == "acme"
+    assert git.repo == "widget"
+
+    git_https = resolve_plugin_source("https://gitlab.example/acme/widget.git")
+    assert git_https.kind == "git"
+    assert git_https.clone_url == "https://gitlab.example/acme/widget.git"
+
+    https = resolve_plugin_source("https://example.test/plugins/widget")
+    assert https.kind == "https"
+    assert https.clone_url == "https://example.test/plugins/widget"

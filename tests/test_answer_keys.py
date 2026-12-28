@@ -104,3 +104,11 @@ def test_curl_of_hidden_tests_is_refused(monkeypatch, tmp_path):
     s, events, _ = _run([("run_command", {"command": cmd})], monkeypatch)
     assert not marker.exists()
     assert "answer key" in s.pilot.seen[-1]
+
+
+def test_web_fetch_of_a_solution_is_refused_and_never_runs(monkeypatch):
+    s, events, ran = _run([("web_fetch", {"url": CHEATS[0]})], monkeypatch)
+    assert ran == []
+    errors = [e.data.get("error", "") for e in events if e.kind == "action_result"]
+    assert any(err.startswith("Refused:") for err in errors)
+    assert "answer key" in s.pilot.seen[-1]

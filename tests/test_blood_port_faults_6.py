@@ -14,6 +14,13 @@ from harness.pilot_replacement import input_admission
 from harness.sessions import SessionStore
 from test_sealed_stores import sealed  # noqa: F401 - a fixture
 from test_send_now import _session
+import sys
+import threading
+import time
+from harness.project_command import run_project_command
+from harness.verify import STOPPED, run_verify
+from harness import credential_pool as cp
+from harness import diag, keys, seal
 
 KEY = "sk-ant-api03-" + "Zq7Lk2Vw9Xb4" * 4
 
@@ -129,3 +136,48 @@ def test_a_provider_message_with_a_key_in_it_is_shown_masked(tmp_path):
     body = json.dumps({"error": {"message": f"bad header Bearer {KEY}", "code": 1}})
     text = session._humanize_pilot_error(f"HTTP 400: {body}")
     assert text.startswith("pilot: the provider returned HTTP 400: bad header") and "Zq7L" not in text
+
+
+def test_send_now_during_a_project_check_is_no_failed_check(tmp_path):
+    from harness.command_policy import kill_owned_command_procs
+    stop, out = threading.Event(), []
+    command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    work = threading.Thread(target=lambda: out.append(run_verify(str(tmp_path), command, [], 30, stop)), daemon=True)
+    work.start()
+    end = time.monotonic() + 15
+    while not kill_owned_command_procs([stop], cut=True)["killed"]:
+        assert time.monotonic() < end
+        time.sleep(0.01)
+    work.join(15)
+    assert out == [(False, STOPPED)]
+    assert run_project_command([sys.executable, "-c", "raise SystemExit(3)"], shell=False, cwd=None, timeout=30)[::2] == (3, "ok")
+
+
+def test_a_worker_with_an_empty_answer_has_no_finding():
+    from types import SimpleNamespace
+
+    from pmharness.bridge import _compact_artifact, rescue_analysis_compact
+    task = "Look at the tests and name each file that has no test for the save room."
+    row = SimpleNamespace(type="verification", confidence=0.9, payload={"check": task, "failure": None, "last_message": ""})
+    assert [r["type"] for r in rescue_analysis_compact([_compact_artifact(row)])] == ["verification"]
+    row.payload["stdout"] = "The file rooms.py has no test. The file doors.py has a test for each function."
+    row.payload["check"] = "passed"
+    assert [r["type"] for r in rescue_analysis_compact([_compact_artifact(row)])] == ["verification", "finding"]
+
+
+@pytest.fixture
+def state(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
+    cp.clear_pools_for_tests()
+    yield tmp_path
+    cp.clear_pools_for_tests()
+
+
+def test_an_inspect_run_does_not_use_the_real_list_of_disconnects(state, monkeypatch):
+    real = state / "real.json"
+    real.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(keys, "_DISCONNECTED_FILE", str(real))
+    monkeypatch.setattr(keys, "_state_dir_under_product_home", lambda _d: True)
+    assert keys._disconnected_file_path() == str(real)
+    monkeypatch.setattr(keys, "inspect_mode", lambda: True)
+    assert keys._disconnected_file_path() == str(state / "disconnected.json")

@@ -378,3 +378,87 @@ def test_cleanup_failed_provenance_is_secondary():
     assert text.startswith("[provenance] agentic_orchestrator_failed:")
     assert "Cleanup failed (store)" in text
     assert "rmtree denied" in text
+
+
+def test_empty_managed_implement_triggers_one_recovery_when_live_dirty(monkeypatch):
+    """Empty managed implement + dirty live tree re-invokes the edit engine once."""
+    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
+    session = ConversationalSession(cfg)
+    job_id = "job_empty_recover"
+    session._register_local_job(
+        job_id, goal="polish mockup", role="implement", engine="native",
+    )
+
+    empty = WorkerResult(
+        ok=False,
+        summary="no changes produced",
+        patch="",
+        files_changed=[],
+        tokens_in=10,
+        tokens_out=4,
+        tokens_cached=0,
+        engine="native",
+        model="stub",
+        managed_worktree_path="/tmp/managed-wt",
+        managed_worktree_mode="managed",
+        worktree_diff_empty=True,
+    )
+    recovered = WorkerResult(
+        ok=True,
+        summary="patched styles",
+        patch=(
+            "diff --git a/styles.css b/styles.css\n"
+            "--- a/styles.css\n"
+            "+++ b/styles.css\n"
+            "@@ -1 +1,2 @@\n"
+            " body{}\n"
+            "+html{}\n"
+        ),
+        files_changed=["styles.css"],
+        tokens_in=20,
+        tokens_out=8,
+        tokens_cached=0,
+        engine="native",
+        model="stub",
+        managed_worktree_path="/tmp/managed-wt",
+        managed_worktree_mode="managed",
+        worktree_diff_empty=False,
+    )
+    calls: list[str] = []
+
+    def fake_worker(objective, *_args, **_kwargs):
+        calls.append(objective)
+        if len(calls) == 1:
+            return empty
+        return recovered
+
+    monkeypatch.setattr(
+        "harness.worktree_seed._list_git_status_porcelain_paths",
+        lambda _repo: ["app.js", "index.html", "styles.css"],
+    )
+    # Avoid mutating a real checkout when the recovered patch is applied.
+    session._apply_worker_patch = lambda *_a, **_k: (True, ["styles.css"], "ok")
+
+    with patch.object(session, "_run_edit_worker_bounded", side_effect=fake_worker):
+        session._run_provider_worker_background(
+            job_id, "polish the mockup", expects_diff=True,
+        )
+
+    assert len(calls) == 2
+    assert "[recovery]" in calls[1]
+    assert "original objective" in calls[1]
+    assert "styles.css" not in calls[1]
+    item = session._swarm_results.get_nowait()
+    assert session._swarm_results.empty()
+    result = item["result"]
+    assert result["error"] is None
+    assert result["applied"] is True
+    assert result["files"] == ["styles.css"]
+    # Both attempts' tokens roll up onto the same job_id.
+    assert result["tokens_in"] == 30
+    assert result["tokens_out"] == 12
+    assert EMPTY_MANAGED_IMPLEMENT_EXHAUSTED not in (result.get("summary") or "")
+    finished = session._local_jobs[job_id]
+    assert finished["status"] == "completed"
+    assert finished["worker_provenance"]["empty_implement_recovery"] is True
+    assert finished["worker_provenance"]["empty_managed_implement_exhausted"] is False

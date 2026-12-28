@@ -663,3 +663,19 @@ def test_a_key_at_the_cut_of_a_log_stays_hidden(tmp_path):
         log = collect_recent_logs(state_dir=str(tmp_path), max_bytes_per_file=size)["diagnostics.log"]
         assert "MIIEv" not in log and "BAQ" not in log and len(log.encode()) <= size
     assert log.endswith("later line é\n")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no space at the end of a folder name")
+def test_a_delete_takes_a_link_in_a_folder_with_a_space_at_its_end(tmp_path):
+    from types import SimpleNamespace
+
+    from harness.api.files import post_file_delete
+
+    repo, target = tmp_path / "repo", tmp_path / "target"
+    (repo / "parent ").mkdir(parents=True)
+    target.mkdir()
+    link = repo / "parent " / "child"
+    link.symlink_to(target)
+    svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(repo)), sessions=SimpleNamespace(active=""))
+    assert post_file_delete({"path": "parent /child"}, svc)[0] == 200
+    assert not link.is_symlink() and target.is_dir()

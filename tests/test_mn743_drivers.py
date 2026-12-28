@@ -357,3 +357,15 @@ def test_exec_leaves_the_model_list_of_the_user_alone(monkeypatch, tmp_path):
                               "--repo", str(tmp_path)]) == 0
     assert during == ["openrouter:m"]
     assert model_visibility.get_enabled() == ["anthropic:mine", "openai:mine"]
+
+
+@pytest.mark.parametrize("call", [http_pool.urlopen, http_pool.urlopen_once])
+def test_a_damaged_proxy_address_does_not_show_its_password(monkeypatch, call):
+    proxies = {"https": "http:/me:pass-word@proxy.invalid:1"}
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _h: False)
+    monkeypatch.setattr(http_pool, "_redirect_safe_opener",
+                        urllib.request.build_opener(urllib.request.ProxyHandler(proxies)))
+    with pytest.raises(ValueError) as caught:
+        call(urllib.request.Request("https://example.invalid/v1"), timeout=2)
+    assert "proxy" in str(caught.value) and "pass" not in repr(caught.value)

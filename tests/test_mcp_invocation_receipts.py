@@ -199,3 +199,25 @@ def test_lifecycle_manager_errors_redacted_before_status(tmp_path, monkeypatch):
     managed_refresh = m.manage("refresh", name="broken")
     assert managed_refresh["ok"] is False
     _assert_no_secret_leak(managed_refresh["error"])
+
+
+@pytest.mark.parametrize(("status", "remediation"), ((401, "reauthenticate"), (403, "check_permissions")))
+def test_auth_failure_receipt_is_attributed_without_secrets(tmp_path, monkeypatch, status, remediation):
+    from harness.api.mcp import McpServices, get_mcp
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
+    m = McpManager(config_path=str(tmp_path / "mcp.json"))
+    m._record_invocation("  github-server  ", "search", ok=False,
+        error=(f"HTTP {status}: Bearer sk-live-secret https://example.test/call?token=query-secret"))
+    inv = m._last_invocations["github-server"]
+    assert inv["auth"]["consumer_kind"] == "mcp_server"
+    assert inv["auth"]["consumer_id"] == "github-server"
+    assert inv["auth"]["http_status"] == status
+    assert inv["auth"]["remediation"] == remediation
+    raw = (state / "mcp_invocations.json").read_text(encoding="utf-8")
+    code, body = get_mcp(McpServices(mcp=m))
+    assert code == 200
+    for exposed in (json.dumps(inv), raw, json.dumps(body)):
+        assert "sk-live-secret" not in exposed
+        assert "query-secret" not in exposed

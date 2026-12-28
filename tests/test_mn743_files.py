@@ -306,3 +306,12 @@ def test_one_unreadable_file_does_not_stop_the_checkpoints(repo):
         assert store.snapshot("two", trigger="manual") is None
     finally:
         (repo / "notes.txt").chmod(0o600)
+
+
+@posix_only
+@pytest.mark.parametrize("scheme", ["file://", "file:"])
+def test_a_file_uri_keeps_its_absolute_path(repo, scheme):
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    assert paths.resolve_workspace_path(str(repo), f"{scheme}{repo}/a.txt")[1] == "a.txt"
+    with pytest.raises(ValueError, match="escapes"):
+        paths.resolve_workspace_path(str(repo), f"{scheme}/etc/hosts")

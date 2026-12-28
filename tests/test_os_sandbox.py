@@ -262,3 +262,35 @@ def test_macos_runtime_policy(seatbelt_backend, tmp_path, path_name, mode, netwo
         finally:
             if plan.cleanup:
                 plan.cleanup()
+
+
+@pytest.mark.parametrize(
+    "mode,network,expected",
+    [("required", None, "deny"), ("auto", None, "allow"),
+     ("required", "allow", "allow"), ("auto", "deny", "deny")],
+)
+def test_child_network_policy(mode, network, expected):
+    env = {"HARNESS_OS_SANDBOX": mode}
+    if network is not None:
+        env["HARNESS_OS_SANDBOX_NETWORK"] = network
+    assert os_sandbox.resolve_child_network_policy(env) == expected
+
+
+@pytest.mark.parametrize("network", ["allow", "deny"])
+def test_bwrap_network_namespace_policy(monkeypatch, network):
+    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
+    argv = os_sandbox.build_bwrap_argv(["/repo"], "true", network=network)
+    assert ("--unshare-net" in argv) == (network == "deny")
+
+
+def test_detect_sandbox_capability_windows_is_unavailable(monkeypatch):
+    monkeypatch.setattr(os_sandbox.sys, "platform", "win32")
+    cap = os_sandbox.detect_sandbox_capability(force_refresh=True)
+    assert cap.platform == "windows"
+    assert cap.available is False
+    assert cap.backend is None
+
+
+def test_resolve_os_sandbox_mode_invalid_falls_back_to_off(monkeypatch):
+    monkeypatch.setenv("HARNESS_OS_SANDBOX", "maybe")
+    assert os_sandbox.resolve_os_sandbox_mode() == "off"

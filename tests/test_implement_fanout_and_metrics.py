@@ -10,6 +10,16 @@ from harness.implement_guards import (
     is_home_or_ephemeral_workspace,
     is_preflight_worker_error,
 )
+import tempfile
+from harness.implement_guards import (
+    check_implement_workspace,
+    check_oversized_single_file_rewrite,
+    extract_goal_paths,
+    is_home_or_ephemeral_workspace,
+    is_preflight_worker_error,
+    looks_like_analysis_only_goal,
+    max_single_file_rewrite_lines,
+)
 
 
 
@@ -108,3 +118,44 @@ def test_seed_baseline_excludes_seeded_files_from_finalize(tmp_path):
             assert name not in files2
     finally:
         remove_worktree(str(repo), wt_path, force=True)
+
+
+def test_finish_preserves_routing_artifact(monkeypatch):
+    from harness.config import HarnessConfig
+    from harness.conversation import ConversationalSession
+
+    monkeypatch.setattr(
+        "harness.local_job_routing.preview_agentic_route",
+        lambda goal, role="implement": {
+            "model_id": "z-ai/glm-4.9",
+            "est_cost_usd": 0.01,
+            "artifact": {
+                "type": "ROUTING",
+                "headline": "Routed to z-ai/glm-4.9",
+                "created_by": "router",
+                "model": "z-ai/glm-4.9",
+                "est_cost_usd": 0.01,
+                "role": role,
+                "rejected": [],
+                "detail": "test",
+            },
+        },
+    )
+    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
+    s = ConversationalSession(cfg)
+    s._register_local_job(
+        "local-fin-r", "edit", role="implement", engine="agentic", model="",
+    )
+    s._finish_local_job(
+        "local-fin-r", ok=True, summary="done", files=["a.py"],
+        tokens=100, engine="agentic", model="z-ai/glm-4.9",
+        est_cost_usd=0.05,
+    )
+    job = s._local_jobs["local-fin-r"]
+    types = [a.get("type") for a in job["artifacts"]]
+    assert "ROUTING" in types
+    assert "patch" in types
+    routing = next(a for a in job["artifacts"] if a["type"] == "ROUTING")
+    assert abs(routing["est_cost_usd"] - 0.01) < 1e-9
+    assert abs(job["est_cost_usd"] - 0.05) < 1e-9
+    assert max_single_file_rewrite_lines() >= 50

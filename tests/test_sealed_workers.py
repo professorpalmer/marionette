@@ -11,6 +11,8 @@ import pytest
 import pmharness.bridge as bridge
 from harness import flows, seal, sealed_workers
 from pmharness.intent import DriverIntent
+import threading
+import time
 
 
 @pytest.fixture
@@ -145,3 +147,18 @@ def test_sealed_swarm_cost_receipt_comes_from_the_sealed_store(sealed, monkeypat
     assert len(loaded) == 1 and str(loaded[0]).startswith(jobs)
     receipt = next(e for e in events if e.kind == "action_result").data["financial_receipt"]
     assert receipt["job_id"] == "job_ok" and receipt["spend_usd"] == 0.5
+
+
+def test_store_is_not_removed_under_a_live_runner(sealed):
+    store = sealed_workers.new_job_store(sealed, "swarm-")
+    release = threading.Event()
+    runner = threading.Thread(target=release.wait, daemon=True)
+    runner.start()
+    sealed_workers.remove_job_store_after(runner, store)
+    time.sleep(0.2)
+    assert os.path.isdir(store)
+    release.set()
+    deadline = time.time() + 5
+    while os.path.exists(store) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not os.path.exists(store)

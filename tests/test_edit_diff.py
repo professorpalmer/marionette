@@ -42,3 +42,15 @@ def test_edit_file_action_result_carries_the_diff(tmp_path):
     diff = events[0].data["diff"]
     assert (diff["added"], diff["removed"]) == (1, 1)
     assert "+x = 2\n" in diff["patch"]
+
+
+def test_counts_and_patch_for_an_edit(tmp_path):
+    path = tmp_path / "calc.py"
+    path.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    before = read_text_for_diff(str(path))
+    path.write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    diff = edit_diff(before, str(path), "src/calc.py")
+    assert diff["added"] == 1 and diff["removed"] == 1
+    assert "-    return a - b\n" in diff["patch"] and "+    return a + b\n" in diff["patch"]
+    assert diff["patch"].startswith("--- a/src/calc.py\n+++ b/src/calc.py\n")
+    assert diff["truncated"] is False

@@ -7,6 +7,15 @@ from harness.url_safety import (
     is_safe_url_pinned,
     sanitize_url_for_display,
 )
+from harness.url_safety import (
+    _strip_zone_id,
+    is_safe_browser_url,
+    is_safe_url,
+    is_safe_url_pinned,
+    normalize_url_for_request,
+    redact_sensitive_query_params,
+    sanitize_url_for_display,
+)
 
 
 def _patch_resolve(monkeypatch, ip):
@@ -119,3 +128,71 @@ def test_a_backslash_in_the_host_part_is_refused_before_any_lookup():
     assert is_safe_url(url) == (False, "URL has a backslash in its host part")
     assert is_safe_browser_url(url) == (False, "URL has a backslash in its host part")
     assert is_safe_url("http://1.1.1.1/a\\b") == (True, "")
+
+
+def _clear_dns_cache():
+    import harness.url_safety as us
+    with us._DNS_CACHE_LOCK:
+        us._DNS_CACHE.clear()
+
+
+def test_dns_cache_re_resolves_after_expiry(monkeypatch):
+    calls = []
+    clock = [0.0]
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        calls.append(host)
+        fam = 2
+        return [(fam, 1, 6, "", ("93.184.216.34", port or 0))]
+
+    monkeypatch.setattr("harness.url_safety.socket.getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr("harness.url_safety.time.monotonic", lambda: clock[0])
+    _clear_dns_cache()
+    url = "https://dns-cache-expire.example.com/page"
+    ok1, _ = is_safe_url(url)
+    assert ok1
+    assert len(calls) == 1
+    clock[0] = 30.0
+    ok2, _ = is_safe_url(url)
+    assert ok2
+    assert len(calls) == 1
+    clock[0] = 61.0
+    ok3, _ = is_safe_url(url)
+    assert ok3
+    assert len(calls) == 2
+
+
+def test_a_control_character_is_refused():
+    assert is_safe_url("http://1.1.1.1/\tx") == (False, "URL has a control character")
+    assert is_safe_url("http://1.1.1.1/\x7f") == (False, "URL has a control character")
+
+
+def test_a_bad_port_or_bracket_is_a_refusal_not_an_error():
+    ok, reason = is_safe_url("http://1.1.1.1:99999/")
+    assert not ok and reason.startswith("URL is not valid")
+    assert is_safe_url("http://[::1/")[0] is False
+
+
+@pytest.mark.parametrize("host", ["::ffff:0:a9fe:a9fe", "64:ff9b:1::a9fe:a9fe", "64:ff9b:1:a9fe:a9:fe00::"])
+def test_translated_and_local_nat64_metadata_forms_are_refused(host):
+    ok, reason, _ = is_safe_url_pinned(f"http://[{host}]/", allow_private=True)
+    assert not ok and "metadata" in reason
+
+
+def test_strip_zone_id():
+    assert _strip_zone_id("fe80::1%eth0") == "fe80::1"
+    assert _strip_zone_id("1.1.1.1") == "1.1.1.1"
+    assert _strip_zone_id("") == ""
+
+
+def test_unresolvable_host_empty_dns(monkeypatch):
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        return []
+    monkeypatch.setattr("harness.url_safety.socket.getaddrinfo", fake_getaddrinfo)
+    ok, reason = is_safe_url("http://doesnotexist.example.com/")
+    assert not ok
+    assert "no addresses" in reason
+    ok2, reason2, pinned = is_safe_url_pinned("http://doesnotexist.example.com/")
+    assert not ok2
+    assert pinned is None
+    assert "no addresses" in reason2

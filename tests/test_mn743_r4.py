@@ -5,6 +5,7 @@ import pytest
 
 from harness.url_safety import sanitize_url_for_display
 from harness.web_tools import github_fetch_candidates
+import os
 
 
 
@@ -57,3 +58,19 @@ def test_a_damaged_session_list_stays_beside_the_next_one(tmp_path, cut):
     copies = [p.read_text(encoding="utf-8") for p in tmp_path.glob("sessions.json.unreadable-*")]
     assert copies == [cut(raw)]
     assert '"two"' in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("on_disk", ["b.txt", "a.txt"])
+def test_a_rename_uses_the_typed_name_and_not_the_one_windows_gives(tmp_path, monkeypatch, on_disk):
+    from harness import paths
+
+    repo = os.path.realpath(tmp_path)
+    for name in ("a.txt", "b.txt"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    real = paths._resolve
+    monkeypatch.setattr(paths, "_resolve", lambda path: (
+        os.path.join(repo, on_disk) if os.path.basename(path) == "B.txt" else
+        os.path.join(repo, ".git") if os.path.basename(path) == "GIT~1" else real(path)))
+    assert paths.resolve_workspace_entry(repo, "B.txt") == (os.path.join(repo, "B.txt"), "B.txt")
+    assert paths.resolve_workspace_entry(repo, "GIT~1")[1] == ".git"
+    assert paths.resolve_workspace_entry(repo, "a.txt")[1] == "a.txt"

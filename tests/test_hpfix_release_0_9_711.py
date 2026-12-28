@@ -227,3 +227,28 @@ def test_nested_classes_and_braced_escapes_match_as_in_ripgrep(tmp_path, query):
     rg_rows = search._ripgrep_matching_lines(shutil.which("rg"), query, ["x.txt"])[2]
     py_rows = [row.replace(": ", ":", 1) for row in search._python_matching_lines(query, ["x.txt"], 10)[2]]
     assert rg_rows and py_rows == rg_rows
+
+
+@pytest.mark.parametrize("path, pattern, refused", [
+    ("a/b", "a/**/b", True),
+    ("a/c/b", "a/**/b", True),
+    ("x/y", "**/x/**/y", True),
+    ("ab", "a/**/b", False),
+])
+def test_a_double_star_part_also_matches_no_folder(path, pattern, refused):
+    from harness.privacy_paths import pattern_matches
+
+    assert pattern_matches(path, pattern) is refused
+
+
+@pytest.mark.parametrize("path, pattern, refused", [
+    ("/".join(["a"] * 13), "/".join(["a"] + ["**", "a"] * 12), True),
+    ("secrets", "secrets/**", True),
+    ("/repo/secrets", "secrets/**", True),
+    ("secretsx", "secrets/**", False),
+    ("K.PEM", "*.pem", True),
+])
+def test_privacy_patterns_have_no_form_cap_and_name_the_folder(path, pattern, refused):
+    from harness.privacy_paths import pattern_matches
+
+    assert pattern_matches(path, pattern) is refused

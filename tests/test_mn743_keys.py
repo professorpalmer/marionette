@@ -16,6 +16,11 @@ from harness import (
     oauth_codex, oauth_nous, oauth_xai,
 )
 from harness.api.platform import post_bedrock
+import stat
+from harness import (
+    claude_cli_auth, credential_pool as cp, cursor_cli_auth, keys, oauth_anthropic as oa,
+    oauth_codex, oauth_nous, oauth_xai, platform_config, secure_files,
+)
 
 OLD, NEW = "sk-ant-oat01-old", "sk-ant-oat01-new"
 HOUR_MS = 3_600_000
@@ -279,3 +284,25 @@ def test_a_plain_list_of_cursor_models_is_read(monkeypatch):
     monkeypatch.setattr(cursor_cli_auth, "_run_agent",
                         lambda *a, **k: subprocess.CompletedProcess(a, 0, '["composer-9", {"id": "x-1"}]', ""))
     assert cursor_cli_auth.list_models(live=True) == ["composer-9", "x-1"]
+
+
+@posix_only
+def test_the_pool_file_and_the_kept_copy_are_private_from_the_first_byte(home, monkeypatch):
+    # With no chmod after the write, only the mode at the creation counts.
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: None)
+    old_mask = os.umask(0o022)
+    try:
+        cp.add_api_key("openai", "sk-openai-1234567890")
+        _write(home / "keys.json", '{"openai": "sk-secret",')
+        copy = secure_files.keep_unreadable(str(home / "keys.json"))
+    finally:
+        os.umask(old_mask)
+    for path in (str(home / "state" / "auth_pool.json"), copy):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_a_cleared_key_and_an_old_sign_in_copy_leave_the_old_file(home):
+    _write(home / "keys.json", {"openai": "sk-old-1234567890", "anthropic": OLD})
+    keys.clear_api_key("openai")
+    assert keys.forget_stored_sign_in_token("anthropic")
+    assert keys._read_keys() == {}

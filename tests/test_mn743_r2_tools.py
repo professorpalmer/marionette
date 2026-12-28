@@ -147,3 +147,8 @@ def test_the_case_of_the_github_host_does_not_matter(start):
         raw + "main/README.md", raw + "master/README.md", url]
     assert web_tools.github_fetch_candidates(url + "/blob/main/A.py") == [
         raw + "main/A.py", url + "/blob/main/A.py"]
+
+
+def test_a_host_that_has_no_ascii_form_is_refused():
+    ok, reason, _ = url_safety.is_safe_url_pinned("https://" + "ß" * 80 + ".de/")
+    assert not ok and "could not be resolved" in reason

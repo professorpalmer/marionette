@@ -192,3 +192,26 @@ def test_a_new_key_leaves_the_old_chats_in_the_list(state):
     seal.unlock(master)
     titles = {row["id"]: row["title"] for row in SessionStore(path).list()}
     assert titles == {old: "secret title", new: "Encrypted session"}
+
+
+def test_purpose_and_key_bind_the_blob():
+    key = secrets.token_bytes(32)
+    blob = seal.encrypt(key, "transcript:a", b"x")
+    with pytest.raises(seal.SealError):
+        seal.decrypt(key, "transcript:b", blob)
+    with pytest.raises(seal.SealError):
+        seal.decrypt(secrets.token_bytes(32), "transcript:a", blob)
+
+
+def test_unlock_needs_matching_master(state):
+    master = secrets.token_bytes(32)
+    with pytest.raises(seal.SealError):
+        seal.unlock(master)
+    _configure(master)
+    with pytest.raises(seal.SealError):
+        seal.unlock(secrets.token_bytes(32))
+    with pytest.raises(seal.SealError):
+        seal.unlock(master[:16])
+    assert not seal.unlocked()
+    seal.unlock(master)
+    assert seal.status() == {"configured": True, "enabled": True, "strict": True, "unlocked": True}

@@ -270,3 +270,11 @@ def test_a_folder_above_the_workspace_closes_nothing(tmp_path, monkeypatch):
         (repo / "link.py").symlink_to(repo / "secrets" / "b.py")
         (repo / "out.txt").symlink_to(tmp_path / "secrets" / "outside.txt")
         assert closed("link.py") and closed("out.txt")
+
+
+@pytest.mark.parametrize("line", ["1. key (keys/x.pem:3:5)", "error in keys/x.pem: bad key", "x.pem:3: bad key",
+                                  "1. key (app/[id]/x.pem:3)", "(group)/x.pem:3", "- [`app/(a)/x.pem`]", "1. key (my key.pem:3)",
+                                  "- see secret dir/a b.pem", "2. x (my app/[id]/k (1).pem:3:4), line"])
+def test_each_form_of_a_closed_path_is_dropped(line):
+    shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
+    assert shown == "open line"

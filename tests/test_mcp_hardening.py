@@ -5,6 +5,8 @@ from pathlib import Path
 
 
 from harness.mcp_http_client import HttpMcpClient, SafeRedirectHandler
+import pytest
+from harness.mcp_client import MCP_MAX_RESPONSE_BYTES, McpError, StdioMcpClient
 
 FAKE = str(Path(__file__).parent / "fixtures" / "fake_mcp_server.py")
 FAKE_SLOW = str(Path(__file__).parent / "fixtures" / "fake_mcp_server_slow.py")
@@ -34,3 +36,17 @@ def test_unresolvable_hostname_allowed_when_private_allowed(monkeypatch):
     assert client._pinned_ip is None
     handler_types = [type(h) for h in client._opener.handlers]
     assert SafeRedirectHandler in handler_types
+
+
+def test_unresolvable_hostname_blocked_when_private_disallowed(monkeypatch):
+    monkeypatch.delenv("HARNESS_ALLOW_PRIVATE_URLS", raising=False)
+    monkeypatch.setenv("PMHARNESS_MCP_ALLOW_PRIVATE", "0")
+
+    def boom(host, port, *a, **kw):
+        raise OSError("name resolution failed")
+
+    monkeypatch.setattr("harness.url_safety.socket.getaddrinfo", boom)
+    with pytest.raises(McpError) as exc:
+        HttpMcpClient("t", "http://does-not-resolve.invalid/rpc")
+    msg = str(exc.value).lower()
+    assert "could not be resolved" in msg or "unsafe" in msg
