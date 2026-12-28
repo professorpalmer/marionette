@@ -144,6 +144,8 @@ def test_names_that_differ_by_a_symbol_are_different_skills(tmp_path):
 
 @pytest.mark.parametrize("output, missing", [
     ("AssertionError: not found", ""),
+    ("publish: widget: not found", ""),
+    ("my-sh: widget: not found", ""),
     ("sh: foo: not found", "foo"),
     ("/bin/sh: 1: foo: not found", "foo"),
     ("bash: line 3: foo: command not found", "foo"),
@@ -152,3 +154,14 @@ def test_names_that_differ_by_a_symbol_are_different_skills(tmp_path):
 def test_only_a_shell_says_that_a_program_is_missing(output, missing):
     hint = command_failure_hint("run", 1, output) or ""
     assert ("not installed" in hint) == bool(missing) and missing in hint
+
+
+@pytest.mark.parametrize("one, other", [
+    ("Never use \u00e9", "Never  use \u00e9."), ("Never use Stra\u00dfe", "Never use STRASSE"), ("Use C++", "use  c++")])
+def test_two_ways_to_write_a_rule_are_one_rule(tmp_path, one, other):
+    from harness.rule_store import Rule, RuleStore
+
+    store = RuleStore(str(tmp_path / "rules.json"))
+    store.add(Rule(text=one))
+    store.add(Rule(text=other))
+    assert [r.text for r in store.list()] == [other]

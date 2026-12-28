@@ -34,8 +34,9 @@ def _plain(text: str) -> str:
 
 
 def _slug(text: str) -> str:
-    slug = _filename_slug(text, fallback="rule", symbols=False)
-    plain = _plain(text).rstrip(".!")
+    # From the plain text: rules that the store reads as one get one slug.
+    plain = _plain(text).rstrip(".!") or _plain(text)
+    slug = _filename_slug(plain, fallback="rule", symbols=False)
     if plain.replace(" ", "-") != _ascii_words(plain):
         # The slug lost a symbol: "use C++" and "use C#" are two rules.
         slug = f"{slug}-{_digest(plain)}"

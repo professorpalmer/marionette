@@ -185,7 +185,7 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
 def _hint_command_not_found(command: str, output: str) -> Optional[str]:
     match = re.search(
         # "NAME: not found" with no shell before it is a text of the program that ran.
-        r"([\w.+-]+): command not found|sh: (?:(?:line )?\d+: )?([\w.+-]+): not found",
+        r"([\w.+-]+): command not found|(?<![\w.-])-?(?:ba|da|a|mk|k|z|fi)?sh: (?:(?:line )?\d+: )?([\w.+-]+): not found",
         output,
     )
     if not match:
