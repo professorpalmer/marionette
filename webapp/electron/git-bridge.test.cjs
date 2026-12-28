@@ -31,4 +31,27 @@ describe("git-bridge", () => {
     assert.equal(result.ok, true, result.error);
     assert.equal(fs.existsSync(marker), false);
   });
+
+  it("a new repository with no commit can unstage, and a file name is no pattern", async () => {
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pmh-git-bridge-")));
+    const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "first");
+    for (const name of ["a[b].txt", "ab.txt"]) fs.writeFileSync(path.join(repo, name), "one\n");
+    git("add", ".");
+    const { branch, files } = await bridge(repo)["git:status"](null, repo);
+    assert.equal(branch, "first");
+    assert.deepEqual(files.map((f) => [f.status, f.path]), [["A ", "a[b].txt"], ["A ", "ab.txt"]]);
+    const staged = await bridge(repo)["git:diffStaged"](null, repo, "a[b].txt");
+    assert.equal(staged.out.split("diff --git").length, 2, staged.out);
+
+    assert.equal((await bridge(repo)["git:unstageFile"](null, repo, "a[b].txt")).ok, true);
+    assert.equal(git("diff", "--cached", "--name-only"), "ab.txt\n");
+    git("rm", "-q", "--cached", "ab.txt");
+    assert.equal((await bridge(repo)["git:stageFile"](null, repo, "a[b].txt")).ok, true);
+    assert.equal(git("diff", "--cached", "--name-only"), "a[b].txt\n");
+
+    const result = await bridge(repo)["git:unstageAll"](null, repo);
+    assert.equal(result.ok, true, result.error);
+    assert.equal(git("diff", "--cached", "--name-only"), "");
+  });
 });

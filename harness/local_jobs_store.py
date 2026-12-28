@@ -342,7 +342,9 @@ class LocalJobsStore:
         texts += [json.dumps(row) for sid, row in self._locked.items() if sid not in parts]
         body = ", ".join(texts)
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        # Only for the owner: the rows have the goals and the commands of the user.
+        with open(tmp, "w", encoding="utf-8", newline="\n",
+                  opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
             f.write('{"jobs": [' + body + "]}")
             f.flush()
             os.fsync(f.fileno())

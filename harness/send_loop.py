@@ -2152,7 +2152,8 @@ class SendLoopMixin:
             if _action_disposition == "return":
                 # Cancel mid-spree: heal unanswered tool_calls before exit so
                 # the next send/resume/export never sees a dangling tool_use.
-                self._sanitize_tool_pairs(reason="cancelled by the user (Stop)")
+                self._sanitize_tool_pairs(
+                    reason=self._auto_limit or "cancelled by the user (Stop)")
                 return
 
             if (yield from self._iter_invalid_tool_halt(

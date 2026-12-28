@@ -31,6 +31,7 @@ from puppetmaster.store_factory import create_store
 from .paths import path_within
 from .state import DurableState, normalize_event_include
 
+EMPTY_DIRECTORY = "(empty directory)"
 SUPPORTED_SCHEMES = frozenset({"job", "artifact", "agent", "conflict", "spill"})
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -526,7 +527,7 @@ def _apply_line_slice(
 def _json_resource(url: str, payload: Any, *, is_directory: bool = False) -> InternalResource:
     if is_directory:
         if isinstance(payload, list):
-            content = "\n".join(str(item) for item in payload) or "(empty directory)"
+            content = "\n".join(str(item) for item in payload) or EMPTY_DIRECTORY
         else:
             content = str(payload)
         content_type = "text/plain"

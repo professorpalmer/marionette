@@ -290,6 +290,10 @@ def _execute_turn_actions(
                 counters["demo_swarms"] = demo_swarms
                 counters["synchronous_swarms"] = synchronous_swarms
                 return ("return", turn_changed_files)
+            limit = getattr(session, "_auto_limit", "")
+            if limit:
+                session._sanitize_tool_pairs(reason=f"Autopilot stopped: {limit}")
+                break
             yield from session._check_and_inject_steer()
             if session._steer_pending:
                 # A user steer arrived mid-spree. Abandon the REMAINING queued
@@ -683,4 +687,4 @@ def _execute_turn_actions(
     counters["swarms"] = swarms
     counters["demo_swarms"] = demo_swarms
     counters["synchronous_swarms"] = synchronous_swarms
-    return (None, turn_changed_files)
+    return ("return" if getattr(session, "_auto_limit", "") else None, turn_changed_files)

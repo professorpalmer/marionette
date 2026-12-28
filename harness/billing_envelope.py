@@ -78,7 +78,7 @@ def load_envelope(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     if not path.is_file():
         return _empty(month)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return _empty(month)
     if not isinstance(data, dict):

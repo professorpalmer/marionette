@@ -35,10 +35,13 @@ const GIT_EXTRA_ARGS = [
   ...HOOK_EVENTS.flatMap((event) => ["-c", `hook.${event}.enabled=false`]),
 ];
 
+// "a*.txt" is the name of one file here, not a pattern.
+const literal = (file) => `:(literal)${file}`;
+
 // Content diffs ignore a configured external diff and textconv drivers: both
 // run programs named in repo config. The prefixes are fixed, whatever
 // diff.noprefix says (see harness/git_spawn.py).
-const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 function git(repo, args) {
   return new Promise((resolve) => {
@@ -70,13 +73,14 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:status", async (_e, repo) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const r = await git(repo, ["status", "--porcelain=v1", "-b"]);
+    // -z gives each name as it is. A rename is two rows, each with one real name.
+    const r = await git(repo, ["status", "--porcelain=v1", "-b", "-z", "--no-renames"]);
     if (!r.ok) return r;
-    const lines = r.out.split("\n").filter(Boolean);
+    const lines = r.out.split("\0").filter(Boolean);
     let branch = "";
     const files = [];
     for (const line of lines) {
-      if (line.startsWith("## ")) { branch = line.slice(3).split("...")[0]; continue; }
+      if (line.startsWith("## ")) { branch = line.slice(3).split("...")[0].replace("No commits yet on ", ""); continue; }
       files.push({ status: line.slice(0, 2), path: line.slice(3) });
     }
     return { ok: true, branch, files };
@@ -85,8 +89,8 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:diff", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const args = ["diff", ...GIT_DIFF_CONTENT_ARGS, "--no-color"];
-    if (file) args.push("--", file);
+    const args = ["diff", ...GIT_DIFF_CONTENT_ARGS];
+    if (file) args.push("--", literal(file));
     return git(repo, args);
   });
 
@@ -105,13 +109,13 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:stageFile", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    return git(repo, ["add", "--", file]);
+    return git(repo, ["add", "--", literal(file)]);
   });
 
   ipcMain.handle("git:unstageFile", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    return git(repo, ["restore", "--staged", "--", file]);
+    return git(repo, ["reset", "-q", "--", literal(file)]);
   });
 
   ipcMain.handle("git:stageAll", async (_e, repo) => {
@@ -123,7 +127,7 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:unstageAll", async (_e, repo) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    return git(repo, ["reset", "HEAD"]);
+    return git(repo, ["reset", "-q"]);  // Without HEAD: a new repository has no commit.
   });
 
   ipcMain.handle("git:commit", async (_e, repo, message) => {
@@ -138,8 +142,8 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:diffStaged", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const args = ["diff", "--cached", ...GIT_DIFF_CONTENT_ARGS, "--no-color"];
-    if (file) args.push("--", file);
+    const args = ["diff", "--cached", ...GIT_DIFF_CONTENT_ARGS];
+    if (file) args.push("--", literal(file));
     return git(repo, args);
   });
 

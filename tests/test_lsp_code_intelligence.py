@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 
 import pytest
 
@@ -101,10 +100,7 @@ def test_diagnostics_timeout(monkeypatch, tmp_path):
     # Ensure TypeScript path uses tsc, then force timeout.
     monkeypatch.setattr(lsp.shutil, "which", lambda name: "/usr/bin/tsc" if name == "tsc" else None)
 
-    def fake_run(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired(cmd=_args[0] if _args else "tsc", timeout=1)
-
-    monkeypatch.setattr(lsp.subprocess, "run", fake_run)
+    monkeypatch.setattr(lsp, "run_project_command", lambda *_a, **_k: (None, "", "timeout"))
 
     report = lsp.get_lsp_report(
         language="typescript",
@@ -122,18 +118,13 @@ def test_windows_safe_command_handling_uses_args_list(monkeypatch, tmp_path):
 
     called = {}
 
-    def fake_run(cmd, *, cwd, stdout, stderr, text, timeout, shell, check, **kwargs):
+    def fake_run(cmd, *, shell, **kwargs):
         called["cmd_type"] = type(cmd)
         called["cmd"] = cmd
         called["shell"] = shell
+        return 0, "", "ok"
 
-        class P:
-            returncode = 0
-            stdout = ""
-
-        return P()
-
-    monkeypatch.setattr(lsp.subprocess, "run", fake_run)
+    monkeypatch.setattr(lsp, "run_project_command", fake_run)
 
     _ = lsp.get_lsp_report(
         language="typescript",
@@ -347,7 +338,7 @@ def tsc_capture(monkeypatch):
     """Record the argv and cwd of the tsc run and return empty output."""
     called: dict = {}
 
-    def fake_capture(cmd, *, cwd, timeout_s):
+    def fake_capture(cmd, *, cwd, timeout_s, cancel_event=None):
         called["cmd"] = list(cmd)
         called["cwd"] = cwd
         return 0, ""

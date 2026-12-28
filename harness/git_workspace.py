@@ -44,15 +44,16 @@ def workspace_status(open_repo: str, repo_arg: str) -> dict[str, Any]:
     repo = resolve_open_repo(open_repo, repo_arg)
     if not repo:
         return {"ok": False, "error": "No open workspace"}
-    rc, out, err = _git(repo, "status", "--porcelain=v1", "-b")
+    # -z gives each name as it is. A rename is two rows, each with one real name.
+    rc, out, err = _git(repo, "status", "--porcelain=v1", "-b", "-z", "--no-renames")
     if rc != 0:
         return {"ok": False, "error": err or "git status failed"}
-    lines = [ln for ln in out.splitlines() if ln]
+    lines = [ln for ln in out.split("\0") if ln]
     branch = ""
     files: list[dict[str, str]] = []
     for line in lines:
         if line.startswith("## "):
-            branch = line[3:].split("...")[0]
+            branch = line[3:].split("...")[0].replace("No commits yet on ", "", 1)
             continue
         files.append({"status": line[:2], "path": line[3:]})
     return {"ok": True, "branch": branch, "files": files}
@@ -84,11 +85,11 @@ def workspace_diff(
     repo = resolve_open_repo(open_repo, repo_arg)
     if not repo:
         return {"ok": False, "error": "No open workspace"}
-    args = ["diff", *GIT_DIFF_CONTENT_ARGS, "--no-color"]
+    args = ["diff", *GIT_DIFF_CONTENT_ARGS]
     if staged:
         args.insert(1, "--cached")
     if file:
-        args.extend(["--", file])
+        args.extend(["--", f":(literal){file}"])  # "a*.txt" is a name, no pattern.
     rc, out, err = _git(repo, *args)
     if rc != 0:
         return {"ok": False, "error": err or "git diff failed"}

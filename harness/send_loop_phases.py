@@ -3356,7 +3356,10 @@ def dispatch_readonly_action(
 
         if ok:
             # A listing of an internal address (job://) is text only.
-            count, result_text = (len(val.splitlines()), val) if isinstance(val, str) else val
+            from .internal_uri import EMPTY_DIRECTORY
+
+            count, result_text = (
+                (0 if val == EMPTY_DIRECTORY else len(val.splitlines()), val) if isinstance(val, str) else val)
             yield ConvEvent("action_result", {
                 "id": aid, "num": 1, "types": ["dir"], "adapter": "local", "mode": "tool",
                 "artifacts": [{"type": "dir", "headline": f"Listed {count} items in {act.path or '/'}"}],
@@ -3423,7 +3426,7 @@ def dispatch_readonly_action(
             pdf_target = act.path or act.url
             display_pdf = (
                 sanitize_url_for_display(str(pdf_target))
-                if pdf_target and str(pdf_target).startswith(("http://", "https://"))
+                if pdf_target and str(pdf_target).lower().startswith(("http://", "https://"))
                 else pdf_target
             )
             yield ConvEvent("action_result", {
@@ -3443,7 +3446,7 @@ def dispatch_readonly_action(
                 pdf_target = act.path or act.url
                 display_pdf = (
                     sanitize_url_for_display(str(pdf_target))
-                    if pdf_target and str(pdf_target).startswith(("http://", "https://"))
+                    if pdf_target and str(pdf_target).lower().startswith(("http://", "https://"))
                     else pdf_target
                 )
                 session._append_action_result(act, aid, f"(read_pdf '{display_pdf}' failed: {val})", is_native, ok=ok)

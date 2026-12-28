@@ -538,6 +538,23 @@ def _materialize_source(source: object, *, clone_fn=None) -> Tuple[Path, Optiona
         raise
 
 
+def _set_damaged_aside(root: Path, dest: Path) -> Optional[Path]:
+    """Move an installed plugin away when its files no longer match its stamp.
+
+    The install journal keeps only a package that it can check, so a new install
+    over a changed one always failed, and nothing could repair the plugin.
+    """
+    if dest.is_symlink() or not dest.is_dir():
+        return None
+    try:
+        verify_integrity_stamp(dest)
+        return None
+    except AgentPluginError:
+        aside = Path(tempfile.mkdtemp(dir=str(root), prefix=".damaged-")) / dest.name
+        os.replace(dest, aside)
+        return aside
+
+
 def _install_materialized(src: Path, *, force: bool = False) -> PluginRecord:
     with _registry_access():
         staging_ns = portable_skill_namespace("_install_probe")
@@ -551,6 +568,7 @@ def _install_materialized(src: Path, *, force: bool = False) -> PluginRecord:
         transaction = Path(tempfile.mkdtemp(dir=str(root), prefix=".install-"))
         staged = transaction / "new"
         backup = transaction / "old"
+        damaged = None
         cleanup = True
         try:
             shutil.copytree(str(src), str(staged), symlinks=False,
@@ -562,6 +580,7 @@ def _install_materialized(src: Path, *, force: bool = False) -> PluginRecord:
             requested = requested_capabilities_from_manifest(candidate.manifest)
             write_integrity_stamp(staged)
             verify_integrity_stamp(staged)
+            damaged = _set_damaged_aside(root, dest)
             plugin_recovery.prepare(transaction, dest, verify_integrity_stamp)
             if dest.exists():
                 os.replace(dest, backup)
@@ -586,6 +605,9 @@ def _install_materialized(src: Path, *, force: bool = False) -> PluginRecord:
             if (transaction / plugin_recovery.MARKER).exists():
                 cleanup = False
                 plugin_recovery.recover_one(transaction, verify_integrity_stamp)
+            if damaged and not dest.exists():
+                os.replace(damaged, dest)
+                damaged.parent.rmdir()
             raise
         finally:
             if cleanup:
@@ -593,6 +615,8 @@ def _install_materialized(src: Path, *, force: bool = False) -> PluginRecord:
                     plugin_recovery.retire(transaction)
                 else:
                     shutil.rmtree(transaction, ignore_errors=True)
+        if damaged:
+            shutil.rmtree(damaged.parent, ignore_errors=True)
         return record
 
 

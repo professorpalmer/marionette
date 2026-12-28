@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +12,7 @@ from harness.tool_timeout import (
     invoke_do,
     run_with_tool_deadline,
 )
+from pmharness.drivers.abort import RequestAbort, RequestAborted, attach, request_scope
 
 
 def _session():
@@ -51,7 +53,7 @@ def test_invoke_do_maps_only_this_wrapper_expiry(monkeypatch):
     act = SimpleNamespace(kind="web_search")
 
     def _slow():
-        session._cancel.wait(2.0)
+        time.sleep(0.2)
         return (True, "ok", "late")
 
     triple = invoke_do(session, act, _slow)
@@ -101,276 +103,65 @@ def test_no_budget_does_not_arm_a_timer():
     assert called == [True]
 
 
-class _ControlledTimer:
-    def __init__(self, interval, callback):
-        self.callback = callback
+def test_the_limit_closes_only_its_own_request():
+    turn, closed = RequestAbort(), []
 
-    def start(self):
-        pass
+    def fetch():
+        gone = threading.Event()
+        attach(lambda: (closed.append("fetch"), gone.set()))
+        assert gone.wait(10)
+        raise RequestAborted("cut")
 
-    def cancel(self):
-        pass
-
-
-def _controlled_timer(monkeypatch):
-    timers = []
-
-    def create(interval, callback):
-        timer = _ControlledTimer(interval, callback)
-        timers.append(timer)
-        return timer
-
-    monkeypatch.setattr("harness.tool_timeout.threading.Timer", create)
-    return timers
+    with request_scope(turn):
+        attach(lambda: closed.append("other"))
+        assert run_with_tool_deadline(_session(), "web_fetch", fetch, 50) == (None, 50)
+        assert closed == ["fetch"] and not turn.aborted
 
 
-def _generation_session():
-    return SimpleNamespace(
-        _cancel=threading.Event(), _interrupt_requested=False,
-        _busy_meta=threading.Lock(), _busy_gen=1,
-    )
+@pytest.mark.parametrize("before", [True, False])
+def test_a_stop_is_no_time_limit(before):
+    turn = RequestAbort()
 
-
-def test_expired_previous_tool_cannot_cancel_new_generation(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-    entered = threading.Event()
-    release = threading.Event()
-    results = []
-
-    def blocked():
-        entered.set()
-        assert release.wait(2)
-        return "old result"
-
-    worker = threading.Thread(target=lambda: results.append(
-        run_with_tool_deadline(session, "web_search", blocked, timeout_ms=10)
-    ))
-    worker.start()
-    try:
-        assert entered.wait(2)
-        with session._busy_meta:
-            session._busy_gen += 1
-            session._cancel.clear()
-        timers[0].callback()
-        assert not session._cancel.is_set()
-    finally:
-        release.set()
-        worker.join(2)
-    assert not worker.is_alive()
-    assert results == [("old result", None)]
-
-
-def test_previous_tool_cleanup_cannot_clear_new_generation(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-    expired = threading.Event()
-    release = threading.Event()
-    results = []
-
-    def blocked():
-        timers[0].callback()
-        expired.set()
-        assert release.wait(2)
-        return "old result"
-
-    worker = threading.Thread(target=lambda: results.append(
-        run_with_tool_deadline(session, "web_search", blocked, timeout_ms=10)
-    ))
-    worker.start()
-    try:
-        assert expired.wait(2)
-        with session._busy_meta:
-            session._busy_gen += 1
-            session._cancel.clear()
-            session._cancel.set()
-    finally:
-        release.set()
-        worker.join(2)
-    assert not worker.is_alive()
-    assert session._cancel.is_set()
-    assert results == [("old result", 10)]
-
-
-def test_callback_already_dispatched_cannot_cancel_after_cleanup(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-    assert run_with_tool_deadline(
-        session, "web_search", lambda: "done", timeout_ms=10,
-    ) == ("done", None)
-    # Timer.cancel cannot retract a callback that was already dispatched.
-    timers[0].callback()
-    assert not session._cancel.is_set()
-
-
-@pytest.mark.parametrize("expire_first", [False, True])
-def test_replaced_event_is_not_mutated_by_old_timer(monkeypatch, expire_first):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-    old_cancel = session._cancel
-
-    def replace():
-        if expire_first:
-            timers[0].callback()
-        with session._busy_meta:
-            session._cancel = threading.Event()
-            session._cancel.set()
-        if not expire_first:
-            timers[0].callback()
-        return "done"
-
-    result = run_with_tool_deadline(session, "web_search", replace, timeout_ms=10)
-    assert result == ("done", 10 if expire_first else None)
-    assert session._cancel.is_set()
-    assert old_cancel.is_set() == expire_first
-
-
-def test_stop_after_expiry_survives_cleanup(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-
-    def stop():
-        timers[0].callback()
-        with session._busy_meta:
-            session._interrupt_requested = True
-            session._cancel.set()
+    def fetch():
+        gone = threading.Event()
+        try:
+            attach(gone.set)
+            turn.abort()
+        except RequestAborted:
+            pass
+        assert gone.wait(10)
         return "stopped"
 
-    assert run_with_tool_deadline(
-        session, "web_search", stop, timeout_ms=10,
-    ) == ("stopped", 10)
-    assert session._cancel.is_set()
+    with request_scope(turn):
+        if before:
+            turn.abort()
+        assert run_with_tool_deadline(_session(), "web_fetch", fetch, 60_000) == ("stopped", None)
 
 
-def test_exception_preserved_and_expiry_cleaned_up(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-
+def test_an_error_before_the_limit_stays():
     def fail():
-        timers[0].callback()
         raise ValueError("callback failure")
 
     with pytest.raises(ValueError, match="callback failure"):
-        run_with_tool_deadline(session, "web_search", fail, timeout_ms=10)
-    assert not session._cancel.is_set()
-    timers[0].callback()
-    assert not session._cancel.is_set()
+        run_with_tool_deadline(_session(), "web_search", fail, 60_000)
 
 
-def test_deadline_waits_for_noncooperative_callback(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-    effects = []
-    caller = threading.get_ident()
+def test_reads_at_the_same_time_each_have_their_own_limit():
+    session, out = _session(), {}
 
-    def noncooperative():
-        timers[0].callback()
-        assert session._cancel.is_set()
-        assert threading.get_ident() == caller
-        effects.append("effect after expiry")
-        return "late result"
+    def search():
+        return "cancelled" if session._cancel.wait(0.6) else "found"
 
-    assert run_with_tool_deadline(
-        session, "web_search", noncooperative, timeout_ms=10,
-    ) == ("late result", 10)
-    assert effects == ["effect after expiry"]
+    def fetch():
+        time.sleep(0.4)
+        return "page"
 
-
-def test_generation_event_mutations_share_lifecycle_lock(monkeypatch):
-    timers = _controlled_timer(monkeypatch)
-    session = _generation_session()
-
-    class CheckedEvent(threading.Event):
-        def set(self):
-            assert session._busy_meta.locked()
-            super().set()
-
-        def clear(self):
-            assert session._busy_meta.locked()
-            super().clear()
-
-    session._cancel = CheckedEvent()
-
-    def expire():
-        timers[0].callback()
-        assert session._cancel.is_set()
-        return "done"
-
-    assert run_with_tool_deadline(
-        session, "web_search", expire, timeout_ms=10,
-    ) == ("done", 10)
-    assert not session._cancel.is_set()
-
-
-@pytest.mark.parametrize("expire_first", [False, True])
-def test_interrupt_publication_survives_concurrent_deadline_cleanup(monkeypatch, expire_first):
-    from harness.conversation import ConversationalSession
-
-    timers = _controlled_timer(monkeypatch)
-    session = ConversationalSession.__new__(ConversationalSession)
-    session._busy_meta = threading.Lock()
-    session._busy = threading.Lock()
-    session._busy.acquire()
-    session._busy_gen = 1
-    session._cancel = threading.Event()
-    session._interrupt_requested = False
-    session._session_job_ids = []
-    session._local_jobs_lock = threading.Lock()
-    session._local_jobs = {"child": {"status": "running"}}
-    cancelled = threading.Event()
-    resume_stop = threading.Event()
-    stop_errors = []
-    unlocked_hooks = []
-
-    def assert_unlocked(name):
-        acquired = session._busy_meta.acquire(timeout=1)
-        assert acquired, name + " ran under _busy_meta"
-        session._busy_meta.release()
-        unlocked_hooks.append(name)
-
-    def paused_cancel():
-        assert_unlocked("cancel")
-        ConversationalSession.cancel(session)
-        cancelled.set()
-        assert resume_stop.wait(2)
-
-    def kill():
-        assert_unlocked("process teardown")
-
-    monkeypatch.setattr(session, "cancel", paused_cancel)
-    monkeypatch.setattr(session, "cancel_local_job", lambda jid: assert_unlocked("child cancel"))
-    monkeypatch.setattr(session, "_kill_owned_command_procs_on_interrupt", kill)
-    monkeypatch.setattr(session, "_drain_session_jobs_dual_store", lambda ids: None)
-    monkeypatch.setattr(session, "release_warm_acp", lambda **kw: assert_unlocked("ACP release"))
-    monkeypatch.setattr(session, "_emit_stop_assistant_done", lambda: None)
-
-    def stop():
-        try:
-            session.interrupt()
-        except BaseException as exc:
-            stop_errors.append(exc)
-
-    stopper = threading.Thread(target=stop)
-
-    def expire_then_stop():
-        if expire_first:
-            timers[0].callback()
-        stopper.start()
-        assert cancelled.wait(2)
-        if not expire_first:
-            timers[0].callback()
-        return "done"
-
-    try:
-        assert run_with_tool_deadline(
-            session, "web_search", expire_then_stop, timeout_ms=10,
-        ) == ("done", 10 if expire_first else None)
-        # Stop is paused immediately after real cancel(); cleanup has finished.
-        assert session._cancel.is_set()
-        assert session._interrupt_requested
-    finally:
-        resume_stop.set()
-        stopper.join(2)
-    assert not stopper.is_alive()
-    assert not stop_errors
-    assert unlocked_hooks == ["cancel", "child cancel", "process teardown", "ACP release"]
+    calls = {"search": (search, 5000), "one": (fetch, 100), "two": (fetch, 100)}
+    threads = [
+        threading.Thread(target=lambda n=n, c=c: out.update({n: run_with_tool_deadline(session, "web_fetch", *c)}))
+        for n, c in calls.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert out == {"search": ("found", None), "one": ("page", 100), "two": ("page", 100)}

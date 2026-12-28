@@ -21,6 +21,9 @@ class _Resp:
     def read(self, n=-1):
         return self._b.read(n)
 
+    def read1(self, n=-1):
+        return self._b.read1(n)
+
     def __enter__(self):
         return self
 

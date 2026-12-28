@@ -8,9 +8,9 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional
 
-from .child_env import model_child_env
 from .paths import is_safe_path
 from .privacy_paths import closed_check, drop_closed_codegraph
+from .project_command import run_project_command
 from .sqlite_journal import is_database_name
 
 # Bounded workspace search: enough for layouts like webapp/ or packages/foo/,
@@ -300,22 +300,14 @@ def _run_command_capture(
     *,
     cwd: str,
     timeout_s: float,
+    cancel_event: Any = None,
 ) -> tuple[int, str]:
-    # Windows-safe: use args list (no shell=True) and rely on harness' global
-    # win_console hidden-console defaults.
-    # The program can come from the project, so it gets no keys.
-    p = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=model_child_env(),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace",
-        timeout=timeout_s,
-        shell=False,
-        check=False,
-    )
-    return p.returncode, p.stdout or ""
+    """Exit code and output. The programs that *cmd* starts end with it."""
+    code, output, status = run_project_command(
+        cmd, shell=False, cwd=cwd, timeout=timeout_s, cancel_event=cancel_event)
+    if status == "timeout":
+        raise subprocess.TimeoutExpired(cmd, timeout_s)
+    return (-1 if code is None else code), output
 
 
 def _iter_diag_items(obj: Any) -> Iterable[dict[str, Any]]:
@@ -538,26 +530,19 @@ def _text_scan_references(
 
 def _codegraph_references(
     symbol: str, root: str, *, timeout_s: float, state_dir: Optional[str] = None, repo: str = "",
+    cancel_event: Any = None,
 ) -> tuple[bool, str]:
     """Query CodeGraph for symbol usages; returns (ok, output)."""
     from ._exec import _puppetmaster_cmd
 
     cmd = _puppetmaster_cmd("codegraph", "query", "--", symbol)
     try:
-        p = subprocess.run(
-            cmd,
-            cwd=root,
-            env=model_child_env(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace",
-            timeout=timeout_s,
-        )
-        output = drop_closed_codegraph(p.stdout or "", _closed_files(root, repo, state_dir)).strip()
-        if p.returncode != 0:
-            if "no module named" in output.lower() or p.returncode == 127:
+        code, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s, cancel_event=cancel_event)
+        output = drop_closed_codegraph(output, _closed_files(root, repo, state_dir)).strip()
+        if code != 0:
+            if "no module named" in output.lower() or code == 127:
                 return False, "CodeGraph unavailable"
-            return False, output[:2000] or f"CodeGraph exit {p.returncode}"
+            return False, output[:2000] or f"CodeGraph exit {code}"
         if not output:
             return False, "CodeGraph returned no matches"
         return True, output[:6000]
@@ -577,6 +562,7 @@ def get_symbol_references(
     max_results: int = 50,
     state_dir: Optional[str] = None,
     repo: str = "",
+    cancel_event: Any = None,
 ) -> str:
     """Locate usages of ``symbol`` via CodeGraph when present, else text scan."""
     symbol = (symbol or "").strip()
@@ -591,7 +577,8 @@ def get_symbol_references(
     max_results = max(1, max_results)
 
     chunks: list[str] = [f"References for `{symbol}`:"]
-    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir, repo=repo)
+    cg_ok, cg_out = _codegraph_references(symbol, root, timeout_s=timeout_s, state_dir=state_dir, repo=repo,
+                                          cancel_event=cancel_event)
     if cg_ok:
         chunks.append("CodeGraph:")
         chunks.append(cg_out)
@@ -666,6 +653,7 @@ def get_lsp_report(
     symbol: Optional[str] = None,
     state_dir: Optional[str] = None,
     repo: str = "",
+    cancel_event: Any = None,
 ) -> str:
     language = (language or "auto").lower().strip()
     mode = (mode or "diagnostics").lower().strip()
@@ -686,7 +674,8 @@ def get_lsp_report(
     if mode == "references":
         if not (symbol or "").strip():
             return "references mode requires a non-empty symbol."
-        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int, state_dir=state_dir, repo=repo)
+        return get_symbol_references(symbol or "", root, timeout_ms=timeout_ms_int, state_dir=state_dir, repo=repo,
+                                     cancel_event=cancel_event)
 
     # diagnostics
     chunks: list[str] = []
@@ -700,7 +689,7 @@ def get_lsp_report(
             chunks.append("Python diagnostics:")
             try:
                 cmd = _tool_argv(tools.python_pyright, "--outputjson", ".")
-                rc, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s)
+                rc, output = _run_command_capture(cmd, cwd=root, timeout_s=timeout_s, cancel_event=cancel_event)
                 parsed = parse_pyright_diagnostics(output)
                 py_diags = _open_files_only(parsed, _closed_files(root, repo, state_dir))
                 if not parsed and _is_clean_pyright_report(output):
@@ -741,7 +730,7 @@ def get_lsp_report(
                 if tsconfig:
                     cmd.extend(["-p", tsconfig])
                 rc, output = _run_command_capture(
-                    cmd, cwd=tsc_cwd, timeout_s=timeout_s,
+                    cmd, cwd=tsc_cwd, timeout_s=timeout_s, cancel_event=cancel_event,
                 )
                 ts_diags = _open_files_only(parse_tsc_diagnostics(output), _closed_files(tsc_cwd, repo or root, state_dir))
                 if ts_diags:

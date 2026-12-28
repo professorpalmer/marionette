@@ -1092,7 +1092,8 @@ def dedupe_dispatch_actions(actions: list) -> list:
     for act in actions or []:
         kind = getattr(act, "kind", "") or ""
         if kind in ("run_implement", "run_swarm"):
-            key = (kind, normalize_objective_key(getattr(act, "goal", "") or ""), _dispatch_target(act))
+            goal = swarm_objective(act) if kind == "run_swarm" else getattr(act, "goal", "") or ""
+            key = (kind, normalize_objective_key(goal), _dispatch_target(act))
             if key[1]:
                 if key in seen:
                     continue

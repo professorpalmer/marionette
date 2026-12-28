@@ -83,13 +83,13 @@ def _reply_text(reply: dict, key: str, cap: int) -> str:
 
 
 def _end_child(proc: "subprocess.Popen[str]") -> None:
-    if proc.poll() is not None:
-        return
-    try:
-        proc.kill()
-        proc.wait(timeout=5)
-    except Exception:
-        pass
+    """End the kernel and the programs that its cells started."""
+    from .command_policy import kill_left_group, kill_process_group
+
+    if proc.poll() is None:
+        kill_process_group(proc)
+    else:
+        kill_left_group(proc.pid)
 
 
 def _read_replies(stream, replies: "queue.Queue[Optional[dict]]") -> None:
@@ -107,9 +107,12 @@ class _Child:
     def __init__(self, cwd: str) -> None:
         from .child_env import model_child_env
 
+        group = ({"start_new_session": True} if os.name == "posix"
+                 else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
         self.proc = subprocess.Popen(
             [sys.executable, "-I", _CHILD_SCRIPT],
             cwd=cwd,
+            **group,
             env=model_child_env(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

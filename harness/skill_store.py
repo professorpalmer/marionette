@@ -49,12 +49,13 @@ def _ascii_words(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
 
 
-def _words(name: str) -> str:
+def _words(name: str, symbols: bool = True) -> str:
     """The ASCII words of a name. Other letters cannot stay in a file name that
-    every system reads the same way, so a digest of the name stands in for them."""
+    every system reads the same way, so a digest of the name stands in for them.
+    With *symbols* also for the end of "C++" and "C#": they are not "C"."""
     text = unicodedata.normalize("NFC", name.strip())
     words = _ascii_words(text)
-    lost = any(not c.isascii() and (c.isalnum() or unicodedata.combining(c)) for c in text)
+    lost = symbols and re.search(r"[^\W_][+#]", text) or any(not c.isascii() and (c.isalnum() or unicodedata.combining(c)) for c in text)
     if text and (lost or not words):
         return "-".join(filter(None, (words, _digest(text.lower()))))
     return words
@@ -68,8 +69,8 @@ def _fit(words: str, room: int) -> str:
     return words[:room - 9].rstrip("-") + "-" + _digest(words)
 
 
-def _slug(name: str, *, fallback: str = "skill") -> str:
-    s = _fit(_words(name), SLUG_MAX) or fallback
+def _slug(name: str, *, fallback: str = "skill", symbols: bool = True) -> str:
+    s = _fit(_words(name, symbols), SLUG_MAX) or fallback
     stem = s.split(".", 1)[0].upper()
     if stem in _WIN_RESERVED:
         s = f"{s}-item-{_digest(s)}"
@@ -156,6 +157,14 @@ def _parse_evidence(raw: str) -> List[str]:
     if not isinstance(val, list):
         return []
     return [str(v) for v in val if str(v).strip()]
+
+
+def _read_skill(path: Path) -> Skill:
+    """The skill in *path*. Its folder is its state when the file names an unknown one."""
+    skill = _parse(path.read_text(encoding="utf-8", errors="replace"))
+    if skill.state not in STATES:
+        skill.state = path.parent.name
+    return skill
 
 
 def _parse(text: str) -> Skill:
@@ -308,11 +317,11 @@ class SkillStore:
             if not vdir.is_dir():
                 return []
             out: List[int] = []
-            for f in sorted(vdir.glob("v*.md")):
+            for f in vdir.glob("v*.md"):
                 stem = f.stem
                 if stem.startswith("v") and stem[1:].isdigit():
                     out.append(int(stem[1:]))
-            return out
+            return sorted(out)
 
     def _needed_admit_support(self, skill: Skill) -> int:
         source = (skill.source or "").strip().lower()
@@ -379,16 +388,16 @@ class SkillStore:
             current = self.get(slug)
             if current:
                 self.snapshot_version(current)
-            restored.version = max(versions) + 1
+            restored.version = max([*versions, current.version if current else 0]) + 1
             restored.state = current.state if current else restored.state
             existing = self._find(restored.slug)
             p = self._path(restored.state, restored.slug)
-            if existing and existing != p:
-                existing.unlink()
             tmp = p.with_suffix(".md.tmp")
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(restored.to_markdown())
             os.replace(tmp, p)
+            if existing and existing != p:
+                existing.unlink()
             return restored
 
     def save(self, skill: Skill) -> Path:
@@ -413,8 +422,6 @@ class SkillStore:
                 except Exception:
                     pass
             p = self._path(skill.state, skill.slug)
-            if existing and existing != p:
-                existing.unlink()
             # atomic: write temp in the same dir, then os.replace (no torn reads)
             tmp = p.with_suffix(".md.tmp")
             # open() rather than Path.write_text: newline= lands there in
@@ -422,11 +429,13 @@ class SkillStore:
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(skill.to_markdown())
             os.replace(tmp, p)
+            if existing and existing != p:  # Only after the new file is there.
+                existing.unlink()
             return p
 
     def get(self, slug: str) -> Optional[Skill]:
         p = self._find(slug)
-        return _parse(p.read_text(encoding="utf-8", errors="replace")) if p else None
+        return _read_skill(p) if p else None
 
     def list(self, state: Optional[str] = None) -> List[Skill]:
         out = []
@@ -436,7 +445,7 @@ class SkillStore:
             if not d.exists():
                 continue
             for f in sorted(d.glob("*.md")):
-                out.append(_parse(f.read_text(encoding="utf-8", errors="replace")))
+                out.append(_read_skill(f))
         return out
 
     def set_state(self, slug: str, state: str) -> Optional[Skill]:

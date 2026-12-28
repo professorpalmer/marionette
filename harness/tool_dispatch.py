@@ -31,7 +31,9 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .child_env import model_child_env
-from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
+from .internal_uri import (
+    EMPTY_DIRECTORY, InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri,
+)
 from .paths import (
     existing_respelling, is_safe_path, open_regular_file, targets_git_dir, tool_target_path,
 )
@@ -893,7 +895,9 @@ def _command_failure_hint(command: str, exit_code: int, output: str) -> str:
     try:
         from .command_hints import command_failure_hint
 
-        return command_failure_hint(command, int(exit_code), output) or ""
+        from .api.redaction import redact_key_shapes
+
+        return redact_key_shapes(command_failure_hint(command, int(exit_code), output) or "")
     except Exception:
         return ""
 
@@ -1000,7 +1004,7 @@ class ToolDispatchMixin:
             except InternalUriError as exc:
                 return False, "internal_uri_error", str(exc)
             if resource.is_directory:
-                listing = resource.content or "(empty directory)"
+                listing = resource.content or EMPTY_DIRECTORY
                 return True, "success", (
                     "(path is a directory — listing contents; use list_dir next time)\n"
                     + listing
@@ -1205,7 +1209,7 @@ class ToolDispatchMixin:
                 suffix = "/" if e["is_dir"] else ""
                 size_str = f" ({e['size']} bytes)" if not e["is_dir"] else ""
                 text_list.append(f"{e['name']}{suffix}{size_str}")
-            result_text = "\n".join(text_list) if text_list else "(empty directory)"
+            result_text = "\n".join(text_list) if text_list else EMPTY_DIRECTORY
             return True, "success", (len(entries), result_text)
         except Exception as e:
             return False, "exception", str(e)
@@ -1229,7 +1233,7 @@ class ToolDispatchMixin:
     def _do_read_pdf(self, act: PilotAction) -> tuple[bool, str, str]:
         from .web_tools import read_pdf
         target = act.path or act.url
-        is_remote = target.startswith(("http://", "https://"))
+        is_remote = target.lower().startswith(("http://", "https://"))
         
         if not is_remote:
             if not self.config.repo:
@@ -1826,6 +1830,7 @@ class ToolDispatchMixin:
                 symbol=symbol or None,
                 state_dir=getattr(self, "state_dir", None),
                 repo=self.config.repo,
+                cancel_event=getattr(self, "_cancel", None),
             )
             return True, "success", text
         except Exception as e:
