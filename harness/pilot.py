@@ -408,6 +408,11 @@ class PilotAction:
             raise PilotError("run_implement action requires a non-empty goal")
         if self.kind == "run_parallel" and not self.goals:
             raise PilotError("run_parallel action requires a list of 'goals'")
+        if self.kind == "run_parallel" and len(self.goals) > MAX_PARALLEL_GOALS:
+            raise PilotError(
+                f"run_parallel takes at most {MAX_PARALLEL_GOALS} goals, not {len(self.goals)}. "
+                "No goal started. Send the rest in another call."
+            )
         if self.kind == "run_flow" and not (isinstance(self.graph, dict) and self.graph):
             raise PilotError("run_flow action requires a 'graph' object")
         if self.kind == "flow_control":
@@ -575,6 +580,7 @@ class PilotError(ValueError):
 
 
 _SWARM_WORKER_MODES = ("subprocess", "inline", "daemon")
+MAX_PARALLEL_GOALS = 8
 
 
 def _coerce_swarm_worker_mode(raw: Optional[dict], arguments: Optional[dict]) -> str:
@@ -1992,9 +1998,9 @@ def build_tools_schema(
                             "type": "array",
                             "items": {"type": "string"},
                             "minItems": 2,
-                            "maxItems": 8,
+                            "maxItems": MAX_PARALLEL_GOALS,
                             "description": (
-                                "JSON array of 2-8 independent goal strings. "
+                                f"JSON array of 2-{MAX_PARALLEL_GOALS} independent goal strings. "
                                 "Example: [\"Fix the flaky login test\", \"Update CONTRIBUTING.md setup steps\"]."
                             ),
                         },

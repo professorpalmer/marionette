@@ -33,6 +33,8 @@ def hosts():
 
     class First(Other):
         def do_GET(self):
+            # Windows ends the connection of a client whose body nobody read.
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(302)
             self.send_header("Location", "http://127.0.0.1:%d%s" % (other.server_port, self.path))
             self.send_header("Content-Length", "0")

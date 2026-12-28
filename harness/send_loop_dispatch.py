@@ -1798,9 +1798,6 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         yield ConvEvent('action_result', {'id': aid, 'error': git_msg})
         session._append_action_result(act, aid, f'(run_parallel {aid} refused: {git_msg})', is_native)
         return None
-    MAX_PARALLEL_CAP = 8
-    if len(goals) > MAX_PARALLEL_CAP:
-        goals = goals[:MAX_PARALLEL_CAP]
     try:
         from harness.implement_guards import check_oversized_single_file_rewrite
         kept_goals = []

@@ -526,3 +526,17 @@ def test_run_parallel_schema_states_goals_array_contract():
         if (t.get("function") or {}).get("name") == "run_swarm"
     )
     assert "run_parallel" in swarm["function"]["description"]
+
+
+def test_more_goals_than_the_limit_is_an_error_and_not_a_shorter_list():
+    import json
+
+    from harness.pilot import MAX_PARALLEL_GOALS, PilotError, parse_pilot_turn
+
+    def turn(count):
+        return parse_pilot_turn(json.dumps({"say": "", "actions": [
+            {"kind": "run_parallel", "goals": [f"goal {n}" for n in range(count)]}]}))
+
+    assert len(turn(MAX_PARALLEL_GOALS).actions[0].goals) == MAX_PARALLEL_GOALS
+    with pytest.raises(PilotError, match="at most 8 goals, not 9. No goal started"):
+        turn(MAX_PARALLEL_GOALS + 1)
