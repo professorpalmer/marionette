@@ -356,7 +356,7 @@ def _is_null_device_sink(path: str) -> bool:
     if raw in _NULL_DEVICE_LITERALS or raw.lower() == os.devnull.lower():
         return True
     plain = re.sub(r"/+", "/", raw.replace("\\", "/")).rstrip("/").lower()
-    return plain == "/./nul" or re.sub(r"^[a-z]:", "", plain) == "/dev/null"
+    return plain == "/./nul" or re.sub(r"^[a-z]:", "", plain) in _NULL_DEVICE_LITERALS
 
 
 def _detect_escaped_writes(events, wt_path: str) -> list[str]:

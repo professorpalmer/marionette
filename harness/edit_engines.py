@@ -753,20 +753,21 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
     rc_reset, out_reset, err_reset = _git(wt_path, *reset_args)
     if rc_reset != 0:
         _raise_git_failed(wt_path, reset_args, rc_reset, err_reset, out_reset)
-    # A project can keep a node_modules folder on purpose. An edit or a new file in it is work,
-    # not an artifact.
+    # A file that the project keeps in git is work, also with such a name.
+    keep_args = ("add", "-u")
+    rc_keep, out_keep, err_keep = _git(wt_path, *keep_args)
+    if rc_keep != 0:
+        _raise_git_failed(wt_path, keep_args, rc_keep, err_keep, out_keep)
+    # In a node_modules folder that the project keeps, a new file is work too, but not where git ignores it.
     tracked = _git(wt_path, "ls-files", "-z", "--", ":(glob)**/node_modules/**")[1].split("\0")
     kept = sorted({name[:(name.index("node_modules/") if name.startswith("node_modules/")
                           else name.index("/node_modules/") + 1) + len("node_modules")] for name in tracked if name})
-    # Where git ignores the folder, only the edits of its tracked files are work.
     shown = [folder for folder in kept if _git(wt_path, "check-ignore", "-q", "--no-index", "--", folder)[0] == 1]
-    for flag, folders in (("-u", kept), ("-A", shown)):
-        if not folders:
-            continue
-        kept_args = ("add", flag, "--", *(f":(literal){folder}" for folder in folders))
-        rc_kept, out_kept, err_kept = _git(wt_path, *kept_args)
-        if rc_kept != 0:
-            _raise_git_failed(wt_path, kept_args, rc_kept, err_kept, out_kept)
+    if shown:
+        new_args = ("add", "-A", "--", *(f":(literal){folder}" for folder in shown))
+        rc_new, out_new, err_new = _git(wt_path, *new_args)
+        if rc_new != 0:
+            _raise_git_failed(wt_path, new_args, rc_new, err_new, out_new)
 
     # --binary: without it a new picture is one line that `git apply` refuses.
     diff_args = ("diff", "--cached", "--binary", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")

@@ -82,7 +82,7 @@ def test_a_review_does_not_lose_a_picture(project, decision, scope, result, left
 
 @pytest.mark.parametrize("path,null", [
     ("/dev/null", True), ("//dev//null/", True), (r"C:\dev\null", True), ("NUL", True), (r"\\.\nul", True),
-    ("/dev/stdout", True), ("/srv/mydev/null", False), ("/srv/dev/null", False), ("/dev/null2", False), ("", False),
+    ("/dev/stdout", True), ("//dev//stdout", True), (r"C:\dev\stderr", True), ("/srv/mydev/null", False), ("/srv/dev/null", False), ("/dev/null2", False), ("", False),
 ])
 def test_only_the_null_device_is_no_write(path, null):
     assert _is_null_device_sink(path) is null
@@ -94,3 +94,21 @@ def test_only_the_null_device_is_no_write(path, null):
 def test_a_program_gets_an_effort_that_it_has(adapter, effort, flag):
     payload = native_worker_payload(adapter, {"reasoning_effort": effort}, expects_diff=False)
     assert payload["extra_args"][1] == flag
+
+
+def test_a_committed_build_file_is_work(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "a@b.c")
+    _git(repo, "config", "user.name", "a")
+    (repo / "p.egg-info").mkdir()
+    (repo / "p.egg-info" / "PKG-INFO").write_bytes(b"one\n")
+    (repo / ".DS_Store").write_bytes(OLD)
+    _git(repo, "add", "-f", ".")
+    _git(repo, "commit", "-qm", "x")
+    (repo / "p.egg-info" / "PKG-INFO").write_bytes(b"two\n")
+    (repo / "p.egg-info" / "new.txt").write_bytes(b"new\n")
+    (repo / ".DS_Store").unlink()
+    (repo / ".coverage").write_bytes(b"new\n")
+    assert sorted(finalize_worktree_patch(str(repo))[1]) == [".DS_Store", "p.egg-info/PKG-INFO"]
