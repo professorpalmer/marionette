@@ -481,6 +481,9 @@ def _remove_automatic_worktree(repo: str, wt: dict) -> str:
         return "In use by a live worker"
     if wt.get("locked"):
         return "Locked worktree"
+    if wt.get("head") and not wt["head"].strip("0"):
+        # `git worktree add` of another worker runs: no branch, and no commit yet.
+        return "Worktree that git makes now"
     if not _is_confined(path, _get_managed_dir(repo)):
         return "Outside managed directory"
     if _registered_pids_for_worktree(path):

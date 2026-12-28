@@ -98,9 +98,10 @@ def test_the_worker_payload(claude, monkeypatch, expects_diff, mode):
     assert specs[0]["adapter"] == "claude-code"
     assert payload["permission_mode"] == mode and payload["billing"] == "plan"
     assert payload["extra_args"] == ["--effort", "low"] and payload["timeout_seconds"] == 900
-    # The program reads the prompt, so a read-only worker gets its whole instruction there.
-    assert ("FINDING/RISK/DECISION" in payload["prompt"]) is not expects_diff
-    assert "submit_findings" not in payload["prompt"]
+    # The program reads the prompt first, so a read-only worker has none: its whole instruction counts.
+    assert ("prompt" in payload) is expects_diff
+    assert ("FINDING/RISK/DECISION" in specs[0]["instruction"]) is not expects_diff
+    assert "submit_findings" not in specs[0]["instruction"]
 
 
 def test_a_swarm_role_reaches_the_program(claude, monkeypatch, tmp_path):
@@ -118,8 +119,8 @@ def test_a_swarm_role_reaches_the_program(claude, monkeypatch, tmp_path):
     assert result.adapter == "claude-code"
     first, second = _CapturingWorkerSpec._last_captured
     assert first.payload["permission_mode"] == second.payload["permission_mode"] == "plan"
-    assert first.payload["prompt"] != second.payload["prompt"]
-    assert "Inspect routing" in first.payload["prompt"]
+    assert "prompt" not in first.payload and "prompt" not in second.payload
+    assert first.instruction != second.instruction and "Inspect routing" in first.instruction
 
 
 def test_a_failed_program_reports_no_finding(claude, monkeypatch):

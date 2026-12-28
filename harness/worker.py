@@ -348,50 +348,15 @@ _NULL_DEVICE_LITERALS = frozenset({
 
 
 def _is_null_device_sink(path: str) -> bool:
-    """True for null/stdio pseudo-device sinks that are not real filesystem writes.
+    """True for a null or stdio device, which is no real write to a file.
 
-    Never raises. Matches literal POSIX/Windows names, ``os.devnull``, and any
-    normalized absolute path whose tail is ``dev\\null`` or ``dev/null``.
+    On Windows the absolute form of ``/dev/null`` is ``C:\\dev\\null``.
     """
-    try:
-        raw = (path or "").strip()
-        if not raw:
-            return False
-        if raw in _NULL_DEVICE_LITERALS:
-            return True
-        try:
-            if raw == os.devnull or os.path.normcase(raw) == os.path.normcase(os.devnull):
-                return True
-        except Exception:
-            pass
-        # Tail check on both the raw token and an abspath form so Windows
-        # C:\dev\null (from abspath('/dev/null')) is skipped too.
-        for candidate in (raw,):
-            try:
-                norm = os.path.normpath(candidate)
-            except Exception:
-                norm = candidate
-            tail = norm.replace("/", "\\").lower()
-            if tail.endswith("dev\\null") or tail.endswith("dev/null"):
-                return True
-            # Also accept forward-slash form after normpath on POSIX.
-            if norm.replace("\\", "/").lower().endswith("dev/null"):
-                return True
-        try:
-            abs_norm = os.path.abspath(raw.rstrip("/\\") or raw)
-        except Exception:
-            return False
-        abs_tail = abs_norm.replace("\\", "/").lower()
-        if abs_tail.endswith("dev/null"):
-            return True
-        try:
-            if os.path.normcase(abs_norm) == os.path.normcase(os.devnull):
-                return True
-        except Exception:
-            pass
-        return False
-    except Exception:
-        return False
+    raw = path.strip() if isinstance(path, str) else ""
+    if raw in _NULL_DEVICE_LITERALS or raw.lower() == os.devnull.lower():
+        return True
+    plain = re.sub(r"/+", "/", raw.replace("\\", "/")).rstrip("/").lower()
+    return plain == "/./nul" or re.sub(r"^[a-z]:", "", plain) in _NULL_DEVICE_LITERALS
 
 
 def _detect_escaped_writes(events, wt_path: str) -> list[str]:
@@ -1000,7 +965,7 @@ class ProviderWorker:
                 try:
                     from pmharness.bridge import _analysis_instruction
                     worker_objective = _analysis_instruction(
-                        self.goal, wt_path, "explore", via_tool=False,
+                        self.goal, wt_path, "explore", via_tool=False, own_tree=True,
                     )
                 except Exception:
                     worker_objective = (

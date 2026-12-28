@@ -63,6 +63,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
         req = json.loads(self.rfile.read(n) or b"{}")
+        self.server.seen.append(json.dumps(req.get("messages"), ensure_ascii=False))
         call, text = _plan(req.get("messages"))
         usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         if not req.get("stream"):
@@ -97,7 +98,9 @@ class H(BaseHTTPRequestHandler):
 
 
 def serve(port: int = 0) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer(("127.0.0.1", port), H)
+    server = ThreadingHTTPServer(("127.0.0.1", port), H)
+    server.seen = []  # The messages of each request.
+    return server
 
 
 if __name__ == "__main__":

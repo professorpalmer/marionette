@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -73,12 +74,39 @@ def test_fifty_research_workers_with_no_project_all_report(tmp_path):
     finally:
         backend.stop()
         server.shutdown()
+    # Each worker reads how to research, not only its task.
+    assert sum("a search snippet is not proof" in seen for seen in server.seen) >= 50
     # The pilot gets the finding of each worker, not a part of them.
     result = next((str(m["content"]) for m in history if m["role"] == "tool"), out[-3000:])
     assert "evidence: https://example.org/7\n" in result
     assert "THIN SWARM" not in result and "DEGRADED" not in result
     assert "Workers with no finding" not in result
     assert [n for n in range(50) if f"CNRYclaim-{n:02d}-end" not in result] == [], result[:3000]
+
+
+def test_each_role_of_a_swarm_reaches_its_model(tmp_path):
+    from pmharness.intent import ROLE_LENSES
+
+    for sub in ("home", "proj", "tmp"):
+        (tmp_path / sub).mkdir()
+    subprocess.run(["git", "init", "-q", str(tmp_path / "proj")], check=True)
+    (tmp_path / "proj" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    server = fake_openai_model.serve(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    backend = Backend(tmp_path, server.server_address[1], window="200000")
+    roles = ["explore", "conflict-auditor", "pipeline-mapper"]
+    try:
+        backend.post("/api/sessions/create", {})
+        backend.chat("TOOL run_swarm " + json.dumps({"goal": "CNRY look at this", "roles": roles}))
+    finally:
+        backend.stop()
+        server.shutdown()
+    for role in roles:
+        seen = [text for text in server.seen
+                if ROLE_LENSES[role][:60] in text and "CURRENT-DISPATCH EVIDENCE RULE" in text]
+        assert seen, role
+        # A swarm reads the folder of the user, so no text about a private copy.
+        assert not any("disposable managed worker worktree" in text for text in seen)
 
 
 def _row(task, kind, headline, **more):

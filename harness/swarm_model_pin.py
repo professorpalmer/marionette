@@ -763,11 +763,12 @@ def resolve_worker_model_pin(pin: str, reasoning_effort: str = "") -> tuple[Opti
 
 def codex_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     """Constrain the official CLI and translate effort to its config key."""
-    from .reasoning_effort import DEFAULT_SWARM_REASONING_EFFORT, worker_effort_setting
+    from .reasoning_effort import (
+        DEFAULT_SWARM_REASONING_EFFORT, normalize_reasoning_effort, worker_effort_setting)
     out = dict(payload)
     out.pop("provider", None)
-    effort = str(out.get("reasoning_effort") or worker_effort_setting()
-                 or DEFAULT_SWARM_REASONING_EFFORT)
+    effort = normalize_reasoning_effort(out.get("reasoning_effort") or worker_effort_setting(),
+                                        default=DEFAULT_SWARM_REASONING_EFFORT)
     out.update(sandbox="workspace-write" if expects_diff else "read-only",
                approval_policy="never", auto_route=False,
                allowed_adapters=["codex"], reasoning_effort=effort,
@@ -777,11 +778,12 @@ def codex_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
 
 def claude_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     """The permissions, the time limit and the effort flag of a Claude Code worker."""
-    from .reasoning_effort import DEFAULT_SWARM_REASONING_EFFORT, worker_effort_setting
+    from .reasoning_effort import (
+        DEFAULT_SWARM_REASONING_EFFORT, normalize_reasoning_effort, worker_effort_setting)
     out = dict(payload)
     out.pop("provider", None)
-    effort = str(out.get("reasoning_effort") or worker_effort_setting()
-                 or DEFAULT_SWARM_REASONING_EFFORT)
+    effort = normalize_reasoning_effort(out.get("reasoning_effort") or worker_effort_setting(),
+                                        default=DEFAULT_SWARM_REASONING_EFFORT)
     effort = "low" if effort == "none" else effort  # The program has no lower level.
     out.update(permission_mode="acceptEdits" if expects_diff else "plan",
                auto_route=False, allowed_adapters=["claude-code"], reasoning_effort=effort,
@@ -789,17 +791,10 @@ def claude_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     return out
 
 
-def native_worker_payload(adapter: str, payload: dict, *, expects_diff: bool, instruction: str = "") -> dict:
-    """The payload for the vendor program ``adapter``.
-
-    ``instruction``: the full text of a read-only worker. These programs read
-    ``prompt`` first, and it holds only the goal of the job.
-    """
+def native_worker_payload(adapter: str, payload: dict, *, expects_diff: bool) -> dict:
+    """The payload for the vendor program ``adapter``."""
     build = claude_worker_payload if adapter == "claude-code" else codex_worker_payload
-    out = build(payload, expects_diff=expects_diff)
-    if instruction:
-        out["prompt"] = instruction
-    return out
+    return build(payload, expects_diff=expects_diff)
 
 
 def agentic_pin_matches_routed_model(

@@ -111,7 +111,7 @@ def test_implement_empty_diff_provenance_keeps_no_changes_wording():
 
 
 def test_analysis_instruction_labels_git_status_as_disposable():
-    instruction = _analysis_instruction("audit the code", "/tmp/repo", "explore")
+    instruction = _analysis_instruction("audit the code", "/tmp/repo", "explore", own_tree=True)
 
     assert "disposable managed worker worktree" in instruction
     assert "not the user's live checkout" in instruction

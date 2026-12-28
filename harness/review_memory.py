@@ -100,7 +100,15 @@ class ReviewMemoryMixin:
                 if pending:
                     remaining_files.append({**f, "hunks": pending})
 
-            accepted_diff = reconstruct_diff(review["files"], selected)
+            # A file with no hunk has no decision of its own: it goes with the others.
+            bare = [f for f in review["files"] if not f["hunks"]]
+            if scope == "selected":
+                remaining_files += bare
+                bare = []
+            elif rejected_hunks and not applied_files:
+                bare = []
+            applied_files += [f["path"] for f in bare if f["path"] not in applied_files]
+            accepted_diff = reconstruct_diff(review["files"], selected, without_hunks=bool(bare))
             cp_id = None
             files_changed = []
             apply_msg = "Selected hunks were rejected. No changes applied."
