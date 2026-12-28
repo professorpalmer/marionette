@@ -54,4 +54,16 @@ describe("git-bridge", () => {
     assert.equal(result.ok, true, result.error);
     assert.equal(git("diff", "--cached", "--name-only"), "");
   });
+
+  it("lists real branches only", async () => {
+    const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pmh-git-bridge-")));
+    const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "one");
+    for (const ref of [["branch", "v1"], ["tag", "v1"], ["branch", "pmedit-1a2b3c4d"]]) git(...ref);
+    const list = async () => (await bridge(repo)["git:branches"](null, repo)).branches;
+    assert.deepEqual(await list(), [{ name: "main", active: true }, { name: "v1", active: false }]);
+    git("checkout", "-q", "--detach");
+    assert.deepEqual((await list()).map((b) => b.name), ["main", "v1"]);
+  });
 });

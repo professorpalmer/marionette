@@ -97,12 +97,13 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:branches", async (_e, repo) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const r = await git(repo, ["branch", "--format=%(refname:short)\t%(HEAD)"]);
+    const r = await git(repo, ["branch", "--format=%(refname:lstrip=2)\t%(HEAD)"]);
     if (!r.ok) return r;
     const branches = r.out.split("\n").filter(Boolean).map((l) => {
       const [name, head] = l.split("\t");
       return { name, active: head === "*" };
-    });
+      // Not a detached checkout "(HEAD detached at 1a2b3c)", and not the scratch branch of a worker.
+    }).filter((b) => b.name && !b.name.includes(" ") && (b.active || !/^pm(edit|worker)-/.test(b.name)));
     return { ok: true, branches };
   });
 
