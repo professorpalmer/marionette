@@ -116,14 +116,14 @@ def test_real_serve_publishes_bound_identity_and_cleans_its_receipt(endpoint, tm
     receipt = tmp_path / 'receipt'
     seen = []
     class Server:
-        def __init__(self, address, handler):
-            assert handler is endpoint.Handler
+        def __init__(self, address, handler, max_requests):
+            assert handler is endpoint.Handler and max_requests >= 64
             self.server_address = ('127.0.0.1', 23456)
         def serve_forever(self):
             seen.append(json.loads(receipt.read_text()))
         def server_close(self):
             seen.append('closed')
-    monkeypatch.setattr(endpoint, 'ThreadingHTTPServer', Server)
+    monkeypatch.setattr(endpoint, 'BoundedServer', Server)
     endpoint.serve(port=0, lifetime_receipt=str(receipt))
     assert seen[0]['port'] == 23456
     assert seen[0]['boot_id'] == endpoint._endpoint_identity().boot_id
