@@ -277,6 +277,23 @@ def test_recovery_requires_both_absent_pid_and_refused_endpoint(tmp_path, monkey
     assert (tmp_path / 'token').read_text() == 'original'
 
 
+@pytest.mark.parametrize('left', [b'', b'{"port": 12345, "pi', b'\x00' * 64, b'\xff\xfe'])
+def test_a_marker_that_was_not_written_to_its_end_does_not_hold_the_next_start(tmp_path, left):
+    (tmp_path / 'backend.json').write_bytes(left)
+    with lifetime.exclusive_startup(tmp_path):
+        with pytest.raises(RuntimeError, match='owned by another launcher'):
+            with lifetime.exclusive_startup(tmp_path):
+                pytest.fail('two backends in one state')
+
+
+@pytest.mark.parametrize('left', ['{}', '[]', 'null', '{"pid": 0, "port": 1}'])
+def test_a_whole_marker_with_no_known_owner_still_holds_the_start(tmp_path, left):
+    (tmp_path / 'backend.json').write_text(left)
+    with pytest.raises(RuntimeError, match='State retained'):
+        with lifetime.exclusive_startup(tmp_path):
+            pytest.fail('uncertain ownership accepted')
+
+
 def test_a_killed_backend_does_not_hold_the_next_start(tmp_path):
     """A forced stop leaves the marker. Windows never accepted it as stale."""
     import socket

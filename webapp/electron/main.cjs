@@ -1056,14 +1056,14 @@ async function _startBackendOnce() {
       repoRoot,
       appVersion: app.getVersion(),
     });
-    fs.writeFileSync(
-      markerPath(),
-      JSON.stringify(buildBackendMarkerPayload({
-        port: backendPort,
-        pid: backend.pid,
-        identity,
-      })),
-    );
+    // A reader sees the old file or the whole new one, never a part of it.
+    const partial = `${markerPath()}.${process.pid}.tmp`;
+    fs.writeFileSync(partial, JSON.stringify(buildBackendMarkerPayload({
+      port: backendPort,
+      pid: backend.pid,
+      identity,
+    })));
+    fs.renameSync(partial, markerPath());
   } catch {}
   void refreshAllowedLoopbackAliases();
 }
