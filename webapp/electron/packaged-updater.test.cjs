@@ -58,3 +58,48 @@ test("registerPackagedUpdater: progress + install path via injected autoUpdater"
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(fakeUpdater._quitCalled, true);
 });
+
+test("describePackagedUpdateError: ShipIt requirement mismatch names the unsigned zip", () => {
+  const explained = describePackagedUpdateError(
+    "Code signature at URL file:///tmp/Marionette.app/ did not pass validation: code failed to satisfy specified code requirement(s)",
+  );
+  assert.match(explained, /not signed with the same Developer ID/);
+  assert.match(explained, /CSC_FOR_PULL_REQUEST/);
+});
+
+test("planSeamlessApplyStages: git + shell becomes one source-then-shell sequence", () => {
+  const both = planSeamlessApplyStages({
+    isPackaged: true,
+    gitAvailable: true,
+    packagedAvailable: true,
+    shellSkew: true,
+  });
+  assert.equal(both.runSource, true);
+  assert.equal(both.runShell, true);
+  assert.deepEqual(both.sequence, ["source", "shell"]);
+
+  const shellOnly = planSeamlessApplyStages({
+    isPackaged: true,
+    gitAvailable: false,
+    packagedDownloaded: true,
+    shellSkew: true,
+  });
+  assert.deepEqual(shellOnly.sequence, ["shell"]);
+
+  const sourceOnly = planSeamlessApplyStages({
+    isPackaged: false,
+    gitAvailable: true,
+    packagedAvailable: true,
+  });
+  assert.deepEqual(sourceOnly.sequence, ["source"]);
+  assert.equal(sourceOnly.runShell, false);
+
+  // After a source pull, main-process changes force the shell stage even when
+  // the pre-apply packaged check looked idle.
+  const afterMain = planSeamlessApplyStages({
+    isPackaged: true,
+    gitAvailable: false,
+    mainProcessChanged: true,
+  });
+  assert.deepEqual(afterMain.sequence, ["shell"]);
+});

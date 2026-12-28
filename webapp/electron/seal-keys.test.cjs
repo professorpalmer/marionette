@@ -120,3 +120,36 @@ test("two apps that start together make one key", () => {
   assert.equal(seal.ensureKey(options), true);
   assert.equal(fs.existsSync(lock), false);
 });
+
+test("no OS key store refuses enable and gives no spawn key", () => {
+  const stateDir = tmpDir();
+  for (const safeStorage of [fakeSafe({ available: false }), fakeSafe({ backend: "basic_text" })]) {
+    assert.throws(() => seal.enable({ stateDir, safeStorage, platform: "linux" }),
+      { code: "SEAL_NO_OS_PROTECTION" });
+  }
+  assert.equal(seal.spawnLine({ stateDir, safeStorage: fakeSafe(), platform: "darwin" }), null);
+});
+
+test("a failed enable keeps the key and forgets the code that nobody saw", () => {
+  const stateDir = tmpDir();
+  const safeStorage = fakeSafe();
+  const { masterKey, recoveryCode } = seal.enable({ stateDir, safeStorage, platform: "darwin" });
+  seal.undoEnable({ stateDir, recoveryCode });
+  assert.equal(seal.readConfig(stateDir).enabled, false);
+  assert.deepEqual(seal.loadMasterKey({ stateDir, safeStorage, platform: "darwin" }), masterKey);
+  const again = seal.enable({ stateDir, safeStorage, platform: "darwin" });
+  assert.equal(again.recoveryCode.length, 29);
+  seal.undoEnable({ stateDir, recoveryCode: null });
+  assert.equal(fs.existsSync(seal.sealPaths(stateDir).recovery), true);
+});
+
+test("a recovery copy of another key does not count", () => {
+  const stateDir = tmpDir();
+  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin" };
+  seal.enable(options);
+  fs.rmSync(seal.sealPaths(stateDir).config);
+  assert.equal(seal.ensureKey(options), true);
+  assert.equal(seal.status(options).recoverable, false);
+  assert.equal(seal.enable(options).recoveryCode.length, 29);
+  assert.equal(seal.status(options).recoverable, true);
+});

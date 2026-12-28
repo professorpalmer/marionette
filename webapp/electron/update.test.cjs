@@ -227,3 +227,105 @@ test("readLiveUpdateMarker: dead pid is treated as no live update and the marker
   assert.equal(live, null);
   assert.equal(fs.existsSync(marker.markerPath(home)), false);
 });
+
+test("planPuppetmasterUpgrade: a plain PyPI install upgrades to the pinned Puppetmaster release", () => {
+  const plan = pm.planPuppetmasterUpgrade({
+    specEnv: "",
+    pipShowOutput: "Name: puppetmaster-ai\nVersion: 1.1.0\nLocation: /app/.venv/lib/python3.11/site-packages",
+  });
+  assert.equal(plan.skip, false);
+  assert.equal(plan.spec, pm.DEFAULT_PUPPETMASTER_SPEC);
+  assert.equal(plan.have, "1.1.0");
+});
+
+test("recoverOrphanedAutoUpdateStashes: conflict clears unmerged index and drops orphan", async () => {
+  const { execFileSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmh-orphan-conflict-"));
+  const git = (args) =>
+    execFileSync("git", ["-C", dir, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Marionette Test",
+        GIT_AUTHOR_EMAIL: "test@marionette.local",
+        GIT_COMMITTER_NAME: "Marionette Test",
+        GIT_COMMITTER_EMAIL: "test@marionette.local",
+      },
+    });
+  git(["init"]);
+  git(["config", "user.email", "test@marionette.local"]);
+  git(["config", "user.name", "Marionette Test"]);
+  fs.writeFileSync(path.join(dir, "tracked.txt"), "base\n");
+  git(["add", "tracked.txt"]);
+  git(["commit", "-m", "init"]);
+  // Stash an edit, then commit a conflicting change on the same lines so
+  // reapplying the orphan cannot succeed cleanly.
+  fs.writeFileSync(path.join(dir, "tracked.txt"), "stashed-edit\n");
+  git(["stash", "push", "-u", "-m", "marionette-auto-update"]);
+  fs.writeFileSync(path.join(dir, "tracked.txt"), "upstream-edit\n");
+  git(["add", "tracked.txt"]);
+  git(["commit", "-m", "upstream"]);
+
+  const result = await bridge.recoverOrphanedAutoUpdateStashes(dir);
+  assert.equal(result.recovered, 0);
+  assert.equal(result.conflicts, 1);
+  assert.equal(result.dropped, 1);
+  assert.equal(git(["stash", "list"]).trim(), "");
+  // Working tree must not stay mid-merge / unmerged.
+  const status = git(["status", "--porcelain"]);
+  assert.equal(status.trim(), "");
+  assert.equal(fs.readFileSync(path.join(dir, "tracked.txt"), "utf8"), "upstream-edit\n");
+});
+
+test("refreshWebappNodeModules: npm ci failure does not restore Electron", async () => {
+  const calls = [];
+  const result = await bridge.refreshWebappNodeModules({
+    webappDir: "/tmp/webapp",
+    env: { PATH: "/bin" },
+    runNpm: async (args, opts) => {
+      calls.push({ kind: "npm", args, cwd: opts.cwd });
+      return { code: 1, tail: "npm ERR! peer" };
+    },
+    runNode: async (args, opts) => {
+      calls.push({ kind: "node", args, cwd: opts.cwd });
+      return { code: 0, tail: "" };
+    },
+  });
+  assert.deepEqual(result, { ok: false, error: "npm ERR! peer" });
+  assert.deepEqual(calls, [{ kind: "npm", args: ["ci"], cwd: "/tmp/webapp" }]);
+});
+
+test("refreshWebappNodeModules: Electron restore failure blocks relaunch", async () => {
+  const calls = [];
+  const result = await bridge.refreshWebappNodeModules({
+    webappDir: "/tmp/webapp",
+    env: { PATH: "/bin" },
+    runNpm: async (args, opts) => {
+      calls.push({ kind: "npm", args, cwd: opts.cwd });
+      return { code: 0, tail: "" };
+    },
+    runNode: async (args, opts) => {
+      calls.push({ kind: "node", args, cwd: opts.cwd });
+      return { code: 1, tail: "Cannot find module 'electron'" };
+    },
+  });
+  assert.deepEqual(result, { ok: false, error: "Cannot find module 'electron'" });
+  assert.deepEqual(calls, [
+    { kind: "npm", args: ["ci"], cwd: "/tmp/webapp" },
+    { kind: "node", args: bridge.ELECTRON_RUNTIME_RESTORE_ARGS, cwd: "/tmp/webapp" },
+  ]);
+  assert.deepEqual(bridge.ELECTRON_RUNTIME_RESTORE_ARGS, ["-e", "require('electron')"]);
+});
+
+test("updateChangesElectronMain: flags a pulled range touching the app shell", () => {
+  assert.equal(
+    bridge.updateChangesElectronMain(["harness/server.py", "webapp/electron/main.cjs"]),
+    true
+  );
+  assert.equal(
+    bridge.updateChangesElectronMain(["harness/server.py", "webapp/src/App.tsx"]),
+    false
+  );
+  assert.equal(bridge.updateChangesElectronMain([]), false);
+  assert.equal(bridge.updateChangesElectronMain(null), false);
+});

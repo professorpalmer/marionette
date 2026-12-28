@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { describe, it } = require("node:test");
 const vm = require("node:vm");
+const { registerFsBridge } = require("./fs-bridge.cjs");
 
 describe("fs-bridge revealInFolder", () => {
 
@@ -46,5 +47,39 @@ describe("fs-bridge revealInFolder", () => {
         ["fs:revealInFolder", "/repo/a.txt"],
       ]);
     });
+  });
+
+  it("fs:revealInFolder reveals an allowed path and denies one outside the roots", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mari-reveal-root-"));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mari-reveal-out-"));
+    const inside = path.join(root, "a.txt");
+    fs.writeFileSync(inside, "x");
+    const revealed = [];
+    const handlers = new Map();
+    const mod = { exports: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "fs-bridge.cjs"), "utf8"), {
+      module: mod,
+      require: (name) => (name === "electron"
+        ? { shell: { showItemInFolder: (p) => revealed.push(p) } }
+        : name.startsWith("./") ? require(path.join(__dirname, name)) : require(name)),
+    });
+    mod.exports.registerFsBridge(
+      { handle: (channel, fn) => handlers.set(channel, fn) },
+      { getAllowedRoots: () => [root] },
+    );
+    const reveal = handlers.get("fs:revealInFolder");
+    try {
+      assert.equal(reveal({}, inside).ok, true);
+      const denied = reveal({}, path.join(outside, "b.txt"));
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error, "path not allowed");
+      const missing = reveal({}, "");
+      assert.equal(missing.ok, false);
+      assert.equal(missing.error, "missing path");
+      assert.deepEqual(revealed, [inside]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

@@ -47,3 +47,28 @@ test("legacy b64 values still decrypt", () => {
   assert.equal(env.TWINE_PASSWORD, "legacy-token-value");
   assert.equal(presenceOf({ stateDir, agentId: "default", connector: "pypi", field: "token" }).protection, "none");
 });
+
+test("a value without OS protection is labeled, not reported as encrypted", () => {
+  const stateDir = tmpDir();
+  const saved = putSecret({
+    stateDir,
+    safeStorage: { isEncryptionAvailable: () => false },
+    agentId: "default",
+    connector: "pypi",
+    field: "token",
+    value: "pypi-plain-token",
+  });
+  assert.equal(saved.protection, "none");
+  const blob = JSON.parse(fs.readFileSync(vaultPath(stateDir), "utf8")).agents.default.pypi.token;
+  assert.equal(blob.alg, "unprotected");
+  const row = presenceOf({ stateDir, agentId: "default", connector: "pypi", field: "token" });
+  assert.equal(row.protection, "none");
+  const env = injectEnv({ stateDir, safeStorage: null, agentId: "default", target: {} });
+  assert.equal(env.TWINE_PASSWORD, "pypi-plain-token");
+});
+
+test("redactText covers process-list artifacts", () => {
+  const out = redactText("TWINE_PASSWORD=pypi-electron-token-xyz");
+  assert.equal(out.includes("pypi-electron-token-xyz"), false);
+  assert.match(out, /REDACTED/);
+});

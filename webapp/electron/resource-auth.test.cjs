@@ -69,4 +69,15 @@ describe("resource-auth: restart updates token + active port usage", () => {
     assert.equal(injectedLatest, true);
     assert.equal(requestHeadersNew["X-Harness-Token"], "new-token");
   });
+
+  it("rejects wrong loopback port even for loopback hostname", () => {
+    const matcherArgs = makeMatcherArgs({
+      activePort: 8799,
+      allowedHostnames: ["127.0.0.1"],
+    });
+    assert.equal(
+      isExactOriginAuthenticatedApiRequest("http://127.0.0.1:8800/api/upload", matcherArgs),
+      false,
+    );
+  });
 });
