@@ -275,6 +275,7 @@ def _research_instruction(brief: str, *, via_tool: bool = True,
 def _analysis_instruction(goal: str, repo_cwd: str, role: str,
                           *, browser: bool = False,
                           via_tool: bool = True,
+                          own_tree: bool = False,
                           acceptance_criteria: Optional[list] = None) -> str:
     """Build a read-only analysis worker's instruction from the shared goal plus
     the role's lens, so a multi-role swarm fans out into distinct investigations
@@ -287,6 +288,9 @@ def _analysis_instruction(goal: str, repo_cwd: str, role: str,
 
     ``via_tool=False`` adapts the submit contract for native ProviderWorker
     analysis (final-message findings summary instead of submit_findings).
+
+    ``own_tree``: the worker has a worktree of its own. A swarm reads the
+    folder of the user.
 
     ``acceptance_criteria`` is an optional explicit checklist. When absent,
     nothing is inferred from goal prose.
@@ -311,11 +315,12 @@ def _analysis_instruction(goal: str, repo_cwd: str, role: str,
     git_block = f"\n\n{git_brief}" if git_brief else ""
     worktree_notice = (
         "\n\nExecution provenance (provider, model, tokens, cost, routing) comes "
-        "from the Marionette job envelope, not from repository source files. "
-        "Your git status describes a disposable managed worker worktree, "
+        "from the Marionette job envelope, not from repository source files."
+    ) + (
+        " Your git status describes a disposable managed worker worktree, "
         "not the user's live checkout. Only describe this disposable worktree's "
         "diff status; do not claim the user's checkout is clean or dirty from "
-        "this worktree's status."
+        "this worktree's status." if own_tree else ""
     )
     current_dispatch_notice = (
         "\n\nCURRENT-DISPATCH EVIDENCE RULE: active skills, distilled memory, and "
@@ -1438,7 +1443,7 @@ def _resolve_prewalk_implement_adapter(requested: str = "") -> str:
     return pick_implement_adapter(enabled, requested or None)
 
 
-def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent, instruction: str = "") -> dict:
+def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent) -> dict:
     """Stamp the pilot's effort, else the Settings one. On Auto with neither,
     Puppetmaster applies its own worker default."""
     out = dict(payload or {})
@@ -1461,8 +1466,7 @@ def _payload_with_swarm_reasoning(payload: dict, intent: DriverIntent, instructi
         out.setdefault("reasoning_effort", worker_effort_setting())
     if out.get("pinned_adapter") in ("codex", "claude-code"):
         from harness.swarm_model_pin import native_worker_payload
-        out = native_worker_payload(
-            out["pinned_adapter"], out, expects_diff=False, instruction=instruction)
+        out = native_worker_payload(out["pinned_adapter"], out, expects_diff=False)
     return out
 
 
@@ -1791,7 +1795,7 @@ def execute_intent(
             for r, brief in _swarm_units(intent):
                 cursor_payload = _payload_with_acceptance_criteria({
                     "read_only": True, "no_edit": True, "dry_run": True,
-                    "cwd": repo_cwd, "prompt": brief,
+                    "cwd": repo_cwd, "codegraph_task": brief,
                     "auto_route": True,
                     "allowed_adapters": ["cursor"],
                     "prefer_plan_billed": True,
@@ -1890,7 +1894,7 @@ def execute_intent(
             for r, brief in _swarm_units(intent):
                 base_payload = {
                     "read_only": True, "no_edit": True, "dry_run": True,
-                    "cwd": repo_cwd, "prompt": brief,
+                    "cwd": repo_cwd, "codegraph_task": brief,
                     "auto_route": True,
                     # Auto-routing stays within agentic; an explicit native
                     # Codex pin replaces this allowlist below.
@@ -1949,7 +1953,7 @@ def execute_intent(
                     instruction=instruction,
                     adapter=pin_adapter,
                     payload=stamp_task_payload(
-                        _payload_with_swarm_reasoning(base_payload, intent, instruction),
+                        _payload_with_swarm_reasoning(base_payload, intent),
                         session_id=session_id or "",
                         cwd=repo_cwd,
                     ),
@@ -1969,7 +1973,7 @@ def execute_intent(
             for r, brief in _swarm_units(intent):
                 openai_payload = _payload_with_acceptance_criteria({
                     "read_only": True, "no_edit": True, "dry_run": True,
-                    "cwd": repo_cwd, "prompt": brief,
+                    "cwd": repo_cwd, "codegraph_task": brief,
                     "auto_route": False,
                     "max_turns": _analyze_max_turns(),
                     "token_budget": worker_token_budget(),

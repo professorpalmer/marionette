@@ -111,7 +111,7 @@ def test_finish_sanitizes_summary_and_findings(tmp_path):
 
 
 def test_analysis_instruction_points_at_marionette_envelope():
-    instruction = _analysis_instruction("audit the code", "/tmp/repo", "explore")
+    instruction = _analysis_instruction("audit the code", "/tmp/repo", "explore", own_tree=True)
     assert "Marionette job envelope" in instruction
     assert "not from repository source" in instruction
     assert "disposable managed worker worktree" in instruction

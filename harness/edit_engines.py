@@ -1231,7 +1231,7 @@ def run_cursor_edit(
                     "no_edit": True,
                     "dry_run": True,
                     "cwd": wt_path,
-                    "prompt": goal,
+                    "codegraph_task": goal,
                     "auto_route": True,
                     "allowed_adapters": ["cursor"],
                     "prefer_plan_billed": True,
@@ -1240,7 +1240,7 @@ def run_cursor_edit(
                     "routing_policy": "balanced",
                 }, session_id=session_id, cwd=wt_path)
                 instruction = _analysis_instruction(
-                    goal, wt_path, "explore", via_tool=True,
+                    goal, wt_path, "explore", via_tool=True, own_tree=True,
                 )
                 role = "explore"
             else:
@@ -1447,7 +1447,7 @@ def run_agentic_edit(
                     "no_edit": True,
                     "dry_run": True,
                     "cwd": wt_path,
-                    "prompt": goal,
+                    "codegraph_task": goal,
                     "auto_route": True,
                     "allowed_adapters": ["agentic"],
                     "prefer_plan_billed": False,
@@ -1465,11 +1465,10 @@ def run_agentic_edit(
                     base_payload, session_id=session_id, cwd=wt_path,
                 )
                 instruction = _analysis_instruction(
-                    goal, wt_path, "explore", via_tool=not native,
+                    goal, wt_path, "explore", via_tool=not native, own_tree=True,
                 )
                 if native:
-                    payload = native_worker_payload(
-                        worker_adapter, payload, expects_diff=False, instruction=instruction)
+                    payload = native_worker_payload(worker_adapter, payload, expects_diff=False)
                 spec = WorkerSpec(
                     role="explore",
                     instruction=instruction,

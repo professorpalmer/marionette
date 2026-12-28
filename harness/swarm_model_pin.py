@@ -789,17 +789,10 @@ def claude_worker_payload(payload: dict, *, expects_diff: bool) -> dict:
     return out
 
 
-def native_worker_payload(adapter: str, payload: dict, *, expects_diff: bool, instruction: str = "") -> dict:
-    """The payload for the vendor program ``adapter``.
-
-    ``instruction``: the full text of a read-only worker. These programs read
-    ``prompt`` first, and it holds only the goal of the job.
-    """
+def native_worker_payload(adapter: str, payload: dict, *, expects_diff: bool) -> dict:
+    """The payload for the vendor program ``adapter``."""
     build = claude_worker_payload if adapter == "claude-code" else codex_worker_payload
-    out = build(payload, expects_diff=expects_diff)
-    if instruction:
-        out["prompt"] = instruction
-    return out
+    return build(payload, expects_diff=expects_diff)
 
 
 def agentic_pin_matches_routed_model(

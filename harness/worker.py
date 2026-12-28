@@ -1000,7 +1000,7 @@ class ProviderWorker:
                 try:
                     from pmharness.bridge import _analysis_instruction
                     worker_objective = _analysis_instruction(
-                        self.goal, wt_path, "explore", via_tool=False,
+                        self.goal, wt_path, "explore", via_tool=False, own_tree=True,
                     )
                 except Exception:
                     worker_objective = (
