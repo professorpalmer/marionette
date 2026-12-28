@@ -70,7 +70,10 @@ SWARM_GATE_FULL_REDIRECT_CAP = 1
 # Literal default — never bake HARNESS_PILOT_TOOL_BUDGET at import time.
 # Ambient Marionette Settings (budget=0) would otherwise poison pytest hermeticity
 # after conftest delenv; read the env only inside _explicit_or_default_tool_budget.
-TURN_TOOL_BUDGET_DEFAULT = 25
+# 0: no limit. A count of calls does not tell a stuck turn from a long one, and 25
+# stopped normal work. The loop guard, the stagnation streak and the step ceiling
+# (HARNESS_MAX_PILOT_STEPS) end a turn that does not advance.
+TURN_TOOL_BUDGET_DEFAULT = 0
 
 # A plan step is a note about the work, not work. A budget that counted it cut
 # turns with a plan short, and a refused one left the plan card on a false step.
@@ -419,7 +422,7 @@ def iteration_budget_enabled() -> bool:
 
 
 def _explicit_or_default_tool_budget() -> int:
-    """Absolute ceiling from env (or default 25). Does not apply tiny tighten."""
+    """Absolute ceiling from env (or the default: no limit). Does not apply tiny tighten."""
     pilot_raw = os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip()
     if pilot_raw:
         try:
@@ -436,6 +439,8 @@ def _explicit_or_default_tool_budget() -> int:
 
 def tiny_workspace_tool_budget() -> int:
     """Max tools for a classified-tiny workspace. 0, the default, is no extra limit.
+
+    It only tightens a set HARNESS_PILOT_TOOL_BUDGET. With no ceiling it does nothing.
 
     The size of a folder does not tell the size of the task: the Home folder and
     a new project are tiny, and 12 calls stopped normal work there.
