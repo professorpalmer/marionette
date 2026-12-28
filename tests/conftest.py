@@ -465,12 +465,6 @@ def pytest_addoption(parser):
                      help="allow tests marked @pytest.mark.network to use the network")
     parser.addoption("--swarm", action="store_true", default=False,
                      help="run tests marked @pytest.mark.swarm (real Puppetmaster, slow)")
-    parser.addoption(
-        "--resource-soak",
-        action="store_true",
-        default=False,
-        help="run tests marked @pytest.mark.resource_soak (million-token walks)",
-    )
 
 
 def parse_pytest_shard(spec):
@@ -504,10 +498,6 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "swarm: test drives real Puppetmaster (slow subprocess spawns)")
     config.addinivalue_line(
         "markers",
-        "resource_soak: optional FD/RSS cleanup soak (manual/CI opt-in)",
-    )
-    config.addinivalue_line(
-        "markers",
         "full_auto_safety: offline full-auto safety invariants "
         "(AutoBudget, command policy/approvals, tool-pair sanitizer, "
         "SSE ring-miss honesty, stub deterministic eval)",
@@ -527,14 +517,6 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if item.get_closest_marker("swarm"):
                 item.add_marker(skip_swarm)
-
-    if not config.getoption("--resource-soak"):
-        skip_soak = pytest.mark.skip(
-            reason="resource soak; run with --resource-soak (tests-full.yml)"
-        )
-        for item in items:
-            if item.get_closest_marker("resource_soak"):
-                item.add_marker(skip_soak)
 
     shard_spec = os.environ.get("PYTEST_SHARD") or ""
     selected = select_pytest_shard(items, shard_spec)

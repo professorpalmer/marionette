@@ -185,7 +185,6 @@ def test_existing_swarm_capacity_still_applies(monkeypatch: pytest.MonkeyPatch):
 
 
 
-@pytest.mark.resource_soak
 def test_resource_snapshot_capture_does_not_leak():
     """Optional soak: repeated snapshot capture stays bounded (manual/CI opt-in)."""
     before = capture_resource_pressure_snapshot()

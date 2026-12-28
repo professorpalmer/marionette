@@ -7,49 +7,37 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from ci_release_gate import (  # noqa: E402
+    _flatten_installer_files,
+    linux_release_has_appimage,
     parse_mac_codesign_dump,
     should_skip_push_suite,
 )
 
 
-def _tree_map(mapping):
-    def tree_for(sha):
-        return mapping.get(sha)
-
-    return tree_for
+TREES = {"dev-head": "tree-a", "this-push": "tree-a", "other": "tree-b"}
 
 
+def test_only_a_commit_in_main_with_a_tested_tree_skips_the_suite():
+    green = {"headSha": "dev-head", "databaseId": 11, "conclusion": "success"}
 
-def test_should_skip_push_suite_only_on_push_with_other_green_tree():
-    runs = [
-        {"headSha": "pr-head", "databaseId": 11, "conclusion": "success"},
-        {"headSha": "this-push", "databaseId": 22, "conclusion": "success"},
-    ]
-    trees = {"pr-head": "tree-dest", "this-push": "tree-dest"}
-    assert should_skip_push_suite(
-        "pull_request", "tree-dest", runs, _tree_map(trees), current_run_id=22
-    ) is False
-    assert should_skip_push_suite(
-        "push", "tree-dest", runs, _tree_map(trees), current_run_id=22
-    ) is True
-    assert should_skip_push_suite(
-        "push", "tree-conflict", runs, _tree_map(trees), current_run_id=22
-    ) is False
-    assert should_skip_push_suite(
-        "push",
-        "tree-dest",
-        [{"headSha": "this-push", "databaseId": 22, "conclusion": "success"}],
-        _tree_map(trees),
-        current_run_id=22,
-    ) is False
-    assert should_skip_push_suite(
-        "push",
-        "tree-dest",
-        [{"headSha": "pr-head", "databaseId": 11, "conclusion": "failure"}],
-        _tree_map(trees),
-        current_run_id=22,
-    ) is False
+    def skip(run, in_main=True, tree="tree-a"):
+        return should_skip_push_suite(in_main, tree, [run], TREES.get, "22")
 
+    assert skip(green)
+    assert not skip(green, in_main=False)
+    assert not skip(green, tree="tree-conflict")
+    assert not skip(green, tree="")
+    assert not skip(dict(green, conclusion="failure"))
+    assert not skip(dict(green, headSha="this-push", databaseId=22))
+
+
+def test_the_tag_takes_the_linux_installer_of_the_pull_request(tmp_path):
+    built, out = tmp_path / "built", tmp_path / "out"
+    built.mkdir()
+    out.mkdir()
+    (built / "Marionette-1.0.0.AppImage").write_bytes(b"app")
+    _flatten_installer_files(str(built), str(out))
+    assert linux_release_has_appimage(str(out))
 
 
 def test_parse_mac_codesign_dump_rejects_adhoc_electron_identity():

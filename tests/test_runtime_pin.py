@@ -18,7 +18,7 @@ class RuntimePinTests(unittest.TestCase):
             'scripts/doctor.sh', 'scripts/doctor.ps1',
             'harness/diag_bundle.py',
             'webapp/electron/bootstrap.cjs', 'webapp/electron/update-pm.cjs',
-            '.github/workflows/tests.yml', '.github/workflows/tests-full.yml',
+            '.github/workflows/tests.yml',
             '.github/workflows/release.yml',
             'README.md', 'CONTRIBUTING.md', 'docs/evidence/findings.md',
         ):
