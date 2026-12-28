@@ -206,12 +206,10 @@ def _disk_row(row: dict) -> dict:
     def close(text: Any) -> Any:
         try:
             codec = seal.codec_for(row["id"])
-        except seal.SealLocked:
-            return text if seal.holds_envelope(text) else ""  # read while locked
         except Exception:
             codec = None
-        if codec is None:
-            return ""
+        if codec is None:  # locked, or the key file is gone
+            return text if seal.holds_envelope(text) else ""
         try:
             codec.open_text("nest", text)
             return text  # read while locked

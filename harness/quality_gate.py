@@ -30,12 +30,7 @@ def _parse_cmds(raw: Any) -> List[str]:
     if not text:
         return []
     # Allow newline or ";;;" separators (semicolon alone is common in shells).
-    if "\n" in text:
-        parts = text.splitlines()
-    elif ";;;" in text:
-        parts = text.split(";;;")
-    else:
-        parts = [text]
+    parts = [part for line in text.splitlines() for part in line.split(";;;")]
     return [p.strip() for p in parts if p.strip()]
 
 

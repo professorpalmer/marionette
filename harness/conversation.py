@@ -4127,13 +4127,14 @@ class ConversationalSession(
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
                          "not permitted", "does not have access",
+                         "do not have access", "don't have access",
                          "model not found", "unknown model")
         # "invalid model parameter temperature" names a parameter, not the model.
         invalid_model = _re.search(r"\binvalid model\b(?!\s+param)", low)
         # "temporarily unavailable", "try again later" or a 5xx is a transient
-        # fault, not a plan gap.
+        # fault, not a plan gap. "Try again with another model" is one.
         transient = (
-            any(word in low for word in ("temporar", "try again", "retry later"))
+            _re.search(r"temporar|retry later|try again(?! (?:with|using) )", low)
             or (isinstance(status, int) and status >= 500)
         )
         names_model = "model" in low and (

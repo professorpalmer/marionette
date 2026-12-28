@@ -497,7 +497,8 @@ def _disconnected_file_path() -> str:
         # Legacy layout: disconnected.json lived under ~/.pmharness/ while
         # state moved to ~/.pmharness/state. Only fall back for real harness
         # homes — never for ephemeral test / temp state dirs.
-        if _state_dir_under_product_home(state_dir) and os.path.exists(_DISCONNECTED_FILE):
+        if (not inspect_mode() and _state_dir_under_product_home(state_dir)
+                and os.path.exists(_DISCONNECTED_FILE)):
             return _DISCONNECTED_FILE
         return p
     return _DISCONNECTED_FILE

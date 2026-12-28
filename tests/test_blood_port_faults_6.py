@@ -282,3 +282,71 @@ def test_the_model_of_a_claude_worker_has_one_prefix():
     assert envelope_model_id("native", "claude-code/claude-opus-5-6") == "native/claude-opus-5-6"
     assert envelope_model_id("native", "claude-opus-5-6") == "native/claude-opus-5-6"
     assert envelope_model_id("agentic", "anthropic/claude-opus-5-6") == "agentic/anthropic/claude-opus-5-6"
+
+
+# -- found by the audit of these fixes ----------------------------------------
+
+
+def test_a_check_that_leaves_a_program_behind_keeps_its_result(tmp_path):
+    code = ("import subprocess, sys; print('checked', flush=True); "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], start_new_session=True); "
+            "sys.exit(int(sys.argv[1]))")
+    for exit_code in (0, 3):
+        begin = time.monotonic()
+        out = run_project_command([sys.executable, "-c", code, str(exit_code)], shell=False, cwd=str(tmp_path), timeout=30)
+        assert (out[0], out[1].split(), out[2]) == (exit_code, ["checked"], "ok")
+        assert time.monotonic() - begin < 7
+
+
+def test_encrypted_text_stays_when_its_key_file_is_gone(sealed, monkeypatch):  # noqa: F811
+    text = seal.codec_for("sealedsid").seal_text("nest", "north")
+    os.unlink(seal.session_key_path("sealedsid"))
+    seal._codecs.clear()
+    from harness.sessions import _disk_row
+    row = {"id": "sealedsid", "sealed": True, "nest": {"parent_id": "p", "name": "kid", "report": text}}
+    assert _disk_row(row)["nest"]["report"] == text
+    assert _disk_row({**row, "nest": {**row["nest"], "report": "north"}})["nest"]["report"] == ""
+
+
+@pytest.mark.parametrize("line,found", [
+    ("check: lint", "check"), ("check::", "check"), ("lint check:", "check"), ("check := 1", None), ("check ::= 1", None),
+    ("all:\n\tcheck: x", None), ("check = a:b", None),
+])
+def test_a_makefile_target_is_a_rule(tmp_path, line, found):
+    from harness.verify import _makefile_has_target
+    (tmp_path / "Makefile").write_text(line + "\n", encoding="utf-8")
+    assert _makefile_has_target(str(tmp_path), "check") == found
+
+
+def test_gate_commands_split_at_both_signs():
+    from harness.quality_gate import _parse_cmds
+    assert _parse_cmds("echo a;;;echo b\necho c; echo d") == ["echo a", "echo b", "echo c; echo d"]
+
+
+def test_an_inspect_run_does_not_use_the_real_list_of_disconnects(state, monkeypatch):
+    real = state / "real.json"
+    real.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(keys, "_DISCONNECTED_FILE", str(real))
+    monkeypatch.setattr(keys, "_state_dir_under_product_home", lambda _d: True)
+    assert keys._disconnected_file_path() == str(real)
+    monkeypatch.setattr(keys, "inspect_mode", lambda: True)
+    assert keys._disconnected_file_path() == str(state / "disconnected.json")
+
+
+@pytest.mark.parametrize("error,named", [
+    ("HTTP 404: The model gpt-5 does not exist. Please try again with another model", True),
+    ("HTTP 403: You do not have access to model gpt-5", True),
+    ("HTTP 404: model gpt-5 is unavailable, try again later", False),
+])
+def test_a_model_that_the_key_cannot_use_is_named(tmp_path, error, named):
+    session, _svc = _session(tmp_path)
+    assert ("isn't available on your current" in session._humanize_pilot_error(error)) is named
+
+
+def test_a_wrong_claude_name_gets_no_registry_row(monkeypatch, tmp_path):
+    from harness.marionette_registry import ensure_claude_worker_row
+    path = tmp_path / "models.json"
+    monkeypatch.setenv("PUPPETMASTER_MODELS_PATH", str(path))
+    path.write_text(json.dumps({"version": 1, "models": []}), encoding="utf-8")
+    assert not ensure_claude_worker_row("claude-opus-4-foo")
+    assert ensure_claude_worker_row("claude-sonnet-4-20250514")
