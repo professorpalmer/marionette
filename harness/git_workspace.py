@@ -44,10 +44,11 @@ def workspace_status(open_repo: str, repo_arg: str) -> dict[str, Any]:
     repo = resolve_open_repo(open_repo, repo_arg)
     if not repo:
         return {"ok": False, "error": "No open workspace"}
-    rc, out, err = _git(repo, "status", "--porcelain=v1", "-b")
+    # -z gives each name as it is. A rename is two rows, each with one real name.
+    rc, out, err = _git(repo, "status", "--porcelain=v1", "-b", "-z", "--no-renames")
     if rc != 0:
         return {"ok": False, "error": err or "git status failed"}
-    lines = [ln for ln in out.splitlines() if ln]
+    lines = [ln for ln in out.split("\0") if ln]
     branch = ""
     files: list[dict[str, str]] = []
     for line in lines:

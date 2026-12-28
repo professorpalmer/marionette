@@ -147,6 +147,8 @@ def test_names_that_differ_by_a_symbol_are_different_skills(tmp_path):
     ("publish: widget: not found", ""),
     ("my-sh: widget: not found", ""),
     ("sh: foo: not found", "foo"),
+    ("zsh: command not found: foo", "foo"),
+    ("zsh:1: command not found: foo", "foo"),
     ("/bin/sh: 1: foo: not found", "foo"),
     ("bash: line 3: foo: command not found", "foo"),
     ("-bash: foo: command not found", "foo"),
@@ -165,3 +167,24 @@ def test_two_ways_to_write_a_rule_are_one_rule(tmp_path, one, other):
     store.add(Rule(text=one))
     store.add(Rule(text=other))
     assert [r.text for r in store.list()] == [other]
+
+
+def test_the_status_gives_each_name_as_it_is(tmp_path):
+    from harness.git_spawn import run_git
+    from harness.git_workspace import workspace_diff, workspace_status
+
+    def git(*args):
+        done = run_git(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(tmp_path), capture_output=True)
+        assert done.returncode == 0, done.stderr
+
+    git("init", "-q")
+    (tmp_path / "old name.txt").write_bytes(b"one\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "first")
+    git("mv", "old name.txt", "n\u00e9w.txt")
+    (tmp_path / "with space.txt").write_bytes(b"x\n")
+    found = workspace_status(str(tmp_path), str(tmp_path))
+    rows = {(f["status"], f["path"]) for f in found["files"]}
+    assert rows == {("D ", "old name.txt"), ("A ", "n\u00e9w.txt"), ("??", "with space.txt")} and found["branch"]
+    for name in ("old name.txt", "n\u00e9w.txt"):
+        assert "diff --git" in workspace_diff(str(tmp_path), str(tmp_path), name, staged=True)["out"]

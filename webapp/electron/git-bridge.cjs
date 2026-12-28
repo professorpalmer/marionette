@@ -73,9 +73,10 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:status", async (_e, repo) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const r = await git(repo, ["status", "--porcelain=v1", "-b"]);
+    // -z gives each name as it is. A rename is two rows, each with one real name.
+    const r = await git(repo, ["status", "--porcelain=v1", "-b", "-z", "--no-renames"]);
     if (!r.ok) return r;
-    const lines = r.out.split("\n").filter(Boolean);
+    const lines = r.out.split("\0").filter(Boolean);
     let branch = "";
     const files = [];
     for (const line of lines) {

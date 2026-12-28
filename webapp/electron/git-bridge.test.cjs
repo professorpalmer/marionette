@@ -38,6 +38,8 @@ describe("git-bridge", () => {
     git("init", "-q");
     for (const name of ["a[b].txt", "ab.txt"]) fs.writeFileSync(path.join(repo, name), "one\n");
     git("add", ".");
+    const { files } = await bridge(repo)["git:status"](null, repo);
+    assert.deepEqual(files.map((f) => [f.status, f.path]), [["A ", "a[b].txt"], ["A ", "ab.txt"]]);
     const staged = await bridge(repo)["git:diffStaged"](null, repo, "a[b].txt");
     assert.equal(staged.out.split("diff --git").length, 2, staged.out);
 
