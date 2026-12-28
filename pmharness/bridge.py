@@ -1871,7 +1871,7 @@ def execute_intent(
                     raise ValueError(
                         str(resolved.get("reason") or (
                             f"model pin {pinned_model!r} is unavailable"
-                        )) + ". Choose an exact Models-enabled live worker model."
+                        )).rstrip(".") + ". Choose an exact Models-enabled live worker model."
                     )
                 elif pin_fields.get("pinned_model"):
                     pin_fields["auto_route"] = False

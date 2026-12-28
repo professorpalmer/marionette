@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from . import mcp_supervisor
 from .text_clean import replace_lone_surrogates_in_json, without_non_finite
-from pmharness.drivers.abort import RequestAborted, attach
+from pmharness.drivers.abort import RequestAborted, attach, is_aborted
 
 PROTOCOL_VERSION = "2024-11-05"
 CLIENT_INFO = {"name": "pm-harness", "version": "0.1"}
@@ -569,6 +569,8 @@ class StdioMcpClient:
             pass
 
     def _request(self, method: str, params: dict, timeout: float = 60.0) -> dict:
+        if is_aborted():
+            raise McpError(f"MCP server '{self.name}': {STOPPED}")  # Nothing went out.
         waiter: "queue.Queue[Union[dict, BaseException]]" = queue.Queue(maxsize=1)
         with self._lock:
             # Under the lock: _fail_pending sets the error before it clears the

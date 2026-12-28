@@ -4198,7 +4198,8 @@ class ConversationalSession(
                 if held is None:
                     return auth_failure_text(provider_name)
                 return (usage_limit_text(provider_name, *held)
-                        or self._humanize_pilot_error(f"HTTP 429: {held[0]}"))
+                        or self._humanize_pilot_error(
+                            held[0] if held[0].startswith("HTTP ") else f"HTTP 429: {held[0]}"))
             if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
                 return ("pilot: the gateway reports that this key reached its spend "
                         "limit or budget. Ask its administrator for more budget, or "

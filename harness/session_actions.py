@@ -196,6 +196,10 @@ class SessionActionStore:
         self._inflight = {}
         return dropped
 
+    def put_back(self, actions: Iterable[SessionAction]) -> None:
+        """Waiting actions that *clear* gave, in front of newer ones."""
+        self._actions = [*actions, *self._actions]
+
     def admit(
         self,
         kind: Any,

@@ -3635,7 +3635,8 @@ def run_auto_verify(
             "command": _verify_display,
             "output_excerpt": excerpt,
         })
-        if not passed and not session._cancel.is_set():
+        # A check that the user ended (Stop or "Send now") did not fail.
+        if not passed and output != _verify.STOPPED and not session._cancel.is_set():
             auto_verify_iters += 1
             _note_turn_command(session, "fail")
             feedback = (

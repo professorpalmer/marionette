@@ -149,8 +149,9 @@ def test_a_missing_model_row_comes_from_the_starter_list(monkeypatch, tmp_path):
     for name in ("claude-unknown-1", "claude", "claude-opus", "gpt-6"):
         assert not ensure_claude_worker_row(name)
     rows = json.loads(path.read_text(encoding="utf-8"))["models"]
-    assert [row["id"] for row in rows] == ["keep", "claude-code/claude-opus-9-1"]
-    assert rows[1]["adapter_model_name"] == "claude-opus-9-1"
+    # Before the agentic rows, as a later sync writes it: a new order is a new digest for Puppetmaster.
+    assert [row["id"] for row in rows] == ["claude-code/claude-opus-9-1", "keep"]
+    assert rows[0]["adapter_model_name"] == "claude-opus-9-1"
 
 
 @pytest.mark.parametrize("pin,provider,model", [

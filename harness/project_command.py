@@ -23,6 +23,7 @@ def run_project_command(
     group = ({"start_new_session": True} if os.name == "posix"
              else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
     deadline = time.monotonic() + timeout
+    cut = lambda: getattr(proc, "marionette_cut", False)  # noqa: E731 - "Send now" ends the command
     proc = subprocess.Popen(
         command, shell=shell, cwd=cwd, env=model_child_env(),
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -32,7 +33,7 @@ def run_project_command(
         while True:
             try:
                 output, _ = proc.communicate(timeout=0.1)
-                stopped = cancel_event is not None and cancel_event.is_set() and proc.returncode != 0
+                stopped = proc.returncode != 0 and (cut() or (cancel_event is not None and cancel_event.is_set()))
                 return proc.returncode, mask_secret_values(output or ""), "stopped" if stopped else "ok"
             except subprocess.TimeoutExpired:
                 stopped = cancel_event is not None and cancel_event.is_set()

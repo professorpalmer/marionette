@@ -372,6 +372,8 @@ class HttpMcpClient:
             headers["Mcp-Session-Id"] = sent_session
         req = urllib.request.Request(
             normalize_url_for_request(self.url), data=body, headers=headers, method="POST")
+        if is_aborted():
+            raise self._stopped()  # Nothing went out.
         try:
             r = self._opener.open(req, timeout=timeout)
             with r:

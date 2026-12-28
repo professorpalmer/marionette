@@ -157,6 +157,17 @@ def is_sealed_text(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(TEXT_PREFIX)
 
 
+def holds_envelope(value: Any) -> bool:
+    """Sealed text for sure. A person or a model can write the prefix too."""
+    if not is_sealed_text(value):
+        return False
+    try:
+        blob = base64.b64decode(value[len(TEXT_PREFIX):].encode("ascii"), altchars=b"-_", validate=True)
+    except ValueError:
+        return False
+    return is_envelope(blob) and len(blob) >= ENVELOPE_OVERHEAD
+
+
 @dataclass(frozen=True)
 class Codec:
     """Seals and opens data for one sealed session."""

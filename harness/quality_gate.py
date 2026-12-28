@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from .project_command import run_project_command
+from .verify import STOPPED
 
 MAX_GATE_OUTPUT = 4000
 
@@ -131,6 +132,8 @@ def run_shell_gate(
         )
         if status == "timeout":
             return False, "quality gate timed out"
+        if status == "stopped":
+            return False, STOPPED
         out = out.strip()
         if len(out) > MAX_GATE_OUTPUT:
             out = out[: MAX_GATE_OUTPUT - 20] + "\n...[truncated]"
@@ -345,8 +348,8 @@ def maybe_run_quality_gates(
 ) -> Optional[QualityGateResult]:
     """Run session quality gates if configured.
 
-    Returns None when disabled, and when the user stopped the turn: a failed
-    gate puts a message in the queue, which would start the work again.
+    Returns None when disabled, and when the user ended the gate (Stop or "Send
+    now"): a failed gate puts a message in the queue, which would start the work again.
     """
     runner = getattr(session, "_quality_gate", None)
     if runner is None:
@@ -370,7 +373,7 @@ def maybe_run_quality_gates(
         return None
     before = replace(runner.state)
     result = runner.run(cwd, auto_mode=auto_mode, cancel_event=cancel_event)
-    if stopped() and not result.passed:
+    if not result.passed and (stopped() or result.output == STOPPED):
         runner.state = before
         return None
     return result

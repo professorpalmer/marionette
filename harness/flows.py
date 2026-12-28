@@ -270,7 +270,7 @@ def _resolve_pin(pin: Any, where: str, ctx: _Boundary) -> Optional[tuple]:
         return None
     fields = dict(resolved.get("pin_fields") or {})
     if resolved.get("demoted") or not fields.get("pinned_model"):
-        reason = str(resolved.get("reason") or f"model pin {pin!r} is unavailable")
+        reason = str(resolved.get("reason") or f"model pin {pin!r} is unavailable").rstrip(".")
         ctx.problems.append(
             f"{where} model {pin!r}: {reason}. Choose an exact Models-enabled live worker model."
         )

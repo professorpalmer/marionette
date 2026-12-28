@@ -204,12 +204,23 @@ def _disk_row(row: dict) -> dict:
         return row
 
     def close(text: Any) -> Any:
-        if seal.is_sealed_text(text):
-            return text  # read while locked
         try:
-            return seal.codec_for(row["id"]).seal_text("nest", str(text))
-        except (seal.SealLocked, seal.SealError):
+            codec = seal.codec_for(row["id"])
+        except seal.SealLocked:
+            return text if seal.holds_envelope(text) else ""  # read while locked
+        except Exception:
+            codec = None
+        if codec is None:
             return ""
+        try:
+            codec.open_text("nest", text)
+            return text  # read while locked
+        except Exception:
+            pass  # not sealed yet
+        try:
+            return codec.seal_text("nest", str(text))
+        except Exception:
+            return ""  # one bad row must not stop the save of the others
 
     return {**_map_nest_text(row, close), "title": SEALED_TITLE}
 

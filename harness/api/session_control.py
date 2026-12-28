@@ -1101,13 +1101,20 @@ def _send_waiting_now(pilot, input_id: str) -> tuple[int, JsonPayload]:
             if pilot.send_steer_now(input_id):
                 return 200, _input_admission_response(pilot, {"ok": True, "interrupted": False, "steer": True})
         else:
-            pilot.drop_queued_steers(keep_live=True)  # No turn reads it, so it is the next prompt.
+            pilot.drop_queued_steers(keep_live=True, steers_only=True)  # No turn reads it, so it is the next prompt.
     known = {row["id"] for row in _waiting_steers(pilot) + pilot.list_prompts() + pilot.held_prompts()}
     busy = _pilot_turn_busy(pilot)
     if input_id in known and busy:
         pilot.interrupt(preserve_input_id=input_id)
-    with input_publication(pilot):
-        item = pilot.send_prompt_next(input_id) if input_id in known else {}
+    from ..input_receipts import InputReceiptError
+    try:
+        with input_publication(pilot):
+            item = pilot.send_prompt_next(input_id) if input_id in known else {}
+    except InputReceiptError as exc:
+        # Another "Send now" ended the turn. This message stayed in the queue and goes next.
+        item = next((row for row in pilot.list_prompts() if row["id"] == input_id), None)
+        if exc.code != "input_stopped" or item is None:
+            raise
     if not item:
         return 409, {"ok": False, "code": "input_sent", "error": "The agent already read this message."}
     return 200, _input_admission_response(pilot, {"ok": True, "interrupted": busy, "item": item})
