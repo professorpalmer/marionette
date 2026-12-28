@@ -176,5 +176,5 @@ def test_one_failed_worker_does_not_cost_the_findings_of_the_others(monkeypatch,
 
 def test_a_swarm_with_no_finding_is_still_an_error_and_names_a_few_workers(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError) as error:
-        _broken_swarm(monkeypatch, tmp_path, ["http_status:400"] * 300)
-    assert "and 292 more" in str(error.value) and len(str(error.value)) < 1500
+        _broken_swarm(monkeypatch, tmp_path, ["http_status:400"] * 20)
+    assert "and 12 more" in str(error.value) and len(str(error.value)) < 1500

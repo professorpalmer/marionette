@@ -149,8 +149,7 @@ def test_concurrent_turn_reasoning_reaches_streaming_provider_body(owned_server,
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(10)
-        # Windows CI once left a send alive past 10 s with no trace: name where.
+        thread.join(60)  # A hang guard. A busy Windows runner needed more than 10 s.
         assert not thread.is_alive(), _thread_stack(thread)
     assert not errors
     assert bodies[a_id]["reasoning"]["effort"] == "high"
