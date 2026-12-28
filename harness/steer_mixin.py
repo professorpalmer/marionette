@@ -131,7 +131,7 @@ class SteerMixin:
         from .command_live import background_session_commands
         from .command_policy import kill_owned_command_procs
         background_session_commands(getattr(self, "harness_session_id", "") or "")
-        kill_owned_command_procs([self._cancel])
+        kill_owned_command_procs([self._cancel], cut=True)
         return True
 
     def steer_cut_due(self) -> bool:
@@ -158,13 +158,14 @@ class SteerMixin:
             note("steer.shelve", exc)
             return list(actions)
 
-    def drop_queued_steers(self, keep_live: bool = False) -> list[str]:
+    def drop_queued_steers(self, keep_live: bool = False, steers_only: bool = False) -> list[str]:
         """Take the pending steers out of the turn and clear the mid-spree pending flag.
 
         Used at the Stop/interrupt boundary so queued content cannot inject into
         an abandoned generator or contaminate a later unrelated user send. The
         messages go to the prompt queue, so the user does not lose them. Returns
-        the texts that could not be kept.
+        the texts that could not be kept. *steers_only*: no turn ended, so a
+        report of a worker and a recovery wait on.
         """
         with self._steer_lock:
             store = self._action_store()
@@ -173,6 +174,9 @@ class SteerMixin:
             steers = [action for action in waiting if action.kind is ActionKind.STEER]
             dropped = self._shelve_steers(steers, '' if keep_live else 'stop')
             others = [action for action in waiting if action.kind is not ActionKind.STEER]
+            if steers_only:
+                store.put_back(others)
+                others = []
             if others and hasattr(self, '_queue_lock'):
                 from .input_receipts import session_input_store
                 receipts = session_input_store(self)

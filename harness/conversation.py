@@ -4122,18 +4122,57 @@ class ConversationalSession(
             return (f"pilot: the selected model{mtxt} does not take chat requests. "
                     "Pick another model in the model picker.")
 
+        # Responses SSE died without completed/incomplete/failed. The shared
+        # driver class is CodexResponsesDriver even for OpenCode Go / Muse, so
+        # never leave a raw "Codex Responses" line on a non-Codex picker.
+        if (
+            "stream did not emit a terminal response" in low
+            or "stream ended without a terminal response" in low
+            or "stream timed out" in low
+        ) and (
+            "responses stream" in low
+            or "codex responses" in low
+            or "opencode responses" in low
+            or "openai responses" in low
+        ):
+            driver = str(model or "").lower()
+            if (
+                driver.startswith("opencode-go")
+                or driver.startswith("opencode-zen")
+                or "muse-spark" in driver
+                or "opencode" in low
+            ):
+                host = "OpenCode Go"
+            elif "codex" in driver or driver.startswith("openai-codex"):
+                host = "Codex"
+            else:
+                host = "the Responses host"
+            event_m = _re.search(r"last event:\s*([a-z0-9._-]+)", low)
+            event_bit = (
+                f" (last event: {event_m.group(1)})" if event_m else ""
+            )
+            if "timed out" in low:
+                what = f"{host} timed out waiting for a stream finish{event_bit}"
+            else:
+                what = f"{host} closed the stream before a finish{event_bit}"
+            return (
+                f"pilot: {what}. Press Continue to finish from tools already "
+                "run, or Retry the last step."
+            )
+
         # Model not available / not authorized for this key or plan -- checked
         # first because the classifier lumps it under FATAL/404 but it deserves
         # its own specific, common-case fix.
         model_signals = ("does not exist", "no access", "not authorized",
                          "not permitted", "does not have access",
+                         "do not have access", "don't have access",
                          "model not found", "unknown model")
         # "invalid model parameter temperature" names a parameter, not the model.
         invalid_model = _re.search(r"\binvalid model\b(?!\s+param)", low)
         # "temporarily unavailable", "try again later" or a 5xx is a transient
-        # fault, not a plan gap.
+        # fault, not a plan gap. "Try again with another model" is one.
         transient = (
-            any(word in low for word in ("temporar", "try again", "retry later"))
+            _re.search(r"temporar|retry later|try again(?! (?:with|using) )", low)
             or (isinstance(status, int) and status >= 500)
         )
         names_model = "model" in low and (
@@ -4198,7 +4237,8 @@ class ConversationalSession(
                 if held is None:
                     return auth_failure_text(provider_name)
                 return (usage_limit_text(provider_name, *held)
-                        or self._humanize_pilot_error(f"HTTP 429: {held[0]}"))
+                        or self._humanize_pilot_error(
+                            held[0] if held[0].startswith("HTTP ") else f"HTTP 429: {held[0]}"))
             if cls == EC.QUOTA and _ec.is_spend_limit_message(s):
                 return ("pilot: the gateway reports that this key reached its spend "
                         "limit or budget. Ask its administrator for more budget, or "
@@ -4241,52 +4281,19 @@ class ConversationalSession(
                 "Marionette."
             )
 
-        # Responses SSE died without completed/incomplete/failed. The shared
-        # driver class is CodexResponsesDriver even for OpenCode Go / Muse, so
-        # never leave a raw "Codex Responses" line on a non-Codex picker.
-        if (
-            "stream did not emit a terminal response" in low
-            or "stream ended without a terminal response" in low
-            or "stream timed out" in low
-        ) and (
-            "responses stream" in low
-            or "codex responses" in low
-            or "opencode responses" in low
-            or "openai responses" in low
-        ):
-            driver = str(model or "").lower()
-            if (
-                driver.startswith("opencode-go")
-                or driver.startswith("opencode-zen")
-                or "muse-spark" in driver
-                or "opencode" in low
-            ):
-                host = "OpenCode Go"
-            elif "codex" in driver or driver.startswith("openai-codex"):
-                host = "Codex"
-            else:
-                host = "the Responses host"
-            event_m = _re.search(r"last event:\s*([a-z0-9._-]+)", low)
-            event_bit = (
-                f" (last event: {event_m.group(1)})" if event_m else ""
-            )
-            if "timed out" in low:
-                what = f"{host} timed out waiting for a stream finish{event_bit}"
-            else:
-                what = f"{host} closed the stream before a finish{event_bit}"
-            return (
-                f"pilot: {what}. Press Continue to finish from tools already "
-                "run, or Retry the last step."
-            )
-
-        # A provider JSON body: show its message, never the body.
-        message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
+        # A provider JSON body: show its message, never the body. The mask of a
+        # key can take the end of the JSON away, so the mask goes over the message.
+        message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', str(raw))
         text = ""
         if message:
             try:
                 text = str(json.loads('"' + message.group(1) + '"')).strip()
             except ValueError:
                 text = message.group(1).strip()
+            try:
+                text = str(redact_api_secrets(text) or "")
+            except Exception:
+                text = ""
         if text:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt}: {' '.join(text.split())[:300]}"

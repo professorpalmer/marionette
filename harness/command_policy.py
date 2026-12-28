@@ -229,17 +229,23 @@ def kill_process_group(proc: Any) -> bool:
     return True
 
 
-def kill_owned_command_procs(owners: Iterable[Any]) -> dict[str, Any]:
+def kill_owned_command_procs(owners: Iterable[Any], *, cut: bool = False) -> dict[str, Any]:
     """Synchronously kill Marionette-owned command trees for the given owners.
 
     Ownership is registry-only (register_owned_command_proc). Foreign processes
-    whose cwd happens to match the workspace are never targeted.
+    whose cwd happens to match the workspace are never targeted. *cut*: no
+    Stop, so each process gets the mark that its end is not its own.
     """
     tokens: list[int] = []
     for owner in owners or ():
         token = _owner_token(owner)
         if token is not None and token not in tokens:
             tokens.append(token)
+    if cut:
+        with _owned_command_lock:
+            for token in tokens:
+                for proc in (_owned_command_procs.get(token) or {}).values():
+                    proc.marionette_cut = True
     return _kill_owned_tokens(tokens)
 
 

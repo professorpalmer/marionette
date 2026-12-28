@@ -22,6 +22,7 @@ Design constraints (see task spec):
 """
 
 import os
+import re
 import shlex
 import subprocess
 from typing import List, Optional, Union
@@ -80,18 +81,16 @@ def _has_package_json_script(repo: str, *scripts: str) -> bool:
 
 def _makefile_has_target(repo: str, *targets: str) -> str | None:
     """Return the first present Makefile target name (as a make invocation
-    fragment), else None. Only inspects line-leading `target:` declarations."""
+    fragment), else None. Only inspects line-leading `target:` declarations: a
+    recipe line starts with a tab, and `name := value` or `name: X = value` sets a variable."""
     raw = _read(repo, "Makefile") or _read(repo, "makefile")
     if not raw:
         return None
     present = set()
     for line in raw.splitlines():
-        stripped = line.strip()
-        if ":" not in stripped or stripped.startswith("\t"):
-            continue
-        name = stripped.split(":", 1)[0].strip()
-        if name and all(c.isalnum() or c in "-_./" for c in name):
-            present.add(name)
+        rule = re.match(r"([\w./ -]+?)\s*:(?![^;#]*=)", line)
+        if rule:
+            present.update(rule.group(1).split())
     for t in targets:
         if t in present:
             return t

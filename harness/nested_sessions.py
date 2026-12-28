@@ -479,6 +479,8 @@ class NestedSupervisor:
                 raise ValueError("no worktree path")
         except Exception as exc:
             sessions.delete(sid)
+            from . import seal
+            seal.erase_session(sid)
             reason = " ".join((str(exc).strip() or type(exc).__name__).split())[:300]
             if _git_out(tree_root, "rev-parse", "--is-inside-work-tree")[0] != 0:
                 reason += (f'. {tree_root} is not a git repository: pass "project" to start the child in '

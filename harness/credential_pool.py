@@ -406,7 +406,8 @@ class CredentialPool:
 
 
 def _load_store() -> Dict[str, Any]:
-    return private_files.read(_pool_path(), merge_stores) or {"version": 1, "pools": {}, "strategies": {}}
+    """The saved pools. A part of the file with a wrong type counts as absent."""
+    return {"version": 1, **merge_stores({}, private_files.read(_pool_path(), merge_stores))}
 
 
 def merge_stores(sealed: Dict[str, Any], plain: Dict[str, Any]) -> Dict[str, Any]:
@@ -423,7 +424,7 @@ def merge_stores(sealed: Dict[str, Any], plain: Dict[str, Any]) -> Dict[str, Any
             if isinstance(entries, list):
                 rows = pools.setdefault(provider, {})
                 rows.update({str(e.get("id") or e.get("access_token")): e for e in entries
-                             if isinstance(e, dict) and e.get("id") not in removed})
+                             if isinstance(e, dict) and str(e.get("id")) not in removed})
     return {
         **sealed, **plain,
         "pools": {provider: list(rows.values()) for provider, rows in pools.items()},

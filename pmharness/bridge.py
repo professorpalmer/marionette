@@ -678,6 +678,10 @@ def _compact_artifact(a: Any) -> dict:
     }
     if detail:
         compact["detail"] = detail[:1200]
+    check = payload.get("check")
+    if art_type == "verification" and isinstance(check, str) and body.strip() == check.strip():
+        # The text is the task that the worker got, not an answer.
+        compact["only_the_task"] = True
     compact.update(_artifact_provenance(a, payload))
     return compact
 
@@ -1174,10 +1178,8 @@ def _is_auth_failure_tag(failure: object, headline: object = "") -> bool:
         code = low.rsplit(":", 1)[-1]
         if code in ("401", "403"):
             return True
-    head = str(headline or "")
-    if "AUTH FAILURE" in head.upper():
-        return True
-    return False
+    # A finding can be about an auth failure, so only the note itself counts.
+    return str(headline or "").lstrip().startswith("AUTH FAILURE")
 
 
 def _provider_http_reject_note(compact: list) -> str:
@@ -1257,7 +1259,7 @@ def _promote_degraded_prose(compact: list) -> list:
             return compact
         promoted = list(compact)
         for a in compact:
-            if str(a.get("type")) != "verification":
+            if str(a.get("type")) != "verification" or a.get("only_the_task"):
                 continue
             if _is_auth_failure_tag(a.get("failure"), a.get("headline")):
                 continue
@@ -1871,7 +1873,7 @@ def execute_intent(
                     raise ValueError(
                         str(resolved.get("reason") or (
                             f"model pin {pinned_model!r} is unavailable"
-                        )) + ". Choose an exact Models-enabled live worker model."
+                        )).rstrip(".") + ". Choose an exact Models-enabled live worker model."
                     )
                 elif pin_fields.get("pinned_model"):
                     pin_fields["auto_route"] = False

@@ -49,6 +49,8 @@ _REQUIRED_VERSION_RE = re.compile(r"version (\d+\.\d+\.\d+) or newer is required
 # Opus 5.6 and Sonnet 5.6 send no thinking text while they think. With this beta
 # their empty events carry a token estimate, so the live line can show progress.
 _TOKEN_COUNT_BETA = "thinking-token-count-2026-05-13"
+# The addresses that refused it. Each step sends with a new driver, so the class cannot keep this.
+_TOKEN_COUNT_REFUSED: set = set()
 _LIFE_NOTICE_SEC = 2.0
 
 
@@ -315,11 +317,10 @@ class AnthropicDriver(CacheRefreshDriver):
         self.enable_prompt_cache = enable_prompt_cache
         self._pool_provider: str | None = None
         self._pool_entry_id: str | None = None
-        self._token_count_refused = False
 
     def _counts_thinking(self) -> bool:
         """Ask for thinking token estimates. A relay can refuse a beta that it does not know."""
-        if self._token_count_refused or "api.anthropic.com" not in self.base_url.lower():
+        if self.base_url in _TOKEN_COUNT_REFUSED or "api.anthropic.com" not in self.base_url.lower():
             return False
         try:
             from harness.reasoning_effort import anthropic_thinks_in_silence
@@ -378,8 +379,8 @@ class AnthropicDriver(CacheRefreshDriver):
         Code version was taken, or the credential pool gave a usable token."""
         if code == 400 and adopt_required_claude_code_version(detail):
             return True
-        if code == 400 and _TOKEN_COUNT_BETA in detail and not self._token_count_refused:
-            self._token_count_refused = True
+        if code == 400 and _TOKEN_COUNT_BETA in detail and self.base_url not in _TOKEN_COUNT_REFUSED:
+            _TOKEN_COUNT_REFUSED.add(self.base_url)
             return True
         if not self._pool_provider or not self._pool_entry_id:
             return False

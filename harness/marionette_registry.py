@@ -481,7 +481,7 @@ def ensure_claude_worker_row(model: str) -> bool:
             if any(isinstance(row, dict) and row.get("adapter") == "claude-code"
                    and row.get("adapter_model_name") == model for row in rows):
                 return True
-            family = re.match(r"claude-[a-z]+-(?=\d)", model)  # "claude-opus-"
+            family = re.match(r"claude-[a-z]+-(?=\d+(?:-\d+)*$)", model)  # "claude-opus-"
             starters = [spec for spec in starter_registry() if family and spec.adapter == "claude-code"
                         and spec.adapter_model_name.startswith(family.group())]
             if not starters:
@@ -489,7 +489,10 @@ def ensure_claude_worker_row(model: str) -> bool:
             same = [spec for spec in starters if spec.adapter_model_name == model]
             newest = max(starters, key=lambda spec: _version(spec.adapter_model_name))
             spec = same[0] if same else replace(newest, id=f"claude-code/{model}", adapter_model_name=model)
-            rows.append(_spec_to_jsonable(spec))
+            # Before the agentic rows, as each later sync writes it: a new order is a new
+            # digest, and Puppetmaster then refuses a worker that starts at that moment.
+            place = next((i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("adapter") == "agentic"), len(rows))
+            rows.insert(place, _spec_to_jsonable(spec))
             write_json_atomic(str(path), data)
         return True
     except (OSError, ValueError, KeyError, TypeError, TimeoutError) as exc:

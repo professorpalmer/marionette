@@ -67,13 +67,16 @@ def note(where: str, exc: BaseException | None = None, msg: str = "") -> None:
         cid = get_correlation_id()
         prefix = f"[{cid}] " if cid else ""
         logger = _get_logger()
-        # The text of an error can hold an address with its password.
+        # The text of an error can hold an address with its password, or a key.
+        from .api.redaction import redact_secret_text
         from .url_safety import redact_userinfo
 
         if exc is not None:
-            text = redact_userinfo((msg + " " if msg else "") + repr(exc))
+            # The repr of a UnicodeError has the whole text that did not decode.
+            cause = f"{type(exc).__name__}({str(exc)!r})" if isinstance(exc, UnicodeError) else repr(exc)
+            text = redact_secret_text(redact_userinfo((msg + " " if msg else "") + cause))
             logger.warning("%s%s: %s", prefix, where, text)
         elif msg:
-            logger.info("%s%s: %s", prefix, where, redact_userinfo(msg))
+            logger.info("%s%s: %s", prefix, where, redact_secret_text(redact_userinfo(msg)))
     except Exception:
         pass

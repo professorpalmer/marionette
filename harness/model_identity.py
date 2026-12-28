@@ -85,6 +85,8 @@ def envelope_model_id(engine: str, model_id: str) -> str:
     mid = (model_id or "").strip()
     if not mid:
         return eng
+    if eng == "native" and mid.lower().startswith("claude-code/"):
+        mid = mid.split("/", 1)[1]  # Claude Code gives its model with no adapter name.
     collapsed = collapse_engine_prefixes(mid)
     existing = leading_engine(collapsed)
     if existing:

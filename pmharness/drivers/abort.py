@@ -23,6 +23,9 @@ ABORTED_MESSAGE = "The request was stopped."
 class RequestAborted(Exception):
     """The user stopped the turn that owns this request."""
 
+    # True: the Stop came before the connection was open, so nothing went out.
+    before_send = False
+
 
 class RequestAbort:
     def __init__(self) -> None:

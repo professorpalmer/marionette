@@ -80,7 +80,7 @@ def get_keys_file_path() -> str:
     :func:`legacy_keys_file_path` / :func:`_read_keys` instead of redirecting
     writes back into the old location.
     """
-    state_dir = os.environ.get("HARNESS_STATE_DIR")
+    state_dir = os.environ.get("HARNESS_STATE_DIR", "").strip()
     if state_dir:
         return os.path.join(state_dir, "keys.json")
     return _KEYS_FILE
@@ -114,7 +114,7 @@ def legacy_keys_file_path() -> str:
     """
     if inspect_mode():
         return ""
-    state_dir = os.environ.get("HARNESS_STATE_DIR")
+    state_dir = os.environ.get("HARNESS_STATE_DIR", "").strip()
     if not state_dir:
         return ""
     if not private_files.exists(_KEYS_FILE):
@@ -436,7 +436,8 @@ def _write_keys_file(path: str, keys: dict):
         raise
 
 def _read_keys_file(path: str) -> dict:
-    return private_files.read(path)
+    """The stored keys. A key is a text, or an object for Bedrock; nothing else is one."""
+    return {name: value for name, value in private_files.read(path).items() if isinstance(value, (str, dict))}
 
 
 def _read_keys() -> dict:
@@ -488,7 +489,7 @@ _DISCONNECTED_FILE = os.path.join(os.path.expanduser("~/.pmharness"), "disconnec
 
 
 def _disconnected_file_path() -> str:
-    state_dir = os.environ.get("HARNESS_STATE_DIR")
+    state_dir = os.environ.get("HARNESS_STATE_DIR", "").strip()
     if state_dir:
         p = os.path.join(state_dir, "disconnected.json")
         if os.path.exists(p):
@@ -496,7 +497,8 @@ def _disconnected_file_path() -> str:
         # Legacy layout: disconnected.json lived under ~/.pmharness/ while
         # state moved to ~/.pmharness/state. Only fall back for real harness
         # homes — never for ephemeral test / temp state dirs.
-        if _state_dir_under_product_home(state_dir) and os.path.exists(_DISCONNECTED_FILE):
+        if (not inspect_mode() and _state_dir_under_product_home(state_dir)
+                and os.path.exists(_DISCONNECTED_FILE)):
             return _DISCONNECTED_FILE
         return p
     return _DISCONNECTED_FILE
