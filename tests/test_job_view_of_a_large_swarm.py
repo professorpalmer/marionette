@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,6 +70,22 @@ def test_the_row_of_the_job_counts_each_worker(swarm):
     pinned = reader.read_pins(selection.context, [selection])["results"][0]["result"]
     assert pinned["row"]["header"]["completed_workers"] == WORKERS
     assert pinned["row"]["header"]["selected_workers"] == WORKERS
+
+
+def test_a_slow_computer_still_shows_the_count(swarm, monkeypatch):
+    _store, _job, reader, selection = swarm
+    now, real = [time.monotonic()], reader._header
+    monkeypatch.setattr("harness.job_readmodel.time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+
+    def slow(*args):
+        header = real(*args)
+        now[0] += 5
+        return header
+
+    monkeypatch.setattr(reader, "_header", slow)
+    pins = reader.read_pins(selection.context, [selection, selection])["results"]
+    assert pins[0]["result"]["row"]["header"]["completed_workers"] == WORKERS
+    assert "header" not in pins[1]["result"]["row"], "no second long read starts after the time limit"
 
 
 def test_a_view_that_is_too_large_keeps_the_newest_record_of_each_worker():

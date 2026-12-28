@@ -541,8 +541,6 @@ class MetadataReader:
                     # writer can hold them. Drop only this pin's header: the row is
                     # still exact, and one lock must not fail the batch with a 503.
                     header = None
-            if time.monotonic() >= deadline:
-                header = None
             # A live job's summary revision advances under every worker write;
             # that is the same selection. Only identity/ownership loss is a
             # changed pin — same rule as read_selected_metadata.
