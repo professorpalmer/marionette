@@ -31,11 +31,12 @@ HARNESS_PILOT_TOOL_BUDGET=0 / HARNESS_CLI_REDIRECT=0 /
 HARNESS_ALLOW_MID_TURN_RESTART=1 (opt-in; mid-turn /api/restart is blocked by
 default) (or numeric HARNESS_TURN_BUDGET >= 2 for cap override).
 Tune HARNESS_STAGNATION_STREAK_CAP / HARNESS_FAILED_OBJECTIVE_RESUME_CAP as needed.
-Tiny workspaces tighten the tool cap via HARNESS_TINY_WORKSPACE_TOOL_BUDGET
-(default 12) for the foreground pilot only. Nested native implement workers
-skip that tiny tighten and instead use an edit-first gate
+HARNESS_TINY_WORKSPACE_TOOL_BUDGET (not set by default) tightens the tool cap
+in a tiny workspace, for the foreground pilot only. Nested native implement
+workers skip that tiny tighten and instead use an edit-first gate
 (HARNESS_EDIT_FIRST_READ_ALLOWANCE, default 2). After an accepted implement,
-remaining tools clamp to HARNESS_POST_IMPLEMENT_TOOL_ALLOWANCE (default 4).
+remaining tools of a set budget clamp to HARNESS_POST_IMPLEMENT_TOOL_ALLOWANCE
+(default 4).
 An applied patch with an explicit failed acceptance uses
 HARNESS_POST_IMPLEMENT_DIAGNOSIS_ALLOWANCE (default 12) and refuses another
 paid swarm until the user continues. Applied-without-a-stamp is not
@@ -70,11 +71,10 @@ SWARM_GATE_FULL_REDIRECT_CAP = 1
 # Literal default — never bake HARNESS_PILOT_TOOL_BUDGET at import time.
 # Ambient Marionette Settings (budget=0) would otherwise poison pytest hermeticity
 # after conftest delenv; read the env only inside _explicit_or_default_tool_budget.
-TURN_TOOL_BUDGET_DEFAULT = 25
-# Tiny-workspace tool budget (scale-aware tighten only; never raises explicit cap).
-# Applies to the *foreground* pilot only — nested implement workers use an
-# edit-first policy instead so a tiny repo cannot burn the whole cap exploring.
-TINY_WORKSPACE_TOOL_BUDGET_DEFAULT = 12
+# 0: no limit. A count of calls does not tell a stuck turn from a long one, and 25
+# stopped normal work. The loop guard and the stagnation streak end a turn that does
+# not advance.
+TURN_TOOL_BUDGET_DEFAULT = 0
 
 # A plan step is a note about the work, not work. A budget that counted it cut
 # turns with a plan short, and a refused one left the plan card on a false step.
@@ -423,7 +423,7 @@ def iteration_budget_enabled() -> bool:
 
 
 def _explicit_or_default_tool_budget() -> int:
-    """Absolute ceiling from env (or default 25). Does not apply tiny tighten."""
+    """Absolute ceiling from env (or the default: no limit). Does not apply tiny tighten."""
     pilot_raw = os.environ.get("HARNESS_PILOT_TOOL_BUDGET", "").strip()
     if pilot_raw:
         try:
@@ -439,14 +439,25 @@ def _explicit_or_default_tool_budget() -> int:
 
 
 def tiny_workspace_tool_budget() -> int:
-    """Max tools for a classified-tiny workspace (default 12)."""
+    """Max tools for a classified-tiny workspace. 0, the default, is no extra limit.
+
+    It only tightens a set HARNESS_PILOT_TOOL_BUDGET. With no ceiling it does nothing.
+
+    The size of a folder does not tell the size of the task: the Home folder and
+    a new project are tiny, and 12 calls stopped normal work there.
+    """
     raw = os.environ.get("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "").strip()
     if raw:
         try:
             return max(0, int(raw))
         except (TypeError, ValueError):
             pass
-    return TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
+    return 0
+
+
+def _tiny_tightened(cap: int) -> int:
+    tiny = tiny_workspace_tool_budget()
+    return min(cap, tiny) if tiny > 0 else cap
 
 
 def post_implement_tool_allowance() -> int:
@@ -534,10 +545,9 @@ def turn_tool_budget_cap(
     """Effective per-turn tool cap.
 
     Explicit ``HARNESS_PILOT_TOOL_BUDGET`` / ``HARNESS_TURN_BUDGET`` is the
-    absolute ceiling. A tiny workspace may only *tighten* that ceiling via
-    ``HARNESS_TINY_WORKSPACE_TOOL_BUDGET`` (default 12) for the foreground
-    pilot. Nested native implement workers skip the tiny tighten so they keep
-    an edit-first bounded policy instead of burning a 12-call thrash budget.
+    absolute ceiling. ``HARNESS_TINY_WORKSPACE_TOOL_BUDGET`` may only *tighten*
+    that ceiling in a tiny workspace, for the foreground pilot. Nested native
+    implement workers skip the tiny tighten and keep an edit-first policy.
     """
     base = _explicit_or_default_tool_budget()
     if base <= 0:
@@ -545,7 +555,7 @@ def turn_tool_budget_cap(
     if nested_implement:
         return base
     if repo_path and is_tiny_workspace(repo_path):
-        return min(base, tiny_workspace_tool_budget())
+        return _tiny_tightened(base)
     return base
 
 
@@ -2747,14 +2757,14 @@ def new_turn_guard_state(
     spill_root: str = "",
 ) -> TurnGuardState:
     tiny = bool(repo_path) and is_tiny_workspace(repo_path or "")
-    # Foreground tiny pilots tighten to 12; nested implement workers keep the
-    # base ceiling and rely on check_edit_first instead.
+    # Nested implement workers keep the base ceiling and rely on
+    # check_edit_first instead of a tiny tighten.
     if nested_implement:
         cap = turn_tool_budget_cap(repo_path, nested_implement=True)
     else:
         cap = turn_tool_budget_cap()
         if tiny:
-            cap = min(cap, tiny_workspace_tool_budget())
+            cap = _tiny_tightened(cap)
     return TurnGuardState(
         user_message=user_message or "",
         broad_intent=is_broad_intent_user_message(user_message or ""),

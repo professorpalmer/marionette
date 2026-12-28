@@ -409,7 +409,9 @@ from .config import HarnessConfig
 from .state import DurableState, open_durable_state
 
 
-_HARD_PILOT_STEPS_DEFAULT = 40  # safety cap on pilot<->swarm round-trips per user message
+# 0: no limit of model rounds for each user message. A count does not tell a stuck
+# turn from a long one: the loop guard and the no-progress governor end a stuck one.
+_HARD_PILOT_STEPS_DEFAULT = 0
 
 
 def _driver_is_plan_billing(driver_spec: str) -> bool:

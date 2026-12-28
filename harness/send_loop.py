@@ -1552,15 +1552,11 @@ class SendLoopMixin:
         # configured pilot-step budget.
         import itertools as _itertools
         _hard_steps = _hard_pilot_steps()
-        try:
-            _pilot_steps = int(os.environ.get("HARNESS_MAX_PILOT_STEPS", str(_hard_steps)))
-        except ValueError:
-            _pilot_steps = _hard_steps
-        if _pilot_steps <= 0:
+        if _hard_steps <= 0:
             _step_iter = _itertools.count()
             max_steps = 0  # 0 == unlimited (used by the limit message below)
         else:
-            max_steps = 2 * _pilot_steps
+            max_steps = 2 * _hard_steps
             _step_iter = range(max_steps)
 
         # Advisory compaction once per user turn (after the new user message is

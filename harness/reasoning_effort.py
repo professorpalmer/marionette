@@ -278,6 +278,11 @@ def anthropic_thinking_fields(model_id: str) -> dict:
             "output_config": {"effort": level}}
 
 
+def anthropic_thinks_in_silence(model_id: str) -> bool:
+    """True for the models that send a thinking summary only after they thought it."""
+    return _claude_version(model_id)[1] >= (5, 6)
+
+
 def anthropic_refuses_temperature(model_id: str) -> bool:
     """True for the models that accept only the default temperature."""
     return _claude_version(model_id)[1] >= (4, 7)

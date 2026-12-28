@@ -139,7 +139,7 @@ describe("Safety settings page", () => {
     const field = screen.getByRole("textbox", { name: "Tool calls per turn" });
     fireEvent.change(field, { target: { value: "-3" } });
     fireEvent.blur(field);
-    expect(await row("safety-pilotToolBudget").findByRole("alert")).toHaveTextContent("Enter a whole number, for example 25.");
+    expect(await row("safety-pilotToolBudget").findByRole("alert")).toHaveTextContent("Enter a whole number, for example 0.");
   });
 
   it("shows a load line before the first settings arrive", async () => {

@@ -17,8 +17,6 @@ from harness.pilot_guards import (
     POST_IMPLEMENT_TOOL_ALLOWANCE_DEFAULT,
     SWARM_GATE_FULL_REDIRECT_CAP,
     SWARM_GATE_READ_ALLOWANCE,
-    TINY_WORKSPACE_TOOL_BUDGET_DEFAULT,
-    TURN_TOOL_BUDGET_DEFAULT,
     TurnGuardState,
     apply_session_pending_swarm_mandate,
     check_backend_restart,
@@ -426,27 +424,30 @@ def test_a_plan_step_does_not_use_the_call_budget(monkeypatch):
     assert not check_iteration_budget(state, "todo", act).suppress
 
 
-def test_turn_tool_budget_default_hermetic_after_import_time_zero(monkeypatch):
-    """Ambient HARNESS_PILOT_TOOL_BUDGET=0 must not bake into TURN_TOOL_BUDGET_DEFAULT.
+def test_turn_tool_budget_default_hermetic_after_import_time_value(monkeypatch):
+    """An ambient HARNESS_PILOT_TOOL_BUDGET must not bake into TURN_TOOL_BUDGET_DEFAULT.
 
-    Reload with env=0 (simulating Settings at import), then delenv — default 25
-    and an enabled iteration budget must return, matching conftest isolation.
+    Reload with env=25 (simulating Settings at import), then delenv: the default
+    of no limit must return, matching conftest isolation.
     """
     import importlib
 
     import harness.pilot_guards as pilot_guards
 
-    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "0")
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     importlib.reload(pilot_guards)
     try:
-        assert pilot_guards.TURN_TOOL_BUDGET_DEFAULT == 25
+        assert pilot_guards.TURN_TOOL_BUDGET_DEFAULT == 0
         monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
         monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
-        assert pilot_guards.turn_tool_budget_cap() == 25
-        assert pilot_guards.iteration_budget_enabled() is True
+        assert pilot_guards.turn_tool_budget_cap() == 0
+        assert pilot_guards.iteration_budget_enabled() is False
         state = pilot_guards.new_turn_guard_state("do a thing")
-        assert state.iteration_budget is not None
-        assert state.iteration_budget.cap == 25
+        assert state.iteration_budget is None
+        for n in range(200):
+            act = _Act(kind="read_file", path=f"{n}.md")
+            assert not pilot_guards.check_iteration_budget(state, "read_file", act).suppress
+            pilot_guards.record_action_execution(state, "read_file", act)
     finally:
         monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
         monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
@@ -648,7 +649,8 @@ def test_generic_agentic_tool_demo_does_not_force_search_tools():
     assert "search_files" not in note
 
 
-def test_iteration_budget_blocks_after_cap():
+def test_iteration_budget_blocks_after_cap(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     budget = IterationBudget(cap=3)
     state = TurnGuardState(iteration_budget=budget)
     for _ in range(3):
@@ -670,7 +672,8 @@ def test_iteration_budget_consume():
     assert budget.consume() is False
 
 
-def test_per_turn_reset_includes_broad_intent_and_budget():
+def test_per_turn_reset_includes_broad_intent_and_budget(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     turn1 = new_turn_guard_state("Audit the repo")
     record_action_execution(turn1, "list_dir", _Act(kind="list_dir", path="."))
     assert turn1.broad_intent is True
@@ -788,7 +791,8 @@ def test_loop_replays_identical_successful_call():
     assert "SUPPRESSED" not in verdict.message
 
 
-def test_run_command_repeat_stays_blocked_until_execution_context_changes():
+def test_run_command_repeat_stays_blocked_until_execution_context_changes(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     state = TurnGuardState(iteration_budget=IterationBudget(cap=2))
     command = _Act(kind="run_command", command="python -m pytest focused_test.py")
 
@@ -1926,49 +1930,42 @@ def test_tiny_workspace_classifier_counts_source_ignores_vendor(tmp_path):
     assert is_tiny_workspace(str(tmp_path)) is True
 
 
-def test_tiny_workspace_budget_tightens_default(tmp_path, monkeypatch):
-    monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
+def test_a_small_or_empty_folder_keeps_the_normal_tool_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
+    for step in ("empty", "small"):
+        if step == "small":
+            (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
+        assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 25
+        state = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
+        assert state.tiny_workspace is True
+        assert state.iteration_budget is not None
+        assert state.iteration_budget.cap == 25
+
+
+def test_a_set_tiny_workspace_budget_only_tightens(tmp_path, monkeypatch):
     (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
-    (tmp_path / "b.js").write_text("b\n", encoding="utf-8")
-
-    assert turn_tool_budget_cap() == TURN_TOOL_BUDGET_DEFAULT
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-
-    state = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
-    assert state.tiny_workspace is True
-    assert state.iteration_budget is not None
-    assert state.iteration_budget.cap == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-
-
-def test_tiny_workspace_budget_only_tightens_explicit_ceiling(tmp_path, monkeypatch):
-    (tmp_path / "a.js").write_text("a\n", encoding="utf-8")
-    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "8")
-    monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 8
-    assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == 8
-
-    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "20")
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
-    assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == 20
-
     monkeypatch.setenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "10")
     assert tiny_workspace_tool_budget() == 10
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 10
+    for ceiling, cap in (("8", 8), ("20", 10), ("0", 0)):
+        monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", ceiling)
+        assert turn_tool_budget_cap(repo_path=str(tmp_path)) == cap
+        budget = new_turn_guard_state("polish", repo_path=str(tmp_path)).iteration_budget
+        assert (budget.cap if budget else 0) == cap
+        assert turn_tool_budget_cap(repo_path=str(tmp_path / "missing")) == int(ceiling)
 
 
 def test_large_workspace_keeps_default_budget(tmp_path, monkeypatch):
-    monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
+    monkeypatch.setenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "12")
     for i in range(20):
         (tmp_path / f"f{i}.py").write_text("x = 1\n" * 300, encoding="utf-8")
     assert is_tiny_workspace(str(tmp_path)) is False
-    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == TURN_TOOL_BUDGET_DEFAULT
+    assert turn_tool_budget_cap(repo_path=str(tmp_path)) == 25
     state = new_turn_guard_state("audit", repo_path=str(tmp_path))
     assert state.tiny_workspace is False
     assert state.iteration_budget is not None
-    assert state.iteration_budget.cap == TURN_TOOL_BUDGET_DEFAULT
+    assert state.iteration_budget.cap == 25
 
 
 def test_implement_success_provenance_clamps_post_implement_allowance(monkeypatch):
@@ -2039,7 +2036,8 @@ def test_analysis_ok_is_not_implement_success():
     assert job_result_shows_implement_success(res, {"role": "analysis"}) is False
 
 
-def test_post_implement_budget_exhaustion_uses_calm_message():
+def test_post_implement_budget_exhaustion_uses_calm_message(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     budget = IterationBudget(cap=14, used=14)
     state = TurnGuardState(
         iteration_budget=budget,
@@ -2127,7 +2125,8 @@ def test_unknown_acceptance_does_not_block_a_follow_up_implement():
     assert retry.suppress is False
 
 
-def test_unverified_diagnosis_budget_does_not_forbid_verification():
+def test_unverified_diagnosis_budget_does_not_forbid_verification(monkeypatch):
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     budget = IterationBudget(cap=10, used=10)
     state = TurnGuardState(
         iteration_budget=budget,
@@ -2213,17 +2212,17 @@ def test_post_implement_allowance_env_override(monkeypatch):
 
 
 def test_tiny_foreground_vs_nested_implement_budget(tmp_path, monkeypatch):
-    """Foreground tiny pilots tighten to 12; nested implement workers do not."""
-    monkeypatch.delenv("HARNESS_PILOT_TOOL_BUDGET", raising=False)
+    """A set tiny budget tightens the foreground pilot, not a nested worker."""
+    monkeypatch.setenv("HARNESS_PILOT_TOOL_BUDGET", "25")
     monkeypatch.delenv("HARNESS_TURN_BUDGET", raising=False)
-    monkeypatch.delenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", raising=False)
+    monkeypatch.setenv("HARNESS_TINY_WORKSPACE_TOOL_BUDGET", "12")
     (tmp_path / "app.js").write_text("console.log(1);\n", encoding="utf-8")
 
     foreground = new_turn_guard_state("polish the demo", repo_path=str(tmp_path))
     assert foreground.tiny_workspace is True
     assert foreground.nested_implement is False
     assert foreground.iteration_budget is not None
-    assert foreground.iteration_budget.cap == TINY_WORKSPACE_TOOL_BUDGET_DEFAULT
+    assert foreground.iteration_budget.cap == 12
 
     nested = new_turn_guard_state(
         "IMPLEMENT TASK: polish app.js",
@@ -2233,8 +2232,8 @@ def test_tiny_foreground_vs_nested_implement_budget(tmp_path, monkeypatch):
     assert nested.tiny_workspace is True
     assert nested.nested_implement is True
     assert nested.iteration_budget is not None
-    assert nested.iteration_budget.cap == TURN_TOOL_BUDGET_DEFAULT
-    assert turn_tool_budget_cap(str(tmp_path), nested_implement=True) == TURN_TOOL_BUDGET_DEFAULT
+    assert nested.iteration_budget.cap == 25
+    assert turn_tool_budget_cap(str(tmp_path), nested_implement=True) == 25
 
 
 def test_nested_implement_edit_first_blocks_exploration_before_write():

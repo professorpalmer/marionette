@@ -46,6 +46,48 @@ _CLAUDE_CODE_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claud
 _REQUIRED_VERSION_RE = re.compile(r"version (\d+\.\d+\.\d+) or newer is required")
 
 
+# Opus 5.6 and Sonnet 5.6 send no thinking text while they think. With this beta
+# their empty events carry a token estimate, so the live line can show progress.
+_TOKEN_COUNT_BETA = "thinking-token-count-2026-05-13"
+_LIFE_NOTICE_SEC = 2.0
+
+
+class _SignOfLife:
+    """Status lines for the stream events that carry nothing to show.
+
+    A model that thinks, or that writes a long tool input, sends such events for
+    a long time. Without a line the reply looks stopped, and after 5 minutes the
+    send loop ends it as stuck.
+    """
+
+    def __init__(self, on_wait_notice) -> None:
+        self._notify = on_wait_notice
+        self._last: float | None = None
+        self._thinking = 0
+        self._input = 0
+        self._block: int | None = None
+
+    def thinking(self, delta: dict) -> None:
+        tokens = delta.get("estimated_tokens")
+        if isinstance(tokens, (int, float)) and tokens > 0:
+            self._thinking += int(tokens)
+        self._show("Thinking", self._thinking, "tokens")
+
+    def tool_input(self, piece: str, block: int = 0) -> None:
+        if block != self._block:
+            # The time starts again with each call: a short input needs no line.
+            self._block, self._input, self._last = block, 0, time.monotonic()
+        self._input += len(piece)
+        self._show("Writing the tool input", self._input, "characters")
+
+    def _show(self, what: str, count: int, unit: str) -> None:
+        now = time.monotonic()
+        if self._notify is None or (self._last is not None and now - self._last < _LIFE_NOTICE_SEC):
+            return
+        self._last = now
+        self._notify(f"{what}, about {count:,} {unit}" if count else what)
+
+
 def _version_key(version: str) -> tuple:
     return tuple(int(part) for part in re.findall(r"\d+", version)[:3])
 
@@ -273,6 +315,17 @@ class AnthropicDriver(CacheRefreshDriver):
         self.enable_prompt_cache = enable_prompt_cache
         self._pool_provider: str | None = None
         self._pool_entry_id: str | None = None
+        self._token_count_refused = False
+
+    def _counts_thinking(self) -> bool:
+        """Ask for thinking token estimates. A relay can refuse a beta that it does not know."""
+        if self._token_count_refused or "api.anthropic.com" not in self.base_url.lower():
+            return False
+        try:
+            from harness.reasoning_effort import anthropic_thinks_in_silence
+            return anthropic_thinks_in_silence(self.model)
+        except Exception:
+            return False
 
     def _prompt_cache_on(self) -> bool:
         return bool(self.enable_prompt_cache) and prompt_cache_enabled()
@@ -324,6 +377,9 @@ class AnthropicDriver(CacheRefreshDriver):
         """True when one more attempt can succeed: a newer required Claude
         Code version was taken, or the credential pool gave a usable token."""
         if code == 400 and adopt_required_claude_code_version(detail):
+            return True
+        if code == 400 and _TOKEN_COUNT_BETA in detail and not self._token_count_refused:
+            self._token_count_refused = True
             return True
         if not self._pool_provider or not self._pool_entry_id:
             return False
@@ -625,6 +681,8 @@ class AnthropicDriver(CacheRefreshDriver):
             if budget_thinking:
                 # Tools + thinking need interleaved thinking on current Claude.
                 betas.append("interleaved-thinking-2025-05-14")
+            if self._counts_thinking():
+                betas.append(_TOKEN_COUNT_BETA)
             headers["anthropic-beta"] = ",".join(betas)
         else:
             headers["x-api-key"] = key
@@ -633,6 +691,8 @@ class AnthropicDriver(CacheRefreshDriver):
                 betas.append("prompt-caching-2024-07-31")
             if budget_thinking:
                 betas.append("interleaved-thinking-2025-05-14")
+            if self._counts_thinking():
+                betas.append(_TOKEN_COUNT_BETA)
             if betas:
                 headers["anthropic-beta"] = ",".join(betas)
         try:
@@ -768,6 +828,7 @@ class AnthropicDriver(CacheRefreshDriver):
         on_tool_hint=None,
         session_id: str | None = None,
         is_cancelled=None,
+        on_wait_notice=None,
     ) -> DriverResponse:
         """Stream one reply. A text reply cut at ``max_tokens`` is continued.
 
@@ -780,7 +841,7 @@ class AnthropicDriver(CacheRefreshDriver):
                 lambda: self._stream_once(
                     msgs, tools=tools, system=system, on_delta=tee,
                     on_reasoning_delta=on_reasoning_delta, on_tool_hint=on_tool_hint,
-                    session_id=session_id,
+                    session_id=session_id, on_wait_notice=on_wait_notice,
                 ),
                 is_cancelled=is_cancelled,
             ),
@@ -799,6 +860,7 @@ class AnthropicDriver(CacheRefreshDriver):
         on_tool_hint=None,
         session_id: str | None = None,
         drop_thinking: bool = False,
+        on_wait_notice=None,
     ) -> DriverResponse:
         """One request over Anthropic's SSE Messages API.
         Emits text deltas via on_delta(str) as they arrive, while assembling the
@@ -826,6 +888,7 @@ class AnthropicDriver(CacheRefreshDriver):
         native_blocks: dict = {}
         usage_fields = _anthropic_usage_fields({})
         stop_reason = ""
+        life = _SignOfLife(on_wait_notice)
 
         try:
             req = http_request(self, url, data=data, headers=headers, method="POST")
@@ -880,10 +943,14 @@ class AnthropicDriver(CacheRefreshDriver):
                                 reasoning_pieces.append(piece)
                                 if on_reasoning_delta is not None:
                                     on_reasoning_delta(piece)
+                            else:
+                                life.thinking(delta)
                         elif dtype == "input_json_delta":
                             # Streamed tool-call arguments (partial JSON).
                             if idx in tool_blocks:
-                                tool_blocks[idx]["args"] += delta.get("partial_json") or ""
+                                piece = delta.get("partial_json") or ""
+                                tool_blocks[idx]["args"] += piece
+                                life.tool_input(piece, idx)
 
                     elif etype == "message_delta":
                         usage = evt.get("usage") or {}
@@ -968,6 +1035,7 @@ class AnthropicDriver(CacheRefreshDriver):
                         on_tool_hint=on_tool_hint,
                         session_id=session_id,
                         drop_thinking=drop_thinking or refused,
+                        on_wait_notice=on_wait_notice,
                     )
             return DriverResponse(
                 text="", model=self.name, error=f"HTTP {e.code}: {detail}",

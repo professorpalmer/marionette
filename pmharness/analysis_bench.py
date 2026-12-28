@@ -69,8 +69,8 @@ ANALYSIS_QUESTIONS = (
               'exclude optional thinking and parser aliases.',
               (Fact('keys', ('say', 'actions')),), 'harness/pilot.py:parse_pilot_turn'),
     AnalysisQ('pilot_steps_cap', 'State _HARD_PILOT_STEPS_DEFAULT in harness/conversation.py '
-              '(the default safety cap, not an environment override).',
-              (Fact('steps', 40),), 'harness/conversation.py:_HARD_PILOT_STEPS_DEFAULT'),
+              '(the default, where 0 is no limit, not an environment override).',
+              (Fact('steps', 0),), 'harness/conversation.py:_HARD_PILOT_STEPS_DEFAULT'),
     AnalysisQ('provider_count', 'Count profiles declared in harness/providers.py PROVIDERS '
               'and give at least three distinct canonical provider names as examples.',
               (Fact('count', 17), Fact('examples', (
