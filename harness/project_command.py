@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 from typing import Optional
 
@@ -32,6 +33,15 @@ def _has_exited(proc) -> bool:
     return state.strip().startswith("Z")
 
 
+def _read_all(pipe, chunks: list) -> None:
+    try:
+        with pipe:
+            for chunk in iter(lambda: pipe.read1(65536), b""):
+                chunks.append(chunk)
+    except (OSError, ValueError):
+        pass
+
+
 def run_project_command(
     command, *, shell: bool, cwd: Optional[str], timeout: float, cancel_event=None,
 ) -> tuple[Optional[int], str, str]:
@@ -47,37 +57,45 @@ def run_project_command(
              else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP})
     deadline = time.monotonic() + timeout
     look, exited = time.monotonic() + _LOOK_SECONDS, False
-    cut = lambda: getattr(proc, "marionette_cut", False)  # noqa: E731 - "Send now" ends the command
     proc = subprocess.Popen(
         command, shell=shell, cwd=cwd, env=model_child_env(),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", **group)
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **group)
+    # Not communicate(): on Windows it gives no output before the pipe closes.
+    chunks: list = []
+    reader = threading.Thread(target=_read_all, args=(proc.stdout, chunks), daemon=True)
+
+    def text() -> str:
+        output = b"".join(chunks).decode("utf-8", errors="replace")
+        return mask_secret_values(output.replace("\r\n", "\n").replace("\r", "\n"))
+
+    def cut() -> bool:  # "Send now" ends the command
+        return getattr(proc, "marionette_cut", False)
+
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
     command_policy.register_owned_command_proc(cancel_event, proc)
     try:
+        reader.start()
         while True:
-            try:
-                output, _ = proc.communicate(timeout=0.1)
-                stopped = proc.returncode != 0 and (cut() or (cancel_event is not None and cancel_event.is_set()))
-                return proc.returncode, mask_secret_values(output or ""), "stopped" if stopped else "ok"
-            except subprocess.TimeoutExpired:
-                stopped = cancel_event is not None and cancel_event.is_set()
-                now = time.monotonic()
-                late, ended = now >= deadline, False
-                if not stopped and (late or now >= look):
-                    before, exited, look = exited, _has_exited(proc), now + _LOOK_SECONDS
-                    ended = exited and (before or late)
-                if not (stopped or ended or late):
-                    continue
+            reader.join(0.1)
+            if not reader.is_alive():
+                try:
+                    code = proc.wait(timeout=0.1)
+                    return code, text(), "stopped" if code != 0 and (cut() or cancelled()) else "ok"
+                except subprocess.TimeoutExpired:
+                    pass  # It closed its output and works on.
+            stopped, now = cancelled(), time.monotonic()
+            late, ended = now >= deadline, False
+            if not stopped and (late or now >= look):
+                before, exited, look = exited, _has_exited(proc), now + _LOOK_SECONDS
+                ended = exited and (before or late)
+            if not (stopped or ended or late):
+                continue
             command_policy.kill_process_group(proc)
-            try:
-                output, _ = proc.communicate(timeout=0.5 if ended else 2)
-            except subprocess.TimeoutExpired as cut_off:
-                # A program outside the group holds the output open.
-                output = cut_off.output or ""
-                if isinstance(output, bytes):
-                    output = output.decode("utf-8", errors="replace")
+            reader.join(0.5 if ended else 2)  # A program outside the group can hold the output open.
             if ended:
-                return proc.poll(), mask_secret_values(output or ""), "stopped" if cut() else "ok"
-            return None, mask_secret_values(output or ""), "stopped" if stopped else "timeout"
+                return proc.poll(), text(), "stopped" if cut() else "ok"
+            return None, text(), "stopped" if stopped else "timeout"
     finally:
         command_policy.unregister_owned_command_proc(cancel_event, proc)
