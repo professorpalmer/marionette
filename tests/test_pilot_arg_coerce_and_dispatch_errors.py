@@ -515,11 +515,11 @@ def test_run_parallel_schema_states_goals_array_contract():
     desc = fn["description"]
     goals_prop = fn["parameters"]["properties"]["goals"]
     assert "JSON array" in desc
-    assert "2-8" in desc
+    assert "2 or more" in desc
     assert "example" in desc.lower() or "[" in desc
-    assert "2-8" in goals_prop["description"]
+    assert "no upper limit" in goals_prop["description"]
     assert goals_prop.get("minItems") == 2
-    assert goals_prop.get("maxItems") == 8
+    assert "maxItems" not in goals_prop
 
     swarm = next(
         t for t in schema
@@ -528,15 +528,11 @@ def test_run_parallel_schema_states_goals_array_contract():
     assert "run_parallel" in swarm["function"]["description"]
 
 
-def test_more_goals_than_the_limit_is_an_error_and_not_a_shorter_list():
+def test_a_long_list_of_goals_stays_whole():
     import json
 
-    from harness.pilot import MAX_PARALLEL_GOALS, PilotError, parse_pilot_turn
+    from harness.pilot import parse_pilot_turn
 
-    def turn(count):
-        return parse_pilot_turn(json.dumps({"say": "", "actions": [
-            {"kind": "run_parallel", "goals": [f"goal {n}" for n in range(count)]}]}))
-
-    assert len(turn(MAX_PARALLEL_GOALS).actions[0].goals) == MAX_PARALLEL_GOALS
-    with pytest.raises(PilotError, match="at most 8 goals, not 9. No goal started"):
-        turn(MAX_PARALLEL_GOALS + 1)
+    goals = [f"goal {n}" for n in range(60)]
+    turn = parse_pilot_turn(json.dumps({"say": "", "actions": [{"kind": "run_parallel", "goals": goals}]}))
+    assert turn.actions[0].goals == goals

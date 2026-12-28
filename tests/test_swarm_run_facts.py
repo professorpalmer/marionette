@@ -178,16 +178,15 @@ class TestNormalization:
 
 
 class TestDigestLines:
-    def test_line_names_job_locus_and_direct_provenance(self):
+    def test_line_names_the_locus(self):
         line = digest_line({
             "type": "finding",
             "headline": "harness/router.py:88 drops alternatives",
             "execution_ref": {"job_id": CURRENT_JOB},
         }, CURRENT_JOB)
         assert "[finding]" in line
-        assert f"job={CURRENT_JOB}" in line
         assert "locus=harness/router.py:88" in line
-        assert "provenance=direct" in line
+        assert "provenance" not in line
 
     def test_unstamped_and_foreign_rows_say_so(self):
         unstamped = digest_line({"type": "finding", "headline": "x"}, CURRENT_JOB)
@@ -949,7 +948,7 @@ class TestSynchronousBoundary:
         assert f"Subject cwd (read-only audit target): {_RESOLVED_SUBJECT_REPO}" in text
         assert "Resolved state root: /state/root" in text
         assert "Direct execution provenance: 1/1 non-routing artifacts." in text
-        assert f"job={CURRENT_JOB}, locus=harness/router.py:88, provenance=direct" in text
+        assert "(locus=harness/router.py:88)" in text
 
     def test_a_real_bridge_result_reports_full_provenance(
         self, monkeypatch, stub_probe,
@@ -984,7 +983,7 @@ class TestSynchronousBoundary:
             },
         ])
         assert "Direct execution provenance: 2/2 non-routing artifacts." in text
-        assert "provenance=direct" in text
+        assert "provenance=" not in text
         assert "provenance=unstamped" not in text
 
     def test_zero_provenance_is_still_reported(self, monkeypatch, stub_probe):

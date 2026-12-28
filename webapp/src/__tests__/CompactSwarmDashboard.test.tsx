@@ -3,7 +3,8 @@ import { afterEach, expect, it } from 'vitest';
 import CompactSwarmDashboard from '../components/CompactSwarmDashboard';
 import type { ExpertMetadata, ExpertTask } from '../lib/expertMetadata';
 import { producerTask } from './nativeExpert.fixtures';
-import type { LocalRoute } from '../lib/localJobMetadata';
+import { rosterWorkerName } from '../lib/expertRoutingFacts';
+import type { LocalRoute, LocalTask } from '../lib/localJobMetadata';
 
 afterEach(cleanup);
 
@@ -145,4 +146,48 @@ it('shows the worker verdict as latest evidence when a worker saves its artifact
   fireEvent.click(within(screen.getByRole('group', { name: 'Workers' })).getByRole('button', { name: /Worker 1/ }));
   const inspector = screen.getByRole('region', { name: 'Selected worker' });
   expect(within(inspector).getByText('Worker verdict PASS · passed')).toBeVisible();
+});
+
+it('names a worker of a task list by its own task', () => {
+  const tasks = [1, 2].map(n => ({ ...task(n), role: `task-0${n}`, instruction: `Research the range of model ${n}\n\nThis is your task, ${n} of 60.` }));
+  render(<CompactSwarmDashboard title="Compare the models" lifecycle="running" expert={{ ...expert, tasks, artifacts: [] }}
+    workerStatuses={new Map([['task-1', 'running'], ['task-2', 'queued']])} />);
+  const roster = within(screen.getByRole('group', { name: 'Workers' }));
+  expect(roster.getByText('01 Research the range of model 1')).toBeTruthy();
+  expect(roster.getByText('02 Research the range of model 2')).toBeTruthy();
+});
+
+it('names a native worker model as the other badges do, and counts a partial worker', () => {
+  const native = { task_id: 't1', role: 'explore', adapter: 'agentic', status: 'partial', model: 'agentic/gpt-5',
+    model_kind: 'assigned', instruction: 'Look', truncated: false } as unknown as LocalTask;
+  render(<CompactSwarmDashboard title="Native" lifecycle="complete" workerStatuses={new Map()} nativeTasks={[native]} />);
+  expect(within(screen.getByRole('group', { name: 'Workers' })).getByTitle('Model: gpt-5')).toBeVisible();
+  expect(screen.getByText(/1 with issues/)).toBeVisible();
+  expect(screen.getByText('1/1')).toBeVisible();
+});
+
+it('cuts the name of a worker between characters', () => {
+  const name = rosterWorkerName('task-01', 'agentic', 'a'.repeat(159) + '\u{1F600}'.repeat(3));
+  expect(name).toBe('01 ' + 'a'.repeat(159) + '\u{1F600}');
+});
+
+it('counts a worker that a Stop skipped as finished, with no fault', () => {
+  render(<CompactSwarmDashboard title="Stopped" lifecycle="cancelled" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'skipped' }]} />);
+  expect(screen.getByText('1/1')).toBeVisible();
+  expect(screen.queryByText(/with issues/)).toBeNull();
+});
+
+it('names a worker that the user stopped, and does not count it as a fault', () => {
+  render(<CompactSwarmDashboard title="Stopped" lifecycle="failed" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'cancelled' }]} />);
+  expect(within(screen.getByRole('group', { name: 'Workers' })).getByText('stopped')).toBeVisible();
+  expect(screen.getByText(/1 stopped/)).toBeVisible();
+  expect(screen.queryByText(/with issues/)).toBeNull();
+});
+
+it('marks a stalled worker with the sign of a fault', () => {
+  const { container } = render(<CompactSwarmDashboard title="Stalled" lifecycle="running" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'stalled' }]} />);
+  expect(container.querySelector('.swarm-worker-icon-risk')).not.toBeNull();
 });

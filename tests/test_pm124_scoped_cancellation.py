@@ -126,20 +126,20 @@ def test_context_changes_inside_request_reject_acknowledgement(case, field):
     assert receipt(store, body).outcome == 'requested'
 
 
-@pytest.mark.parametrize('count', [200, 201])
-def test_capacity_never_silently_selects_first_200(case, count):
+@pytest.mark.parametrize('count,selected', [(200, 200), (201, 200)])
+def test_a_stop_names_each_worker(case, count, selected):
     store, task, svc, body = case
     extra = [replace(task, id=f'extra-{i}', status=TaskStatus.COMPLETE) for i in range(count - 1)]
     store.save_tasks(extra)
     tasks = [task, *extra]
-    body['selection']['bindings'] = [asdict(task_binding(t)) for t in tasks[:200]]
+    body['selection']['bindings'] = [asdict(task_binding(t)) for t in tasks[:selected]]
     code, result = post_swarm_cancel(body, svc)
-    if count == 200:
+    if count == selected:
         assert code == 200 and result['receipt']['outcome'] == 'requested'
     else:
         assert code == 409 and receipt(store, body) is None
     page = task_page(store, JobRef(**body['selection']['job_ref']))
-    assert page.outcome == ('complete' if count == 200 else 'partial')
+    assert page.outcome == 'complete' and len(page.items) == count
 
 
 def test_mixed_terminal_workers_need_only_live_worker_observation(case):
@@ -169,6 +169,33 @@ def test_task_ownership_before_request_and_receipt(case, field, value):
     store.save_task(replace(task, payload={**task.payload, field: value}))
     assert post_swarm_cancel(body, svc)[0] == 409
     assert receipt(store, body) is None
+
+
+def test_a_stop_reaches_the_workers_of_a_research_swarm(case):
+    """They run in a folder of the app, not in the project."""
+    from harness.paths import research_folder
+
+    store, task, svc, body = case
+    store.save_task(replace(task, payload={**task.payload, 'cwd': research_folder(store.root)}))
+    code, result = post_swarm_cancel(body, svc)
+    assert code == 200 and result['receipt']['outcome'] == 'requested'
+
+
+def test_a_stop_follows_a_worker_that_moved_on(case):
+    """The view of a busy swarm is always a little old, so the store follows each worker."""
+    store, task, svc, body = case
+    seen, original = body['selection']['bindings'][0], store.request_cancellation
+    store.save_task(replace(task, status=TaskStatus.COMPLETE, lease_id=None, lease_owner=None))
+    moved = store.get_task_by_id(task.id)
+
+    def kernel(job_ref, request_id, bindings, *, follow=False):
+        assert follow and [asdict(b) for b in bindings] == [seen]
+        return original(job_ref, request_id, (task_binding(moved),))
+
+    store.request_cancellation = kernel
+    code, result = post_swarm_cancel(body, svc)
+    assert code == 200 and result['selection']['bindings'] == [seen]
+    assert list(result['receipt']['bindings']) == [asdict(task_binding(moved))]
 
 
 def test_bounded_metadata_never_reads_unbounded_task_list(case):

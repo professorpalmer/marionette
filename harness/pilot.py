@@ -292,6 +292,10 @@ class PilotAction:
     # reasoning override. Empty means the Settings blanket (factory medium).
     # Not the chat-pilot picker.
     reasoning_effort: str = ""
+    # run_swarm only: one worker for each task in place of the roles, and workers
+    # that research on the internet.
+    tasks: list = field(default_factory=list)
+    web: bool = False
     # Optional explicit acceptance criteria for swarm/parallel analysis.
     # Never inferred from goal prose — only an explicit list/string field.
     acceptance_criteria: list = field(default_factory=list)
@@ -408,11 +412,6 @@ class PilotAction:
             raise PilotError("run_implement action requires a non-empty goal")
         if self.kind == "run_parallel" and not self.goals:
             raise PilotError("run_parallel action requires a list of 'goals'")
-        if self.kind == "run_parallel" and len(self.goals) > MAX_PARALLEL_GOALS:
-            raise PilotError(
-                f"run_parallel takes at most {MAX_PARALLEL_GOALS} goals, not {len(self.goals)}. "
-                "No goal started. Send the rest in another call."
-            )
         if self.kind == "run_flow" and not (isinstance(self.graph, dict) and self.graph):
             raise PilotError("run_flow action requires a 'graph' object")
         if self.kind == "flow_control":
@@ -580,7 +579,6 @@ class PilotError(ValueError):
 
 
 _SWARM_WORKER_MODES = ("subprocess", "inline", "daemon")
-MAX_PARALLEL_GOALS = 8
 
 
 def _coerce_swarm_worker_mode(raw: Optional[dict], arguments: Optional[dict]) -> str:
@@ -621,7 +619,7 @@ def _worker_reasoning_effort_schema() -> dict:
             "Worker reasoning effort. You choose it for each dispatch from the "
             "work: low for lookups, file reads and mechanical edits; medium for "
             "normal work; high or more for hard debugging, design and risky "
-            "changes. Omit for medium. It does not change your own effort."
+            "changes. Omit for medium."
         ),
     }
 
@@ -859,8 +857,16 @@ def from_wire(
             or ""
         ).strip()
     worker_mode = ""
+    tasks: list = []
+    web = False
     if kind == "run_swarm":
         worker_mode = _coerce_swarm_worker_mode(raw, arguments)
+        tasks, task_notes = _coerce_goals_list(raw["tasks"] if "tasks" in raw else arguments.get("tasks"))
+        web = _coerce_explicit_bool(raw["web"] if "web" in raw else arguments.get("web"))
+        if task_notes:
+            _log_arg_coercion(kind, [f"tasks: {note}" for note in task_notes])
+        if tasks and not goal:
+            goal = f"{len(tasks)} tasks, the first: {tasks[0]}"
     reasoning_effort = ""
     if kind in ("run_swarm", "run_implement", "run_parallel"):
         reasoning_effort = _coerce_worker_reasoning_effort(raw, arguments)
@@ -991,6 +997,8 @@ def from_wire(
         model=str(model),
         worker_mode=str(worker_mode),
         reasoning_effort=str(reasoning_effort),
+        tasks=tasks,
+        web=web,
         acceptance_criteria=list(acceptance_criteria),
         start_line=_optional_int(raw.get("start_line")),
         limit=_optional_int(raw.get("limit")),
@@ -1692,14 +1700,13 @@ def build_tools_schema(
             "function": {
                 "name": "run_swarm",
                 "description": (
-                    "Dispatch a PARALLEL agent swarm for complex/broad investigations. Requires a single "
-                    "`goal` string (not an array). For 2-8 independent file-scoped goals use `run_parallel` "
-                    "instead with goals like "
-                    "[\"Add unit tests for auth.py\", \"Document the API routes in README\"]. "
-                    "One worker runs PER role, each with its own lens and its own right-sized model -- so "
-                    "for a broad ask (audit, 'review the platform', 'find ways to improve quality/robustness/scale', "
-                    "'how does the whole system work') pass SEVERAL roles to fan out. Passing no roles runs a single "
-                    "general explorer, which is only right for a narrow, single-facet question."
+                    "Dispatch read-only workers in parallel, for a broad investigation or research. `goal` is one string. "
+                    "For independent file-scoped edits use `run_parallel`. "
+                    "`tasks` starts one worker for each task, all at once, with no upper limit: 5, 50 or 200. "
+                    "Size the swarm to the work; when the user names a number of workers, send that number of tasks. "
+                    "Without `tasks`, one worker runs PER role, each with its own lens: "
+                    "for a broad ask (audit, 'review the platform', 'how does the whole system work') pass SEVERAL "
+                    "roles. No roles runs a single general explorer, only right for a narrow question."
                 ),
                 "parameters": {
                     "type": "object",
@@ -1707,8 +1714,7 @@ def build_tools_schema(
                         "goal": {
                             "type": "string",
                             "description": (
-                                "Single objective/question for the swarm workers. "
-                                "For multiple independent goals use run_parallel with a goals array."
+                                "The one objective that all workers share. For independent edits use run_parallel."
                             ),
                         },
                         "roles": {
@@ -1718,20 +1724,33 @@ def build_tools_schema(
                                 "enum": ["explore", "pipeline-mapper", "decision-explainer", "conflict-auditor", "test-coverage-reviewer"],
                             },
                             "description": (
-                                "Worker roles to fan out across (one worker each). Choose several for broad work: "
-                                "explore = structural/architecture tour; pipeline-mapper = end-to-end data/control flow; "
-                                "decision-explainer = design decisions & trade-offs; conflict-auditor = conflicts, dead code, "
-                                "correctness/robustness risks; test-coverage-reviewer = test coverage gaps & quality. "
-                                "For a full audit, pass all five. Omit only for a single narrow question."
+                                "One worker for each role. Choose several for broad work on code: explore = architecture; "
+                                "pipeline-mapper = data/control flow; decision-explainer = design trade-offs; "
+                                "conflict-auditor = conflicts, dead code, robustness risks; test-coverage-reviewer = "
+                                "test gaps. For a full audit, pass all five. Omit for a single narrow question."
+                            ),
+                        },
+                        "tasks": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": (
+                                "One worker for each string, all at once, in place of `roles`. No upper limit: size the "
+                                "swarm to the work (5, 50, 200); when the user names a number, send that number. Each is "
+                                "the full brief of a different part: a worker sees `goal` and its own task only."
+                            ),
+                        },
+                        "web": {
+                            "type": "boolean",
+                            "description": (
+                                "The workers research on the internet and cite URLs; needs no project."
                             ),
                         },
                         "worker_mode": {
                             "type": "string",
                             "enum": ["subprocess", "inline", "daemon"],
                             "description": (
-                                "Optional Orchestrator worker process mode. Omit for the "
-                                "product default (inline, so env keys wire). Pass "
-                                "subprocess only when isolated workers are required."
+                                "Omit for the default (inline). Pass subprocess only when "
+                                "isolated workers are required."
                             ),
                         },
                         "reasoning_effort": _worker_reasoning_effort_schema(),
@@ -1743,29 +1762,24 @@ def build_tools_schema(
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "Optional explicit acceptance criteria for the swarm. "
                                 "Pass only when the user/task supplies a concrete checklist; "
-                                "do not invent criteria from loose goal prose. Omitted means "
-                                "workers get no checklist."
+                                "do not invent criteria."
                             ),
                         },
                         "prior_findings": {
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "Optional settled findings from a prior round. "
-                                "Workers must not re-litigate these unless this "
-                                "dispatch re-observes them on disk."
+                                "Settled findings of a prior round, which the workers do not "
+                                "examine again."
                             ),
                         },
                         "repo": {
                             "type": "string",
                             "description": (
-                                "Optional absolute path to a DIFFERENT git repository to "
-                                "audit as the read-only subject of this swarm (defaults to "
-                                "the open workspace). Must be a git work tree. Workers read "
-                                "that subject; your own writes, edits, and commands stay in "
-                                "the open session workspace."
+                                "Absolute path to a DIFFERENT git repository for the workers to "
+                                "read (default: the open workspace). Your own writes, edits, and "
+                                "commands stay in the open workspace."
                             ),
                         },
                     },
@@ -1987,7 +2001,7 @@ def build_tools_schema(
                 "name": "run_parallel",
                 "description": (
                     "dispatch multiple workers concurrently. Requires `goals`: a JSON array "
-                    "of 2-8 independent goal strings "
+                    "of 2 or more independent goal strings, one worker each "
                     "(example: [\"Add unit tests for auth.py\", \"Document the API routes in README\"]). "
                     "Same git-workspace rules as run_implement (not Home / non-git); pass repo= when needed."
                 ),
@@ -1998,9 +2012,8 @@ def build_tools_schema(
                             "type": "array",
                             "items": {"type": "string"},
                             "minItems": 2,
-                            "maxItems": MAX_PARALLEL_GOALS,
                             "description": (
-                                f"JSON array of 2-{MAX_PARALLEL_GOALS} independent goal strings. "
+                                "JSON array of 2 or more independent goal strings, one worker each, no upper limit. "
                                 "Example: [\"Fix the flaky login test\", \"Update CONTRIBUTING.md setup steps\"]."
                             ),
                         },
@@ -3352,7 +3365,7 @@ EXECUTE, DON'T DICTATE (mandatory): `run_command` runs in the user's workspace w
 
 DELEGATION:
 1. Own the task directly. Delegate only when independent, bounded worker slices improve coverage, latency or cost enough to pay for the coordination. Small follow-ups and tightly coupled edits stay with you. Native edit tools are available for coherent multi-file work. Honor an explicit user request for workers when a route is available, and follow TURN POLICY.
-2. `run_swarm` runs a read-only investigation; give it several roles for a broad audit. `run_implement` makes a bounded patch in an isolated worktree. `run_parallel` runs disjoint file-scoped goals. `run_flow` runs a multi-step graph with checks, reviews and repair loops; `flow_control` answers its gates.
+2. `run_swarm` runs a read-only investigation; give it several roles for a broad audit, or `tasks` (no limit) for one worker each; `web` is internet research. `run_implement` makes a bounded patch in an isolated worktree. `run_parallel` runs disjoint file-scoped goals. `run_flow` runs a multi-step graph with checks, reviews and repair loops; `flow_control` answers its gates.
 3. Omit `model` to auto-route among the keyed worker providers. Pin `model="codex/gpt-6-astra"` with `adapter="codex"` only for the native Codex CLI, or `claude-code/claude-opus-5-6` for the Claude plan. An unavailable explicit pin fails; never substitute another model.
 4. After `run_implement` or `run_parallel`, do other useful work, then call `wait` until the job settles. `run_flow` wakes you itself. `cancel_job` stops a worker. One objective gets one writer: never send overlapping writers to the same files.
 5. A worker status alone is not proof. Read the findings or the patch and the test evidence. When a worker returns thin evidence, either narrow the delegated slice or verify it directly. If a patch did not apply, read the current files and derive the change again.

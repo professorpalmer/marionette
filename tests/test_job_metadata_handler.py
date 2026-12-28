@@ -109,6 +109,15 @@ def context(host):
     return dict(payload['context'], scope='session', source=selection['source'], state_id=selection['state_id'])
 
 
+@pytest.fixture
+def one_page_reads(monkeypatch):
+    """A lane read that stops after its first page, as when a later page cannot be read."""
+    from harness import job_pages
+
+    monkeypatch.setattr('harness.job_readmodel.read_lane', lambda method, ref, most=None: job_pages.read_page(
+        method, ref, cursor=None, **job_pages.PAGE_BUDGET))
+
+
 def path(ctx, suffix='', **kw):
     return '/api/jobs/metadata' + suffix + '?' + urlencode(dict(ctx, **kw))
 
@@ -138,7 +147,7 @@ def test_actual_auth_host_parser_body_limits(host):
     assert request('POST', '/api/jobs/metadata/pins', {}, headers=[('Transfer-Encoding', 'chunked')])[0] == 400
 
 
-def test_actual_snapshot_continuation_detail_pins_and_aba(host):
+def test_actual_snapshot_continuation_detail_pins_and_aba(one_page_reads, host):
     ctx = context(host)
     request = host.request
     status, first, size = request('GET', path(ctx, mode='snapshot'))

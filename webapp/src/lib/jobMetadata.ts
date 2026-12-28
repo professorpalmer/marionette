@@ -57,6 +57,8 @@ export class MetadataError extends Error {
   }
 }
 function fail(detail?: string): never { throw new MetadataError('invalid_metadata', detail); }
+/** The detail names each worker of a job. The host has the same bound (`DETAIL_BYTES`). */
+const DETAIL_BYTES = 16 * 1024 * 1024;
 function record(v: unknown): v is Record<string, unknown> { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 function object(v: unknown, fields: string[]): Record<string, unknown> {
   if (!record(v) || Object.keys(v).length !== fields.length || !fields.every(k => Object.hasOwn(v, k))) return fail();
@@ -229,7 +231,7 @@ function artifact(v: unknown): MetadataArtifact {
     task_id: nullableText(o.task_id), type: nullableText(o.type), sha256: sha, presence: 'recorded', check_result: 'unavailable' };
 }
 function resourcePage<T extends { id: string; revision: number }>(v: unknown, previous: string | null, parse: (v: unknown) => T): { page: MetadataPage; rows: T[] } {
-  const o = object(v, ['page', 'rows']), p = page(o.page, 0, previous), rows = array(o.rows, 50).map(parse);
+  const o = object(v, ['page', 'rows']), p = page(o.page, 0, previous, Infinity), rows = array(o.rows, Infinity).map(parse);
   if (new Set(rows.map(r => r.id)).size !== rows.length || rows.length > p.scanned || rows.some(r => r.revision > p.revision)
     || ((p.outcome === 'unavailable' || p.outcome === 'cursor_expired') && rows.length)) return fail();
   return { page: p, rows };
@@ -259,8 +261,12 @@ export function parseMetadataDetail(v: unknown, c: MetadataContext, selected: Me
     history: parseSelectedHistory(o.history, s.job_ref, cursors), cost, cancellation_authority: false, missing: missing(o.missing) };
   if (parsed.expert && parsed.expert.kind !== 'unavailable') {
     const skewed = parsed.tasks.page.revision !== parsed.artifacts.page.revision;
-    const unbound = parsed.expert.tasks.some(t => !parsed.tasks.rows.some(ref => ref.id === t.id && ref.binding !== null));
-    const missingArt = parsed.expert.artifacts.some(a => !parsed.artifacts.rows.some(ref => ref.id === a.id && ref.task_id === a.task_id && ref.type?.toLowerCase() === a.type.toLowerCase()));
+    const taskRefs = new Map(parsed.tasks.rows.map(ref => [ref.id, ref])), artifactRefs = new Map(parsed.artifacts.rows.map(ref => [ref.id, ref]));
+    const unbound = parsed.expert.tasks.some(t => (taskRefs.get(t.id)?.binding ?? null) === null);
+    const missingArt = parsed.expert.artifacts.some(a => {
+      const ref = artifactRefs.get(a.id);
+      return !ref || ref.task_id !== a.task_id || ref.type?.toLowerCase() !== a.type.toLowerCase();
+    });
     const taskGap = parsed.expert.coverage.tasks === 'complete' && (parsed.tasks.page.outcome !== 'complete' || cursors.task_cursor !== null || parsed.expert.tasks.length !== parsed.tasks.rows.length);
     const artGap = parsed.expert.coverage.artifacts === 'complete' && (parsed.artifacts.page.outcome !== 'complete' || cursors.artifact_cursor !== null || parsed.expert.artifacts.length !== parsed.artifacts.rows.length);
     if (skewed || unbound || missingArt || taskGap || artGap) {
@@ -542,6 +548,6 @@ export class JobMetadataClient {
     for (const [key, value] of Object.entries(jobRefQuery(s.job_ref))) p.set(key, value);
     addCursor(p, 'task_cursor', capturedCursors.task_cursor); addCursor(p, 'artifact_cursor', capturedCursors.artifact_cursor);
     for (const name of Object.values(historyCursors)) addCursor(p, name, capturedCursors[name] ?? null);
-    return parseMetadataDetail(await this.request('GET', '/api/jobs/metadata/detail?' + p, undefined, 98304), captured, s, capturedCursors);
+    return parseMetadataDetail(await this.request('GET', '/api/jobs/metadata/detail?' + p, undefined, DETAIL_BYTES), captured, s, capturedCursors);
   }
 }

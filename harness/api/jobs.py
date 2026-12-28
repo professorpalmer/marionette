@@ -261,13 +261,13 @@ def _scoped_cancel(body: dict, svc: JobServices, *, read_only: bool) -> tuple[in
     Local workers retain their pilot-owned per-job event.
     """
     from dataclasses import asdict
-    from .scoped_cancellation import parse_bindings, parse_job_ref, task_page, runtime_available
+    from .scoped_cancellation import follow_workers, parse_bindings, parse_job_ref, task_page, runtime_available
     identity_errors = ()
     from puppetmaster.state import state_identity
     from ..cli_job_merge import resolve_cli_state_dir
     from puppetmaster.state import resolve_job_state
     from ..job_scoping import job_owned_by_marionette
-    from ..paths import same_workspace_path
+    from ..paths import research_folder, same_workspace_path
     from puppetmaster.store_factory import create_store
     from ..job_readmodel import _read_page
 
@@ -418,6 +418,18 @@ def _scoped_cancel(body: dict, svc: JobServices, *, read_only: bool) -> tuple[in
             return refused
         selection = {**selection, "bindings": [asdict(b) for b in bindings]}
 
+        # A swarm has few folders and any number of workers.
+        reach: dict = {}
+
+        def in_reach(cwd) -> bool:
+            """The project, or the folder of the research swarms of this app."""
+            if not isinstance(cwd, str) or not cwd:
+                return False
+            if cwd not in reach:
+                reach[cwd] = same_workspace_path(cwd, repo) or (
+                    source == "harness" and same_workspace_path(cwd, research_folder(store.root)))
+            return reach[cwd]
+
         def authority_matches(*, require_complete_view: bool):
             if (not context_matches() or state_identity(store.root) != state_id):
                 return False
@@ -432,18 +444,19 @@ def _scoped_cancel(body: dict, svc: JobServices, *, read_only: bool) -> tuple[in
             for binding in bindings:
                 task = store.get_task_by_id(binding.task_id)
                 if (task.job_id != jid or task.payload.get("session_id") != sid
-                        or not task.payload.get("cwd")
-                        or not same_workspace_path(task.payload["cwd"], repo)):
+                        or not in_reach(task.payload.get("cwd"))):
                     return False
             return context_matches() and state_identity(store.root) == state_id
 
         if not authority_matches(require_complete_view=not read_only and receipt is None):
             return 409, {"ok": False, "code": "cancellation_view_unavailable",
-                         "error": "Task scope changed or is incomplete (maximum 200). Refresh the view; no new stop request was sent."}
+                         "error": "Task scope changed or is incomplete. Refresh the view; no new stop request was sent."}
         if not read_only:
-            receipt = store.request_cancellation(job_ref, request_id, bindings)
+            # Workers of a busy swarm start and end all the time: follow each one.
+            receipt = store.request_cancellation(job_ref, request_id, bindings, **follow_workers(store))
         if (not authority_matches(require_complete_view=False) or receipt.job_ref != job_ref or receipt.request_id != request_id
-                or (receipt.outcome != "conflict" and receipt.bindings != bindings)):
+                or (receipt.outcome != "conflict"
+                    and [b.task_id for b in receipt.bindings] != [b.task_id for b in bindings])):
             return 409, {"ok": False, "code": "cancellation_context_changed",
                          "error": "Cancellation acknowledgement is unavailable for this context. Reconcile the original request."}
         return 200, {"ok": True, "job_id": jid, "selection": selection,

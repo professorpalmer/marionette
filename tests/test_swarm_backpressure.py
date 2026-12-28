@@ -3,12 +3,13 @@
 These tests are hermetic: no real worker threads run and the real
 ``_swarm_pool`` is monkeypatched with a recording fake so we can assert
 exactly which submissions the gate lets through. The goal is to prove
-that a burst of dispatches cannot queue unbounded on the executor's
+that, with a limit set, a burst of dispatches cannot queue unbounded on the executor's
 own work queue by growing ``_swarm_futures`` past ``_swarm_capacity``.
 """
 from __future__ import annotations
 
 import concurrent.futures
+import threading
 from typing import Any, Callable, List, Tuple
 
 import pytest
@@ -57,7 +58,7 @@ def _fresh_session(monkeypatch: pytest.MonkeyPatch) -> ConversationalSession:
     for these gate-level tests; we just want the ``_submit_swarm``
     choke point under a controlled ``submit`` observer.
     """
-    cfg = HarnessConfig()
+    cfg = HarnessConfig(max_workers=4)
     # Do NOT touch cfg.repo -- tests exercise the gate methods only.
     sess = ConversationalSession(cfg)
     fake = _FakePool()
@@ -76,11 +77,24 @@ def _noop() -> None:  # pragma: no cover - never actually invoked
     return None
 
 
-def test_capacity_defaults_to_four_times_workers() -> None:
-    """Default max_workers=4 -> capacity ceiling = 16 (4x)."""
-    cfg = HarnessConfig()
-    sess = ConversationalSession(cfg)
-    assert sess._swarm_capacity == 16
+def test_there_is_no_limit_unless_the_user_sets_one() -> None:
+    assert ConversationalSession(HarnessConfig())._swarm_capacity == 0
+    assert ConversationalSession(HarnessConfig(max_workers=4))._swarm_capacity == 16
+
+
+def test_two_hundred_workers_run_at_the_same_time() -> None:
+    sess = ConversationalSession(HarnessConfig())
+    together = threading.Barrier(200, timeout=30)
+    results = []
+
+    def worker() -> None:
+        results.append(together.wait())
+
+    try:
+        assert all(sess._submit_swarm(worker) for _ in range(200))
+    finally:
+        sess._swarm_pool.shutdown(wait=True)
+    assert len(results) == 200
 
 
 def test_swarm_at_capacity_false_below_ceiling_true_at_and_above(

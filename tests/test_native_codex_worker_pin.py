@@ -98,7 +98,7 @@ def test_native_swarm_low_dispatch(monkeypatch, tmp_path):
     monkeypatch.setattr('harness.swarm_worker_allowlist.native_codex_available', lambda: True)
     monkeypatch.setattr('puppetmaster.workers.WorkerSpec', _CapturingWorkerSpec)
     monkeypatch.setattr('puppetmaster.orchestrator.Orchestrator', _FakeOrchestrator)
-    monkeypatch.setattr(bridge, '_warn_if_unindexed', lambda *args: None)
+    monkeypatch.setattr(bridge, '_warn_if_unindexed', lambda *_, **_k: None)
     _CapturingWorkerSpec._last_captured = []
     result = bridge.execute_intent(DriverIntent(
         action='run_swarm', goal='Inspect routing', roles=['explore'],
@@ -163,7 +163,7 @@ def test_native_swarm_unavailable_does_not_dispatch(monkeypatch, tmp_path):
     from pmharness import bridge
     from pmharness.intent import DriverIntent
     monkeypatch.setattr('harness.swarm_worker_allowlist.native_codex_available', lambda: False)
-    monkeypatch.setattr(bridge, '_warn_if_unindexed', lambda *args: None)
+    monkeypatch.setattr(bridge, '_warn_if_unindexed', lambda *_, **_k: None)
     def forbidden(*args, **kwargs):
         pytest.fail('unavailable native pin dispatched')
     monkeypatch.setattr('puppetmaster.orchestrator.Orchestrator.run', forbidden)

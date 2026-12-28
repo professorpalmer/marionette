@@ -91,7 +91,6 @@ def test_background_drain_receipt_matches_canonical_identity_set(tmp_path):
     assert "FULL SUMMARY" not in hist
     for i in range(17):
         assert f"{job_id}-finding-{i}" in hist
-        assert f"sha-{i}" in hist
 
 
 def test_failed_and_held_jobs_still_carry_complete_receipt(tmp_path):

@@ -38,11 +38,11 @@ def project_economics(job, tasks, artifacts, coverage, *, registry=(), compactio
                       compaction_price_in=None):
     """Return {header, tasks} extensions; caller owns incarnation/revision fencing.
 
-    Inputs must be materialized selected pages (at most 50 rows each). Optional
+    Inputs must be materialized selected pages. Optional
     compaction_records are exact-job/session ledger rows, already selected by
     the caller under the same ownership fence, never a history or ledger path.
     """
-    if len(tasks) > 50 or len(artifacts) > 50 or (compaction_records is not None and len(compaction_records) > 50):
+    if compaction_records is not None and len(compaction_records) > 50:
         raise ValueError('selected economics row budget exceeded')
     if len({t.id for t in tasks}) != len(tasks) or any(t.job_id != job.id for t in tasks):
         raise ValueError('selected economics task ownership mismatch')

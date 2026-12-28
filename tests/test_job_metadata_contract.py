@@ -270,7 +270,7 @@ def test_live_revision_advance_during_selected_read_keeps_lanes(case, monkeypatc
     assert selected['lifecycle'] is not None
     assert selected['tasks']['page']['outcome'] == 'complete'
     assert selected['expert']['kind'] != 'unavailable'
-    assert selected['expert']['coverage']['tasks'] == 'partial'
+    assert 'worker' not in [t['id'] for t in selected['expert']['tasks']], 'the next view has it'
 
 
 def test_ownership_change_during_selected_read_discards_all_lanes(case, monkeypatch):
@@ -306,7 +306,16 @@ def test_previous_membership_uses_same_policy_and_no_foreign_tombstones(case):
     assert 'foreign' not in json.dumps(changed)
 
 
-def test_task_and_artifact_cursors_cannot_cross_incarnations_or_lanes(case):
+@pytest.fixture
+def one_page_reads(monkeypatch):
+    """A lane read that stops after its first page, as when a later page cannot be read."""
+    from harness import job_pages
+
+    monkeypatch.setattr('harness.job_readmodel.read_lane', lambda method, ref, most=None: job_pages.read_page(
+        method, ref, cursor=None, **job_pages.PAGE_BUDGET))
+
+
+def test_task_and_artifact_cursors_cannot_cross_incarnations_or_lanes(case, one_page_reads):
     store, job, reader, selection = case
     for n in range(60):
         task = Task(job.id, 'worker', 'work', id=f'task_{n:04d}')
@@ -405,8 +414,10 @@ def test_expert_does_not_promote_old_generation_or_invent_usage(case):
     assert all(value is None for value in expert['tasks'][0]['usage'].values())
 
 
-def test_expert_rechecks_task_epoch_after_exact_body_reads(case, monkeypatch):
+@pytest.mark.parametrize('live', (False, True))
+def test_expert_rechecks_task_epoch_after_exact_body_reads(case, monkeypatch, live):
     task, _, _ = expert_fixture(case)
+    case[0].update_job_status(case[1].id, 'running' if live else 'complete')
     handle = case[2].sources.stores[0].handle
     original = handle.get_task_by_id
     def raced(task_id):
@@ -415,8 +426,11 @@ def test_expert_rechecks_task_epoch_after_exact_body_reads(case, monkeypatch):
         return value
     monkeypatch.setattr(handle, 'get_task_by_id', raced)
     code, selected = detail(case)
-    assert code == 200 and selected['expert']['kind'] == 'unavailable'
-    assert selected['expert']['tasks'] == [] and selected['expert']['artifacts'] == []
+    assert code == 200 and (selected['expert']['kind'] == 'unavailable') is not live
+    if live:
+        assert task.id in [t['id'] for t in selected['expert']['tasks']], 'a worker that writes stays in the view'
+    else:
+        assert selected['expert']['tasks'] == [] and selected['expert']['artifacts'] == []
 
 
 def test_explicit_header_is_cached_and_lists_stay_body_free(case, monkeypatch):
@@ -439,18 +453,19 @@ def test_explicit_header_is_cached_and_lists_stay_body_free(case, monkeypatch):
     assert reads == [job.id]
 
 
-def test_expert_caps_projection_and_marks_coverage(case):
+def test_expert_names_each_worker_and_shortens_long_instructions(case):
     store, job, _, _ = case
     for n in range(50):
         store.save_task(Task(job.id, 'worker', 'x' * 20000, id=f'task_{n:03d}'))
     code, selected = detail(case)
     assert code == 200
     expert = selected['expert']
-    assert expert['kind'] == 'partial' and expert['coverage']['tasks'] == 'partial'
+    assert expert['kind'] == 'available' and expert['coverage']['tasks'] == 'complete'
     assert expert['quality'] == 'unverified'
-    assert 0 < len(expert['tasks']) < 50
+    assert len(expert['tasks']) == 50
     assert all(t['instruction_truncated'] for t in expert['tasks'])
-    assert len(json.dumps(selected).encode()) <= 98304
+    # Half of the text here is the instructions.
+    assert len(json.dumps(selected).encode()) <= 160000
 
 
 def test_expert_normal_claimed_worker_keeps_current_routing_and_usage(case):
@@ -505,6 +520,7 @@ def test_expert_unmatched_artifact_details_do_not_degrade_current_workers(case):
 
 def test_expert_rereads_artifact_revisions_before_publishing_details(case, monkeypatch):
     _, _, check = expert_fixture(case)
+    case[0].update_job_status(case[1].id, 'complete')
     handle = case[2].sources.stores[0].handle
     original = handle.get_artifacts_by_ids
     def changed(job_id, artifact_ids):
@@ -516,6 +532,22 @@ def test_expert_rereads_artifact_revisions_before_publishing_details(case, monke
     assert code == 200 and selected['expert']['kind'] == 'unavailable'
     assert 'Expected two rows; got one' not in json.dumps(selected)
     assert selected['expert']['tasks'] == selected['expert']['artifacts'] == []
+
+
+def test_a_record_that_a_live_worker_revised_is_left_out_of_this_view(case, monkeypatch):
+    task, _, check = expert_fixture(case)
+    case[0].update_job_status(case[1].id, 'running')
+    handle = case[2].sources.stores[0].handle
+    original = handle.get_artifacts_by_ids
+    def changed(job_id, artifact_ids):
+        case[0].save_artifact(replace(check, payload={**check.payload, 'detail': 'Revised failure reason'}))
+        return original(job_id, artifact_ids)
+    monkeypatch.setattr(handle, 'get_artifacts_by_ids', changed)
+    code, selected = detail(case)
+    assert code == 200 and selected['expert']['kind'] != 'unavailable'
+    assert task.id in [t['id'] for t in selected['expert']['tasks']]
+    assert check.id not in [a['id'] for a in selected['expert']['artifacts']]
+    assert selected['expert']['coverage']['artifacts'] == 'partial'
 
 
 def test_expert_stops_hydrating_when_deadline_expires(case, monkeypatch):

@@ -126,6 +126,25 @@ def test_midflight_selected_pins_and_running_page_dump_fixture(tmp_path):
         assert FIXTURE.read_bytes() == committed_fixture
 
 
+@pytest.mark.parametrize(('failure', 'shown'), [('cancelled', 'cancelled'), ('http_status:400', 'failed')])
+def test_a_worker_that_the_user_stopped_is_not_shown_as_failed(tmp_path, failure, shown):
+    store, job, tasks = _midflight_store(tmp_path)
+    task = next(t for t in store.list_tasks(job.id) if t.id == tasks[2].id)
+    store.save_artifact(Artifact(job.id, task.id, ArtifactType.VERIFICATION, 'worker', {
+        'check': 'cancellation', 'result': failure, 'failure': failure}, 1.0, ['stop']))
+    store.save_task(replace(task, status=TaskStatus.FAILED))
+    for other in store.list_tasks(job.id):
+        if other.id != task.id:
+            store.save_task(replace(other, status=TaskStatus.COMPLETE))
+    sources = KnownSources.from_roots([('harness', store.root, 'sqlite', False)])
+    ctx = ReadContext('session-A', '/repo', 'generation-1', 'session')
+    reader = MetadataReader(lambda: ActiveContext(ctx.session_id, ctx.repo, ctx.view_generation), sources)
+    detail = reader.read_selected_metadata(PMSelection(ctx, sources.stores[0].selection, store.job_ref(job.id)))
+    assert {row['id']: row['status'] for row in detail['tasks']['rows']}[task.id] == shown
+    # The job still runs: its state comes from the same rows.
+    assert detail['lifecycle'] == ('failed' if shown == 'failed' else 'complete')
+
+
 def test_lane_revision_skew_degrades_expert_not_lanes(tmp_path):
     from harness.job_readmodel import PAGE_BUDGET
 
@@ -176,22 +195,22 @@ def test_read_page_retries_snapshot_unavailable_then_returns_live_page(monkeypat
 def test_read_page_gives_up_after_bounded_retries(monkeypatch):
     from types import SimpleNamespace
 
-    from harness import job_readmodel
+    from harness import job_pages
 
-    monkeypatch.setattr(job_readmodel.time, 'sleep', lambda _s: None)
+    monkeypatch.setattr(job_pages.time, 'sleep', lambda _s: None)
     locked = SimpleNamespace(outcome='unavailable', reason='read_snapshot_unavailable', retry_after_ms=100)
     calls = []
-    page = job_readmodel._read_page(lambda: calls.append(1) or locked)
-    assert page is locked and len(calls) == job_readmodel.SNAPSHOT_RETRIES
+    page = job_pages.read_page(lambda: calls.append(1) or locked)
+    assert page is locked and len(calls) == job_pages.SNAPSHOT_RETRIES
 
 
 def test_read_page_does_not_retry_other_outcomes(monkeypatch):
     from types import SimpleNamespace
 
-    from harness import job_readmodel
+    from harness import job_pages
 
-    monkeypatch.setattr(job_readmodel.time, 'sleep', lambda _s: pytest.fail('unexpected sleep'))
+    monkeypatch.setattr(job_pages.time, 'sleep', lambda _s: pytest.fail('unexpected sleep'))
     missing = SimpleNamespace(outcome='unavailable', reason='missing', retry_after_ms=None)
     calls = []
-    assert job_readmodel._read_page(lambda: calls.append(1) or missing) is missing
+    assert job_pages.read_page(lambda: calls.append(1) or missing) is missing
     assert calls == [1]

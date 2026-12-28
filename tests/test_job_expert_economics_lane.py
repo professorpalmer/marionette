@@ -91,8 +91,10 @@ def test_compaction_is_exact_and_deduplicated_and_cache_uses_selected_observatio
 
 def test_budgets_and_invalid_numbers():
     job, task = setup_records()
+    many = project(job, [replace(task, id=str(i)) for i in range(300)], [])
+    assert many['header']['selected_workers'] == len(many['tasks']) == 300
     with pytest.raises(ValueError):
-        project(job, [replace(task, id=str(i)) for i in range(51)], [])
+        project(job, [task], [], compaction_records=[{}] * 51)
     assert project(job, [task], [usage(task, tokens_in=float('inf'), real_cost_usd=1)])['header']['cost']['selected_usd'] is None
 
 

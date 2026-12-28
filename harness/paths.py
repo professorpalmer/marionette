@@ -335,6 +335,11 @@ def opened_workspace_path(path: str) -> str:
     return found if same_workspace_path(found, path) else os.path.realpath(path)
 
 
+def research_folder(state_dir: str) -> str:
+    """The folder of workers that need the internet and no project. It stays empty."""
+    return os.path.join(str(state_dir), "research")
+
+
 def same_workspace_path(a: str, b: str) -> bool:
     """True when two existing paths identify the same physical workspace."""
     if not a or not b:
