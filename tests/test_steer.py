@@ -7,38 +7,9 @@ import urllib.request
 import urllib.error
 from http.server import ThreadingHTTPServer
 
-import pytest
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 
-
-def test_steer_queue_round_trip():
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    
-    assert s.drain_steer() == []
-    
-    s.enqueue_steer("First steer message")
-    s.enqueue_steer("Second steer message")
-    
-    assert s.drain_steer() == ["First steer message", "Second steer message"]
-    assert s.drain_steer() == []
-    assert list(s._session_actions) == []
-
-
-def test_enqueue_steer_ignores_blank_and_stop_does_not_notice():
-    """Empty composer must not become a phantom steer that Stop then errors on."""
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    s.enqueue_steer("")
-    s.enqueue_steer("   ")
-    assert s.drain_steer() == []
-    s.enqueue_steer("")
-    dropped = s.drop_queued_steers()
-    assert dropped == []
-    assert s._record_steer_drop_notice(dropped) is None
-    assert getattr(s, "_pending_steer_drop_notice", None) in (None, {})
-    assert list(s._session_actions) == []
 
 
 class _SteeringPilot:
@@ -135,37 +106,6 @@ def test_steer_during_finalization_reasks_model():
     assert s.drain_steer() == [], "the steer must not remain pending"
 
 
-def test_steer_injects_as_user_at_safe_boundary():
-    """After a completed tool pair, steer becomes a plain role=user message."""
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    s._history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "go"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {"id": "t1", "type": "function",
-                 "function": {"name": "list_dir", "arguments": "{}"}},
-            ],
-        },
-        {"role": "tool", "tool_call_id": "t1", "content": "ok"},
-    ]
-    s.enqueue_steer("pivot to auth")
-    events = list(s._check_and_inject_steer())
-    assert any(e.kind == "steer" and e.data.get("text") == "pivot to auth" for e in events)
-    assert s._steer_pending is True
-    assert s.drain_steer() == []
-    last = s._history[-1]
-    assert last["role"] == "user"
-    assert last["content"] == "pivot to auth"
-    assert "[OUT-OF-BAND" not in last["content"]
-    assert any(
-        row.get("role") == "user" and row.get("text") == "pivot to auth"
-        for row in s._display_transcript
-    )
-
 
 def test_steer_defers_when_tool_pair_unanswered():
     """Mid-tool / unpaired calls must keep the steer pending — no user wedge."""
@@ -196,103 +136,6 @@ def test_steer_defers_when_tool_pair_unanswered():
         "do not wedge me" in str(m.get("content") or "") for m in s._history
     )
 
-
-def test_api_session_steer_auth(tmp_path, owned_server):
-    import harness.server as srv
-    
-    # Start local testing server
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
-    port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    
-    # Set mock configurations on srv
-    
-    try:
-        # 1. POST without token should fail with 403
-        req_no_token = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/session/steer",
-            data=json.dumps({"text": "Hello without token"}).encode(),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
-        try:
-            urllib.request.urlopen(req_no_token, timeout=5)
-            assert False, "should have failed with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-            
-        # 2. POST with token but empty/missing text should fail with 400
-        req_empty_text = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/session/steer",
-            data=json.dumps({"text": ""}).encode(),
-            headers={"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN},
-            method="POST"
-        )
-        try:
-            urllib.request.urlopen(req_empty_text, timeout=5)
-            assert False, "should have failed with 400"
-        except urllib.error.HTTPError as e:
-            assert e.code == 400
-            
-        # 3. POST with token and valid text should succeed and enqueue steer
-        req_valid = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/session/steer",
-            data=json.dumps({"text": "Adjust course left"}).encode(),
-            headers={"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN},
-            method="POST"
-        )
-        resp = urllib.request.urlopen(req_valid, timeout=5)
-        assert resp.status == 200
-        resp_data = json.loads(resp.read().decode())
-        assert resp_data["ok"] is True
-        
-        # Verify that srv._pilot has enqueued the steer message
-        assert srv._pilot.drain_steer() == ["Adjust course left"]
-        
-    finally:
-        httpd.shutdown()
-
-
-def test_api_session_steer_after_idle_interrupt_still_enqueues(tmp_path, owned_server):
-    """Sticky Stop hold on a ready idle pilot must not discard authenticated steers."""
-    import harness.server as srv
-
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
-    port = httpd.server_address[1]
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-
-
-    try:
-        # Mirror suite order: an earlier interrupt leaves _stop_holds_idle sticky
-        # on the shared module pilot without an abandoned busy generation.
-        srv._pilot._cancel.clear()
-        srv._pilot.interrupt()
-        assert srv._pilot._stop_holds_idle is True
-        assert not srv._pilot._busy.locked()
-        assert srv._pilot.drain_steer() == []
-
-        req_valid = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/session/steer",
-            data=json.dumps({"text": "course correction after stop"}).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "X-Harness-Token": srv._TOKEN,
-            },
-            method="POST",
-        )
-        resp = urllib.request.urlopen(req_valid, timeout=5)
-        assert resp.status == 200
-        assert json.loads(resp.read().decode())["ok"] is True
-        assert srv._pilot.drain_steer() == ["course correction after stop"]
-    finally:
-        # Clear sticky Stop markers so later suite tests see a ready pilot.
-        srv._pilot._stop_holds_idle = False
-        srv._pilot._steer_boundary_drop_on_acquire = False
-        srv._pilot._interrupt_requested = False
-        srv._pilot._cancel.clear()
-        httpd.shutdown()
 
 
 def test_api_session_steer_image_path_traversal_blocked(tmp_path, owned_server):

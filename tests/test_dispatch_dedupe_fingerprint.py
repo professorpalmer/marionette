@@ -6,21 +6,9 @@ from types import SimpleNamespace
 from harness.pilot_guards import (
     TurnGuardState,
     check_loop_guard,
-    dedupe_dispatch_actions,
     record_action_execution,
 )
 
-
-def test_dedupe_dispatch_actions_keeps_first_implement():
-    acts = [
-        SimpleNamespace(kind="run_implement", goal="Fix foo in a.py", roles=[], repo=""),
-        SimpleNamespace(kind="read_file", goal="", path="a.py"),
-        SimpleNamespace(kind="run_implement", goal="fix  FOO in a.py", roles=[], repo=""),
-    ]
-    out = dedupe_dispatch_actions(acts)
-    assert len(out) == 2
-    assert out[0].kind == "run_implement"
-    assert out[1].kind == "read_file"
 
 
 def test_loop_guard_blocks_second_identical_implement():

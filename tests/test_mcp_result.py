@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import zlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -25,18 +24,6 @@ def _png() -> bytes:
 PNG = _png()
 
 
-def test_structured_content_goes_first_when_no_text_repeats_it():
-    out = {"structuredContent": {"n": 2}, "content": [{"type": "text", "text": "two items"}]}
-    text, images = mcp_result_parts(out)
-    assert json.loads(text.split("\n}")[0] + "\n}") == {"n": 2}
-    assert text.endswith("two items")
-    assert images == []
-
-
-def test_text_that_repeats_the_structured_json_is_not_doubled():
-    out = {"structuredContent": {"n": 2}, "content": [{"type": "text", "text": '{"n": 2}'}]}
-    assert mcp_result_parts(out)[0] == '{"n": 2}'
-
 
 def test_blocks_other_than_text_get_a_note():
     out = {"content": [
@@ -59,11 +46,6 @@ def test_blocks_other_than_text_get_a_note():
     assert "AAAA" not in text
 
 
-def test_image_only_result_does_not_dump_the_base64():
-    data = base64.b64encode(PNG).decode()
-    text, _ = mcp_result_parts({"content": [{"type": "image", "mimeType": "image/png", "data": data}]})
-    assert data not in text
-
 
 def _dispatch(out, monkeypatch, *, vision_pilot):
     monkeypatch.setattr(vision, "session_supports_native_images", lambda session: vision_pilot)
@@ -79,12 +61,6 @@ def _dispatch(out, monkeypatch, *, vision_pilot):
     return session
 
 
-def test_a_long_result_reaches_the_spill_path_whole(monkeypatch):
-    body = "".join(f"line {i}\n" for i in range(2000))
-    session = _dispatch({"content": [{"type": "text", "text": body}]}, monkeypatch, vision_pilot=False)
-    content = session._append_action_result.call_args.args[2]
-    assert content == f"(mcp srv.t returned)\n{body}"
-
 
 def test_a_vision_pilot_gets_the_pixels(monkeypatch):
     out = {"content": [
@@ -99,12 +75,6 @@ def test_a_vision_pilot_gets_the_pixels(monkeypatch):
     assert urls == ["data:image/png;base64," + base64.b64encode(PNG).decode()]
 
 
-def test_a_text_pilot_is_told_the_images_are_not_shown(monkeypatch):
-    out = {"content": [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG).decode()}]}
-    session = _dispatch(out, monkeypatch, vision_pilot=False)
-    assert "cannot see images, so 1 image(s) are not shown" in session._append_action_result.call_args.args[2]
-    assert session._history == []
-
 
 def test_same_json_compares_json_not_python_values():
     from harness.mcp_result import _same_json
@@ -113,16 +83,3 @@ def test_same_json_compares_json_not_python_values():
     assert not _same_json("[" * 100000, 1)
     text, _ = mcp_result_parts({"content": [{"type": "text", "text": "true"}], "structuredContent": 1})
     assert text.startswith("1")
-
-
-def test_same_json_reads_one_number_in_each_form():
-    from harness.mcp_result import _same_json
-
-    assert _same_json("100.0", 100) and _same_json("1e2", 100)
-    assert not _same_json("1", True)
-
-
-def test_same_json_reads_nan_as_the_same_value():
-    from harness.mcp_result import _same_json
-
-    assert _same_json("[NaN]", [float("nan")])

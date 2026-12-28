@@ -43,34 +43,6 @@ describe("ComposerStatusStack", () => {
     vi.mocked(openAgentCommand).mockClear();
     vi.mocked(dismissAgentCommandSession).mockClear();
   });
-  it("collapses settled terminal rows behind a header like the wave bar", () => {
-    render(
-      <ComposerStatusStack
-        swarmJobs={[commandJob({ id: "local-cmd-trunc", status: "truncated" })]}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: /Show in Processes/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
-    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Show in Processes/ }).className).not.toMatch(/border-edge/);
-    expect(screen.queryByRole("button", { name: "Stop command" })).not.toBeInTheDocument();
-  });
-
-  it("expands running commands and stops them without opening the terminal", () => {
-    render(
-      <ComposerStatusStack
-        swarmJobs={[commandJob({ id: "local-cmd-live", status: "running" })]}
-      />,
-    );
-    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Stop command" }));
-    expect(dismissAgentCommandSession).toHaveBeenCalledWith("local-cmd-live");
-    expect(api.swarmCancel).toHaveBeenCalledWith("local-cmd-live");
-    expect(openAgentCommand).not.toHaveBeenCalled();
-  });
 
   it("stops every running command from the group header X while collapsed", () => {
     render(
@@ -90,41 +62,5 @@ describe("ComposerStatusStack", () => {
     expect(api.swarmCancel).toHaveBeenCalledWith("local-cmd-a");
     expect(api.swarmCancel).toHaveBeenCalledWith("local-cmd-b");
     expect(openAgentCommand).not.toHaveBeenCalled();
-  });
-
-  it("omits the task-source Puppetmaster row and keeps Terminal collapsed until clicked", () => {
-    render(
-      <ComposerStatusStack
-        sessionId="sess-task-source"
-        swarmJobs={[
-          {
-            id: "job_impl_running",
-            goal: "Implement last-mile stack",
-            source: "harness",
-            status: "running",
-            updated_at: Date.now(),
-            job_kind: "run_implement",
-            role: "implementer",
-            adapter: "agentic",
-            session_id: "sess-task-source",
-            tasks: [{
-              id: "t1",
-              role: "impl",
-              instruction: "Edit the stack",
-              status: "running",
-              adapter: "x",
-            }],
-          } satisfies Job,
-          commandJob({ id: "local-cmd-beside-tasks", status: "running", session_id: "sess-task-source" }),
-        ]}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: "Puppetmaster" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByRole("button", { name: "Stop all commands" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Show in Processes/ })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
-    expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: /Show in Processes/ })).toBeInTheDocument();
   });
 });

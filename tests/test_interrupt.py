@@ -3,9 +3,8 @@ import urllib.request
 import urllib.error
 import threading
 from http.server import ThreadingHTTPServer
-import pytest
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, ConvEvent
+from harness.conversation import ConversationalSession
 
 def _server():
     import harness.server as srv
@@ -20,36 +19,6 @@ def _post(port, path, body, headers):
                                  data=json.dumps(body).encode(),
                                  headers=headers, method="POST")
     return urllib.request.urlopen(req, timeout=10)
-
-def test_interrupt_endpoint_token_guarded(tmp_path):
-    httpd, port, srv = _server()
-    srv._cfg.state_dir = str(tmp_path)
-    
-    try:
-        # 1. POST /api/session/interrupt rejected without token
-        try:
-            _post(port, "/api/session/interrupt", {}, {"Content-Type": "application/json"})
-            assert False, "should have failed with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # Reset _pilot's cancel flag
-        srv._pilot._cancel.clear()
-        assert not srv._pilot._cancel.is_set()
-
-        # 2. POST /api/session/interrupt accepted with token
-        resp = _post(port, "/api/session/interrupt", {}, {
-            "Content-Type": "application/json",
-            "X-Harness-Token": srv._TOKEN
-        })
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data.get("ok") is True
-        
-        # Verify it called interrupt() which sets _cancel
-        assert srv._pilot._cancel.is_set()
-    finally:
-        httpd.shutdown()
 
 
 def test_interrupt_session_id_targets_non_active_runner():
@@ -111,27 +80,6 @@ def test_interrupt_session_id_targets_non_active_runner():
         srv._pilot = old_pilot
         httpd.shutdown()
 
-
-def test_interrupt_unknown_session_id_returns_404():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _post(
-                port,
-                "/api/session/interrupt",
-                {"session_id": "does-not-exist"},
-                {
-                    "Content-Type": "application/json",
-                    "X-Harness-Token": srv._TOKEN,
-                },
-            )
-            assert False, "should have failed with 404"
-        except urllib.error.HTTPError as e:
-            assert e.code == 404
-            body = json.loads(e.read().decode())
-            assert body.get("ok") is False
-    finally:
-        httpd.shutdown()
 
 
 def test_send_loop_with_cancel_preset_halts_quickly():

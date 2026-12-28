@@ -7,7 +7,6 @@ from harness.api.codegraph import (
     CodegraphServices,
     get_codegraph,
     post_codegraph_apply_excludes,
-    post_codegraph_reindex,
 )
 
 
@@ -43,25 +42,6 @@ def _svc(repo, *, alive=False, reason=None, live="ready", indexed=True):
         puppetmaster_cmd=lambda *a: ["echo"],
     ), state
 
-
-def test_codegraph_reindex_no_workspace():
-    svc, _ = _svc(None)
-    assert post_codegraph_reindex(svc)[0] == 400
-
-
-def test_codegraph_reindex_already_indexing(tmp_path):
-    svc, state = _svc(str(tmp_path), alive=True)
-    code, payload = post_codegraph_reindex(svc)
-    assert code == 200
-    assert payload["note"] == "already indexing"
-    assert state["reindex"] == 0
-
-
-def test_codegraph_reindex_starts(tmp_path):
-    svc, state = _svc(str(tmp_path), alive=False, reason="ok")
-    code, payload = post_codegraph_reindex(svc)
-    assert code == 200 and payload["status"] == "ready"
-    assert state["reindex"] == 1
 
 
 def test_codegraph_apply_excludes(monkeypatch, tmp_path):

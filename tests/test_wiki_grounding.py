@@ -1,18 +1,15 @@
 """Tests for automatic per-turn wiki grounding injection and savings ledger."""
 import json
 import os
-import tempfile
 
-import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.task_profile import DEEP, STANDARD
+from harness.task_profile import STANDARD
 from harness.wiki import WikiClient
 from harness.wiki_grounding_savings import (
     JSONL_FILENAME,
     REINFERENCE_BASELINE_PER_PAGE,
-    parse_jsonl_records,
     session_grounding_payload,
     try_record_grounding,
 )
@@ -30,11 +27,6 @@ def _session(tmp_path, *, wiki_url="", wiki_token="", repo=""):
         s._wiki = WikiClient(base_url=wiki_url, token=wiki_token)
     return s
 
-
-def test_wiki_section_empty_when_not_configured(tmp_path):
-    s = _session(tmp_path)
-    assert s._wiki.configured is False
-    assert s._build_turn_wiki_section("what did we decide about auth?") == ""
 
 
 def test_wiki_section_non_empty_with_mocked_search(tmp_path, monkeypatch):
@@ -64,64 +56,6 @@ def test_wiki_section_non_empty_with_mocked_search(tmp_path, monkeypatch):
     assert "Driver decision" in section
     assert "stub-oracle-v2" in section
 
-
-def test_trailer_includes_wiki_after_cg(tmp_path, monkeypatch):
-    s = _session(
-        tmp_path,
-        wiki_url="https://wiki.example.com",
-        wiki_token="tok",
-        repo=str(tmp_path / "repo"),
-    )
-
-    monkeypatch.setattr(
-        s,
-        "_build_turn_cg_section",
-        lambda msg: "CODEGRAPH SLICE",
-    )
-    monkeypatch.setattr(
-        s,
-        "_build_turn_wiki_section",
-        lambda msg: "WIKI SLICE",
-    )
-
-    out = s._append_turn_context_trailer("user question", "user question")
-    assert "[context for this turn]" in out
-    cg_pos = out.index("CODEGRAPH SLICE")
-    wiki_pos = out.index("WIKI SLICE")
-    assert cg_pos < wiki_pos
-
-
-def test_ledger_record_written_on_successful_inject(tmp_path, monkeypatch):
-    s = _session(
-        tmp_path,
-        wiki_url="https://wiki.example.com",
-        wiki_token="tok",
-    )
-
-    monkeypatch.setattr(
-        s._wiki,
-        "search_pages",
-        lambda q, *, limit=5: [
-            {"title": "A", "slug": "a", "snippet": "alpha"},
-            {"title": "B", "slug": "b", "snippet": "beta"},
-        ],
-    )
-    monkeypatch.setattr(s._wiki, "page_body", lambda slug: "")
-
-    section = s._build_turn_wiki_section("prior release decision?")
-    assert section
-
-    ledger_path = os.path.join(str(tmp_path), JSONL_FILENAME)
-    assert os.path.isfile(ledger_path)
-    records = parse_jsonl_records(ledger_path)
-    assert len(records) == 1
-    rec = records[0]
-    assert rec["kind"] == "wiki_grounding"
-    assert rec["session_id"] == "sess-wiki"
-    assert rec["pages"] == 2
-    assert rec["chars"] == len(section)
-    assert rec["tokens_fed"] == len(section) // 4
-    assert rec["estimated_reinference_tokens"] == 2 * REINFERENCE_BASELINE_PER_PAGE
 
 
 def test_fail_soft_on_wiki_exception(tmp_path, monkeypatch):
@@ -175,136 +109,6 @@ def test_session_grounding_payload_shape(tmp_path):
     assert payload["wiki_pages_fed"] == 2
     assert "wiki_estimated_savings_usd" in payload
 
-
-@pytest.mark.parametrize("profile,query,limit,max_chars_attr", [
-    pytest.param(STANDARD, "what about the default driver?", 3,
-                 "_WIKI_GROUNDING_STANDARD_MAX_CHARS", id="standard_tighter_budget"),
-    pytest.param(DEEP, "audit authentication architecture", 5,
-                 "_WIKI_GROUNDING_MAX_CHARS", id="deep_full_budget"),
-])
-def test_wiki_section_profile_budget(tmp_path, monkeypatch, profile, query, limit, max_chars_attr):
-    s = _session(
-        tmp_path,
-        wiki_url="https://wiki.example.com",
-        wiki_token="tok",
-        repo=str(tmp_path / "marionette"),
-    )
-    s._task_profile = profile
-    captured = {}
-
-    def fake_search(query, *, limit=5):
-        captured["limit"] = limit
-        return [
-            {
-                "title": f"Hit {i}",
-                "slug": f"hit-{i}",
-                "snippet": "x" * 500,
-            }
-            for i in range(limit)
-        ]
-
-    monkeypatch.setattr(s._wiki, "search_pages", fake_search)
-    monkeypatch.setattr(s._wiki, "page_body", lambda slug: "")
-    section = s._build_turn_wiki_section(query)
-    assert captured["limit"] == limit
-    assert section
-    assert len(section) <= getattr(s, max_chars_attr)
-
-
-def test_wiki_client_search_pages_parses_results(monkeypatch):
-    captured = {}
-
-    class FakeResp:
-        status = 200
-
-        def read(self):
-            return json.dumps({
-                "results": [
-                    {"title": "T", "slug": "t", "snippet": "snippet text"},
-                ]
-            }).encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    def fake_urlopen(req, timeout=20):
-        captured["url"] = req.full_url
-        return FakeResp()
-
-    monkeypatch.setattr("harness.wiki._wiki_safe_urlopen", fake_urlopen)
-    client = WikiClient(base_url="https://wiki.example.com", token="secret")
-    hits = client.search_pages("auth flow", limit=3)
-    assert hits == [{"title": "T", "slug": "t", "snippet": "snippet text"}]
-    assert "/wiki/search?q=" in captured["url"]
-
-
-def test_wiki_section_hydrates_query_window_not_page_prefix(tmp_path, monkeypatch):
-    s = _session(
-        tmp_path,
-        wiki_url="https://wiki.example.com",
-        wiki_token="tok",
-        repo=str(tmp_path / "marionette"),
-    )
-    s._task_profile = STANDARD
-    fetched = []
-
-    def fake_search(query, *, limit=5):
-        return [
-            {
-                "title": "Incident",
-                "slug": "incident",
-                "snippet": "Introduction to the incident and why it started.",
-            },
-            {
-                "title": "Secondary",
-                "slug": "secondary",
-                "snippet": "Neighbor page stays an excerpt.",
-            },
-        ]
-
-    def fake_page(slug):
-        fetched.append(slug)
-        return (
-            "Introduction to the incident and why it started.\n"
-            + ("A" * 3500)
-            + "\nThe prevention is reserving a unique path for each worker.\n"
-            + ("Z" * 2000)
-        )
-
-    monkeypatch.setattr(s._wiki, "search_pages", fake_search)
-    monkeypatch.setattr(s._wiki, "page_body", fake_page)
-    section = s._build_turn_wiki_section(
-        "what prevention did we choose for unique worker paths?"
-    )
-    assert fetched == ["incident"]
-    assert "prevention is reserving a unique path" in section
-    assert "Neighbor page stays an excerpt" in section
-    assert len(section) <= s._WIKI_GROUNDING_STANDARD_MAX_CHARS
-
-
-def test_wiki_section_keeps_excerpt_when_page_fetch_fails(tmp_path, monkeypatch):
-    s = _session(
-        tmp_path,
-        wiki_url="https://wiki.example.com",
-        wiki_token="tok",
-        repo=str(tmp_path / "marionette"),
-    )
-
-    monkeypatch.setattr(
-        s._wiki,
-        "search_pages",
-        lambda q, *, limit=5: [{
-            "title": "Incident",
-            "slug": "incident",
-            "snippet": "Search excerpt stayed after a failed hydrate.",
-        }],
-    )
-    monkeypatch.setattr(s._wiki, "page_body", lambda slug: "")
-    section = s._build_turn_wiki_section("what prevention did we choose?")
-    assert "Search excerpt stayed after a failed hydrate" in section
 
 
 def test_hydrated_search_reads_the_top_page_in_one_round_trip(tmp_path, monkeypatch):

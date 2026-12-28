@@ -1,13 +1,11 @@
 """Tests for the CMD-K /api/inline-edit REST endpoint."""
 import json
 import os
-import tempfile
 import threading
 import urllib.request
 import urllib.error
 from http.server import ThreadingHTTPServer
 
-import pytest
 from pmharness.drivers.base import DriverResponse
 
 def _server():

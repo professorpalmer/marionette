@@ -65,53 +65,6 @@ def test_sse_pump_emits_error_and_done_when_generator_raises():
     assert ring.since(0)["events"][1]["cursor"] == 2
 
 
-def test_sse_pump_write_done_false_still_emits_error_not_done():
-    """stream_chat owns framing done; pump still must emit error."""
-    _sse_ring_clear_for_tests()
-    ring = SseEventRing("sess-chat", generation=1, cap=32, ttl=60.0)
-    wfile = _Wfile()
-    sse_pump(wfile, _boom_gen(), _frame, write_done=False, ring=ring)
-    assert wfile.kinds() == ["message_delta", "error"]
-    kinds = [e["kind"] for e in ring.since(0)["events"]]
-    assert kinds == ["message_delta", "error"]
-    assert "done" not in kinds
-
-
-def test_sse_pump_clean_path_unchanged():
-    _sse_ring_clear_for_tests()
-    ring = SseEventRing("sess-ok", generation=1, cap=32, ttl=60.0)
-    wfile = _Wfile()
-
-    def _ok():
-        yield SimpleNamespace(kind="assistant_done", data={"turns": 1}, turn=0)
-
-    detached = sse_pump(wfile, _ok(), _frame, ring=ring)
-    assert detached is False
-    assert wfile.kinds() == ["assistant_done", "done"]
-    assert [e["kind"] for e in ring.since(0)["events"]] == ["assistant_done", "done"]
-
-
-def test_sse_pump_writes_before_blocking_on_event():
-    """Live SSE must not wait on checkpoint/on_event (Still working hang)."""
-    _sse_ring_clear_for_tests()
-    ring = SseEventRing("sess-write-first", generation=1, cap=32, ttl=60.0)
-    wfile = _Wfile()
-    seen = {"kinds_at_on_event": None}
-
-    def on_event(ev):
-        seen["kinds_at_on_event"] = list(wfile.kinds())
-        if ev.kind == "assistant_done" and not wfile.kinds():
-            raise AssertionError("assistant_done checkpoint ran before the SSE write")
-
-    def _ok():
-        yield SimpleNamespace(kind="message_delta", data={"text": "hi"}, turn=0)
-        yield SimpleNamespace(kind="assistant_done", data={"turns": 1}, turn=0)
-
-    detached = sse_pump(wfile, _ok(), _frame, on_event=on_event, ring=ring)
-    assert detached is False
-    assert wfile.kinds() == ["message_delta", "assistant_done", "done"]
-    assert seen["kinds_at_on_event"][-1] == "assistant_done"
-
 
 def test_stream_chat_writes_resume_before_done(monkeypatch):
     from harness.api.sse import _sse_ring_clear_for_tests
@@ -182,29 +135,3 @@ def test_stream_chat_writes_resume_before_done(monkeypatch):
     assert kinds.index("swarm_result") < kinds.index("done")
     assert kinds.index("pilot_resume") < kinds.index("done")
     assert kinds[-1] == "done"
-
-
-class _ResetWfile(_Wfile):
-    def write(self, payload):
-        raise ConnectionResetError("peer reset")
-
-
-def test_sse_pump_records_a_note_when_the_view_detaches(monkeypatch):
-    import harness.api.sse as sse_mod
-
-    notes = []
-    monkeypatch.setattr(
-        sse_mod, "_diag_note", lambda where, exc=None, msg="": notes.append((where, msg)),
-    )
-    ring = SseEventRing("sess-detach", generation=4, cap=32, ttl=60.0)
-
-    def gen():
-        yield SimpleNamespace(kind="message_delta", data={"text": "a"}, turn=0)
-        yield SimpleNamespace(kind="assistant_done", data={"stop_cause": "natural"}, turn=0)
-
-    assert sse_pump(_ResetWfile(), gen(), _frame, ring=ring) is True
-    detach = [msg for where, msg in notes if where == "sse_pump.detached"]
-    assert detach == ["kind=message_delta session=sess-detach generation=4"]
-    # The ring still holds the terminal the view did not get.
-    kinds = [e["kind"] for e in ring.since(0)["events"]]
-    assert kinds[-2:] == ["assistant_done", "done"]

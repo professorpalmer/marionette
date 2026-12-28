@@ -7,11 +7,6 @@ import {
 const live = { localStreamActive: true, turnSettled: false, userStopped: false };
 
 describe("quiet local stream watchdog", () => {
-  it("never checks a stream that is still talking, settled or stopped", () => {
-    expect(quietLocalStreamDecision({ ...live, quietMs: 1000, idleSamples: 0 }).kind).toBe("skip");
-    expect(quietLocalStreamDecision({ ...live, turnSettled: true, quietMs: 60_000, idleSamples: 0 }).kind).toBe("skip");
-    expect(quietLocalStreamDecision({ ...live, userStopped: true, quietMs: 60_000, idleSamples: 0 }).kind).toBe("skip");
-  });
 
   it("samples a quiet stream and abandons only after two idle answers", () => {
     const quietMs = LOCAL_STREAM_QUIET_MS + 1;

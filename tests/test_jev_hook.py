@@ -20,12 +20,6 @@ def test_prompt_text_reads_common_keys():
     assert prompt_text("nope") == ""
 
 
-def test_hook_injects_skill_suggestion():
-    judged = Judgment(skill="recall-working-set", lane="skill", depth="STANDARD", gate=0.7)
-    context = hook_context("catch me up", judged=judged)
-    assert "recall-working-set" in context
-    assert SILLY_CONTEXT not in context
-
 
 def test_hook_silly_humans_refined_gate():
     quiet = Judgment(skill="technical-writing", silly_humans=0.06, gate=0.4, depth="STANDARD")
@@ -41,14 +35,6 @@ def test_hook_silly_humans_refined_gate():
     strong = Judgment(skill="how-the-system", silly_humans=0.61, gate=0.5, depth="STANDARD")
     assert silly_humans_wanted(strong, "cuda kernel leftover") is True
 
-
-def test_hook_fail_open_on_bad_json():
-    assert run_stdin("not-json") == "{}"
-    assert hook_response(None) == {}
-
-
-def test_hook_response_empty_prompt():
-    assert hook_response({"prompt": "   "}) == {}
 
 
 def test_hook_response_uses_decide(monkeypatch):

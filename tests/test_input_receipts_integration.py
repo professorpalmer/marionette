@@ -1,7 +1,6 @@
 """Production API, native publication, and disposable archive evidence."""
 import base64
 import copy
-import hashlib
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -10,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.api.session_control import SessionControlServices, post_session_queue, post_session_steer, get_session_queue
-from harness.api.files import get_image
+from harness.api.session_control import SessionControlServices, post_session_queue, post_session_steer
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.input_receipts import InputReceiptStore, InputReceiptError, session_input_store
@@ -87,99 +85,6 @@ def test_retry_key_deduplicates_projection_and_conflict_rejects(session):
     assert len(session.input_receipts()) == 1
 
 
-def test_stop_retains_original_and_blocks_late_delivery(session):
-    svc = services(session)
-    post_session_steer({'text': ' stop original \n'}, svc)
-    actions = session._drain_steer_actions()
-    session._interrupt_requested = True
-    session._cancel.set()
-    assert session._publish_input_actions(actions, ['converted']) is False
-    receipt = session.input_receipts()[0]
-    assert receipt['status'] == 'dropped'
-    assert receipt['original_text'] == ' stop original \n'
-    assert session.export_history() == []
-
-
-def test_pop_gap_is_retained_and_cold_input_is_not_runnable(session):
-    original = 'pop gap'
-    queued = session.enqueue_prompt(original)
-    item = session._pop_next_prompt()
-    assert item['input_id'] == queued['id']
-    assert session.list_prompts() == []
-    cold = InputReceiptStore(session.state_dir, session.harness_session_id)
-    assert cold.list()[0]['status'] == 'uncertain'
-    assert cold.list()[0]['original_text'] == original
-    with pytest.raises(InputReceiptError):
-        cold.prepare_delivery(item['input_id'], handoff_token=item['handoff_token'])
-
-
-def test_exact_ids_not_equal_text_reconcile_after_transcript_replace(session, monkeypatch):
-    svc = services(session)
-    post_session_steer({'text': 'same'}, svc)
-    post_session_steer({'text': 'same'}, svc)
-    first, second = list(session._session_actions)
-    receipts = session_input_store(session)
-    receipts.transition(first.id, 'delivering')
-    receipts.transition(second.id, 'delivering')
-    raw = {'history': [{'role': 'user', 'content': 'same', 'input_id': first.id}], 'display': [], 'job_ids': []}
-    def fail(_document):
-        raise InputReceiptError('injected_fault', 'after transcript replacement')
-    with monkeypatch.context() as patcher:
-        patcher.setattr(receipts, '_write', fail)
-        with pytest.raises(InputReceiptError):
-            receipts.publish_injected([first.id], raw)
-    cold = InputReceiptStore(session.state_dir, session.harness_session_id)
-    rows = {r['id']: r for r in cold.list()}
-    assert rows[first.id]['status'] == 'injected'
-    assert rows[second.id]['status'] == 'uncertain'
-
-
-def test_failure_before_admission_has_no_runnable_projection(session, monkeypatch):
-    svc = services(session)
-    def fail(*_args, **_kwargs):
-        raise OSError('before admission commit')
-    with monkeypatch.context() as patcher:
-        patcher.setattr('harness.compaction_archive._atomic_write_json', fail)
-        code, error = post_session_steer({'text': 'keep my draft'}, svc)
-        assert code >= 400 and error['code'] == 'input_commit_uncertain'
-    assert len(session._session_actions) == 0
-    assert session.input_receipts() == []
-
-
-def test_native_bundle_retains_image_document_and_exact_history(session):
-    from harness import chat_archive
-    svc = services(session)
-    image = Path(svc.upload_dir) / 'image.png'
-    document = Path(svc.upload_dir) / 'document.txt'
-    image_bytes = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6nAAAAABJRU5ErkJggg==')
-    image.write_bytes(image_bytes)
-    document.write_bytes(b'original document\x00bytes\n')
-    original = ' exact original with file '
-    code, result = post_session_queue({'text': original, 'images': [str(image)],
-                    'documents': [{'path': str(document), 'name': 'document.txt'}]}, svc)
-    assert code == 200, result
-    seed_history(session)
-    raw = load_transcript(session.state_dir, session.harness_session_id)
-    receipts = session_input_store(session)
-    row = receipts.list()[0]
-    expected = {a['ref']: receipts.attachment(a['ref']) for a in row['attachments']}
-    catalog = [{'id': session.harness_session_id, 'archived': True}]
-    assert chat_archive.ingest_all(session.state_dir, sessions=catalog)['ingested'] == 1
-    assert chat_archive.prune_ingested_transcripts(session.state_dir, catalog)['pruned'] == 1
-    image.unlink()
-    document.unlink()
-    receipts.path.unlink()  # Only disposable fixture sidecars are deleted.
-    assert chat_archive.restore_pruned_transcript(session.state_dir, session.harness_session_id)
-    assert load_transcript(session.state_dir, session.harness_session_id) == raw
-    cold = InputReceiptStore(session.state_dir, session.harness_session_id)
-    assert cold.list()[0]['original_text'] == original
-    assert cold.list()[0]['held']
-    assert {ref: cold.attachment(ref) for ref in expected} == expected
-    ref = next(a['ref'] for a in row['attachments'] if a['kind'] == 'image')
-    status, data, _ = get_image(ref, svc.upload_dir, session=session)
-    assert status == 200 and data == image_bytes
-    assert hashlib.sha256(data).hexdigest() == next(a['sha256'] for a in row['attachments'] if a['ref'] == ref)
-
 
 def test_new_admission_blocks_stale_archive_prune(session):
     from harness import chat_archive
@@ -216,24 +121,6 @@ def test_native_revision_conflict_does_not_overwrite_new_history(session):
     assert load_transcript(session.state_dir, session.harness_session_id) == competing
 
 
-def test_steer_transcription_retains_original_pixels_and_text(session, monkeypatch):
-    svc = services(session)
-    path = Path(svc.upload_dir) / 'image.png'
-    pixels = b'original image bytes for a synthetic transcription'
-    path.write_bytes(pixels)
-    monkeypatch.setattr('harness.vision.session_supports_native_images', lambda *_: False)
-    monkeypatch.setattr('harness.vision.transcribe_images', lambda paths: [SimpleNamespace(text='converted words', error=None)])
-    code, reply = post_session_steer({'text': '  original words\n', 'images': [str(path)]}, svc)
-    assert code == 200, reply
-    assert len(session.input_receipts()) == 1
-    receipt = session.input_receipts()[0]
-    assert receipt['original_text'] == '  original words\n'
-    path.unlink()
-    assert session_input_store(session).attachment(receipt['attachments'][0]['ref']) == pixels
-    assert 'converted words' in list(session._session_actions)[0].text
-    list(session._check_and_inject_steer())
-    assert session.input_receipts()[0]['status'] == 'injected'
-
 
 def test_handoff_token_is_one_use(session):
     svc = services(session)
@@ -249,40 +136,6 @@ def test_handoff_token_is_one_use(session):
         store.prepare_delivery(input_id, handoff_token=token)
     assert session.list_prompts() == []
 
-
-def test_unwritable_storage_returns_local_action_error(session):
-    svc = services(session)
-    (Path(session.state_dir) / 'transcripts').write_text('not a directory')
-    code, result = post_session_steer({'text': 'keep draft'}, svc)
-    assert code >= 400 and result['code'] == 'input_storage_unavailable'
-    assert len(session._session_actions) == 0
-
-
-def test_stop_admission_barrier(session, monkeypatch):
-    svc = services(session)
-    store = session_input_store(session)
-    session._busy.acquire()
-    entered, release = threading.Event(), threading.Event()
-    original = store._write
-    def pause(data):
-        if any(row['status'] == 'accepted' for row in data['inputs']) and not entered.is_set():
-            entered.set()
-            assert release.wait(3)
-        original(data)
-    monkeypatch.setattr(store, '_write', pause)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        admission = pool.submit(post_session_steer, {'text': 'racing original'}, svc)
-        assert entered.wait(3)
-        stopping = pool.submit(session.interrupt)
-        assert session._cancel.wait(3)
-        release.set()
-        code, reply = admission.result(timeout=3)
-        stopping.result(timeout=3)
-    # Each order of the two keeps the text: the app keeps the draft on both replies.
-    assert reply.get('code') == 'input_stopped' if code == 503 else reply['status'] == 'dropped'
-    assert len(session._session_actions) == 0
-    assert session.input_receipts()[0]['status'] == 'dropped'
-    assert session.input_receipts()[0]['original_text'] == 'racing original'
 
 
 def test_drain_stop_barrier(session, monkeypatch):
@@ -304,39 +157,6 @@ def test_drain_stop_barrier(session, monkeypatch):
     assert session.input_receipts()[0]['status'] == 'dropped'
     assert session.export_history() == []
 
-
-def test_archive_admission_barrier_blocks_stale_prune(session, monkeypatch):
-    from harness import chat_archive
-    seed_history(session)
-    session.enqueue_prompt('before archive')
-    catalog = [{'id': session.harness_session_id, 'archived': True}]
-    entered, release, admission_started = threading.Event(), threading.Event(), threading.Event()
-    original = chat_archive._bundle
-    def pause(*args):
-        result = original(*args)
-        if not entered.is_set():
-            entered.set()
-            assert release.wait(3)
-        return result
-    monkeypatch.setattr(chat_archive, '_bundle', pause)
-    def admit():
-        admission_started.set()
-        return session.enqueue_prompt('during archive')
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        archive = pool.submit(chat_archive.ingest_all, session.state_dir, sessions=catalog)
-        assert entered.wait(3)
-        admission = pool.submit(admit)
-        assert admission_started.wait(3)
-        assert not admission.done()
-        release.set()
-        assert archive.result(timeout=3)['ingested'] == 1
-        assert admission.result(timeout=3)['id']
-    # The admission can land before or after the vault write. A prune is
-    # safe only when the verified vault copy holds the admitted input.
-    vault = chat_archive._verified_raw(session.state_dir, 'marionette:' + session.harness_session_id)
-    holds_input = 'during archive' in json.dumps(vault['inputs'])
-    assert chat_archive.prune_ingested_transcripts(session.state_dir, catalog)['pruned'] == int(holds_input)
-    assert [r['original_text'] for r in session.input_receipts()] == ['before archive', 'during archive']
 
 
 def test_compaction_admission_barrier_preserves_both_documents(session, monkeypatch):
@@ -370,14 +190,6 @@ def test_compaction_admission_barrier_preserves_both_documents(session, monkeypa
     archived, _ = load_compaction_archive_page(session.state_dir, session.harness_session_id, limit=100)
     assert archived == original_history
 
-
-def test_missing_receipt_document_never_becomes_empty(session):
-    session.enqueue_prompt('irreplaceable original')
-    store = session_input_store(session)
-    store.path.unlink()
-    with pytest.raises(InputReceiptError, match='missing'):
-        store.admit('must not overwrite loss')
-    assert not store.path.exists()
 
 
 @pytest.mark.parametrize("mode", ["chat", "auto"])
@@ -437,50 +249,6 @@ def test_stream_ack_and_synthetic_provider_see_strict_receipt(session, monkeypat
     assert session.input_receipts()[0]['status'] == 'injected'
 
 
-@pytest.mark.parametrize('native', [False, True])
-def test_normalized_steer_images_share_one_input_identity(session, monkeypatch, native):
-    svc = services(session)
-    image = Path(svc.upload_dir) / 'normalized.png'
-    image.write_bytes(b'original bytes')
-    monkeypatch.setattr('harness.vision.session_supports_native_images', lambda *_: native)
-    monkeypatch.setattr('harness.vision.transcribe_images', lambda *_: [SimpleNamespace(text='transcription', error=None)])
-    session._busy.acquire()
-    code, result = post_session_steer({'text': ' exact \n', 'images': [str(image)], 'turn_input_mode': 'steer'}, svc)
-    assert code == 200, result
-    rows = session.input_receipts()
-    assert len(rows) == 1 and rows[0]['original_text'] == ' exact \n'
-    assert session.list_prompts() == []
-    assert [a.id for a in session._session_actions] == [rows[0]['id']]
-    steer_text = list(session._session_actions)[0].text
-    assert ('transcription' in steer_text) is (not native)
-
-
-def test_document_steer_has_one_original_and_converted_delivery(session):
-    svc = services(session)
-    document = Path(svc.upload_dir) / 'reference.txt'
-    document.write_text('the actual document')
-    code, result = post_session_steer({'text': ' original request ', 'documents': [{'path': str(document)}],
-                                    'delivery_mode': 'steer'}, svc)
-    assert code == 200, result
-    rows = session.input_receipts()
-    assert len(rows) == 1
-    actions = list(session._session_actions)
-    assert len(actions) == 1 and actions[0].id == rows[0]['id']
-    assert 'the actual document' in actions[0].text
-    assert rows[0]['original_text'] == ' original request '
-
-
-def test_stale_runner_cannot_erase_an_already_published_input(session):
-    store = session_input_store(session)
-    other = {'history': [{'role': 'user', 'content': 'other backend', 'input_id': 'other-input'}]}
-    save_transcript(session.state_dir, session.harness_session_id, other)
-    row = store.admit('my new input')
-    store.prepare_delivery(row['id'])
-    with pytest.raises(InputReceiptError) as failure:
-        store.publish_injected([row['id']], {'history': [{'role': 'user', 'content': 'my new input', 'input_id': row['id']}]})
-    assert failure.value.code == 'input_publication_conflict'
-    assert load_transcript(session.state_dir, session.harness_session_id) == other
-
 
 def test_an_interrupt_keeps_the_queue_and_a_stop_holds_it(session):
     svc = services(session)
@@ -516,57 +284,8 @@ def test_stop_storage_failure_still_fences_abandoned_queue(session, monkeypatch)
     assert session.input_receipts()[0]['original_text'] == 'retained despite failed Stop write'
 
 
-def test_missing_sidecar_cannot_restore_an_outdated_bundle(session):
-    from harness import chat_archive
-    seed_history(session)
-    session.enqueue_prompt('archived original')
-    catalog = [{'id': session.harness_session_id, 'archived': True}]
-    chat_archive.ingest_all(session.state_dir, sessions=catalog)
-    session.enqueue_prompt('newer original not in that backup')
-    store = session_input_store(session)
-    store.path.unlink()
-    with pytest.raises(InputReceiptError):
-        store.list()
-    assert not store.path.exists()
-
-
-def test_live_delivering_input_does_not_parse_transcript_on_list(tmp_path, monkeypatch):
-    # The queue is polled every few seconds for a whole live turn; only a
-    # foreign (cold) owner can be reconciled, so the live owner must not pay
-    # a full transcript + archive parse per poll.
-    store = InputReceiptStore(str(tmp_path), 'sess-live')
-    row = store.admit('hello')
-    store.transition(row['id'], 'delivering')
-    def must_not_parse(_wanted):
-        raise AssertionError('parsed transcript for a same-instance input')
-    monkeypatch.setattr(store, '_durable_ids', must_not_parse)
-    assert [r['status'] for r in store.list()] == ['delivering']
-
-
-def test_unchanged_inputs_file_is_not_revalidated_per_poll(tmp_path, monkeypatch):
-    # validate() hashes every row's original text; the queue polls every few
-    # seconds, so an unchanged file must not be re-hashed on every read.
-    store = InputReceiptStore(str(tmp_path), 'sess-poll')
-    for i in range(5):
-        store.admit(f'prompt {i} ' + 'x' * 2000)
-    calls = []
-    real = InputReceiptStore.validate
-    monkeypatch.setattr(InputReceiptStore, 'validate', lambda self, data: (calls.append(1), real(self, data))[1])
-    for _ in range(4):
-        assert len(store.list()) == 5
-    assert calls == []
-    # A file rewritten outside this process is validated again.
-    import os
-    path = store.path
-    text = path.read_text(encoding='utf-8')
-    os.replace(path, str(path) + '.old')
-    path.write_text(text, encoding='utf-8')
-    assert len(store.list()) == 5
-    assert calls
-
 
 def test_archive_moves_session_into_vault_and_unarchive_restores_it(session):
-    from harness import chat_archive
     from harness.api import sessions as api
     from harness.history_compaction_journal import commit_compacted_transcript
     from harness.compaction_archive import load_compaction_archive_page

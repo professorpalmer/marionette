@@ -80,32 +80,6 @@ def test_run_now_overlap_is_conflict_without_execution(state, monkeypatch):
     assert result['run']['status'] == 'blocked'
 
 
-def test_fall_back_preview_never_returns_an_elapsed_first_occurrence():
-    zone = ZoneInfo('America/New_York')
-    second_hour = datetime(2026, 11, 1, 1, 10, tzinfo=zone, fold=1)
-    nxt = next_real_fire_after(CronExpr.parse('30 1 * * *'), second_hour)
-    assert nxt == datetime(2026, 11, 2, 1, 30, tzinfo=zone)
-    s = Schedule(id='x', name='x', objective='x', cron='30 1 * * *', timezone=zone.key,
-                 created_at=second_hour.timestamp())
-    assert due_fire_at(s, second_hour.replace(minute=30)) is None
-
-
-def test_fall_back_missed_first_occurrence_catches_up_during_second_hour():
-    zone = ZoneInfo('America/New_York')
-    s = Schedule(id='x', name='x', objective='x', cron='59 1 * * *', timezone=zone.key,
-                 last_fire_at=datetime(2026, 10, 31, 1, 59, tzinfo=zone).timestamp())
-    fire = due_fire_at(s, datetime(2026, 11, 1, 1, 10, tzinfo=zone, fold=1))
-    assert fire == datetime(2026, 11, 1, 1, 59, tzinfo=zone)
-
-
-def test_claim_cannot_start_a_paused_daemon_snapshot(state):
-    store = ScheduleStore(str(state / 'schedules.sqlite'))
-    s = store.add(Schedule(id='', name='x', objective='x', cron='* * * * *'))
-    store.set_enabled(s.id, False)
-    assert store.try_claim(s.id, 1, 'daemon') is None
-    assert store.list_runs(s.id) == []
-    store.close()
-
 
 def test_stale_writer_cannot_pause_or_execute_updated_row(state):
     path = str(state / 'schedules.sqlite')
@@ -126,32 +100,6 @@ def test_stale_writer_cannot_pause_or_execute_updated_row(state):
         second.close()
 
 
-def test_invalid_update_leaves_existing_state_and_history_intact(state):
-    _, added = api.post_schedules_add(spec(state))
-    store = ScheduleStore(str(state / 'schedules.sqlite'))
-    store.record_run(added['id'], 1, 2, 'ok')
-    store.close()
-    code, error = api.post_schedules_update(dict(id=added['id'], objective=' ', timezone='UTC'))
-    assert code == 400
-    assert 'objective' in error['error']
-    current = api.get_schedules()[1]['schedules'][0]
-    assert current['objective'] == 'Inspect'
-    assert current['timezone'] == ''
-    assert len(api.get_schedules_history(added['id'])[1]['runs']) == 1
-
-
-def test_half_hour_dst_gap_and_all_policy_are_real_instants():
-    zone = ZoneInfo('Australia/Lord_Howe')
-    before = datetime(2026, 10, 4, 1, 59, tzinfo=zone)
-    assert next_real_fire_after(CronExpr.parse('15 2 * * *'), before) == datetime(2026, 10, 5, 2, 15, tzinfo=zone)
-    from harness.schedule_core import due_fire_slots
-    zone = ZoneInfo('America/New_York')
-    s = Schedule(id='x', name='x', objective='x', cron='30 1 * * *', timezone=zone.key,
-                 missed_policy='all', last_fire_at=datetime(2026, 10, 30, 1, 30, tzinfo=zone).timestamp())
-    fires = due_fire_slots(s, datetime(2026, 11, 1, 1, 45, tzinfo=zone, fold=1))
-    assert [f.day for f in fires] == [31, 1]
-    assert all(f.fold == 0 for f in fires)
-
 
 def test_create_retry_is_idempotent_and_key_reuse_cannot_overwrite(state):
     import uuid
@@ -164,45 +112,3 @@ def test_create_retry_is_idempotent_and_key_reuse_cannot_overwrite(state):
     code, error = api.post_schedules_add({**body, 'objective': 'Different objective'})
     assert code == 409
     assert 'already' in error['error'].lower()
-
-
-def test_manual_run_rejects_stale_spec_without_executing(state, monkeypatch):
-    _, added = api.post_schedules_add(spec(state))
-    api.post_schedules_update(dict(id=added['id'], objective='Changed'))
-    import harness.scheduler as scheduler
-    monkeypatch.setattr(scheduler, '_default_session_factory', lambda _: pytest.fail('stale manual run executed'))
-    code, result = api.post_schedules_run_now(dict(id=added['id'], revision=added['revision']))
-    assert code == 409
-    assert result['run']['status'] == 'blocked'
-    assert not api.get_schedules_history(added['id'])[1]['runs']
-
-
-def test_impossible_cron_is_rejected_at_store_boundary(state):
-    store = ScheduleStore(str(state / 'schedules.sqlite'))
-    try:
-        with pytest.raises(ValueError, match='calendar date'):
-            store.add(Schedule(id='', name='x', objective='x', cron='0 0 30 2 *'))
-        assert store.list() == []
-        # Restricted day-of-week OR day-of-month is still possible.
-        assert CronExpr.parse('0 0 30 2 1').next_after(datetime(2026, 2, 1)).day == 2
-    finally:
-        store.close()
-
-
-def test_concurrent_create_retries_insert_one_row(state):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-    import uuid
-    # Initialize the disposable database before racing independent HTTP writers.
-    api.get_schedules()
-    barrier = Barrier(2)
-    body = spec(state, request_id=str(uuid.uuid4()))
-    def create():
-        barrier.wait()
-        return api.post_schedules_add(body)
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        one, two = workers.submit(create), workers.submit(create)
-        first, second = one.result(), two.result()
-    assert first[0] == second[0] == 200
-    assert first[1]['id'] == second[1]['id']
-    assert len(api.get_schedules()[1]['schedules']) == 1

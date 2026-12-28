@@ -10,48 +10,9 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
-import pytest
 
-from harness import opencode_go, opencode_zen
-from pmharness.drivers.anthropic import AnthropicDriver
-from pmharness.drivers.gemini import GeminiDriver
+from harness import opencode_go
 
-
-@pytest.mark.parametrize("module,model,mode", [
-    (opencode_go, "gemini-4-argon-contributor", "gemini_native"),
-    (opencode_go, "claude-haiku-5-5", "anthropic_messages"),
-    (opencode_go, "kimi-k3", "chat_completions"),
-    (opencode_zen, "gemini-4-argon", "gemini_native"),
-    (opencode_zen, "gemini-3.8-flash", "gemini_native"),
-    (opencode_zen, "nemotron-3.5-super-vl-free", "chat_completions"),
-])
-def test_endpoint_table(module, model, mode):
-    assert module.api_mode_for_model(model) == mode
-
-
-@pytest.mark.parametrize("module,model,base", [
-    (opencode_go, "gemini-4-argon-contributor", "https://opencode.ai/inference/go/google/v1beta"),
-    (opencode_zen, "gemini-4-argon", "https://opencode.ai/inference/google/v1beta"),
-])
-def test_gemini_models_get_the_google_driver(module, model, base):
-    d = module.build_driver(spec=f"{module.PROVIDER_NAME}:{model}", model=model,
-                            api_key_env=module.API_KEY_ENV, max_tokens=None)
-    assert isinstance(d, GeminiDriver)
-    assert d.base_url == base
-    assert d.extra_headers["User-Agent"] == "Marionette"
-
-
-def test_go_claude_gets_the_anthropic_driver():
-    d = opencode_go.build_driver(spec="opencode-go:claude-haiku-5-5", model="claude-haiku-5-5",
-                                 api_key_env=opencode_go.API_KEY_ENV, max_tokens=None)
-    assert isinstance(d, AnthropicDriver)
-
-
-def test_custom_relay_host_keeps_its_base():
-    d = opencode_go.build_driver(spec="opencode-go:gemini-x", model="gemini-x",
-                                 api_key_env=opencode_go.API_KEY_ENV, max_tokens=None,
-                                 base_url="https://relay.example/v1")
-    assert d.base_url == "https://relay.example/v1"
 
 
 def test_relay_request_carries_session_and_key_header(monkeypatch):

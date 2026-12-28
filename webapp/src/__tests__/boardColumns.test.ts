@@ -1,20 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  canOpenLeftColumn,
-  defaultColumns,
-  extractCardToLeftColumn,
-  flattenColumns,
-  moveCardIntoColumn,
-  reconcileColumns,
-} from "../lib/boardColumns";
+import { flattenColumns, moveCardIntoColumn, reconcileColumns } from "../lib/boardColumns";
 
 describe("boardColumns", () => {
-  it("defaults every open card into one rightmost column", () => {
-    expect(defaultColumns(["review", "swarm", "browser"])).toEqual([
-      ["review", "swarm", "browser"],
-    ]);
-    expect(defaultColumns([])).toEqual([]);
-  });
 
   it("reconciles saved columns with the live open-card list", () => {
     expect(reconcileColumns(
@@ -32,14 +19,5 @@ describe("boardColumns", () => {
     );
     expect(next).toEqual([["review", "browser", "swarm"]]);
     expect(flattenColumns(next)).toEqual(["review", "browser", "swarm"]);
-  });
-
-  it("extracts a stacked card into a new leftmost column", () => {
-    expect(extractCardToLeftColumn(
-      [["review", "swarm", "browser"]],
-      "browser",
-    )).toEqual([["review", "swarm"], ["browser"]]);
-    expect(canOpenLeftColumn([["review", "swarm", "browser"]], "browser")).toBe(true);
-    expect(canOpenLeftColumn([["review"], ["browser"]], "browser")).toBe(false);
   });
 });

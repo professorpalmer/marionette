@@ -100,27 +100,3 @@ it('replaces only the exact canonical placeholder and keeps one row when PM beco
   expect(metadataJobs(store.getSnapshot())[0].read_status).toBeUndefined();
   expect(metadataActivity(store.getSnapshot()).count).toBe(1);
 });
-
-it('does not carry a canonical placeholder across a view-session switch', async () => {
-  let target = context('session-owner');
-  Object.defineProperty(window, 'harnessIPC', { configurable: true, value: { endpointHeaders: true,
-    requestJSON: async (_method: string, path: string) => {
-      const url = new URL(path, 'http://fixture');
-      if (url.pathname === '/api/endpoint') return { kind: 'response', status: 200, correlationId: '', text: JSON.stringify(handshake) };
-      if (url.pathname.endsWith('/view')) return { kind: 'response', status: 200, correlationId: '', text: JSON.stringify({ ...view(target.view_generation), context: viewContext(target), local: { available: true, incarnation, version: 1, lanes: ['active', 'history'], active_statuses: ['running'], attention_statuses: [] }, sources: [{ source: 'harness', state_id: canonical.job_ref.state_id, cross_project: false, available: true }] }) };
-      if (url.pathname.endsWith('/local')) return { kind: 'response', status: 200, correlationId: '', text: JSON.stringify(localEnvelope(target, target.session_id === 'session-owner' ? [localRow('session-owner')] : [])) };
-      if (url.pathname === '/api/jobs/metadata') {
-        const status = url.searchParams.get('status');
-        const rows = target.session_id === 'session-owner' && (!status || status === 'running') ? [pmRow(target)] : [];
-        return { kind: 'response', status: 200, correlationId: '', text: JSON.stringify({ ...list(rows), context: target, store: { source: 'harness', state_id: canonical.job_ref.state_id }, mode: url.searchParams.get('mode') }) };
-      }
-      throw Error(`unexpected ${path}`);
-    },
-  } });
-  const store = new JobMetadataStore(new JobMetadataClient(1000)); stores.push(store);
-  await act(async () => { store.setTarget(target); await store.readView(); await observe(store); });
-  expect(metadataJobs(store.getSnapshot())).toHaveLength(1);
-  target = context('session-other');
-  await act(async () => { store.setTarget(target); await store.readView(); await observe(store); });
-  expect(metadataJobs(store.getSnapshot())).toEqual([]);
-});

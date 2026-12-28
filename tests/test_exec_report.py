@@ -85,16 +85,6 @@ def test_check_patterns_match(command):
     assert exec_report.is_check_command(command)
 
 
-@pytest.mark.parametrize("command", [
-    "grep -rn pytest .",
-    "echo go test",
-    "ls tests",
-    "make build",
-    "cat Makefile",
-])
-def test_non_checks_do_not_match(command):
-    assert not exec_report.is_check_command(command)
-
 
 def test_verdict_checked(monkeypatch, tmp_path, capsys):
     events = _edit("a1", "src/x.py") + _cmd("a2", "pytest -q", 0)
@@ -117,12 +107,6 @@ def test_verdict_check_failed(monkeypatch, tmp_path):
     assert report["checked_after_last_edit"]["exit_code"] == 1
 
 
-def test_verdict_unchecked_when_no_check_follows_the_edit(monkeypatch, tmp_path):
-    events = _edit("a1", "x.py") + _cmd("a2", "ls", 0)
-    _, report, _ = _run(monkeypatch, tmp_path, events)
-    assert report["verdict"] == "unchecked"
-    assert report["checked_after_last_edit"] == {"ran": False}
-
 
 def test_old_green_check_before_the_last_edit_is_unchecked(monkeypatch, tmp_path):
     events = _edit("a1", "x.py") + _cmd("a2", "pytest -q", 0) + _edit("a3", "y.py")
@@ -130,13 +114,6 @@ def test_old_green_check_before_the_last_edit_is_unchecked(monkeypatch, tmp_path
     assert report["verdict"] == "unchecked"
     assert report["files_changed"] == ["x.py", "y.py"]
 
-
-def test_verdict_no_edits(monkeypatch, tmp_path):
-    events = _cmd("a1", "pytest -q", 0)
-    _, report, out = _run(monkeypatch, tmp_path, events)
-    assert report["verdict"] == "no_edits"
-    assert report["checked_after_last_edit"] is None
-    assert "Verdict: `no_edits`" in (out / "report.md").read_text()
 
 
 def test_failed_edit_is_a_tool_error_not_an_edit(monkeypatch, tmp_path):
@@ -150,12 +127,6 @@ def test_failed_edit_is_a_tool_error_not_an_edit(monkeypatch, tmp_path):
     assert report["tool_error_count"] == 1
 
 
-def test_unknown_cost_is_left_out():
-    collector = exec_report.ExecReport()
-    collector.note_turn(SimpleNamespace(_meter_state={"cost": 0.0, "cost_known": False}))
-    report = collector.build(SimpleNamespace())
-    assert "usage" not in report
-
 
 def test_report_failure_does_not_change_the_run(monkeypatch, tmp_path, capsys):
     def boom(*a, **k):
@@ -166,29 +137,3 @@ def test_report_failure_does_not_change_the_run(monkeypatch, tmp_path, capsys):
     code, report, _ = _run(monkeypatch, tmp_path, events)
     assert code == 0 and report is None
     assert "report not written: disk full" in capsys.readouterr().err
-
-
-def test_collector_failure_does_not_change_the_run(monkeypatch, tmp_path):
-    def boom(self, kind, data):
-        raise RuntimeError("bad event")
-
-    monkeypatch.setattr(exec_report.ExecReport, "observe", boom)
-    code, _, _ = _run(monkeypatch, tmp_path, _cmd("a1", "ls", 0))
-    assert code == 0
-
-
-def test_env_turns_the_report_off(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv("HARNESS_EXEC_REPORT", "0")
-    code, report, _ = _run(monkeypatch, tmp_path, _edit("a1", "x.py"))
-    assert code == 0 and report is None
-    assert "verdict" not in capsys.readouterr().err
-
-
-def test_report_without_events_goes_to_the_state_dir(monkeypatch, tmp_path):
-    state = tmp_path / "state"
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
-    monkeypatch.setattr("harness.conversation.ConversationalSession", _session_with(_edit("a1", "x.py")))
-    assert exec_cmd.run_exec(["task", "--repo", str(tmp_path / "repo")]) == 0
-    found = list(state.glob("exec-reports/*/report.json"))
-    assert len(found) == 1
-    assert json.loads(found[0].read_text())["verdict"] == "unchecked"

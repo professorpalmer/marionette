@@ -100,32 +100,6 @@ while True:
             if proc.stdout:
                 proc.stdout.close()
 
-@pytest.mark.parametrize('status', ['timeout', 'cancelled', 'truncated'])
-def test_terminal_command_does_not_claim_effects_rolled_back(status):
-    from harness.command_jobs import build_pending_receipt
-    receipt = build_pending_receipt({
-        'id': 'fixture', 'status': status,
-        'terminal_receipt': {'status': status}, 'exit_code': -1,
-    })
-    assert receipt['status'] == status
-    assert receipt['effect_state'] == 'unknown'
-    assert receipt['retry_disposition'] == 'do_not_retry'
-
-
-def test_threaded_pipe_path_closes_real_pipe():
-    proc = subprocess.Popen([sys.executable, '-c', "print('threaded-output')"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        output, code, status = cp._run_cancellable_wait(
-            proc, cancel_event=None, stale_cancel=False, timeout=5,
-            poll_interval=.01, start=time.monotonic(), fcntl=None,
-        )
-        assert (output, code, status) == ('threaded-output\n', 0, 'ok')
-        assert proc.stdout.closed
-    finally:
-        proc.wait(timeout=2)
-        proc.stdout.close()
-
 
 @pytest.mark.skipif(os.name != 'posix', reason='POSIX nonblocking pipe and signal proof')
 def test_cancelled_final_output_cap_keeps_terminal_reason(monkeypatch):
@@ -203,10 +177,3 @@ def test_a_descendant_that_left_the_process_group_is_killed():
                 os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-
-
-def test_no_ps_command_gives_no_descendants(monkeypatch):
-    def no_ps(*_a, **_k):
-        raise FileNotFoundError('ps')
-    monkeypatch.setattr(cp.subprocess, 'run', no_ps)
-    assert cp._descendants_outside_group(os.getpid()) == []

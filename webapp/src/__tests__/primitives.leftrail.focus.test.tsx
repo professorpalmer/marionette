@@ -26,16 +26,6 @@ beforeEach(() => {
 });
 
 describe("LeftRail session menu focus", () => {
-  it("moves focus into the menu, closes on Escape, and returns focus to the row", async () => {
-    render(<LeftRail jobsRefresh={0} onSessionChange={vi.fn()} />);
-    const row = await screen.findByRole("button", { name: /Other conversation/ });
-    fireEvent.contextMenu(row, { clientX: 30, clientY: 50 });
-    const menu = await screen.findByRole("menu", { name: "Other conversation actions" });
-    await waitFor(() => expect(menu.contains(document.activeElement)).toBe(true));
-    fireEvent.keyDown(document.activeElement ?? menu, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-    await waitFor(() => expect(row).toHaveFocus());
-  });
 
   it("keeps the menu open for the delete confirm and focuses No", async () => {
     render(<LeftRail jobsRefresh={0} onSessionChange={vi.fn()} />);

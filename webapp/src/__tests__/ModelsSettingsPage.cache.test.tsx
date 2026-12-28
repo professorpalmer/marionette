@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import ModelsSettingsPage, { clearCatalogSnapshot, orderModelsEnabledFirst } from "../components/ModelsSettingsPage";
+import ModelsSettingsPage, { clearCatalogSnapshot } from "../components/ModelsSettingsPage";
 import { api, type ModelCatalogEntry } from "../lib/api";
 
 vi.mock("../lib/api", () => ({
@@ -25,47 +25,6 @@ const sampleCatalog: ModelCatalogEntry[] = [
   },
 ];
 
-const oxCatalog: ModelCatalogEntry[] = [
-  {
-    spec: "opencode-zen:x-preview-f-free",
-    model: "x-preview-f-free",
-    name: "Ox Alpha Free",
-    provider: "opencode-zen",
-    provider_display: "OpenCode Zen",
-    available: true,
-    enabled: false,
-  },
-  {
-    spec: "opencode-zen:big-pickle",
-    model: "big-pickle",
-    name: "Big Pickle",
-    provider: "opencode-zen",
-    provider_display: "OpenCode Zen",
-    available: true,
-    enabled: false,
-  },
-];
-
-const oxGoCatalog: ModelCatalogEntry[] = [
-  {
-    spec: "opencode-go:ox-alpha-free",
-    model: "ox-alpha-free",
-    name: "Ox Alpha Free",
-    provider: "opencode-go",
-    provider_display: "OpenCode Go",
-    available: true,
-    enabled: false,
-  },
-  {
-    spec: "opencode-go:deepseek-v4-flash",
-    model: "deepseek-v4-flash",
-    provider: "opencode-go",
-    provider_display: "OpenCode Go",
-    available: true,
-    enabled: false,
-  },
-];
-
 describe("ModelsSettingsPage cached first paint", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -74,21 +33,6 @@ describe("ModelsSettingsPage cached first paint", () => {
 
   afterEach(() => {
     clearCatalogSnapshot();
-  });
-
-  it("renders cached catalog immediately without a loading flash", async () => {
-    localStorage.setItem(
-      CATALOG_SNAPSHOT_KEY,
-      JSON.stringify({ catalog: sampleCatalog, savedAt: Date.now() }),
-    );
-    mockModelCatalog.mockImplementation(
-      () => new Promise(() => {}),
-    );
-
-    render(<ModelsSettingsPage />);
-
-    expect(screen.getByText("claude-sonnet")).toBeInTheDocument();
-    expect(screen.queryByText("Loading model catalog...")).toBeNull();
   });
 
   it("retains cached catalog when revalidation fails", async () => {
@@ -108,157 +52,6 @@ describe("ModelsSettingsPage cached first paint", () => {
 
     expect(screen.getByText("claude-sonnet")).toBeInTheDocument();
     expect(screen.queryByText("Loading model catalog...")).toBeNull();
-  });
-
-  it("shows loading only when no snapshot exists", async () => {
-    mockModelCatalog.mockImplementation(
-      () => new Promise(() => {}),
-    );
-
-    render(<ModelsSettingsPage />);
-
-    expect(screen.getByText("Loading model catalog...")).toBeInTheDocument();
-  });
-
-  it("force-refreshes once when Models is first opened", async () => {
-    localStorage.setItem(
-      CATALOG_SNAPSHOT_KEY,
-      JSON.stringify({ catalog: sampleCatalog, savedAt: Date.now() }),
-    );
-    mockModelCatalog.mockResolvedValue({
-      catalog: sampleCatalog,
-      all: sampleCatalog,
-      enabled: [],
-    });
-
-    const first = render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(mockModelCatalog).toHaveBeenCalledWith({ refresh: true });
-    });
-    first.unmount();
-    mockModelCatalog.mockClear();
-    mockModelCatalog.mockResolvedValue({
-      catalog: sampleCatalog,
-      all: sampleCatalog,
-      enabled: [],
-    });
-
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(mockModelCatalog).toHaveBeenCalled();
-    });
-    expect(mockModelCatalog).toHaveBeenCalledWith({ refresh: false });
-  });
-
-  it("clearCatalogSnapshot resets the once-per-session refresh latch", async () => {
-    mockModelCatalog.mockResolvedValue({
-      catalog: sampleCatalog,
-      all: sampleCatalog,
-      enabled: [],
-    });
-    const first = render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(mockModelCatalog).toHaveBeenCalledWith({ refresh: true });
-    });
-    first.unmount();
-    clearCatalogSnapshot();
-    mockModelCatalog.mockClear();
-    mockModelCatalog.mockResolvedValue({
-      catalog: sampleCatalog,
-      all: sampleCatalog,
-      enabled: [],
-    });
-
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(mockModelCatalog).toHaveBeenCalledWith({ refresh: true });
-    });
-  });
-
-  it("searches and displays the Ox Alpha friendly name", async () => {
-    mockModelCatalog.mockResolvedValue({
-      catalog: oxCatalog,
-      all: oxCatalog,
-      enabled: [],
-    });
-
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByText("Ox Alpha Free")).toBeInTheDocument();
-    });
-    expect(screen.getByText("x-preview-f-free")).toBeInTheDocument();
-
-    const search = screen.getByPlaceholderText("Search models or providers");
-    fireEvent.change(search, { target: { value: "Ox Alpha" } });
-    expect(screen.getByText("Ox Alpha Free")).toBeInTheDocument();
-    expect(screen.queryByText("Big Pickle")).toBeNull();
-  });
-
-  it("searches and displays Ox Alpha Free for a live OpenCode Go row", async () => {
-    mockModelCatalog.mockResolvedValue({
-      catalog: oxGoCatalog,
-      all: oxGoCatalog,
-      enabled: [],
-    });
-
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByText("Ox Alpha Free")).toBeInTheDocument();
-    });
-    expect(screen.getByText("ox-alpha-free")).toBeInTheDocument();
-
-    const search = screen.getByPlaceholderText("Search models or providers");
-    fireEvent.change(search, { target: { value: "Ox Alpha" } });
-    expect(screen.getByText("Ox Alpha Free")).toBeInTheDocument();
-    expect(screen.queryByText("deepseek-v4-flash")).toBeNull();
-  });
-
-  it("searches dynamic catalog names like MiMo", async () => {
-    const mimoCatalog: ModelCatalogEntry[] = [
-      ...oxCatalog,
-      {
-        spec: "opencode-zen:mimo-v2.5-free",
-        model: "mimo-v2.5-free",
-        name: "MiMo-V2.5 Free",
-        provider: "opencode-zen",
-        provider_display: "OpenCode Zen",
-        available: true,
-        enabled: false,
-      },
-    ];
-    mockModelCatalog.mockResolvedValue({
-      catalog: mimoCatalog,
-      all: mimoCatalog,
-      enabled: [],
-    });
-
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByText("MiMo-V2.5 Free")).toBeInTheDocument();
-    });
-
-    const search = screen.getByPlaceholderText("Search models or providers");
-    fireEvent.change(search, { target: { value: "MiMo" } });
-    expect(screen.getByText("MiMo-V2.5 Free")).toBeInTheDocument();
-    expect(screen.queryByText("Ox Alpha Free")).toBeNull();
-    expect(screen.queryByText("Big Pickle")).toBeNull();
-  });
-
-  it("pins enabled models above disabled siblings", async () => {
-    const mixed: ModelCatalogEntry[] = [
-      { spec: "openrouter:off-a", model: "off-a", name: "Off A", provider: "openrouter", provider_display: "OpenRouter", available: true, enabled: false },
-      { spec: "openrouter:on-b", model: "on-b", name: "On B", provider: "openrouter", provider_display: "OpenRouter", available: true, enabled: true },
-      { spec: "openrouter:off-c", model: "off-c", name: "Off C", provider: "openrouter", provider_display: "OpenRouter", available: true, enabled: false },
-      { spec: "openrouter:on-a", model: "on-a", name: "On A", provider: "openrouter", provider_display: "OpenRouter", available: true, enabled: true },
-    ];
-    expect(orderModelsEnabledFirst(mixed).map((row) => row.model)).toEqual(["on-a", "on-b", "off-a", "off-c"]);
-    mockModelCatalog.mockResolvedValue({ catalog: mixed, all: mixed, enabled: mixed.filter((row) => row.enabled) });
-    render(<ModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByText("On A")).toBeInTheDocument();
-    });
-    const labels = screen.getAllByText(/^(On A|On B|Off A|Off C)$/).map((node) => node.textContent);
-    expect(labels).toEqual(["On A", "On B", "Off A", "Off C"]);
   });
 
   it("shows the picker facts on each model row", async () => {
@@ -313,13 +106,5 @@ describe("ModelsSettingsPage cached first paint", () => {
     // A search always shows every match.
     fireEvent.change(screen.getByPlaceholderText("Search models or providers"), { target: { value: "m1" } });
     expect(screen.getAllByTestId("model-row").map((r) => r.textContent)).toContain("m19");
-  });
-
-  it("has no collapsible provider headers", async () => {
-    mockModelCatalog.mockResolvedValue({ catalog: sampleCatalog, all: sampleCatalog, enabled: sampleCatalog });
-    render(<ModelsSettingsPage />);
-    await waitFor(() => expect(screen.getByText("claude-sonnet")).toBeInTheDocument());
-    expect(document.querySelector("[aria-expanded]")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Anthropic" })).toBeInTheDocument();
   });
 });

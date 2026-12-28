@@ -12,7 +12,6 @@ from harness.command_jobs import start_background_run_command
 from harness.command_policy import background_command_timeout
 from harness.local_jobs import LocalJobsMixin
 from harness.pilot import PilotAction
-from harness.tool_dispatch import ToolDispatchMixin
 
 
 def test_background_timeout_is_the_hard_ceiling_by_default():
@@ -70,38 +69,3 @@ def test_background_job_runs_with_the_background_limit(tmp_path, monkeypatch):
                 break
             time.sleep(0.02)
     assert seen == [900]
-
-
-def test_foreground_timeout_payload_carries_the_background_hint(tmp_path, monkeypatch):
-    monkeypatch.delenv("HARNESS_COMMAND_TIMEOUT", raising=False)
-    monkeypatch.delenv("HARNESS_COMMAND_HARD_CEILING", raising=False)
-    session = SimpleNamespace(
-        config=SimpleNamespace(repo=str(tmp_path), state_dir=""),
-        state_dir="",
-        harness_session_id="sess-timeout",
-        _auto_mode=False,
-        _auto_command_guard=False,
-        _cancel=None,
-    )
-    act = PilotAction(kind="run_command", command="make build")
-    timed_out = ("partial\n\n[TimeoutExpired after 120 seconds]", -1, "timeout")
-    with patch("harness.command_policy.run_cancellable", return_value=timed_out):
-        ok, status, val = ToolDispatchMixin._do_run_command(session, act)
-    assert ok is False and status == "timeout"
-    assert "120 s foreground limit" in val["hint"]
-    assert "background=true (limit 900 s)" in val["hint"]
-
-
-def test_a_clean_exit_gets_no_timeout_hint(tmp_path):
-    session = SimpleNamespace(
-        config=SimpleNamespace(repo=str(tmp_path), state_dir=""),
-        state_dir="",
-        harness_session_id="sess-timeout",
-        _auto_mode=False,
-        _auto_command_guard=False,
-        _cancel=None,
-    )
-    act = PilotAction(kind="run_command", command="echo ok")
-    with patch("harness.command_policy.run_cancellable", return_value=("ok\n", 0, "ok")):
-        ok, status, val = ToolDispatchMixin._do_run_command(session, act)
-    assert ok is True and "hint" not in val

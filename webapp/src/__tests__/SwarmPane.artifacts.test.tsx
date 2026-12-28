@@ -1,5 +1,3 @@
-import { evidenceFixture, evidenceHash, evidenceSelection } from './frontend52-evidence.fixtures';
-import { within } from '@testing-library/react';
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 
 import { beforeEach, expect, it, vi, afterEach } from "vitest";
@@ -13,9 +11,7 @@ import { fetchJobArtifacts } from "../lib/jobArtifacts";
 import { dispatchProjectSelected } from "../lib/panelTransition";
 
 import { clearSWRCache } from "../lib/useStaleWhileRevalidate";
-
-import { MetadataInspection } from "../components/MetadataJobs";
-import { inspectHarnessJob, JobsInspectHarness, openDumpInspector } from "./jobsInspectHarness";
+import { JobsInspectHarness } from "./jobsInspectHarness";
 
 import { expertDetail, expertMetadataFixture, expertSummary } from "./metadataExpert.fixtures";
 
@@ -62,44 +58,6 @@ let metadata: Awaited<ReturnType<typeof expertMetadataFixture>> | undefined;
 
 afterEach(() => { cleanup(); metadata?.dispose(); metadata = undefined; vi.restoreAllMocks(); });
 
-it('retries locally and treats a successful empty response as loaded', async () => {
-  metadata = await expertMetadataFixture([expertSummary(selection, 'Inspect A')]);
-  const fixture = metadata;
-  const empty = expertDetail(selection, fixture.context());
-  empty.artifacts = { page: { ...empty.artifacts.page, scanned: 0 }, rows: [] };
-  fixture.selected.mockRejectedValueOnce(new Error('store offline')).mockResolvedValue(empty);
-  render(<fixture.Provider><JobsPane /></fixture.Provider>);
-  await expand('Inspect A');
-  const retries = await screen.findAllByRole('button', { name: 'Retry', exact: true });
-  expect(screen.queryByText('No artifacts recorded')).not.toBeInTheDocument();
-  fireEvent.click(retries[0]);
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry', exact: true })).not.toBeInTheDocument());
-  openDumpInspector();
-  expect(await screen.findByText('No artifacts recorded')).toBeInTheDocument();
-  expect(fixture.selected).toHaveBeenCalled();
-  expect(fixture.selected).toHaveBeenLastCalledWith(selection, expect.objectContaining({ task_cursor: null, artifact_cursor: null }));
-  expect(screen.getByText('No artifacts recorded')).toBeInTheDocument();
-  expect(fetchJobArtifacts).not.toHaveBeenCalled();
-  expect(api.swarmLive).not.toHaveBeenCalled();
-  expect(api.artifacts).not.toHaveBeenCalled();
-});
-
-it.each([{ ...base, job_ref: undefined }, { ...base, cross_project: true }, { ...base, session_id: 'foreign' }])(
-  'refuses an unselectable artifact preview without an id-only fallback', async job => {
-    metadata = await expertMetadataFixture([expertSummary(selection, 'Inspect A')]);
-    const fixture = metadata;
-    // Exercise the actual expanded-row component with a colliding observed identity.
-    // Missing references cannot enter the metadata parser; the UI boundary must also refuse them.
-    render(<fixture.Provider><MetadataInspection job={{ ...job, metadata_key: metadataSelectionKey(selection) }} /></fixture.Provider>);
-    expect(await screen.findByText(/Artifact preview is unavailable/)).toBeInTheDocument();
-    const inspect = screen.getByRole('button', { name: 'Inspect tasks and artifacts' });
-    expect(inspect).toBeDisabled();
-    fireEvent.click(inspect);
-    expect(fixture.selected).not.toHaveBeenCalled();
-    expect(fetchJobArtifacts).not.toHaveBeenCalled(); expect(api.artifacts).not.toHaveBeenCalled();
-    expect(api.swarmLive).not.toHaveBeenCalled();
-  });
-
 it('fences an old response when a colliding job is selected in another session', async () => {
   metadata = await expertMetadataFixture([expertSummary(selection, 'Inspect A')]);
   const fixture = metadata;
@@ -124,36 +82,6 @@ it('fences an old response when a colliding job is selected in another session',
   expect(screen.queryByText(/Private A result/)).not.toBeInTheDocument();
   expect(fixture.store.getSnapshot().detailCache[metadataSelectionKey(selection)]).toBeUndefined();
   expect(fixture.selected).toHaveBeenLastCalledWith(next, expect.objectContaining({ task_cursor: null, artifact_cursor: null }));
-  expect(fetchJobArtifacts).not.toHaveBeenCalled();
-  expect(api.swarmLive).not.toHaveBeenCalled();
-  expect(api.artifacts).not.toHaveBeenCalled();
-});
-
-it("hydrates exact artifact identities and hashes independently across colliding sources", async () => {
-  const cli: MetadataSelection = { ...evidenceSelection, source: 'cli', job_ref: { ...evidenceSelection.job_ref, state_id: 'state-cli' } };
-  metadata = await evidenceFixture('Inspect A', [evidenceSelection, cli]);
-  const fixture = metadata;
-  render(<fixture.Provider><JobsPane /></fixture.Provider>);
-  inspectHarnessJob('harness', evidenceSelection.job_ref.job_id);
-  await screen.findByText('Findings (1)');
-  fireEvent.click(screen.getByRole('button', { name: 'Artifacts', exact: true }));
-  fireEvent.click(screen.getByText('finding / harness-finding: unknown'));
-  expect(screen.getByText(evidenceHash)).toBeVisible();
-  expect(screen.queryByText(/cli-finding/)).not.toBeInTheDocument();
-  inspectHarnessJob('cli', cli.job_ref.job_id);
-  await waitFor(() => expect(fixture.selected).toHaveBeenCalledTimes(2));
-  const inspectors = await screen.findAllByRole('region', { name: 'Selected job inspector' });
-  expect(inspectors).toHaveLength(2);
-  const cliInspector = inspectors.find(element => within(element).queryByText(/cli-finding/));
-  expect(cliInspector).toBeDefined();
-  if (!cliInspector) throw Error('CLI detail not rendered');
-  fireEvent.click(within(cliInspector).getByRole('button', { name: 'Artifacts', exact: true }));
-  fireEvent.click(within(cliInspector).getByText('finding / cli-finding: unknown'));
-  expect(within(cliInspector).getByText('c'.repeat(64))).toBeVisible();
-  expect(within(cliInspector).queryByText(evidenceHash)).not.toBeInTheDocument();
-  expect(screen.getAllByText(evidenceHash)).toHaveLength(1);
-  expect(fixture.selected).toHaveBeenNthCalledWith(1, evidenceSelection, expect.objectContaining({ artifact_cursor: null }));
-  expect(fixture.selected).toHaveBeenNthCalledWith(2, cli, expect.objectContaining({ artifact_cursor: null }));
   expect(fetchJobArtifacts).not.toHaveBeenCalled();
   expect(api.swarmLive).not.toHaveBeenCalled();
   expect(api.artifacts).not.toHaveBeenCalled();

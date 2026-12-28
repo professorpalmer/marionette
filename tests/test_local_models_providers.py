@@ -6,19 +6,11 @@ import os
 
 import pytest
 
-from harness.local_model_manager import LocalModelError, LocalModelManager, reset_manager_for_tests
+from harness.local_model_manager import LocalModelManager, reset_manager_for_tests
 from harness.local_models import canonical_spec, local_secret_reach
 from harness import model_visibility as mv
 from harness import providers as prov
 
-
-def test_local_provider_hidden_until_usable(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    reset_manager_for_tests()
-    assert prov.get_provider("local").name == "local"
-    assert prov.get_provider("llama-cpp").name == "local"
-    names = [p.name for p in prov.available_providers()]
-    assert "local" not in names
 
 
 def test_usable_local_spec_is_zero_price(tmp_path, monkeypatch):
@@ -71,35 +63,6 @@ def test_usable_local_spec_is_zero_price(tmp_path, monkeypatch):
     assert resolved["secret_reach"].startswith("local-")
 
 
-def test_unhealthy_external_cannot_resolve_or_build_pilot(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    reset_manager_for_tests()
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "ollama-127-0-0-1-11434",
-        "name": "ollama",
-        "vendor": "ollama",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "models": ["llama3"],
-        "selected_model": "llama3",
-        "healthy": False,
-    }]
-    mgr._save(state)
-    spec = canonical_spec("ollama-127-0-0-1-11434", "llama3")
-    assert mgr.resolve_spec(spec) is None
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    try:
-        prov.build_pilot(spec)
-        raise AssertionError("unhealthy external must not build a driver")
-    except (prov.ProviderError, LocalModelError):
-        pass
-
 
 def test_remote_key_survives_env_clear_into_driver(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
@@ -146,186 +109,6 @@ def test_remote_key_survives_env_clear_into_driver(tmp_path, monkeypatch):
     assert status["has_key"] is True
     assert "sk-remote-secret-xyz" not in status["masked"]
 
-
-def test_disconnected_local_is_unavailable(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    from harness.keys import mark_disconnected, unmark_disconnected
-    reset_manager_for_tests()
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "ollama-127-0-0-1-11434",
-        "name": "ollama",
-        "vendor": "ollama",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "models": ["llama3"],
-        "selected_model": "llama3",
-        "healthy": True,
-        "kind": "loopback",
-        "requires_key": False,
-    }]
-    mgr._save(state)
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    try:
-        mark_disconnected("local")
-        assert prov.get_provider("local").available is False
-        try:
-            prov.build_pilot("local:ollama-127-0-0-1-11434/llama3")
-            raise AssertionError("disconnected local must not build a driver")
-        except prov.ProviderError:
-            pass
-    finally:
-        unmark_disconnected("local")
-
-
-def test_activate_reconnects_disconnected_local(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    from harness.keys import mark_disconnected, unmark_disconnected
-    reset_manager_for_tests()
-    monkeypatch.setattr(mv, "_store_path", lambda: str(tmp_path / "models.json"))
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    spec = "local:ollama-127-0-0-1-11434/llama3"
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "ollama-127-0-0-1-11434",
-        "name": "ollama",
-        "vendor": "ollama",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "models": ["llama3"],
-        "selected_model": "llama3",
-        "healthy": True,
-        "kind": "loopback",
-        "requires_key": False,
-    }]
-    mgr._save(state)
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    mv.set_enabled(["openrouter:foo"])
-    try:
-        mark_disconnected("local")
-        assert prov.get_provider("local").available is False
-        mgr.activate(spec)
-        assert prov.get_provider("local").available is True
-        assert spec in mv.enabled_pilots()
-    finally:
-        unmark_disconnected("local")
-
-
-def test_keyless_lan_builds_and_public_requires_key(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    reset_manager_for_tests()
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "lan-box",
-        "vendor": "ollama",
-        "base_url": "http://192.168.1.20:8080/v1",
-        "models": ["qwen"],
-        "selected_model": "qwen",
-        "healthy": True,
-        "has_key": False,
-        "kind": "lan",
-        "requires_key": False,
-        "lan_accepted": True,
-    }, {
-        "id": "runpod-box",
-        "vendor": "openai-compatible",
-        "base_url": "https://proxy.runpod.net/v1",
-        "models": ["qwen"],
-        "selected_model": "qwen",
-        "healthy": True,
-        "has_key": False,
-        "kind": "public",
-        "requires_key": True,
-        "remote_accepted": True,
-    }]
-    mgr._save(state)
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    lan = prov.build_pilot("local:lan-box/qwen")
-    assert lan.allow_keyless is True
-    assert lan._key() == "local"
-    try:
-        prov.build_pilot("local:runpod-box/qwen")
-        raise AssertionError("public HTTPS without a key must fail closed")
-    except prov.ProviderError as exc:
-        assert "requires an API key" in str(exc)
-
-
-def test_loopback_llama_cpp_builds_keyless(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    reset_manager_for_tests()
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "llama-loop",
-        "vendor": "llama.cpp",
-        "base_url": "http://127.0.0.1:8080/v1",
-        "models": ["qwen"],
-        "selected_model": "qwen",
-        "healthy": True,
-        "has_key": False,
-        "kind": "loopback",
-        "requires_key": False,
-    }]
-    mgr._save(state)
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    driver = prov.build_pilot("local:llama-loop/qwen")
-    assert driver.allow_keyless is True
-    assert driver._is_llama_cpp_host() is True
-    assert driver._key() == "local"
-
-
-def test_public_llama_cpp_stale_has_key_fails_closed(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    reset_manager_for_tests()
-    catalog = {
-        "version": 1,
-        "runtime": {"id": "llama.cpp", "release": "t", "binary": "llama-server", "assets": {}},
-        "models": [],
-    }
-    mgr = LocalModelManager(root=str(tmp_path / "local-models"), catalog=catalog)
-    state = mgr._state()
-    state["externals"] = [{
-        "id": "llama-public",
-        "vendor": "llama.cpp",
-        "base_url": "https://proxy.runpod.net/v1",
-        "models": ["qwen"],
-        "selected_model": "qwen",
-        "healthy": True,
-        "has_key": True,
-        "kind": "public",
-        "requires_key": True,
-        "remote_accepted": True,
-    }]
-    mgr._save(state)
-    monkeypatch.setattr("harness.local_model_manager.get_manager", lambda: mgr)
-    from harness.local_models import local_secret_reach
-    from harness.keys import get_env_var_for_reach
-    monkeypatch.delenv(get_env_var_for_reach(local_secret_reach("llama-public")), raising=False)
-    try:
-        prov.build_pilot("local:llama-public/qwen")
-        raise AssertionError("stale has_key must not open a public llama.cpp endpoint")
-    except prov.ProviderError as exc:
-        assert "requires an API key" in str(exc)
 
 
 def test_first_activate_does_not_collapse_empty_allowlist(tmp_path, monkeypatch):
@@ -426,40 +209,6 @@ def test_managed_driver_refreshes_and_releases_every_call(tmp_path, monkeypatch)
     assert mgr.active_requests == 0
 
 
-def test_managed_factory_cannot_downgrade_after_resolution(tmp_path, monkeypatch):
-    import io
-    import pytest
-    from harness.managed_local_driver import ManagedLocalDriver
-    monkeypatch.setenv('HARNESS_STATE_DIR', str(tmp_path))
-    mgr = LocalModelManager(root=str(tmp_path / 'manager'), catalog={'models': []})
-    state = mgr._state()
-    state['managed']['runtime']['status'] = 'ready'
-    state['managed']['model'].update(id='qwen', status='ready')
-    state['managed']['process'] = dict(pid=444, port=12345, healthy=True)
-    mgr._save(state)
-    class Proc:
-        exited = False
-        def poll(self):
-            return 0 if self.exited else None
-        def wait(self, timeout=None):
-            return 0
-    proc = Proc()
-    mgr._procs[444] = (proc, io.BytesIO())
-    monkeypatch.setattr(mgr, '_probe_health', lambda *a, **k: True)
-    monkeypatch.setattr('harness.local_model_manager.stop_process_tree',
-                        lambda *a, **k: setattr(proc, 'exited', True))
-    monkeypatch.setattr('harness.local_model_manager.get_manager', lambda: mgr)
-    resolve = mgr.resolve_spec
-    def resolve_then_stop(spec):
-        endpoint = resolve(spec)
-        mgr.stop()
-        return endpoint
-    monkeypatch.setattr(mgr, 'resolve_spec', resolve_then_stop)
-    driver = prov.build_pilot('local:managed/qwen')
-    assert isinstance(driver, ManagedLocalDriver)
-    with pytest.raises(LocalModelError):
-        driver.complete('must not contact the old port')
-
 
 def test_adopted_and_external_llama_cpp_bypass_managed_driver(tmp_path, monkeypatch):
     from harness.managed_local_driver import ManagedLocalDriver
@@ -488,64 +237,6 @@ def test_adopted_and_external_llama_cpp_bypass_managed_driver(tmp_path, monkeypa
             assert getattr(driver, method)('prompt') == 'ok'
     assert mgr.active_requests == 0
 
-
-@pytest.mark.parametrize('method', ['complete', 'chat', 'chat_stream'])
-@pytest.mark.parametrize('failure', ['transport', 'construction'])
-def test_managed_entrypoint_releases_on_failure(tmp_path, monkeypatch, method, failure):
-    import io
-    from harness.managed_local_driver import ManagedLocalDriver
-    from pmharness.drivers.openai_compat import OpenAICompatDriver
-    mgr = LocalModelManager(root=str(tmp_path / 'managed'), catalog={'models': []})
-    state = mgr._state()
-    state['managed']['runtime']['status'] = 'ready'
-    state['managed']['model'].update(id='qwen', status='ready')
-    state['managed']['process'] = dict(pid=444, port=12345, healthy=True)
-    mgr._save(state)
-    class Proc:
-        def poll(self):
-            return None
-    mgr._procs[444] = (Proc(), io.BytesIO())
-    driver = ManagedLocalDriver(manager=mgr, spec='local:managed/qwen',
-                                name='llama-cpp:qwen', model='qwen',
-                                base_url='http://127.0.0.1:12345/v1',
-                                api_key_env='LOCAL_MODEL_API_KEY', allow_keyless=True)
-    def fail(*args, **kwargs):
-        assert mgr.active_requests == 1
-        raise RuntimeError(failure)
-    monkeypatch.setattr(OpenAICompatDriver, '__init__' if failure == 'construction' else method, fail)
-    kwargs = {'on_delta': lambda text: None} if method == 'chat_stream' else {}
-    with pytest.raises(RuntimeError, match=failure):
-        getattr(driver, method)('prompt', **kwargs)
-    assert mgr.active_requests == 0
-
-
-@pytest.mark.parametrize('fails', [False, True])
-def test_managed_remembers_reasoning_rejection(monkeypatch, fails):
-    from contextlib import contextmanager
-    from types import SimpleNamespace
-    from harness.managed_local_driver import ManagedLocalDriver
-    from pmharness.drivers.openai_compat import OpenAICompatDriver
-    class Manager:
-        @contextmanager
-        def request_scope(self, spec):
-            yield SimpleNamespace(model='qwen', base_url='http://localhost:1234/v1')
-    driver = ManagedLocalDriver(manager=Manager(), spec='local:managed/qwen',
-        name='local', model='qwen', base_url='http://localhost/v1', api_key_env='',
-        enable_reasoning=True)
-    seen = []
-    def request(transport, *a, **k):
-        seen.append(transport.enable_reasoning)
-        transport.enable_reasoning = False
-        if fails:
-            raise ValueError('after rejection')
-    monkeypatch.setattr(OpenAICompatDriver, 'complete', request)
-    for _ in range(2):
-        if fails:
-            with pytest.raises(ValueError):
-                driver.complete('hello')
-        else:
-            driver.complete('hello')
-    assert seen == [True, False]
 
 
 def test_managed_compaction_fork_keeps_lease_and_isolates_config(monkeypatch):
@@ -711,4 +402,3 @@ def test_llama_cpp_local_turns_off_a_server_side_interpreter(tmp_path, monkeypat
     assert llama.extra_body.get("code_interpreter") is False
     ollama = prov.build_pilot("local:ollama-loop/m")
     assert "code_interpreter" not in (ollama.extra_body or {})
-

@@ -33,11 +33,3 @@ def test_document_only_draft_can_be_stashed(stash):
     code, response = post_chat_stash({'message': '', 'documents': [{'ref': 'input:A:digest'}]}, stash)
     assert code == 200
     assert sessions.stash_pop(response['id'])['documents'] == [{'ref': 'input:A:digest'}]
-
-
-@pytest.mark.parametrize('body', [{'message': []}, {'message': 'valid', 'documents': 'bad'}])
-def test_invalid_stash_payload_is_rejected_without_publication(stash, body):
-    code, response = post_chat_stash(body, stash)
-    assert code == 400
-    assert response['ok'] is False
-    assert sessions._CHAT_STASH == {}

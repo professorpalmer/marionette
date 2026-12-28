@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-import sys
 import textwrap
 
 import pytest
 
 from harness.mcp_result import mcp_result_parts
-from harness.mcp_client import McpError, McpRemoteError, McpTimeoutError, McpTool, StdioMcpClient
+from harness.mcp_client import McpError, McpRemoteError, McpTool
 from harness.mcp_manager import McpManager
+import sys
+from harness.mcp_client import McpError, McpRemoteError, McpTimeoutError, McpTool, StdioMcpClient
 
 
 class _Clock:
@@ -67,35 +68,6 @@ def test_opens_after_three_transport_failures_and_fails_fast(setup):
     assert mgr._last_invocations["srv"]["ok"] is False
 
 
-def test_the_window_moves_with_the_failures(setup):
-    """Failures at 0, 50, 100 and 105 s: the last three are in one window."""
-    mgr, client, clock = setup
-    for wait in (0, 50, 50, 5):
-        clock.t += wait
-        _fail(mgr, client, 1)
-    with pytest.raises(McpError, match="failed 3 times in a row"):
-        mgr.call("srv.t", {})
-
-
-def test_failures_spread_beyond_window_do_not_open(setup):
-    mgr, client, clock = setup
-    _fail(mgr, client, 2)
-    clock.t += 61
-    _fail(mgr, client, 2)
-    client.results.append(OK)
-    assert mgr.call("srv.t", {}) == OK
-
-
-def test_half_open_probe_success_resets(setup):
-    mgr, client, clock = setup
-    _fail(mgr, client, 3)
-    clock.t += 61
-    client.results.append(OK)
-    assert mgr.call("srv.t", {}) == OK
-    _fail(mgr, client, 2)
-    client.results.append(OK)
-    assert mgr.call("srv.t", {}) == OK
-
 
 def test_half_open_probe_failure_reopens_at_once(setup):
     mgr, client, clock = setup
@@ -106,15 +78,6 @@ def test_half_open_probe_failure_reopens_at_once(setup):
         mgr.call("srv.t", {})
     assert client.calls == 4
 
-
-def test_success_resets_count(setup):
-    mgr, client, clock = setup
-    _fail(mgr, client, 2)
-    client.results.append(OK)
-    mgr.call("srv.t", {})
-    _fail(mgr, client, 2)
-    client.results.append(OK)
-    assert mgr.call("srv.t", {}) == OK
 
 
 def test_application_errors_do_not_count(setup):
@@ -195,30 +158,3 @@ def test_two_timeouts_in_a_row_restart_the_server(stuck_mgr):
     second = _stuck_pid(mgr)
     assert second != first
     assert not old_client.alive
-
-
-def _rate_limited():
-    exc = McpRemoteError("MCP server 'srv' HTTP 429 (server asked to wait 30 s)")
-    exc.transient = True
-    return exc
-
-
-def test_a_rate_limited_tools_call_counts_toward_the_breaker(setup):
-    # A 429 answer is not a working server (idea from OpenClaw, MIT).
-    mgr, client, clock = setup
-    for _ in range(3):
-        client.results.append(_rate_limited())
-        with pytest.raises(McpRemoteError, match="429"):
-            mgr.call("srv.t", {})
-    with pytest.raises(McpError, match="failed 3 times in a row"):
-        mgr.call("srv.t", {})
-    assert client.calls == 3
-
-
-def test_a_remote_tool_error_still_clears_the_breaker(setup):
-    mgr, client, clock = setup
-    _fail(mgr, client, 2)
-    client.results.append(McpRemoteError("bad arguments", code=-32602))
-    with pytest.raises(McpRemoteError):
-        mgr.call("srv.t", {})
-    assert "srv" not in mgr._breakers

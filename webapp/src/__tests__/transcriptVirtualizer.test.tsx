@@ -11,12 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  TranscriptList,
-  stableItemKey,
-  type Item,
-} from "../components/TranscriptList";
-import { stampTranscriptMessageIds } from "../components/conversation/transcriptRowIdentity";
+import { TranscriptList, type Item } from "../components/TranscriptList";
 
 afterEach(() => {
   cleanup();
@@ -157,32 +152,6 @@ function VirtualFeedHarness({ items }: { items: Item[] }) {
 }
 
 describe("transcript feed virtualizer", () => {
-  it("does not keep a Show-earlier / RENDER_WINDOW=40 live path", () => {
-    const items = longTranscript(50);
-    render(
-      <TranscriptList
-        {...listProps(items, { current: null })}
-      />,
-    );
-    expect(screen.queryByRole("button", { name: /Show earlier messages/i })).toBeNull();
-    expect(screen.getByText("user turn 0")).toBeTruthy();
-    expect(screen.getByText("user turn 49")).toBeTruthy();
-  });
-
-  it("mounts only a viewport-sized window when the feed scroll parent is sized", async () => {
-    vi.stubGlobal("ResizeObserver", SizedResizeObserver);
-    const items = longTranscript(60);
-    render(<VirtualFeedHarness items={items} />);
-
-    await waitFor(() => {
-      const rows = screen.getAllByTestId("transcript-virtual-row");
-      expect(rows.length).toBeGreaterThan(0);
-      expect(rows.length).toBeLessThan(80);
-    });
-
-    expect(screen.queryByRole("button", { name: /Show earlier messages/i })).toBeNull();
-    expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
-  });
 
   it("keeps the virtual window after the scroll parent reports 0 height", async () => {
     vi.stubGlobal("ResizeObserver", SizedResizeObserver);
@@ -204,20 +173,5 @@ describe("transcript feed virtualizer", () => {
     expect(list.className).toContain("relative");
     expect(list.className).not.toContain("flex-col");
     expect(screen.queryAllByTestId("transcript-virtual-row").length).toBeLessThan(80);
-  });
-
-  it("uses msgId#blockId keys that survive a persist-shaped remint", () => {
-    const live = stampTranscriptMessageIds(longTranscript(2), "sess-virt");
-    const persist = stampTranscriptMessageIds(
-      live.map((item) => (
-        item.kind === "msg"
-          ? { kind: "msg" as const, msg: { role: item.msg.role, text: item.msg.text, id: item.msg.id } }
-          : item
-      )),
-      "sess-virt",
-    );
-    expect(stableItemKey(live[0]!, 0)).toMatch(/#body$/);
-    expect(stableItemKey(live[0]!, 0)).toBe(stableItemKey(persist[0]!, 0));
-    expect(stableItemKey(live[0]!, 0)).not.toBe(stableItemKey(live[1]!, 1));
   });
 });

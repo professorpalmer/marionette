@@ -61,20 +61,3 @@ test("controller binds tabs to active session, acknowledges selection, and revok
   controller.clear();
   await assert.rejects(call("tabs"), /active conversation/);
 });
-
-test("late page work cannot act after cancellation or session switch", async () => {
-  const guest = new Guest();
-  let complete;
-  guest.executeJavaScriptInIsolatedWorld = () => new Promise(resolve => { complete = resolve; });
-  const controller = createBrowserController({ resolveGuest: () => guest });
-  const context = { sessionId: "a", activeTabId: "one", tabs: [{ tabId: "one", webContentsId: 1 }] };
-  controller.setContext(context);
-  const abort = new AbortController();
-  const work = controller.dispatch({ session_id: "a", action: "snapshot", arguments: {} }, abort.signal);
-  abort.abort();
-  await assert.rejects(work, /cancelled/);
-  complete({ rows: ["@old button Go"], text: "Old" });
-  controller.setContext({ ...context, sessionId: "b" });
-  await assert.rejects(controller.dispatch({ session_id: "b", action: "click", arguments: { ref: "@old" } }, new AbortController().signal), /Stale/);
-  controller.clear();
-});

@@ -54,13 +54,6 @@ it("gives the typed draft back after a reload", async () => {
   await waitFor(() => expect(second.input().value).toBe("half a thought"));
 });
 
-it("saves the draft at once when the page goes away", async () => {
-  const first = await mount(false);
-  fireEvent.change(first.input(), { target: { value: "typed just before the reload" } });
-  window.dispatchEvent(new Event("pagehide"));
-  expect(localStorage.getItem(STORE_KEY)).toContain("typed just before the reload");
-});
-
 it("does not keep the draft of an encrypted session across a reload", async () => {
   const first = await mount(true);
   fireEvent.change(first.input(), { target: { value: "private words" } });

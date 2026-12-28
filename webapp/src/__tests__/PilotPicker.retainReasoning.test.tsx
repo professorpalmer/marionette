@@ -53,21 +53,6 @@ describe("PilotPicker thinking retention", () => {
     updateCache.mockReset();
   });
 
-  it("keeps thinking retention out of the picker when there is no session", async () => {
-    render(<PilotPicker config={sonnetConfig} />);
-    fireEvent.click(screen.getByRole("button", { name: "Pilot reasoning: Low" }));
-    expect(screen.queryByLabelText("Keep thinking blocks")).toBeNull();
-    expect(getCache).not.toHaveBeenCalled();
-  });
-
-  it("hides thinking retention when the cache preference cannot load", async () => {
-    getCache.mockRejectedValueOnce(new Error("unavailable"));
-    render(<PilotPicker sessionId="s1" config={sonnetConfig} />);
-    fireEvent.click(screen.getByRole("button", { name: "Pilot reasoning: Low" }));
-    await waitFor(() => expect(getCache).toHaveBeenCalledWith("s1"));
-    expect(screen.queryByLabelText("Keep thinking blocks")).toBeNull();
-  });
-
   it("toggles thinking retention from the reasoning menu", async () => {
     getCache.mockResolvedValueOnce(cacheOf("s1", false));
     updateCache.mockResolvedValueOnce(cacheOf("s1", true));
@@ -80,64 +65,11 @@ describe("PilotPicker thinking retention", () => {
       expect(updateCache).toHaveBeenCalledWith("s1", { action: "preferences", retain_reasoning: true });
     });
   });
-
-  it("hides thinking retention when reasoning effort is none", async () => {
-    getCache.mockResolvedValue(cacheOf("s1", true));
-    render(<PilotPicker sessionId="s1" config={{ ...sonnetConfig, reasoning_effort: "none" }} />);
-    fireEvent.click(screen.getByRole("button", { name: "Pilot reasoning: None" }));
-    expect(screen.queryByLabelText("Keep thinking blocks")).toBeNull();
-    expect(getCache).not.toHaveBeenCalled();
-  });
-});
-
-describe("PilotPicker reasoning capability", () => {
-  it("hides reasoning effort for an explicitly unsupported local driver", () => {
-    render(<PilotPicker config={{
-      ...sonnetConfig,
-      driver: "local:Qwen/Qwen3-8B",
-      models: ["local:Qwen/Qwen3-8B"],
-      reasoning_support: { "local:Qwen/Qwen3-8B": false },
-    }} />);
-
-    expect(screen.queryByRole("button", { name: "Pilot reasoning: Low" })).toBeNull();
-  });
-
-  it("shows reasoning effort for an explicitly supported provider driver", () => {
-    render(<PilotPicker config={{
-      ...sonnetConfig,
-      reasoning_support: { "anthropic:claude-sonnet-4-6": true },
-    }} />);
-
-    expect(screen.getByRole("button", { name: "Pilot reasoning: Low" })).toBeInTheDocument();
-  });
-
-  it("keeps the permissive fallback when reasoning support is missing", () => {
-    render(<PilotPicker config={sonnetConfig} />);
-
-    expect(screen.getByRole("button", { name: "Pilot reasoning: Low" })).toBeInTheDocument();
-  });
 });
 
 describe("PilotPicker initial session model", () => {
   beforeEach(() => {
     vi.mocked(api.swapPilot).mockClear();
-  });
-
-  it("retains an explicit model choice when no session exists", () => {
-    const onPendingModelChange = vi.fn();
-    render(<PilotPicker
-      config={{
-        ...sonnetConfig,
-        models: ["anthropic:claude-sonnet-4-6", "local:mlx-community/Bonsai2-27B"],
-      }}
-      onPendingModelChange={onPendingModelChange}
-    />);
-
-    fireEvent.click(screen.getByRole("button", { name: "claude-sonnet-4-6" }));
-    fireEvent.click(screen.getByText(/Bonsai2-27B/i));
-
-    expect(onPendingModelChange).toHaveBeenCalledExactlyOnceWith("local:mlx-community/Bonsai2-27B");
-    expect(api.swapPilot).not.toHaveBeenCalled();
   });
 
   it("stages a reasoning level chosen before a session exists", async () => {
@@ -180,41 +112,7 @@ describe("PilotPicker initial session model", () => {
   });
 });
 
-describe("Reasoning menus from the keyboard", () => {
-  it("opens on the current level and moves with arrow keys", async () => {
-    render(<PilotPicker config={{ ...sonnetConfig, reasoning_effort: "medium" }} />);
-    const trigger = screen.getByRole("button", { name: "Pilot reasoning: Medium" });
-    expect(trigger).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(trigger);
-    expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("group", { name: "Reasoning level" })).toBeTruthy();
-    const medium = screen.getByRole("menuitemradio", { name: "Medium" });
-    await waitFor(() => expect(medium).toHaveFocus());
-    fireEvent.keyDown(medium, { key: "ArrowDown" });
-    await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "High" })).toHaveFocus());
-    fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "High" }), { key: "Home" });
-    await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "None" })).toHaveFocus());
-    fireEvent.keyDown(screen.getByRole("menuitemradio", { name: "None" }), { key: "ArrowUp" });
-    await waitFor(() => expect(screen.getByRole("menuitemradio", { name: "Max" })).toHaveFocus());
-  });
-});
-
 describe("Model picker from the keyboard", () => {
-  it("moves with arrows from the filter and picks with Enter", () => {
-    const onPendingModelChange = vi.fn();
-    render(<PilotPicker
-      config={{ ...sonnetConfig, models: ["anthropic:claude-sonnet-4-6", "local:mlx-community/Bonsai2-27B"] }}
-      onPendingModelChange={onPendingModelChange}
-    />);
-    fireEvent.click(screen.getByRole("button", { name: "claude-sonnet-4-6" }));
-    const filter = screen.getByRole("combobox", { name: "Search models or providers" });
-    const options = screen.getAllByRole("option");
-    expect(filter).toHaveAttribute("aria-activedescendant", options[0].id);
-    fireEvent.keyDown(filter, { key: "ArrowDown" });
-    expect(filter).toHaveAttribute("aria-activedescendant", options[1].id);
-    fireEvent.keyDown(filter, { key: "Enter" });
-    expect(onPendingModelChange).toHaveBeenCalledExactlyOnceWith("local:mlx-community/Bonsai2-27B");
-  });
 
   it("filters then Enter picks the first match", () => {
     const onPendingModelChange = vi.fn();

@@ -3,11 +3,9 @@ import json
 import threading
 import urllib.request
 import urllib.error
-import os
 from http.server import ThreadingHTTPServer
 
-import pytest
-from harness.sessions import save_transcript, load_transcript
+from harness.sessions import load_transcript
 
 
 def _server():

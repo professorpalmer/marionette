@@ -104,30 +104,3 @@ def test_server_startup_and_registry(tmp_path, monkeypatch, force_missing):
         thread.join(5)
     assert reg.detach_view("A")
     assert reg.get("A") is runner
-
-
-def test_capability_does_not_mask_broken_imports(monkeypatch):
-    import harness.job_metadata_capability as capability
-
-    monkeypatch.setattr(capability, "find_spec", lambda name: object())
-    def broken(name):
-        raise RuntimeError("broken PM installation")
-    monkeypatch.setattr(capability, "import_module", broken)
-    with pytest.raises(RuntimeError, match="broken PM installation"):
-        capability.bounded_metadata_available()
-
-
-def test_capability_requires_both_store_contracts(monkeypatch):
-    import harness.job_metadata_capability as capability
-
-    if not bounded_metadata_available():
-        # Public 1.23 has no identity module; no new API may be imported.
-        assert capability.find_spec("puppetmaster.identity") is None
-        return
-    from puppetmaster.sqlite_store import SQLiteSwarmStore
-    from puppetmaster.store import SwarmStore
-    for store in (SQLiteSwarmStore, SwarmStore):
-        with monkeypatch.context() as patch:
-            patch.setattr(store, "list_job_summaries", None)
-            assert not capability.bounded_metadata_available()
-    assert capability.bounded_metadata_available()

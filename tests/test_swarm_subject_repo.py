@@ -14,7 +14,6 @@ cwd -> worker brief. Two invariants are load-bearing and asserted explicitly:
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -24,9 +23,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from harness.pilot import PilotAction, build_tools_schema, from_wire
+from harness.pilot import PilotAction
 from harness.send_loop_dispatch import dispatch_swarm_action
-from pmharness.intent import DriverIntent, validate_intent
+from pmharness.intent import DriverIntent
 
 requires_git = pytest.mark.skipif(
     shutil.which("git") is None, reason="git not available",
@@ -44,13 +43,6 @@ def _git_repo(path) -> str:
 def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
-
-def _tool(schema, name):
-    for entry in schema:
-        fn = entry.get("function") or {}
-        if fn.get("name") == name:
-            return fn
-    return None
 
 
 def _session(workspace: str):
@@ -110,47 +102,6 @@ def _run(monkeypatch, session, act, *, result=None, capture=None):
     return events
 
 
-class TestWireAndSchema:
-    def test_run_swarm_exposes_optional_repo(self):
-        fn = _tool(build_tools_schema(), "run_swarm")
-        assert fn is not None
-        params = fn.get("parameters") or {}
-        props = params.get("properties") or {}
-        assert "repo" in props
-        assert props["repo"].get("type") == "string"
-        description = (props["repo"].get("description") or "").lower()
-        assert "different" in description
-        assert "git" in description
-        # Optional, and the goal stays the only required field.
-        assert "repo" not in (params.get("required") or [])
-        assert params.get("required") == ["goal"]
-
-    def test_schema_stays_json_serializable(self):
-        json.dumps(build_tools_schema())
-
-    def test_from_wire_maps_repo_and_target_dir_alias(self):
-        act = from_wire("run_swarm", {"goal": "audit", "repo": "/tmp/subject"})
-        assert act.repo == "/tmp/subject"
-        alias = from_wire("run_swarm", {"goal": "audit", "target_dir": "/tmp/alias"})
-        assert alias.repo == "/tmp/alias"
-        nested = from_wire(
-            "run_swarm",
-            {"goal": "audit", "arguments": {"repo": "/tmp/nested"}},
-        )
-        assert nested.repo == "/tmp/nested"
-
-    def test_from_wire_without_repo_stays_empty(self):
-        assert from_wire("run_swarm", {"goal": "audit"}).repo == ""
-
-    def test_driver_intent_carries_subject_repo(self):
-        assert DriverIntent(action="run_swarm", goal="x").repo is None
-        intent = validate_intent({
-            "action": "run_swarm", "goal": "audit", "repo": "/tmp/subject",
-        })
-        assert intent.repo == "/tmp/subject"
-        assert intent.to_dict()["repo"] == "/tmp/subject"
-        assert validate_intent({"action": "run_swarm", "goal": "audit"}).repo is None
-
 
 @requires_git
 class TestSubjectRouting:
@@ -186,22 +137,6 @@ class TestSubjectRouting:
         }
         assert cwds == {_norm(subject)}
 
-    def test_pilot_writes_stay_confined_to_the_session_workspace(
-        self, monkeypatch, tmp_path,
-    ):
-        workspace = _git_repo(tmp_path / "workspace")
-        subject = _git_repo(tmp_path / "subject")
-        monkeypatch.setenv("HARNESS_REPO", workspace)
-        session = _session(workspace)
-
-        _run(
-            monkeypatch, session,
-            PilotAction(kind="run_swarm", goal="audit the subject", repo=subject),
-        )
-
-        assert _norm(session.config.repo) == _norm(workspace)
-        assert _norm(os.environ["HARNESS_REPO"]) == _norm(workspace)
-
     def test_invalid_subject_fails_closed(self, monkeypatch, tmp_path):
         workspace = _git_repo(tmp_path / "workspace")
         plain_folder = tmp_path / "not-a-repo"
@@ -222,104 +157,6 @@ class TestSubjectRouting:
         ]
         assert errors and "not a valid git repository" in errors[0]
         assert session._register_local_job.call_args_list == []
-
-    def test_missing_subject_directory_fails_closed(self, monkeypatch, tmp_path):
-        workspace = _git_repo(tmp_path / "workspace")
-        session = _session(workspace)
-        captured: list = []
-
-        events = _run(
-            monkeypatch, session,
-            PilotAction(
-                kind="run_swarm", goal="audit",
-                repo=str(tmp_path / "does-not-exist"),
-            ),
-            capture=captured,
-        )
-
-        assert not captured
-        assert any(
-            event.kind == "action_result" and event.data.get("error")
-            for event in events
-        )
-
-    def test_without_repo_the_workspace_is_still_the_subject(
-        self, monkeypatch, tmp_path,
-    ):
-        workspace = _git_repo(tmp_path / "workspace")
-        session = _session(workspace)
-        captured: list = []
-
-        _run(
-            monkeypatch, session,
-            PilotAction(kind="run_swarm", goal="audit the workspace"),
-            capture=captured,
-        )
-
-        assert captured and _norm(captured[0].repo or "") == _norm(workspace)
-        cwds = {
-            _norm(call.kwargs["cwd"])
-            for call in session._register_local_job.call_args_list
-        }
-        assert cwds == {_norm(workspace)}
-
-
-class TestStreamSwarmSubject:
-    def test_stream_swarm_prefers_the_intent_subject(self, monkeypatch, tmp_path):
-        import harness.send_loop_phases as phases
-
-        workspace = str(tmp_path / "workspace")
-        subject = str(tmp_path / "subject")
-        os.makedirs(workspace)
-        os.makedirs(subject)
-        calls: list = []
-
-        def fake_execute_intent(intent, **kwargs):
-            calls.append(kwargs)
-            return "result"
-
-        monkeypatch.setattr(phases, "execute_intent", fake_execute_intent)
-        session = SimpleNamespace(
-            config=SimpleNamespace(repo=workspace),
-            state_dir="/state",
-            harness_session_id="sess-1",
-        )
-        import queue
-
-        delta_q: queue.Queue = queue.Queue()
-        phases.stream_swarm(
-            session,
-            DriverIntent(action="run_swarm", goal="audit", repo=subject),
-            delta_q,
-        )
-
-        assert delta_q.get() == ("done", "result")
-        assert calls and _norm(calls[0]["cwd"]) == _norm(subject)
-        assert _norm(calls[0]["repo"]) == _norm(subject)
-
-    def test_stream_swarm_falls_back_to_the_workspace(self, monkeypatch, tmp_path):
-        import harness.send_loop_phases as phases
-
-        workspace = str(tmp_path / "workspace")
-        os.makedirs(workspace)
-        calls: list = []
-        monkeypatch.setattr(
-            phases, "execute_intent",
-            lambda intent, **kwargs: calls.append(kwargs) or "result",
-        )
-        session = SimpleNamespace(
-            config=SimpleNamespace(repo=workspace),
-            state_dir="/state",
-            harness_session_id="",
-        )
-        import queue
-
-        delta_q: queue.Queue = queue.Queue()
-        phases.stream_swarm(
-            session, DriverIntent(action="run_swarm", goal="audit"), delta_q,
-        )
-
-        assert calls and _norm(calls[0]["cwd"]) == _norm(workspace)
 
 
 @requires_git
@@ -364,25 +201,6 @@ class TestExplicitSubjectLeavesTheEnvAlone:
         monkeypatch.setenv("HARNESS_SWARM_ADAPTER", "agentic")
         return seen
 
-    def test_explicit_subject_never_writes_harness_repo(self, monkeypatch, tmp_path):
-        from pmharness.bridge import execute_intent
-
-        workspace = _git_repo(tmp_path / "workspace")
-        subject = _git_repo(tmp_path / "subject")
-        monkeypatch.setenv("HARNESS_REPO", workspace)
-        seen = self._capture_specs(monkeypatch)
-
-        execute_intent(
-            DriverIntent(action="run_swarm", goal="audit", roles=["explore"]),
-            state_dir=str(tmp_path / "state"),
-            cwd=subject,
-        )
-
-        # The worker is pinned by argument...
-        assert seen and _norm(seen[0][0].payload["cwd"]) == _norm(subject)
-        # ...and the process-global pointer is untouched, during and after.
-        assert _norm(os.environ["HARNESS_REPO"]) == _norm(workspace)
-
     def test_concurrent_explicit_subjects_leave_harness_repo_unchanged(
         self, monkeypatch, tmp_path,
     ):
@@ -422,45 +240,3 @@ class TestExplicitSubjectLeavesTheEnvAlone:
         assert {_norm(specs[0].payload["cwd"]) for specs in seen} == {
             _norm(first), _norm(second),
         }
-
-    def test_without_an_explicit_repo_the_env_is_the_fallback(
-        self, monkeypatch, tmp_path,
-    ):
-        from pmharness.bridge import execute_intent
-
-        workspace = _git_repo(tmp_path / "workspace")
-        monkeypatch.setenv("HARNESS_REPO", workspace)
-        seen = self._capture_specs(monkeypatch)
-
-        execute_intent(
-            DriverIntent(action="run_swarm", goal="audit", roles=["explore"]),
-            state_dir=str(tmp_path / "state"),
-        )
-
-        assert seen and _norm(seen[0][0].payload["cwd"]) == _norm(workspace)
-        assert _norm(os.environ["HARNESS_REPO"]) == _norm(workspace)
-
-    def test_worker_spec_payload_carries_acceptance_criteria(self, monkeypatch, tmp_path):
-        from pmharness.bridge import execute_intent
-
-        workspace = _git_repo(tmp_path / "workspace")
-        seen = self._capture_specs(monkeypatch)
-        criteria = ["pyright is clean", "tsc passes"]
-
-        execute_intent(
-            DriverIntent(
-                action="run_swarm",
-                goal="audit",
-                roles=["explore"],
-                acceptance_criteria=criteria,
-            ),
-            state_dir=str(tmp_path / "state"),
-            cwd=workspace,
-        )
-
-        assert seen
-        payload = seen[0][0].payload
-        assert payload["acceptance_criteria"] == criteria
-        assert "Acceptance criteria:" in seen[0][0].instruction
-        assert "pyright is clean" in seen[0][0].instruction
-

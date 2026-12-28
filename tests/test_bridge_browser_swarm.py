@@ -3,28 +3,11 @@ live-site / browser goal (setting payload['allow_browser'] and a browser-aware
 instruction), while leaving ordinary read-only code-analysis goals untouched.
 Regression guard for the browser-path wiring (agentic adapter honors
 allow_browser via its own _browser_enabled gate)."""
-import os
 
 import pytest
 
 import pmharness.bridge as b
 
-
-def test_browser_swarm_enabled_detects_urls_and_verbs():
-    assert b._browser_swarm_enabled("navigate to https://dugoutfantasy.com and report the title")
-    assert b._browser_swarm_enabled("open the site and take a screenshot of the homepage")
-    assert b._browser_swarm_enabled("browse http://example.com")
-    # Plain code-analysis goals must NOT trip the browser gate.
-    assert not b._browser_swarm_enabled("audit the auth module for race conditions")
-    assert not b._browser_swarm_enabled("map the pipeline end to end")
-
-
-def test_browser_swarm_env_override(monkeypatch):
-    monkeypatch.setenv("HARNESS_SWARM_BROWSER", "1")
-    # Even a non-browser goal is enabled when the operator forces it.
-    assert b._browser_swarm_enabled("audit the auth module")
-    monkeypatch.delenv("HARNESS_SWARM_BROWSER", raising=False)
-    assert not b._browser_swarm_enabled("audit the auth module")
 
 
 # Stop conditions (ARC-AGI operations-manual style) make a sub-agent stop

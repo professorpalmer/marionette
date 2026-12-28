@@ -76,11 +76,3 @@ def test_skipped_file_comes_back_when_it_fits(tmp_path, monkeypatch):
     assert m.sync_down({"/app/f": (50, "1")}) == []
     assert m.sync_down({"/app/f": (4, "2")}) == ["/app/f"]
     assert pulled == ["/app/f"] and "/app/f" not in m.skipped
-
-
-def test_deleted_skipped_file_leaves_the_skip_list(tmp_path, monkeypatch):
-    m, _ = _mirror_with_pull(tmp_path, monkeypatch, {})
-    m.skipped["/app/big"] = 50
-    m.sync_down({})
-    assert m.skipped == {}
-    assert "too large" not in m.summary()

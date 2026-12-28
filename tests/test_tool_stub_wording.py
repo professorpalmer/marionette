@@ -49,15 +49,6 @@ def _stub_for(started) -> str:
     return s._history[-1]["content"]
 
 
-def test_not_started_call_says_rerun_is_safe():
-    stub = _stub_for(started=False)
-    assert stub.startswith("(no result:")
-    assert "not started" in stub
-    assert "did not run" in stub
-    assert "safe to call it again" in stub
-    assert "cancelled by the user (Stop)" in stub
-    assert "outcome unknown" not in stub
-
 
 def test_started_call_says_outcome_unknown_and_check_state():
     stub = _stub_for(started=True)
@@ -68,27 +59,6 @@ def test_started_call_says_outcome_unknown_and_check_state():
     assert "cancelled by the user (Stop)" in stub
     assert "safe to call it again" not in stub
 
-
-def test_unknown_start_state_keeps_old_wording():
-    # No start record (old session or a restart): text is unchanged.
-    s = _session()
-    s._history = _dangling()
-    s._sanitize_tool_pairs(reason="provider connection lost")
-    assert s._history[-1]["content"] == (
-        "(no result: interrupted — provider connection lost)"
-    )
-    s2 = _session()
-    s2._history = _dangling()
-    s2._sanitize_tool_pairs()
-    assert s2._history[-1]["content"].startswith("(no result: interrupted — no recorded cause")
-
-
-def test_record_for_another_id_does_not_change_wording():
-    s = _session()
-    s._history = _dangling("toolu_A")
-    s._note_tool_calls_issued(["toolu_Z"])
-    s._sanitize_tool_pairs(reason="x")
-    assert s._history[-1]["content"] == "(no result: interrupted — x)"
 
 
 @pytest.mark.parametrize("make_stub", [

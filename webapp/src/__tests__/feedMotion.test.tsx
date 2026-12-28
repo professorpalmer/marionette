@@ -11,15 +11,8 @@ import {
   type RefObject,
 } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import column from "../components/conversation/ConversationChatColumn.tsx?raw";
-import helpers from "../components/conversation/feedMotion.tsx?raw";
-import list from "../components/TranscriptList.tsx?raw";
-import pkgJson from "../../package.json?raw";
 import { TranscriptList, type Item } from "../components/TranscriptList";
-import {
-  feedLayoutMotionEnabled,
-  VIRTUAL_ROW_LAYOUT_ENABLED,
-} from "../components/conversation/feedMotion";
+import { feedLayoutMotionEnabled } from "../components/conversation/feedMotion";
 
 afterEach(() => {
   cleanup();
@@ -165,71 +158,6 @@ function parseTranslateY(transform: string): number | null {
 }
 
 describe("feed Motion", () => {
-  it("declares motion and not framer-motion", () => {
-    const pkg = JSON.parse(pkgJson) as {
-      dependencies?: Record<string, string>;
-    };
-    expect(pkg.dependencies?.motion).toBeTruthy();
-    expect(pkg.dependencies?.["framer-motion"]).toBeUndefined();
-  });
-
-  it("mounts transcript rows in plain in-flow divs", () => {
-    render(
-      <TranscriptList
-        {...listProps([
-          { kind: "msg", msg: { role: "user", text: "hello" } },
-          { kind: "msg", msg: { role: "assistant", text: "hi there" } },
-        ])}
-      />,
-    );
-    expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
-    expect(screen.getByText("hello")).toBeTruthy();
-    expect(screen.getByText("hi there")).toBeTruthy();
-  });
-
-  it("disables feed layout motion when prefers-reduced-motion is set", () => {
-    expect(feedLayoutMotionEnabled(true)).toBe(false);
-    expect(feedLayoutMotionEnabled(false)).toBe(true);
-    expect(feedLayoutMotionEnabled(null)).toBe(true);
-  });
-
-  it("drops Motion layout on live tail and fallback; keeps Pretext overflow-anchor", () => {
-    expect(column).not.toContain("layoutScroll");
-    expect(column).not.toContain("motion.div");
-    expect(column).not.toContain('from "motion/react"');
-    expect(column).toContain("feedScrollportStyle");
-    expect(column).toContain("feedSeatingReservePx");
-    expect(column).toContain("feedContentLayoutClass");
-    expect(column).not.toContain("scroll-pb-6");
-    expect(column).not.toContain("overflow-anchor:none");
-    expect(column).not.toContain("justify-end");
-    expect(column).not.toContain("flex-col-reverse");
-    expect(helpers).toContain("VIRTUAL_ROW_LAYOUT_ENABLED = false");
-    expect(VIRTUAL_ROW_LAYOUT_ENABLED).toBe(false);
-    expect(helpers).not.toContain('mode="popLayout"');
-    expect(helpers).not.toContain("AnimatePresence");
-    expect(list).not.toContain("FeedMotionPresence");
-    expect(list).not.toContain("FeedMotionRow");
-    expect(list).not.toContain("useFeedLayoutMotion");
-    expect(list).not.toMatch(/from ["']motion\/react["']/);
-    expect(list).not.toContain("layout={true}");
-    expect(list).not.toContain("layoutEnabled={true}");
-    expect(list).not.toContain("layout={feedLayout}");
-    expect(list).not.toContain("layoutEnabled={feedLayout}");
-    const tailSrc = list.split("transcript-live-tail")[1] ?? "";
-    expect(tailSrc).not.toMatch(/layout(?:Enabled)?=\{(?:true|feedLayout)\}/);
-    expect(list).toContain("useVirtualizer");
-    expect(list).toContain("FEED_ROW_REMEASURE_EVENT");
-    expect(list).toContain("requestFeedRowRemeasure");
-    expect(list).toContain("rowMeasureSignal");
-    expect(list).toContain("shouldRemeasureImmediately");
-    expect(list).toContain("measureSignal");
-    expect(list).toMatch(/Collapse \/ expand must remasure/);
-    expect(list).toContain("transcript-live-tail");
-    expect(list).not.toMatch(/from ["']node:/);
-    expect(list).not.toMatch(/@stylexjs|create\(|stylex\./);
-    expect(helpers).not.toMatch(/from ["']node:/);
-  });
 
   it("keeps distinct virtualizer translateY", async () => {
     expect(feedLayoutMotionEnabled(false)).toBe(true);

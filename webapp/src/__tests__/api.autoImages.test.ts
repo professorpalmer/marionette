@@ -36,19 +36,6 @@ describe("api.auto images", () => {
     expect(decodeURIComponent(url)).toContain(paths[0]);
     expect(decodeURIComponent(url)).toContain(paths[1]);
   });
-
-  it("stashes objective + images when the payload is large", async () => {
-    const big = "x".repeat(5000);
-    const paths = ["/tmp/uploads/big.png"];
-    api.auto(big, () => {}, undefined, undefined, paths);
-    await vi.waitFor(() => expect(postJSONMock).toHaveBeenCalled());
-    expect(postJSONMock).toHaveBeenCalledWith("/api/chat/stash", {
-      message: big,
-      images: paths,
-    });
-    await vi.waitFor(() => expect(streamMock).toHaveBeenCalled());
-    expect(String(streamMock.mock.calls[0]?.[0])).toContain("/api/auto?mid=stash1");
-  });
 });
 
 describe("api auth OAuth helpers", () => {

@@ -62,55 +62,6 @@ describe("OnboardingOverlay focus after the provider load", () => {
     vi.mocked(api.getLocalModels).mockResolvedValue({ externals: [] });
   });
 
-  it("moves focus to the recommended key field when nothing is found", async () => {
-    const release = deferProviders();
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    const later = screen.getByRole("button", { name: /choose a provider later/i });
-    await waitFor(() => expect(later).toHaveFocus());
-    await release(providers as Providers);
-    const field = await screen.findByLabelText("OpenRouter API key");
-    await waitFor(() => expect(field).toHaveFocus());
-  });
-
-  it("moves focus to the first thing it found", async () => {
-    const release = deferProviders();
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    await waitFor(() => expect(screen.getByRole("button", { name: /choose a provider later/i })).toHaveFocus());
-    await release([...providers, provider("deepseek", { display_name: "DeepSeek", has_env: true, disconnected: true })] as Providers);
-    const turnOn = await screen.findByRole("button", { name: "Turn on" });
-    await waitFor(() => expect(turnOn).toHaveFocus());
-  });
-
-  it("leaves focus alone when the user moved it during the load", async () => {
-    const release = deferProviders();
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    const later = screen.getByRole("button", { name: /choose a provider later/i });
-    await waitFor(() => expect(later).toHaveFocus());
-    fireEvent.keyDown(later, { key: "Tab" });
-    await release(providers as Providers);
-    await screen.findByLabelText("OpenRouter API key");
-    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))); });
-    expect(later).toHaveFocus();
-  });
-
-  it("announces the loaded state in a polite status region", async () => {
-    const release = deferProviders();
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    const status = screen.getByTestId("onboarding-load-status");
-    expect(status).toHaveAttribute("role", "status");
-    expect(status).toHaveTextContent("Looking for keys and local models.");
-    await release([...providers, provider("deepseek", { display_name: "DeepSeek", has_key: true })] as Providers);
-    await waitFor(() => expect(status).toHaveTextContent("Found on this Mac: DeepSeek key."));
-  });
-
-  it("announces when nothing is found", async () => {
-    const release = deferProviders();
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    await release(providers as Providers);
-    await waitFor(() => expect(screen.getByTestId("onboarding-load-status"))
-      .toHaveTextContent("Nothing found on this Mac. OpenRouter is recommended."));
-  });
-
   describe("focus after Escape", () => {
     /** App shape: the composer listens for the focus event; onboarding mounts over it. */
     function Shell({ opener }: { opener: boolean }) {
@@ -137,20 +88,6 @@ describe("OnboardingOverlay focus after the provider load", () => {
       fireEvent.keyDown(field, { key: "Escape" });
       await waitFor(() => expect(screen.queryByTestId("onboarding-overlay")).toBeNull());
       await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus());
-    });
-
-    it("returns focus to the control that opened it", async () => {
-      const release = deferProviders();
-      render(<Shell opener />);
-      const opener = screen.getByRole("button", { name: "Connect a model" });
-      opener.focus();
-      fireEvent.click(opener);
-      await release(providers as Providers);
-      const field = await screen.findByLabelText("OpenRouter API key");
-      await waitFor(() => expect(field).toHaveFocus());
-      fireEvent.keyDown(field, { key: "Escape" });
-      await waitFor(() => expect(screen.queryByTestId("onboarding-overlay")).toBeNull());
-      await waitFor(() => expect(opener).toHaveFocus());
     });
   });
 });

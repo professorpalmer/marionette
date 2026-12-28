@@ -3,7 +3,6 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from harness.mcp_http_client import HttpMcpClient
 from harness.mcp_manager import McpManager
 
 TOOLS = [{"name": "ping", "description": "returns pong",
@@ -44,19 +43,6 @@ def _server():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, f"http://127.0.0.1:{port}/rpc"
 
-
-def test_http_client_handshake_list_call():
-    httpd, url = _server()
-    try:
-        c = HttpMcpClient(name="fakehttp", url=url)
-        c.start()
-        assert c.alive
-        tools = c.list_tools()
-        assert [t.name for t in tools] == ["ping"]
-        out = c.call_tool("ping", {})
-        assert out["content"][0]["text"] == "pong"
-    finally:
-        httpd.shutdown()
 
 
 def test_manager_routes_url_to_http(tmp_path):

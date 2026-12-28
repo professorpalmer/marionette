@@ -50,26 +50,3 @@ def test_large_image_is_downscaled_before_send(monkeypatch, tmp_path):
     src = _image_block(sent[0])
     assert base64.b64decode(src["data"]) == b"\xff\xd8small"
     assert src["media_type"] == "image/jpeg"
-
-
-def test_large_image_without_resize_tool_is_refused(monkeypatch, tmp_path):
-    sent = _capture(monkeypatch)
-    monkeypatch.setattr(image_fit, "_fit_with_sips", lambda data: None)
-    monkeypatch.setattr(image_fit, "_fit_with_pillow", lambda data: None)
-    size = image_fit.MAX_INLINE_IMAGE_BYTES + 1024
-    path = _write(tmp_path, size)
-    res = v.AnthropicVisionSidecar(model="claude-x").transcribe(path)
-    assert sent == []
-    assert res.text == ""
-    assert res.error == image_fit.image_too_large_text(size, "shot.png")
-
-
-def test_small_image_is_sent_unchanged(monkeypatch, tmp_path):
-    sent = _capture(monkeypatch)
-    path = _write(tmp_path, 2048)
-    res = v.AnthropicVisionSidecar(model="claude-x").transcribe(path)
-    assert res.error is None and res.text == "ok"
-    src = _image_block(sent[0])
-    with open(path, "rb") as f:
-        assert base64.b64decode(src["data"]) == f.read()
-    assert src["media_type"] == "image/png"

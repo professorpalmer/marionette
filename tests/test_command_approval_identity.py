@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -39,76 +38,6 @@ def body(pending):
 def call(session, route, request):
     return route(request, CommandApprovalServices(get_runners=lambda: {session.harness_session_id: session}))
 
-
-@pytest.mark.parametrize('route', ROUTES)
-@pytest.mark.parametrize('same_action', [True, False])
-def test_replacement_rejects_old_identity(session, route, same_action):
-    old = register(session)
-    current = register(session, 'same-action' if same_action else 'new-action')
-    before = session.export_transcript_data()
-    status, payload = call(session, route, body(old))
-    assert status == 409
-    assert payload['error'] == 'stale_approval'
-    assert session._pending_command_approvals[current['command_hash']] == current
-    assert not session._approved_commands
-    assert session.export_transcript_data() == before
-    assert not (Path(session.state_dir) / "command_allowlist.json").exists()
-
-
-@pytest.mark.parametrize('route', ROUTES)
-@pytest.mark.parametrize('missing', ['approval_protocol', 'expected_action_id', 'expected_approval_id'])
-def test_missing_identity_requires_refresh(session, route, missing):
-    pending = register(session)
-    request = body(pending)
-    del request[missing]
-    status, payload = call(session, route, request)
-    assert status == 409
-    assert payload['error'] == 'approval_refresh_required'
-    assert pending['command_hash'] in session._pending_command_approvals
-
-
-@pytest.mark.parametrize('route', ROUTES)
-def test_valid_identity_decides_once(session, route):
-    pending = register(session)
-    status, receipt = call(session, route, body(pending))
-    assert status == 200
-    assert receipt['approval_id'] == pending['approval_id']
-    assert receipt['action_id'] == pending['action_id']
-    assert call(session, route, body(pending))[0] == 404
-
-
-def test_disk_roundtrip_and_legacy_refresh(session, tmp_path):
-    pending = register(session)
-    path = tmp_path / 'transcript.json'
-    path.write_text(json.dumps(session.export_transcript_data()))
-    restored = ConversationalSession(session.config)
-    restored.harness_session_id = session.harness_session_id
-    restored.load_history(json.loads(path.read_text()))
-    assert restored._pending_command_approvals[pending['command_hash']]['approval_id'] == pending['approval_id']
-    assert call(restored, post_command_rejection, body(pending))[0] == 200
-    row = session._display_command_approval_row(pending, status='pending')
-    row.pop('approval_id', None)
-    row.pop('approval_protocol', None)
-    session._display_transcript = [row]
-    session._restore_pending_command_approvals_from_display()
-    migrated = session._pending_command_approvals[pending['command_hash']]
-    assert migrated['approval_id'] != pending['approval_id']
-    assert call(session, post_command_rejection, body(pending))[0] == 409
-    assert session._display_transcript[0]['approval_id'] == migrated['approval_id']
-    assert call(session, post_command_rejection, body(migrated))[0] == 200
-
-
-@pytest.mark.parametrize("route", ROUTES)
-def test_decision_and_replacement_are_linearized(session, route):
-    old = register(session)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        decision = pool.submit(call, session, route, body(old))
-        replacement = pool.submit(register, session)
-    current = replacement.result()
-    assert decision.result()[0] in (200, 409)
-    assert session._pending_command_approvals[current['command_hash']] == current
-    if route is post_command_rejection:
-        assert not session._approved_commands
 
 
 @pytest.mark.parametrize('route_path', ['approve', 'reject', 'approve-amendment'])

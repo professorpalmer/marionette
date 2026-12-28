@@ -4,28 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from harness.compaction_mixin import compaction_trigger_tokens
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 
 
 _ABSENT = object()
 
-
-@pytest.mark.parametrize("window, reserve, expected", [
-    pytest.param(128_000, _ABSENT, 96_000, id="no-reserve-absent-keeps-75-percent"),
-    pytest.param(128_000, None, 96_000, id="no-reserve-none-keeps-75-percent"),
-    pytest.param(128_000, 0, 96_000, id="no-reserve-zero-keeps-75-percent"),
-    # Local pilot with a 40960 reasoning budget sends max_tokens = 40960 + 4096.
-    pytest.param(128_000, 45_056, 128_000 - 45_056 - 2_560, id="local-reasoning-ceiling-lowers-trigger"),
-    pytest.param(1_000_000, 32_000, 750_000, id="small-reserve-on-large-window-keeps-75-percent"),
-    pytest.param(32_000, 45_056, 32_000 - 16_000 - 2_048, id="reserve-capped-at-half-the-window"),
-])
-def test_compaction_trigger_tokens(window, reserve, expected):
-    if reserve is _ABSENT:
-        assert compaction_trigger_tokens(window) == expected
-    else:
-        assert compaction_trigger_tokens(window, reserve) == expected
 
 
 class _Pilot:

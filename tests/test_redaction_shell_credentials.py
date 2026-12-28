@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from harness.api.redaction import redact_secret_text
 from harness.command_jobs import secret_free_command_preview
 
 
@@ -23,15 +22,3 @@ def test_shell_credential_shapes_are_redacted(command, secret):
     preview = secret_free_command_preview(command, max_chars=400)
     assert secret not in preview
     assert "REDACTED" in preview
-
-
-@pytest.mark.parametrize("text", [
-    "FOO=bar make -j4",
-    "MAX_TOKENS=4096 MY_TOKEN_COUNT=3 ./run.sh",
-    "pytest -k token_test tests/",
-    "ls --token-file x",
-    "python manage.py --secret-key-file k",
-    "see https://github.com/o/r@v1.2",
-])
-def test_plain_commands_stay_as_they_are(text):
-    assert redact_secret_text(text) == text

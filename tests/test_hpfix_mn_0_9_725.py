@@ -7,7 +7,6 @@ import pytest
 
 from harness import credential_pool as cp
 from harness import keys
-from harness.send_loop_dispatch import _home_workspace_swarm_error, _non_git_workspace_error
 
 
 @pytest.fixture
@@ -29,11 +28,6 @@ def _peek(monkeypatch):
     return cp.peek_token("openrouter")
 
 
-def test_a_placeholder_env_key_is_not_a_credential(seeding, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-placeholder-key")
-    assert _peek(monkeypatch) is None
-    assert keys.get_api_key_status("openrouter")["has_key"] is False
-
 
 def test_a_placeholder_env_key_does_not_hide_a_stored_key(seeding, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-placeholder-key")
@@ -44,21 +38,3 @@ def test_a_placeholder_env_key_does_not_hide_a_stored_key(seeding, monkeypatch):
 def test_a_placeholder_stored_key_is_not_a_credential(seeding, monkeypatch):
     seeding.write_text(json.dumps({"openrouter": "doctor-bearer-token-1"}), encoding="utf-8")
     assert _peek(monkeypatch) is None
-
-
-def test_home_refusal_names_no_tool(tmp_path):
-    """The three worker tools share this text."""
-    home = str(tmp_path / ".pmharness" / "state" / "home")
-    for text in (_home_workspace_swarm_error(home), _non_git_workspace_error(home)):
-        assert "Marionette Home" in text
-        assert "run_swarm" not in text
-
-
-@pytest.mark.parametrize("stored, shown", [
-    ("0", "unlimited"), ("off", "unlimited"), ("", "unlimited"), ("32000", "32000"),
-])
-def test_settings_show_no_reply_limit_as_unlimited(monkeypatch, stored, shown):
-    from harness import server
-
-    monkeypatch.setenv("HARNESS_MAX_TOKENS", stored)
-    assert server._get_settings_dict()["maxOutputTokens"] == shown

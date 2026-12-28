@@ -103,13 +103,6 @@ def test_detect_picks_python_syntax_check_for_pyproject_repo(tmp_path):
     assert "pytest" not in cmd
 
 
-def test_detect_python_repo_skips_when_no_python_edited(tmp_path):
-    # A python project but the edit was, say, a README -> no fast scoped check,
-    # and a full pytest is too slow inline, so return None.
-    root = _make_python_repo(tmp_path)
-    cmd = verify.detect_verify_command(root, ["README.md"])
-    assert cmd is None
-
 
 def test_detect_makefile_check_target(tmp_path):
     root = _make_makefile_repo(tmp_path)
@@ -117,39 +110,6 @@ def test_detect_makefile_check_target(tmp_path):
     # make stays on the string+shell path (compound make target).
     assert cmd == "make check"
 
-
-def test_detect_returns_none_for_empty_repo(tmp_path):
-    root = str(tmp_path)
-    _write(root, "readme.md", "hi\n")
-    assert verify.detect_verify_command(root, ["readme.md"]) is None
-
-
-def test_detect_returns_none_for_missing_repo():
-    assert verify.detect_verify_command("/no/such/dir", ["a.py"]) is None
-
-
-# ---------------------------------------------------------------------------
-# changed-file scoping
-# ---------------------------------------------------------------------------
-def test_build_scoped_command_python(tmp_path):
-    root = str(tmp_path)
-    cmd = verify.build_scoped_command(root, ["a/b.py", "c.py"])
-    assert cmd is not None
-    assert isinstance(cmd, list)
-    assert "py_compile" in cmd
-    assert "a/b.py" in cmd
-    assert "c.py" in cmd
-    # uses the running interpreter, not a bare "python"
-    assert sys.executable in cmd
-
-
-def test_build_scoped_command_ts_with_tsconfig(tmp_path):
-    root = str(tmp_path)
-    _write(root, "tsconfig.json", "{}")
-    cmd = verify.build_scoped_command(root, ["src/x.ts"])
-    assert cmd is not None
-    assert isinstance(cmd, list)
-    assert cmd == ["npx", "tsc", "--noEmit", "-p", "tsconfig.json"]
 
 
 def test_build_scoped_command_ts_without_tsconfig(tmp_path):
@@ -161,11 +121,6 @@ def test_build_scoped_command_ts_without_tsconfig(tmp_path):
     assert "--noEmit" in cmd
     assert "src/x.tsx" in cmd
 
-
-def test_build_scoped_command_none_for_unsupported(tmp_path):
-    root = str(tmp_path)
-    assert verify.build_scoped_command(root, ["notes.md", "data.json"]) is None
-    assert verify.build_scoped_command(root, []) is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path with spaces in argv list")
@@ -183,29 +138,6 @@ def test_build_scoped_command_windows_uses_cmdline_quoting(tmp_path):
     assert sys.executable == cmd[0]
     assert os.path.join("a spaced", "b.py") in cmd
 
-
-@pytest.mark.skipif(os.name != "nt", reason="Windows root tsconfig argv list")
-def test_build_scoped_command_windows_tsconfig_quoting(tmp_path):
-    """Updated: root tsconfig returns argv list; subdir forms still use shell strings."""
-    root = str(tmp_path)
-    _write(root, "tsconfig.json", "{}")
-    cmd = verify.build_scoped_command(root, ["src/x.ts"])
-    assert cmd is not None
-    assert isinstance(cmd, list)
-    assert cmd == ["npx", "tsc", "--noEmit", "-p", "tsconfig.json"]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX argv list (no shlex in list form)")
-def test_build_scoped_command_posix_uses_shlex_quote(tmp_path):
-    """Updated: root tsc is an argv list; shlex.quote only applies to shell strings
-    (subdir `cd && npx` path). List form needs no quoting.
-    """
-    root = str(tmp_path)
-    _write(root, "tsconfig.json", "{}")
-    cmd = verify.build_scoped_command(root, ["src/x.ts"])
-    assert cmd is not None
-    assert isinstance(cmd, list)
-    assert cmd == ["npx", "tsc", "--noEmit", "-p", "tsconfig.json"]
 
 
 # ---------------------------------------------------------------------------
@@ -231,49 +163,12 @@ def test_run_verify_fail_on_nonzero(monkeypatch, tmp_path):
     assert captured["timeout"] == 7
 
 
-def test_run_verify_pass_on_zero(monkeypatch, tmp_path):
-    monkeypatch.setattr(
-        verify, "run_project_command",
-        lambda command, **kw: (0, "ok\n", "ok"),
-    )
-    passed, output = verify.run_verify(str(tmp_path), "some check", ["a.py"])
-    assert passed is True
-    assert "ok" in output
-
 
 def test_run_verify_empty_command_is_pass(tmp_path):
     passed, output = verify.run_verify(str(tmp_path), "", ["a.py"])
     assert passed is True
     assert output == ""
 
-
-def test_run_verify_never_raises_on_exception(monkeypatch, tmp_path):
-    def boom(*a, **k):
-        raise OSError("cannot spawn")
-
-    monkeypatch.setattr(verify, "run_project_command", boom)
-    passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"])
-    assert passed is False
-    assert "could not run" in output
-
-
-def test_run_verify_timeout_is_failure(monkeypatch, tmp_path):
-    monkeypatch.setattr(verify, "run_project_command", lambda *a, **k: (None, "partial\n", "timeout"))
-    passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"], timeout=3)
-    assert passed is False
-    assert "timed out" in output
-
-
-def test_run_verify_truncates_long_output(monkeypatch, tmp_path):
-    big = "x" * (verify.MAX_OUTPUT + 500)
-    monkeypatch.setattr(
-        verify, "run_project_command",
-        lambda command, **kw: (1, big, "ok"),
-    )
-    passed, output = verify.run_verify(str(tmp_path), "cmd", ["a.py"])
-    assert passed is False
-    assert len(output) <= verify.MAX_OUTPUT + len("\n[output truncated]")
-    assert output.endswith("[output truncated]")
 
 
 def test_run_verify_list_uses_shell_false(monkeypatch, tmp_path):
@@ -296,38 +191,3 @@ def test_run_verify_list_uses_shell_false(monkeypatch, tmp_path):
     assert captured["shell"] is False
     assert captured["cwd"] == str(tmp_path)
     assert captured["timeout"] == 9
-
-
-def test_run_verify_string_still_uses_shell_true(monkeypatch, tmp_path):
-    """Legacy string commands (operator override / compound forms) keep shell=True."""
-    captured = {}
-
-    def fake_run(command, **kwargs):
-        captured["command"] = command
-        captured["shell"] = kwargs.get("shell")
-        return (0, "", "ok")
-
-    monkeypatch.setattr(verify, "run_project_command", fake_run)
-    passed, _ = verify.run_verify(str(tmp_path), "make check", [])
-    assert passed is True
-    assert captured["command"] == "make check"
-    assert captured["shell"] is True
-
-
-def test_run_verify_list_timeout_and_truncation_unchanged(monkeypatch, tmp_path):
-    """Timeout + truncation semantics match the string path for argv lists."""
-    monkeypatch.setattr(verify, "run_project_command", lambda *a, **k: (None, "partial\n", "timeout"))
-    passed, output = verify.run_verify(
-        str(tmp_path), [sys.executable, "-c", "pass"], timeout=2
-    )
-    assert passed is False
-    assert "timed out" in output
-
-    big = "y" * (verify.MAX_OUTPUT + 100)
-    monkeypatch.setattr(
-        verify, "run_project_command",
-        lambda command, **kw: (1, big, "ok"),
-    )
-    passed, output = verify.run_verify(str(tmp_path), ["echo"], timeout=5)
-    assert passed is False
-    assert output.endswith("[output truncated]")

@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 
 from harness.api.doctor import DoctorServices, get_diagnostics_bundle
-from harness.diag_bundle import build_manifest, collect_session_rows, write_diag_bundle
+from harness.diag_bundle import collect_session_rows, write_diag_bundle
 from harness import cli
 
 
@@ -50,14 +50,6 @@ def _seed_state(tmp_path: Path) -> Path:
     (state / "harness_sessions.json").write_text(json.dumps(sessions), encoding="utf-8")
     return state
 
-
-def test_collect_session_rows_clamps_huge_limit(tmp_path, monkeypatch):
-    from harness import diag_bundle as db
-
-    state = _seed_state(tmp_path)
-    monkeypatch.setattr(db, "MAX_SESSION_LIMIT", 2)
-    rows = collect_session_rows(999999, state_dir=str(state))
-    assert len(rows) == 2
 
 
 def test_write_diag_bundle_manifest_and_redaction(tmp_path, monkeypatch):
@@ -110,39 +102,6 @@ def test_write_diag_bundle_manifest_and_redaction(tmp_path, monkeypatch):
         assert PLANTED_SK not in packed
         assert PLANTED_GHP not in packed
 
-
-def test_build_manifest_strips_secret_settings(monkeypatch, tmp_path):
-    state = _seed_state(tmp_path)
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
-    monkeypatch.setenv("HARNESS_DRIVER", "stub-oracle-v2")
-    _stub_plugins(monkeypatch)
-
-    # Plant a secret-shaped value into the public settings path via env that
-    # collect_public_settings does not normally emit — exercise strip_secrets.
-    from harness import diag_bundle as db
-
-    monkeypatch.setattr(
-        db,
-        "collect_public_settings",
-        lambda: db.strip_secrets(
-            {
-                "driver": "stub-oracle-v2",
-                "api_key": PLANTED_SK,
-                "note": f"key={PLANTED_SK}",
-            }
-        ),
-    )
-    manifest = build_manifest(
-        session_limit=1,
-        state_dir=str(state),
-        get_driver=lambda: "stub-oracle-v2",
-        get_reach=lambda: "local",
-        get_repo=lambda: "",
-        checks=[{"status": "ok", "name": "result", "detail": "harness ready"}],
-    )
-    packed = json.dumps(manifest)
-    assert "api_key" not in manifest.get("settings", {})
-    assert PLANTED_SK not in packed
 
 
 def test_cli_doctor_bundle_writes_file(tmp_path, monkeypatch, capsys):

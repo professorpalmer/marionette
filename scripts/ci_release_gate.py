@@ -44,31 +44,36 @@ def matching_green_run(
 
 
 def should_skip_push_suite(
-    event_name,  # type: str
+    in_main,  # type: bool
     target_tree,  # type: str
     runs,  # type: Iterable[Dict[str, Any]]
     tree_for_sha,  # type: Callable[[str], Optional[str]]
     current_run_id=None,  # type: Optional[Any]
 ):
     # type: (...) -> bool
-    """True when a main-push can reuse a successful tests run for this tree.
+    """True when this push has no code that a tests run did not see.
 
-    Pull requests always run the suite. A push whose tree already has a
-    successful ``tests`` workflow (not this run) skips the lottery. A
-    conflict-resolution tree with no match fails closed and runs.
+    Only a commit that is already in main can skip. The head of a release
+    pull request is not in main, so it always runs, and its checks are the
+    required checks of the pull request. A tree with no green run is tested.
     """
-    if (event_name or "") != "push":
+    if not in_main:
         return False
-    skip_ids = set()
-    if current_run_id not in (None, ""):
-        skip_ids.add(str(current_run_id))
-    filtered = []
-    for run in filter_successful_runs(runs):
-        run_id = run.get("databaseId") or run.get("id")
-        if run_id is not None and str(run_id) in skip_ids:
-            continue
-        filtered.append(run)
-    return matching_green_run(target_tree, filtered, tree_for_sha) is not None
+    current = str(current_run_id or "")
+    others = [
+        run
+        for run in filter_successful_runs(runs)
+        if str(run.get("databaseId") or run.get("id") or "") != current or not current
+    ]
+    return matching_green_run(target_tree, others, tree_for_sha) is not None
+
+
+def is_in_main(sha):
+    # type: (str) -> bool
+    """True when origin/main contains this commit."""
+    return (
+        subprocess.call(["git", "merge-base", "--is-ancestor", sha, "origin/main"]) == 0
+    )
 
 
 def write_github_output(name, value, path=None):
@@ -297,7 +302,7 @@ def cmd_skip_if_green(args):
         target_tree = git_tree_sha(args.sha)
         runs = _list_workflow_runs(repo, "tests", args.limit)
         skip = should_skip_push_suite(
-            event_name,
+            is_in_main(args.sha),
             target_tree,
             runs,
             _tree_resolver(repo),
@@ -419,7 +424,7 @@ def cmd_adopt_installers(args):
 def _flatten_installer_files(src_dir, dest_dir):
     # type: (str, str) -> List[str]
     """Copy installer/feed files to dest_dir regardless of artifact nesting."""
-    wanted_ext = (".dmg", ".zip", ".exe", ".AppImage", ".blockmap")
+    wanted_ext = (".dmg", ".zip", ".exe", ".appimage", ".blockmap")
     moved = []
     for root, _dirs, files in os.walk(src_dir):
         for name in files:

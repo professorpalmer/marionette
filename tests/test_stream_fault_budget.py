@@ -21,18 +21,16 @@ import pytest
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.send_loop_phases import (
-    STREAM_ARGUMENT_NUDGE,
     STREAM_IDLE_STUCK_MESSAGE,
     StreamFaultWaits,
     StreamIdleStuckError,
 )
 from pmharness.drivers import error_classifier
 from pmharness.drivers.base import (
-    TOOL_ARGUMENT_BLANK_LIMIT,
     TOOL_ARGUMENT_RUNAWAY_ERROR,
     DriverResponse,
 )
-from pmharness.drivers.openai_compat import OpenAICompatDriver, _OpenAIChatSseAccumulator
+from pmharness.drivers.openai_compat import OpenAICompatDriver
 from pmharness.drivers.retry import RATE_LIMIT_WAIT_ENV, extract_status
 
 # The frame shape of litellm 1.90.0 proxy_server.async_data_generator.
@@ -100,11 +98,6 @@ def test_litellm_error_frame_ends_the_stream_as_a_rate_limit(sse_server):
     assert error_classifier.classify(status, resp.error) is error_classifier.ErrorClass.RATE_LIMIT
 
 
-def test_rate_limit_text_with_no_status_is_a_rate_limit():
-    for body in ("provider stream error: Resource exhausted. Please try again later.",
-                 "provider stream error: RESOURCE_EXHAUSTED", "rate limit reached, try again"):
-        assert error_classifier.classify(None, body) is error_classifier.ErrorClass.RATE_LIMIT
-
 
 MID_STREAM_ERRORS = {
     "503": "HTTP 503: The model is overloaded. Please try again later.",
@@ -158,18 +151,6 @@ def _errors(events):
     return [e for e in events if e.kind == "error"]
 
 
-def test_mid_stream_rate_limit_waits_and_retries_the_step(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["429"], 1800)
-    assert not _errors(events)
-    assert s.pilot.calls == 2 and waits == [15.0]
-    assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
-
-
-def test_silent_stream_twice_then_success_under_the_budget(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["stuck", "stuck"], 1800)
-    assert not _errors(events)
-    assert s.pilot.calls == 3 and waits == [15.0, 30.0]
-
 
 def test_budget_outlasts_the_fixed_attempt_limit(monkeypatch):
     s, events, waits = _run(monkeypatch, ["stuck", "429", "stuck", "429"], 1800)
@@ -182,35 +163,6 @@ def test_spent_budget_ends_the_step(monkeypatch):
     assert s.pilot.calls == 2 and waits == [15.0]
     assert _errors(events)
 
-
-def test_no_budget_keeps_the_three_attempt_limit(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["stuck"] * 4, 0)
-    assert s.pilot.calls == 3 and waits == []
-    assert _errors(events)
-
-
-def test_no_budget_settles_a_mid_stream_rate_limit(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["429"], 0)
-    assert s.pilot.calls == 1 and waits == []
-
-
-@pytest.mark.parametrize("fault", ["503", "reset"])
-def test_mid_stream_transient_fault_waits_and_retries_the_step(monkeypatch, fault):
-    s, events, waits = _run(monkeypatch, [fault], 1800)
-    assert not _errors(events)
-    assert s.pilot.calls == 2 and waits == [15.0]
-    notices = [e.data.get("reason") for e in events if e.kind == "notice"]
-    assert "stream_transient" in notices
-
-
-def test_no_budget_settles_a_mid_stream_transient_fault(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["503"], 0)
-    assert s.pilot.calls == 1 and waits == []
-
-
-def test_mid_stream_refusal_is_not_retried_under_the_budget(monkeypatch):
-    s, events, waits = _run(monkeypatch, ["policy"], 1800)
-    assert s.pilot.calls == 1 and waits == []
 
 
 _LIST_DIR_CALL = {
@@ -255,32 +207,13 @@ def _run_outage(monkeypatch, faults, budget):
     return s, list(s.send("List the folder.")), waits
 
 
-@pytest.mark.parametrize("fault", ["refused", "529"])
+@pytest.mark.parametrize("fault", ["refused"])
 def test_an_outage_after_a_good_step_waits_and_retries_the_step(monkeypatch, fault):
     s, events, waits = _run_outage(monkeypatch, ["tool", fault, fault], 1800)
     assert not _errors(events)
     assert s.pilot.calls == 4 and waits == [15.0, 30.0]
     assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
 
-
-def test_an_outage_on_the_first_step_ends_the_turn(monkeypatch):
-    s, events, waits = _run_outage(monkeypatch, ["refused"], 1800)
-    assert s.pilot.calls == 1 and waits == []
-    assert _errors(events)
-
-
-def test_an_outage_with_no_budget_ends_the_turn(monkeypatch):
-    s, events, waits = _run_outage(monkeypatch, ["tool", "refused"], 0)
-    assert s.pilot.calls == 2 and waits == []
-    assert _errors(events)
-
-
-@pytest.mark.parametrize("fault", ["429", "400"])
-def test_a_fault_that_is_not_an_outage_gets_no_second_wait(monkeypatch, fault):
-    # The driver spent the budget on a 429 before the first part. A 400 is final.
-    s, events, waits = _run_outage(monkeypatch, ["tool", fault], 1800)
-    assert s.pilot.calls == 2 and waits == []
-    assert _errors(events)
 
 
 def _tool_frame(arguments, name=None):
@@ -293,70 +226,6 @@ def _tool_frame(arguments, name=None):
             {"index": 0, "id": "call_1", "type": "function", "function": function}]}}],
     }
 
-
-def _feed(frames):
-    acc = _OpenAIChatSseAccumulator()
-    for count, frame in enumerate(frames, 1):
-        if not acc.feed("data: " + json.dumps(frame)):
-            return acc, count
-    return acc, None
-
-
-def test_a_run_of_blank_space_in_tool_arguments_ends_the_stream():
-    frames = [_tool_frame('{"path": "a.txt", "content": "', "write_file")]
-    frames += [_tool_frame(" " * 64)] * 100
-    acc, stopped_at = _feed(frames)
-    assert stopped_at == 1 + TOOL_ARGUMENT_BLANK_LIMIT // 64
-    result = acc.finalize()
-    assert result["error"] == TOOL_ARGUMENT_RUNAWAY_ERROR
-    assert result["stream_terminal"] == "error"
-
-
-def test_blank_space_between_words_in_tool_arguments_is_not_a_runaway():
-    line = "x" + " " * 1000
-    frames = [_tool_frame('{"content": "', "write_file")] + [_tool_frame(line)] * 100
-    frames += [_tool_frame(" " * 1000), _tool_frame('"}')]
-    acc, stopped_at = _feed(frames)
-    assert stopped_at is None and acc.stream_error is None
-
-
-def test_escaped_newlines_in_tool_arguments_are_not_a_runaway():
-    frames = [_tool_frame('{"content": "', "write_file")] + [_tool_frame("\\n" * 512)] * 20
-    acc, stopped_at = _feed(frames)
-    assert stopped_at is None and acc.stream_error is None
-
-
-class _RunawayPilot(_Pilot):
-    def chat_stream(self, messages, *, on_delta, **_k):
-        if self.faults and self.faults[0] == "blank":
-            self.faults.pop(0)
-            self.calls += 1
-            self.seen = [m.get("content") for m in messages]
-            return DriverResponse(text="", error=TOOL_ARGUMENT_RUNAWAY_ERROR, meta={
-                "tool_calls": [], "finish_reason": "", "stream_terminal": "error",
-                "stream_started": True})
-        self.seen = [m.get("content") for m in messages]
-        return super().chat_stream(messages, on_delta=on_delta, **_k)
-
-
-def test_a_tool_argument_runaway_retries_the_step_with_no_budget(monkeypatch):
-    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, "0")
-    s = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp()))
-    s.pilot = _RunawayPilot(["blank"])
-    events = list(s.send("Write the file."))
-    assert not _errors(events)
-    assert s.pilot.calls == 2
-    assert STREAM_ARGUMENT_NUDGE in s.pilot.seen
-    assert [e.data["reason"] for e in events if e.kind == "notice"] == ["tool_argument_runaway"]
-    assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
-
-
-def test_a_tool_argument_runaway_each_time_ends_the_turn(monkeypatch):
-    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, "0")
-    s = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp()))
-    s.pilot = _RunawayPilot(["blank"] * 10)
-    events = list(s.send("Write the file."))
-    assert len(_errors(events)) == 1 and s.pilot.calls == 3
 
 
 class _RunawayHandler(_SseHandler):

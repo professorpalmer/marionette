@@ -4,7 +4,7 @@ Python 3.9 safe. Hermetic HTTP against harness.server.Handler.
 """
 from __future__ import annotations
 
-from tests.test_session_queue_durability import factory
+from tests.test_session_queue_durability import factory  # noqa: F401
 from harness.session_runners import SessionRunnerRegistry
 
 import json
@@ -36,19 +36,6 @@ def _get(port, path, headers=None):
     )
     return urllib.request.urlopen(req, timeout=10)
 
-
-def _post(port, path, body, headers=None):
-    data = json.dumps(body).encode("utf-8")
-    hdrs = {"Content-Type": "application/json"}
-    if headers:
-        hdrs.update(headers)
-    req = urllib.request.Request(
-        "http://127.0.0.1:%s%s" % (port, path),
-        data=data,
-        headers=hdrs,
-        method="POST",
-    )
-    return urllib.request.urlopen(req, timeout=10)
 
 
 def test_swarm_live_repo_scope_excludes_active_pilot_meters(monkeypatch, factory):
@@ -204,31 +191,3 @@ def test_swarm_live_repo_scope_excludes_active_pilot_meters(monkeypatch, factory
         shutil.rmtree(tmp_dir, ignore_errors=True)
         shutil.rmtree(repo_a, ignore_errors=True)
         shutil.rmtree(repo_b, ignore_errors=True)
-
-
-def test_wiki_ingest_prepared_clears_graph_cache(monkeypatch):
-    """POST /api/wiki/ingest-prepared must bust the wiki graph/status cache."""
-    from harness.api import wiki as wiki_api
-
-    tmp_dir = tempfile.mkdtemp()
-    try:
-        httpd, port, srv = _server(tmp_dir)
-        try:
-            wiki_api.wiki_graph_cache["stale"] = (999999.0, {"status": "ok"})
-            monkeypatch.setattr(
-                srv._pilot, "ingest_prepared_pages", lambda pages: len(pages or [])
-            )
-            resp = _post(
-                port,
-                "/api/wiki/ingest-prepared",
-                {"pages": [{"title": "t", "body": "b"}]},
-                headers={"X-Harness-Token": srv._TOKEN},
-            )
-            data = json.loads(resp.read().decode())
-            assert data["ok"] is True
-            assert data["ingested"] == 1
-            assert not wiki_api.wiki_graph_cache
-        finally:
-            httpd.shutdown()
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)

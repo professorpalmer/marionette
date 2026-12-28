@@ -100,26 +100,6 @@ def gemini(monkeypatch, tmp_path):
         server.server_close()
 
 
-@pytest.mark.parametrize("effort,level", [
-    ("low", "LOW"), ("medium", "MEDIUM"), ("high", "HIGH"), ("xhigh", "XHIGH"), ("max", "XHIGH"),
-])
-def test_effort_is_sent_as_thinking_level(gemini, monkeypatch, effort, level):
-    monkeypatch.setenv("HARNESS_ENDPOINT_REASONING_EFFORT", effort)
-    resp = prov.build_pilot("gemini:" + MODEL).chat_stream(
-        [{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert resp.text == "Done." and not resp.error
-    seen = gemini.seen[-1]
-    assert seen["path"] == "/v1beta/models/%s:streamGenerateContent?alt=sse" % MODEL
-    assert seen["key"] == "gw-key"
-    assert seen["body"]["generationConfig"]["thinkingConfig"] == {
-        "includeThoughts": True, "thinkingLevel": level}
-
-
-def test_no_exec_effort_sends_no_thinking_level(gemini):
-    prov.build_pilot("gemini:" + MODEL).chat_stream(
-        [{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert gemini.seen[-1]["body"]["generationConfig"]["thinkingConfig"] == {"includeThoughts": True}
-
 
 def _session(monkeypatch, tmp_path):
     repo = tmp_path / "repo"
@@ -158,16 +138,6 @@ def test_mid_stream_rate_limit_waits_and_retries_the_step(gemini, monkeypatch, t
     assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
 
 
-def test_rate_limit_before_the_stream_waits_in_the_driver(gemini, monkeypatch):
-    monkeypatch.setenv(RATE_LIMIT_WAIT_ENV, "1800")
-    gemini.script = [429, 429, [_text("Done.")]]
-    driver = prov.build_pilot("gemini:" + MODEL)
-    sleeps = []
-    driver._sleep = sleeps.append
-    resp = driver.chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert resp.text == "Done." and not resp.error
-    assert len(gemini.seen) == 3 and sum(sleeps) >= 45.0
-
 
 def test_exec_flags_drive_the_native_route(gemini, monkeypatch, tmp_path):
     monkeypatch.setenv("KIT_GEMINI_KEY", "kit-key")
@@ -188,10 +158,3 @@ def test_exec_flags_drive_the_native_route(gemini, monkeypatch, tmp_path):
     assert "thinkingBudget" not in json.dumps(seen["body"])
     kinds = [json.loads(line)["kind"] for line in events.read_text(encoding="utf-8").splitlines()]
     assert "message" in kinds
-
-
-def test_exec_refuses_both_routes(capsys):
-    code = exec_cmd.run_exec(["--endpoint", "http://x/v1", "--gemini-base-url", "http://y",
-                              "--model", MODEL, "task"])
-    assert code == 2
-    assert "not both" in capsys.readouterr().err

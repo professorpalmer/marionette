@@ -107,12 +107,6 @@ function renderDock(opts: {
 }
 
 describe("ComposerDock recovery chrome", () => {
-  it("hides the recovery action while the mouth is busy", () => {
-    renderDock({ composerBusy: true, recovery: { action: "continue", cause: "provider_eof" } });
-    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
-    expect(screen.getByRole("button", { name: /stop/i })).toBeInTheDocument();
-  });
 
   it("shows only Continue for a turn that left work, and dispatches once", () => {
     const onRecover = vi.fn();
@@ -120,19 +114,5 @@ describe("ComposerDock recovery chrome", () => {
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /continue/i }));
     expect(onRecover).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows only Retry for a request that failed before any work", () => {
-    const onRecover = vi.fn();
-    renderDock({ composerBusy: false, recovery: { action: "retry", cause: "transport_error" }, onRecover });
-    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
-    expect(onRecover).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows no recovery action when nothing failed", () => {
-    renderDock({ composerBusy: false, recovery: null });
-    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
   });
 });

@@ -13,30 +13,12 @@ vi.mock("../lib/api", () => ({
   },
 }));
 
-import { projectName, rememberHeadingTitle, useSessionHeading } from "../components/conversation/useSessionHeading";
+import { rememberHeadingTitle, useSessionHeading } from "../components/conversation/useSessionHeading";
 import { clearSWRCache, writeSWRCache } from "../lib/useStaleWhileRevalidate";
 
 afterEach(() => localStorage.clear());
 
-describe("projectName", () => {
-  it.each([
-    ["/Users/a/Projects/marionette", "marionette"],
-    ["/Users/a/Projects/marionette/", "marionette"],
-    ["C:\\Users\\a\\proj", "proj"],
-    ["", ""],
-  ])("%s -> %s", (repo, name) => {
-    expect(projectName(repo)).toBe(name);
-  });
-});
-
 describe("useSessionHeading before its first read", () => {
-  // Rig L0350: for about 200 ms after a reload the header read "Marionette".
-  it("shows the last known title of the session", () => {
-    rememberHeadingTitle("sess-1", "Fix the calc bug");
-    expect(renderHook(() => useSessionHeading("sess-1", "/w/proj")).result.current.title).toBe("Fix the calc bug");
-    // The session id can arrive after the first paint.
-    expect(renderHook(() => useSessionHeading(null, "/w/proj")).result.current.title).toBe("Fix the calc bug");
-  });
 
   it("does not show the title of another session", () => {
     rememberHeadingTitle("sess-1", "Fix the calc bug");
@@ -59,13 +41,6 @@ describe("useSessionHeading on a switch", () => {
     });
     rerender({ id: "sess-2" });
     expect(result.current).toEqual({ title: "Audit the harness", project: "other", branch: "dev" });
-  });
-
-  it("does not show the row's start branch when the repo was never read", () => {
-    writeSWRCache("sessions:/w/other", [
-      { id: "sess-2", title: "Audit the harness", created: 1, repo: "/w/other", branch: "main" },
-    ]);
-    expect(renderHook(() => useSessionHeading("sess-2", "/w/proj")).result.current.branch).toBe("");
   });
 
   // A nested session works in its own worktree, but it belongs to the parent

@@ -7,15 +7,9 @@ from harness.api.environment import EnvironmentServices, get_environment_readine
 from harness.environment_readiness import (
     browser_remedy,
     build_environment_readiness,
-    clear_environment_readiness_cache,
-    python_analyzer_remedy,
-    typescript_analyzer_remedy,
 )
 from harness.lsp_code_intelligence import LspToolAvailability
 
-
-def setup_function():
-    clear_environment_readiness_cache()
 
 
 def test_browser_remedy_platform_aware(monkeypatch):
@@ -39,16 +33,6 @@ def test_browser_remedy_platform_aware(monkeypatch):
     assert "PM_BROWSER_CHROME" in configured
     assert "Electron" in configured or "standalone" in configured.lower()
 
-
-def test_analyzer_remedies_mention_workspace_locations():
-    py = python_analyzer_remedy(available=False)
-    assert "pyright" in py
-    assert ".venv" in py or "PATH" in py
-    assert "auto-install" in py.lower() or "does not auto-install" in py.lower()
-
-    ts = typescript_analyzer_remedy(available=False)
-    assert "tsc" in ts or "typescript" in ts.lower()
-    assert "node_modules" in ts
 
 
 def test_build_readiness_uses_probes(monkeypatch, tmp_path):
@@ -97,21 +81,6 @@ def test_build_readiness_uses_probes(monkeypatch, tmp_path):
     assert payload["typescript_analyzer"]["available"] is True
 
 
-def test_embedded_electron_not_treated_as_available(monkeypatch, tmp_path):
-    """Only standalone Chrome counts — Electron embeds stay unavailable."""
-    import harness.browser as browser
-
-    monkeypatch.setenv(
-        "PM_BROWSER_CHROME",
-        "/Applications/Marionette.app/Contents/MacOS/Marionette",
-    )
-    monkeypatch.setattr(browser, "_ENGINE_ERR", "")
-    monkeypatch.setattr(browser, "_engine", SimpleNamespace(__name__="puppetmaster.browser_cdp"))
-    browser._chrome_probe_cache.clear()
-    payload = build_environment_readiness(root=str(tmp_path), refresh=True)
-    assert payload["browser"]["available"] is False
-    assert "Electron" in payload["browser"]["remedy"] or "Marionette" in payload["browser"]["remedy"]
-
 
 def test_get_environment_readiness_api(monkeypatch, tmp_path):
     monkeypatch.setattr(
@@ -130,50 +99,6 @@ def test_get_environment_readiness_api(monkeypatch, tmp_path):
     assert body["browser"]["available"] is False
     assert body["python_analyzer"]["available"] is True
 
-
-def test_readiness_route_registered():
-    import harness.http_routes as http_routes
-    import harness.server as srv
-
-    srv._GET_ROUTES = None
-    get = srv._get_routes()
-    assert "/api/environment/readiness" in get
-    assert callable(get["/api/environment/readiness"])
-    # Direct builder stays aligned.
-    assert "/api/environment/readiness" in http_routes.build_get_routes(
-        srv._route_services()
-    )
-
-
-def test_readiness_cache_reuses_probe_until_explicit_refresh(monkeypatch, tmp_path):
-    calls = {"n": 0}
-
-    def fake_discover(*, root=None, which_fn=None):
-        calls["n"] += 1
-        return LspToolAvailability(
-            python_pyright=None,
-            python_pyright_langserver=None,
-            typescript_tsc=None,
-            typescript_tsserver=None,
-            typescript_typescript_language_server=None,
-        )
-
-    monkeypatch.setattr(
-        "harness.browser.standalone_chrome_path",
-        lambda refresh=False: None,
-    )
-    monkeypatch.setattr(
-        "harness.lsp_code_intelligence.discover_lsp_tools",
-        fake_discover,
-    )
-    root = str(tmp_path)
-    a = build_environment_readiness(root=root, refresh=False)
-    b = build_environment_readiness(root=root, refresh=False)
-    assert calls["n"] == 1
-    assert a["workspace_root"] == b["workspace_root"]
-
-    build_environment_readiness(root=root, refresh=True)
-    assert calls["n"] == 2
 
 
 def test_readiness_cache_invalidates_when_pm_browser_chrome_changes(

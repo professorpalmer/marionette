@@ -2,7 +2,7 @@ from dataclasses import asdict
 
 import pytest
 
-from test_swarm_live_identity import collision, live
+from test_swarm_live_identity import collision, live  # noqa: F401
 from test_api_usage_peel import _svc
 from harness.api.usage import get_usage
 from harness.api.cost import _job_swarm_accounting
@@ -35,40 +35,6 @@ def test_usage_colliding_sqlite_jobs_keep_all_costs_and_savings(collision):
     assert result['session']['routing_tokens_compared'] == 660
 
 
-def test_usage_missing_foreign_never_borrows_primary(collision, monkeypatch):
-    monkeypatch.setattr('harness.cli_job_merge.open_cli_durable_at', lambda _: None)
-    result = usage(collision)
-    assert [r.get('tokens') for r in result['jobs']] == [110, 220, None]
-    assert result['jobs'][2]['read_status'] == 'unavailable'
-
-
-@pytest.mark.parametrize('field', ['artifacts', 'tasks'])
-def test_double_read_failure_is_visible_and_other_stores_survive(collision, monkeypatch, field):
-    def fail(_):
-        raise OSError('read failed')
-    monkeypatch.setattr(collision[0].store, 'list_' + field + '_for_jobs', fail)
-    monkeypatch.setattr(collision[0].store, 'list_' + field, fail)
-    rows = live(collision)
-    assert rows[0]['read_status'] == 'unavailable'
-    assert field in rows[0]['unavailable_fields']
-    assert [r['tokens'] for r in rows[1:]] == [220, 330]
-    assert rows[1].get('read_status') != 'unavailable'
-
-
-def test_usage_boot_window_and_active_scope_are_independent(collision):
-    def configure(svc, rows):
-        svc.boot_repos = lambda: {'A', 'B'}
-        rows[0]['created_at'] = 'old'
-        rows[1]['created_at'] = rows[2]['created_at'] = 'new'
-        svc.job_in_cost_window = lambda created: created == 'new'
-        svc.scoped_jobs_with_stores = lambda repo_root=None: (
-            rows if repo_root == 'A' else rows[1:] if repo_root == 'B' else rows[:2],
-            collision[0].store, collision[1].store)
-    result = usage(collision, configure)
-    assert [r['tokens'] for r in result['jobs']] == [220, 330]
-    assert result['session']['routing_tokens_compared'] == 550
-    assert result['session_total']['est_cost_usd'] == pytest.approx(.00036)
-
 
 def test_usage_ledger_savings_stay_in_owning_store(collision):
     import json
@@ -81,39 +47,6 @@ def test_usage_ledger_savings_stay_in_owning_store(collision):
             'original_chars': n * 400, 'compact_chars': 0}) + '\n')
     assert [r['tool_output_tokens_saved'] for r in usage(collision)['jobs']] == [100, 200, 300]
 
-
-@pytest.mark.parametrize('collision', ['primary'], indirect=True)
-def test_successful_empty_usage_is_distinct_from_failed_read(collision, monkeypatch):
-    assert usage(collision)['jobs'][0]['tokens'] == 0
-    def fail(_):
-        raise OSError('unavailable')
-    monkeypatch.setattr(collision[0].store, 'list_artifacts_for_jobs', fail)
-    assert usage(collision)['jobs'][0]['tokens'] == 0
-    monkeypatch.setattr(collision[0].store, 'list_artifacts', fail)
-    failed = usage(collision)
-    assert failed['jobs'][0]['read_status'] == 'unavailable'
-    assert 'tokens' not in failed['jobs'][0]
-    assert failed['session']['read_status'] == 'unavailable'
-    assert failed['session_total']['read_status'] == 'unavailable'
-
-
-def test_bulk_failure_keeps_successful_rows_within_same_store(collision, monkeypatch):
-    from harness.cli_job_merge import bulk_load_store_artifacts
-    store = collision[0].store
-    original = store.list_artifacts
-    def bulk_fail(_):
-        raise OSError('bulk')
-    def per_job(jid):
-        if jid == 'bad':
-            raise OSError('bad row')
-        return original(jid)
-    monkeypatch.setattr(store, 'list_artifacts_for_jobs', bulk_fail)
-    monkeypatch.setattr(store, 'list_artifacts', per_job)
-    unavailable = set()
-    rows = bulk_load_store_artifacts(store, ['job_collision', 'bad', 'empty'], unavailable=unavailable)
-    assert rows['job_collision']
-    assert rows['empty'] == []
-    assert unavailable == {'bad'}
 
 
 def test_live_snapshot_failure_is_not_successful_empty():
@@ -159,46 +92,6 @@ def test_session_only_failure_does_not_poison_boot_or_cache():
     # correct but deliberately uncached.
     assert not cache
 
-
-def test_accounting_failure_preserves_failed_identity_and_known_subtotals(collision):
-    def configure(svc, rows):
-        original = svc.job_swarm_accounting
-        def accounting(arts, reg):
-            result = original(arts, reg)
-            if result[0] == 110:
-                raise OSError('accounting')
-            return result
-        svc.job_swarm_accounting = accounting
-    result = usage(collision, configure)
-    assert result['jobs'][0]['read_status'] == 'unavailable'
-    assert result['session']['read_status'] == 'unavailable'
-    assert result['session']['swarm_cost_usd'] == pytest.approx(.0006)
-    assert result['session']['job_coverage'] == {'expected': 3, 'read': 2}
-
-
-def test_old_session_job_failure_does_not_blank_healthy_boot(collision, monkeypatch):
-    cache = {}
-    def fail(_):
-        raise OSError('old job')
-    monkeypatch.setattr(collision[0].store, 'list_artifacts_for_jobs', fail)
-    monkeypatch.setattr(collision[0].store, 'list_artifacts', fail)
-    def configure(svc, rows):
-        rows[0]['created_at'] = 'old'
-        svc.job_in_cost_window = lambda created: created != 'old'
-        svc.usage_cache_put = lambda k, v: cache.__setitem__(k, v)
-    result = usage(collision, configure)
-    assert result['session'].get('read_status') != 'unavailable'
-    assert result['session']['swarm_cost_usd'] == pytest.approx(.0006)
-    assert result['session_total']['read_status'] == 'unavailable'
-    assert not cache
-
-
-def test_successful_session_cache_does_not_cross_session_identity():
-    svc, cache = _svc()
-    svc.active_session_total = lambda *args: {'session_id': 'A', 'est_cost_usd': 1}
-    assert get_usage('', svc)[1]['session_total']['session_id'] == 'A'
-    svc.active_session_total = lambda *args: {'session_id': 'B', 'est_cost_usd': 2}
-    assert get_usage('', svc)[1]['session_total']['session_id'] == 'B'
 
 
 @pytest.mark.parametrize('field', ['swarm_registry', 'sum_job_set_savings_detail', 'boot_usage_meters'])

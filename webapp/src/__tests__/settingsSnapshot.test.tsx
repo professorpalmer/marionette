@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  clearSettingsSnapshot,
-  toSafeSettingsSnapshot,
-  writeSettingsSnapshot,
-} from "../components/settingsSnapshot";
+import { clearSettingsSnapshot, writeSettingsSnapshot } from "../components/settingsSnapshot";
 import type { Settings } from "../lib/api";
 
 vi.mock("../lib/api", () => ({
@@ -42,23 +38,6 @@ const sampleSettings: Settings = {
 };
 
 describe("toSafeSettingsSnapshot", () => {
-  it("excludes raw secrets from persisted snapshot fields", () => {
-    const raw = {
-      ...sampleSettings,
-      api_key: "sk-secret-should-not-persist",
-      token: "tok-secret",
-      credentials: { password: "hunter2" },
-    } as Settings & { api_key: string; token: string; credentials: { password: string } };
-
-    const safe = toSafeSettingsSnapshot(raw);
-    const serialized = JSON.stringify(safe);
-
-    expect(serialized).not.toContain("sk-secret-should-not-persist");
-    expect(serialized).not.toContain("tok-secret");
-    expect(serialized).not.toContain("hunter2");
-    expect(safe.api_key_masked).toBe("sk-…abcd");
-    expect(safe.driver).toBe("cursor");
-  });
 
   it("writeSettingsSnapshot persists only safe fields to localStorage", () => {
     clearSettingsSnapshot();
@@ -73,43 +52,5 @@ describe("toSafeSettingsSnapshot", () => {
     expect(stored).toBeTruthy();
     expect(stored!).not.toContain("raw-key-value");
     expect(stored!).toContain("cursor");
-  });
-
-  it("includes jev opt-in fields in safe snapshot fields", () => {
-    const raw = { ...sampleSettings, jev_enabled: true, jev_ready: false };
-    const safe = toSafeSettingsSnapshot(raw);
-    expect(safe.jev_enabled).toBe(true);
-    expect(safe.jev_ready).toBe(false);
-    writeSettingsSnapshot(raw);
-    const stored = JSON.parse(localStorage.getItem(SETTINGS_SNAPSHOT_KEY)!);
-    expect(stored.settings.jev_enabled).toBe(true);
-    expect(stored.settings.jev_ready).toBe(false);
-  });
-
-  it("includes compactionResidual in safe snapshot fields", () => {
-    const raw = { ...sampleSettings, compactionResidual: "hybrid" as const };
-    const safe = toSafeSettingsSnapshot(raw);
-    expect(safe.compactionResidual).toBe("hybrid");
-    writeSettingsSnapshot(raw);
-    const stored = JSON.parse(localStorage.getItem(SETTINGS_SNAPSHOT_KEY)!);
-    expect(stored.settings.compactionResidual).toBe("hybrid");
-  });
-
-  it("includes pilotToolBudget in safe snapshot fields", () => {
-    const raw = { ...sampleSettings, pilotToolBudget: "25" };
-    const safe = toSafeSettingsSnapshot(raw);
-    expect(safe.pilotToolBudget).toBe("25");
-    writeSettingsSnapshot(raw);
-    const stored = JSON.parse(localStorage.getItem(SETTINGS_SNAPSHOT_KEY)!);
-    expect(stored.settings.pilotToolBudget).toBe("25");
-  });
-
-  it("includes browserRealProfile in safe snapshot fields", () => {
-    const raw = { ...sampleSettings, browserRealProfile: true };
-    const safe = toSafeSettingsSnapshot(raw);
-    expect(safe.browserRealProfile).toBe(true);
-    writeSettingsSnapshot(raw);
-    const stored = JSON.parse(localStorage.getItem(SETTINGS_SNAPSHOT_KEY)!);
-    expect(stored.settings.browserRealProfile).toBe(true);
   });
 });

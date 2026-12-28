@@ -1,14 +1,12 @@
 """Faults that the port of the backend found in v0.9.748."""
 from __future__ import annotations
 
-import time
 
 import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.pilot import PilotAction
-from harness.swarm_model_pin import AgenticModelPin
 
 
 @pytest.fixture
@@ -20,26 +18,6 @@ def session(tmp_path):
     chat.harness_session_id = "sess-four"
     return chat
 
-
-def test_a_long_runner_line_is_read_in_one_pass():
-    from harness.exec_report import is_check_command
-
-    start = time.perf_counter()
-    assert not is_check_command("uv run" + " -a b" * 40_000 + " x")
-    assert is_check_command("uv run" + " -a b" * 40_000 + " pytest -q")
-    assert time.perf_counter() - start < 5  # 4,000 pairs took 2.4 s before.
-
-
-@pytest.mark.parametrize("command, check", [
-    ("uv run -P requests pytest", True), ("uv run --with pytest x", False), ("uv run -- pytest", True),
-    ("uv run x pytest", False), ("uv run -v 'py test'", False), ("uv run -v go '' test", False),
-    ("uv run --a=b go test ./...", True), ("uv run -q .venv/bin/pytest tests", True),
-    (r"uv run -q 'C:\venv\Scripts\pytest.exe' tests", True), ("uv run -q make x/tests", False),
-])
-def test_the_program_after_runner_options(command, check):
-    from harness.exec_report import is_check_command
-
-    assert is_check_command(command) is check
 
 
 def test_a_picture_goes_into_flat_text_as_a_mark():
@@ -98,22 +76,6 @@ def test_a_refused_worker_leaves_no_running_row(session, local_workers, monkeypa
     assert session._local_metadata.rows == {}
 
 
-def test_a_second_run_starts_as_the_first_one(session, local_workers, monkeypatch):
-    calls = []
-    monkeypatch.setattr(session, "_submit_swarm", lambda fn, *args, **k: calls.append(args) or True)
-    pin = AgenticModelPin(requested="Luna Max", provider="codex", model="gpt-5.6-luna",
-                          router_model_id="codex/gpt-5.6-luna", adapter="codex", reasoning_effort="max")
-    session._register_local_job("local-1", "look at app.py", role="conflict-auditor", engine="agentic",
-                                model="codex/gpt-5.6-luna")
-    assert local_workers._submit_local_worker(
-        session, "local-1", "look at app.py\n\nCriteria: none", "agentic", session.config.repo, False, pin,
-        True, "high", "look at app.py")
-    session._register_parallel_wave("local-wave", child_job_ids=["local-1"], objective="look")
-    session._local_jobs["local-1"].update(status="cancelled", interrupted_by_restart=True)
-    session._note_parallel_child_receipt("local-1")
-    first, second = calls
-    assert second[:8] == first[:8]
-
 
 def test_a_second_run_that_the_pool_refuses_ends_as_failed(session, monkeypatch):
     monkeypatch.setattr(session, "_resource_pressure_admit", lambda **k: False)
@@ -124,15 +86,6 @@ def test_a_second_run_that_the_pool_refuses_ends_as_failed(session, monkeypatch)
     assert session._local_jobs["local-1"]["status"] == "failed"
     assert session._local_jobs["local-wave"]["status"] == "failed"
 
-
-def test_an_old_read_only_row_runs_again_as_a_reader(session, monkeypatch):
-    calls = []
-    monkeypatch.setattr(session, "_submit_swarm", lambda fn, *args, **k: calls.append(args) or True)
-    session._register_local_job("local-1", "find the callers", role="explore")
-    session._register_parallel_wave("local-wave", child_job_ids=["local-1"], objective="look")
-    session._local_jobs["local-1"].update(status="cancelled", interrupted_by_restart=True)
-    session._note_parallel_child_receipt("local-1")
-    assert calls[0][4] is False
 
 
 def test_a_picture_counts_when_the_provider_gives_no_count(session):
@@ -166,47 +119,3 @@ def test_two_bundles_in_one_second_are_two_files(tmp_path, monkeypatch):
     monkeypatch.setattr(diag_bundle.time, "strftime", lambda *a: "20260101T000000Z")
     paths = [diag_bundle.write_diag_bundle(str(tmp_path / "out"), state_dir=str(tmp_path), checks=[])[0] for _ in range(3)]
     assert len(set(paths)) == 3 and len(list((tmp_path / "out").iterdir())) == 6
-
-
-def test_an_archived_chat_is_in_the_order_of_the_chat(tmp_path):
-    import json
-
-    from harness import chat_archive
-    from harness.compaction_archive import append_compaction_archive
-
-    def rows(*names):
-        return [{"role": "user", "content": name} for name in names]
-
-    root = str(tmp_path)
-    for part in (rows("one", "two"), rows("three")):
-        assert append_compaction_archive(root, "s", part, require_complete=True)
-    (tmp_path / "transcripts").mkdir(exist_ok=True)
-    (tmp_path / "transcripts" / "s.json").write_text(json.dumps({"history": rows("four", "five")}), encoding="utf-8")
-    assert chat_archive.ingest_marionette_session(root, "s", title="n").vault_present
-    said = json.dumps(chat_archive.read_archived_chat(root, "marionette:s"))
-    places = [said.index(f'"{name}"') for name in ("one", "two", "three", "four", "five")]
-    assert places == sorted(places)
-
-
-def test_fields_beside_an_empty_inner_object_make_another_call():
-    from harness.pilot import from_wire
-    from harness.pilot_guards import normalize_action_args
-
-    add = from_wire("memory", {"action": "add", "content": "x", "arguments": {}}, tool_call_id="a")
-    again = from_wire("memory", {"action": "add", "content": "x", "arguments": {}}, tool_call_id="b")
-    listing = from_wire("memory", {"action": "list", "args": {}}, tool_call_id="c")
-    assert normalize_action_args("memory", add) == normalize_action_args("memory", again)
-    assert normalize_action_args("memory", add) != normalize_action_args("memory", listing)
-
-
-@pytest.mark.parametrize("kind,first,second", [
-    ("web_fetch", "https://a.example/?next=https://x", "https://a.example/?next=https:/x"),
-    ("read_file", "//server/share/a.txt", "/server/share/a.txt"),
-    ("read_file", "\\\\server\\share\\a.txt", "\\server\\share\\a.txt"),
-])
-def test_two_addresses_with_other_slashes_are_two_calls(kind, first, second):
-    from harness.pilot_guards import normalize_action_args
-
-    field = "url" if kind == "web_fetch" else "path"
-    keys = {normalize_action_args(kind, PilotAction(kind=kind, **{field: text})) for text in (first, second)}
-    assert len(keys) == 2

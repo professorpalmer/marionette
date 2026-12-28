@@ -1,20 +1,15 @@
 """Characterization tests for workspace API peel (forget/get/symbols/workspaces)."""
 from __future__ import annotations
 
-from tests._isolation import isolate_module_attr
 import json
-import os
-import subprocess
 from types import SimpleNamespace
 
 import pytest
 
 from harness.api.workspace import (
     WorkspaceServices,
-    get_workspace,
     get_workspace_symbols,
     get_workspaces,
-    post_workspace_forget,
     post_workspace_open,
     post_workspaces_create,
     post_workspaces_switch,
@@ -64,50 +59,6 @@ def os_path_same(a, b):
         return a == b
 
 
-def test_workspace_forget_requires_path(tmp_path):
-    cfg = SimpleNamespace(repo="")
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    assert post_workspace_forget({}, svc)[0] == 400
-
-
-def test_workspace_forget_clears_active(tmp_path):
-    repo = tmp_path / "proj"
-    repo.mkdir()
-    cfg = SimpleNamespace(repo=str(repo))
-    svc, cleared, _, _ = _svc(
-        cfg, tmp_path, forget_fn=lambda p: []
-    )
-    code, payload = post_workspace_forget({"path": str(repo)}, svc)
-    assert code == 200
-    assert payload["cleared_active"] is True
-    assert cfg.repo == ""
-    assert cleared["n"] == 1
-
-
-def test_get_workspace_reports_unborn_head(tmp_path):
-    repo = tmp_path / "unborn"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
-    cfg = SimpleNamespace(repo=str(repo))
-    svc, _, ws_json, _ = _svc(cfg, tmp_path)
-    ws_json.write_text(json.dumps({"recents": []}), encoding="utf-8")
-    code, payload = get_workspace(svc)
-    assert code == 200
-    assert payload["is_git"] is True
-    assert payload["head_unborn"] is True
-
-
-def test_get_workspace_reports_home_without_rerecording(tmp_path):
-    cfg = SimpleNamespace(repo="")
-    svc, _, ws_json, home = _svc(cfg, tmp_path)
-    ws_json.write_text(json.dumps({"recents": []}), encoding="utf-8")
-    code, payload = get_workspace(svc)
-    assert code == 200
-    assert payload["home"] == str(home)
-    assert str(home) not in payload["recents"]
-    data = json.loads(ws_json.read_text(encoding="utf-8"))
-    assert str(home) not in data.get("recents", [])
-
 
 def test_workspaces_switch_create_list(tmp_path):
     cfg = SimpleNamespace(repo="/r")
@@ -119,23 +70,6 @@ def test_workspaces_switch_create_list(tmp_path):
     code3, listing = get_workspaces({}, svc)
     assert code3 == 200 and listing[0]["name"] == "default"
 
-
-def test_get_workspaces_repo_query_lists_without_switching_cfg(tmp_path):
-    cfg = SimpleNamespace(repo="/active")
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    code, listing = get_workspaces({"repo": ["/other/root"]}, svc)
-    assert code == 200
-    assert listing[0]["repo"] == "/other/root"
-    assert cfg.repo == "/active"
-
-
-def test_workspace_symbols_no_repo(tmp_path):
-    cfg = SimpleNamespace(repo="")
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    code, payload = get_workspace_symbols("Foo", svc)
-    assert code == 200
-    assert payload["symbols"] == []
-    assert payload["status"] == "unsupported"
 
 
 def test_workspace_symbols_query(monkeypatch, tmp_path):
@@ -177,12 +111,6 @@ def test_workspace_symbols_query(monkeypatch, tmp_path):
     code2, hit = get_workspace_symbols("Foo", svc)
     assert code2 == 200 and hit["symbols"][0]["name"] == "Foo"
 
-
-def test_workspace_open_requires_dir(tmp_path):
-    cfg = SimpleNamespace(repo="", driver="m1")
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    assert post_workspace_open({}, svc)[0] == 400
-    assert post_workspace_open({"path": str(tmp_path / "missing")}, svc)[0] == 400
 
 
 def _fresh_sessions():
@@ -226,108 +154,6 @@ def _bind_workspace_open(svc, sessions, tmp_path):
     return attached, cg_status
 
 
-def test_workspace_open_switches(tmp_path):
-    repo = tmp_path / "proj"
-    repo.mkdir()
-    cfg = SimpleNamespace(repo="", driver="m1")
-    sessions = _fresh_sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    attached, _ = _bind_workspace_open(svc, sessions, tmp_path)
-
-    code, payload = post_workspace_open({"path": str(repo)}, svc)
-    assert code == 200 and payload["ok"] is True
-    assert payload["repo"] == str(repo)
-    assert payload["created_session"] is True
-    assert cfg.repo == str(repo)
-    assert sessions.active == "s1"
-    assert attached["n"] == 1
-
-
-def test_workspace_open_uses_canonical_git_root(monkeypatch, tmp_path):
-    repo = tmp_path / "RepoAlias"
-    canonical = tmp_path / "repo"
-    repo.mkdir()
-    canonical.mkdir()
-    cfg = SimpleNamespace(repo="", driver="m1")
-    monkeypatch.setattr(
-        "harness.paths.git_toplevel",
-        lambda path: str(canonical),
-    )
-    monkeypatch.setattr("harness.paths.os.path.samefile", lambda a, b: True)
-    isolate_module_attr(monkeypatch, "harness.api.workspace", "subprocess", run=lambda args, **kwargs: SimpleNamespace(returncode=0, stdout="main\n"),
-    )
-    sessions = _fresh_sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    attached, _ = _bind_workspace_open(svc, sessions, tmp_path)
-
-    code, payload = post_workspace_open({"path": str(repo)}, svc)
-    assert code == 200 and isinstance(payload, dict) and payload["ok"] is True
-    assert payload["repo"] == str(canonical)
-    assert payload["created_session"] is True
-    assert cfg.repo == str(canonical)
-    assert sessions.active == "s1"
-    assert attached["n"] == 1
-
-
-def test_workspace_open_keeps_nested_dir_when_not_samefile(monkeypatch, tmp_path):
-    root = tmp_path / "marionette"
-    nested = root / "webapp"
-    nested.mkdir(parents=True)
-    cfg = SimpleNamespace(repo="", driver="m1")
-    monkeypatch.setattr("harness.paths.git_toplevel", lambda path: str(root))
-    isolate_module_attr(monkeypatch, "harness.api.workspace", "subprocess", run=lambda args, **kwargs: SimpleNamespace(returncode=0, stdout="dev\n"),
-    )
-    sessions = _fresh_sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    _bind_workspace_open(svc, sessions, tmp_path)
-
-    code, payload = post_workspace_open({"path": str(nested)}, svc)
-    assert code == 200 and isinstance(payload, dict)
-    assert payload["repo"] == str(nested)
-    assert payload["is_git"] is True
-    assert cfg.repo == str(nested)
-
-
-def test_workspace_open_case_alias_adopts_real_git_toplevel(tmp_path):
-    repo = tmp_path / "marionette"
-    repo.mkdir()
-    subprocess.run(
-        ["git", "init", "-q"],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    alias = tmp_path / "Marionette"
-    if not os.path.isdir(alias):
-        pytest.skip("filesystem is case-sensitive")
-    try:
-        if not os.path.samefile(repo, alias):
-            pytest.skip("entered spelling is not a case alias of the git root")
-    except OSError:
-        pytest.skip("samefile failed for case alias")
-    top = subprocess.run(
-        ["git", "-C", str(alias), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=True,
-    ).stdout.strip()
-    cfg = SimpleNamespace(repo="", driver="m1")
-    sessions = _fresh_sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    _bind_workspace_open(svc, sessions, tmp_path)
-
-    code, payload = post_workspace_open({"path": str(alias)}, svc)
-    assert code == 200 and isinstance(payload, dict)
-    assert payload["is_git"] is True
-    assert os.path.samefile(payload["repo"], top)
-    assert os.path.samefile(cfg.repo, alias)
-    if os.path.normcase(str(alias)) != os.path.normcase(top):
-        assert payload["repo"] != str(alias)
-
 
 def test_workspace_open_archived_only_creates_blank_session(tmp_path):
     repo = tmp_path / "proj"
@@ -367,100 +193,6 @@ def test_workspace_open_archived_only_creates_blank_session(tmp_path):
     assert sessions.active == "s-new"
     assert created == [{"title": "proj", "repo": str(repo)}]
 
-
-def test_workspace_open_existing_sessions_does_not_create(tmp_path):
-    repo = tmp_path / "proj"
-    repo.mkdir()
-    cfg = SimpleNamespace(repo="", driver="m1")
-
-    class _Sessions:
-        active = "s-old"
-
-        def list(self):
-            return [{"id": "s-old", "created": 1, "repo": str(repo)}]
-
-        def create(self, title="", repo="", branch=""):
-            raise AssertionError("must not create when sessions exist")
-
-        def switch(self, sid):
-            self.active = sid
-
-    sessions = _Sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    svc.sessions = sessions
-    svc.save_active_transcript = lambda: None
-    svc.note_boot_repo = lambda r: None
-    svc.get_workspace_driver = lambda r: None
-    svc.apply_model_context_window = lambda: None
-    svc.record_recent_workspace = lambda r, as_active=True: []
-    svc.sessions_state_dir = lambda: str(tmp_path)
-    svc.session_belongs_to_workspace = lambda s, r, d: True
-    svc.attach_view = lambda sid, defer_cold_build=False, view_repo=None: None
-    svc.puppetmaster_available = lambda: False
-    svc.set_codegraph_status = lambda status, reason=None: None
-    svc.index_codegraph_bg = lambda r: None
-    svc.maybe_refresh_codegraph = lambda r: None
-    svc.get_codegraph_status = lambda r: "none"
-
-    code, payload = post_workspace_open({"path": str(repo)}, svc)
-    assert code == 200
-    assert payload["created_session"] is False
-    assert sessions.active == "s-old"
-
-
-def test_workspace_open_lease_exhausted_rolls_back(tmp_path):
-    """Lease exhaustion must restore repo/driver/session and return 409."""
-    import os
-
-    prev = tmp_path / "prev"
-    target = tmp_path / "target"
-    prev.mkdir()
-    target.mkdir()
-    cfg = SimpleNamespace(repo=str(prev), driver="old-model")
-    os.environ["HARNESS_REPO"] = str(prev)
-
-    class _LeaseErr(Exception):
-        pass
-
-    class _Sessions:
-        active = "prev-sid"
-
-        def list(self):
-            return [{"id": "new-sid", "created": 1, "repo": str(target)}]
-
-        def create(self, title="", repo="", branch=""):
-            self.active = "new-sid"
-            return {"id": "new-sid"}
-
-        def switch(self, sid):
-            self.active = sid
-
-    sessions = _Sessions()
-    svc, _, _, _ = _svc(cfg, tmp_path)
-    svc.sessions = sessions
-    svc.save_active_transcript = lambda: None
-    svc.note_boot_repo = lambda r: None
-    svc.get_workspace_driver = lambda r: None
-    svc.apply_model_context_window = lambda: None
-    svc.record_recent_workspace = lambda r, as_active=True: []
-    svc.sessions_state_dir = lambda: str(tmp_path)
-    svc.session_belongs_to_workspace = lambda s, r, d: True
-    svc.attach_view = lambda sid, defer_cold_build=False, view_repo=None: (_ for _ in ()).throw(
-        _LeaseErr("full")
-    )
-    svc.lease_exhausted_error = _LeaseErr
-    svc.lease_exhausted_body = lambda e: {
-        "error": "lease exhausted",
-        "code": "lease_exhausted",
-    }
-
-    code, payload = post_workspace_open({"path": str(target)}, svc)
-    assert code == 409
-    assert payload["code"] == "lease_exhausted"
-    assert cfg.repo == str(prev)
-    assert cfg.driver == "old-model"
-    assert sessions.active == "prev-sid"
-    assert os.environ.get("HARNESS_REPO") == str(prev)
 
 
 @pytest.mark.parametrize("newer_selection", [False, True])

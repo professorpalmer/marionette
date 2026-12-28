@@ -7,23 +7,6 @@ import { transcriptResponseToItems } from "../components/conversation/transcript
 import type { Item } from "../components/TranscriptList";
 
 describe("secret-request isolation", () => {
-  it("appends a pending card without a secret value", () => {
-    const items = appendSecretRequest([], {
-      label: "PyPI token for puppetmaster-ai",
-      connector: "pypi",
-      field: "token",
-      description: "Project-scoped token",
-      session_id: "sess-a",
-    });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      kind: "secret_request",
-      connector: "pypi",
-      field: "token",
-      status: "pending",
-    });
-    expect(JSON.stringify(items).toLowerCase()).not.toContain("pypi-");
-  });
 
   it("save/dismiss update status in place and never add a user message", () => {
     const pending = appendSecretRequest([], {

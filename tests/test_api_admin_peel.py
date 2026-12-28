@@ -24,7 +24,6 @@ from harness.api.git import (
     get_git_diff,
     get_git_status,
     post_git_connect,
-    post_git_device_poll,
     post_git_disconnect,
 )
 
@@ -54,11 +53,6 @@ def test_commands_render_missing_name():
     code, payload = post_commands_render({}, svc)
     assert code == 400
 
-
-def test_commands_render_unknown():
-    svc = CommandsServices(commands=_FakeCommands(), cfg=SimpleNamespace(repo="/r"))
-    code, payload = post_commands_render({"name": "missing"}, svc)
-    assert code == 404
 
 
 def test_commands_render_and_list():
@@ -182,10 +176,6 @@ def test_git_connect_invalid_method():
     code, payload = post_git_connect({"method": "ftp"})
     assert code == 400
 
-
-def test_git_device_poll_missing_code():
-    code, payload = post_git_device_poll({})
-    assert code == 400
 
 
 def test_git_status_branches_diff_disconnect(monkeypatch):

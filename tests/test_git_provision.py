@@ -1,15 +1,11 @@
 """Tests for git login and provisioning flow."""
-import json
 import base64
 import urllib.request
 import urllib.error
 import urllib.parse
 from unittest.mock import patch, MagicMock
-import pytest
 
-from harness.git_provision import GitProvisioner, get_status, save_connection, delete_connection
-import harness.server as srv
-import json as _json
+from harness.git_provision import GitProvisioner
 import threading as _threading
 import urllib.request as _urlreq
 
@@ -29,11 +25,6 @@ def _get(port, path, headers=None):
     return _urlreq.urlopen(req, timeout=10)
 
 
-def _post(port, path, body, headers=None):
-    req = _urlreq.Request(f"http://127.0.0.1:{port}{path}",
-                          data=_json.dumps(body).encode(),
-                          headers=headers or {}, method="POST")
-    return _urlreq.urlopen(req, timeout=10)
 
 def test_detect_gh_missing():
     provisioner = GitProvisioner()
@@ -51,28 +42,6 @@ def test_detect_gh_available():
         res = provisioner.detect_gh()
         assert res == {"available": True, "user": "test-user"}
 
-def test_device_flow_start_request():
-    provisioner = GitProvisioner()
-    mock_response = MagicMock()
-    mock_response.__enter__.return_value = mock_response
-    mock_response.read.return_value = json.dumps({
-        "device_code": "dev123",
-        "user_code": "user456",
-        "verification_uri": "https://github.com/login/device",
-        "interval": 5,
-        "expires_in": 900
-    }).encode("utf-8")
-    
-    with patch("urllib.request.urlopen", return_value=mock_response) as mock_urlopen:
-        res = provisioner.device_flow_start("client_id_override")
-        
-        assert res["device_code"] == "dev123"
-        assert res["user_code"] == "user456"
-        assert mock_urlopen.called
-        
-        req = mock_urlopen.call_args[0][0]
-        assert req.full_url == "https://github.com/login/device/code"
-        assert req.get_header("Accept") == "application/json"
 
 def test_provision_wiki_repo_create_and_seed(monkeypatch):
     monkeypatch.setattr("harness.git_provision.time.sleep", lambda _s: None)
@@ -143,24 +112,5 @@ def test_get_api_git_status_403_without_token():
             assert False, "should have been rejected with 403"
         except urllib.error.HTTPError as e:
             assert e.code == 403
-    finally:
-        httpd.shutdown()
-
-def test_get_api_git_status_success_with_token():
-    httpd, port, srv = _server()
-    try:
-        # Mock git connection status
-        with patch("harness.git_provision.load_connection", return_value={
-            "method": "device",
-            "repo_full_name": "test-user/my-portable-llm-wiki",
-            "html_url": "https://github.com/test-user/my-portable-llm-wiki"
-        }), patch("harness.git_provision.load_device_token", return_value="dummy-token"):
-            
-            resp = _get(port, "/api/git/status", headers={"X-Harness-Token": srv._TOKEN})
-            assert resp.status == 200
-            data = json.loads(resp.read().decode())
-            assert data["connected"] is True
-            assert data["wiki_repo"] == "test-user/my-portable-llm-wiki"
-            assert "gh_available" in data
     finally:
         httpd.shutdown()

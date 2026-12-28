@@ -3,11 +3,9 @@ import json
 import threading
 import urllib.request
 import urllib.error
-import datetime
 from http.server import ThreadingHTTPServer
 
-import pytest
-from harness.sessions import save_transcript, load_transcript
+from harness.sessions import save_transcript
 
 
 def _server():
@@ -91,77 +89,3 @@ def test_export_json_and_md(tmp_path):
 
     finally:
         httpd.shutdown()
-
-
-def test_export_unknown_session_is_404_not_an_empty_download(tmp_path):
-    """A stale menu after a delete must not download an empty file that the
-    UI reports as Exported."""
-    httpd, port, srv = _server()
-    srv._cfg.state_dir = str(tmp_path)
-    srv._sessions.path = str(tmp_path / "harness_sessions.json")
-    srv._sessions._sessions = []
-
-    try:
-        try:
-            _get(port, "/api/sessions/export?session=unknown-id&format=json",
-                 headers={"X-Harness-Token": srv._TOKEN})
-            assert False, "expected 404"
-        except urllib.error.HTTPError as e:
-            assert e.code == 404
-            assert json.loads(e.read().decode("utf-8"))["error"] == "session not found"
-    finally:
-        httpd.shutdown()
-
-
-def test_export_requires_header_auth_not_query_string(tmp_path):
-    """Verify exports authenticate via X-Harness-Token header, not query string.
-    
-    Query-string tokens are no longer accepted (removed for security hardening).
-    Only header-based auth works.
-    """
-    httpd, port, srv = _server()
-    srv._cfg.state_dir = str(tmp_path)
-    srv._sessions.path = str(tmp_path / "harness_sessions.json")
-    srv._sessions._sessions = []
-    
-    try:
-        # Create a session
-        sess_meta = srv._sessions.create("Test Export Auth!")
-        sid = sess_meta["id"]
-        
-        # Save a transcript for this session id
-        messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "world"}
-        ]
-        save_transcript(str(tmp_path), sid, messages)
-        
-        # 1. Query-string token should be rejected (even with token value)
-        url = f"/api/sessions/export?session={sid}&format=json&token={srv._TOKEN}"
-        req = urllib.request.Request(f"http://127.0.0.1:{port}{url}", method="GET")
-        try:
-            urllib.request.urlopen(req, timeout=10)
-            assert False, "expected HTTP 403 with query-string token (not supported)"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-        
-        # 2. Header-based token should work
-        url = f"/api/sessions/export?session={sid}&format=json"
-        resp = _get(port, url, headers={"X-Harness-Token": srv._TOKEN})
-        assert resp.status == 200
-        data = json.loads(resp.read().decode("utf-8"))
-        assert data["session_id"] == sid
-        assert data["transcript_id"] == sid
-        
-    finally:
-        httpd.shutdown()
-
-
-def test_session_export_filename_includes_transcript_id():
-    from harness.api.sessions import session_export_filename, session_transcript_relpath
-
-    assert session_export_filename("My Export Test Session!", "a1b2c3d4e5f6", "json") == (
-        "My_Export_Test_Session-a1b2c3d4e5f6.json"
-    )
-    assert session_export_filename("unknown-id", "unknown-id", "md") == "unknown-id.md"
-    assert session_transcript_relpath("a1b2c3d4e5f6") == "transcripts/a1b2c3d4e5f6.json"

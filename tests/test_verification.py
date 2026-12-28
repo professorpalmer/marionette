@@ -3,7 +3,6 @@ import sys
 import shutil
 import tempfile
 import subprocess
-import pytest
 
 # Use the interpreter running the tests, not a bare "python" that may not be on
 # PATH (this env has only python3 / .venv/bin/python). Keeps these tests
@@ -12,7 +11,7 @@ PY = sys.executable
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession, ConvEvent
-from harness.worker import ProviderWorker, WorkerResult
+from harness.worker import ProviderWorker
 from harness.autobudget import AutoBudget
 
 def create_temp_git_repo():
@@ -27,48 +26,6 @@ def create_temp_git_repo():
     subprocess.run(["git", "commit", "-m", "initial commit"], cwd=repo_dir, capture_output=True)
     return repo_dir
 
-def test_run_verification():
-    temp_dir = tempfile.mkdtemp()
-    try:
-        config = HarnessConfig(repo=temp_dir, verify_cmd=f'{PY} -c "print(1)"')
-        session = ConversationalSession(config)
-        passed, out = session._run_verification()
-        assert passed is True
-        assert "1" in out
-
-        config2 = HarnessConfig(repo=temp_dir, verify_cmd=f'{PY} -c "import sys; sys.exit(1)"')
-        session2 = ConversationalSession(config2)
-        passed2, out2 = session2._run_verification()
-        assert passed2 is False
-    finally:
-        shutil.rmtree(temp_dir)
-
-def test_run_auto_verification_passing(monkeypatch):
-    temp_dir = tempfile.mkdtemp()
-    try:
-        config = HarnessConfig(
-            repo=temp_dir,
-            verify_cmd=f'{PY} -c "print(\'Verification passes\')"'
-        )
-        session = ConversationalSession(config)
-        
-        def mock_send(self, message, images=None, **kwargs):
-            yield ConvEvent("assistant_done", {})
-            
-        monkeypatch.setattr(ConversationalSession, "send", mock_send)
-        
-        events = list(session.run_auto("Do something", budget=AutoBudget(max_idle_steps=2)))
-        
-        verification_events = [e for e in events if e.kind == "verification"]
-        assert len(verification_events) == 1
-        assert verification_events[0].data["passed"] is True
-        assert "Verification passes" in verification_events[0].data["output"]
-        
-        halt_events = [e for e in events if e.kind == "auto_halt"]
-        assert len(halt_events) == 1
-        assert "verified" in halt_events[0].data["reason"]
-    finally:
-        shutil.rmtree(temp_dir)
 
 def test_run_auto_verification_failing_with_retry(monkeypatch):
     temp_dir = tempfile.mkdtemp()

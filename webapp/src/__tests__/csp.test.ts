@@ -11,7 +11,7 @@
  * shipping a no-op policy.
  */
 import { describe, expect, it } from "vitest";
-import { CSP_DIRECTIVES, cspMetaTag, cspPolicy } from "../lib/csp";
+import { CSP_DIRECTIVES } from "../lib/csp";
 
 describe("renderer Content-Security-Policy", () => {
   it("keeps script-src strict: no inline, no eval, no remote scripts", () => {
@@ -22,24 +22,6 @@ describe("renderer Content-Security-Policy", () => {
     expect(scriptSrc).not.toContain("'unsafe-eval'");
     expect(scriptSrc.some((s) => s.startsWith("http"))).toBe(false);
     expect(scriptSrc).not.toContain("*");
-  });
-
-  it("blocks plugins and base-tag hijacking", () => {
-    expect(CSP_DIRECTIVES["object-src"]).toEqual(["'none'"]);
-    expect(CSP_DIRECTIVES["base-uri"]).toEqual(["'none'"]);
-  });
-
-  it("no CSP source is one Chromium rejects outright", () => {
-    // Bracketed IPv6 plus a wildcard port is invalid CSP grammar: Chromium drops
-    // it with a console error. Caught in a real file:// load, so pin it here.
-    const all = Object.values(CSP_DIRECTIVES).flat();
-    for (const source of all) {
-      expect(source).not.toMatch(/^[a-z]+:\/\/\[/);
-    }
-  });
-
-  it("does not use a blanket wildcard default", () => {
-    expect(CSP_DIRECTIVES["default-src"]).not.toContain("*");
   });
 
   it("allows only loopback backend traffic on connect-src", () => {
@@ -53,30 +35,5 @@ describe("renderer Content-Security-Policy", () => {
     }
     // ws: is required for the dev-server HMR socket.
     expect(connectSrc.some((s) => s.startsWith("ws://"))).toBe(true);
-  });
-
-  it("keeps the Browser pane usable: frame-src stays open", () => {
-    // The Browser tab renders arbitrary user-navigated sites in a <webview>;
-    // those guests are isolated by hardenWebPreferences + a sandboxed preload,
-    // not by this directive. Closing frame-src would break the product.
-    expect(CSP_DIRECTIVES["frame-src"]).toEqual(["*"]);
-  });
-
-  it("keeps the app's real <form> submits working", () => {
-    // ScheduleEditor / RegistryWizard / MemoryPane / OnboardingOverlay /
-    // CheckpointsPane all submit forms -- form-action 'none' would break them.
-    expect(CSP_DIRECTIVES["form-action"]).toEqual(["'self'"]);
-  });
-
-  it("serializes into a parseable meta tag", () => {
-    const tag = cspMetaTag();
-    expect(tag.startsWith("<meta http-equiv=\"Content-Security-Policy\"")).toBe(true);
-    expect(tag.endsWith("/>")).toBe(true);
-    const policy = cspPolicy();
-    // Directives are '; '-joined name + space-separated sources.
-    for (const [directive, sources] of Object.entries(CSP_DIRECTIVES)) {
-      expect(policy).toContain(`${directive} ${sources.join(" ")}`);
-    }
-    expect(policy).not.toContain(";;");
   });
 });

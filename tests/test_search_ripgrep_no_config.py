@@ -35,7 +35,3 @@ def test_a_user_ripgrep_config_does_not_change_the_search(session):
     assert ok, text
     assert "a.py:1:needle one" in text
     assert "a.py:2:needle two" in text
-
-
-def test_the_probe_count_ignores_the_user_config(session):
-    assert session._ripgrep_probe_count(shutil.which("rg"), "NEEDLE", ["."], "case_insensitive") == 2

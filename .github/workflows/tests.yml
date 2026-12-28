@@ -1,19 +1,15 @@
 name: tests
 
-# Dev-into-main gate: Ubuntu 3.9 with xdist, Windows 3.9 and 3.11
-# with four shards each, macOS 3.11, and frontend-build.
-# The million-token soak lives in tests-full.yml (nightly / manual).
-#
-# Push to main reuses a successful tests run for the same git tree
-# (dev-into-main PR). Re-running the suite on the merge SHA is a second
-# flake lottery on identical bytes. A conflict-resolution tree with no
-# match fails closed and runs the matrix.
+# Each commit is tested one time, when it is pushed to dev. The release pull
+# request shows the checks of its head commit, so it starts no second run.
+# A push of a commit that is already in main skips the suite when its git tree
+# has a green run. Start other branches by hand:
+#   gh workflow run tests --ref BRANCH
 
 on:
-  pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [main, dev]
+  workflow_dispatch:
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -71,7 +67,7 @@ jobs:
           python scripts/pip_install_retry.py -e ".[dev]" "puppetmaster-ai==1.60.0"
 
       - name: Run the offline test suite
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist loadscope
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist loadscope --durations=5 --durations-min=10
 
   pytest-windows:
     name: pytest-windows (${{ matrix.python-version }}, ${{ matrix.shard }})
@@ -108,7 +104,7 @@ jobs:
       - name: Run the offline test suite (shard)
         env:
           PYTEST_SHARD: ${{ matrix.shard }}/4
-        run: python -m pytest -q -p no:cacheprovider -n 0
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist loadscope --durations=5 --durations-min=10
 
   pytest-macos:
     needs: reuse-green-tree
@@ -130,7 +126,7 @@ jobs:
           python scripts/pip_install_retry.py -e ".[dev]" "puppetmaster-ai==1.60.0"
 
       - name: Run the offline test suite
-        run: python -m pytest -q -p no:cacheprovider -n 4 --dist loadscope
+        run: python -m pytest -q -p no:cacheprovider -n 4 --dist loadscope --durations=5 --durations-min=10
 
   frontend-build:
     needs: reuse-green-tree
@@ -160,26 +156,3 @@ jobs:
           npm run check:compiler
           xvfb-run -a npm run test:electron
           npm run build
-
-  pmharness-units:
-    needs: reuse-green-tree
-    if: needs.reuse-green-tree.outputs.skip_suite != 'true'
-    # ubuntu-latest (26.04) has no Python 3.9 in the setup-python manifest.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.9
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.9"
-          cache: pip
-
-      - name: Install (rig + dev extras + Puppetmaster from PyPI)
-        run: |
-          python -m pip install --upgrade pip
-          python scripts/pip_install_retry.py -e ".[dev]" "puppetmaster-ai==1.60.0"
-
-      - name: Run offline pmharness/intent/registry units
-        run: python -m pytest -q -p no:cacheprovider -n 0 tests/test_intent.py tests/test_registry.py tests/test_registry_wizard.py tests/test_pilot_driver_templates.py

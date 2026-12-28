@@ -49,8 +49,8 @@ auto-merge anywhere in its codebase. Instead:
 ## What differential testing can and cannot cover
 
 - CAN diff against Hermes: session-activity detection (tool-call counts, visible
-  turn counts) -- `tests/test_differential_hermes.py` imports Hermes'
-  `session_recap` as the oracle and asserts Marionette agrees. Validates the
+  turn counts) -- a differential test (in the git history up to v0.9.774)
+  used Hermes' `session_recap` as the oracle and Marionette agreed. Validates the
   trigger that decides WHETHER a session did enough work to distill.
 - CANNOT diff against Hermes: the dedup/merge logic itself -- Hermes has no
   equivalent. That logic is covered by stress/property tests

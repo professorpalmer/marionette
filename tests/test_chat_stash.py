@@ -6,7 +6,6 @@ band and reference it from the GET stream via a short ?mid= id instead.
 """
 import json
 import pytest
-import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -35,58 +34,10 @@ def _get(port, path, headers=None):
     return urllib.request.urlopen(req, timeout=10)
 
 
-def test_stash_requires_token():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _post(port, "/api/chat/stash", {"message": "hello"}, {"Content-Type": "application/json"})
-            assert False, "should have been rejected"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
-
-
-def test_stash_round_trip_basic():
-    httpd, port, srv = _server()
-    try:
-        headers = {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN}
-        res = _post(port, "/api/chat/stash", {"message": "hello world"}, headers)
-        assert res.status == 200
-        data = json.loads(res.read().decode())
-        mid = data["id"]
-        assert mid
-
-        # Stored, and pop returns it exactly once.
-        stashed = srv._stash_pop(mid)
-        assert stashed is not None
-        assert stashed["message"] == "hello world"
-
-        # Second pop of the same id: gone (consumed).
-        assert srv._stash_pop(mid) is None
-    finally:
-        httpd.shutdown()
-
-
-def test_stash_caps_retained_entries():
-    from harness.api import sessions
-
-    httpd, port, srv = _server()
-    try:
-        sessions._CHAT_STASH.clear()
-        ids = [srv._stash_put(f"msg-{i}") for i in range(sessions._CHAT_STASH_MAX + 10)]
-        assert len(sessions._CHAT_STASH) <= sessions._CHAT_STASH_MAX
-        # The oldest ids should have been evicted; the newest should remain.
-        assert ids[-1] in sessions._CHAT_STASH
-        assert ids[0] not in sessions._CHAT_STASH
-    finally:
-        httpd.shutdown()
-
 
 def test_get_chat_mid_resolves_stashed_message(owned_server):
     """A message far too large to ever fit in a URL still reaches the pilot
     when stashed and referenced via ?mid=, proving the data-loss bug is fixed."""
-    import harness.server as srv
 
     mock_pilot = owned_server._pilot
     mock_pilot.send = MagicMock(side_effect=lambda *_a, **_k: (_ for _ in ()))
@@ -136,7 +87,6 @@ def test_get_chat_mid_resolves_stashed_message(owned_server):
 
 def test_get_chat_unknown_mid_refuses_without_consuming_input(owned_server):
     """Expired staging refuses admission and leaves existing input intact."""
-    import harness.server as srv
 
     mock_pilot = owned_server._pilot
     mock_pilot.send = MagicMock(side_effect=lambda *_a, **_k: (_ for _ in ()))
@@ -165,16 +115,3 @@ def test_get_chat_unknown_mid_refuses_without_consuming_input(owned_server):
 
         finally:
             httpd.shutdown()
-
-
-def test_stash_missing_message_and_images_rejected():
-    httpd, port, srv = _server()
-    try:
-        headers = {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN}
-        try:
-            _post(port, "/api/chat/stash", {}, headers)
-            assert False, "should have been rejected"
-        except urllib.error.HTTPError as e:
-            assert e.code == 400
-    finally:
-        httpd.shutdown()

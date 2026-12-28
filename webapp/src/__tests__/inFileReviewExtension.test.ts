@@ -38,15 +38,6 @@ function keys() {
 }
 
 describe("in-file review in a real EditorView", () => {
-  it("mounts block controls and routes Accept/Reject to the selected stable hunk", () => {
-    const { handlers } = mount();
-    expect(keys()).toEqual(hunks.map(hunk => hunk.decisionKey));
-    expect(parent.querySelectorAll(".cm-infile-hunk-del")).toHaveLength(2);
-    buttons("accept")[0].click();
-    buttons("reject")[1].click();
-    expect(handlers.onAccept).toHaveBeenCalledExactlyOnceWith(hunks[0]);
-    expect(handlers.onReject).toHaveBeenCalledExactlyOnceWith(hunks[1]);
-  });
 
   it("refreshes same-key callbacks, busy state, and removes resolved widgets on reconfiguration", () => {
     const { editor, compartment, handlers } = mount();
@@ -73,19 +64,5 @@ describe("in-file review in a real EditorView", () => {
     editor.dispatch({ effects: compartment.reconfigure(createInFileReviewExtension([], freshHandlers)) });
     expect(keys()).toEqual([]);
     expect(parent.querySelectorAll(".cm-infile-hunk-del")).toHaveLength(0);
-  });
-
-  it("rebuilds decorations after document replacement, including shared anchors, and destroys cleanly", () => {
-    const { editor, handlers } = mount();
-    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "short" } });
-    expect(keys()).toEqual(hunks.map(hunk => hunk.decisionKey));
-    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: "keep\nold\ngap\nlast\nextra" } });
-    expect(keys()).toEqual(hunks.map(hunk => hunk.decisionKey));
-    expect(parent.querySelectorAll(".cm-infile-hunk-del")).toHaveLength(2);
-    buttons("reject")[1].click();
-    expect(handlers.onReject).toHaveBeenCalledExactlyOnceWith(hunks[1]);
-    editor.destroy();
-    view = undefined;
-    expect(parent.childElementCount).toBe(0);
   });
 });

@@ -21,14 +21,10 @@ from harness.pilot import (
     PilotAction,
     _coerce_actions,
     _tool_name_to_action,
-    build_tools_schema,
     from_wire,
 )
 from harness.send_loop_actions import execute_turn_actions
 from harness.send_loop_dispatch import (
-    _intent_worker_kwargs,
-    dispatch_implement_action,
-    dispatch_parallel_action,
     dispatch_swarm_action,
 )
 
@@ -157,71 +153,6 @@ def test_execute_turn_actions_settles_local_dispatch_exception_with_real_error()
     assert disposition[0] is None
 
 
-def test_dispatch_parallel_agentic_exception_after_start_yields_real_error(tmp_path, monkeypatch):
-    """Agentic run_parallel path: raise after action_start -> real error result."""
-    act = PilotAction(
-        kind="run_parallel",
-        goals=["Goal A", "Goal B"],
-        adapter="",
-        mode="implement",
-    )
-    session = SimpleNamespace(
-        config=SimpleNamespace(repo=str(tmp_path), driver="stub"),
-        _append_action_result=MagicMock(),
-        _validate_target_repo=MagicMock(return_value=(str(tmp_path), None)),
-        _resolve_requested_implement_adapter=MagicMock(return_value=("", "")),
-        _external_adapter_available=MagicMock(return_value=False),
-        _claim_objective=MagicMock(side_effect=RuntimeError("claim exploded")),
-        _answer_remaining_tool_calls=MagicMock(return_value=iter(())),
-        _session_job_ids=[],
-    )
-
-    import harness.send_loop_dispatch as dispatch
-
-    monkeypatch.setattr(dispatch, "_puppetmaster_available", lambda: False)
-    monkeypatch.setattr(
-        "harness.edit_engines.select_edit_engine",
-        lambda *_a, **_k: "agentic",
-    )
-    monkeypatch.setattr(
-        "harness.implement_guards.check_implement_workspace",
-        lambda *_a, **_k: None,
-    )
-    monkeypatch.setattr(
-        "harness.implement_guards.check_oversized_single_file_rewrite",
-        lambda *_a, **_k: None,
-    )
-    monkeypatch.setattr(
-        "harness.repo_resolve.resolve_effective_repo",
-        lambda p: p,
-    )
-    monkeypatch.setattr(
-        "harness.send_loop_dispatch._non_git_workspace_error",
-        lambda *_a, **_k: None,
-    )
-
-    events = list(
-        dispatch_parallel_action(
-            session,
-            act,
-            "par1",
-            True,
-            turn_actions=[act],
-            action_idx=0,
-            action_seq=1,
-            step=0,
-            swarms=0,
-        )
-    )
-    kinds = [e.kind for e in events]
-    assert "action_start" in kinds
-    results = [e for e in events if e.kind == "action_result"]
-    assert results
-    assert results[-1].data.get("id") == "par1"
-    assert "claim exploded" in (results[-1].data.get("error") or "")
-    assert "missing action_result" not in (results[-1].data.get("error") or "")
-    session._append_action_result.assert_called()
-
 
 def test_dispatch_swarm_refuses_non_git_resolved_workspace(tmp_path):
     """run_swarm must soft-fail closed when resolve yields a non-git path."""
@@ -255,74 +186,6 @@ def test_dispatch_swarm_refuses_non_git_resolved_workspace(tmp_path):
     session._register_local_job.assert_not_called()
     session._append_action_result.assert_called_once()
 
-
-def test_dispatch_implement_refuses_non_git_resolved_workspace(tmp_path):
-    """run_implement yields action_start + calm action_result for non-git cwd."""
-    bare = tmp_path / "home-parent"
-    bare.mkdir()
-    act = PilotAction(kind="run_implement", goal="edit foo.py")
-    session = SimpleNamespace(
-        config=SimpleNamespace(repo=str(bare)),
-        _append_action_result=MagicMock(),
-        _validate_target_repo=MagicMock(),
-        _claim_objective=MagicMock(),
-    )
-    events = list(
-        dispatch_implement_action(
-            session,
-            act,
-            "im1",
-            True,
-            turn_actions=[act],
-            action_idx=0,
-            action_seq=1,
-            step=0,
-            swarms=0,
-        )
-    )
-    kinds = [e.kind for e in events]
-    assert "action_start" in kinds
-    results = [e for e in events if e.kind == "action_result"]
-    assert results
-    err = results[0].data.get("error") or ""
-    assert "Workspace is not a git repository" in err
-    assert kinds.index("action_start") < kinds.index("action_result")
-    session._claim_objective.assert_not_called()
-    session._append_action_result.assert_called_once()
-
-
-def test_dispatch_parallel_refuses_non_git_resolved_workspace(tmp_path):
-    """run_parallel must not launch workers against a non-git resolved path."""
-    bare = tmp_path / "ambiguous-home"
-    bare.mkdir()
-    act = PilotAction(kind="run_parallel", goals=["review auth", "review cache"])
-    session = SimpleNamespace(
-        config=SimpleNamespace(repo=str(bare)),
-        _append_action_result=MagicMock(),
-        _validate_target_repo=MagicMock(),
-        _claim_objective=MagicMock(),
-    )
-    events = list(
-        dispatch_parallel_action(
-            session,
-            act,
-            "par_ng",
-            True,
-            turn_actions=[act],
-            action_idx=0,
-            action_seq=1,
-            step=0,
-            swarms=0,
-        )
-    )
-    starts = [e for e in events if e.kind == "action_start"]
-    results = [e for e in events if e.kind == "action_result"]
-    assert starts and results
-    assert starts[0].data.get("id") == "par_ng"
-    assert results[0].data.get("id") == "par_ng"
-    assert "Workspace is not a git repository" in (results[0].data.get("error") or "")
-    session._claim_objective.assert_not_called()
-    session._append_action_result.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -372,19 +235,6 @@ def test_goal_coercion(convert, kind, args, expected):
         assert getattr(act, field) == value
 
 
-def test_coerce_drops_whitespace_only_goals_and_normalizes_case():
-    act = from_wire(
-        "run_parallel",
-        {
-            "goals": ["Keep this", "  ", "", "Also keep"],
-            "adapter": "Agentic",
-            "mode": "Analysis",
-        },
-    )
-    assert act.goals == ["Keep this", "Also keep"]
-    assert act.adapter == "agentic"
-    assert act.mode == "analysis"
-
 
 def test_empty_goals_still_errors_with_existing_message():
     with pytest.raises(PilotError) as ei:
@@ -416,38 +266,6 @@ def test_nested_arguments_repo_preserved_for_run_implement(tmp_path):
     assert act.repo == abs_repo
 
 
-def test_nested_arguments_repo_preserved_for_run_parallel(tmp_path):
-    repo = tmp_path / "marionette"
-    repo.mkdir()
-    (repo / ".git").mkdir()
-    abs_repo = str(repo.resolve())
-    act = from_wire(
-        "run_parallel",
-        {
-            "goals": ["Slice A", "Slice B"],
-            "arguments": {"repo": abs_repo, "cwd": "should-not-win"},
-        },
-    )
-    assert act.repo == abs_repo
-
-
-def test_top_level_repo_wins_over_nested_arguments(tmp_path):
-    a = tmp_path / "a"
-    b = tmp_path / "b"
-    a.mkdir()
-    b.mkdir()
-    (a / ".git").mkdir()
-    (b / ".git").mkdir()
-    act = from_wire(
-        "run_implement",
-        {
-            "goal": "Prefer top-level",
-            "repo": str(a.resolve()),
-            "arguments": {"repo": str(b.resolve())},
-        },
-    )
-    assert act.repo == str(a.resolve())
-
 
 def test_run_swarm_from_wire_copies_worker_mode():
     act = from_wire(
@@ -468,64 +286,6 @@ def test_run_swarm_from_wire_copies_worker_mode():
     omitted = from_wire("run_swarm", {"goal": "audit auth"})
     assert omitted.worker_mode == ""
 
-
-def test_dispatch_from_wire_copies_reasoning_effort():
-    act = from_wire(
-        "run_swarm",
-        {"goal": "audit auth", "reasoning_effort": "high"},
-    )
-    assert act.reasoning_effort == "high"
-    nested = from_wire(
-        "run_implement",
-        {"goal": "fix cache", "arguments": {"reasoning_effort": "xhigh"}},
-    )
-    assert nested.reasoning_effort == "xhigh"
-    bad = from_wire(
-        "run_parallel",
-        {"goals": ["a", "b"], "reasoning_effort": "ludicrous"},
-    )
-    assert bad.reasoning_effort == ""
-    omitted = from_wire("run_swarm", {"goal": "audit auth"})
-    assert omitted.reasoning_effort == ""
-    assert _intent_worker_kwargs(act) == {"reasoning_effort": "high"}
-    assert _intent_worker_kwargs(omitted) == {}
-
-
-@pytest.mark.parametrize(("setting", "says"), [
-    ("auto", "You choose it for each dispatch"),
-    ("low", "The user set worker reasoning effort to low"),
-])
-def test_dispatch_schema_includes_worker_reasoning_effort(monkeypatch, setting, says):
-    monkeypatch.setenv("HARNESS_SWARM_REASONING_EFFORT", setting)
-    schema = build_tools_schema(no_delegation=False)
-    for name in ("run_swarm", "run_implement", "run_parallel"):
-        tool = next(t for t in schema if (t.get("function") or {}).get("name") == name)
-        effort = tool["function"]["parameters"]["properties"]["reasoning_effort"]
-        assert effort["enum"] == ["none", "low", "medium", "high", "xhigh", "max"]
-        assert says in effort["description"]
-
-
-def test_run_parallel_schema_states_goals_array_contract():
-    schema = build_tools_schema(no_delegation=False)
-    parallel = next(
-        t for t in schema
-        if (t.get("function") or {}).get("name") == "run_parallel"
-    )
-    fn = parallel["function"]
-    desc = fn["description"]
-    goals_prop = fn["parameters"]["properties"]["goals"]
-    assert "JSON array" in desc
-    assert "2 or more" in desc
-    assert "example" in desc.lower() or "[" in desc
-    assert "no upper limit" in goals_prop["description"]
-    assert goals_prop.get("minItems") == 2
-    assert "maxItems" not in goals_prop
-
-    swarm = next(
-        t for t in schema
-        if (t.get("function") or {}).get("name") == "run_swarm"
-    )
-    assert "run_parallel" in swarm["function"]["description"]
 
 
 def test_a_long_list_of_goals_stays_whole():

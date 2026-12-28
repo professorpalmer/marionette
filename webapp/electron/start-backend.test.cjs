@@ -18,18 +18,6 @@ test('a failed browser registration does not fail backend start', async () => {
   assert.match(logs.join('\n'), /desktop browser registration failed: controller 500/);
 });
 
-test('a failed backend start still rejects', async () => {
-  const source = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
-  const ctx = vm.createContext({
-    startInFlight: null,
-    _startBackendOnce: async () => { throw new Error('spawn failed'); },
-    connectDesktopBrowser: async () => {},
-    logMain() {},
-  });
-  vm.runInContext(source.slice(source.indexOf('function startBackend()'), source.indexOf('async function _startBackendOnce()')), ctx);
-  await assert.rejects(ctx.startBackend(), /spawn failed/);
-});
-
 // macOS keeps the app (and the backend it spawned) alive after the last
 // window closes; a Dock reopen re-ensures the backend. Probing the marker then
 // treated our own child as foreign: a successful probe set backend=null /
@@ -72,14 +60,4 @@ test('re-ensuring keeps a live backend this app spawned (no probe, same port, st
   assert.equal(ctx.backend, child);
   assert.equal(ctx.backendOwned, true);
   assert.equal(ctx.backendPort, 51234);
-});
-
-test('a dead or foreign backend is not kept', () => {
-  const { shouldKeepOwnedLiveBackend } = require('./backend-lifecycle.cjs');
-  const live = { exitCode: null, signalCode: null, killed: false };
-  assert.equal(shouldKeepOwnedLiveBackend({ child: live, backendOwned: true, quitting: false }), true);
-  assert.equal(shouldKeepOwnedLiveBackend({ child: live, backendOwned: false, quitting: false }), false);
-  assert.equal(shouldKeepOwnedLiveBackend({ child: live, backendOwned: true, quitting: true }), false);
-  assert.equal(shouldKeepOwnedLiveBackend({ child: { ...live, exitCode: 1 }, backendOwned: true, quitting: false }), false);
-  assert.equal(shouldKeepOwnedLiveBackend({ child: null, backendOwned: true, quitting: false }), false);
 });

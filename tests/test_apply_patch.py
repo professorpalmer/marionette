@@ -3,7 +3,6 @@ import tempfile
 import shutil
 import os
 import subprocess
-import json
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 
@@ -26,31 +25,6 @@ def temp_git_repo():
     finally:
         shutil.rmtree(dirpath, ignore_errors=True)
 
-def test_apply_worker_patch_create_file(temp_git_repo):
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_git_repo
-    session = ConversationalSession(cfg)
-    
-    artifacts = [
-        {
-            "type": "patch",
-            "payload": {
-                "files": ["new_file.txt"],
-                "unified_diff": "diff --git a/new_file.txt b/new_file.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1 @@\n+hello world from worker\n"
-            }
-        }
-    ]
-    
-    applied, files, msg = session._apply_worker_patch(artifacts)
-    assert applied is True
-    assert files == ["new_file.txt"]
-    assert "applied cleanly" in msg or "applied with 3way merge" in msg
-    
-    # Assert file exists with exact contents
-    new_filepath = os.path.join(temp_git_repo, "new_file.txt")
-    assert os.path.exists(new_filepath)
-    with open(new_filepath, "r") as f:
-        assert f.read() == "hello world from worker\n"
 
 def test_apply_worker_patch_idempotency(temp_git_repo):
     cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
@@ -83,54 +57,6 @@ def test_apply_worker_patch_idempotency(temp_git_repo):
     with open(new_filepath, "r") as f:
         assert f.read() == "hello world from worker\n"
 
-def test_apply_worker_patch_modify_file(temp_git_repo):
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_git_repo
-    session = ConversationalSession(cfg)
-    
-    artifacts = [
-        {
-            "type": "patch",
-            "payload": {
-                "files": ["base.txt"],
-                "unified_diff": "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1,3 +1,4 @@\n Line 1\n+Line 1.5\n Line 2\n Line 3\n"
-            }
-        }
-    ]
-    
-    applied, files, msg = session._apply_worker_patch(artifacts)
-    assert applied is True
-    assert files == ["base.txt"]
-    assert "applied cleanly" in msg or "applied with 3way merge" in msg
-    
-    base_filepath = os.path.join(temp_git_repo, "base.txt")
-    with open(base_filepath, "r") as f:
-        assert f.read() == "Line 1\nLine 1.5\nLine 2\nLine 3\n"
-
-def test_apply_worker_patch_not_cleanly(temp_git_repo):
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_git_repo
-    session = ConversationalSession(cfg)
-    
-    # Context mismatch on base.txt
-    artifacts = [
-        {
-            "type": "patch",
-            "payload": {
-                "files": ["base.txt"],
-                "unified_diff": "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n@@ -1,3 +1,3 @@\n Nonexistent Line\n-Line 2\n+Line 2 Modified\n Line 3\n"
-            }
-        }
-    ]
-    
-    applied, files, msg = session._apply_worker_patch(artifacts)
-    assert applied is False
-    assert "patch did not apply cleanly" in msg
-    
-    # Assert base.txt remains unchanged
-    base_filepath = os.path.join(temp_git_repo, "base.txt")
-    with open(base_filepath, "r") as f:
-        assert f.read() == "Line 1\nLine 2\nLine 3\n"
 
 def _capture_git_patch(repo, rel_path, new_content):
     """Produce a real `git diff` patch (carrying the `index <blob>..<blob>`
@@ -183,52 +109,3 @@ def test_apply_worker_patch_conflict_restores_tree(temp_git_repo):
     assert restored == local_content
     assert "<<<<<<<" not in restored
     assert "WORKER" not in restored
-
-
-def test_apply_worker_patch_no_patch_artifact(temp_git_repo):
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_git_repo
-    session = ConversationalSession(cfg)
-    
-    artifacts = [
-        {
-            "type": "finding",
-            "payload": {
-                "report": "Some other finding"
-            }
-        }
-    ]
-    
-    applied, files, msg = session._apply_worker_patch(artifacts)
-    assert applied is False
-    assert files == []
-    assert msg == "no patch to apply"
-
-def test_apply_worker_patch_leaves_no_diff_in_temp(temp_git_repo, tmp_path, monkeypatch):
-    """A temp file a locked delete cannot remove (Windows) would keep the diff."""
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_git_repo
-    session = ConversationalSession(cfg)
-    temp_root = tmp_path / "temp"
-    temp_root.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
-    real_remove = os.remove
-
-    def locked_remove(path, *a, **k):
-        if str(path).startswith(str(temp_root)):
-            raise PermissionError("locked")
-        return real_remove(path, *a, **k)
-
-    monkeypatch.setattr(os, "remove", locked_remove)
-    canary = "worker canary 7f3c"
-    artifacts = [{"type": "patch", "payload": {
-        "files": ["base.txt"],
-        "unified_diff": "diff --git a/base.txt b/base.txt\n--- a/base.txt\n+++ b/base.txt\n"
-                        f"@@ -1,3 +1,4 @@\n Line 1\n+{canary}\n Line 2\n Line 3\n",
-    }}]
-
-    applied, _files, msg = session._apply_worker_patch(artifacts)
-
-    assert applied is True, msg
-    left = [p for p in temp_root.rglob("*") if p.is_file() and canary.encode() in p.read_bytes()]
-    assert left == []

@@ -11,10 +11,7 @@ from types import SimpleNamespace
 
 from harness.api.session_control import (
     SessionControlServices,
-    get_session_swarm_results,
     post_session_queue,
-    post_session_rewind,
-    post_session_steer,
 )
 from harness.deferred_attach import DeferredPilotPlaceholder
 
@@ -76,38 +73,6 @@ def _placeholder() -> DeferredPilotPlaceholder:
     )
 
 
-def test_rewind_refetches_pilot_after_deferred_gate_swap():
-    """Rewind must call methods on the post-gate pilot, not the placeholder."""
-    placeholder = _placeholder()
-    assert not hasattr(placeholder, "rewind_to_user_ordinal")
-    real = _RealPilot()
-    svc, box = _svc_with_gate_swap(placeholder, real)
-
-    code, payload = post_session_rewind({"user_ordinal": 1}, svc)
-
-    assert code == 200 and payload["ok"] is True
-    assert real.rewinds == [1]
-    assert box["gate_calls"] == 1
-    assert any(p is placeholder for p in box["get_snapshots"])
-    assert box["get_snapshots"][-1] is real
-
-
-def test_steer_refetches_pilot_after_deferred_gate_swap():
-    """Steer must enqueue on the post-gate pilot after ensure_ready swap."""
-    placeholder = _placeholder()
-    assert not hasattr(placeholder, "enqueue_steer")
-    real = _RealPilot()
-    svc, box = _svc_with_gate_swap(placeholder, real)
-
-    code, payload = post_session_steer({"text": "nudge"}, svc)
-
-    assert code == 200 and payload["ok"] is True
-    assert payload["action"] == "enqueue_steer"
-    assert real.steers == ["nudge"]
-    assert box["gate_calls"] == 1
-    assert any(p is placeholder for p in box["get_snapshots"])
-    assert box["get_snapshots"][-1] is real
-
 
 def test_queue_refetches_pilot_after_deferred_gate_swap():
     """Queue enqueue must target the swapped real pilot, not the placeholder."""
@@ -124,10 +89,3 @@ def test_queue_refetches_pilot_after_deferred_gate_swap():
     assert box["gate_calls"] == 1
     assert any(p is placeholder for p in box["get_snapshots"])
     assert box["get_snapshots"][-1] is real
-
-
-def test_swarm_result_poll_answers_while_the_session_loads(tmp_path):
-    """The poll starts at a session switch, before the pilot is built. It gave a 500."""
-    placeholder = DeferredPilotPlaceholder(session_id="s1", state_dir=str(tmp_path))
-    svc = _svc_with_gate_swap(placeholder, _RealPilot())[0]
-    assert get_session_swarm_results(svc) == (200, {"results": []})

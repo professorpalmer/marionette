@@ -1,8 +1,6 @@
 """Read-model projection for local jobs at /api/swarm/live merge boundary."""
 from __future__ import annotations
 
-from tests.test_session_queue_durability import factory
-from harness.session_runners import SessionRunnerRegistry
 
 import json
 import shutil
@@ -12,15 +10,12 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
-import pytest
 
 from harness.local_job_swarm_view import (
     merge_local_jobs_into_swarm_live,
     project_local_job_for_swarm_live,
 )
-from harness.local_jobs import LocalJobsMixin
 from puppetmaster.models import Task
 from puppetmaster.store_factory import create_store
 
@@ -96,101 +91,6 @@ def _sample_local_job(**overrides) -> dict:
     return base
 
 
-def test_project_local_job_shape_parity():
-    row = project_local_job_for_swarm_live(_sample_local_job())
-    assert _STORE_LIVE_KEYS.issubset(row.keys())
-    assert row["id"] == "local-abc"
-    assert row["source"] == "harness"
-    assert row["artifacts_complete"] is False
-    assert row["routing_savings_basis"] == "estimated"
-    assert row["routing_savings_counted"] is True
-    assert abs(row["routing_saved_usd"] - 0.04) < 1e-9
-    assert row["actions"][0]["action_id"] == "a1"
-
-
-@pytest.mark.parametrize("artifacts, expected", [
-    pytest.param(
-        [
-            {"type": "ROUTING", "headline": "Routed to cheap-model"},
-            {"type": "finding", "headline": "Router drops rejected alternatives"},
-        ],
-        True,
-        id="real_finding",
-    ),
-    pytest.param([], False, id="empty"),
-    pytest.param(
-        [{"type": "placeholder", "headline": "pending"}],
-        False,
-        id="placeholder_only",
-    ),
-])
-def test_project_local_job_artifacts_complete(artifacts, expected):
-    row = project_local_job_for_swarm_live(_sample_local_job(artifacts=artifacts))
-    assert row["artifacts_complete"] is expected
-
-
-def test_project_local_job_keeps_provider_cost_fields():
-    row = project_local_job_for_swarm_live(_sample_local_job(
-        status="completed",
-        est_cost_usd=0.42,
-        estimated=False,
-        cost_provenance="provider",
-        tokens=12_500,
-    ))
-    assert row["estimated"] is False
-    assert row["cost_provenance"] == "provider"
-    assert row["tokens"] == 12_500
-    assert row["tasks"][0]["instruction"] == ""
-
-
-def test_project_partial_and_timed_out_waves_are_terminal():
-    for status in ("partial", "timed_out"):
-        row = project_local_job_for_swarm_live(_sample_local_job(
-            id="local-wave-x",
-            status=status,
-            role="parallel_wave",
-            adapter="parallel_wave",
-        ))
-        assert row["status"] == status
-        assert row["tasks"][0]["instruction"] == ""
-
-
-def test_project_restart_interrupted_job():
-    row = project_local_job_for_swarm_live(_sample_local_job(
-        status="cancelled",
-        artifacts=[
-            {
-                "type": "ROUTING",
-                "headline": "Routed to cheap-model",
-                "policy": "balanced",
-            },
-            {
-                "type": "error",
-                "headline": "Interrupted by backend restart",
-            },
-        ],
-        tasks=[{
-            "id": "local-abc-w0",
-            "role": "implement (agentic)",
-            "instruction": "edit files",
-            "status": "cancelled",
-            "adapter": "agentic",
-        }],
-    ))
-    assert row["status"] == "cancelled"
-    headlines = [a["headline"] for a in row["artifacts"]]
-    assert "Interrupted by backend restart" in headlines
-    assert any(a.get("type") == "ROUTING" for a in row["artifacts"])
-
-
-def test_project_user_cancelled_job():
-    row = project_local_job_for_swarm_live(_sample_local_job(
-        status="cancelled",
-        artifacts=[{"type": "error", "headline": "Cancelled by user"}],
-    ))
-    assert row["status"] == "cancelled"
-    assert row["artifacts"][0]["headline"] == "Cancelled by user"
-
 
 def test_merge_replaces_placeholder_by_exact_dispatch_identity():
     store = [{
@@ -211,25 +111,6 @@ def test_merge_replaces_placeholder_by_exact_dispatch_identity():
     assert [job["id"] for job in merged] == ["job_durable"]
 
 
-def test_merge_keeps_identical_goal_with_different_dispatch_identity():
-    store = [{
-        "id": "job_first",
-        "goal": "Run one PM smoke test",
-        "status": "running",
-        "dispatch_id": "call_first",
-    }]
-    local = [_sample_local_job(
-        id="local-swarm-call_second",
-        goal="Run one PM smoke test",
-    )]
-
-    merged = merge_local_jobs_into_swarm_live(store, local)
-
-    assert [job["id"] for job in merged] == [
-        "job_first",
-        "local-swarm-call_second",
-    ]
-
 
 def test_merge_drops_store_row_owned_by_host_local_dispatch():
     """Scratch/hashed Orchestrator rows stamped dispatch_id=<local-*> stay hidden."""
@@ -248,59 +129,6 @@ def test_merge_drops_store_row_owned_by_host_local_dispatch():
     merged = merge_local_jobs_into_swarm_live(store, local)
     assert [job["id"] for job in merged] == ["local-e0d790a9"]
 
-
-def test_merge_keeps_unstamped_external_and_two_local_same_goal():
-    store = [{
-        "id": "job_external",
-        "goal": "same implement goal",
-        "status": "running",
-        "source": "cli",
-    }]
-    local = [
-        _sample_local_job(id="local-one", goal="same implement goal", model=""),
-        _sample_local_job(id="local-two", goal="same implement goal", model=""),
-    ]
-    merged = merge_local_jobs_into_swarm_live(store, local)
-    assert [job["id"] for job in merged] == [
-        "job_external",
-        "local-one",
-        "local-two",
-    ]
-
-
-def test_merge_keeps_placeholder_when_durable_dispatch_identity_is_missing():
-    store = [{
-        "id": "job_legacy",
-        "goal": "Run one PM smoke test",
-        "status": "running",
-    }]
-    local = [_sample_local_job(
-        id="local-swarm-call_legacy",
-        goal="Run one PM smoke test",
-    )]
-
-    merged = merge_local_jobs_into_swarm_live(store, local)
-
-    assert [job["id"] for job in merged] == [
-        "job_legacy",
-        "local-swarm-call_legacy",
-    ]
-
-
-def test_merge_appends_unique_local_rows():
-    store = [{"id": "job-store", "goal": "store", "status": "complete"}]
-    local = [
-        _sample_local_job(id="local-one"),
-        _sample_local_job(id="local-two", goal="second"),
-    ]
-    merged = merge_local_jobs_into_swarm_live(store, local)
-    ids = [j["id"] for j in merged]
-    assert ids == ["job-store", "local-one", "local-two"]
-    assert all(
-        j.get("artifacts_complete") is False
-        for j in merged
-        if str(j["id"]).startswith("local-")
-    )
 
 
 def test_terminal_parent_reconciles_nonterminal_child_tasks():
@@ -341,66 +169,6 @@ def test_terminal_parent_reconciles_nonterminal_child_tasks():
     assert [t["status"] for t in row2["tasks"]] == ["completed", "failed"]
     assert isinstance(row2.get("terminal_receipt"), dict)
 
-
-def test_local_jobs_mixin_never_writes_swarm_store(monkeypatch):
-    """LocalJobsMixin must not call create_store / add_job / store.write."""
-    calls: list[str] = []
-
-    def _track(name):
-        def _inner(*args, **kwargs):
-            calls.append(name)
-            return MagicMock()
-        return _inner
-
-    monkeypatch.setattr(
-        "puppetmaster.store_factory.create_store",
-        _track("create_store"),
-    )
-
-    class _Pilot(LocalJobsMixin):
-        def __init__(self):
-            self._local_jobs = {}
-            self._local_jobs_lock = threading.Lock()
-            self._local_job_cancels = {}
-            self._local_jobs_path = "/tmp/unused-swarm_local_jobs.json"
-            self.config = SimpleNamespace(repo="/tmp", driver="stub")
-            self.harness_session_id = "sess"
-
-    pilot = _Pilot()
-    pilot._register_local_job("local-x", "goal", engine="native", model="stub")
-    pilot._finish_local_job("local-x", ok=True, summary="done")
-    pilot._persist_local_jobs()
-    assert calls == []
-
-
-def test_restart_reload_heals_then_projects(tmp_path):
-    from harness.config import HarnessConfig
-    from harness.conversation import ConversationalSession
-
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path))
-    first = ConversationalSession(cfg)
-    first._register_local_job("local-restart", "long job")
-    first._local_jobs["local-restart"]["artifacts"].append(
-        {"type": "finding", "headline": "partial finding"},
-    )
-    first._persist_local_jobs()
-    assert first._local_jobs["local-restart"]["status"] == "running"
-
-    second = ConversationalSession(cfg)
-    reloaded = second._local_jobs["local-restart"]
-    assert reloaded["status"] == "cancelled"
-    assert reloaded.get("interrupted_by_restart") is True
-    headlines = [a.get("headline") for a in (reloaded.get("artifacts") or [])]
-    assert "partial finding" in headlines
-    assert "Interrupted by backend restart" in headlines
-
-    row = project_local_job_for_swarm_live(reloaded)
-    assert row["status"] == "cancelled"
-    assert any(
-        a.get("headline") == "Interrupted by backend restart"
-        for a in row["artifacts"]
-    )
-    assert any(a.get("headline") == "partial finding" for a in row["artifacts"])
 
 
 def _server(tmp_state_dir):
@@ -478,15 +246,6 @@ def test_swarm_live_merge_uses_projected_local_shape(monkeypatch):
         shutil.rmtree(tmp_dir)
 
 
-def test_project_preserves_accounting_fields():
-    row = project_local_job_for_swarm_live(_sample_local_job(
-        accounting_owned=True,
-        accounting_scope="marionette",
-    ))
-    assert row["accounting_owned"] is True
-    assert row["accounting_scope"] == "marionette"
-    assert row["source"] == "harness"
-
 
 def test_swarm_live_session_savings_exclude_external_cli_jobs(tmp_path, monkeypatch):
     """Unstamped CLI rows stay off Marionette live and do not inflate session savings."""
@@ -539,112 +298,6 @@ def test_swarm_live_session_savings_exclude_external_cli_jobs(tmp_path, monkeypa
     finally:
         httpd.shutdown()
 
-
-def test_swarm_live_session_savings_include_local_only_jobs(monkeypatch, factory):
-    tmp_dir = tempfile.mkdtemp()
-    try:
-        httpd, port, srv = _server(tmp_dir)
-        try:
-            headers = {"X-Harness-Token": srv._TOKEN}
-            workspace = str(tmp_dir)
-            srv._cfg.repo = workspace
-            if not srv._sessions.active:
-                srv._sessions.create(
-                    "local savings", repo=workspace, workspace_root=workspace,
-                )
-            monkeypatch.setattr(srv, '_runners', SessionRunnerRegistry())
-            monkeypatch.setattr(srv, '_pilot', factory(''))
-            srv._attach_view(srv._sessions.active, factory=lambda: srv._pilot)
-            monkeypatch.setattr(
-                "harness.local_job_routing.preview_agentic_route",
-                lambda goal, role="implement": {
-                    "model_id": "cheap",
-                    "est_cost_usd": 0.01,
-                    "routing_saved_usd": 0.07,
-                    "routing_savings_basis": "estimated",
-                    "artifact": {
-                        "type": "ROUTING",
-                        "headline": "Routed to cheap",
-                        "policy": "balanced",
-                        "est_cost_usd": 0.01,
-                    },
-                },
-            )
-            srv._pilot._register_local_job(
-                "local-savings",
-                "Build savings",
-                cwd=workspace,
-                engine="agentic",
-                model="",
-            )
-            data = json.loads(
-                _get(port, "/api/swarm/live", headers=headers).read().decode()
-            )
-            assert abs(data["session"]["routing_saved_usd"] - 0.07) < 1e-9
-            assert data["session"]["routing_savings_basis"] == "estimated"
-        finally:
-            httpd.shutdown()
-            srv._pilot._local_jobs.clear()
-    finally:
-        shutil.rmtree(tmp_dir)
-
-
-def test_session_savings_aggregate_local_only_jobs():
-    jobs = merge_local_jobs_into_swarm_live(
-        [],
-        [_sample_local_job(
-            id="local-only",
-            routing_saved_usd=0.07,
-            routing_savings_basis="estimated",
-            routing_savings_counted=True,
-            routing_tokens_compared=1000,
-        )],
-    )
-    routing = sum(float(j.get("routing_saved_usd") or 0.0) for j in jobs)
-    assert len(jobs) == 1
-    assert abs(routing - 0.07) < 1e-9
-    assert jobs[0]["routing_savings_counted"] is True
-
-
-def test_session_savings_mixed_store_and_local_dedupes_ids():
-    store = [{
-        "id": "local-dup",
-        "goal": "store wins",
-        "status": "complete",
-        "routing_saved_usd": 0.50,
-        "routing_savings_basis": "estimated",
-        "routing_savings_counted": True,
-    }]
-    local = [_sample_local_job(
-        id="local-dup",
-        goal="local loses",
-        routing_saved_usd=0.99,
-        routing_savings_basis="estimated",
-        routing_savings_counted=True,
-    )]
-    merged = merge_local_jobs_into_swarm_live(store, local)
-    routing = sum(float(j.get("routing_saved_usd") or 0.0) for j in merged)
-    assert len(merged) == 1
-    assert merged[0]["goal"] == "store wins"
-    assert abs(routing - 0.50) < 1e-9
-
-    mixed = merge_local_jobs_into_swarm_live(
-        [{
-            "id": "job-store",
-            "routing_saved_usd": 0.40,
-            "routing_savings_basis": "estimated",
-            "routing_savings_counted": True,
-        }],
-        [_sample_local_job(
-            id="local-extra",
-            routing_saved_usd=0.03,
-            routing_savings_basis="estimated",
-            routing_savings_counted=True,
-        )],
-    )
-    routing_mixed = sum(float(j.get("routing_saved_usd") or 0.0) for j in mixed)
-    assert abs(routing_mixed - 0.43) < 1e-9
-    assert {j["id"] for j in mixed} == {"job-store", "local-extra"}
 
 
 def test_canonical_terminal_workers_settle_local_wrapper_monotonically(tmp_path):

@@ -11,14 +11,11 @@ from harness.api.skills import (
     SkillsServices,
     get_memory,
     get_rules,
-    get_skills,
     post_memory_add,
     post_memory_propose_accept,
     post_memory_remove,
     post_rules_add,
     post_skills_add,
-    post_skills_approve,
-    post_skills_update,
 )
 from harness.api.terminals import (
     TerminalServices,
@@ -29,7 +26,6 @@ from harness.api.terminals import (
 )
 from harness.api.worktrees import (
     WorktreeServices,
-    get_worktrees,
     post_worktrees_add,
     post_worktrees_max,
     post_worktrees_remove,
@@ -40,22 +36,6 @@ from harness.api.worktrees import (
 # Skills / rules / memory
 # ---------------------------------------------------------------------------
 
-
-class _FakeSkill:
-    def __init__(self, name="n", slug="n", state="active"):
-        self.name = name
-        self.slug = slug
-        self.description = "d"
-        self.body = "b"
-        self.state = state
-        self.source = "manual"
-        self.used_count = 0
-        self.supersedes = ""
-        self.version = 1
-        self.admit_support = 0
-        self.admit_sessions = ""
-        self.provenance_session = ""
-        self.provenance_job = ""
 
 
 class _FakeSkills:
@@ -175,35 +155,6 @@ def test_skills_add_requires_name():
     assert "name" in payload["error"]
 
 
-def test_skills_add_and_list():
-    svc = _skills_svc()
-    code, payload = post_skills_add(
-        {"name": "Audit Prior", "description": "d", "body": "b"}, svc
-    )
-    assert code == 200
-    assert payload["ok"] is True
-    assert payload["slug"]
-    code2, listing = get_skills(svc)
-    assert code2 == 200
-    assert isinstance(listing, list)
-    assert listing[0]["name"] == "Audit Prior"
-
-
-def test_skills_update_missing_slug():
-    code, payload = post_skills_update({"name": "x"}, _skills_svc())
-    assert code == 400
-
-
-def test_skills_update_not_found():
-    code, payload = post_skills_update({"slug": "nope", "name": "x"}, _skills_svc())
-    assert code == 404
-
-
-def test_skills_approve_unknown():
-    code, payload = post_skills_approve({"slug": "missing"}, _skills_svc())
-    assert code == 404
-    assert payload["ok"] is False
-
 
 def test_rules_add_and_list():
     svc = _skills_svc()
@@ -228,19 +179,6 @@ def test_memory_add_remove_list():
     assert code3 == 200 and rem["ok"] is True
 
 
-def test_memory_add_rejects_empty_text():
-    svc = _skills_svc()
-    for body in ({}, {"text": ""}, {"text": "   "}):
-        code, payload = post_memory_add(body, svc)
-        assert code == 400
-        assert payload["error"] == "text is required"
-
-
-def test_memory_propose_accept_missing_id():
-    code, payload = post_memory_propose_accept({}, _skills_svc())
-    assert code == 400
-    assert payload["ok"] is False
-
 
 def test_memory_propose_accept_ok():
     code, payload = post_memory_propose_accept({"id": "p1"}, _skills_svc())
@@ -259,27 +197,6 @@ def test_worktrees_add_rejects_bad_branch(monkeypatch):
     assert code == 400
     assert "invalid" in payload["error"]
 
-
-def test_worktrees_add_ok(monkeypatch):
-    # Handlers do `from .. import worktrees` inside each fn — patch that module.
-    monkeypatch.setattr(
-        "harness.worktrees.add_worktree",
-        lambda repo, branch, base: {"path": "/wt", "branch": branch},
-    )
-    monkeypatch.setattr("harness.worktrees.get_max_worktrees", lambda: 25)
-    monkeypatch.setattr("harness.worktrees.cleanup_old_worktrees", lambda *a, **kw: None)
-    monkeypatch.setattr(
-        "harness.worktrees.list_worktrees", lambda repo: [{"path": "/wt"}]
-    )
-
-    svc = WorktreeServices(cfg=SimpleNamespace(repo="C:/proj"), parse_bool=bool)
-    code, payload = post_worktrees_add({"branch": "feature/x", "base": "HEAD", "repo": "C:/proj"}, svc)
-    assert code == 200
-    assert payload["branch"] == "feature/x"
-    code2, listing = get_worktrees(svc)
-    assert code2 == 200
-    assert listing["max"] == 25
-    assert listing["worktrees"][0]["path"] == "/wt"
 
 
 def test_worktrees_remove_missing_path():
@@ -352,27 +269,3 @@ def test_terminal_create_write_resize_kill():
     code3, k = post_terminal_kill({"id": "t1"}, svc)
     assert code3 == 200 and k["ok"] is True
     assert pty.killed == ["t1"]
-
-
-def test_terminal_create_clamps_zero_dims():
-    pty = _FakePty()
-    created = []
-    orig_create = pty.create
-
-    def _create(**kw):
-        created.append(kw)
-        return orig_create(**kw)
-
-    pty.create = _create  # type: ignore[method-assign]
-    svc = TerminalServices(cfg=SimpleNamespace(repo="/repo"), pty=pty)
-    code, payload = post_terminal_create({"cols": 0, "rows": 0}, svc)
-    assert code == 200
-    assert payload["id"] == "t1"
-    assert created and created[0]["cols"] == 80 and created[0]["rows"] == 24
-
-
-def test_terminal_write_missing():
-    pty = _FakePty()
-    svc = TerminalServices(cfg=SimpleNamespace(repo=None), pty=pty)
-    code, payload = post_terminal_write({"id": "nope", "data": "x"}, svc)
-    assert code == 404

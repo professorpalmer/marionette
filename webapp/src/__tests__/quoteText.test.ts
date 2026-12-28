@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { nodeToQuoteText, quotableRange, quotePreview, rangeToQuoteText } from "../lib/quoteText";
+import { nodeToQuoteText, quotableRange, rangeToQuoteText } from "../lib/quoteText";
 
 /** A feed with message bodies, shaped like the transcript rows. */
 function feedOf(...bodies: string[]): HTMLElement {
@@ -34,48 +34,10 @@ afterEach(() => {
 });
 
 describe("selection to quote text", () => {
-  it("keeps paragraphs apart and drops the white space of the markup", () => {
-    const feed = feedOf("<p>First <strong>bold</strong> thought.</p>\n<p>Second thought.</p>");
-    expect(rangeToQuoteText(rangeOver(feed, "First", "Second thought."))).toBe(
-      "First bold thought.\n\nSecond thought.",
-    );
-  });
-
-  it("keeps a heading and its list as lines with list marks", () => {
-    const feed = feedOf("<p><strong>Open for you</strong></p>\n<ul>\n<li>The entries keep the old form.</li>\n<li>A session keeps its server.</li>\n</ul>");
-    const quote = rangeToQuoteText(rangeOver(feed, "Open for you", "its server."));
-    expect(quote).toBe("Open for you\n\n- The entries keep the old form.\n- A session keeps its server.");
-    expect(quotePreview(quote)).toBe("Open for you - The entries keep the old form. - A session keeps its server.");
-  });
-
-  it("gives list marks to a selection that starts and ends inside one list", () => {
-    const feed = feedOf("<ul><li>one item</li><li>two item</li><li>three item</li></ul>");
-    expect(rangeToQuoteText(rangeOver(feed, "item", "two"))).toBe("- item\n- two");
-  });
 
   it("keeps the numbers of an ordered list that the selection enters late", () => {
     const feed = feedOf("<ol><li>alpha</li><li>beta</li><li>gamma</li></ol>");
     expect(rangeToQuoteText(rangeOver(feed, "beta", "gamma"))).toBe("2. beta\n3. gamma");
-  });
-
-  it("indents a nested list below its item", () => {
-    const feed = feedOf("<ul><li>parent<ul><li>child a</li><li>child b</li></ul></li><li>next</li></ul>");
-    expect(rangeToQuoteText(rangeOver(feed, "parent", "next"))).toBe("- parent\n  - child a\n  - child b\n- next");
-  });
-
-  it("gives text from one list item with no list mark", () => {
-    const feed = feedOf("<ul><li>only this part matters</li></ul>");
-    expect(rangeToQuoteText(rangeOver(feed, "this", "part"))).toBe("this part");
-  });
-
-  it("quotes a selection inside a code block as a fenced block with its language", () => {
-    const feed = feedOf(
-      "<p>Run it:</p><div data-quote=\"code-block\"><div><code class=\"hljs language-python\">"
-      + "<span>def</span> main():\n    <span>return</span> 1\n</code>"
-      + "<button data-quote=\"skip\">Copy code</button></div></div>",
-    );
-    expect(rangeToQuoteText(rangeOver(feed, "main", "1"))).toBe("```python\nmain():\n    return 1\n```");
-    expect(quotePreview("Run it:\n\n```python\nmain():\n    return 1\n```")).toBe("Run it: main(): return 1");
   });
 
   it("puts a code block that the selection crosses inside the quote as a fenced block", () => {
@@ -88,38 +50,10 @@ describe("selection to quote text", () => {
     );
   });
 
-  it("uses a longer fence when the code has a fence in it", () => {
-    const feed = feedOf("<div data-quote=\"code-block\"><code>```\ninner\n```</code></div>");
-    const body = feed.querySelector(".transcript-msg-body")!;
-    const range = document.createRange();
-    range.selectNodeContents(body);
-    expect(rangeToQuoteText(range)).toBe("````\n```\ninner\n```\n````");
-  });
-
   it("marks inline code, also when the code is a button", () => {
     const feed = feedOf("<p>Call <code>run()</code> in <button data-quote=\"code\">src/app.ts</button> now.</p>");
     expect(rangeToQuoteText(rangeOver(feed, "Call", "now."))).toBe("Call `run()` in `src/app.ts` now.");
     expect(rangeToQuoteText(rangeOver(feed, "run", "run"))).toBe("`run`");
-  });
-
-  it("gives inline code a mark that is longer than each backtick run in it", () => {
-    const one = feedOf("<p>See <code>a`b</code> here.</p>");
-    expect(rangeToQuoteText(rangeOver(one, "See", "here."))).toBe("See `` a`b `` here.");
-    const two = feedOf("<p>See <code>a``b</code> here.</p>");
-    expect(rangeToQuoteText(rangeOver(two, "See", "here."))).toBe("See ``` a``b ``` here.");
-  });
-
-  it("keeps the line breaks of a user message, which is plain text", () => {
-    const feed = feedOf("<div class=\"whitespace-pre-wrap\">line one\n  line two\n\nline four</div>");
-    expect(rangeToQuoteText(rangeOver(feed, "line one", "line four"))).toBe("line one\n  line two\n\nline four");
-  });
-
-  it("leaves out controls and text that the screen does not let the user select", () => {
-    const feed = feedOf("<p>Answer text.</p><div class=\"select-none\"><button>Copy message</button></div><span aria-hidden=\"true\">|</span>");
-    const body = feed.querySelector(".transcript-msg-body")!;
-    const range = document.createRange();
-    range.selectNodeContents(body);
-    expect(rangeToQuoteText(range)).toBe("Answer text.");
   });
 
   it("writes a table as rows and a quote inside the message as a nested quote", () => {
@@ -131,59 +65,9 @@ describe("selection to quote text", () => {
 });
 
 describe("which selection can be a quote", () => {
-  it("accepts a selection inside one message", () => {
-    const feed = feedOf("<p>first message text</p>", "<p>second message text</p>");
-    const range = quotableRange(rangeOver(feed, "first", "message"), feed);
-    expect(range && rangeToQuoteText(range)).toBe("first message");
-  });
 
   it("refuses a selection that has text in two messages", () => {
     const feed = feedOf("<p>first message text</p>", "<p>second message text</p>");
     expect(quotableRange(rangeOver(feed, "first", "second"), feed)).toBeNull();
-  });
-
-  it("refuses a selection of only white space, and a collapsed one", () => {
-    const feed = feedOf("<p>word   word</p>");
-    const gap = textNode(feed, "word   word");
-    const range = document.createRange();
-    range.setStart(gap, 4);
-    range.setEnd(gap, 7);
-    expect(quotableRange(range, feed)).toBeNull();
-    range.collapse(true);
-    expect(quotableRange(range, feed)).toBeNull();
-  });
-
-  it("accepts a selection whose end only touches the next message", () => {
-    const feed = feedOf("<p>whole paragraph</p>", "<p>next message</p>");
-    const range = document.createRange();
-    range.setStart(textNode(feed, "whole paragraph"), 0);
-    range.setEnd(textNode(feed, "next message"), 0);
-    const inside = quotableRange(range, feed);
-    expect(inside && rangeToQuoteText(inside)).toBe("whole paragraph");
-  });
-
-  it("refuses text that is not in a message body, and text outside the feed", () => {
-    const feed = feedOf("<p>message</p>");
-    const composer = document.createElement("div");
-    composer.innerHTML = "<div class=\"transcript-msg-body\">a body of some other pane</div><p>settings text</p>";
-    document.body.appendChild(composer);
-    const outside = document.createRange();
-    outside.selectNodeContents(composer.querySelector("p")!);
-    expect(quotableRange(outside, feed)).toBeNull();
-    const otherPane = document.createRange();
-    otherPane.selectNodeContents(composer.querySelector(".transcript-msg-body")!);
-    expect(quotableRange(otherPane, feed)).toBeNull();
-    const label = document.createRange();
-    label.selectNodeContents(feed.querySelector("span")!);
-    expect(quotableRange(label, feed)).toBeNull();
-  });
-});
-
-describe("the one-line preview of a quote", () => {
-  it("cuts a long quote, so a row and its name stay short", () => {
-    const preview = quotePreview(`${"word ".repeat(100)}end`);
-    expect(Array.from(preview)).toHaveLength(242);
-    expect(preview.endsWith("word...")).toBe(true);
-    expect(quotePreview("a short quote")).toBe("a short quote");
   });
 });

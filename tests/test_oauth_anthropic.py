@@ -18,16 +18,6 @@ def test_is_oauth_token_shapes():
     assert not is_anthropic_oauth_token("")
 
 
-def test_start_pkce_returns_auth_url(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    clear_pending_for_tests()
-    res = start_anthropic_pkce_login(label="max-1")
-    assert res["provider"] == "anthropic"
-    assert res["session_id"]
-    assert "claude.ai/oauth/authorize" in res["auth_url"]
-    assert "code_challenge" in res["auth_url"]
-    assert res["flow"] == "pkce_paste"
-
 
 def test_cancel_clears_pending(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))

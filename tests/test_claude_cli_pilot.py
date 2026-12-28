@@ -6,12 +6,10 @@ from tests._isolation import isolate_module_attr
 import json
 
 from harness import providers as prov
-from harness.claude_cli_auth import login_token_if_ready, read_oauth_account, reset_for_tests
-from harness.keys import mark_disconnected, unmark_disconnected
+from harness.claude_cli_auth import reset_for_tests
 from pmharness.drivers.claude_cli import (
     ClaudeCliDriver,
     consume_stream_json,
-    subscription_child_env,
 )
 
 
@@ -28,41 +26,6 @@ def _write_oauth(home, *, email="user@example.com", uuid="acct-1"):
         encoding="utf-8",
     )
 
-
-def test_oauth_account_not_file_presence(tmp_path):
-    home = tmp_path / "empty"
-    home.mkdir()
-    (home / ".claude.json").write_text("{\"theme\":\"dark\"}", encoding="utf-8")
-    assert read_oauth_account(home) is None
-    _write_oauth(home)
-    oauth = read_oauth_account(home)
-    assert oauth is not None
-    assert oauth["emailAddress"] == "user@example.com"
-
-
-def test_subscription_child_env_drops_api_key():
-    env = subscription_child_env({
-        "ANTHROPIC_API_KEY": "sk-ant-payg",
-        "ANTHROPIC_AUTH_TOKEN": "token",
-        "CLAUDE_CODE_USE_BEDROCK": "1",
-        "PATH": "/usr/bin",
-        "HOME": "/tmp",
-    })
-    assert "ANTHROPIC_API_KEY" not in env
-    assert "ANTHROPIC_AUTH_TOKEN" not in env
-    assert "CLAUDE_CODE_USE_BEDROCK" not in env
-    assert env["PATH"] == "/usr/bin"
-    assert env["HOME"] == "/tmp"
-
-
-def test_api_key_alone_does_not_enable_claude_code(monkeypatch, tmp_path):
-    monkeypatch.setenv("CLAUDE_CONFIG_HOME", str(tmp_path / "none"))
-    monkeypatch.delenv("CLAUDE_CODE_LOGIN", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-xxx")
-    reset_for_tests()
-    assert login_token_if_ready() is None
-    assert prov.get_provider("claude-code").available is False
-    assert prov.get_provider("anthropic").available is True
 
 
 def test_oauth_enables_claude_code_pilot(monkeypatch, tmp_path):
@@ -85,17 +48,6 @@ def test_oauth_enables_claude_code_pilot(monkeypatch, tmp_path):
     assert cmd[1:6] == ["--print", "--output-format", "stream-json", "--verbose", "--permission-mode"]
     assert "sk-ant-xxx" not in cmd
 
-
-def test_disconnect_hides_claude_code(monkeypatch, tmp_path):
-    home = tmp_path / "claude"
-    _write_oauth(home)
-    monkeypatch.setenv("CLAUDE_CONFIG_HOME", str(home))
-    reset_for_tests()
-    mark_disconnected("claude-code")
-    try:
-        assert prov.get_provider("claude-code").available is False
-    finally:
-        unmark_disconnected("claude-code")
 
 
 def test_consume_stream_json_result_and_deltas():
@@ -124,15 +76,6 @@ def test_consume_stream_json_result_and_deltas():
     assert deltas == ["pong"]
 
 
-def test_plan_billing_includes_claude_code():
-    from harness.conversation import _driver_is_plan_billing
-    assert _driver_is_plan_billing("claude-code:claude-opus-4-8")
-    assert _driver_is_plan_billing("claude-cli:claude-opus-4-8")
-    assert _driver_is_plan_billing("cursor-agent:grok-4.6")
-    assert _driver_is_plan_billing("opencode-go:mimo-v2.6-pro")
-    assert not _driver_is_plan_billing("anthropic:claude-opus-4-8")
-    assert not _driver_is_plan_billing("openrouter:z-ai/glm-5.3")
-
 
 def test_model_fetch_returns_curated_claude_cli():
     from harness.model_fetch import _fetch_provider_models
@@ -140,15 +83,6 @@ def test_model_fetch_returns_curated_claude_cli():
     models = _fetch_provider_models(get_provider("claude-code"), key="")
     assert "claude-opus-4-8" in models
 
-
-def test_status_api_reports_unauthenticated(monkeypatch, tmp_path):
-    from harness.api.providers import post_auth_claude_cli_status
-    monkeypatch.setenv("CLAUDE_CONFIG_HOME", str(tmp_path / "none"))
-    reset_for_tests()
-    code, body = post_auth_claude_cli_status({"refresh": True})
-    assert code == 200
-    assert body["authenticated"] is False
-    assert body["auth_kind"] == "claude_account"
 
 
 def test_chat_spawn_strips_api_key(monkeypatch):

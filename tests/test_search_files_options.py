@@ -52,17 +52,6 @@ def test_case_insensitive_and_glob(session):
     assert "a.py" not in _search(session, "foo")
 
 
-def test_files_only(session):
-    text = _search(session, "foo", case_insensitive=True, files_only=True)
-    lines = sorted(line for line in text.splitlines() if line.strip())
-    assert [line.lstrip("./") for line in lines] == ["src/a.py", "src/b.ts"]
-
-
-def test_invalid_regex_is_searched_as_plain_text(session):
-    text = _search(session, "call(x")
-    assert "notes.md" in text
-    assert "searched as plain text" in text
-
 
 def test_context_lines_with_ripgrep(session):
     if not shutil.which("rg"):

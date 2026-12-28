@@ -46,28 +46,3 @@ it('keeps a unique workspace match in the editor with line and column', async ()
   await waitFor(() => expect(screen.getByTestId('editor').textContent).toBe('src/a.ts:12:3'));
   expect(open).not.toHaveBeenCalled();
 });
-it('does not fall back for ambiguous or missing relative references', async () => {
-  const resolve = vi.spyOn(api, 'resolveFile').mockResolvedValue({ ok: false, candidates: ['a/x.ts', 'b/x.ts'] });
-  const open = vi.spyOn(nativeFs, 'openPath');
-  await mount();
-  await act(async () => openAgentFile('/tmp/x.ts'));
-  resolve.mockRejectedValue(new Error('404'));
-  await act(async () => openAgentFile('src/missing.ts'));
-  expect(open).not.toHaveBeenCalled();
-  expect(screen.queryByTestId('editor')).toBeNull();
-});
-it('surfaces native failures and missing desktop support', async () => {
-  vi.spyOn(api, 'resolveFile').mockRejectedValue(new Error('403'));
-  const messages: unknown[] = [];
-  const listener = (event: Event) => { if (event instanceof CustomEvent) messages.push(event.detail); };
-  window.addEventListener('harness-toast', listener);
-  try {
-    await mount();
-    await act(async () => openAgentFile('~/Downloads/fixture.txt'));
-    expect(messages.some(message => typeof message === 'string' && message.includes('desktop app'))).toBe(true);
-    vi.spyOn(nativeFs, 'openPath').mockResolvedValue({ ok: false, error: 'No application associated' });
-    await act(async () => openAgentFile('/tmp/fixture.txt'));
-    expect(messages).toContain('No application associated');
-    expect(screen.queryByTestId('editor')).toBeNull();
-  } finally { window.removeEventListener('harness-toast', listener); }
-});

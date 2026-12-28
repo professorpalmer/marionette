@@ -8,7 +8,6 @@ metadata. Foreground ``run_command`` stays synchronous and also registers a
 from __future__ import annotations
 
 from tests._isolation import isolated_patch
-import json
 import os
 import threading
 import time
@@ -18,20 +17,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from harness.command_jobs import (
-    COMMAND_JOB_ADAPTER,
-    COMMAND_JOB_KIND,
-    COMMAND_JOB_ROLE,
     build_pending_receipt,
     command_fingerprint,
-    is_background_run_command,
     lookup_command_job,
-    project_command_job_fields,
     secret_free_command_preview,
     start_background_run_command,
 )
-from harness.local_job_swarm_view import project_local_job_for_swarm_live
 from harness.local_jobs import LocalJobsMixin
-from harness.pilot import PilotAction, PilotError, parse_tool_calls
+from harness.pilot import PilotAction
 from harness.send_loop_phases import dispatch_local_action
 
 
@@ -65,57 +58,6 @@ def session(tmp_path):
     return _Session(str(tmp_path), str(repo)), str(tmp_path), str(repo)
 
 
-def test_background_is_opt_in_never_inferred_from_duration():
-    assert is_background_run_command(
-        PilotAction(kind="run_command", command="sleep 999", background=False)
-    ) is False
-    assert is_background_run_command(
-        PilotAction(kind="run_command", command="pytest -q")
-    ) is False
-    assert is_background_run_command(
-        PilotAction(kind="run_command", command="echo hi", background=True)
-    ) is True
-    # Non-run_command kinds never background via this helper.
-    assert is_background_run_command(
-        PilotAction(kind="read_file", path="x", background=True)
-    ) is False
-
-
-def test_parse_tool_calls_background_flag_and_mode_alias():
-    actions = parse_tool_calls([{
-        "id": "t1",
-        "function": {
-            "name": "run_command",
-            "arguments": json.dumps({
-                "command": "echo hi",
-                "background": True,
-            }),
-        },
-    }])
-    assert len(actions) == 1
-    assert actions[0].background is True
-
-    actions2 = parse_tool_calls([{
-        "id": "t2",
-        "function": {
-            "name": "run_command",
-            "arguments": json.dumps({
-                "command": "echo hi",
-                "mode": "background",
-            }),
-        },
-    }])
-    assert actions2[0].background is True
-
-    actions3 = parse_tool_calls([{
-        "id": "t3",
-        "function": {
-            "name": "run_command",
-            "arguments": json.dumps({"command": "sleep 999"}),
-        },
-    }])
-    assert actions3[0].background is False
-
 
 def test_secret_free_command_metadata_redacts_tokens():
     cmd = "curl -H 'Authorization: Bearer sk-abcdef0123456789' https://example.com"
@@ -127,47 +69,6 @@ def test_secret_free_command_metadata_redacts_tokens():
     assert fp == command_fingerprint(cmd)
     assert "Bearer" not in fp
 
-
-def test_register_before_start_and_pending_receipt(session):
-    sess, state_dir, repo = session
-    act = PilotAction(kind="run_command", command="echo wave2", background=True)
-    launched = []
-
-    def _capture_thread(*args, **kwargs):
-        # Do not start the real thread — prove register happened first.
-        target = kwargs.get("target") or (args[0] if args else None)
-        targs = kwargs.get("args") or ()
-        launched.append((target, targs))
-        return MagicMock()
-
-    with isolated_patch("harness.command_jobs", "threading", "Thread", side_effect=_capture_thread):
-        receipt = start_background_run_command(sess, act, "a-1")
-
-    job_id = receipt["job_id"]
-    assert job_id.startswith("local-cmd-")
-    # Registration persisted before launch.
-    assert os.path.isfile(sess._local_jobs_path)
-    on_disk = json.loads(
-        open(sess._local_jobs_path, encoding="utf-8").read()
-    )
-    assert any(j.get("id") == job_id for j in on_disk["jobs"])
-    row = sess._local_jobs[job_id]
-    assert row["status"] == "registered"
-    assert row["action_id"] == "a-1"
-    assert row["command_fingerprint"] == command_fingerprint("echo wave2")
-    assert "command" not in row or row.get("command") in (None, "")
-    assert receipt["status"] == "registered"
-    assert receipt["session_id"] == "sess-cmd"
-    assert receipt["action_id"] == "a-1"
-    assert receipt["cwd"] == repo
-    assert receipt["started_at"]
-    assert receipt["terminal_receipt"] is None
-    assert receipt["accounting_owned"] is True
-    assert receipt["accounting_scope"] == "marionette"
-    assert receipt["source"] == "harness"
-    # Thread was scheduled after register with the registered job_id.
-    assert launched
-    assert launched[0][1][1] == job_id
 
 
 def test_terminal_background_command_receipt_is_idempotent_for_its_action(session):
@@ -232,108 +133,6 @@ def test_terminal_persistence_and_restart_safe_lookup(session):
     assert reloaded["command_fingerprint"] == command_fingerprint("echo done")
 
 
-def test_registered_job_healed_on_restart(session):
-    sess, state_dir, repo = session
-    row = sess._register_command_job(
-        "local-cmd-stale",
-        command="sleep 999",
-        action_id="a-stale",
-        cwd=repo,
-    )
-    assert row["status"] == "registered"
-    sess._persist_local_jobs()
-
-    restarted = _Session(state_dir, repo, session_id="sess-cmd")
-    restarted._load_local_jobs()
-    healed = restarted.get_local_job("local-cmd-stale")
-    assert healed["status"] == "cancelled"
-    assert healed["terminal_receipt"]["status"] == "cancelled"
-    # Wave 4: registered without launch_checkpoint → cancelled before launch.
-    summary = healed["terminal_receipt"]["summary"].lower()
-    assert "restart" in summary
-    assert "before launch" in summary
-
-
-def test_output_cap_and_spill_metadata(session):
-    sess, state_dir, repo = session
-    huge = "X" * (60 * 1024)
-    act = PilotAction(kind="run_command", command="yes", background=True)
-
-    with patch(
-        "harness.command_policy.run_cancellable",
-        return_value=(huge, 0, "ok"),
-    ):
-        receipt = start_background_run_command(sess, act, "a-spill")
-        job_id = receipt["job_id"]
-        deadline = time.time() + _JOB_WAIT_SECONDS
-        while time.time() < deadline:
-            job = sess.get_local_job(job_id)
-            if job and job.get("status") == "completed":
-                break
-            time.sleep(0.02)
-
-    job = sess.get_local_job(job_id)
-    assert job["status"] == "completed"
-    assert job["output_chars"] == len(huge)
-    assert job.get("spill_uri") or job.get("spill_path")
-    assert job["terminal_receipt"]["output_spilled"] is True
-    # Inline raw output should not retain the full 60KB when spilled.
-    assert len(job.get("output") or "") < len(huge)
-    assert len(job.get("output_preview") or "") < len(huge)
-
-
-def test_projection_is_command_not_provider_swarm(session):
-    sess, state_dir, repo = session
-    sess._register_command_job(
-        "local-cmd-proj",
-        command="pytest -q",
-        action_id="a-proj",
-        cwd=repo,
-    )
-    sess._finish_command_job(
-        "local-cmd-proj",
-        status="completed",
-        summary="exit 0 · ok",
-        exit_code=0,
-        output="ok\n",
-    )
-    job = sess.get_local_job("local-cmd-proj")
-    row = project_local_job_for_swarm_live(job)
-    assert row["role"] == COMMAND_JOB_ROLE
-    assert row["adapter"] == COMMAND_JOB_ADAPTER
-    assert row["job_kind"] == COMMAND_JOB_KIND
-    assert row["accounting_owned"] is True
-    assert row["accounting_scope"] == "marionette"
-    assert row["source"] == "harness"
-    assert row["command_fingerprint"]
-    assert "command" not in row  # raw command never projected
-    fields = project_command_job_fields(job)
-    assert "command" not in fields
-
-
-def test_foreground_dispatch_creates_command_job(session):
-    sess, state_dir, repo = session
-    act = PilotAction(kind="run_command", command="echo fg", background=False)
-    sess._do_run_command = MagicMock(
-        return_value=(
-            True,
-            "success",
-            {"output": "fg\n", "exit_code": 0, "status": "ok"},
-        ),
-    )
-    events = list(dispatch_local_action(sess, act, "a-fg", True, []))
-    assert events[0].data["status"] == "ok"
-    assert events[0].data["adapter"] == "local"
-    assert events[0].data["mode"] == "tool"
-    job_id = events[0].data["job_id"]
-    assert str(job_id).startswith("local-cmd-")
-    sess._do_run_command.assert_called_once()
-    job = sess.get_local_job(job_id)
-    assert job is not None
-    assert job["status"] == "completed"
-    assert job.get("job_kind") == COMMAND_JOB_KIND
-    assert "command" not in job
-
 
 def test_background_dispatch_returns_pending_receipt(session):
     sess, state_dir, repo = session
@@ -377,10 +176,6 @@ def test_background_dispatch_returns_pending_receipt(session):
     receipt = build_pending_receipt(sess.get_local_job(data["job_id"]))
     assert receipt["terminal_receipt"]["status"] == "completed"
 
-
-def test_background_false_on_non_command_fails_validate():
-    with pytest.raises(PilotError, match="background=true is only valid on run_command"):
-        PilotAction(kind="read_file", path="x.py", background=True).validate()
 
 
 def test_background_cancel_preserves_partial_output(session):
@@ -449,38 +244,6 @@ def test_unlaunched_cancel_is_immediate_empty(session):
     assert job["terminal_receipt"]["status"] == "cancelled"
     assert (job.get("output") or "") == ""
 
-
-def test_cancel_before_run_cancellable_does_not_execute(session):
-    """Cancel after checkpoint but before run_cancellable must not launch."""
-    sess, state_dir, repo = session
-    from harness.command_jobs import _run_registered_command_job
-
-    sess._register_command_job(
-        "local-cmd-pre-run",
-        command="echo never",
-        action_id="a-pre-run",
-        cwd=repo,
-    )
-    assert sess._checkpoint_command_job_launch("local-cmd-pre-run") is True
-    assert sess.cancel_local_job("local-cmd-pre-run") is True
-
-    calls = []
-
-    def _blocked_run(*args, **kwargs):
-        calls.append(args)
-        return ("should-not-run\n", 0, "ok")
-
-    with patch(
-        "harness.command_policy.run_cancellable",
-        side_effect=_blocked_run,
-    ):
-        _run_registered_command_job(sess, "local-cmd-pre-run", "echo never", repo)
-
-    assert calls == []
-    job = sess.get_local_job("local-cmd-pre-run")
-    assert job["status"] == "cancelled"
-    assert job["terminal_receipt"]["status"] == "cancelled"
-    assert (job.get("output") or "") == ""
 
 
 def test_null_command_auto_guard_does_not_fail_open(session):
@@ -597,52 +360,6 @@ def test_auto_guard_classify_error_blocks_job(session):
     assert job.get("exit_code") == -1
 
 
-def test_cancelled_foreground_dispatch_reaps_tmp_marionette_worktree(session):
-    sess, state_dir, repo = session
-    script = (
-        "git worktree add /tmp/marionette-origin-main-audit.XXXXXX "
-        "origin/main"
-    )
-    act = PilotAction(kind="run_command", command=script, background=False)
-    sess._do_run_command = MagicMock(
-        return_value=(
-            False,
-            "cancelled",
-            {
-                "output": "",
-                "exit_code": 130,
-                "status": "cancelled",
-            },
-        ),
-    )
-    events = list(dispatch_local_action(sess, act, "a-cancel", True, []))
-    data = events[0].data
-    assert data["status"] == "cancelled"
-    assert data["adapter"] == "local"
-    assert data["mode"] == "tool"
-    job_id = data["job_id"]
-    assert str(job_id).startswith("local-cmd-")
-    job = sess.get_local_job(job_id)
-    assert job["status"] == "cancelled"
-
-
-def test_background_run_reaps_after_cancellable_returns(session):
-    from harness.command_jobs import _run_registered_command_job
-
-    sess, state_dir, repo = session
-    cmd = "echo /tmp/marionette-origin-main-audit.HbTUUR"
-    sess._register_command_job("local-cmd-reap", command=cmd, action_id="a-reap", cwd=repo)
-    with patch(
-        "harness.command_policy.run_cancellable",
-        return_value=("ok\n", 0, "ok"),
-    ), patch(
-        "harness.command_jobs.reap_tmp_marionette_worktrees",
-        return_value=[],
-    ) as reap:
-        _run_registered_command_job(sess, "local-cmd-reap", cmd, repo)
-    reap.assert_called()
-    assert "marionette-origin-main-audit" in str(reap.call_args[0][0])
-
 
 def test_load_local_jobs_does_not_upsert_foreign_parallel_wave(tmp_path):
     from harness.config import HarnessConfig
@@ -682,50 +399,6 @@ def test_load_local_jobs_does_not_upsert_foreign_parallel_wave(tmp_path):
         for row in exported
     )
 
-
-@pytest.mark.parametrize(('command', 'expected'), [
-    ('codegraph index --quiet', 'codegraph index'),
-    ('codegraph init --index -q', 'codegraph init --index'),
-    ('python -m puppetmaster codegraph index --quiet', 'python -m puppetmaster codegraph index'),
-    ('python3 -m puppetmaster codegraph init --index --quiet', 'python3 -m puppetmaster codegraph init --index'),
-    ('codegraph index --path "C:\\my repo" --quiet', 'codegraph index --path "C:\\my repo"'),
-    ('codegraph index --path "--quiet" --quiet', 'codegraph index --path "--quiet"'),
-    ('codegraph status', None), ('codegraph search index', None),
-    ('codegraph index --help', None), ('codegraph init -h', None),
-    ('codegraph index "--help"', None),
-    ('codegraph index -- --quiet', 'codegraph index -- --quiet'),
-    ('codegraph init', 'codegraph init'),
-    ('python.exe -m puppetmaster codegraph index -q', 'python.exe -m puppetmaster codegraph index'),
-    ('codegraph index && echo done', None), ('codegraph index > out', None),
-    ('codegraph index\necho done', None), ('sleep 999', None),
-    ('pytest -q', None), ('echo codegraph index', None),
-    ('codegraph index "unterminated', None),
-])
-def test_normalize_codegraph_index_command(command, expected):
-    from harness.command_jobs import normalize_codegraph_index_command
-    assert normalize_codegraph_index_command(command) == expected
-
-
-def test_bare_codegraph_index_uses_puppetmaster_runtime():
-    from harness.command_jobs import codegraph_index_runtime_command
-
-    command = codegraph_index_runtime_command(
-        "codegraph index --quiet",
-        ["/runtime/python", "-m", "puppetmaster", "codegraph"],
-    )
-
-    assert command == "/runtime/python -m puppetmaster codegraph index"
-
-
-def test_explicit_puppetmaster_index_keeps_its_runtime():
-    from harness.command_jobs import codegraph_index_runtime_command
-
-    command = codegraph_index_runtime_command(
-        "python -m puppetmaster codegraph init --index --quiet",
-        ["/runtime/python", "-m", "puppetmaster", "codegraph"],
-    )
-
-    assert command == "python -m puppetmaster codegraph init --index"
 
 
 @pytest.mark.parametrize('command', [

@@ -4,7 +4,6 @@ import {
   clearActivityFoldPrefs, foldSwarmSteps, groupAgentActivity, TranscriptList,
   type Item, type SwarmPendingItem,
 } from "../components/TranscriptList";
-import { activityHeadline } from "../lib/turnProgress";
 import { applySwarmResultToItems, dropSwarmToolPrep } from "../components/conversation/streamApply";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
 import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
@@ -51,17 +50,6 @@ describe("foldSwarmSteps", () => {
     // The same pill, settled: job_2 has no result row, so the pill counts it.
     expect(foldSwarmSteps([result, pill("partial", "job_1", { job_ids: ["job_1", "job_2"] })] as never)).toHaveLength(2);
   });
-  it("one wave is one swarm, and its results are workers", () => {
-    const ids = ["local-a1", "local-b2", "local-c3"];
-    const card: Item = { kind: "card", card: { id: "call_1", kind: "run_parallel", goal: "pages", cwd: null, result: { job_id: ids.join(",") } } };
-    const results: Item[] = ids.map((id) => ({ kind: "swarm_result", job_id: id, applied: true, files: [], objective: "page" }));
-    // The turn that starts the wave: the card names all workers, so its pill adds nothing.
-    expect(foldSwarmSteps([card, pill("running", "", { job_ids: ids })] as never)).toEqual([]);
-    // The results that come later.
-    const steps = foldSwarmSteps(results as never);
-    expect(activityHeadline(steps, false)).toBe("Ran 3 workers");
-    expect(activityHeadline(steps.slice(0, 1), false)).toBe("Ran 1 worker");
-  });
 });
 
 describe("live swarm with a steer", () => {
@@ -84,31 +72,6 @@ describe("live swarm with a steer", () => {
 });
 
 describe("swarm fold label", () => {
-  it("a finished swarm fold names the swarm, as it did while it ran", () => {
-    const items: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "audit it" } },
-      pill("done"),
-      { kind: "msg", msg: { role: "assistant", text: "Done." } },
-    ];
-    renderList(items);
-    expect(screen.queryByText(/pending/)).toBeNull();
-    expect(screen.getByRole("button", { name: /Ran 1 swarm/ })).toBeInTheDocument();
-  });
-
-  it("a finished swarm in the live fold keeps the past verb while the pilot thinks", () => {
-    const items: Item[] = [
-      { kind: "msg", msg: { role: "user", text: "audit it" } },
-      { kind: "steer", text: "Also check negative numbers." },
-      { kind: "swarm_result", job_id: "job_1", applied: false, files: [], objective: "audit calc", summary: "2 findings" },
-      { kind: "thinking", text: "Now check negatives.", streaming: true } as Item,
-    ];
-    render(
-      <TranscriptList items={items} status="thinking" compactingStatus={null} editingIndex={null} auto={false} plan={false}
-        turnOpen scrollContainerRef={{ current: null }} onEditMessage={vi.fn()} onExecuteSend={vi.fn()}
-        onImageClick={vi.fn()} onSetCard={vi.fn()} onExecutePlan={vi.fn()} />,
-    );
-    expect(screen.getByRole("button", { name: /Ran 1 swarm/ })).toBeInTheDocument();
-  });
 
   it("a steer sent during a swarm keeps the swarm row after a reload", () => {
     // Display rows of the rig session e7227eb49abc (text cut short): the

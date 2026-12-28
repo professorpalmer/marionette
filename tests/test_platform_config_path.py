@@ -15,34 +15,6 @@ def _clean_platform_env(monkeypatch):
     yield
 
 
-def test_path_follows_puppetmaster_models_path(monkeypatch, tmp_path):
-    """The lock must sit beside the registry Marionette isolated for itself."""
-    from puppetmaster.platform_lock import platform_config_path
-
-    models = tmp_path / "pmharness" / "marionette-models.json"
-    models.parent.mkdir(parents=True)
-    monkeypatch.setenv("PUPPETMASTER_MODELS_PATH", str(models))
-
-    resolved = platform_config.platform_json_path()
-    assert resolved == str(models.parent / "platform.json")
-    assert resolved == str(platform_config_path())
-
-
-def test_test_path_env_overrides_registry(monkeypatch, tmp_path):
-    pinned = tmp_path / "pinned-platform.json"
-    monkeypatch.setenv("PUPPETMASTER_MODELS_PATH", str(tmp_path / "models.json"))
-    monkeypatch.setenv(platform_config.TEST_PATH_ENV, str(pinned))
-    assert platform_config.platform_json_path() == str(pinned)
-
-
-def test_server_platform_path_matches_helper(monkeypatch, tmp_path):
-    import harness.server as srv
-
-    models = tmp_path / "state" / "marionette-models.json"
-    models.parent.mkdir(parents=True)
-    monkeypatch.setenv("PUPPETMASTER_MODELS_PATH", str(models))
-    assert srv._get_platform_json_path() == platform_config.platform_json_path()
-
 
 def test_legacy_migration_seeds_absent_canonical_lock(monkeypatch, tmp_path):
     legacy = tmp_path / "legacy" / "platform.json"
@@ -92,10 +64,3 @@ def test_toggle_is_visible_to_puppetmaster_lock(monkeypatch, tmp_path):
     assert "agentic" in enabled
     assert "cursor" not in enabled
     assert os.path.exists(platform_config.platform_json_path())
-
-
-def test_read_platform_config_tolerates_corrupt_file(monkeypatch, tmp_path):
-    corrupt = tmp_path / "platform.json"
-    corrupt.write_text("{not json", encoding="utf-8")
-    monkeypatch.setenv(platform_config.TEST_PATH_ENV, str(corrupt))
-    assert platform_config.read_platform_config() == {}

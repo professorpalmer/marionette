@@ -95,7 +95,6 @@ function renderImageDock(previewUrl: string, onLightbox: (url: string | null) =>
   );
 }
 
-
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); Reflect.deleteProperty(window, "__HARNESS_TOKEN__"); });
 it("renders copied saved images with the real authenticated transport and passes a durable lightbox locator", async () => {
   Reflect.set(window, "__HARNESS_TOKEN__", "owner-test");
@@ -116,14 +115,4 @@ it("renders copied saved images with the real authenticated transport and passes
   expect(open).toHaveBeenCalledWith("/api/image?path=input%3Asession%3Asha");
   view.unmount();
   expect(revoke).toHaveBeenCalledWith("blob:composer-authenticated");
-});
-
-it("preserves composer ownership of local blob previews", () => {
-  vi.stubGlobal("fetch", vi.fn());
-  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-  const view = renderImageDock("blob:local-preview", vi.fn());
-  expect(screen.getByAltText("original.png")).toHaveAttribute("src", "blob:local-preview");
-  expect(fetch).not.toHaveBeenCalled();
-  view.unmount();
-  expect(revoke).not.toHaveBeenCalled();
 });

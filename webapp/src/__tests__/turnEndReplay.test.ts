@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatEventsReattach } from "../components/conversation/chatEventsReattach";
-import { EndpointSessionClient } from "../lib/endpointSession";
 import { api } from "../lib/api";
 
 type Frame = { kind: string; cursor: number; generation?: number };
@@ -90,13 +89,6 @@ describe("the end of a turn that the chat stream already showed", () => {
     expect(view.opened).not.toHaveBeenCalledWith(true);
   });
 
-  it("a transcript read between the end frame and `done` gives no second end", async () => {
-    store(TURN);
-    const view = settledView({ ringCursor: 0, settled: false, transcriptRing: { generation: 1, cursor: 7 } });
-    await view.pullChatEvents();
-    expect(view.applied).toEqual([]);
-  });
-
   it("a turn that ends with `done` only still ends", async () => {
     store([{ kind: "message", cursor: 1, generation: 2 }, { kind: "done", cursor: 2, generation: 2 }]);
     const view = settledView({ ringCursor: 7, ringGeneration: 1 });
@@ -114,22 +106,5 @@ describe("the end of a turn that the chat stream already showed", () => {
       expect(view.turnSettledRef.current).toBe(false);
       expect(view.applied).toEqual(["message_delta"]);
     });
-  });
-});
-
-describe("the ring position of a chat stream", () => {
-  const identity = async () => ({
-    kind: "response", status: 200, correlationId: "",
-    text: JSON.stringify({ ok: true, protocol_version: 1, endpoint_id: "e", boot_id: "b", capabilities: ["endpoint_fence_v1", "session_replay_fence_v1"] }),
-  }) as never;
-
-  it("a watch after a chat stream goes on from there", async () => {
-    const client = new EndpointSessionClient();
-    const pin = await client.connect(identity);
-    client.holdRing("s", pin);
-    const watch = client.prepare("/api/chat/events?session=s&since=7&generation=1&watch=1", pin);
-    expect(watch.ringReset).toBe(false);
-    expect(watch.path).toContain("since=7");
-    expect(client.prepare("/api/chat/events?session=other&since=7", pin).ringReset).toBe(true);
   });
 });

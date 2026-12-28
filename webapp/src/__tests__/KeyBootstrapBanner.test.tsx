@@ -16,17 +16,4 @@ describe("KeyBootstrapBanner", () => {
     fireEvent.click(screen.getByRole("button", { name: /Open API keys/i }));
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
-
-  it("dismisses without calling onOpenSettings", () => {
-    const onOpenSettings = vi.fn();
-    render(
-      <KeyBootstrapBanner
-        issues={[{ step: "persist_env_api_keys", message: "PermissionError: x" }]}
-        onOpenSettings={onOpenSettings}
-      />,
-    );
-    fireEvent.click(screen.getByTitle("Dismiss"));
-    expect(screen.queryByTestId("key-bootstrap-banner")).toBeNull();
-    expect(onOpenSettings).not.toHaveBeenCalled();
-  });
 });

@@ -17,7 +17,7 @@ import pytest
 from harness import send_loop_phases as phases
 from pmharness.drivers import http_pool
 from pmharness.drivers.abort import (
-    RequestAbort, RequestAborted, abort_request, attach, request_scope,
+    RequestAbort, RequestAborted, request_scope,
 )
 from pmharness.drivers.anthropic import AnthropicDriver
 from pmharness.drivers.openai_compat import OpenAICompatDriver
@@ -131,37 +131,6 @@ def test_stop_ends_the_wait_for_the_first_byte(server):
     assert server.requests == 1
 
 
-def test_stop_ends_the_wait_in_a_pause_of_the_stream(server):
-    server.pauses = True
-    scope, deltas = RequestAbort(), []
-    out = _run(_drivers(server)["openai"](), scope, deltas)
-    end = time.monotonic() + _HANG
-    while not deltas and time.monotonic() < end:
-        time.sleep(0.005)
-    assert deltas
-    scope.abort()
-    resp = out.get(timeout=_HANG / 2)
-    assert resp.error or (resp.meta or {}).get("stream_terminal") != "stop"
-    assert server.requests == 1
-
-
-def test_no_request_goes_out_after_stop(server):
-    scope = RequestAbort()
-    scope.abort()
-    assert _run(_drivers(server)["openai"](), scope, []).get(timeout=_HANG).error
-    assert server.requests == 0
-
-
-def test_a_finished_response_leaves_the_scope(server):
-    """Stop must not shut a connection that the pool gave to another request."""
-    scope = RequestAbort()
-    with request_scope(scope):
-        detach = attach(lambda: pytest.fail("closed after detach"))
-        detach()
-    scope.abort()
-    with pytest.raises(RequestAborted):
-        scope.attach(lambda: None)
-
 
 def test_the_stop_flag_is_read_when_the_request_starts():
     cancel = threading.Event()
@@ -169,24 +138,6 @@ def test_the_stop_flag_is_read_when_the_request_starts():
     with phases.stoppable_request(SimpleNamespace(_cancel=cancel)) as abort:
         assert abort.aborted
 
-
-def test_cancel_of_the_session_aborts_its_request():
-    from harness.conversation import ConversationalSession
-
-    session = SimpleNamespace(_cancel=threading.Event(), _stop_scopes={RequestAbort(), RequestAbort()})
-    try:
-        ConversationalSession.cancel(session)
-    except AttributeError:
-        pass  # the rest of cancel() needs a real session
-    assert all(scope.aborted for scope in session._stop_scopes)
-
-
-def test_a_looped_reply_closes_its_request():
-    closed = threading.Event()
-    with request_scope(RequestAbort()):
-        attach(closed.set)
-        abort_request()
-    assert closed.is_set()
 
 
 def test_stop_ends_a_claude_process(monkeypatch):

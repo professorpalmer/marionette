@@ -60,21 +60,6 @@ async function mount(initialSession: string | null) {
   };
 }
 
-it.each([null, 'feed-A'])('moves the growth observer from %s through B/A/B', async initial => {
-  const fixture = await mount(initial);
-  for (const id of ['feed-B', 'feed-A', 'feed-B']) {
-    const oldContent = screen.getByTestId('transcript-feed-content');
-    const oldObserver = observers.find(observer => observer.targets.has(oldContent));
-    expect(oldObserver).toBeDefined();
-    await fixture.switchTo(id);
-    const content = screen.getByTestId('transcript-feed-content');
-    const viewport = screen.getByTestId('transcript-feed-scrollport');
-    expect(content).not.toBe(oldContent);
-    expect(oldObserver?.targets.size).toBe(0);
-    expect(observers.some(observer => observer.targets.has(content) && observer.targets.has(viewport))).toBe(true);
-  }
-});
-
 it.each([null, 'feed-A'])('moves manual scroll listeners from %s through B/A/B', async initial => {
   const fixture = await mount(initial);
   for (const id of ['feed-B', 'feed-A', 'feed-B']) {

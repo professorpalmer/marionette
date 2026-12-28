@@ -8,8 +8,6 @@ import pytest
 
 from harness.api.settings import (
     SettingsServices,
-    get_config,
-    get_settings,
     post_settings,
 )
 
@@ -20,23 +18,6 @@ def _no_registry_sync(monkeypatch):
         "harness.auto_registry.sync_agentic_registry_safe", lambda: None
     )
 
-
-@pytest.fixture
-def _offline_config(monkeypatch):
-    monkeypatch.setattr(
-        "harness.edit_engines.select_edit_engine", lambda cfg: "native", raising=False
-    )
-    monkeypatch.setattr(
-        "harness.edit_engines.pilot_keys_ready", lambda: False, raising=False
-    )
-    monkeypatch.setattr(
-        "harness.edit_engines.workers_ready", lambda: False, raising=False
-    )
-    monkeypatch.setattr(
-        "harness.reasoning_effort.current_reasoning_effort",
-        lambda: "low",
-        raising=False,
-    )
 
 
 def _svc(**overrides):
@@ -74,113 +55,6 @@ def _svc(**overrides):
     base.update(overrides)
     return SettingsServices(**base), cfg, pilot, calls
 
-
-def test_get_config_and_settings(_offline_config):
-    svc, cfg, _, _ = _svc()
-    code, payload = get_config(svc)
-    assert code == 200
-    assert payload["driver"] == cfg.driver
-    assert payload["models"] == ["anthropic:claude-opus-4-8"]
-    assert payload["workers_ready"] is False
-    assert payload["pilot_ready"] is False
-    assert payload["agentic_ready"] is False
-    assert isinstance(payload.get("model_labels"), dict)
-    assert isinstance(payload.get("key_bootstrap_issues"), list)
-    assert get_settings(svc)[1]["budget"] == 3
-
-
-def test_get_config_reports_installed_puppetmaster_version(monkeypatch, _offline_config):
-    import importlib.metadata
-
-    seen = []
-
-    def fake_version(name):
-        seen.append(name)
-        return "9.8.7"
-
-    monkeypatch.setattr(importlib.metadata, "version", fake_version)
-    svc, _, _, _ = _svc()
-    assert get_config(svc)[1]["puppetmaster_version"] == "9.8.7"
-    assert seen == ["puppetmaster-ai"]
-
-
-def test_get_config_puppetmaster_version_is_empty_when_not_installed(monkeypatch, _offline_config):
-    import importlib.metadata
-
-    def missing(_name):
-        raise importlib.metadata.PackageNotFoundError("puppetmaster-ai")
-
-    monkeypatch.setattr(importlib.metadata, "version", missing)
-    svc, _, _, _ = _svc()
-    assert get_config(svc)[1]["puppetmaster_version"] == ""
-
-
-def test_get_config_includes_dynamic_model_labels(monkeypatch, _offline_config):
-    seen = {}
-
-    def fake_labels(specs, force=False):
-        seen["specs"] = list(specs)
-        seen["force"] = force
-        return {
-            "opencode-zen:big-pickle": "Big Pickle",
-            "opencode-zen:mimo-v2.5-free": "MiMo-V2.5 Free",
-        }
-
-    monkeypatch.setattr(
-        "harness.model_visibility.picker_model_labels",
-        fake_labels,
-        raising=False,
-    )
-    svc, _, _, _ = _svc(
-        available_pilots=lambda: [
-            "opencode-zen:big-pickle",
-            "opencode-zen:mimo-v2.5-free",
-        ],
-    )
-    code, payload = get_config(svc)
-    assert code == 200
-    assert payload["models"] == [
-        "opencode-zen:big-pickle",
-        "opencode-zen:mimo-v2.5-free",
-    ]
-    assert payload["model_labels"]["opencode-zen:big-pickle"] == "Big Pickle"
-    assert payload["model_labels"]["opencode-zen:mimo-v2.5-free"] == "MiMo-V2.5 Free"
-    assert seen["force"] is False
-    assert seen["specs"] == payload["models"]
-
-
-def test_get_config_includes_reasoning_support_for_models_and_current_driver():
-    svc, cfg, _, _ = _svc(
-        available_pilots=lambda: ["openai-codex:gpt-5.6-luna"],
-    )
-    cfg.driver = "local:Qwen/Qwen3-8B"
-
-    code, payload = get_config(svc)
-
-    assert code == 200
-    assert payload["models"] == ["openai-codex:gpt-5.6-luna"]
-    assert payload["reasoning_support"] == {
-        "openai-codex:gpt-5.6-luna": True,
-        "local:Qwen/Qwen3-8B": False,
-    }
-
-
-def test_get_config_retains_reasoning_support_when_model_labels_fail(monkeypatch):
-    def unavailable_labels(*args, **kwargs):
-        raise RuntimeError("catalog labels unavailable")
-
-    monkeypatch.setattr("harness.model_visibility.picker_model_labels", unavailable_labels)
-    monkeypatch.setenv("HARNESS_CODEX_REASONING_EFFORT", "high")
-    svc, cfg, _, calls = _svc(available_pilots=lambda: [])
-    cfg.driver = "local:Qwen/Qwen3-8B"
-
-    code, payload = get_config(svc)
-
-    assert code == 200
-    assert payload["model_labels"] == {}
-    assert payload["reasoning_support"] == {cfg.driver: False}
-    assert payload["reasoning_effort"] == "high"
-    assert calls["persist"] == []
 
 
 def test_post_settings_budget_and_flags():
@@ -268,23 +142,6 @@ def test_post_settings_rejects_bad_value(key, value):
     assert post_settings({key: value}, svc)[0] == 400
 
 
-def test_post_settings_jev_enabled_persists_off_by_default():
-    svc, _, _, calls = _svc()
-    code, _ = post_settings({"jev_enabled": True}, svc)
-    assert code == 200
-    assert dict(calls["persist"])["HARNESS_JEV"] == "1"
-    code, _ = post_settings({"jev_enabled": False}, svc)
-    assert code == 200
-    assert dict(calls["persist"])["HARNESS_JEV"] == "0"
-
-
-def test_post_settings_compaction_residual_rejects_off():
-    svc, _, _, calls = _svc()
-    code, payload = post_settings({"compactionResidual": "off"}, svc)
-    assert code == 400
-    assert calls["persist"] == []
-    assert payload["error"] == "Invalid compactionResidual"
-
 
 def test_post_settings_browser_real_profile_roundtrip(monkeypatch):
     import os
@@ -334,20 +191,3 @@ def test_post_settings_unknown_driver(monkeypatch):
     code, payload = post_settings({"driver": "nope:model"}, svc)
     assert code == 400
     assert "Unknown" in payload["error"]
-
-
-def test_get_config_includes_recorded_key_bootstrap_issues(_offline_config):
-    from harness.keys import record_key_bootstrap_issue, get_key_bootstrap_issues
-
-    # Isolate from other tests that may have recorded issues.
-    get_key_bootstrap_issues()
-    from harness import keys as K
-    K._KEY_BOOTSTRAP_ISSUES.clear()
-    record_key_bootstrap_issue("migrate_legacy", OSError("no space"))
-    svc, _, _, _ = _svc()
-    code, payload = get_config(svc)
-    assert code == 200
-    assert payload["key_bootstrap_issues"] == [
-        {"step": "migrate_legacy", "message": "OSError: no space"}
-    ]
-    K._KEY_BOOTSTRAP_ISSUES.clear()

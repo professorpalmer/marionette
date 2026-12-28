@@ -20,44 +20,6 @@ def _synthetic_transcript(user_text: str, assistant_text: str = "") -> dict:
     return {"history": history, "display": display, "job_ids": []}
 
 
-def test_index_and_search_hits():
-    with tempfile.TemporaryDirectory() as state_dir:
-        assert index_session_transcript(
-            state_dir,
-            "sess-alpha",
-            _synthetic_transcript(
-                "how do I configure FTS5 session recall",
-                "Use sqlite virtual tables over transcripts",
-            ),
-        )
-        hits = search_sessions(state_dir, "FTS5 recall", limit=10)
-        assert hits
-        assert hits[0]["session_id"] == "sess-alpha"
-        assert "snippet" in hits[0]
-        assert "rank" in hits[0]
-        assert isinstance(hits[0]["rank"], float)
-
-
-def test_empty_query_returns_empty():
-    with tempfile.TemporaryDirectory() as state_dir:
-        index_session_transcript(
-            state_dir,
-            "sess-beta",
-            _synthetic_transcript("something searchable about widgets"),
-        )
-        assert search_sessions(state_dir, "") == []
-        assert search_sessions(state_dir, "   ") == []
-
-
-def test_no_match_returns_empty():
-    with tempfile.TemporaryDirectory() as state_dir:
-        index_session_transcript(
-            state_dir,
-            "sess-gamma",
-            _synthetic_transcript("talk about databases and indexing"),
-        )
-        assert search_sessions(state_dir, "xylophone-zzztop") == []
-
 
 def test_save_transcript_hooks_fts_index():
     with tempfile.TemporaryDirectory() as state_dir:

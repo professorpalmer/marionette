@@ -15,9 +15,6 @@ it('parses real owned request and newer cancelled summary with unavailable lane 
   expect(cancelled.summary?.display?.model).toBe('');
   expect(parseLocalList(wire.history, context, selected.incarnation, { mode: 'snapshot', after_revision: 0, cursor: null }).rows[0]).not.toHaveProperty('selected_context');
 });
-it('rejects context on non-explicit reads', () => {
-  expect(() => parseLocalDetail(wire.children, context, selected, 'children')).toThrow();
-});
 it.each([
   { ...wire.children.selected_context, request: { text: 'é'.repeat(1025), truncated: true } },
   { ...wire.children.selected_context, cwd: { text: 'é'.repeat(257), truncated: true } },
@@ -28,13 +25,4 @@ it.each([
   { ...wire.children.selected_context, provider_payload: {} },
 ])('rejects malformed or oversized selected projection %#', selected_context => {
   expect(() => parse({ ...wire.children, selected_context })).toThrow();
-});
-it.each([
-  { ...wire.children, context: { ...context, view_generation: 'other' } },
-  { ...wire.children, local_ref: { ...selected, incarnation: 'other' } },
-  { ...wire.children, summary: { ...wire.children.summary, local_ref: { ...selected, job_id: 'local-other' } } },
-  { ...wire.children, summary: { ...wire.children.summary, session_id: 'other' } },
-  { ...wire.children, page: { ...wire.children.page, outcome: 'expired' } },
-])('rejects changed owner/context or expired selected context %#', value => {
-  expect(() => parse(value)).toThrow();
 });

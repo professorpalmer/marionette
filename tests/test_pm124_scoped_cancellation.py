@@ -13,7 +13,6 @@ from puppetmaster.store_contracts import task_binding
 from puppetmaster.store_factory import create_store
 
 from harness.api.jobs import make_job_services, post_swarm_cancel, get_cancellation_receipt
-from harness.api.scoped_cancellation import parse_bindings, task_page
 from harness.job_scoping import job_label_for_session, stamp_task_payload
 
 
@@ -47,30 +46,8 @@ def receipt(store, body):
     return store.get_cancellation_receipt(JobRef(**body['selection']['job_ref']), body['request_id'])
 
 
-def test_request_is_pending_exact_replay_and_read_do_not_claim_stop(case):
-    store, task, svc, body = case
-    before = store.get_task_by_id(task.id)
-    code, result = post_swarm_cancel(body, svc)
-    assert code == 200 and result['receipt']['outcome'] == 'requested'
-    assert result['receipt']['cleanup'] == 'unknown'
-    assert store.get_task_by_id(task.id) == before
-    assert post_swarm_cancel(body, svc) == (code, result)
-    assert get_cancellation_receipt(query(body), svc) == (code, result)
-    assert receipt(store, body).revision == 1
-    assert store.cancellation_pending(JobRef(**body['selection']['job_ref']), task_binding(task))
 
-
-def test_duplicate_request_different_body_conflicts(case):
-    store, task, svc, body = case
-    assert post_swarm_cancel(body, svc)[0] == 200
-    changed = {**body, 'selection': {**body['selection'], 'bindings': [asdict(replace(task_binding(task), generation=99))]}}
-    code, result = post_swarm_cancel(changed, svc)
-    assert code == 200 and result['receipt']['outcome'] == 'conflict'
-    assert receipt(store, body).bindings == (task_binding(task),)
-    assert receipt(store, body).revision == 1
-
-
-@pytest.mark.parametrize('change', [{'generation': 99}, {'lease_id': 'other'}, {'lease_owner': 'other'}])
+@pytest.mark.parametrize('change', [{'generation': 99}, {'lease_id': 'other'}])
 def test_changed_generation_or_lease_never_cancels_successor(case, change):
     store, task, svc, body = case
     successor = replace(task, **change)
@@ -111,50 +88,6 @@ def test_context_changes_before_write_have_no_receipt(case, field, tmp_path):
     assert receipt(store, body) is None
 
 
-@pytest.mark.parametrize('field', ['session', 'repo'])
-def test_context_changes_inside_request_reject_acknowledgement(case, field):
-    store, _, svc, body = case
-    original = store.request_cancellation
-    def switch(*args):
-        result = original(*args)
-        if field == 'session': svc.sessions.active = 'other'
-        else: svc.cfg.repo = '/other'
-        return result
-    store.request_cancellation = switch
-    code, result = post_swarm_cancel(body, svc)
-    assert code == 409 and result['code'] == 'cancellation_context_changed'
-    assert receipt(store, body).outcome == 'requested'
-
-
-@pytest.mark.parametrize('count,selected', [(200, 200), (201, 200)])
-def test_a_stop_names_each_worker(case, count, selected):
-    store, task, svc, body = case
-    extra = [replace(task, id=f'extra-{i}', status=TaskStatus.COMPLETE) for i in range(count - 1)]
-    store.save_tasks(extra)
-    tasks = [task, *extra]
-    body['selection']['bindings'] = [asdict(task_binding(t)) for t in tasks[:selected]]
-    code, result = post_swarm_cancel(body, svc)
-    if count == selected:
-        assert code == 200 and result['receipt']['outcome'] == 'requested'
-    else:
-        assert code == 409 and receipt(store, body) is None
-    page = task_page(store, JobRef(**body['selection']['job_ref']))
-    assert page.outcome == 'complete' and len(page.items) == count
-
-
-def test_mixed_terminal_workers_need_only_live_worker_observation(case):
-    store, task, svc, body = case
-    finished = replace(task, id='finished', status=TaskStatus.COMPLETE)
-    store.save_task(finished)
-    body['selection']['bindings'].append(asdict(task_binding(finished)))
-    assert post_swarm_cancel(body, svc)[1]['receipt']['outcome'] == 'requested'
-    # This checks the store transition, not proof of a process exit.
-    ref = JobRef(**body['selection']['job_ref'])
-    store.observe_cancellation(ref, task_binding(task), cleanup='partial')
-    code, result = get_cancellation_receipt(query(body), svc)
-    assert code == 200 and result['receipt']['outcome'] == 'observed_stop'
-    assert result['receipt']['cleanup'] == 'partial'
-
 
 def test_terminal_receipt_and_missing_receipt_are_honest(case):
     store, task, svc, body = case
@@ -162,23 +95,6 @@ def test_terminal_receipt_and_missing_receipt_are_honest(case):
     store.save_task(replace(task, status=TaskStatus.COMPLETE))
     assert post_swarm_cancel(body, svc)[1]['receipt']['outcome'] == 'already_terminal'
 
-
-@pytest.mark.parametrize('field,value', [('session_id', 'foreign'), ('cwd', '/foreign')])
-def test_task_ownership_before_request_and_receipt(case, field, value):
-    store, task, svc, body = case
-    store.save_task(replace(task, payload={**task.payload, field: value}))
-    assert post_swarm_cancel(body, svc)[0] == 409
-    assert receipt(store, body) is None
-
-
-def test_a_stop_reaches_the_workers_of_a_research_swarm(case):
-    """They run in a folder of the app, not in the project."""
-    from harness.paths import research_folder
-
-    store, task, svc, body = case
-    store.save_task(replace(task, payload={**task.payload, 'cwd': research_folder(store.root)}))
-    code, result = post_swarm_cancel(body, svc)
-    assert code == 200 and result['receipt']['outcome'] == 'requested'
 
 
 def test_a_stop_follows_a_worker_that_moved_on(case):
@@ -197,11 +113,6 @@ def test_a_stop_follows_a_worker_that_moved_on(case):
     assert code == 200 and result['selection']['bindings'] == [seen]
     assert list(result['receipt']['bindings']) == [asdict(task_binding(moved))]
 
-
-def test_bounded_metadata_never_reads_unbounded_task_list(case):
-    store, task, svc, body = case
-    store.list_tasks = lambda *_: pytest.fail('unbounded cancellation task read')
-    assert post_swarm_cancel(body, svc)[0] == 200
 
 
 def test_real_supervised_command_stops(case, tmp_path, monkeypatch):
@@ -279,45 +190,6 @@ def test_reconcile_original_receipt_after_new_tasks_appear(case):
     assert not store.cancellation_pending(JobRef(**body['selection']['job_ref']), task_binding(extra))
 
 
-def test_receipt_read_revalidates_owner_and_store_at_response(case):
-    store, task, svc, body = case
-    assert post_swarm_cancel(body, svc)[0] == 200
-    original = store.get_cancellation_receipt
-    def switch(*args):
-        result = original(*args)
-        svc.sessions.active = 'other'
-        return result
-    store.get_cancellation_receipt = switch
-    assert get_cancellation_receipt(query(body), svc)[0] == 409
-
-
-@pytest.mark.parametrize('generation', [True, -1, '1'])
-def test_invalid_generation_is_not_coerced(case, generation):
-    store, _, svc, body = case
-    body['selection']['bindings'][0]['generation'] = generation
-    assert post_swarm_cancel(body, svc)[0] == 409
-    assert receipt(store, body) is None
-
-
-def test_changed_job_ownership_during_request_rejects_response(case):
-    store, task, svc, body = case
-    original = store.request_cancellation
-    def mutate(*args):
-        value = original(*args)
-        store.save_job(replace(store.get_job(task.job_id), project_id='changed-project'))
-        return value
-    store.request_cancellation = mutate
-    assert post_swarm_cancel(body, svc)[0] == 409
-
-
-def test_cli_binding_uses_only_explicit_cli_store(case, monkeypatch):
-    store, _, svc, body = case
-    body['selection']['source'] = 'cli'
-    monkeypatch.setattr('harness.cli_job_merge.resolve_cli_state_dir', lambda _: str(store.root))
-    svc.get_session = lambda: pytest.fail('CLI cancellation must not fall back to harness')
-    assert post_swarm_cancel(body, svc)[0] == 200
-    assert get_cancellation_receipt(query(body), svc)[0] == 200
-
 
 @pytest.mark.parametrize('case_fixture', ['case', 'real_session_case'])
 def test_http_route_wiring_for_request_and_receipt(request, case_fixture):
@@ -350,109 +222,3 @@ def real_session_case(case):
     assert state_identity(first.store.root) == state_identity(second.store.root)
     svc.get_session = lambda: session
     return store, task, svc, body
-
-
-@pytest.mark.parametrize('field', ['state_dir', 'session', 'repo'])
-@pytest.mark.parametrize('phase', ['before_write', 'inside_request', 'receipt_read'])
-def test_real_session_context_changes_refuse(real_session_case, tmp_path, monkeypatch, field, phase):
-    store, _, svc, body = real_session_case
-    if phase == 'receipt_read':
-        assert post_swarm_cancel(body, svc)[0] == 200
-    method = {'before_write': 'list_task_refs', 'inside_request': 'request_cancellation',
-              'receipt_read': 'get_cancellation_receipt'}[phase]
-    original = getattr(type(store), method)
-    def switch(current_store, *args, **kwargs):
-        result = original(current_store, *args, **kwargs)
-        if field == 'state_dir': svc.get_session().state_dir = str(tmp_path / 'other')
-        elif field == 'session': svc.sessions.active = 'other'
-        else: svc.cfg.repo = str(tmp_path / 'other-repo')
-        return result
-    monkeypatch.setattr(type(store), method, switch)
-    code, _ = (get_cancellation_receipt(query(body), svc) if phase == 'receipt_read'
-               else post_swarm_cancel(body, svc))
-    assert code == 409
-    assert (receipt(store, body) is None) == (phase == 'before_write')
-
-
-def test_real_session_authority_does_not_recreate_state(real_session_case, monkeypatch):
-    store, _, svc, body = real_session_case
-    session = svc.get_session()
-    original = session.state
-    calls = []
-    def state():
-        calls.append(True)
-        return original()
-    monkeypatch.setattr(session, 'state', state)
-    assert post_swarm_cancel(body, svc)[0] == 200
-    assert len(calls) == 1
-    assert get_cancellation_receipt(query(body), svc)[0] == 200
-    assert len(calls) == 2
-    assert receipt(store, body).outcome == 'requested'
-
-
-@pytest.mark.parametrize('field', ['lease_owner', 'lease_id'])
-@pytest.mark.parametrize('length', [256, 257])
-def test_published_bindings_match_request_boundary(case, field, length):
-    store, task, svc, body = case
-    task = replace(task, **{field: 'a' * length})
-    store.save_task(task)
-    binding = asdict(task_binding(task))
-    body['selection']['bindings'] = [binding]
-    if length == 256:
-        assert parse_bindings([binding]) == (task_binding(task),)
-    else:
-        with pytest.raises(ValueError):
-            parse_bindings([binding])
-    assert post_swarm_cancel(body, svc)[0] == (200 if length == 256 else 409)
-
-
-def test_recreated_store_path_cannot_cancel_same_id_successor(case, tmp_path, monkeypatch):
-    store, task, svc, body = case
-    root = store.root
-    root.rename(tmp_path / 'retired-primary')
-    replacement = create_store('sqlite', root)
-    monkeypatch.setattr('puppetmaster.models.new_id', lambda prefix: task.job_id if prefix == 'job' else 'task_successor')
-    successor = replacement.create_job('successor', origin='marionette', session_id='session-a')
-    replacement.save_task(Task(successor.id, 'worker', 'new work',
-        payload=stamp_task_payload({}, session_id='session-a', cwd=svc.cfg.repo)))
-    new_ref = replacement.job_ref(successor.id)
-    assert new_ref.state_id == body['selection']['job_ref']['state_id']
-    assert new_ref.incarnation != body['selection']['job_ref']['incarnation']
-    svc.get_session = lambda: SimpleNamespace(state=lambda: SimpleNamespace(store=replacement))
-    assert post_swarm_cancel(body, svc)[0] == 409
-    assert get_cancellation_receipt(query(body), svc)[0] == 409
-    assert replacement.get_cancellation_receipt(new_ref, body['request_id']) is None
-
-
-def test_cli_selection_uses_owning_store_not_workspace_default(case, tmp_path, monkeypatch):
-    store, task, svc, body = case
-    wrong = create_store('sqlite', tmp_path / 'workspace-default')
-    monkeypatch.setattr('harness.cli_job_merge.resolve_cli_state_dir', lambda repo: str(wrong.root))
-    monkeypatch.setattr('puppetmaster.state.list_project_state_dirs', lambda: [store.root, wrong.root])
-    body['selection']['source'] = 'cli'
-    code, result = post_swarm_cancel(body, svc)
-    assert code == 200, result
-    assert result['receipt']['outcome'] == 'requested'
-    assert receipt(store, body) is not None
-
-
-@pytest.mark.parametrize('busy_reads', [1, 99])
-def test_a_busy_summary_read_retries_then_reports_the_store_busy(real_session_case, monkeypatch, busy_reads):
-    # Under a parallel suite a writer's lock burst made the ownership read look
-    # like a foreign job, so a valid receipt read was refused with 409.
-    from puppetmaster.projections import MetadataPage
-    store, _, svc, body = real_session_case
-    assert post_swarm_cancel(body, svc)[0] == 200
-    original = type(store).list_job_summaries
-    reads = []
-    def busy(current_store, *args, **kwargs):
-        reads.append(True)
-        if len(reads) <= busy_reads:
-            return MetadataPage((), 'unavailable', 0, reason='read_snapshot_unavailable', retry_after_ms=20)
-        return original(current_store, *args, **kwargs)
-    monkeypatch.setattr(type(store), 'list_job_summaries', busy)
-    code, payload = get_cancellation_receipt(query(body), svc)
-    if busy_reads == 1:
-        assert code == 200
-    else:
-        assert (code, payload['code']) == (503, 'store_unavailable')

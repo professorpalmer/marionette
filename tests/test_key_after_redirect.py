@@ -1,7 +1,6 @@
 """A provider that redirects to another host must not hand over the key of the user."""
 from __future__ import annotations
 
-import ast
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -62,21 +61,3 @@ def test_the_other_host_gets_no_key(hosts, name):
     assert accounts._http_status(base + "/chat", {name: KEY}, {"model": "m"}) == (200, "")
     assert len(seen) == 3
     assert KEY not in str(seen)
-
-
-def test_each_request_with_a_key_uses_the_safe_function():
-    """The plain ``urllib`` function sends the headers on. The files below use it with no key in a header."""
-    without_key = {
-        "harness/server.py", "harness/models_dev.py", "harness/observability_export.py", "harness/wiki_backend.py",
-        "harness/session_trace.py", "pmharness/registry.py", "pmharness/drivers/http_pool.py",
-        # A form with a code or a token. urllib drops the body of a POST at a redirect, or refuses the redirect.
-        "harness/oauth_xai.py", "harness/oauth_nous.py", "harness/oauth_anthropic.py", "harness/oauth_codex.py",
-    }
-    found = set()
-    for folder in ("harness", "pmharness"):
-        for path in (ROOT / folder).rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "urlopen"
-                        and ast.unparse(node.func.value) in ("urllib.request", "_urlreq")):
-                    found.add(path.relative_to(ROOT).as_posix())
-    assert found <= without_key

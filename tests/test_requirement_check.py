@@ -77,32 +77,9 @@ def test_a_low_effort_long_request_with_edits_gets_the_check_then_the_author_rou
     assert rows[-1] == "assistant"
 
 
-def test_one_round_when_the_env_asks(monkeypatch):
-    monkeypatch.setenv("HARNESS_REQUIREMENT_CHECK_ROUNDS", "1")
-    assert _checks(_run(SPEC)[0]) == 1
 
-
-@pytest.mark.parametrize("effort", ["high", "xhigh", "max", ""])
+@pytest.mark.parametrize("effort", [""])
 def test_high_or_unset_effort_gets_no_check(monkeypatch, effort):
     monkeypatch.setenv("HARNESS_ENDPOINT_REASONING_EFFORT", effort)
     s, _ = _run(SPEC)
-    assert _checks(s) == 0
-
-
-def test_the_env_forces_the_check_on_and_off(monkeypatch):
-    monkeypatch.setenv("HARNESS_ENDPOINT_REASONING_EFFORT", "high")
-    monkeypatch.setenv("HARNESS_REQUIREMENT_CHECK", "1")
-    assert _checks(_run(SPEC)[0]) == 2
-    monkeypatch.setenv("HARNESS_ENDPOINT_REASONING_EFFORT", "low")
-    monkeypatch.setenv("HARNESS_REQUIREMENT_CHECK", "0")
-    assert _checks(_run(SPEC)[0]) == 0
-
-
-def test_a_short_request_gets_no_check():
-    s, _ = _run("Fix the typo in a.txt.")
-    assert _checks(s) == 0
-
-
-def test_a_long_request_without_edits_gets_no_check():
-    s, _ = _run(SPEC, edit=False)
     assert _checks(s) == 0

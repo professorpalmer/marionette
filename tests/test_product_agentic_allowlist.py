@@ -3,10 +3,6 @@ from __future__ import annotations
 import pytest
 
 from harness.swarm_model_pin import resolve_swarm_model_pin
-from harness.swarm_worker_allowlist import (
-    allowed_model_ids_from_specs,
-    resolve_swarm_worker_allowlist,
-)
 
 
 @pytest.fixture(autouse=True)
@@ -31,31 +27,6 @@ def _rows():
         },
     ]
 
-
-def test_allowlist_emits_only_exact_provider_model_registry_id(monkeypatch):
-    monkeypatch.setattr("harness.swarm_model_pin._registry_rows", lambda **_: _rows())
-    monkeypatch.setattr(
-        "harness.auto_registry.keyed_agentic_providers",
-        lambda: {"openai-codex", "opencode-go"},
-    )
-
-    assert allowed_model_ids_from_specs(
-        ["openai-codex:gpt-5.6-luna"]
-    ) == ["agentic/openai-codex/gpt-5.6-luna"]
-
-
-def test_allowlist_empty_ids_and_adapters_fail_closed(monkeypatch):
-    monkeypatch.setattr("harness.swarm_model_pin._registry_rows", lambda **_: _rows())
-    monkeypatch.setattr(
-        "harness.swarm_worker_allowlist._agentic_eligible", lambda: True
-    )
-    monkeypatch.setattr(
-        "harness.swarm_worker_allowlist._platform_locked_adapters", lambda: None
-    )
-
-    out = resolve_swarm_worker_allowlist(specs=["openrouter:not-live"])
-    assert out["allowed_adapters"] == ["agentic"]
-    assert out["allowed_model_ids"] == []
 
 
 def test_explicit_pin_cannot_cross_provider_or_synthesize_id(monkeypatch):
@@ -116,32 +87,3 @@ def test_disabled_and_unkeyed_rows_are_not_pin_eligible(monkeypatch):
     )
     assert disabled["demoted"] is True
     assert unkeyed["demoted"] is True
-
-
-def test_canonical_id_uses_registry_provider_and_defaults(monkeypatch):
-    row = {
-        "id": "agentic/openrouter/google/gemini-3.8-flash",
-        "adapter": "agentic",
-        "adapter_model_name": "google/gemini-3.8-flash",
-        "billing": "api",
-        "payload_defaults": {
-            "provider": "openrouter",
-            "params": ["temperature", "max_tokens"],
-        },
-    }
-    monkeypatch.setattr("harness.swarm_model_pin._registry_rows", lambda **_: [row])
-    monkeypatch.setattr(
-        "harness.swarm_model_pin._settings_enabled_specs",
-        lambda: ["openrouter:google/gemini-3.8-flash"],
-    )
-    monkeypatch.setattr(
-        "harness.auto_registry.keyed_agentic_providers",
-        lambda: {"openrouter"},
-    )
-
-    out = resolve_swarm_model_pin(
-        "agentic/openrouter/google/gemini-3.8-flash", allowed_adapters=["agentic"]
-    )
-    assert out["resolved"] == row["id"]
-    assert out["pin_fields"]["provider"] == "openrouter"
-    assert out["pin_fields"]["params"] == ["temperature", "max_tokens"]

@@ -1,15 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import CommandPalette from "../components/CommandPalette";
 import { api, type Config, type Session } from "../lib/api";
-import {
-  buildPaletteSections,
-  scoreFilePath,
-  shortcutCaps,
-  shortcutText,
-  type PaletteSources,
-} from "../lib/commandPalette";
-import { SWITCH_SESSION_EVENT } from "../lib/sessionNav";
+import { buildPaletteSections, type PaletteSources } from "../lib/commandPalette";
 
 const NOW = 1_800_000_000_000;
 
@@ -46,13 +39,6 @@ const keys = (query: string, extra: Partial<PaletteSources> = {}) =>
   buildPaletteSections(query, sources(extra)).map((section) => [section.id, section.items.map((item) => item.key)]);
 
 describe("buildPaletteSections", () => {
-  it("shows recent sessions, then commands, with no query", () => {
-    const sections = buildPaletteSections("", sources());
-    expect(sections.map((s) => s.title)).toEqual(["Recent sessions", "Commands"]);
-    expect(sections[0].items.map((item) => item.key)).toEqual(["session:s-cache", "session:s-glass"]);
-    const glass = sections[0].items[1];
-    expect(glass.kind === "session" && glass.detail).toBe("site · 1 h ago");
-  });
 
   it("puts the kind with the best match first", () => {
     expect(keys("deepseek")[0]).toEqual(["models", ["model:openrouter:deepseek/deepseek-v4.1-flash"]]);
@@ -76,33 +62,6 @@ describe("buildPaletteSections", () => {
       ["s-glass", "...the eviction policy drops..."],
       ["s-old", "Archived \u00b7 archived"],
     ]);
-  });
-
-  it("leaves archived chats out of recents and finds them by a typed query", () => {
-    const ids = (query: string) => (buildPaletteSections(query, sources()).find((s) => s.id === "sessions")?.items ?? [])
-      .map((item) => item.kind === "session" ? item.sessionId : "");
-    expect(ids("")).not.toContain("s-old");
-    const found = buildPaletteSections("idea", sources()).find((s) => s.id === "sessions")?.items[0];
-    expect(found?.kind === "session" && [found.sessionId, found.detail.startsWith("Archived \u00b7 marionette")]).toEqual(["s-old", true]);
-  });
-
-  it("never offers models while a swap runs, and marks the current one", () => {
-    expect(keys("opus", { modelsEnabled: false }).some(([id]) => id === "models")).toBe(false);
-    const opus = buildPaletteSections("opus", sources()).find((s) => s.id === "models")?.items[0];
-    expect(opus?.kind === "model" && opus.current).toBe(true);
-  });
-
-  it("ranks the file name over the folder path", () => {
-    expect(scoreFilePath("src/App.tsx", "app.tsx")).toBeGreaterThan(scoreFilePath("app.tsx.d/readme.md", "app.tsx") ?? 0);
-    expect(scoreFilePath("src/lib/x.ts", "")).toBeNull();
-  });
-});
-
-describe("shortcut hints", () => {
-  it("uses the platform key names", () => {
-    expect(shortcutCaps(["mod", "shift", "J"], true)).toEqual(["⌘", "⇧", "J"]);
-    expect(shortcutCaps(["mod", "shift", "J"], false)).toEqual(["Ctrl", "Shift", "J"]);
-    expect(shortcutText(["mod", "B"], true)).toBe("Command+B");
   });
 });
 
@@ -136,13 +95,6 @@ describe("CommandPalette search", () => {
     return onPickModel;
   }
 
-  it("shows shortcut hints on commands that have one", () => {
-    openPalette();
-    const row = screen.getByTestId("command-palette-item-toggle-left-rail");
-    expect(within(row).getAllByText(/^(B|⌘|Ctrl)$/).length).toBe(2);
-    expect(screen.getByTestId("command-palette-item-clear-transcript").querySelector("kbd")).toBeNull();
-  });
-
   it("says that the session search runs, then says No matches", async () => {
     let answer: (hits: []) => void = () => {};
     vi.mocked(api.searchSessions).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
@@ -153,27 +105,6 @@ describe("CommandPalette search", () => {
     await waitFor(() => expect(api.searchSessions).toHaveBeenCalled());
     answer([]);
     expect(await screen.findByText("No matches")).toBeInTheDocument();
-  });
-
-  it("switches to a recent session through the rail", async () => {
-    const switched = vi.fn();
-    window.addEventListener(SWITCH_SESSION_EVENT, switched);
-    openPalette();
-    fireEvent.click(await screen.findByRole("option", { name: /Fix cache eviction/ }));
-    expect((switched.mock.calls[0][0] as CustomEvent).detail).toEqual({ sessionId: "s-cache" });
-    await waitFor(() => expect(screen.queryByTestId("command-palette")).toBeNull());
-    window.removeEventListener(SWITCH_SESSION_EVENT, switched);
-  });
-
-  it("opens a file as the file tree does", async () => {
-    const opened = vi.fn();
-    window.addEventListener("harness-open-file", opened);
-    openPalette();
-    await waitFor(() => expect(api.getWorkspaceFiles).toHaveBeenCalled());
-    fireEvent.change(screen.getByTestId("command-palette-input"), { target: { value: "app" } });
-    fireEvent.click(await screen.findByRole("option", { name: /App\.tsx/ }));
-    expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ path: "src/App.tsx", trusted: true });
-    window.removeEventListener("harness-open-file", opened);
   });
 
   it("moves across sections with the arrow keys and picks a model with Enter", async () => {

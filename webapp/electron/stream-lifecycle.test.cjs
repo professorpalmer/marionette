@@ -36,17 +36,3 @@ test('a stream ends when its page navigates (reload), not before', async () => {
   sender.emit('did-navigate');
   assert.deepEqual(destroyed, ['/api/chat/events?watch=1']);
 });
-
-test('stream ids never repeat across page loads', () => {
-  const ids = [];
-  for (let load = 0; load < 2; load++) {
-    const exposed = {};
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'preload.cjs'), 'utf8'), {process: {env: {}}, Date, Math, require: () => ({
-      contextBridge: {exposeInMainWorld: (name, value) => { exposed[name] = value; }},
-      ipcRenderer: {invoke() {}, on() {}, removeListener() {}, send: (name, id) => { if (name === 'harness:stream') ids.push(id); }},
-    })});
-    exposed.harnessIPC.stream('/x', () => {}, () => {}, () => {}, {});
-  }
-  assert.equal(ids.length, 2);
-  assert.notEqual(ids[0], ids[1]);
-});

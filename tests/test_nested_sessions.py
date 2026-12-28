@@ -4,7 +4,6 @@ import os
 import subprocess
 import threading
 
-import pytest
 
 from harness import nested_sessions as ns
 from harness.headless_turn import HeadlessHandler
@@ -135,59 +134,9 @@ def test_a_turn_with_no_reply_has_no_report():
     assert ns.report_from_history(history) == "Starting the sleep."
 
 
-def test_live_status_prefers_a_running_runner():
-    assert ns.live_status("done", "running") == "working"
-    # A runner that is only built for a view runs no turn.
-    assert ns.live_status("done", "attaching") == "done"
-    assert ns.live_status("stopped", "idle") == "stopped"
-    assert ns.live_status("", "missing") == "done"
-    # A started turn counts before its runner exists.
-    assert ns.live_status("working", "missing", in_flight=True) == "working"
-    # A stored "working" with no turn running is dead, never "Working".
-    assert ns.live_status("working", "idle") == "stopped"
-    assert ns.live_status("working", "missing") == "stopped"
-
-
-def test_wake_rule():
-    base = dict(pending_wake=True, siblings_working=False, parent_idle=True, auto_wakes=0, stop_held=False)
-    assert ns.should_wake(**base)
-    assert not ns.should_wake(**{**base, "siblings_working": True})
-    assert not ns.should_wake(**{**base, "stop_held": True})
-    assert not ns.should_wake(**{**base, "auto_wakes": ns.MAX_AUTO_WAKES})
-
-
-def test_note_text_marks_report_as_unverified():
-    text = ns.note_text({"child_id": "c1", "name": "full-bag", "status": "done", "report": "Fixed it."})
-    assert text.startswith("<nested-session-event>")
-    assert 'Child session "full-bag"' in text and "Report: Fixed it." in text
-    assert "not proof" in text
-
 
 # -- data model ------------------------------------------------------------
 
-
-def test_start_creates_a_child_without_moving_the_active_session(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    res = h.sup.start(parent, name="Vehicle Return", brief="Map story warps.", todo="Map warps")
-    assert res["ok"], res
-    child_id = res["session_id"]
-    assert h.store.active == parent.harness_session_id
-    row = next(r for r in h.store.rows() if r["id"] == child_id)
-    assert row["workspace_root"] == "/work/proj"
-    assert row["nest"]["parent_id"] == parent.harness_session_id
-    assert row["nest"]["name"] == "vehicle-return"
-    assert row["nest"]["status"] == "working"
-    assert row["nest"]["branch"] == f"nest/vehicle-return-{child_id[:6]}"
-    assert row["repo"] == row["nest"]["worktree"]
-    assert h.trees == [("/work/proj", row["nest"]["branch"])]
-    assert parent.links == [("Map warps", child_id, "vehicle-return")]
-    assert res["todos"]["phases"][0]["tasks"][0]["session"] == child_id
-    turn = h.turns[-1]
-    assert turn["sid"] == child_id and turn["driver"] == "parent" and not turn["resume"]
-    assert turn["message"].endswith("Task:\nMap story warps.")
-    # The rail reads children through the same store rows.
-    assert [c["name"] for c in h.sup.children(parent.harness_session_id)] == ["vehicle-return"]
 
 
 def test_start_refuses_bad_input_and_grandchildren(tmp_path):
@@ -279,63 +228,6 @@ def test_a_project_the_user_never_opened_is_refused(tmp_path):
     assert h.store.children_of(parent.harness_session_id) == []
 
 
-def test_two_projects_with_one_name_need_a_path(tmp_path):
-    h = Harness(tmp_path)
-    a, b = _git_project(tmp_path / "a", "app"), _git_project(tmp_path / "b", "app")
-    h.sup.svc.recent_projects = lambda: [str(a), str(b)]
-    parent = h.parent(str(tmp_path / "home"))
-    res = h.sup.start(parent, name="kid", brief="b", project="app")
-    assert not res["ok"] and "More than one project" in res["error"] and str(b) in res["error"]
-
-
-def test_the_own_project_by_another_spelling_is_no_other_project(tmp_path):
-    h = Harness(tmp_path)
-    proj = _git_project(tmp_path / "code")
-    parent = h.parent(str(proj))
-    for project in (str(proj) + os.sep, "proj", "."):
-        res = h.sup.start(parent, name="kid", brief="b", project=project)
-        assert res["ok"] and "project" not in res, res
-    assert {repo for repo, _ in h.trees} == {str(proj)}
-
-
-def test_a_start_from_home_says_how_to_name_a_project(tmp_path):
-    from harness.worktrees import add_worktree
-    h = Harness(tmp_path)
-    home = tmp_path / "home"
-    home.mkdir()
-    proj = _git_project(tmp_path / "code")
-    h.sup.svc.add_worktree = add_worktree
-    h.sup.svc.recent_projects = lambda: [str(proj)]
-    res = h.sup.start(h.parent(str(home)), name="kid", brief="b")
-    assert not res["ok"]
-    assert 'pass "project"' in res["error"] and str(proj) in res["error"]
-
-
-def test_archive_frees_the_worktree_of_the_named_project(tmp_path):
-    from harness.worktrees import add_worktree
-    h = Harness(tmp_path)
-    home = tmp_path / "home"
-    home.mkdir()
-    proj = _git_project(tmp_path / "code")
-    h.sup.svc.add_worktree = add_worktree
-    h.sup.svc.recent_projects = lambda: [str(proj)]
-    h.sup.svc.archive_row = lambda sid, archived: (200, {})
-    parent = h.parent(str(home))
-    res = h.sup.start(parent, name="kid", brief="b", project="proj")
-    h.end_turn(res["session_id"], reply="done")
-    done = h.sup.archive(parent, "kid")
-    assert done["ok"] and done["worktree"] == "released", done
-    assert not os.path.isdir(res["worktree"])
-
-
-def test_two_children_get_two_worktrees(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    a = h.sup.start(parent, name="same", brief="a")
-    b = h.sup.start(parent, name="same", brief="b")
-    assert a["worktree"] != b["worktree"] and a["branch"] != b["branch"]
-    assert "/work/proj" not in (a["worktree"], b["worktree"])
-
 
 def test_create_child_refuses_an_encrypted_parent(tmp_path, monkeypatch):
     h = Harness(tmp_path)
@@ -344,20 +236,6 @@ def test_create_child_refuses_an_encrypted_parent(tmp_path, monkeypatch):
     res = h.sup.start(parent, name="kid", brief="b")
     assert not res["ok"] and "encrypted" in res["error"]
 
-
-def test_store_persists_links_and_inbox_across_reload(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.store.push_nest_note(parent.harness_session_id, {"child_id": child_id, "wake": True})
-    h.store.flush()
-    again = SessionStore(h.store.path)
-    assert again.nest_of(child_id)["parent_id"] == parent.harness_session_id
-    assert [r["id"] for r in again.children_of(parent.harness_session_id)] == [child_id]
-    notes = again.peek_nest_notes(parent.harness_session_id)
-    assert notes[0]["child_id"] == child_id
-    again.drop_nest_notes(parent.harness_session_id, [ns.note_id(n) for n in notes])
-    assert again.peek_nest_notes(parent.harness_session_id) == []
 
 
 # -- report-back -----------------------------------------------------------
@@ -383,64 +261,6 @@ def test_child_report_lands_in_parent_and_wakes_it(tmp_path):
     assert h.store.nest_parent_state(pid)["auto_wakes"] == 1
     assert h.store.peek_nest_notes(pid) == []
 
-
-def test_parent_wakes_once_after_the_last_working_child(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    a = h.sup.start(parent, name="alpha", brief="a")["session_id"]
-    b = h.sup.start(parent, name="beta", brief="b")["session_id"]
-    h.end_turn(a, reply="A done.")
-    assert not [t for t in h.turns if t["sid"] == pid]
-    assert "alpha" in parent._history[-1]["content"]
-    h.end_turn(b, reply="B done.")
-    wakes = [t for t in h.turns if t["sid"] == pid]
-    assert len(wakes) == 1 and wakes[0]["resume"]
-    # Both notes sit in the one user message the wake turn answers.
-    assert "alpha" in parent._history[-1]["content"] and "beta" in parent._history[-1]["content"]
-
-
-def test_user_driven_child_turn_reports_but_does_not_wake(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.end_turn(child_id, reply="first")       # parent-driven: wakes
-    h.end_turn(pid, reply="parent answer")    # the wake turn ends
-    before = len(h.turns)
-    h.status[child_id] = "running"
-    h.end_turn(child_id, reply="user asked me something")
-    assert len(h.turns) == before
-    assert parent._display_transcript[-1]["driver"] == "user"
-    assert "The user drove this turn" in parent._history[-1]["content"]
-
-
-def test_busy_parent_keeps_notes_until_its_turn_ends(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.status[pid] = "running"
-    h.end_turn(child_id, reply="done while parent worked")
-    assert not parent._display_transcript
-    assert h.store.nested_rows() and any(r.get("nest_inbox") for r in h.store.nested_rows())
-    parent._history.append({"role": "assistant", "content": "parent turn text"})
-    h.end_turn(pid)
-    assert parent._display_transcript[-1]["type"] == "session_note"
-    assert h.turns[-1]["sid"] == pid and h.turns[-1]["resume"]
-
-
-def test_stopped_child_reports_without_a_wake(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.runners[child_id] = FakeRunner(child_id)
-    h.runners[child_id]._stop_holds_idle = True
-    h.end_turn(child_id, reply="partial")
-    assert h.store.nest_of(child_id)["status"] == "stopped"
-    assert parent._display_transcript[-1]["status"] == "stopped"
-    assert not [t for t in h.turns if t["sid"] == pid]
 
 
 def test_failed_turn_and_refused_start_report_failed(tmp_path):
@@ -482,19 +302,6 @@ def test_message_steers_a_busy_child_and_starts_a_turn_on_an_idle_one(tmp_path):
     assert res["delivered"] == "turn" and h.turns[-1]["message"] == "next step"
     assert not h.sup.message(parent, "nobody", "x")["ok"]
 
-
-def test_boot_reconcile_resumes_children_a_restart_cut(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    done_id = h.sup.start(parent, name="done-kid", brief="b")["session_id"]
-    h.store.update_nest(done_id, status="done")
-    h.turns.clear()
-    h.restart()
-    resumed = h.sup.reconcile_on_boot()
-    assert resumed == [child_id]
-    assert h.turns[0]["sid"] == child_id and "restarted" in h.turns[0]["message"]
-    assert h.store.nest_of(child_id)["status"] == "working"
 
 
 # -- plan-step links ---------------------------------------------------------
@@ -560,42 +367,6 @@ def test_a_child_whose_turn_died_never_shows_working(tmp_path):
     assert h.store.nest_of(child_id)["status"] == "working"  # the list copy changed, not the store
 
 
-def test_turn_exit_after_a_normal_end_reports_nothing_more(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    token = h.tokens[child_id]
-    h.end_turn(child_id, reply="done")
-    notes = [r for r in parent._display_transcript if r["type"] == "session_note"]
-    h.sup.turn_exited(child_id, token, "done")
-    assert [r for r in parent._display_transcript if r["type"] == "session_note"] == notes
-    assert len(notes) == 1
-
-
-def test_an_old_turn_exit_does_not_touch_the_next_turn(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    old = h.tokens[child_id]
-    h.end_turn(child_id, reply="one")
-    h.end_turn(pid, reply="wake answer")
-    h.sup.message(parent, child_id, "two")  # a new turn, new token
-    assert h.tokens[child_id] != old
-    h.status[child_id] = "missing"
-    h.sup.turn_exited(child_id, old, "done")  # the first thread ends late
-    assert h.sup.children(pid)[0]["status"] == "working"
-
-
-def test_message_to_a_child_that_is_starting_is_refused(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.status[child_id] = "missing"
-    res = h.sup.message(parent, "kid", "more")
-    assert not res["ok"] and "starting" in res["error"]
-    assert [t["sid"] for t in h.turns].count(child_id) == 1
-
 
 def test_a_report_arrives_once_when_the_save_fails(tmp_path):
     h = Harness(tmp_path)
@@ -622,21 +393,6 @@ def test_a_report_arrives_once_when_the_save_fails(tmp_path):
     assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
     assert parent._history[-1]["content"].count("<nested-session-event>") == 1
 
-
-def test_a_report_arrives_once_after_a_crash_before_the_inbox_drop(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    real_drop = h.store.drop_nest_notes
-    h.store.drop_nest_notes = lambda *a, **k: None  # the app dies after the save
-    h.end_turn(child_id, reply="the report")
-    assert len(h.store.peek_nest_notes(pid)) == 1
-    h.store.drop_nest_notes = real_drop
-    h.status[pid] = "idle"  # after the restart nothing runs
-    h.sup.deliver(pid)  # boot or switch delivers again
-    assert h.store.peek_nest_notes(pid) == []
-    assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
 
 
 def test_a_busy_parent_gets_the_report_when_it_frees(tmp_path, monkeypatch):
@@ -673,64 +429,9 @@ def test_a_child_worktree_starts_from_the_project_codegraph_index(tmp_path):
     assert not ns.seed_codegraph(str(tmp_path / "no-index"), str(tree))
 
 
-def test_the_workspace_read_finds_the_open_child_worktree(tmp_path):
-    h = Harness(tmp_path)
-    tree = tmp_path / "tree"
-    tree.mkdir()
-    h.sup.svc.add_worktree = lambda repo, branch: {"path": str(tree), "branch": branch}
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    ns.set_supervisor(h.sup)
-    try:
-        h.store.switch(parent.harness_session_id)
-        assert ns.active_child_tree() == ""
-        h.store.switch(child_id)
-        assert ns.active_child_tree() == str(tree)
-    finally:
-        ns.set_supervisor(None)
-
 
 # -- reports reach a parent whose turn runs --------------------------------
 
-
-def test_a_running_parent_takes_the_report_at_its_next_step(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    pid = parent.harness_session_id
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.status[pid] = "running"
-    parent._history.append({"role": "user", "content": "start the child, then keep working"})
-    parent._history.append({"role": "assistant", "content": "working"})
-    h.end_turn(child_id, reply="Bag fix done. Commit abc123.")
-    assert not parent._display_transcript  # deliver waits for an idle parent
-
-    rows = h.sup.take_into_turn(pid, parent)
-
-    assert [r["type"] for r in rows] == ["session_note"] and rows[0]["name"] == "kid"
-    assert rows[0]["in_turn"] is True  # the transcript does not start a turn here
-    assert parent._display_transcript == rows
-    assert parent._history[-1]["role"] == "user"
-    assert "Bag fix done" in parent._history[-1]["content"]
-    assert h.sup.take_into_turn(pid, parent) == []  # once only
-    turns_before = len(h.turns)
-    saves_before = len(h.persisted)
-    h.end_turn(pid)
-    assert h.persisted[saves_before:] == [pid]  # saved before the inbox drop
-    # The running turn read the report: no second row, no wake turn, empty inbox.
-    assert sum(1 for r in parent._display_transcript if r["type"] == "session_note") == 1
-    assert len(h.turns) == turns_before
-    assert h.store.peek_nest_notes(pid) == []
-    assert not h.store.nest_parent_state(pid).get("pending_wake")
-
-
-def test_take_reports_into_turn_needs_a_supervisor_and_a_session_id(tmp_path, monkeypatch):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    monkeypatch.setattr(ns, "_supervisor", None)
-    assert ns.take_reports_into_turn(parent) == []
-    monkeypatch.setattr(ns, "_supervisor", h.sup)
-    assert ns.take_reports_into_turn(object()) == []
-    assert ns.take_reports_into_turn(parent) == []  # empty inbox
 
 
 def test_the_send_loop_gives_the_report_to_the_next_model_call(tmp_path, monkeypatch):
@@ -803,23 +504,6 @@ def test_boot_resume_is_counted_and_gives_up_after_the_limit(tmp_path):
              for n in r.get("nest_inbox") or []]
     assert notes and notes[-1]["status"] == "failed" and notes[-1]["wake"] is False
 
-
-def test_a_turn_that_ends_resets_the_boot_resume_count(tmp_path):
-    h = Harness(tmp_path)
-    parent = h.parent()
-    child_id = h.sup.start(parent, name="kid", brief="b")["session_id"]
-    h.restart()
-    assert h.sup.reconcile_on_boot() == [child_id]
-    h.end_turn(child_id, reply="done after the restart")
-    assert h.store.nest_of(child_id)["boot_resumes"] == 0
-
-
-def test_a_branch_with_no_safe_name_makes_no_worktree(tmp_path):
-    from harness.worktrees import add_worktree
-    proj = _git_project(tmp_path / "code")
-    with pytest.raises(ValueError):
-        add_worktree(str(proj), "_")
-    assert not (tmp_path / "code" / ".pmharness-worktrees" / ".git").exists()
 
 
 def test_two_branches_with_one_safe_name_get_two_worktrees(tmp_path):

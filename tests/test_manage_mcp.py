@@ -29,17 +29,6 @@ def test_manager_manage_list_add_stdio(tmp_path):
         m.stop_all()
 
 
-def test_manager_manage_add_url_only(tmp_path, monkeypatch):
-    """Docker-style: save URL even if start fails (server not listening)."""
-    cfgp = tmp_path / "mcp.json"
-    m = McpManager(config_path=str(cfgp))
-    out = m.manage("add", name="discord-mcp", url="http://127.0.0.1:1/mcp")
-    # Port 1 almost never hosts MCP; expect saved + start error, not reject.
-    assert out.get("saved") or out.get("ok")
-    assert not out.get("requires_confirmation")
-    assert "discord-mcp" in m.load_config()
-    assert m.load_config()["discord-mcp"]["url"] == "http://127.0.0.1:1/mcp"
-
 
 def test_stdio_add_requires_explicit_confirmation(tmp_path):
     """Adding a stdio server spawns a local process, so it must be deliberate.

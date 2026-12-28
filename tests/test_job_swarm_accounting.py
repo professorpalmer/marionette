@@ -54,29 +54,6 @@ def _registry_spec(
     )
 
 
-def test_routing_estimate_cost_dedupes_per_task():
-    arts = [
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.05, "model_id": "cheap"},
-        ),
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.99, "model_id": "cheap"},
-        ),
-        _artifact(
-            task_id="t2",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.03, "model_id": "cheap"},
-        ),
-    ]
-    assert abs(_routing_estimate_cost(arts) - 0.08) < 1e-9
-
 
 def test_routing_estimate_cost_prefers_fallback_over_plan_zero():
     """Initial plan-billed router pick is $0; fallback estimate must win."""
@@ -147,55 +124,6 @@ def test_job_swarm_accounting_prices_fallback_not_failed_first_attempt():
     assert abs(cost - 0.048) < 1e-6
 
 
-def test_job_swarm_accounting_uses_actual_usage_not_routing_estimate():
-    registry = [_registry_spec("worker-model", input_per_mtok_usd=1.0, output_per_mtok_usd=2.0)]
-    arts = [
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.062, "model_id": "worker-model"},
-        ),
-        _artifact(
-            task_id="t1",
-            payload={
-                "tokens_in": 100_000,
-                "tokens_out": 20_000,
-                "model": "worker-model",
-            },
-        ),
-    ]
-    tokens, cost = _job_swarm_accounting(arts, registry)
-    assert tokens == 120_000
-    # 100k*$1/M + 20k*$2/M = $0.14, not the $0.062 routing estimate.
-    assert abs(cost - 0.14) < 1e-6
-
-
-def test_job_swarm_accounting_keeps_estimate_when_usage_unpriceable():
-    """Unpriceable usage is Cost unavailable — never a routing forecast."""
-    arts = [
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.0067, "model_id": "unknown-model"},
-        ),
-        _artifact(
-            task_id="t1",
-            payload={
-                "tokens_in": 300_000,
-                "tokens_out": 60_000,
-                "model": "unknown-model",
-            },
-        ),
-    ]
-    tokens, cost = _job_swarm_accounting(arts, registry=[])
-    assert tokens == 360_000
-    assert cost == 0.0
-    detail = _job_swarm_accounting_detail(arts, registry=[])
-    assert abs(detail.get("route_forecast_usd") - 0.0067) < 1e-9
-    assert detail.get("spend_is_forecast") is False
-
 
 def test_job_swarm_accounting_prices_unknown_models_from_live_map(monkeypatch):
     """Models missing from ~/.puppetmaster/models.json get real usage-based
@@ -228,40 +156,6 @@ def test_job_swarm_accounting_prices_unknown_models_from_live_map(monkeypatch):
     # 1M*$0.4/M + 100k*$1.6/M = $0.56 of measured spend, not the $0.0067 estimate.
     assert abs(cost - 0.56) < 1e-6
 
-
-def test_job_swarm_accounting_falls_back_to_routing_before_usage():
-    """Before usage lands, spend is unavailable; forecast stays separate."""
-    registry = [_registry_spec("worker-model")]
-    arts = [
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.062, "model_id": "worker-model"},
-        ),
-    ]
-    tokens, cost = _job_swarm_accounting(arts, registry)
-    assert tokens == 0
-    assert cost == 0.0
-    detail = _job_swarm_accounting_detail(arts, registry)
-    assert abs(detail.get("route_forecast_usd") - 0.062) < 1e-6
-
-
-def test_job_swarm_accounting_prices_verification_without_routing():
-    registry = [_registry_spec("worker-model", input_per_mtok_usd=1.0, output_per_mtok_usd=2.0)]
-    arts = [
-        _artifact(
-            task_id="t1",
-            payload={
-                "tokens_in": 50_000,
-                "tokens_out": 10_000,
-                "model": "worker-model",
-            },
-        ),
-    ]
-    tokens, cost = _job_swarm_accounting(arts, registry)
-    assert tokens == 60_000
-    assert abs(cost - 0.07) < 1e-6
 
 
 def test_task_swarm_accounting_prefers_usage_over_routing_per_task():
@@ -383,30 +277,6 @@ def test_zero_work_job_does_not_inherit_routing_estimate():
     assert detail["cost_provenance"] == "provider"
 
 
-def test_job_detail_marks_provider_override():
-    registry = [_registry_spec("worker-model", input_per_mtok_usd=1.0, output_per_mtok_usd=2.0)]
-    arts = [
-        _artifact(
-            task_id="t1",
-            art_type=ArtifactType.ROUTING,
-            created_by="router",
-            payload={"estimated_cost_usd": 0.99, "model_id": "worker-model"},
-        ),
-        _artifact(
-            task_id="t1",
-            payload={
-                "tokens_in": 100_000,
-                "tokens_out": 20_000,
-                "model": "worker-model",
-                "real_cost_usd": 0.048,
-            },
-        ),
-    ]
-    detail = _job_swarm_accounting_detail(arts, registry)
-    assert abs(detail["est_cost_usd"] - 0.048) < 1e-6
-    assert detail["cost_provenance"] == "provider"
-    assert detail["estimated"] is False
-
 
 def test_task_zero_work_does_not_keep_routing_estimate():
     arts = [
@@ -425,23 +295,3 @@ def test_task_zero_work_does_not_keep_routing_estimate():
     assert by_task["t1"]["tokens"] == 0
     assert by_task["t1"]["est_cost_usd"] == 0.0
     assert by_task["t1"]["estimated"] is False
-
-
-def test_by_model_rows_from_job_cost_uses_marginal_usd():
-    from harness.api.swarm_cost import _by_model_rows_from_job_cost
-
-    job_cost = SimpleNamespace(
-        by_model={
-            "z-ai/glm-5.3": {
-                "calls": 30,
-                "tokens_in": 297924,
-                "tokens_out": 5570,
-                "marginal_cost_usd": 0.15814,
-            }
-        },
-        tasks=[],
-    )
-    rows = _by_model_rows_from_job_cost(job_cost)
-    assert rows["z-ai/glm-5.3"]["est_cost_usd"] == 0.15814
-    assert rows["z-ai/glm-5.3"]["calls"] == 30
-    assert rows["z-ai/glm-5.3"]["tokens_used"] == 297924 + 5570

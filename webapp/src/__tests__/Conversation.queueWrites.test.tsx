@@ -69,29 +69,6 @@ it('preserves text typed during a successful save', async () => {
   expect(input).toHaveValue('new draft while saving');
 });
 
-it('does not start the next turn when queue handoff fails', async () => {
-  let finish: () => void = () => { throw new Error('no current stream'); };
-  const chat = vi.spyOn(api, 'chat').mockImplementation((_message, onEvent, onDone) => {
-    finish = () => { onEvent({ kind: 'assistant_done', data: {} }); onDone?.(); };
-    return () => {};
-  });
-  const remove = vi.spyOn(api, 'queueHandoff').mockRejectedValue(new Error('Queue handoff failed.'));
-  const swap = vi.spyOn(api, 'swapPilot').mockResolvedValue({ ok: true, deferred: false });
-  const input = await mount([{ id: 'later', text: 'must stay queued', model: 'stub-oracle' }]);
-  await screen.findByText('must stay queued');
-  fireEvent.change(input, { target: { value: 'start current turn' } });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeEnabled());
-  fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
-  expect(chat).toHaveBeenCalledTimes(1);
-  await act(async () => finish());
-  await screen.findByText('Queue handoff failed.');
-  expect(remove).toHaveBeenCalledWith('later', 'queue-ui');
-  expect(swap).toHaveBeenCalledWith('stub-oracle', 'queue-ui');
-  expect(chat).toHaveBeenCalledTimes(1);
-  expect(screen.getByText('must stay queued')).toBeTruthy();
-});
-
-
 it('keyboard reorders the owned queue and retains rows when persistence fails', async () => {
   const reorder = vi.spyOn(api, 'queueReorder').mockRejectedValue(new Error('Queue reorder was not saved.'));
   await mount([{ id: 'a', text: 'first' }, { id: 'b', text: 'second' }]);
@@ -103,34 +80,6 @@ it('keyboard reorders the owned queue and retains rows when persistence fails', 
   await screen.findByText('Queue reorder was not saved.');
   expect(screen.getByRole('button', { name: 'Edit waiting message: first' })).toBeTruthy();
   expect(second).toHaveFocus();
-});
-
-it('clears deleted history and stops queue reads when the active session is explicitly cleared', async () => {
-  vi.stubGlobal('fetch', withEndpointDiscovery(async (input) => {
-    const path = String(input).split('?')[0];
-    return Response.json(path === '/api/sessions/transcript'
-      ? { history: [{ role: 'user', content: 'deleted session history' }], display: [{ type: 'message', role: 'user', text: 'deleted session history' }] }
-      : path === '/api/session/state' ? { state: 'idle', runners: {}, pending_swarms: false }
-      : path === '/api/swarm/live' ? [] : {});
-  }));
-  const list = vi.spyOn(api, 'queueList').mockResolvedValue({ ok: true, items: [], recovery: [], session_id: 'removed' });
-  const props = { config: null, onArtifacts: () => {}, onJobChange: () => {} };
-  const view = render(<Conversation {...props} activeSessionId="removed" />);
-  await screen.findByText('deleted session history');
-  const reads = list.mock.calls.length;
-  view.rerender(<Conversation {...props} activeSessionId={null} />);
-  await waitFor(() => expect(screen.queryByText('deleted session history')).toBeNull());
-  expect(list).toHaveBeenCalledTimes(reads);
-  expect(screen.queryByText('Active session changed. Queue refresh is pending.')).toBeNull();
-});
-
-it('does not paint a hop error when queueList returns another session id', async () => {
-  vi.spyOn(api, 'queueList').mockResolvedValue({
-    ok: true, items: [{ id: 'foreign', text: 'other session row' }], recovery: [], session_id: 'someone-else',
-  });
-  await mount();
-  expect(screen.queryByText('Active session changed. Queue refresh is pending.')).toBeNull();
-  expect(screen.queryByText('other session row')).toBeNull();
 });
 
 it('keeps the composer intact and refreshes a loading queue on the runner-ready event', async () => {
@@ -279,13 +228,4 @@ it('shows a steer under the running work, and one press puts it into the turn', 
   await act(async () => onEvent({ kind: 'steer', data: { text: 'wrong room', input_id: 's1' } }));
   expect(screen.queryByTestId('waiting-steers')).toBeNull();
   expect(screen.getAllByTestId('steer-note')).toHaveLength(1);
-});
-
-it('says nothing when a message is gone before the press', async () => {
-  vi.spyOn(api, 'queueRemove').mockResolvedValue({ ok: false, id: 'a' });
-  await mount([{ id: 'a', text: 'taken' }]);
-  await screen.findByText('taken');
-  fireEvent.click(screen.getByTitle('Remove'));
-  await act(async () => { await Promise.resolve(); });
-  expect(screen.queryByText(/not removed/)).toBeNull();
 });

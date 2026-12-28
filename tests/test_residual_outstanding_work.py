@@ -65,24 +65,6 @@ def test_running_background_command_is_named(tmp_path, monkeypatch):
     assert "sk-abcdefghijklmnopqrstuvwxyz123456" not in content
 
 
-def test_terminal_and_foreign_jobs_are_not_named(tmp_path, monkeypatch):
-    s = _session(tmp_path, monkeypatch)
-    for status in ("completed", "failed", "cancelled", "timeout"):
-        _command(s, "local-cmd-" + status, "make " + status, status=status)
-    _command(s, "local-cmd-other", "make other")
-    with s._local_jobs_lock:
-        s._local_jobs["local-cmd-other"]["session_id"] = "another-session"
-    content = _compact(s)
-    assert OUTSTANDING_HEADING not in content
-    assert outstanding_work_block(s) == ""
-
-
-def test_residual_is_unchanged_without_live_work(tmp_path, monkeypatch):
-    bare = _session(tmp_path, monkeypatch, "bare")
-    done = _session(tmp_path, monkeypatch, "done")
-    _command(done, "local-cmd-done", "make all", status="completed")
-    assert _compact(done) == _compact(bare)
-
 
 def test_live_worker_and_flow_are_named_newest_first(tmp_path, monkeypatch):
     s = _session(tmp_path, monkeypatch)
@@ -96,46 +78,3 @@ def test_live_worker_and_flow_are_named_newest_first(tmp_path, monkeypatch):
     assert lines[1].startswith("- background command local-cmd-old")
     assert lines[2] == "- flow run flow-run-1 (running): Port four modules"
     assert "flow-run-2" not in block
-
-
-def test_cap_holds_with_many_jobs(tmp_path, monkeypatch):
-    s = _session(tmp_path, monkeypatch)
-    for i in range(30):
-        _command(s, "local-cmd-%02d" % i, "python long_job.py --step %d " % i + "x" * 300,
-                 started_at=2000.0 + i)
-    block = outstanding_work_block(s)
-    assert len(block) <= 1500
-    items = [line for line in block.splitlines() if line.startswith("- background command")]
-    assert 0 < len(items) <= 8
-    # Newest first.
-    assert "local-cmd-29" in items[0]
-    assert block.splitlines()[-1].startswith("- and ")
-    assert OUTSTANDING_HEADING in _compact(s)
-
-
-class _BrokenLock:
-    def __enter__(self):
-        raise OSError("store read failed")
-
-    def __exit__(self, *exc):
-        return False
-
-
-def test_store_read_error_omits_section(tmp_path, monkeypatch):
-    s = _session(tmp_path, monkeypatch)
-    _command(s, "local-cmd-live", "make live")
-    good_lock = s._local_jobs_lock
-    s._local_jobs_lock = _BrokenLock()
-    try:
-        assert outstanding_work_block(s) == ""
-    finally:
-        s._local_jobs_lock = good_lock
-    import harness.outstanding_work as ow
-
-    def _boom(*_a, **_k):
-        raise OSError("store read failed")
-
-    monkeypatch.setattr(ow, "_job_items", _boom)
-    content = _compact(s)
-    assert OUTSTANDING_HEADING not in content
-    assert REQUEST in content

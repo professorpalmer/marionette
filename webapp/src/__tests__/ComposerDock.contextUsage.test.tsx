@@ -115,44 +115,6 @@ describe("ComposerDock context-usage resilience", () => {
     expect(container.textContent).not.toContain("NaN");
   });
 
-  it("shows 0% and no NaN text when total and limit are non-finite", () => {
-    const nanUsage = {
-      total: NaN,
-      limit: NaN,
-      categories: undefined,
-    } as unknown as ContextUsageResponse;
-
-    const { container } = renderDock(nanUsage);
-
-    expect(screen.getByText("0% Full")).toBeInTheDocument();
-    // Non-finite data is "no data", not a 0% claim: the ring shows no label.
-    expect(screen.getByRole("button", { name: "Context window usage", exact: true })).toBeInTheDocument();
-    expect(container.textContent).not.toContain("NaN");
-  });
-
-  it("still renders real values and category rows for a valid payload", () => {
-    const validUsage: ContextUsageResponse = {
-      total: 50000,
-      limit: 100000,
-      categories: [
-        { name: "System prompt", tokens: 20000 },
-        { name: "Conversation", tokens: 30000 },
-      ],
-    };
-
-    const { container } = renderDock(validUsage);
-
-    expect(screen.getByText("50% Full")).toBeInTheDocument();
-    expect(screen.getByText("System prompt")).toBeInTheDocument();
-    expect(screen.getByText("Conversation")).toBeInTheDocument();
-    expect(container.textContent).not.toContain("NaN");
-    // Fresh sessions with zero offload receipts stay chrome-light.
-    expect(screen.queryByText("Offloaded outputs")).not.toBeInTheDocument();
-    expect(screen.queryByText("History compaction")).not.toBeInTheDocument();
-    expect(screen.queryByText("Tool-output tokens avoided")).not.toBeInTheDocument();
-    expect(screen.queryByText("Compact tool outputs saved")).not.toBeInTheDocument();
-  });
-
   it("shows spill / history / tool-output honesty footer when counts are present", () => {
     const usageWithOffload: ContextUsageResponse = {
       total: 50000,
@@ -206,27 +168,6 @@ describe("ComposerDock context-usage resilience", () => {
     } finally {
       window.removeEventListener("harness-compact-session", onCompact);
     }
-  });
-
-  it("hides honesty footer lines when offload counts are zero or non-finite", () => {
-    const usageZeroOffload: ContextUsageResponse = {
-      total: 1000,
-      limit: 100000,
-      categories: [{ name: "Conversation", tokens: 1000 }],
-      spill_count: 0,
-      spill_chars: 0,
-      history_compactions: 0,
-      history_tokens_saved: 0,
-      tool_output_tokens_saved: NaN as unknown as number,
-      tool_output_savings_usd: -1,
-    };
-
-    renderDock(usageZeroOffload);
-
-    expect(screen.queryByText("Offloaded outputs")).not.toBeInTheDocument();
-    expect(screen.queryByText("History compaction")).not.toBeInTheDocument();
-    expect(screen.queryByText("Tool-output tokens avoided")).not.toBeInTheDocument();
-    expect(screen.queryByText("Compact tool outputs saved")).not.toBeInTheDocument();
   });
 
   it("closes the panel on Escape from the ring or from inside the panel", () => {

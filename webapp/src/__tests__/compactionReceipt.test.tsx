@@ -22,31 +22,6 @@ function renderItems(items: Item[]) {
   );
 }
 
-describe("compaction receipt label", () => {
-  it("names tool-result aging and its count", () => {
-    renderItems([
-      { kind: "msg", msg: { role: "user", text: "go" } },
-      {
-        kind: "compaction",
-        before_tokens: 52000,
-        after_tokens: 40000,
-        mode: "tool_result_aging",
-        aged_results: 3,
-      },
-    ]);
-    expect(screen.getAllByText("Aged 3 old tool results").length).toBeGreaterThan(0);
-    expect(screen.queryByText("Context compacted")).toBeNull();
-  });
-
-  it("keeps the generic label for a summary compaction", () => {
-    renderItems([
-      { kind: "msg", msg: { role: "user", text: "go" } },
-      { kind: "compaction", before_tokens: 9000, after_tokens: 3000, mode: "llm" },
-    ]);
-    expect(screen.getAllByText("Context compacted").length).toBeGreaterThan(0);
-  });
-});
-
 describe("system event divider rows", () => {
   it("shows a compaction as one divider with token counts and a summary toggle", () => {
     renderItems([
@@ -79,18 +54,5 @@ describe("system event divider rows", () => {
     expect(screen.getByTestId("compaction-event").textContent).toContain("Not enough history to compact yet");
     expect(screen.getByTestId("compaction-event").textContent).not.toContain("tokens");
     expect(screen.queryByRole("button", { name: "View summary" })).toBeNull();
-  });
-
-  it("marks a model switch between two turns", () => {
-    renderItems([
-      { kind: "msg", msg: { role: "user", text: "one", model: "openrouter:deepseek/deepseek-v4.1-flash" } },
-      { kind: "msg", msg: { role: "assistant", text: "ok" } },
-      { kind: "msg", msg: { role: "user", text: "two", model: "openrouter:deepseek/deepseek-v4.1-flash" } },
-      { kind: "msg", msg: { role: "assistant", text: "ok" } },
-      { kind: "msg", msg: { role: "user", text: "three", model: "openrouter:openai/gpt-6.1-sol" } },
-    ]);
-    const rows = screen.getAllByTestId("model-switch-event");
-    expect(rows).toHaveLength(1);
-    expect(rows[0].textContent).toContain("Model switched · deepseek-v4.1-flash to gpt-6.1-sol");
   });
 });

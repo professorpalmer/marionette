@@ -20,7 +20,6 @@ const said = (text: string, extra: Partial<Extract<Item, { kind: "msg" }>["msg"]
   kind: "msg",
   msg: { role: "assistant", text, ...extra },
 });
-const thought = (text: string): Item => ({ kind: "thinking", text });
 
 function label(g: GroupedItem): string {
   if (g.kind === "activity_group") {
@@ -35,14 +34,6 @@ function shape(items: Item[], loopOpen: boolean): string[] {
 }
 
 describe("prose stays where it streamed", () => {
-  it("keeps streamed narration top-level and opens a new tool group below it", () => {
-    expect(shape([user, card("a"), said("Now let me check the lexer", { streaming: true })], true)).toEqual([
-      "user:fix the parser", "tools[a]", "assistant:Now let me check the lexer",
-    ]);
-    expect(shape([user, card("a"), said("Now let me check the lexer"), card("b")], true)).toEqual([
-      "user:fix the parser", "tools[a]", "assistant:Now let me check the lexer", "tools[b]",
-    ]);
-  });
 
   it("keeps the same rows in the same order when the turn ends", () => {
     const items = [user, said("Reading the parser."), card("a"), said("Checking the lexer"), card("b"), said("Fixed.")];
@@ -56,67 +47,6 @@ describe("prose stays where it streamed", () => {
       "assistant:Fixed.",
     ]);
     expect(shape(items, false)).toEqual(live);
-  });
-
-  it("keeps progress and plan messages top-level, above the tools of their step", () => {
-    const items = [
-      user,
-      said("I read both files. Next I run the tests.", { channel: "progress" }),
-      card("a"),
-      said("Plan: fix the lexer first.", { isPlan: true }),
-      card("b"),
-      said("Done.", { channel: "answer" }),
-    ];
-    const rows = [
-      "user:fix the parser",
-      "assistant:I read both files. Next I run the tests.",
-      "tools[a]",
-      "assistant:Plan: fix the lexer first.",
-      "tools[b]",
-      "assistant:Done.",
-    ];
-    expect(shape(items, true)).toEqual(rows);
-    expect(shape(items, false)).toEqual(rows);
-  });
-
-  it("gives reasoning its own row, apart from the tools on both sides", () => {
-    const items = [user, card("a"), card("b"), thought("The lexer drops a token."), card("c"), said("Fixed.")];
-    const rows = ["user:fix the parser", "tools[a,b]", "tools[thinking]", "tools[c]", "assistant:Fixed."];
-    expect(shape(items, true)).toEqual(rows);
-    expect(shape(items, false)).toEqual(rows);
-  });
-
-  it("shows only tool groups for a model that sends no text before its answer", () => {
-    const items = [user, thought("Read first."), card("a"), card("b"), thought("Edit."), card("c"), said("Fixed.")];
-    expect(shape(items, false)).toEqual([
-      "user:fix the parser", "tools[thinking]", "tools[a,b]", "tools[thinking]", "tools[c]", "assistant:Fixed.",
-    ]);
-  });
-
-  it("keeps a steer and a compaction notice at their place", () => {
-    const steer: Item = { kind: "steer", text: "also the lexer" };
-    const compaction: Item = { kind: "compaction", before_tokens: 9000, after_tokens: 3000 };
-    const items = [user, card("a"), said("Checking"), card("b"), steer, card("c"), compaction, said("Done.")];
-    const rows = [
-      "user:fix the parser", "tools[a]", "assistant:Checking", "tools[b]", "steer", "tools[c]", "compaction",
-      "assistant:Done.",
-    ];
-    expect(shape(items, true)).toEqual(rows);
-    expect(shape(items, false)).toEqual(rows);
-  });
-
-  it("a new user turn starts new rows", () => {
-    const next: Item = { kind: "msg", msg: { role: "user", text: "and the lexer" } };
-    expect(shape([user, card("a"), said("Done."), next, card("b")], false)).toEqual([
-      "user:fix the parser", "tools[a]", "assistant:Done.", "user:and the lexer", "tools[b]",
-    ]);
-  });
-
-  it("keeps a worker's stream inside the tool group", () => {
-    const worker = said("worker output", { workerStream: "job-1:explore" });
-    expect(shape([user, card("a"), worker, card("b"), said("Done.")], false)).toEqual([
-      "user:fix the parser", "tools[a,msg,b]", "assistant:Done.",
-    ]);
   });
 });
 

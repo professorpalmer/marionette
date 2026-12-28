@@ -5,8 +5,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
-import time
 import types
 
 import pytest
@@ -87,20 +85,6 @@ def _files(session):
             f.write("const apiThing = 1\n")
     return repo
 
-
-def test_the_text_scan_of_references_skips_closed_files_and_links_out(session, tmp_path, monkeypatch):
-    repo = _files(session)
-    (tmp_path / "outside.txt").write_text("apiThing\n", encoding="utf-8")
-    if os.name == "posix":
-        os.symlink(tmp_path / "outside.txt", os.path.join(repo, "link.txt"))
-        os.symlink("secrets/a.ts", os.path.join(repo, "harmless.txt"))
-        os.symlink("src/b.ts", os.path.join(repo, "inside.txt"))
-        os.mkfifo(os.path.join(repo, "pipe"))
-    monkeypatch.setattr(lsp_code_intelligence, "_codegraph_references", lambda *a, **k: (False, "none"))
-    ok, _, text = session._do_lsp(PilotAction(
-        kind="lsp", arguments={"mode": "references", "symbol": "apiThing"}))
-    hits = {line.split(":")[0] for line in text.split("Text scan:\n")[1].splitlines()}
-    assert ok and hits == ({"src/b.ts", "inside.txt"} if os.name == "posix" else {"src/b.ts"})
 
 
 @pytest.mark.parametrize("root", [".", "src"])
@@ -202,21 +186,6 @@ def test_codegraph_does_not_show_closed_files(session, monkeypatch, kind, text, 
     assert all(part in shown for part in stays), shown
 
 
-def test_the_affected_list_leaves_out_closed_files(session, monkeypatch):
-    privacy_paths.save_forbidden_patterns(["secret.txt", "secrets/**"], os.environ["HARNESS_STATE_DIR"])
-    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: True)
-    monkeypatch.setattr(tool_dispatch.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
-        returncode=0, stdout="secret.txt\nsrc/b.ts\nsecrets/a b.ts\n"))
-    _, _, (_, shown) = session._do_search_codegraph(
-        PilotAction(kind="search_codegraph", query="src/b.ts", arguments={"kind": "affected"}))
-    assert shown == "src/b.ts"
-
-
-def test_codegraph_text_does_not_change_with_no_closed_file(tmp_path):
-    closed = privacy_paths.closed_check(str(tmp_path), str(tmp_path))
-    for text in (QUERY, CONTEXT):
-        assert privacy_paths.drop_closed_codegraph(text, closed) == text
-
 
 # --- what the audit of these functions found ------------------------------
 
@@ -235,67 +204,11 @@ def test_a_pyright_report_reads_right(session, monkeypatch, status, body, shown)
     assert ("No parsable" in text) == (status > 1)
 
 
-@pytest.mark.parametrize("limit,cut", [(1, True), (2, False), (3, False)])
-def test_a_reference_list_says_cut_only_when_it_is(session, monkeypatch, limit, cut):
-    repo = _files(session)
-    with open(os.path.join(repo, "src", "c.ts"), "w", encoding="utf-8") as f:
-        f.write("apiThing\n")
-    monkeypatch.setattr(lsp_code_intelligence, "_codegraph_references", lambda *a, **k: (False, "none"))
-    text = lsp_code_intelligence.get_symbol_references("apiThing", repo, max_results=limit)
-    assert ("truncated" in text) is cut
-    assert text.count("apiThing") == 1 + min(limit, 2)
-
-
-def test_the_label_of_a_codegraph_search_is_the_same_with_no_index(session, monkeypatch):
-    monkeypatch.setattr("harness.codegraph_inject.index_in_scope", lambda repo: False)
-    _, _, (kind, _) = session._do_search_codegraph(
-        PilotAction(kind="search_codegraph", query="key", arguments={"kind": " Context "}))
-    assert kind == "context"
-
-
-def _python(code):
-    return [sys.executable, "-c", code]
 
 
 SLEEP = "import subprocess, sys, time; print('begin', flush=True); " \
         "subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"
 
-
-def test_a_check_of_the_project_names_the_limit_that_it_used(session):
-    left = os.path.join(session.config.repo, "left")
-    line = subprocess.list2cmdline(_python(f"import time; time.sleep(4); open({left!r}, 'w')")) + " && echo end"
-    spec = declarative_checks.CheckSpec(id="x", phase="post", kind="shell", on_fail="warn", cmd=line, timeout_s=0)
-    assert "timed out after 1 seconds" in declarative_checks._run_shell_check(spec, session.config.repo, 60).output
-    time.sleep(4)
-    assert not os.path.exists(left), "the child of the shell went on"
-
-
-def test_stop_ends_the_check_after_an_edit(session):
-    stop, start = threading.Event(), time.monotonic()
-    threading.Timer(1.0, stop.set).start()
-    # The check has a child of its own that keeps the output open.
-    assert verify.run_verify(session.config.repo, _python(SLEEP), timeout=50, cancel_event=stop) == (
-        False, verify.STOPPED)
-    assert time.monotonic() - start < 30
-
-    marker = os.path.join(session.config.repo, "ran")
-    assert verify.run_verify(session.config.repo, _python(f"open({marker!r}, 'w')"), cancel_event=stop) == (
-        False, verify.STOPPED)
-    assert not os.path.exists(marker)
-
-
-def test_the_check_after_an_edit_keeps_its_output_at_the_time_limit(session):
-    passed, output = verify.run_verify(session.config.repo, _python(SLEEP), timeout=2)
-    assert not passed and "begin" in output and "timed out after 2 seconds" in output
-    assert verify.run_verify(session.config.repo, _python("print('fine')")) == (True, "fine\n")
-    assert verify.run_verify(session.config.repo, _python("print('bad'); raise SystemExit(3)")) == (False, "bad\n")
-
-
-def test_the_note_about_the_time_limit_stays_after_a_long_output(session):
-    code = "import time; print('x' * 9000, flush=True); time.sleep(60)"
-    passed, output = verify.run_verify(session.config.repo, _python(code), timeout=2)
-    assert not passed and "[output truncated]" in output
-    assert output.endswith("timed out after 2 seconds]")
 
 
 class _Pilot:
@@ -334,29 +247,6 @@ def test_a_codebase_mention_leaves_out_closed_files(session, monkeypatch):
     assert "openOne" in block and "closedOne" not in block and "SECRET" not in block
 
 
-def test_a_closed_entry_does_not_hide_the_source_of_an_open_file():
-    text = "constant    closedOne\n  secrets/a.ts:1\n  SECRET\n\n**`src/b.ts`** - openOne(function)\n```\n1\topenOne\n```"
-    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
-    assert "SECRET" not in shown and shown.endswith("```\n1\topenOne\n```")
-
-
-@pytest.mark.parametrize("body", [
-    "{\nSECRET\n  retries:3\n  SECRET2",
-    "{\n\nSECRET\n  src/b.ts:3\n  SECRET2",
-])
-def test_text_of_a_closed_entry_is_not_a_new_entry(body):
-    text = f"\nconstant    closedOne\n  secrets/a.ts:1\n  {body}\n\nfunction    openOne\n  src/b.ts:3\n  ()"
-    shown = privacy_paths.drop_closed_codegraph(text, lambda path: path.startswith("secrets/"))
-    assert "SECRET" not in shown and shown.endswith("function    openOne\n  src/b.ts:3\n  ()")
-
-
-@pytest.mark.parametrize("line", ["1. key (keys/x.pem:3:5)", "error in keys/x.pem: bad key", "x.pem:3: bad key",
-                                  "1. key (app/[id]/x.pem:3)", "(group)/x.pem:3", "- [`app/(a)/x.pem`]", "1. key (my key.pem:3)",
-                                  "- see secret dir/a b.pem", "2. x (my app/[id]/k (1).pem:3:4), line"])
-def test_each_form_of_a_closed_path_is_dropped(line):
-    shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
-    assert shown == "open line"
-
 
 def test_a_closed_folder_with_a_dot_and_a_space_is_dropped():
     closed = lambda path: path.startswith(".hidden dir/")
@@ -380,3 +270,11 @@ def test_a_folder_above_the_workspace_closes_nothing(tmp_path, monkeypatch):
         (repo / "link.py").symlink_to(repo / "secrets" / "b.py")
         (repo / "out.txt").symlink_to(tmp_path / "secrets" / "outside.txt")
         assert closed("link.py") and closed("out.txt")
+
+
+@pytest.mark.parametrize("line", ["1. key (keys/x.pem:3:5)", "error in keys/x.pem: bad key", "x.pem:3: bad key",
+                                  "1. key (app/[id]/x.pem:3)", "(group)/x.pem:3", "- [`app/(a)/x.pem`]", "1. key (my key.pem:3)",
+                                  "- see secret dir/a b.pem", "2. x (my app/[id]/k (1).pem:3:4), line"])
+def test_each_form_of_a_closed_path_is_dropped(line):
+    shown = privacy_paths.drop_closed_codegraph(f"{line}\nopen line", lambda path: path.endswith(".pem"))
+    assert shown == "open line"

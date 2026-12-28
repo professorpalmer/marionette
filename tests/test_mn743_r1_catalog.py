@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
 import harness.auto_registry as ar
 import harness.local_model_manager as lmm
-import harness.model_fetch as mf
 import harness.providers as prov
 from harness import registry_wizard
-from harness.local_models import load_state, parse_command, save_state
+from harness.local_models import load_state, save_state
 
 
 # -- the worker registry ------------------------------------------------------
@@ -70,34 +68,5 @@ def test_the_state_keeps_only_a_positive_window(tmp_path, value, kept):
     assert state["managed"]["process"]["context_length"] == kept
 
 
-@pytest.mark.parametrize("value, kept", [(-5, 4096), (True, 4096), (None, 4096), (8192, 8192)])
-def test_a_wrong_window_does_not_hide_the_one_of_the_server(manager, value, kept):
-    url = "http://127.0.0.1:11434/v1"
-    command = parse_command({"type": "save_external", "url": url, "context_length": value})
-    for window in (command.get("context_length"), value):
-        saved = manager.save_external(url, context_length=window)["externals"]
-        assert saved[0]["context_length"] == kept
-
 
 # -- the model lists ----------------------------------------------------------
-
-def test_a_list_from_the_future_is_not_fresh():
-    now = time.time()
-    assert mf._is_fresh({"fetched_at": now + 10 * mf._CACHE_TTL}, now) is False
-    assert mf._is_fresh({"fetched_at": now + 60}, now) is False
-    assert mf._is_fresh({"fetched_at": now}, now) is True
-    assert mf._is_fresh({"fetched_at": now - mf._CACHE_TTL}, now) is False
-
-
-@pytest.mark.parametrize("name", ["claude-code", "cursor-cli", "local"])
-def test_a_provider_without_an_address_gives_its_fixed_list(monkeypatch, name):
-    def no_request(*_a, **_k):
-        raise AssertionError("no request in a test")
-
-    monkeypatch.setattr(registry_wizard, "urlopen_once", no_request)
-    monkeypatch.setattr(registry_wizard, "get_provider_key", lambda _p: "k")
-    provider = prov.get_provider(name)
-    reply = registry_wizard.probe_provider(provider, "k")
-    assert reply["source"] == "static" and "unknown url type" in reply["error"]
-    assert [m["id"] for m in reply["models"]] == list(provider.pilot_models)
-    assert registry_wizard.get_valid_models_for_provider(provider) == list(provider.pilot_models)

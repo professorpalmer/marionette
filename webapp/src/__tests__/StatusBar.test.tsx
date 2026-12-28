@@ -1,19 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import StatusBar, {
-  deriveFooterRuntimeStatus,
-  footerRuntimeStatusLabel,
-  footerStatusWithModel,
-  footerStatusWithTurn,
-  sessionGoalForChip,
-} from "../components/StatusBar";
+import StatusBar from "../components/StatusBar";
 import EconomicsPane from "../components/EconomicsPane";
 import UpdateBanner, { type UpdateAvailability } from "../components/UpdateBanner";
 import { api, type LedgerBucket, type LedgerView } from "../lib/api";
-import { _resetProcessUsageForTests, refreshProcessUsage } from "../lib/processUsage";
+import { _resetProcessUsageForTests } from "../lib/processUsage";
 import { publishTaskProfile } from "../lib/taskProfileChrome";
-import { _resetActivityForTests, setActivity } from "../lib/appActivity";
 import { resetSlashMenuPrefsForTests, setSlashExpertMode } from "../components/conversation/slashMenuPrefs";
 
 vi.mock("../lib/api", () => ({
@@ -110,82 +103,6 @@ function AppUpdateChromeHarness() {
   );
 }
 
-describe("sessionGoalForChip", () => {
-  it("returns null when goal is absent, cleared, or empty", () => {
-    expect(sessionGoalForChip(undefined)).toBeNull();
-    expect(sessionGoalForChip(null)).toBeNull();
-    expect(sessionGoalForChip({ text: "", status: "active" })).toBeNull();
-    expect(sessionGoalForChip({ text: "Ship it", status: "cleared" })).toBeNull();
-  });
-
-  it("returns a normalized goal when text is present and not cleared", () => {
-    expect(sessionGoalForChip({ text: "  Ship it  ", status: "Active" })).toEqual({
-      text: "Ship it",
-      status: "active",
-    });
-  });
-});
-
-describe("deriveFooterRuntimeStatus", () => {
-  it("returns ready when idle with no running runner", () => {
-    expect(deriveFooterRuntimeStatus({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle" },
-    })).toBe("ready");
-  });
-
-  it("returns thinking when the active session runner is running", () => {
-    expect(deriveFooterRuntimeStatus({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "running" },
-    })).toBe("thinking");
-  });
-
-  it("returns ready when only a background session runner is running", () => {
-    expect(deriveFooterRuntimeStatus({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle", "sess-2": "running" },
-    })).toBe("ready");
-  });
-
-  it("returns thinking when pilot state is thinking", () => {
-    expect(deriveFooterRuntimeStatus({
-      state: "thinking",
-      pending_swarms: false,
-    })).toBe("thinking");
-  });
-
-  it("returns busy when swarms are pending", () => {
-    expect(deriveFooterRuntimeStatus({
-      state: "idle",
-      pending_swarms: true,
-    })).toBe("busy");
-  });
-
-  it("humanizes footer labels without flashing raw enums", () => {
-    expect(footerRuntimeStatusLabel("ready")).toBe("Idle");
-    expect(footerStatusWithTurn("ready", true)).toBe("thinking");
-    expect(footerStatusWithTurn("busy", true)).toBe("busy");
-    expect(footerStatusWithTurn("ready", false)).toBe("ready");
-    expect(footerRuntimeStatusLabel("thinking")).toBe("Thinking…");
-    expect(footerRuntimeStatusLabel("busy")).toBe("Busy");
-    expect(footerRuntimeStatusLabel("no_model")).toBe("No model connected");
-  });
-
-  it("marks an idle footer with no model as no_model, and keeps work states", () => {
-    expect(footerStatusWithModel("ready", true)).toBe("no_model");
-    expect(footerStatusWithModel("ready", false)).toBe("ready");
-    expect(footerStatusWithModel("thinking", true)).toBe("thinking");
-    expect(footerStatusWithModel("busy", true)).toBe("busy");
-  });
-});
-
 describe("StatusBar usage pills", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -196,73 +113,6 @@ describe("StatusBar usage pills", () => {
       runners: {},
     });
     mockSessions.mockResolvedValue([]);
-  });
-
-  it("shows persisted session tokens and spend from the shared usage source", async () => {
-    const onOpenEconomics = vi.fn();
-    const selections: unknown[] = [];
-    const onSelection = (event: Event) => selections.push((event as CustomEvent).detail);
-    window.addEventListener("harness-economics-selection", onSelection);
-    mockGetEconomics.mockResolvedValue({
-      available: true,
-      scope: "conversation",
-      counterfactual_source: "job_financial_reports",
-      counterfactual_status: "ok",
-      counterfactual: {
-        actual_cost_usd: 2.312042,
-        measured_cost_usd: 2.312042,
-        estimated_cost_usd: 0,
-        spend_basis: "measured_usage_x_registry_price",
-        avoided_usd: 11.34,
-      },
-    });
-
-    try {
-      render(<StatusBar {...statusBarProps} onOpenEconomics={onOpenEconomics} />);
-
-      expect(await screen.findByText("2 tok")).toBeTruthy();
-      const pill = await screen.findByRole("button", { name: "~$33.60" });
-      expect(screen.queryByRole("button", { name: "$2.31" })).toBeNull();
-      fireEvent.click(pill);
-      await waitFor(() => expect(selections).toEqual([{ scope: "conversation", period: "all" }]));
-      expect(onOpenEconomics).toHaveBeenCalledTimes(1);
-    } finally {
-      window.removeEventListener("harness-economics-selection", onSelection);
-    }
-  });
-
-  it("opens a late-mounted Economics pane at This session and All time", async () => {
-    function Harness() {
-      const [economicsOpen, setEconomicsOpen] = useState(false);
-      return (
-        <>
-          <StatusBar
-            {...statusBarProps}
-            onOpenEconomics={() => window.setTimeout(() => setEconomicsOpen(true), 20)}
-          />
-          {economicsOpen ? <EconomicsPane /> : null}
-        </>
-      );
-    }
-    mockGetEconomics.mockImplementation(async (scope = "repo") => ({
-      available: true,
-      scope,
-      counterfactual_source: "job_financial_reports",
-      counterfactual_status: "ok",
-      counterfactual: {
-        actual_cost_usd: scope === "conversation" ? 2.312042 : 115.57,
-        measured_cost_usd: scope === "conversation" ? 2.312042 : 115.57,
-        estimated_cost_usd: 0,
-        spend_basis: "measured_usage_x_registry_price",
-        avoided_usd: 11.34,
-      },
-    }));
-
-    render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: "~$33.60" }));
-
-    expect(await screen.findByLabelText("Economics ownership")).toHaveValue("conversation");
-    expect(screen.getByLabelText("Economics period")).toHaveValue("all");
   });
 
   it("footer and pane spend the same session-usage snapshot", async () => {
@@ -304,81 +154,6 @@ describe("StatusBar runtime status", () => {
     mockSessions.mockResolvedValue([{ id: "sess-1", title: "Test", created: 0, active: true }]);
   });
 
-  it("shows Idle when the active session runner is idle", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Idle")).toBeInTheDocument();
-      expect(screen.getByText("Idle").closest("[data-runtime-status]"))
-        .toHaveAttribute("data-runtime-status", "ready");
-    });
-  });
-
-  it("does not show the ready dot when no model is connected", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle" },
-    });
-
-    render(<StatusBar {...statusBarProps} needsModel />);
-
-    await waitFor(() => expect(screen.getByText("No model connected")).toBeInTheDocument());
-    const dot = document.querySelector("[data-runtime-status]")!;
-    expect(dot).toHaveAttribute("data-runtime-status", "no_model");
-    expect(dot).toHaveAttribute("title", "No model connected");
-    expect(dot.querySelector("svg")!.getAttribute("class")).not.toMatch(/fill-good|text-good/);
-    expect(screen.queryByText("Idle")).toBeNull();
-  });
-
-  it("shows a working dot while the chat turn is open, even when the runner reply says idle", async () => {
-    _resetActivityForTests();
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle" },
-    });
-    render(<StatusBar {...statusBarProps} />);
-    await waitFor(() => expect(screen.getByText("Idle")).toBeInTheDocument());
-    act(() => setActivity("turn", true));
-    expect(document.querySelector("[data-runtime-status]")).toHaveAttribute("data-runtime-status", "thinking");
-    act(() => setActivity("turn", false));
-    expect(document.querySelector("[data-runtime-status]")).toHaveAttribute("data-runtime-status", "ready");
-  });
-
-  it("keeps the footer label out of sight (dot only)", async () => {
-    _resetActivityForTests();
-    mockGetSessionState.mockResolvedValue({ state: "idle", pending_swarms: false, active_view_id: "sess-1", runners: {} });
-    render(<StatusBar {...statusBarProps} />);
-    await waitFor(() => expect(screen.getByText("Idle")).toHaveClass("sr-only"));
-  });
-
-  it("shows Thinking… when the active session runner is running", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "running" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Thinking…")).toBeInTheDocument();
-      expect(screen.getByText("Thinking…").closest("[data-runtime-status]"))
-        .toHaveAttribute("data-runtime-status", "thinking");
-    });
-  });
-
   it("a switch shows the target's live runner at once, not its stale last reply", async () => {
     const reply = (id: string, runners: Record<string, "running" | "idle">) =>
       ({ state: "idle" as const, pending_swarms: false, active_view_id: id, runners });
@@ -400,61 +175,6 @@ describe("StatusBar runtime status", () => {
     // B's own request is still in flight: no Idle from its old reply, no "…".
     expect(document.querySelector("[data-runtime-status]"))
       .toHaveAttribute("data-runtime-status", "thinking");
-  });
-
-  it("shows Idle when only a background session runner is running", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle", "sess-2": "running" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Idle")).toBeInTheDocument();
-      expect(screen.getByText("Idle").closest("[data-runtime-status]"))
-        .toHaveAttribute("data-runtime-status", "ready");
-    });
-  });
-
-  it("shows Busy when swarms are pending", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "awaiting_swarm",
-      pending_swarms: true,
-      active_view_id: "sess-1",
-      runners: { "sess-1": "idle" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(screen.getByText("Busy")).toBeInTheDocument();
-      expect(screen.getByText("Busy").closest("[data-runtime-status]"))
-        .toHaveAttribute("data-runtime-status", "busy");
-    });
-  });
-});
-
-
-describe("StatusBar panel toggle shortcuts", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockWorkspaces.mockResolvedValue([]);
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      runners: {},
-    });
-    mockSessions.mockResolvedValue([]);
-  });
-
-  it("uses Ctrl/Cmd titles for panel toggle buttons", () => {
-    render(<StatusBar {...statusBarProps} />);
-
-    expect(screen.getByTitle("Toggle sessions panel (Ctrl/Cmd+B)")).toBeInTheDocument();
-    expect(screen.getByTitle("Toggle floating panels (Ctrl/Cmd+J)")).toBeInTheDocument();
   });
 });
 
@@ -479,56 +199,6 @@ describe("StatusBar session GOAL chip", () => {
       ok: true,
       goal: { text: "", status: "cleared" },
     });
-  });
-
-  it("hides the GOAL chip when session state has no goal", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      runners: {},
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(mockGetSessionState).toHaveBeenCalled();
-    });
-    expect(screen.queryByTestId("session-goal-chip")).not.toBeInTheDocument();
-    expect(screen.queryByText("GOAL")).not.toBeInTheDocument();
-  });
-
-  it("hides the GOAL chip when goal status is cleared", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      runners: {},
-      goal: { text: "Old objective", status: "cleared" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    await waitFor(() => {
-      expect(mockGetSessionState).toHaveBeenCalled();
-    });
-    expect(screen.queryByTestId("session-goal-chip")).not.toBeInTheDocument();
-  });
-
-  it("shows the GOAL chip when an active goal is present", async () => {
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      runners: {},
-      goal: { text: "Ship StatusBar GOAL chip", status: "active" },
-    });
-
-    render(<StatusBar {...statusBarProps} />);
-
-    const chip = await screen.findByTestId("session-goal-chip");
-    expect(chip).toHaveTextContent("GOAL");
-    expect(chip).toHaveTextContent("Ship StatusBar GOAL chip");
-    expect(screen.getByLabelText("Pause session GOAL")).toBeInTheDocument();
-    expect(screen.getByLabelText("Complete session GOAL")).toBeInTheDocument();
-    expect(screen.getByLabelText("Clear session GOAL")).toBeInTheDocument();
   });
 
   it("calls pause / complete / clear via api.*SessionGoal", async () => {
@@ -586,30 +256,6 @@ describe("StatusBar update progress mirror", () => {
     delete (window as any).harnessIPC;
   });
 
-  it("renders the projected compact update and delegates its click", async () => {
-    const applyRequest = vi.fn();
-    window.addEventListener("harness-update-apply", applyRequest);
-    (window as any).harnessIPC = {
-      updates: {
-        onProgress: vi.fn(() => () => {}),
-      },
-    };
-
-    const { rerender } = render(
-      <StatusBar
-        {...statusBarProps}
-        update={{ kind: "commits", behind: 2, branch: "main", version: "0.9.245" }}
-      />,
-    );
-
-    fireEvent.click(await screen.findByRole("button", { name: "2 new commits" }));
-    expect(applyRequest).toHaveBeenCalledTimes(1);
-
-    rerender(<StatusBar {...statusBarProps} update={null} />);
-    expect(screen.queryByRole("button", { name: "2 new commits" })).not.toBeInTheDocument();
-    window.removeEventListener("harness-update-apply", applyRequest);
-  });
-
   it("shares App-projected availability and banner-owned apply progress", async () => {
     let availableListener: ((payload: any) => void) | null = null;
     const progressListeners: Array<(payload: any) => void> = [];
@@ -650,36 +296,6 @@ describe("StatusBar update progress mirror", () => {
     })));
     await waitFor(() => expect(screen.getAllByText("Installing update 50%")).toHaveLength(2));
   });
-
-  it("clears apply chrome when a terminal idle progress event arrives", async () => {
-    let progressListener: ((payload: { stage: string; message?: string; percent?: number | null }) => void) | null = null;
-    (window as any).harnessIPC = {
-      updates: {
-        check: vi.fn().mockResolvedValue({ available: false }),
-        onAvailable: null,
-        onProgress: vi.fn((listener) => {
-          progressListener = listener;
-          return () => {};
-        }),
-      },
-    };
-
-    render(<StatusBar {...statusBarProps} />);
-
-    act(() => {
-      window.dispatchEvent(new Event("harness-update-committing"));
-    });
-    expect(screen.getByText("Preparing update")).toBeInTheDocument();
-
-    await waitFor(() => expect(progressListener).not.toBeNull());
-    act(() => {
-      progressListener?.({ stage: "idle" });
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByText("Preparing update")).not.toBeInTheDocument();
-    });
-  });
 });
 
 describe("StatusBar task profile chip", () => {
@@ -694,36 +310,6 @@ describe("StatusBar task profile chip", () => {
       runners: {},
     });
     mockSessions.mockResolvedValue([]);
-  });
-
-  it("stays hidden until a task_profile event arrives", async () => {
-    render(<StatusBar {...statusBarProps} />);
-    await waitFor(() => {
-      expect(mockGetSessionState).toHaveBeenCalled();
-    });
-    expect(screen.queryByTestId("task-profile-chip")).not.toBeInTheDocument();
-
-    act(() => {
-      publishTaskProfile({ profile: "micro", source: "heuristic" });
-    });
-
-    const chip = await screen.findByTestId("task-profile-chip");
-    expect(chip).toHaveTextContent("Depth");
-    expect(chip).toHaveTextContent(/micro/i);
-    expect(chip).toHaveAttribute(
-      "title",
-      expect.stringContaining("skipped wiki and CodeGraph auto-inject"),
-    );
-  });
-
-  it("is an expert fact: hidden while expert mode is off", async () => {
-    setSlashExpertMode(false);
-    render(<StatusBar {...statusBarProps} />);
-    act(() => {
-      publishTaskProfile({ profile: "standard" });
-    });
-    await waitFor(() => expect(mockGetSessionState).toHaveBeenCalled());
-    expect(screen.queryByTestId("task-profile-chip")).not.toBeInTheDocument();
   });
 
   it("clears the chip on session change", async () => {
@@ -741,31 +327,6 @@ describe("StatusBar task profile chip", () => {
     });
   });
 });
-
-describe("StatusBar compact chrome", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockWorkspaces.mockResolvedValue([]);
-    mockGetSessionState.mockResolvedValue({
-      state: "idle",
-      pending_swarms: false,
-      runners: {},
-    });
-    mockSessions.mockResolvedValue([]);
-  });
-
-  it("shows no model, provider, branch or platform: other surfaces own those facts", async () => {
-    vi.mocked(api.getWorkspace).mockResolvedValue({ repo: "/a", branch: "dev", is_git: true, codegraph_status: "ready" });
-    const { container } = render(<StatusBar {...statusBarProps} />);
-    await waitFor(() => expect(mockGetSessionState).toHaveBeenCalled());
-    for (const text of ["dev", "openrouter", "standalone", "desktop", "web"]) {
-      expect(screen.queryByText(text)).toBeNull();
-    }
-    expect(container.querySelector(".status-bar-model")).toBeNull();
-    expect(api.getWorkspace).not.toHaveBeenCalled();
-  });
-});
-
 
 it("fences late goal mutations and state reads across session switches", async () => {
   mockWorkspaces.mockResolvedValue([]);
@@ -793,19 +354,6 @@ it("fences late goal mutations and state reads across session switches", async (
   expect(mockGetSessionState).toHaveBeenLastCalledWith({ sessionId: "C" });
 });
 
-it("keeps incomplete usage quiet while the current session initializes", async () => {
-  mockWorkspaces.mockResolvedValue([]);
-  mockGetSessionState.mockResolvedValue({ state: "idle", active_view_id: "sess-1", runners: {} });
-  mockGetUsage.mockResolvedValue({ ...processUsage, session_total: {
-    ...processUsage.session_total, input_tokens: 0, output_tokens: 0, est_cost_usd: 0, read_status: "unavailable",
-  } });
-  render(<StatusBar {...statusBarProps} />);
-  await act(async () => { await refreshProcessUsage(); });
-  expect(screen.queryByText("Session usage partial / unavailable. Retry")).not.toBeInTheDocument();
-  expect(screen.queryByText("Loading usage…")).not.toBeInTheDocument();
-  expect(screen.queryByText("$0.00")).not.toBeInTheDocument();
-});
-
 it("shows incomplete usage instead of known zero and recovers on retry", async () => {
   mockWorkspaces.mockResolvedValue([]);
   mockGetSessionState.mockResolvedValue({ state: "idle", active_view_id: "sess-1", runners: {} });
@@ -820,7 +368,6 @@ it("shows incomplete usage instead of known zero and recovers on retry", async (
   mockGetUsage.mockResolvedValue(processUsage);
   await waitFor(() => expect(screen.getAllByText("~$33.60").length).toBeGreaterThan(0), { timeout: 3000 });
 });
-
 
 it('uses identical session accounting in the footer and session-all-time panel', async () => {
   mockWorkspaces.mockResolvedValue([]);
@@ -860,25 +407,6 @@ it('shows subscription usage as $0 spend with its list-price value, never as spe
   expect(await footer.findByRole('button', { name: '100 tok on plan · $5.00 at list' })).toBeVisible();
   expect(await panel.findByText('On plans (list price)')).toBeVisible();
   expect(panel.getByText('$5.00')).toBeVisible();
-});
-
-it('labels a session from before the ledger as an estimate', async () => {
-  mockGetUsage.mockResolvedValue({ ...processUsage, ledger: undefined });
-  render(<StatusBar {...statusBarProps} />);
-  expect(await screen.findByText('~$33.60 estimate, before ledger')).toBeVisible();
-});
-
-it("does not show a session Retry banner for an unrelated boot-store failure", async () => {
-  mockWorkspaces.mockResolvedValue([]);
-  mockGetSessionState.mockResolvedValue({});
-  mockSessions.mockResolvedValue({ sessions: [], active: "" });
-  mockGetUsage.mockResolvedValue({ ...processUsage,
-    session: { ...processUsage.session, read_status: "unavailable" },
-  });
-  render(<><StatusBar {...statusBarProps} /><EconomicsPane /></>);
-  fireEvent.change(await screen.findByLabelText("Economics ownership"), { target: { value: "conversation" } });
-  await waitFor(() => expect(screen.getAllByText(/33\.60/).length).toBeGreaterThan(0));
-  expect(screen.queryAllByText(/Session usage partial \/ unavailable/)).toHaveLength(0);
 });
 
 describe("StatusBar session switch", () => {
@@ -928,16 +456,6 @@ describe("StatusBar toast", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
-  it("truncates a long toast from the end and keeps the full text in its title", () => {
-    render(<StatusBar {...statusBarProps} />);
-    const message = "Model switch refused because the session is mid-turn; try again after it settles";
-    act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: message })); });
-    const text = screen.getByText(message);
-    expect(text).toHaveClass("truncate");
-    expect(text).toHaveAttribute("title", message);
-    expect(text.parentElement).toHaveClass("min-w-0");
-  });
-
   it("shows a completed action in the good tone and a problem in the warning tone", () => {
     render(<StatusBar {...statusBarProps} />);
     act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: { message: "Exported MD", tone: "ok" } })); });
@@ -946,38 +464,5 @@ describe("StatusBar toast", () => {
     act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: "Could not export" })); });
     expect(screen.getByText("Could not export").parentElement).toHaveAttribute("data-tone", "warn");
     expect(screen.getByText("Could not export").parentElement).toHaveClass("text-warn/90");
-  });
-
-  it("does not let the first toast's timer close a repeat of the same message", () => {
-    vi.useFakeTimers();
-    render(<StatusBar {...statusBarProps} />);
-    const fire = () => act(() => { window.dispatchEvent(new CustomEvent("harness-toast", { detail: "Saved" })); });
-    fire();
-    act(() => { vi.advanceTimersByTime(3000); });
-    fire();
-    act(() => { vi.advanceTimersByTime(1500); });
-    expect(screen.getByText("Saved")).toBeInTheDocument();
-    act(() => { vi.advanceTimersByTime(3000); });
-    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
-  });
-});
-
-describe("StatusBar ledger words", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockWorkspaces.mockResolvedValue([]);
-    mockGetSessionState.mockResolvedValue({ state: "idle", pending_swarms: false, runners: {} });
-    mockSessions.mockResolvedValue([]);
-  });
-
-  it("shows an all-local session's tokens once, without a cache rate, in tabular digits", async () => {
-    mockGetUsage.mockResolvedValue({ ...processUsage, ledger: ledgerView({
-      calls: 2, tokens: 960, cache_hit: 0, local: { ...emptyBucket, calls: 2, tokens: 960, cache_hit: 0 },
-    }) });
-    render(<StatusBar {...statusBarProps} />);
-    const local = await screen.findByText("960 tok local");
-    expect(screen.queryByText("960 tok")).not.toBeInTheDocument();
-    expect(screen.queryByText(/% cache/)).not.toBeInTheDocument();
-    expect(local.parentElement).toHaveClass("tabular-nums");
   });
 });

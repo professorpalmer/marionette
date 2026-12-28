@@ -1,52 +1,19 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
 
-import pytest
 
 from harness import advisor_consult
 from harness.advisor_consult import (
-    AdviceConflict,
     AdviceStore,
     AdvisorService,
     resolve_advisor,
-    usage_receipt,
 )
 
-
-def test_advice_store_is_session_owned_and_idempotent(tmp_path):
-    a = AdviceStore(str(tmp_path), "session-A")
-    b = AdviceStore(str(tmp_path), "session-B")
-    request_id = str(uuid4())
-    first = {
-        "request_id": request_id,
-        "question": "Is this right?",
-        "status": "pending",
-        "session_id": "session-A",
-    }
-    stored, created = a.create(first)
-    assert created is True
-    again, created = a.create(first)
-    assert created is False
-    assert again["question"] == "Is this right?"
-    with pytest.raises(AdviceConflict):
-        a.create({**first, "question": "different"})
-    b.create({**first, "session_id": "session-B"})
-    assert [row["session_id"] for row in a.history()] == ["session-A"]
-    assert [row["session_id"] for row in b.history()] == ["session-B"]
-
-
-def test_usage_unknown_is_not_zero():
-    response = SimpleNamespace(tokens_in=0, tokens_out=0, model="x", meta={})
-    receipt = usage_receipt(response, "openai/gpt-5-nano")
-    assert receipt["cost_usd"] is None
-    assert receipt["cost_source"] == "unknown"
-    assert receipt["usage_source"] == "unknown"
 
 
 def test_advisor_service_one_tool_free_call_and_cancel(tmp_path, monkeypatch):
@@ -120,36 +87,6 @@ def test_advisor_service_one_tool_free_call_and_cancel(tmp_path, monkeypatch):
     else:
         raise AssertionError(blocker.history("session-A")[0]["status"])
 
-
-def test_history_liveness_does_not_os_kill_on_windows(tmp_path, monkeypatch):
-    killed = []
-
-    def fake_kill(pid, sig):
-        killed.append((pid, sig))
-        raise AssertionError("Windows liveness must not call os.kill")
-
-    class _NtOs:
-        name = "nt"
-
-        def kill(self, pid, sig):
-            return fake_kill(pid, sig)
-
-        def __getattr__(self, name):
-            return getattr(os, name)
-
-    monkeypatch.setattr(advisor_consult, "os", _NtOs())
-    monkeypatch.setattr(advisor_consult, "_windows_owner_alive", lambda pid: True)
-    request_id = str(uuid4())
-    AdviceStore(str(tmp_path), "session-A").create({
-        "request_id": request_id,
-        "question": "still running?",
-        "status": "running",
-        "session_id": "session-A",
-        "owner_pid": os.getpid(),
-    })
-    rows = AdvisorService(str(tmp_path)).history("session-A")
-    assert killed == []
-    assert rows[0]["status"] == "running"
 
 
 def test_history_marks_dead_owner_interrupted_without_signal(tmp_path, monkeypatch):

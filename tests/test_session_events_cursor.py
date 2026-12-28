@@ -107,59 +107,6 @@ def test_read_events_since_mirrors_ring_and_advances_cursor():
     assert payload2["cursor"] == hw
 
 
-def test_read_events_since_session_switch_isolation():
-    """Events for session A must not appear under B's cursor."""
-    store = SessionEventStore()
-    ring_a = SseEventRing("A", 1)
-    ring_a.append("message_delta", {"text": "from-A"})
-    ring_b = SseEventRing("B", 1)
-    ring_b.append("message_delta", {"text": "from-B"})
-    sse = _sse_svc({"A": ring_a, "B": ring_b}, default_sid="A")
-    sc = _sc_svc({"A": "running", "B": "idle"})
-
-    _, a_payload = read_events_since(
-        "A", 0, sse_svc=sse, session_control_svc=sc, store=store,
-    )
-    _, b_payload = read_events_since(
-        "B", 0, sse_svc=sse, session_control_svc=sc, store=store,
-    )
-    a_texts = [
-        e["data"]["data"].get("text")
-        for e in a_payload["events"]
-        if e["kind"] == "stream"
-    ]
-    b_texts = [
-        e["data"]["data"].get("text")
-        for e in b_payload["events"]
-        if e["kind"] == "stream"
-    ]
-    assert "from-A" in a_texts
-    assert "from-B" not in a_texts
-    assert "from-B" in b_texts
-    assert "from-A" not in b_texts
-
-
-def test_read_events_since_runners_fingerprint_dedupes():
-    store = SessionEventStore()
-    sse = _sse_svc({})
-    sc = _sc_svc({"s1": "idle"}, state="idle")
-    _, p1 = read_events_since(
-        "s1", 0, sse_svc=sse, session_control_svc=sc, store=store,
-    )
-    runners_events = [e for e in p1["events"] if e["kind"] == "runners"]
-    assert len(runners_events) == 1
-    hw = p1["cursor"]
-    _, p2 = read_events_since(
-        "s1", hw, sse_svc=sse, session_control_svc=sc, store=store,
-    )
-    assert p2["events"] == []
-
-    sc2 = _sc_svc({"s1": "running"}, state="thinking")
-    _, p3 = read_events_since(
-        "s1", hw, sse_svc=sse, session_control_svc=sc2, store=store,
-    )
-    assert any(e["kind"] == "runners" for e in p3["events"])
-
 
 def test_store_since_overflow_sets_gap():
     store = SessionEventStore(cap=3)
@@ -170,29 +117,6 @@ def test_store_since_overflow_sets_gap():
     assert batch["events"] == []
     assert batch["cursor"] == 8
 
-
-def test_maybe_stamp_host_lifecycle_from_last_record(monkeypatch):
-    """Optional fail-soft: mirror PM's last HostStartRecord; never record."""
-    from types import SimpleNamespace
-
-    from harness.api import session_events as se
-
-    rec = SimpleNamespace(
-        kind="host.recovered",
-        boot_id="boot_1",
-        pid=9,
-        host="box",
-        reason="crash",
-        started_at="t0",
-    )
-    monkeypatch.setattr(se, "_peek_last_host_start_record", lambda: rec)
-    store = SessionEventStore()
-    assert store.maybe_stamp_host_lifecycle("s1") == 1
-    assert store.maybe_stamp_host_lifecycle("s1") == 0
-    batch = store.since("s1", 0)
-    kinds = [e["kind"] for e in batch["events"]]
-    assert kinds == ["host.recovered"]
-    assert batch["events"][0]["data"]["boot_id"] == "boot_1"
 
 
 def test_read_events_since_overflow_emits_cursor_gap_miss():

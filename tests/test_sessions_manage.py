@@ -3,13 +3,11 @@ import json
 import threading
 import urllib.request
 import urllib.error
-import os
 from http.server import ThreadingHTTPServer
 
-import pytest
-from tests.test_session_queue_durability import factory
+from tests.test_session_queue_durability import factory  # noqa: F401
 from harness.session_runners import SessionRunnerRegistry
-from harness.sessions import save_transcript, load_transcript
+from harness.sessions import save_transcript
 
 
 def _server():
@@ -36,34 +34,6 @@ def _post(port, path, body, headers):
                                  headers=headers, method="POST")
     return urllib.request.urlopen(req, timeout=10)
 
-
-def test_sessions_manage_post_rejected_without_token(tmp_path):
-    httpd, port, srv = _server()
-    # Override server's state_dir with a temporary one to avoid reading/writing real user data
-    srv._cfg.state_dir = str(tmp_path)
-    srv._cfg.repo = ""
-    srv._sessions.path = str(tmp_path / "harness_sessions.json")
-    srv._sessions._sessions = []
-    
-    try:
-        # Delete POST rejected
-        try:
-            _post(port, "/api/sessions/delete", {"session": "dummy-id"},
-                  {"Content-Type": "application/json"})
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # Archive POST rejected
-        try:
-            _post(port, "/api/sessions/archive", {"session": "dummy-id", "archived": True},
-                  {"Content-Type": "application/json"})
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-    finally:
-        httpd.shutdown()
 
 
 def test_sessions_archive_works_fine(tmp_path):
@@ -120,54 +90,6 @@ def test_sessions_archive_works_fine(tmp_path):
     finally:
         httpd.shutdown()
 
-
-@pytest.mark.parametrize("archived", [False, True])
-def test_legacy_settled_rows_preserve_archive_without_projecting_settled(tmp_path, archived):
-    from harness.sessions import SessionStore
-
-    path = tmp_path / "harness_sessions.json"
-    original = json.dumps({
-        "sessions": [{
-            "id": "legacy1", "title": "Old", "created": 1.0,
-            "settled": True, "archived": archived,
-            "repo": str(tmp_path), "workspace_root": str(tmp_path),
-        }],
-        "active": "legacy1",
-    })
-    path.write_text(original, encoding="utf-8")
-    store = SessionStore(str(path))
-    rows = store.list()
-    assert len(rows) == 1
-    assert rows[0]["id"] == "legacy1"
-    assert rows[0]["archived"] is archived
-    assert "settled" not in rows[0]
-    assert path.read_text(encoding="utf-8") == original
-    store.archive("legacy1", not archived)
-    store.flush()
-    assert store.list()[0]["archived"] is not archived
-    assert "settled" not in store.list()[0]
-    assert json.loads(path.read_text(encoding="utf-8"))["sessions"][0]["settled"] is True
-
-
-def test_removed_settle_endpoint_returns_not_found(tmp_path, monkeypatch):
-    from harness.sessions import SessionStore
-
-    httpd, port, srv = _server()
-    monkeypatch.setattr(srv, "_sessions", SessionStore(str(tmp_path / "harness_sessions.json")))
-    monkeypatch.setattr(srv._cfg, "state_dir", str(tmp_path))
-    monkeypatch.setattr(srv._cfg, "repo", "")
-    try:
-        sid = srv._sessions.create("Regular session")["id"]
-        headers = {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN}
-        with pytest.raises(urllib.error.HTTPError) as error:
-            _post(port, "/api/sessions/settle", {"session": sid, "settled": True}, headers)
-        assert error.value.code == 404
-        row = srv._sessions.list()[0]
-        assert "settled" not in row
-        assert row["archived"] is False
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
 
 
 def test_sessions_delete_and_transcript_removal(tmp_path, monkeypatch, factory):

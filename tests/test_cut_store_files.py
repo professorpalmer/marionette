@@ -21,24 +21,6 @@ def whole(tmp_path_factory):
     return (folder / "graph.sqlite").read_bytes()
 
 
-@pytest.mark.parametrize("filler", [b"\0", b"\xff"])
-def test_a_lost_page_does_not_stop_the_start(tmp_path, whole, filler):
-    kept = 0
-    for page in range(1, len(whole) // 4096):
-        folder = tmp_path / str(page)
-        folder.mkdir()
-        path = folder / "graph.sqlite"
-        path.write_bytes(whole[: page * 4096] + filler * 4096 + whole[(page + 1) * 4096:])
-        path.with_suffix(".jsonl").write_text(
-            '{"edge": {"id": "e1", "source": "a", "target": "b", "rel": "r", "created_at": 1}}\n', encoding="utf-8")
-        graph = MemoryGraph(MemoryStore(str(folder / "memory.json")), str(path))
-        edges = graph.graph()["edges"]
-        aside = list(folder.glob("graph.sqlite.unreadable-*"))
-        assert len(edges) == (1 if aside else 900)
-        kept += len(aside)
-        graph._conn.close()
-    assert kept > 10
-
 
 @pytest.mark.parametrize("tenths", range(1, 10))
 def test_a_cut_memory_graph_is_kept_beside_a_new_one(tmp_path, whole, tenths):

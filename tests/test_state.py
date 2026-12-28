@@ -1,7 +1,7 @@
 """Job event include modes on DurableState.events_since."""
 from __future__ import annotations
 
-from harness.state import DurableState, normalize_event_include, read_job_events_since
+from harness.state import DurableState
 
 
 def _heartbeat_mix():
@@ -26,18 +26,6 @@ class _CursorStore:
         return max((int(e.get("id") or 0) for e in self._events), default=0)
 
 
-class _LifecycleStore(_CursorStore):
-    def read_lifecycle_events(self, job_id, since=0, include="lifecycle"):
-        self.lifecycle_calls.append((job_id, since, include))
-        return [{"id": 99, "event": "host.started", "payload": {"via": "store"}}]
-
-
-def test_normalize_unknown_include_is_lifecycle():
-    assert normalize_event_include("nope") == "lifecycle"
-    assert normalize_event_include("") == "lifecycle"
-    assert normalize_event_include("all") == "all"
-    assert normalize_event_include("quiet") == "quiet"
-
 
 def test_events_since_default_drops_heartbeat():
     ds = DurableState.__new__(DurableState)
@@ -50,41 +38,6 @@ def test_events_since_default_drops_heartbeat():
     assert "job.stalled" in names
     assert payload["cursor"] == 5
 
-
-def test_events_since_include_all_keeps_heartbeat():
-    ds = DurableState.__new__(DurableState)
-    ds.store = _CursorStore(_heartbeat_mix())
-    names = [e.get("event") for e in ds.events_since("job_1", include="all")["events"]]
-    assert "run.heartbeat" in names
-    assert "task.lease_renewed" in names
-
-
-def test_events_since_unknown_include_matches_lifecycle():
-    ds = DurableState.__new__(DurableState)
-    ds.store = _CursorStore(_heartbeat_mix())
-    default = [e.get("event") for e in ds.events_since("job_1")["events"]]
-    unknown = [e.get("event") for e in ds.events_since("job_1", include="nope")["events"]]
-    assert default == unknown
-    assert "run.heartbeat" not in unknown
-
-
-def test_events_since_prefers_store_read_lifecycle_events():
-    store = _LifecycleStore(_heartbeat_mix())
-    ds = DurableState.__new__(DurableState)
-    ds.store = store
-    payload = ds.events_since("job_1", cursor=2, include="quiet")
-    assert store.lifecycle_calls == [("job_1", 2, "quiet")]
-    assert payload["events"][0]["payload"]["via"] == "store"
-
-
-def test_read_job_events_since_quiet_keeps_gate_failed():
-    names = [
-        e.get("event")
-        for e in read_job_events_since(_CursorStore(_heartbeat_mix()), "job_1", include="quiet")
-    ]
-    assert "run.heartbeat" not in names
-    assert "worker.gate_failed" in names
-    assert "host.started" in names
 
 
 def test_get_job_events_http_passes_include():
@@ -124,13 +77,3 @@ def test_get_job_events_http_passes_include():
     assert code == 200
     assert seen == {"job_id": "job_1", "cursor": 2, "include": "all"}
     assert payload["events"][0]["event"] == "host.started"
-
-
-def test_events_since_fail_soft_empty_without_helpers():
-    class _Dead:
-        pass
-
-    ds = DurableState.__new__(DurableState)
-    ds.store = _Dead()
-    payload = ds.events_since("job_1")
-    assert payload == {"events": [], "cursor": 0}

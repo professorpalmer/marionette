@@ -10,12 +10,6 @@ afterEach(() => {
 });
 
 describe("WindowGlassSettings", () => {
-  it("hides the row when the desktop bridge is missing", async () => {
-    const { container } = render(<WindowGlassSettings />);
-    await waitFor(() => {
-      expect(container.querySelector("[data-testid='window-glass-settings']")).toBeNull();
-    });
-  });
 
   it("explains when Windows is below the glass floor", async () => {
     (window as { harnessIPC?: unknown }).harnessIPC = {

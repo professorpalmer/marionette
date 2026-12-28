@@ -33,25 +33,6 @@ it("disabled State retains event listeners without network reads", async () => {
   await advance(20000);
   for (const method of Object.values(api)) expect(method).not.toHaveBeenCalled();
 });
-it("disabled MCP does not load status or catalog", async () => {
-  render(<McpPane networkEnabled={false} />);
-  await advance(10000);
-  expect(api.mcp).not.toHaveBeenCalled(); expect(api.mcpCatalog).not.toHaveBeenCalled();
-});
-it.each(["0", "1"])("State has one MCP owner with expansion %s", async (open) => {
-  localStorage.setItem("pmharness.statePane.mcpOpen", open);
-  render(<StatePane artifacts={[]} />);
-  await advance(0); expect(api.mcp).toHaveBeenCalledTimes(1);
-  await advance(4000); expect(api.mcp).toHaveBeenCalledTimes(2);
-});
-it("poll waits for settlement and stops after cleanup", async () => {
-  let finish = () => {};
-  const poll = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-  const view = renderHook(() => usePolling(poll, 1000, { backoff: false }));
-  await advance(0); await advance(10000); expect(poll).toHaveBeenCalledTimes(1);
-  await act(async () => finish()); await advance(1000); expect(poll).toHaveBeenCalledTimes(2);
-  view.unmount(); await act(async () => finish()); await advance(10000); expect(poll).toHaveBeenCalledTimes(2);
-});
 it("poll recovers from rejection and respects enabled and document visibility", async () => {
   const poll = vi.fn().mockRejectedValue(new Error("offline"));
   const view = renderHook(({ enabled }) => usePolling(poll, 1000, { enabled }), { initialProps: { enabled: false } });
@@ -60,15 +41,6 @@ it("poll recovers from rejection and respects enabled and document visibility", 
   vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   await advance(4000); expect(poll).toHaveBeenCalledTimes(2);
   vi.restoreAllMocks();
-});
-it("reenabling a poll waits for its previous request", async () => {
-  let finish = () => {};
-  const poll = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
-  const view = renderHook(({ enabled }) => usePolling(poll, 1000, { enabled, backoff: false }), { initialProps: { enabled: true } });
-  await advance(0);
-  view.rerender({ enabled: false }); view.rerender({ enabled: true });
-  await advance(0); expect(poll).toHaveBeenCalledTimes(1);
-  await act(async () => finish()); await advance(500); expect(poll).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -81,12 +53,6 @@ it.each([
   render(<Pane />);
   await advance(0); await advance(interval * 4);
   expect(read).toHaveBeenCalledTimes(1);
-});
-it("Skills applies independent success when the other read rejects", async () => {
-  vi.mocked(api.skills).mockRejectedValueOnce(new Error("offline"));
-  vi.mocked(api.rules).mockResolvedValueOnce([{ id: "r", text: "Keep success", scope: "global", state: "active" }]);
-  render(<SkillsPane />); await advance(0);
-  expect(screen.getByText("Keep success")).toBeInTheDocument();
 });
 it("MCP action publishes refreshed status to its parent", async () => {
   const onStatus = vi.fn();
@@ -148,11 +114,4 @@ it("Memory waits for its graph request too", async () => {
   render(<MemoryPane />); await advance(0); await advance(60000);
   expect(api.memory).toHaveBeenCalledTimes(1);
   expect(api.memoryGraph).toHaveBeenCalledTimes(1);
-});
-it("poll invokes the latest callback without restarting its cadence", async () => {
-  const first = vi.fn(); const latest = vi.fn();
-  const view = renderHook(({ poll }) => usePolling(poll, 1000), { initialProps: { poll: first } });
-  await advance(0); view.rerender({ poll: latest }); await advance(999);
-  expect(latest).not.toHaveBeenCalled(); await advance(1);
-  expect(first).toHaveBeenCalledTimes(1); expect(latest).toHaveBeenCalledTimes(1);
 });

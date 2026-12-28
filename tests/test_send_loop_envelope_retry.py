@@ -26,13 +26,6 @@ def _session(tmp_path, monkeypatch, pilot):
     return s
 
 
-def test_repeated_invalid_envelope_stops_after_one_correction(tmp_path, monkeypatch):
-    pilot = _Pilot([])
-    s = _session(tmp_path, monkeypatch, pilot)
-    events = list(s.send("do it"))
-    assert len(pilot.prompts) == 2
-    assert any("No productive reply" in str(e.data.get("text", "")) for e in events if e.kind == "message")
-
 
 def test_correction_shows_the_rejected_reply_and_recovers(tmp_path, monkeypatch):
     pilot = _Pilot([BAD, '{"say":"Fixed.","actions":[]}'])

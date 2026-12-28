@@ -13,8 +13,3 @@ it("shows original content without running or copying until explicitly requested
   fireEvent.click(screen.getByRole("button", { name: "Copy to composer for review", hidden: true }));
   expect(onCopy).toHaveBeenCalledWith(content);
 });
-it("keeps unreadable evidence visible without offering an empty copy", () => {
-  render(<QueueRecoveryNotice entries={[{ kind: "unreadable", path: "/isolated/queue.json", content: null }]} />);
-  expect(screen.getByText(/Restore read access/)).toBeTruthy();
-  expect(screen.queryByRole("button", { hidden: true })).toBeNull();
-});

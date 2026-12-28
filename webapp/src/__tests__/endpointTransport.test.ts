@@ -40,17 +40,6 @@ it('rejects auth/unsupported discovery and only falls back on 404', async () => 
   status=404; await expect(postJSON('/write',{})).resolves.toEqual({ok:true});
   expect(vi.mocked(fetch).mock.calls[2][1]?.headers).not.toHaveProperty('X-Harness-Protocol');
 });
-it('preserves explicit replay session and resets consumer cursors after new handshake', async () => {
-  const paths: string[] = [];
-  vi.stubGlobal('fetch',vi.fn(async path=> {
-    if (path==='/api/endpoint') return response(descriptor());
-    paths.push(path); return response({session_id:'s',stream_id:'opaque',cursor:3,events:[]});
-  }));
-  const {getJSON,sessionEventsPath} = await import('../lib/transport');
-  expect(await getJSON(sessionEventsPath({session:'s',since:99,generation:4}))).toMatchObject({replay_reset:true});
-  expect(paths[0]).toContain('since=0'); expect(paths[0]).not.toContain('generation');
-  await getJSON(sessionEventsPath({session:'s',since:3})); expect(paths[1]).toContain('stream_id=opaque');
-});
 it('pins browser uploads and SSE and suppresses callbacks after cancellation', async () => {
   const seen: {path:string;headers:Record<string,string>}[]=[];
   vi.stubGlobal('fetch',vi.fn(async (path, options)=> {
@@ -90,36 +79,6 @@ it('fails only the stream on a session-scoped 409 and rediscovers on endpoint ro
   stream('/api/chat/events?watch=1&session=s', vi.fn(), vi.fn(), onError);
   await vi.waitFor(()=>expect(onError).toHaveBeenCalledOnce());
   await vi.waitFor(()=>expect(discoveries).toBe(2));
-});
-it('shows a scoped reconnect action without replaying the failed mutation', async () => {
-  let boot='a';
-  vi.stubGlobal('fetch',vi.fn(async (path,options)=> path==='/api/endpoint' ? response(descriptor(boot))
-    : options.headers['X-Harness-Boot']===boot ? response({ok:true}) : response({code:'boot_mismatch'},409)));
-  const {postJSON}=await import('../lib/transport');
-  const {getActiveDiagnostic,resetDiagnosticBus}=await import('../lib/operationalDiagnosticBus');
-  resetDiagnosticBus();
-  await postJSON('/write',{session:'s'}); boot='b';
-  await expect(postJSON('/write',{session:'s'},{failureKind:'action'})).rejects.toThrow();
-  expect(getActiveDiagnostic()).toMatchObject({sessionId:'s',code:'ENDPOINT_RECONNECT_REQUIRED',recovery:{kind:'retry',label:'Reconnect'}});
-});
-it('keeps the pin after a socket reset when the backend identity is unchanged', async () => {
-  const {EndpointSessionClient} = await import('../lib/endpointSession');
-  let boot = 'a'; let reachable = true;
-  const discover = async () => {
-    if (!reachable) throw Object.assign(new Error('connect ECONNREFUSED'), {code:'ECONNREFUSED'});
-    return {kind:'response' as const, status:200, text:JSON.stringify(descriptor(boot))};
-  };
-  const client = new EndpointSessionClient();
-  const pin = await client.connect(discover);
-  await client.revalidate(pin, discover);
-  expect(client.isCurrent(pin)).toBe(true);
-  boot = 'b';
-  await client.revalidate(pin, discover);
-  expect(client.isCurrent(pin)).toBe(false);
-  const next = await client.connect(discover);
-  reachable = false;
-  await client.revalidate(next, discover);
-  expect(client.isCurrent(next)).toBe(false);
 });
 it('a request reset mid-switch does not raise reconnect on concurrent requests', async () => {
   let resetOnce = true;

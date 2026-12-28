@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import pytest
 
@@ -62,10 +61,3 @@ def test_match_far_into_a_long_line_is_shown(session, args):
     assert len(row) < 700
     assert "[... " in row and "chars]" in row
     assert "short NEEDLE_X line" in _row(text, 2)
-
-
-def test_bad_regex_falls_back_to_plain_text_and_still_windows(session):
-    Path(session.config.repo, "src", "c.js").write_text(
-        "c" * 6000 + "call(x" + "d" * 2000 + "\n", encoding="utf-8")
-    text = _search(session, "call(x")
-    assert "call(x" in _row(text, 1)

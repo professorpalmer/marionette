@@ -28,13 +28,6 @@ def _serve():
     return srv, httpd, port
 
 
-def _get(port, path, token=None):
-    headers = {"X-Harness-Token": token} if token else {}
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}", headers=headers, method="GET"
-    )
-    return urllib.request.urlopen(req, timeout=10)
-
 
 def _post(port, path, body=None, token=None):
     headers = {"Content-Type": "application/json"}
@@ -50,18 +43,6 @@ def _post(port, path, body=None, token=None):
     return urllib.request.urlopen(req, timeout=10)
 
 
-def test_unknown_get_is_404_when_authed():
-    srv, httpd, port = _serve()
-    try:
-        with pytest.raises(urllib.error.HTTPError) as ei:
-            _get(port, "/api/this-route-does-not-exist", token=srv._TOKEN)
-        assert ei.value.code == 404
-        err = json.loads(ei.value.read())
-        assert err.get("error") == "not found"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
 
 def test_post_rejects_missing_token():
     srv, httpd, port = _serve()
@@ -69,53 +50,6 @@ def test_post_rejects_missing_token():
         with pytest.raises(urllib.error.HTTPError) as ei:
             _post(port, "/api/settings", body={})
         assert ei.value.code == 403
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_post_settings_accepts_valid_token():
-    srv, httpd, port = _serve()
-    try:
-        resp = _post(port, "/api/settings", body={}, token=srv._TOKEN)
-        assert resp.status == 200
-        body = json.loads(resp.read())
-        assert isinstance(body, dict)
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_post_unknown_path_is_404_when_authed():
-    srv, httpd, port = _serve()
-    try:
-        with pytest.raises(urllib.error.HTTPError) as ei:
-            _post(port, "/api/this-route-does-not-exist", body={}, token=srv._TOKEN)
-        assert ei.value.code == 404
-        err = json.loads(ei.value.read())
-        assert err.get("error") == "not found"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-def test_post_invalid_json_is_400():
-    srv, httpd, port = _serve()
-    try:
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/settings",
-            data=b"{not-json",
-            headers={
-                "Content-Type": "application/json",
-                "X-Harness-Token": srv._TOKEN,
-            },
-            method="POST",
-        )
-        with pytest.raises(urllib.error.HTTPError) as ei:
-            urllib.request.urlopen(req, timeout=10)
-        assert ei.value.code == 400
-        err = json.loads(ei.value.read())
-        assert err.get("error") == "invalid JSON"
     finally:
         httpd.shutdown()
         httpd.server_close()

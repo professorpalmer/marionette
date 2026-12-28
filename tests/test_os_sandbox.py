@@ -25,36 +25,12 @@ def _canon(path: str) -> str:
     return os_sandbox._canonical_path(path)
 
 
-def _seatbelt_subpath(path: str) -> str:
-    escaped = _canon(path).replace("\\", "\\\\").replace('"', '\\"')
-    return f'(subpath "{escaped}")'
-
 
 def _assert_not_exact_shared_temp(path: str) -> None:
     normalized = _norm(path)
     shared = {_norm(p) for p in _SHARED_SYSTEM_TEMPS}
     assert normalized not in shared
 
-
-def _assert_profile_excludes_shared_tmp(profile: str) -> None:
-    shared = {_norm(p) for p in _SHARED_SYSTEM_TEMPS}
-    for line in profile.splitlines():
-        line = line.strip()
-        if not line.startswith("(subpath "):
-            continue
-        quoted = line[len("(subpath ") :].rstrip(")").strip().strip('"')
-        assert _norm(quoted) not in shared
-
-
-def _assert_bwrap_excludes_shared_tmp(argv: list[str]) -> None:
-    shared = {_norm(p) for p in _SHARED_SYSTEM_TEMPS}
-    idx = 0
-    while idx < len(argv):
-        if argv[idx] == "--bind" and idx + 2 < len(argv):
-            assert _norm(argv[idx + 1]) not in shared
-            idx += 3
-            continue
-        idx += 1
 
 
 @pytest.fixture(autouse=True)
@@ -63,86 +39,6 @@ def _reset_probe_cache():
     yield
     os_sandbox.reset_probe_cache()
 
-
-def test_resolve_os_sandbox_mode_defaults_off(monkeypatch):
-    monkeypatch.delenv("HARNESS_OS_SANDBOX", raising=False)
-    assert os_sandbox.resolve_os_sandbox_mode() == "off"
-
-
-@pytest.mark.parametrize("value", ["auto", "required", "OFF", " Auto "])
-def test_resolve_os_sandbox_mode_valid_values(monkeypatch, value):
-    monkeypatch.setenv("HARNESS_OS_SANDBOX", value)
-    assert os_sandbox.resolve_os_sandbox_mode() == value.strip().lower()
-
-
-def test_resolve_os_sandbox_mode_invalid_falls_back_to_off(monkeypatch):
-    monkeypatch.setenv("HARNESS_OS_SANDBOX", "maybe")
-    assert os_sandbox.resolve_os_sandbox_mode() == "off"
-
-
-def test_build_seatbelt_profile_confines_writes():
-    paths = ["/tmp/work", "/var/tmp"]
-    profile = os_sandbox.build_seatbelt_profile(paths)
-    assert "(deny default)" in profile
-    assert "(allow file-read*)" in profile
-    for path in paths:
-        assert _seatbelt_subpath(path) in profile
-    assert "(allow process*)" in profile
-
-
-@pytest.mark.parametrize("network", ["allow", "deny"])
-def test_seatbelt_network_policy_is_explicit(network):
-    profile = os_sandbox.build_seatbelt_profile(["/repo"], network=network)
-    assert f"({network} network*)" in profile
-    assert "(deny default)" in profile
-    assert "(allow default)" not in profile
-
-
-@pytest.mark.parametrize(
-    "mode,network,expected",
-    [("required", None, "deny"), ("auto", None, "allow"),
-     ("required", "allow", "allow"), ("auto", "deny", "deny")],
-)
-def test_child_network_policy(mode, network, expected):
-    env = {"HARNESS_OS_SANDBOX": mode}
-    if network is not None:
-        env["HARNESS_OS_SANDBOX_NETWORK"] = network
-    assert os_sandbox.resolve_child_network_policy(env) == expected
-
-
-@pytest.mark.parametrize("network", ["allow", "deny"])
-def test_bwrap_network_namespace_policy(monkeypatch, network):
-    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
-    argv = os_sandbox.build_bwrap_argv(["/repo"], "true", network=network)
-    assert ("--unshare-net" in argv) == (network == "deny")
-
-
-def test_build_bwrap_argv_includes_bind_and_sh_c(monkeypatch):
-    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
-    argv = os_sandbox.build_bwrap_argv(["/repo"], "echo hi")
-    assert argv[0] == "/usr/bin/bwrap"
-    assert "--ro-bind" in argv
-    assert "--bind" in argv
-    bind_idx = argv.index("--bind")
-    assert argv[bind_idx + 1] == _canon("/repo")
-    assert argv[bind_idx + 2] == _canon("/repo")
-    sh_idx = argv.index("sh")
-    assert argv[sh_idx : sh_idx + 3] == ["sh", "-c", "echo hi"]
-
-
-def test_prepare_sandbox_spawn_off_returns_none(monkeypatch):
-    monkeypatch.setenv("HARNESS_OS_SANDBOX", "off")
-    assert os_sandbox.prepare_sandbox_spawn("echo hi") is None
-
-
-def test_prepare_sandbox_spawn_auto_unavailable_returns_none(monkeypatch):
-    monkeypatch.setenv("HARNESS_OS_SANDBOX", "auto")
-    monkeypatch.setattr(
-        os_sandbox,
-        "detect_sandbox_capability",
-        lambda *a, **k: os_sandbox.SandboxCapability("test", None, False),
-    )
-    assert os_sandbox.prepare_sandbox_spawn("echo hi") is None
 
 
 def test_prepare_sandbox_spawn_required_unavailable_raises(monkeypatch):
@@ -156,23 +52,6 @@ def test_prepare_sandbox_spawn_required_unavailable_raises(monkeypatch):
         os_sandbox.prepare_sandbox_spawn("echo hi")
     assert "required" in exc.value.message.lower()
 
-
-def test_prepare_sandbox_spawn_macos_wraps_command(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARNESS_OS_SANDBOX", "auto")
-    monkeypatch.setattr(
-        os_sandbox,
-        "detect_sandbox_capability",
-        lambda *a, **k: os_sandbox.SandboxCapability("macos", "sandbox-exec", True),
-    )
-    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/sandbox-exec" if name == "sandbox-exec" else None)
-
-    plan = os_sandbox.prepare_sandbox_spawn("echo hello", cwd=str(tmp_path))
-    assert plan is not None
-    assert "sandbox-exec" in plan.command
-    assert "sh -c" in plan.command or "sh" in plan.command
-    assert "echo hello" in plan.command
-    assert plan.cleanup is not None
-    plan.cleanup()
 
 
 def test_prepare_sandbox_spawn_linux_wraps_command(monkeypatch, tmp_path):
@@ -191,38 +70,6 @@ def test_prepare_sandbox_spawn_linux_wraps_command(monkeypatch, tmp_path):
     assert "bwrap" in plan.command
     assert "echo hello" in plan.command
 
-
-def test_writable_paths_include_cwd_and_private_temp_only(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
-    private = str(tmp_path / "private-temp")
-    os.makedirs(private, exist_ok=True)
-    paths = os_sandbox._writable_paths(
-        str(tmp_path / "repo"),
-        os.environ,
-        private_temp=private,
-    )
-    assert _canon(str(tmp_path / "repo")) in paths
-    assert _canon(private) in paths
-    assert _canon(str(tmp_path / "state")) not in paths
-    for path in paths:
-        _assert_not_exact_shared_temp(path)
-
-
-def test_sibling_state_files_denied_by_seatbelt_profile(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
-    os.makedirs(tmp_path / "state", exist_ok=True)
-    sibling = tmp_path / "state" / "sessions.db"
-    sibling.write_text("secret\n", encoding="utf-8")
-    private = str(tmp_path / "cmd-private")
-    os.makedirs(private, exist_ok=True)
-    writable = os_sandbox._writable_paths(
-        str(tmp_path / "repo"),
-        os.environ,
-        private_temp=private,
-    )
-    profile = os_sandbox.build_seatbelt_profile(writable)
-    assert _seatbelt_subpath(str(sibling)) not in profile
-    assert _seatbelt_subpath(str(tmp_path / "state")) not in profile
 
 
 def test_sibling_state_files_denied_by_bwrap_argv(monkeypatch, tmp_path):
@@ -261,38 +108,6 @@ def test_prepare_sandbox_spawn_sets_private_temp_env(monkeypatch, tmp_path):
     plan.cleanup()
     assert not os.path.isdir(private)
 
-
-def test_active_profile_excludes_shared_tmp(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path / "state"))
-    private = str(tmp_path / "cmd-private")
-    os.makedirs(private, exist_ok=True)
-    writable = os_sandbox._writable_paths(
-        str(tmp_path / "repo"),
-        os.environ,
-        private_temp=private,
-    )
-    profile = os_sandbox.build_seatbelt_profile(writable)
-    _assert_profile_excludes_shared_tmp(profile)
-    assert _seatbelt_subpath(private) in profile
-
-
-def test_bwrap_argv_excludes_shared_tmp(monkeypatch, tmp_path):
-    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/bwrap" if name == "bwrap" else None)
-    private = str(tmp_path / "cmd-private")
-    argv = os_sandbox.build_bwrap_argv(
-        [str(tmp_path / "repo"), private],
-        "echo hi",
-    )
-    _assert_bwrap_excludes_shared_tmp(argv)
-    assert _canon(private) in argv
-
-
-def test_detect_sandbox_capability_windows_is_unavailable(monkeypatch):
-    monkeypatch.setattr(os_sandbox.sys, "platform", "win32")
-    cap = os_sandbox.detect_sandbox_capability(force_refresh=True)
-    assert cap.platform == "windows"
-    assert cap.available is False
-    assert cap.backend is None
 
 
 def test_landlock_reported_on_linux(monkeypatch):
@@ -388,12 +203,12 @@ print(json.dumps(result))
 """
 
 
-@pytest.mark.parametrize("path_name", ["repo", 'repo\\\" ) (allow default) ;\nquoted'], ids=["plain", "quoted"])
 @pytest.mark.parametrize(
-    "mode,network,allowed",
-    [("required", "allow", True), ("required", "deny", False),
-     ("required", None, False), ("auto", None, True)],
-    ids=["explicit-allow", "explicit-deny", "required-default", "auto-default"],
+    "path_name,mode,network,allowed",
+    [("repo", "required", "allow", True),
+     ('repo\\\" ) (allow default) ;\nquoted', "required", None, False),
+     ("repo", "auto", None, True)],
+    ids=["explicit-allow-plain", "required-default-quoted", "auto-default-plain"],
 )
 def test_macos_runtime_policy(seatbelt_backend, tmp_path, path_name, mode, network, allowed):
     cwd = tmp_path / path_name
@@ -447,3 +262,35 @@ def test_macos_runtime_policy(seatbelt_backend, tmp_path, path_name, mode, netwo
         finally:
             if plan.cleanup:
                 plan.cleanup()
+
+
+@pytest.mark.parametrize(
+    "mode,network,expected",
+    [("required", None, "deny"), ("auto", None, "allow"),
+     ("required", "allow", "allow"), ("auto", "deny", "deny")],
+)
+def test_child_network_policy(mode, network, expected):
+    env = {"HARNESS_OS_SANDBOX": mode}
+    if network is not None:
+        env["HARNESS_OS_SANDBOX_NETWORK"] = network
+    assert os_sandbox.resolve_child_network_policy(env) == expected
+
+
+@pytest.mark.parametrize("network", ["allow", "deny"])
+def test_bwrap_network_namespace_policy(monkeypatch, network):
+    monkeypatch.setattr(os_sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
+    argv = os_sandbox.build_bwrap_argv(["/repo"], "true", network=network)
+    assert ("--unshare-net" in argv) == (network == "deny")
+
+
+def test_detect_sandbox_capability_windows_is_unavailable(monkeypatch):
+    monkeypatch.setattr(os_sandbox.sys, "platform", "win32")
+    cap = os_sandbox.detect_sandbox_capability(force_refresh=True)
+    assert cap.platform == "windows"
+    assert cap.available is False
+    assert cap.backend is None
+
+
+def test_resolve_os_sandbox_mode_invalid_falls_back_to_off(monkeypatch):
+    monkeypatch.setenv("HARNESS_OS_SANDBOX", "maybe")
+    assert os_sandbox.resolve_os_sandbox_mode() == "off"

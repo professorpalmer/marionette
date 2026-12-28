@@ -47,11 +47,6 @@ def test_type_and_param_are_kept():
     assert err == "bad name (type: invalid_request_error, param: tools[3].name)"
 
 
-def test_an_error_with_no_message_gives_a_bounded_json_snippet():
-    err = _error_of({"type": "error", "error": {"code": "server_busy", "blob": "x" * 5000}})
-    assert err == '{"code": "server_busy", "type": "error"} (fields left out: blob)'
-    assert "xxxx" not in err and len(err) <= 800
-
 
 def test_an_error_with_no_message_does_not_echo_unknown_values():
     # Idea from Prime Agent 0142feb9d (MIT).

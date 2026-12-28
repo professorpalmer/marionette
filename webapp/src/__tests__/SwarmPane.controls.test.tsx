@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within, cleanup } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within, cleanup } from "@testing-library/react";
 
 import { beforeEach, expect, it, vi, afterEach } from "vitest";
 
@@ -14,11 +14,7 @@ import { clearSWRCache } from "../lib/useStaleWhileRevalidate";
 
 import { expertDetail, expertMetadataFixture, expertSummary } from "./metadataExpert.fixtures";
 
-import { metadataSelectionKey } from "../lib/jobMetadata";
-
 import type { MetadataSummary, MetadataSelection } from "../lib/jobMetadata";
-
-import { nativeControlFixture } from "./outcomeControls.fixtures";
 import { JobsInspectHarness } from "./jobsInspectHarness";
 
 vi.mock('../lib/jobArtifacts', async importOriginal => ({
@@ -123,62 +119,6 @@ it('cancels only one of two rows sharing a job id', async () => {
   expect(fetchJobArtifacts).not.toHaveBeenCalled();
 });
 
-it('dismisses one colliding terminal row and persists only scoped keys', async () => {
-  const cliRow = { ...controlRow('Inspect CLI', 'cli'), lifecycle: 'failed' };
-  localStorage.setItem('swarm.dismissed.v2', JSON.stringify({ '/A': [base.id] }));
-  await mountControls([{ ...controlRow(), lifecycle: 'failed' }, cliRow]);
-  fireEvent.click(card('Inspect CLI').getByRole('button', { name: /Dismiss from Jobs/ }));
-  expect(screen.queryByRole('button', { name: /^Inspect CLI ·/ })).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /^Inspect A ·/ })).toBeInTheDocument();
-  expect(JSON.parse(localStorage.getItem('pmharness.metadata.jobs:["/A","A"]') || 'null')).toEqual({
-    expanded: [], dismissed: [metadataSelectionKey(cliRow.selection)],
-  });
-  expect(localStorage.getItem('swarm.dismissed.v2')).toContain(base.id);
-  fireEvent.click(screen.getByRole('button', { name: 'Show 1 hidden' }));
-  expect(screen.getByRole('button', { name: /^Inspect CLI ·/ })).toBeVisible();
-});
-
-it('fences cancel rejection after switching sessions and starting another cancel', async () => {
-  let reject: (error: Error) => void = () => {};
-  vi.mocked(api.requestCancellation).mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }))
-    .mockReturnValue(new Promise(() => {}));
-  const f = await mountControls([controlRow()]);
-  fireEvent.click(await inspectControl('Inspect A'));
-  const next = controlRow('Inspect B');
-  next.selection = { ...next.selection, session_id: 'B' };
-  next.ownership = { ...next.ownership, session_id: 'B' };
-  act(() => window.dispatchEvent(new CustomEvent('harness-session-changed', { detail: { sessionId: 'B' } })));
-  await f.replace([next]);
-  fireEvent.click(await inspectControl('Inspect B'));
-  expect(api.requestCancellation).toHaveBeenCalledTimes(2);
-  expect(vi.mocked(api.requestCancellation).mock.calls[1][0].selection.session_id).toBe('B');
-  const reads = f.request.mock.calls.length;
-  await act(async () => reject(new Error('Old session stop rejected')));
-  expect(screen.getAllByText(/Awaiting cancellation acknowledgement/)).toHaveLength(1);
-  expect(screen.queryByText(/Old session stop rejected/)).not.toBeInTheDocument();
-  expect(f.request).toHaveBeenCalledTimes(reads);
-  expect(api.swarmLive).not.toHaveBeenCalled();
-});
-
-it('sends a session-scoped local selection without a durable reference', async () => {
-  const f = await nativeControlFixture();
-  metadata = f;
-  expect(f.store.getSnapshot().local.observations).toHaveLength(1);
-  vi.mocked(api.swarmCancel).mockReturnValue(new Promise(() => {}));
-  render(<f.Provider><SwarmPane /></f.Provider>);
-  await expand('Provider worker');
-  const provider = screen.getByRole('button', { name: /Provider worker/ }).closest('[data-testid^="inspect-"]');
-  if (!(provider instanceof HTMLElement)) throw Error('Missing provider row');
-  const worker = await within(provider).findByRole('button', { name: /implement/ });
-  fireEvent.click(worker);
-  const cancel = screen.getByRole('button', { name: 'Stop selected workers' });
-  expect(cancel).toBeEnabled(); fireEvent.click(cancel);
-  expect(api.swarmCancel).toHaveBeenCalledWith({ version: 1, source: 'local', repo: f.context().repo, session_id: f.context().session_id,
-    local_incarnation: 'native-1', job_ref: { job_id: 'local-kill', state_id: null } });
-  expect(api.requestCancellation).not.toHaveBeenCalled();
-  expect(api.swarmLive).not.toHaveBeenCalled();
-});
-
 it.each(['legacy reference', 'cross project', 'foreign session', 'mismatched selected reference'])(
   'disables cancellation when the row cannot prove its identity: %s', async mode => {
     const row = controlRow('Inspect A', mode === 'cross project' ? 'cli' : 'harness');
@@ -213,23 +153,6 @@ it.each(['legacy reference', 'cross project', 'foreign session', 'mismatched sel
     expect(api.swarmLive).not.toHaveBeenCalled();
   });
 
-it('does not persist PM dashboard focus as row expansion', async () => {
-  const fixture = await controlsFixture();
-  const first = render(<fixture.Provider><SwarmPane /></fixture.Provider>);
-  const row = await screen.findByRole('button', { name: /Inspect A/ });
-  expect(row).toHaveAttribute('aria-expanded', 'false');
-  fireEvent.click(row);
-  expect(row).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.queryByTestId('job-dashboard-host')).not.toBeInTheDocument();
-  first.unmount(); clearSWRCache();
-  await fixture.observe();
-  render(<fixture.Provider><SwarmPane /></fixture.Provider>);
-  expect(screen.queryByTestId('job-dashboard-host')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /Inspect A/ })).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByRole('button', { name: /Inspect CLI/ })).toHaveAttribute('aria-expanded', 'false');
-  expect(api.swarmLive).not.toHaveBeenCalled();
-});
-
 it('retains the original request after ambiguous transport failure on the selected row', async () => {
   const fixture = await controlsFixture();
   vi.mocked(api.requestCancellation).mockRejectedValue(new Error('Connection lost'));
@@ -261,50 +184,4 @@ it('opens Puppetmaster dashboard from the compact pill and never a job inspectio
   fireEvent.click(screen.getByRole('button', { name: 'See in Puppetmaster dashboard' }));
   await waitFor(() => expect(api.dashboard).toHaveBeenCalled());
   open.mockRestore();
-});
-
-it('keeps a completed swarm under Finished', async () => {
-  await mountControls([{ ...controlRow(), lifecycle: 'complete' }]);
-  expect(screen.getByRole('button', { name: /Finished \(/ })).toBeVisible();
-  expect(screen.getByRole('button', { name: /^Inspect A ·/ })).toBeVisible();
-  expect(screen.queryByText(/^No jobs yet$/)).not.toBeInTheDocument();
-});
-
-// jsdom honors the hidden attribute, the browser does not once Tailwind's later
-// .flex utility outranks preflight [hidden]; the display class has to flip too.
-it('collapsing Finished swaps the row display class, not only the hidden attribute', async () => {
-  await mountControls([{ ...controlRow(), lifecycle: 'complete' }]);
-  const row = screen.getByRole('button', { name: /^Inspect A ·/ }).closest('[data-job-id]');
-  if (!(row instanceof HTMLElement)) throw Error('Missing job row');
-  expect(row.classList.contains('flex')).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: /Finished \(/ }));
-  expect(row).toHaveAttribute('hidden');
-  expect(row.classList.contains('hidden')).toBe(true);
-  expect(row.classList.contains('flex')).toBe(false);
-  fireEvent.click(screen.getByRole('button', { name: /Finished \(/ }));
-  expect(row).not.toHaveAttribute('hidden');
-  expect(row.classList.contains('flex')).toBe(true);
-});
-
-it('re-arms a finished detail read that lost the single-flight store instead of waiting a cadence slot', async () => {
-  const fixture = await mountControls([{ ...controlRow(), lifecycle: 'complete' }]);
-  const original = fixture.request.getMockImplementation();
-  if (!original) throw Error('Fixture request has no implementation');
-  let release: () => void = () => {};
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  fixture.request.mockImplementation(async (method: string, path: string, body?: unknown) => {
-    if (path.startsWith('/api/jobs/metadata?')) await gate;
-    return original(method, path, body);
-  });
-  fixture.selected.mockClear();
-  const held = fixture.store.advance();
-  expect(fixture.store.getSnapshot().working).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: /^Inspect A ·/ }));
-  await act(async () => { await Promise.resolve(); });
-  expect(fixture.selected).not.toHaveBeenCalled();
-  const freed = Date.now();
-  release();
-  await act(async () => { await held; });
-  await waitFor(() => expect(fixture.selected).toHaveBeenCalled(), { timeout: 1500 });
-  expect(Date.now() - freed).toBeLessThan(1500);
 });

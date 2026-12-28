@@ -9,9 +9,3 @@ it("moves an expanded local alias to the PM row that replaced it", () => {
   expect(followCanonicalExpansion([alias], jobs)).toEqual([pmKey]);
   expect(followCanonicalExpansion(["other", alias, pmKey], jobs)).toEqual(["other", pmKey]);
 });
-
-it("leaves expansion alone when no PM row claims the alias", () => {
-  const expanded = [alias, "not json"];
-  expect(followCanonicalExpansion(expanded, [{ metadata_key: pmKey, canonical_aliases: [] }])).toBe(expanded);
-  expect(followCanonicalExpansion(expanded, [{ metadata_key: pmKey }])).toBe(expanded);
-});

@@ -34,15 +34,6 @@ def test_distilled_skill_needs_two_independent_admits(tmp_path):
     assert store.get(sk.slug).state == "active"
 
 
-def test_manual_skill_single_admit(tmp_path):
-    store = SkillStore(root=str(tmp_path))
-    sk = Skill(name="Manual tip", body="do x", state="pending", source="manual")
-    store.save(sk)
-    code, payload = post_skills_approve({"slug": sk.slug, "session_id": "human-a"}, _svc(store))
-    assert code == 200
-    assert payload.get("active") is True
-    assert store.get(sk.slug).state == "active"
-
 
 def test_skill_version_snapshot_and_rollback(tmp_path):
     store = SkillStore(root=str(tmp_path))

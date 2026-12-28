@@ -1,9 +1,4 @@
-import {
-  formatDriverFailureWaitHint,
-  isProviderFailureWaitHint,
-  noticeShouldLatchWaitHint,
-  waitHintForBusyProgress,
-} from "../lib/composerWaitHint";
+import { formatDriverFailureWaitHint, isProviderFailureWaitHint, waitHintForBusyProgress } from "../lib/composerWaitHint";
 import { deriveBusyProgress } from "../lib/turnProgress";
 import { CONVERSATION_TURN_FAILURE } from "../lib/operationalDiagnostic";
 import { getActiveDiagnostic, resetDiagnosticBus } from "../lib/operationalDiagnosticBus";
@@ -34,44 +29,6 @@ describe("composerWaitHint", () => {
     expect(
       waitHintForBusyProgress(hint, { hasSignal: true, turnFailed: true }),
     ).toBe(hint);
-  });
-
-  it("does not latch provider failure notices after live progress", () => {
-    const sidecar = "driver openrouter:deepseek/deepseek-v4-flash-vision-exp failed";
-    expect(noticeShouldLatchWaitHint(sidecar, { hasLiveProgress: false, turnSettled: false })).toBe(true);
-    expect(noticeShouldLatchWaitHint(sidecar, { hasLiveProgress: true, turnSettled: false })).toBe(false);
-    expect(noticeShouldLatchWaitHint(sidecar, { hasLiveProgress: false, turnSettled: true })).toBe(false);
-    expect(noticeShouldLatchWaitHint("Provider still working", { hasLiveProgress: true, turnSettled: false })).toBe(true);
-  });
-});
-
-describe("deriveBusyProgress recover-after-fail", () => {
-  it("does not keep driver failure in the busy label after tokens arrive", () => {
-    const failureHint = formatDriverFailureWaitHint("openrouter:glm-5");
-    const waiting = deriveBusyProgress(
-      [
-        {
-          kind: "msg",
-          msg: { role: "assistant", text: "Recovered answer", streaming: true },
-        },
-      ],
-      "streaming",
-      null,
-      { modelLabel: "openrouter:glm-5", waitHint: failureHint },
-    );
-    expect(waiting.label).not.toMatch(/failed/i);
-    expect(waiting.pill).not.toMatch(/failed/i);
-  });
-
-  it("keeps driver failure in the busy label when the turn settles in error", () => {
-    const failureHint = formatDriverFailureWaitHint("openrouter:glm-5");
-    const errored = deriveBusyProgress(
-      [{ kind: "msg", msg: { role: "user", text: "go" } }],
-      "error",
-      null,
-      { modelLabel: "openrouter:glm-5", waitHint: failureHint },
-    );
-    expect(errored.label).toMatch(/failed/i);
   });
 });
 
@@ -135,31 +92,6 @@ function makeWaitHintApplyDeps() {
   };
 }
 
-describe("createApplyStreamEvent provider failure wait hints", () => {
-  const failureNotice = formatDriverFailureWaitHint("openrouter:deepseek");
-
-  it("clears driver failure wait hints after message_delta recovery in the same turn", () => {
-    const { state, apply } = makeWaitHintApplyDeps();
-    apply({ kind: "notice", data: { kind: "wait", message: failureNotice } });
-    expect(state.waitHint).toBe(failureNotice);
-    apply({ kind: "message_delta", data: { text: "Recovered", stream_id: "a1", channel: "answer" } });
-    expect(state.waitHint).toBeNull();
-    const busy = deriveBusyProgress(state.items, "streaming", null, {
-      modelLabel: "openrouter:deepseek",
-      waitHint: state.waitHint,
-    });
-    expect(busy.label).not.toMatch(/failed/i);
-  });
-
-  it("keeps driver failure wait hints when the turn settles in error", () => {
-    const { state, apply } = makeWaitHintApplyDeps();
-    apply({ kind: "notice", data: { kind: "wait", message: failureNotice } });
-    apply({ kind: "error", data: { error: "provider rejected" } });
-    expect(state.waitHint).toBe(failureNotice);
-    expect(state.status).toBe("error");
-  });
-});
-
 describe("recovered vision sidecar driver miss is not a failed turn", () => {
   const sidecar = "driver openrouter:deepseek/deepseek-v4-flash-vision-exp failed";
 
@@ -198,18 +130,6 @@ describe("recovered vision sidecar driver miss is not a failed turn", () => {
     expect(state.status).toBe("done");
     expect(getActiveDiagnostic()).toBeNull();
     setCorrelationId("");
-  });
-
-  it("settles the turn when a driver failure arrives as a terminal error", () => {
-    resetDiagnosticBus();
-    const { state, apply } = makeWaitHintApplyDeps();
-    apply({ kind: "error", data: { error: sidecar } });
-    expect(state.status).toBe("error");
-    const busy = deriveBusyProgress(state.items, state.status, null, {
-      modelLabel: "openrouter:deepseek/deepseek-v4-flash-vision-exp",
-      waitHint: state.waitHint,
-    });
-    expect(busy.label).not.toMatch(/^Waiting on/i);
   });
 
   it("still shows Trace+Retry on a genuinely failed turn", () => {

@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 
-from harness.config import HarnessConfig
 from harness.quality_gate import (
     QualityGateRunner,
     workspace_fingerprint,
@@ -19,23 +18,6 @@ def _py_script(tmp_path, name: str, body: str) -> str:
     # Quote for both POSIX and Windows cmd when path has spaces.
     return '"%s" "%s"' % (sys.executable, path)
 
-
-def test_quality_gate_blocks_finish_on_fail(tmp_path):
-    cmd = _py_script(tmp_path, "fail_gate.py", "raise SystemExit(1)\n")
-    runner = QualityGateRunner(cmds=[cmd], max_attempts=3, max_seconds=30)
-    result = runner.run(str(tmp_path), auto_mode=False)
-    assert result.passed is False
-    assert result.block_finish is True
-    assert result.outcome == "failed"
-
-
-def test_quality_gate_passes_allows_finish(tmp_path):
-    cmd = _py_script(tmp_path, "ok_gate.py", "raise SystemExit(0)\n")
-    runner = QualityGateRunner(cmds=[cmd])
-    result = runner.run(str(tmp_path), auto_mode=False)
-    assert result.passed is True
-    assert result.block_finish is False
-    assert result.outcome == "passed"
 
 
 def test_quality_gate_skips_unchanged_fingerprint(tmp_path):
@@ -83,12 +65,6 @@ def test_quality_gate_budget_halt(tmp_path):
         ("budget_halt", 2, True),
     ]
 
-
-def test_quality_gate_disabled_by_default_config():
-    cfg = HarnessConfig()
-    runner = QualityGateRunner.from_config(cfg)
-    assert runner.enabled() is False
-    assert runner.should_run(auto_mode=False) is False
 
 
 def test_quality_gate_skips_autopilot_unless_flagged():

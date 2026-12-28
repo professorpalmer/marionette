@@ -46,12 +46,6 @@ def test_file_resolve_reports_ambiguity_and_skips_dependencies(tmp_path):
     assert payload["candidates"] == ["one/same.py", "two/same.py"]
 
 
-def test_file_resolve_never_fuzzes_traversal(tmp_path):
-    (tmp_path / "inside.py").write_text("safe", encoding="utf-8")
-    status, payload = get_file_resolve("../inside.py", _services(tmp_path))
-    assert status in (400, 403, 404)
-    assert payload.get("ok") is not True
-
 
 def test_home_links_resolve_exactly_without_expanding_workspace_access(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))

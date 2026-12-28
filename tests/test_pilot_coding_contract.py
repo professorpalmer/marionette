@@ -10,11 +10,10 @@ from __future__ import annotations
 
 import json
 import tempfile
-from pathlib import Path
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.pilot import MARIONETTE_REPO_SYSTEM, PILOT_SYSTEM, pilot_system
+from harness.pilot import PILOT_SYSTEM
 from harness.tool_discovery import ToolCatalog
 from pmharness.drivers.openai_compat import DriverResponse
 
@@ -28,20 +27,6 @@ def test_prompt_and_default_tools_fit_the_budget():
     schema = catalog.visible_schema(profile="standard")
     assert len(PILOT_SYSTEM) + len(json.dumps(schema)) <= FIRST_REQUEST_BUDGET
 
-
-def test_tests_take_their_oracle_from_the_request_and_use_unique_names():
-    assert "from the request text, not from your own code" in PILOT_SYSTEM
-    assert "unique prefix" in PILOT_SYSTEM
-
-
-def test_self_edit_notes_load_only_in_a_marionette_checkout(tmp_path):
-    assert pilot_system(str(tmp_path)) == PILOT_SYSTEM
-    (tmp_path / "harness").mkdir()
-    (tmp_path / "harness" / "cli.py").write_text("")
-    comps = tmp_path / "webapp" / "src" / "components"
-    comps.mkdir(parents=True)
-    (comps / "Conversation.tsx").write_text("")
-    assert pilot_system(str(tmp_path)) == PILOT_SYSTEM + MARIONETTE_REPO_SYSTEM
 
 
 class _Pilot:

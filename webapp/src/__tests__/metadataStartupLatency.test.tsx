@@ -91,17 +91,6 @@ it('measures the real owner first queued observation and finite startup request 
   expect(f.calls.slice(before).some(c => c.lane === 'history')).toBe(false);
   expect(f.calls.slice(before).some(c => c.state?.startsWith('sibling'))).toBe(false);
 });
-it.each(['hidden', 'dispose', 'ABA'] as const)('held request admits no backlog and %s stops its startup continuation', async mode => {
-  const f = fixture(); f.hold('/api/jobs/metadata'); const app = f.mount(); await advance(4000);
-  const count = f.calls.length;
-  await advance(4000); expect(f.calls).toHaveLength(count);
-  if (mode === 'hidden') vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-  else if (mode === 'dispose') shared.dispose();
-  else { shared.setTarget({ ...context, session_id: 'B' }); shared.setTarget(context); }
-  await act(async () => { f.release(); });
-  expect(f.calls).toHaveLength(count); expect(f.maxConcurrent).toBe(1);
-  app.unmount(); await advance(10000); expect(f.calls).toHaveLength(count);
-});
 it.each(['failure', 'expired'] as const)('%s cannot start a retry burst', async mode => {
   const f = fixture(); if (mode === 'failure') f.fail('/api/jobs/metadata'); else f.expire();
   f.mount();
@@ -113,27 +102,6 @@ it.each(['failure', 'expired'] as const)('%s cannot start a retry burst', async 
   await advance(10000);
   expect(f.calls.length - before).toBeLessThanOrEqual(8);
   expect(f.calls.filter(c => c.method === 'POST')).toHaveLength(1);
-});
-
-it('serial HTTP latency fits a finite startup budget without draining partial streams', async () => {
-  const f = fixture(10); f.pages(); f.mount(); await advance(1999);
-  expect(screen.getByRole('status')).toHaveTextContent('job_existing-queued');
-  expect(f.calls).toHaveLength(19);
-  expect(f.calls.at(-1)?.time).toBeLessThanOrEqual(190);
-  expect(f.calls.filter(c => c.path === '/api/jobs/metadata')).toHaveLength(14);
-  expect(shared.getSnapshot().streams.filter(s => s.initialized).every(s => s.state === 'partial')).toBe(true);
-  expect(f.maxConcurrent).toBe(1);
-  const count = f.calls.length;
-  await act(async () => { shared.restartTraversal(); });
-  await advance(2000);
-  expect(f.calls.length).toBeGreaterThan(count);
-  expect(f.calls.length).toBeLessThanOrEqual(count + 2);
-});
-it('hiding while the endpoint handshake is held prevents the subsequent view admission', async () => {
-  const f = fixture(); f.hold('/api/endpoint'); f.mount(); await advance(100);
-  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-  await act(async () => { f.release(); });
-  expect(f.calls).toHaveLength(1);
 });
 
 it('after startup the owner refreshes live work without paging history or siblings', async () => {

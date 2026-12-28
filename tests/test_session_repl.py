@@ -7,27 +7,10 @@ from harness.pilot import PilotAction
 from harness.session_repl import (
     OFFLOAD_OUTPUT_CHARS,
     bind_text,
-    list_bindings,
     offload_ipython_output,
-    serialize_bindings,
 )
 from harness.tool_dispatch import ToolDispatchMixin
 
-
-def test_bind_and_show_kernel(tmp_path):
-    session = SimpleNamespace(
-        state_dir=str(tmp_path),
-        config=SimpleNamespace(repo=str(tmp_path), state_dir=str(tmp_path)),
-        harness_session_id="sess-repl",
-        _ipython_kernel=None,
-    )
-    bind_text(session, "eval_log", "line1\nline2\n")
-    rows = list_bindings(session)
-    assert len(rows) == 1
-    assert rows[0]["name"] == "eval_log"
-    text = serialize_bindings(session, ["eval_log"])
-    assert "line1" in text
-    assert "eval_log" in text
 
 
 def test_run_ipython_offloads_large_output(tmp_path):

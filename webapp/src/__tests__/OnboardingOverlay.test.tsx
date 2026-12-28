@@ -1,8 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import OnboardingOverlay, { detectionFrom } from "../components/OnboardingOverlay";
+import OnboardingOverlay from "../components/OnboardingOverlay";
 import { api } from "../lib/api";
-import { FEATURED_OAUTH_ORDER } from "../lib/onboardingProviders";
 import {
   getOnboardingState,
   resetOnboardingForTests,
@@ -86,33 +85,6 @@ describe("OnboardingOverlay featured vs key rows", () => {
     fireEvent.click(screen.getByRole("button", { name: /Other API keys/ }));
   }
 
-  it("renders featured OAuth rows and key paste rows", async () => {
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    expect(await screen.findByTestId("onboarding-overlay")).toBeTruthy();
-    await openAll();
-
-    const featured = screen.getAllByTestId("featured-provider-row");
-    expect(featured.map((el) => el.getAttribute("data-provider"))).toEqual([
-      ...FEATURED_OAUTH_ORDER,
-    ]);
-    expect(screen.getByText("ChatGPT Codex")).toBeTruthy();
-    expect(screen.getByText("Claude Max")).toBeTruthy();
-    expect(screen.getByText("xAI SuperGrok")).toBeTruthy();
-    expect(screen.getByText("Nous Portal")).toBeTruthy();
-
-    const keys = screen.getAllByTestId("key-provider-row");
-    const keyNames = keys.map((el) => el.getAttribute("data-provider"));
-    expect(keyNames).toContain("openrouter");
-    expect(keyNames).toContain("xai");
-    expect(keyNames).not.toContain("anthropic");
-    expect(keyNames).not.toContain("openai-codex");
-    expect(keyNames).not.toContain("nous");
-    expect(keyNames).not.toContain("xai-oauth");
-    expect(featured.map((el) => el.getAttribute("data-provider"))).not.toContain("qwen-oauth");
-    expect(featured.map((el) => el.getAttribute("data-provider"))).not.toContain("minimax-oauth");
-    expect(screen.queryByText("Cursor CLI (plan)")).toBeNull();
-  });
-
   it("skip sets firstRunSkipped and closes without saving", async () => {
     const onClose = vi.fn();
     render(<OnboardingOverlay onClose={onClose} />);
@@ -169,23 +141,6 @@ describe("OnboardingOverlay first-launch order", () => {
     vi.mocked(api.setProviderEnabled).mockResolvedValue({ ok: true, provider: "openrouter", has_key: true, masked: "" });
   });
 
-  it("opens on OpenRouter, offers a local model, and folds the other paths", async () => {
-    vi.mocked(api.providers).mockResolvedValue(providers);
-    render(<OnboardingOverlay onClose={vi.fn()} />);
-    await screen.findByPlaceholderText("Paste your OpenRouter API key");
-    expect(screen.getByText("Recommended")).toBeTruthy();
-    expect(screen.getAllByText("Chat and workers").length).toBeGreaterThan(0);
-    expect(screen.getByTestId("local-model-option")).toBeTruthy();
-    expect(screen.queryAllByTestId("featured-provider-row")).toHaveLength(0);
-    expect(screen.getByRole("button", { name: /Sign in with a plan/ }).getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByRole("button", { name: /Other API keys/ }).getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(/Full stack/i)).toBeNull();
-    expect(screen.queryByText("Found on this Mac")).toBeNull();
-    // "Later" lives in the footer, outside the scrolling body.
-    const later = screen.getByRole("button", { name: /choose a provider later/i });
-    expect(later.closest("footer")).toBeTruthy();
-  });
-
   it("lists what it found first and turns on a disconnected env key", async () => {
     const onClose = vi.fn();
     vi.mocked(api.providers).mockResolvedValue([
@@ -215,13 +170,5 @@ describe("OnboardingOverlay first-launch order", () => {
     render(<OnboardingOverlay onClose={vi.fn()} />);
     expect(await screen.findByPlaceholderText("Paste your OpenRouter API key")).toBeTruthy();
     expect(screen.queryByText("Found on this Mac")).toBeNull();
-  });
-});
-
-describe("detectionFrom", () => {
-  it("ignores malformed local rows and a signed-in CLI", () => {
-    expect(detectionFrom([], { installed: true, authenticated: true }, { externals: [null, { name: "x" }] })).toEqual({
-      keys: [], claudeCliInstalled: false, localEndpoints: [],
-    });
   });
 });

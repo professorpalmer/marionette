@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -464,12 +465,6 @@ def pytest_addoption(parser):
                      help="allow tests marked @pytest.mark.network to use the network")
     parser.addoption("--swarm", action="store_true", default=False,
                      help="run tests marked @pytest.mark.swarm (real Puppetmaster, slow)")
-    parser.addoption(
-        "--resource-soak",
-        action="store_true",
-        default=False,
-        help="run tests marked @pytest.mark.resource_soak (million-token walks)",
-    )
 
 
 def parse_pytest_shard(spec):
@@ -503,10 +498,6 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "swarm: test drives real Puppetmaster (slow subprocess spawns)")
     config.addinivalue_line(
         "markers",
-        "resource_soak: optional FD/RSS cleanup soak (manual/CI opt-in)",
-    )
-    config.addinivalue_line(
-        "markers",
         "full_auto_safety: offline full-auto safety invariants "
         "(AutoBudget, command policy/approvals, tool-pair sanitizer, "
         "SSE ring-miss honesty, stub deterministic eval)",
@@ -526,14 +517,6 @@ def pytest_collection_modifyitems(config, items):
         for item in items:
             if item.get_closest_marker("swarm"):
                 item.add_marker(skip_swarm)
-
-    if not config.getoption("--resource-soak"):
-        skip_soak = pytest.mark.skip(
-            reason="resource soak; run with --resource-soak (tests-full.yml)"
-        )
-        for item in items:
-            if item.get_closest_marker("resource_soak"):
-                item.add_marker(skip_soak)
 
     shard_spec = os.environ.get("PYTEST_SHARD") or ""
     selected = select_pytest_shard(items, shard_spec)
@@ -586,6 +569,27 @@ def _reset_credential_pools(_session_environ):
             os.remove(os.path.join(shared, "auth_pool.json"))
         except OSError:
             pass
+
+
+if sys.platform == "darwin":
+    # An HTTP server looks up the name of its address when it binds. On the macOS
+    # runners of GitHub that takes 35 seconds for 127.0.0.1 in each new process.
+    socket.getfqdn = lambda name="": name or socket.gethostname()
+
+
+@pytest.fixture(autouse=True)
+def _drop_cached_route_tables():
+    """Drop the route tables that the server builds at its first request.
+
+    A table keeps the service factories of that moment. When a test with a
+    replaced ``_sse_services`` made the first request of a worker process, each
+    later test in that process got its fake replies (CI, 2026-12-28).
+    """
+    yield
+    server = sys.modules.get("harness.server")
+    if server is not None:
+        server._GET_ROUTES = None
+        server._POST_JSON_ROUTES = None
 
 
 @pytest.fixture(autouse=True)

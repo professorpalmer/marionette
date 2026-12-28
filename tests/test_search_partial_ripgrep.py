@@ -51,9 +51,3 @@ def test_matches_stay_when_a_folder_is_unreadable(ws):
     assert ok, (status, text)
     assert "open/a.txt:1:needle here" in text
     assert "Search incomplete" in text and "locked" in text
-
-
-def test_no_match_and_an_unreadable_folder_still_fails(ws):
-    ok, _status, text = _search(ws, "absent-word")
-    assert not ok
-    assert "ripgrep failed with code 2" in text

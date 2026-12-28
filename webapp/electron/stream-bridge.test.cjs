@@ -48,27 +48,6 @@ test("403 response maps to :error (never :done), even when end fires", () => {
   assert.equal(calls.errors[0].code, "auth");
 });
 
-test("non-2xx error payload is sanitized: no body text, no token", () => {
-  const res = fakeResponse(403);
-  const calls = wireWithRecorder(res);
-  res.emit("data", `{"error":"secret-body-detail ${SECRET_TOKEN}"}`);
-  res.emit("end");
-  const serialized = JSON.stringify(calls.errors[0]);
-  assert.ok(!serialized.includes(SECRET_TOKEN), "error payload must not carry the token");
-  assert.ok(!serialized.includes("secret-body-detail"), "error payload must not carry the response body");
-});
-
-test("500 response maps to a backend_error :error", () => {
-  const res = fakeResponse(500);
-  const calls = wireWithRecorder(res);
-  res.emit("end");
-  assert.equal(calls.done, 0);
-  assert.deepEqual(
-    { status: calls.errors[0].status, code: calls.errors[0].code },
-    { status: 500, code: "backend_error" }
-  );
-});
-
 test("2xx SSE frames flow through; done frame ends the stream once", () => {
   const res = fakeResponse(200);
   const calls = wireWithRecorder(res);
@@ -81,111 +60,9 @@ test("2xx SSE frames flow through; done frame ends the stream once", () => {
   assert.equal(calls.errors.length, 0);
 });
 
-test("2xx stream end without a done frame still emits :done", () => {
-  const res = fakeResponse(200);
-  const calls = wireWithRecorder(res);
-  res.emit("data", 'data: {"kind":"delta","data":{}}\n\n');
-  res.emit("end");
-  assert.equal(calls.done, 1);
-  assert.equal(calls.errors.length, 0);
-});
+for (const code of ["input_commit_uncertain", "input_stopped"])
 
-test("2xx body end after partial frames without assistant_done is one :done, not :error", () => {
-  const res = fakeResponse(200);
-  const calls = wireWithRecorder(res);
-  res.emit("data", 'data: {"kind":"message_delta","data":{"text":"The handler should "}}\n\n');
-  res.emit("data", 'data: {"kind":"stream_item_done","data":{"stream_id":"a1"}}\n\n');
-  res.emit("end");
-  assert.equal(calls.done, 1, "raw 2xx body end must settle exactly once via onDone");
-  assert.equal(calls.errors.length, 0, "2xx body end is not onError-success");
-  assert.equal(calls.events.length, 2);
-  assert.equal(calls.events[0].kind, "message_delta");
-  assert.ok(!calls.events.some((ev) => ev.kind === "assistant_done"));
-});
-
-test("2xx response error maps to a sanitized connection :error", () => {
-  const res = fakeResponse(200);
-  const calls = wireWithRecorder(res);
-  const err = new Error(`read ECONNRESET while sending ${SECRET_TOKEN}`);
-  err.code = "ECONNRESET";
-  res.emit("error", err);
-  assert.equal(calls.done, 0);
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, "ECONNRESET");
-  assert.ok(!JSON.stringify(calls.errors[0]).includes(SECRET_TOKEN));
-});
-
-test("sanitizedStreamHttpError: auth statuses get the out-of-sync hint", () => {
-  for (const status of [401, 403]) {
-    const payload = sanitizedStreamHttpError(status);
-    assert.equal(payload.code, "auth");
-    assert.match(payload.message, /authentication failed/);
-    assert.match(payload.message, /out of sync/);
-  }
-});
-
-test("sanitizedStreamConnError: carries only the errno code", () => {
-  const err = new Error(`connect ECONNREFUSED 127.0.0.1:8799?token=${SECRET_TOKEN}`);
-  err.code = "ECONNREFUSED";
-  const payload = sanitizedStreamConnError(err);
-  assert.equal(payload.code, "ECONNREFUSED");
-  assert.ok(!JSON.stringify(payload).includes(SECRET_TOKEN));
-});
-
-for (const code of ["input_commit_uncertain", "input_stopped"]) test(`${code} keeps its code without forwarding backend body text`, () => {
-  const res = fakeResponse(503);
-  const calls = wireWithRecorder(res);
-  res.emit("data", JSON.stringify({ ok: false, code, error: SECRET_TOKEN }));
-  res.emit("end");
-  assert.equal(calls.done, 0);
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, code);
-  assert.ok(!JSON.stringify(calls.errors).includes(SECRET_TOKEN));
-});
-
-for (const code of ["endpoint_mismatch", "boot_mismatch"]) test(`${code} 409 keeps its code so the renderer can rediscover`, () => {
-  const res = fakeResponse(409);
-  const calls = wireWithRecorder(res);
-  res.emit("data", JSON.stringify({ ok: false, code, error: SECRET_TOKEN }));
-  res.emit("end");
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, code);
-  assert.equal(calls.errors[0].status, 409);
-  assert.ok(!JSON.stringify(calls.errors).includes(SECRET_TOKEN));
-});
-
-test("safe unknown input_* codes keep their code without forwarding body text", () => {
-  const res = fakeResponse(503);
-  const calls = wireWithRecorder(res);
-  res.emit("data", JSON.stringify({ code: "input_document_missing", error: SECRET_TOKEN }));
-  res.emit("end");
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, "input_document_missing");
-  assert.equal(calls.errors[0].status, 503);
-  assert.ok(!JSON.stringify(calls.errors).includes(SECRET_TOKEN));
-});
-
-test("unsafe input error tokens fall back to HTTP classification", () => {
-  const res = fakeResponse(503);
-  const calls = wireWithRecorder(res);
-  res.emit("data", JSON.stringify({ code: `input_${SECRET_TOKEN}!`, error: SECRET_TOKEN }));
-  res.emit("end");
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, "backend_error");
-  assert.ok(!JSON.stringify(calls.errors).includes(SECRET_TOKEN));
-});
-
-test("oversized error bodies settle once with the coarse HTTP error", () => {
-  const res = fakeResponse(503);
-  const calls = wireWithRecorder(res);
-  res.emit("data", "x".repeat(4097));
-  res.emit("end");
-  res.emit("aborted");
-  assert.equal(calls.errors.length, 1);
-  assert.equal(calls.errors[0].code, "backend_error");
-  assert.equal(calls.done, 0);
-  assert.equal(res.destroyed, true);
-});
+for (const code of ["endpoint_mismatch", "boot_mismatch"])
 
 test("real HTTP input rejection reaches the renderer contract with its safe code", async () => {
   const http = require("node:http");

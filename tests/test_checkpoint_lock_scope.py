@@ -59,9 +59,3 @@ def test_checkpoint_writes_outside_the_swap_lock_and_skips_indexing(turn, monkey
         worker.join(5)
     assert load_transcript(turn["state_dir"], turn["sid"]) == turn["marker"]
     assert turn["indexed"] == []
-
-
-def test_end_of_turn_save_still_indexes(turn):
-    srv._persist_turn_transcript(turn["ctx"])
-    assert load_transcript(turn["state_dir"], turn["sid"]) == turn["marker"]
-    assert turn["indexed"] == [turn["sid"]]

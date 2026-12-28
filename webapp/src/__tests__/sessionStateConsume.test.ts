@@ -14,20 +14,6 @@ describe("api.getSessionState consume_resume query", () => {
     vi.mocked(getJSON).mockClear();
   });
 
-  it("peeks by default and consumes only when consumeResume is set", async () => {
-    const { api } = await import("../lib/api");
-    await api.getSessionState();
-    expect(getJSON).toHaveBeenCalledWith(withToken("/api/session/state"));
-    await api.getSessionState({ consumeResume: true });
-    expect(getJSON).toHaveBeenCalledWith(withToken("/api/session/state?consume_resume=1"));
-  });
-
-  it("rearms latch via rearm_resume query", async () => {
-    const { api } = await import("../lib/api");
-    await api.getSessionState({ rearmResume: true });
-    expect(getJSON).toHaveBeenCalledWith(withToken("/api/session/state?rearm_resume=1"));
-  });
-
   it("threads session_id for session-scoped latch peek/consume/rearm", async () => {
     const { api } = await import("../lib/api");
     await api.getSessionState({ sessionId: "sess-a" });

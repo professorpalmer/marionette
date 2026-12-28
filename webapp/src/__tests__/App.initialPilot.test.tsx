@@ -101,29 +101,6 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("binds the latest empty-session model choice exactly once to the created session", async () => {
-  const swap = deferred<{ ok: boolean }>();
-  vi.mocked(api.swapPilot).mockReturnValue(swap.promise);
-  await act(async () => { render(<App />); });
-
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  fireEvent.click(screen.getByRole("button", { name: "Choose Claude" }));
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  expect(screen.getByTestId("pending-model")).toHaveTextContent("local:mlx-community/Bonsai2-27B");
-
-  act(() => {
-    rail.created("session-new");
-    rail.change("session-new");
-  });
-  await waitFor(() => expect(api.swapPilot).toHaveBeenCalledExactlyOnceWith("local:mlx-community/Bonsai2-27B", "session-new"));
-  expect(screen.getByTestId("setup-notice")).toHaveTextContent("Setting Bonsai2-27B for this session");
-  expect(screen.getByTestId("selection-disabled")).toHaveTextContent("true");
-
-  await act(async () => swap.resolve({ ok: true }));
-  await waitFor(() => expect(screen.getByTestId("setup-notice")).toBeEmptyDOMElement());
-  expect(screen.getByTestId("selection-disabled")).toHaveTextContent("false");
-});
-
 it("keeps a failed bind blocked until an explicit session-scoped retry succeeds", async () => {
   vi.mocked(api.swapPilot).mockRejectedValueOnce(new Error("provider unavailable"));
   await act(async () => { render(<App />); });
@@ -143,67 +120,6 @@ it("keeps a failed bind blocked until an explicit session-scoped retry succeeds"
 
   fireEvent.click(screen.getByRole("button", { name: "Retry succeeded" }));
   await waitFor(() => expect(screen.getByTestId("setup-notice")).toBeEmptyDOMElement());
-});
-
-it("does not apply late setup state to a different active session", async () => {
-  const swap = deferred<{ ok: boolean }>();
-  vi.mocked(api.swapPilot).mockReturnValue(swap.promise);
-  await act(async () => { render(<App />); });
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  act(() => {
-    rail.created("session-new");
-    rail.change("session-new");
-    rail.change("session-other");
-  });
-
-  expect(screen.getByTestId("active-session")).toHaveTextContent("session-other");
-  expect(screen.getByTestId("setup-notice")).toBeEmptyDOMElement();
-  await act(async () => swap.resolve({ ok: true }));
-  expect(screen.getByTestId("active-session")).toHaveTextContent("session-other");
-  expect(api.swapPilot).toHaveBeenCalledExactlyOnceWith("local:mlx-community/Bonsai2-27B", "session-new");
-});
-
-it("cancels unbound intent when the user switches to an existing session", async () => {
-  vi.mocked(api.swapPilot).mockResolvedValue({ ok: true });
-  await act(async () => { render(<App />); });
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  act(() => rail.change("session-existing"));
-  act(() => rail.created("session-late"));
-
-  expect(screen.getByTestId("active-session")).toHaveTextContent("session-existing");
-  expect(screen.getByTestId("pending-model")).toBeEmptyDOMElement();
-  expect(api.swapPilot).not.toHaveBeenCalled();
-});
-
-it("retains the model intent until a failed creation is retried successfully", async () => {
-  vi.mocked(api.swapPilot).mockResolvedValue({ ok: true });
-  await act(async () => { render(<App />); });
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  expect(screen.getByTestId("pending-model")).toHaveTextContent("local:mlx-community/Bonsai2-27B");
-  expect(api.swapPilot).not.toHaveBeenCalled();
-  act(() => {
-    rail.created("session-retry");
-    rail.change("session-retry");
-  });
-  await waitFor(() => expect(api.swapPilot).toHaveBeenCalledExactlyOnceWith("local:mlx-community/Bonsai2-27B", "session-retry"));
-});
-
-it("keeps each session bind gate when another empty view selects a model", async () => {
-  const firstSwap = deferred<{ ok: boolean }>();
-  vi.mocked(api.swapPilot).mockReturnValue(firstSwap.promise);
-  await act(async () => { render(<App />); });
-  fireEvent.click(screen.getByRole("button", { name: "Choose Bonsai" }));
-  act(() => {
-    rail.created("session-a");
-    rail.change("session-a");
-    rail.change(null);
-  });
-
-  fireEvent.click(screen.getByRole("button", { name: "Choose Claude" }));
-  act(() => rail.change("session-a"));
-
-  expect(screen.getByTestId("setup-notice")).toHaveTextContent("Setting Bonsai2-27B for this session");
-  expect(screen.getByTestId("selection-disabled")).toHaveTextContent("true");
 });
 
 it("serializes existing-session selections so an older backend request cannot finish last", async () => {

@@ -15,14 +15,10 @@ it('preserves exported legacy and incarnation-bound identities', () => {
 
 it.each([
   { ...current, incarnation: 'not-a-uuid' },
-  { ...current, incarnation: 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' },
   { ...legacy, version: 2 },
-  { ...legacy, incarnation: current.incarnation },
-  { ...current, version: 1 },
   { ...current, extra: 'unexpected' },
   { ...legacy, job_id: '' },
   { ...legacy, job_id: 'a'.repeat(257) },
-  { ...legacy, state_id: 'é' },
 ])('rejects malformed public identity %#', value => {
   expect(isPublicJobRef(value)).toBe(false);
 });

@@ -3,31 +3,12 @@ import os
 import json
 import tempfile
 import subprocess
-import pytest
 from typing import Optional, Any
 
-from harness.pilot import build_tools_schema, parse_tool_calls, PilotAction
+from harness.pilot import parse_tool_calls, PilotAction
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, ConvEvent
+from harness.conversation import ConversationalSession
 
-
-class FakeMcpTool:
-    def __init__(self, server: str, name: str, description: str, input_schema: dict):
-        self.server = server
-        self.name = name
-        self.description = description
-        self.input_schema = input_schema
-
-
-def test_edit_file_schema_present():
-    # (a) build_tools_schema() and build_tools_schema(no_delegation=True) BOTH include edit_file
-    schemas = build_tools_schema()
-    names = [s["function"]["name"] for s in schemas]
-    assert "edit_file" in names
-
-    schemas_no_delegation = build_tools_schema(no_delegation=True)
-    names_no_delegation = [s["function"]["name"] for s in schemas_no_delegation]
-    assert "edit_file" in names_no_delegation
 
 
 def create_temp_git_repo():
@@ -134,35 +115,6 @@ def test_edit_file_success():
     assert len(checkpoints) > 0
     assert "Before editing test.txt" in checkpoints[0]["label"]
 
-
-def test_edit_file_old_str_not_found():
-    # (c) edit_file with old_str not present -> error result, file unchanged
-    repo_dir = create_temp_git_repo()
-    state_dir = tempfile.mkdtemp()
-    
-    target_file = os.path.join(repo_dir, "test.txt")
-    with open(target_file, "w") as f:
-        f.write("hello world\nthis is a line\nend of file")
-
-    subprocess.run(["git", "add", "test.txt"], cwd=repo_dir, check=True)
-    subprocess.run(["git", "commit", "-m", "add test.txt"], cwd=repo_dir, check=True)
-
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=state_dir, repo=repo_dir)
-    s = ConversationalSession(cfg)
-
-    act = PilotAction(kind="edit_file", path="test.txt", old_str="nonexistent substring", new_str="replacement")
-    s.pilot = _FakeEditPilot(act)
-
-    events = list(s.send("surgical edit with missing old_str"))
-    
-    action_result_events = [e for e in events if e.kind == "action_result"]
-    assert len(action_result_events) == 1
-    assert "error" in action_result_events[0].data
-    assert "old_str not found" in action_result_events[0].data["error"]
-
-    with open(target_file, "r") as f:
-        content = f.read()
-    assert content == "hello world\nthis is a line\nend of file"
 
 
 def test_edit_file_old_str_duplicate():

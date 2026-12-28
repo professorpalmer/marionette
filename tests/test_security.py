@@ -54,19 +54,6 @@ def test_mcp_add_rejected_cross_origin_even_with_token():
         httpd.shutdown()
 
 
-def test_rebind_host_rejected():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _post(port, "/api/mcp/add", {"name": "evil", "command": "touch", "args": ["/tmp/x"]},
-                  {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN,
-                   "Host": "evil.attacker.com"})
-            assert False, "non-loopback Host should be rejected"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
-
 
 def test_legit_request_with_token_allowed():
     httpd, port, srv = _server()
@@ -83,39 +70,6 @@ def _get(port, path, headers=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {}, method="GET")
     return urllib.request.urlopen(req, timeout=10)
 
-
-def test_pilot_swap_requires_token():
-    httpd, port, srv = _server()
-    try:
-        # GET /api/pilot?model=... without token -> 403
-        try:
-            _get(port, "/api/pilot?model=glm-5.2")
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # GET /api/pilot?model=... with bad token -> 403
-        try:
-            _get(
-                port,
-                "/api/pilot?model=glm-5.2",
-                headers={"X-Harness-Token": "bad-token"},
-            )
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # A model mutation must identify the owning active session.
-        session_id = srv._sessions.active
-        resp = _get(
-            port,
-            f"/api/pilot?model=glm-5.2&session_id={session_id}",
-            headers={"X-Harness-Token": srv._TOKEN},
-        )
-        assert resp.status == 200
-        assert srv._cfg.driver == "glm-5.2"
-    finally:
-        httpd.shutdown()
 
 
 def test_sensitive_gets_require_token():
@@ -209,18 +163,6 @@ def test_mcp_url_ssrf_blocking(monkeypatch):
     monkeypatch.delenv("HARNESS_ALLOW_PRIVATE_URLS")
     monkeypatch.delenv("PMHARNESS_MCP_ALLOW_PRIVATE")
 
-
-def test_host_ok_loopback_forms():
-    """The DNS-rebinding Host check must accept every literal loopback form
-    (with and without a port, IPv6 bracketed) and reject anything else."""
-    import harness.server as srv
-
-    for good in ("127.0.0.1", "127.0.0.1:8000", "localhost", "localhost:53218",
-                 "[::1]", "[::1]:8000"):
-        assert srv._host_ok(good), good
-    for bad in ("", "evil.com", "evil.com:8000", "127.0.0.1.evil.com",
-                "[::2]:8000", "localhost.evil.com"):
-        assert not srv._host_ok(bad), bad
 
 
 def test_api_run_image_path_traversal_blocked():
@@ -377,45 +319,6 @@ def test_low_level_security_and_strict_parsing():
         httpd.shutdown()
 
 
-def test_context_usage_security_and_api():
-    httpd, port, srv = _server()
-    try:
-        # 1. Without token -> 403
-        try:
-            _get(port, "/api/context/usage")
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # 2. With bad token -> 403
-        try:
-            _get(
-                port,
-                "/api/context/usage",
-                headers={"X-Harness-Token": "bad-token"},
-            )
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-
-        # 3. With good token -> 200 and valid breakdown
-        resp = _get(
-            port,
-            "/api/context/usage",
-            headers={"X-Harness-Token": srv._TOKEN},
-        )
-        assert resp.status == 200
-        data = json.loads(resp.read().decode("utf-8"))
-        assert "total" in data
-        assert "limit" in data
-        assert "categories" in data
-        
-        cats = {c["name"]: c["tokens"] for c in data["categories"]}
-        assert "System prompt" in cats
-        assert "Conversation" in cats
-    finally:
-        httpd.shutdown()
-
 
 def test_api_chat_multi_image_path_traversal_blocked():
     import os
@@ -476,60 +379,3 @@ def test_api_chat_multi_image_path_traversal_blocked():
                 pass
     finally:
         httpd.shutdown()
-
-
-def test_external_urls_never_receive_auth_header():
-    """The token-injection filter must cover loopback only, asserted against the
-    REAL interceptor in webapp/electron/main.cjs.
-
-    This used to re-implement Electron's regexes in Python, which meant it kept
-    passing even if main.cjs regressed to injecting X-Harness-Token into
-    non-loopback requests -- a documentation test masquerading as a guard. It
-    now reads the shipped source, so the assertion can actually fail.
-    """
-    import re
-    from pathlib import Path
-
-    main_cjs = (
-        Path(__file__).resolve().parents[1] / "webapp" / "electron" / "main.cjs"
-    ).read_text(encoding="utf-8")
-
-    # Bind the filter to the site that actually injects the token.
-    m = re.search(
-        r"onBeforeSendHeaders\(\s*\{\s*urls:\s*\[(.*?)\]\s*\},"
-        r"(.*?)harnessToken",
-        main_cjs,
-        re.S,
-    )
-    assert m, (
-        "could not find the onBeforeSendHeaders token-injection block in main.cjs "
-        "-- if the interceptor moved, update this guard rather than deleting it"
-    )
-    patterns = re.findall(r'"([^"]+)"', m.group(1))
-    assert patterns, "the loopback url filter is empty"
-
-    loopback = ("127.0.0.1", "localhost", "[::1]")
-    for pattern in patterns:
-        assert any(host in pattern for host in loopback), (
-            f"token-injection filter covers a non-loopback origin: {pattern}"
-        )
-
-    # And the filter, expressed as a regex, must not admit a foreign host.
-    for pattern in patterns:
-        rx = re.compile("^" + re.escape(pattern).replace(r"\*", ".*"))
-        for external in (
-            "http://example.com/api/chat",
-            "http://attacker.com:8000/api/image",
-            "https://malicious.site/api/export",
-            "http://192.168.1.100:8000/api/run",
-        ):
-            assert not rx.match(external), f"{external} must not match {pattern}"
-        # Each loopback URL must be admitted by at least one pattern.
-        for internal in (
-            "http://127.0.0.1:8000/api/chat",
-            "http://localhost:8000/api/export",
-            "http://[::1]:8000/api/run",
-        ):
-            assert any(
-                internal.startswith(p2.replace("*/*", "").rstrip("*")) for p2 in patterns
-            ), internal

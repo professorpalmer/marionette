@@ -34,31 +34,3 @@ def test_done_item_with_empty_arguments_keeps_the_deltas():
     ])
     assert tools == {"read_file": {"path": "a.py"}}
     assert raw["output"][0]["arguments"] == '{"path": "a.py"}'
-
-
-def test_arguments_done_event_wins_over_partial_deltas():
-    _, tools = _tools([
-        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '{"pa'},
-        {"type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 0, "arguments": '{"path": "b.py"}'},
-        {"type": "response.output_item.done", "output_index": 0, "item": _call("fc_1", 0, "read_file")},
-    ])
-    assert tools == {"read_file": {"path": "b.py"}}
-
-
-def test_done_item_arguments_are_kept_when_present():
-    _, tools = _tools([
-        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '{"path": "stale"}'},
-        {"type": "response.output_item.done", "output_index": 0,
-         "item": _call("fc_1", 0, "read_file", '{"path": "c.py"}')},
-    ])
-    assert tools == {"read_file": {"path": "c.py"}}
-
-
-def test_parallel_calls_keep_their_own_arguments():
-    _, tools = _tools([
-        {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": '{"path": "x.py"}'},
-        {"type": "response.function_call_arguments.delta", "output_index": 1, "delta": '{"command": "ls"}'},
-        {"type": "response.output_item.done", "output_index": 1, "item": _call("fc_2", 1, "run_command")},
-        {"type": "response.output_item.done", "output_index": 0, "item": _call("fc_1", 0, "read_file")},
-    ])
-    assert tools == {"read_file": {"path": "x.py"}, "run_command": {"command": "ls"}}

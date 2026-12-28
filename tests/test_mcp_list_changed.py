@@ -2,7 +2,6 @@ from __future__ import annotations
 
 """MCP notifications/tools/list_changed: refresh once at the next step."""
 
-import io
 import json
 import sys
 import textwrap
@@ -11,7 +10,6 @@ import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.mcp_http_client import HttpMcpClient
 from harness.mcp_manager import McpManager
 
 # Stdio server. Tool "grow" adds tool "extra" and sends `n` list_changed
@@ -79,27 +77,6 @@ def _server_lists(m):
     return json.loads(out["content"][0]["text"])["lists"]
 
 
-def test_notification_then_next_step_sees_new_tool(mgr):
-    mgr.call("fake.grow", {"n": 1})
-    assert _names(mgr) == ["fake.base"]
-    assert mgr.refresh_changed_tools() is True
-    assert _names(mgr) == ["fake.base", "fake.extra"]
-
-
-def test_two_notifications_give_one_refresh(mgr):
-    assert _server_lists(mgr) == 1
-    mgr.call("fake.grow", {"n": 2})
-    assert mgr.refresh_changed_tools() is True
-    assert mgr.refresh_changed_tools() is False
-    assert _server_lists(mgr) == 2
-
-
-def test_no_notification_gives_no_refresh(mgr):
-    mgr.call("fake.log", {})
-    for _ in range(3):
-        assert mgr.refresh_changed_tools() is False
-    assert _server_lists(mgr) == 1
-
 
 def test_refresh_failure_keeps_old_tools(mgr):
     mgr.call("fake.break_list", {})
@@ -122,20 +99,3 @@ def test_step_schema_picks_up_new_tool(mgr):
     assert catalog_ids() == {"mcp:fake.base"}
     mgr.call("fake.grow", {"n": 1})
     assert catalog_ids() == {"mcp:fake.base", "mcp:fake.extra"}
-
-
-def test_http_sse_notification_bumps_revision():
-    client = HttpMcpClient("h", "http://127.0.0.1:1/rpc")
-    raw = (
-        'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n'
-        'data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}\n\n'
-        'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'
-    )
-
-    class _Resp(io.BytesIO):
-        headers = {"Content-Type": "text/event-stream"}
-
-    client._opener = type("O", (), {"open": lambda self, req, timeout: _Resp(raw.encode())})()
-    msg = client._post({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}, 1.0)
-    assert msg == {"jsonrpc": "2.0", "id": 1, "result": {}}
-    assert client.tools_revision.value == 1

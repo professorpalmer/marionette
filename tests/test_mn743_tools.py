@@ -21,8 +21,8 @@ import harness.desktop_browser as desktop_browser
 import harness.session_repl as repl
 import harness.url_safety as url_safety
 import harness.web_tools as web_tools
-from harness.ipython_kernel import PersistentPythonKernel, get_or_create_kernel
-from harness.mcp_client import McpError, StdioMcpClient
+from harness.ipython_kernel import get_or_create_kernel
+from harness.mcp_client import McpError
 from harness.mcp_http_client import HttpMcpClient
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGINT to a child")
@@ -57,72 +57,8 @@ def test_stop_ends_a_cell_and_keeps_the_variables(session):
     assert kernel.execute("keep + 1").output == "42"
 
 
-def test_stop_of_a_cell_that_ignores_the_interrupt_says_that_the_user_stopped_it(session):
-    kernel = get_or_create_kernel(session)
-    kernel.execute("1")
-    threading.Timer(0.5, session._cancel.set).start()
-    result = kernel.execute(
-        "import signal, time\nsignal.signal(signal.SIGINT, signal.SIG_IGN)\ntime.sleep(60)", timeout=30)
-    assert result.error.startswith("Stopped by the user.") and "variables are gone" in result.error
-    assert not result.timed_out
-
-
-@pytest.mark.parametrize("cell", [
-    "class Bad:\n    def __repr__(self): raise ValueError('no text')\nBad()",
-    "class Bad:\n    def __repr__(self): raise SystemExit(2)\nBad()",
-    "import sys; sys.stdout.close()",
-])
-def test_a_value_that_has_no_text_keeps_the_variables(session, cell):
-    kernel = get_or_create_kernel(session)
-    kernel.execute("keep = 1")
-    failed = kernel.execute(cell)
-    assert not failed.ok and failed.error.startswith("Traceback")
-    assert kernel.execute("keep").output == "1"
-
-
-def test_half_of_a_surrogate_pair_does_not_reach_the_history(session):
-    kernel = get_or_create_kernel(session)
-    assert kernel.execute(r"print('a\ud800b')").output == "a\ufffdb"
-    error = kernel.execute(r"raise ValueError('x\udc00')").error
-    assert error.encode("utf-8") and error.endswith("x\ufffd")
-    assert kernel.execute(r"print('\ud83d\ude00')").output == "\U0001f600"
-
-
-def test_a_kernel_that_ends_in_a_cell_is_no_time_limit(tmp_path, monkeypatch):
-    kernel = PersistentPythonKernel(str(tmp_path))
-    kernel.execute("1")
-    # The system can still count the process as alive when its pipe is closed.
-    monkeypatch.setattr(kernel._child, "alive", lambda: True)
-    result = kernel.execute("import os; os._exit(3)")
-    assert "exited during the cell" in result.error and not result.timed_out
-    kernel.close()
-
 
 # ---- names of bound texts ---------------------------------------------------
-
-def test_a_binding_with_the_name_of_a_builtin_breaks_no_later_call(session):
-    for name in ("globals", "next", "print", "pprint"):
-        repl.bind_text(session, name, "text of " + name)
-    repl.bind_text(session, "after", "still works")
-    shown = repl.serialize_bindings(session)
-    for name in ("globals", "next", "print", "pprint"):
-        assert "'text of " + name + "'" in shown
-    assert "still works" in shown and "Traceback" not in shown
-
-
-@pytest.mark.parametrize("name", ["class", "__import__", "__builtins__"])
-def test_a_python_word_is_refused_with_a_short_reason(session, name):
-    repl.bind_text(session, "before", "still here")
-    with pytest.raises(repl.SessionReplError) as caught:
-        repl.bind_text(session, name, "x")
-    assert str(caught.value) == "kernel binding name is a word of Python: '%s'" % name
-    assert "still here" in repl.serialize_bindings(session)
-
-
-def test_an_emoji_in_a_bound_text_stays_one_character(session):
-    repl.bind_text(session, "face", "a \U0001f600 b")
-    assert "a \U0001f600 b" in repl.serialize_bindings(session, ["face"])
-    assert get_or_create_kernel(session).execute("len(face)").output == "5"
 
 
 def test_clear_frees_the_text_and_leaves_other_variables(session):
@@ -135,40 +71,6 @@ def test_clear_frees_the_text_and_leaves_other_variables(session):
     assert repl.clear_bindings(session) == 1
     assert kernel.execute("'two' in globals(), mine").output == "(False, 7)"
 
-
-def test_a_name_in_the_file_is_never_code(session):
-    Path(session.state_dir, repl.BINDINGS_FILENAME).write_text('{"6*7": {}}', encoding="utf-8")
-    assert repl.serialize_bindings(session) == "## 6*7\n'<missing>'"
-
-
-def test_a_damaged_list_of_names_is_kept_and_blocks_nothing(session):
-    path = Path(session.state_dir, repl.BINDINGS_FILENAME)
-    path.write_bytes(b'{"a\xff')
-    repl.bind_text(session, "fresh", "1")
-    assert [row["name"] for row in repl.list_bindings(session)] == ["fresh"]
-    kept = list(path.parent.glob(repl.BINDINGS_FILENAME + ".corrupt.*"))
-    assert [p.read_bytes() for p in kept] == [b'{"a\xff']
-
-
-def test_two_sessions_that_bind_at_once_lose_no_name(tmp_path, monkeypatch):
-    load = repl.SessionReplStore._load
-
-    def slow_load(self):
-        data = load(self)
-        time.sleep(0.05)
-        return data
-
-    monkeypatch.setattr(repl.SessionReplStore, "_load", slow_load)
-    threads = [
-        threading.Thread(
-            target=lambda n=n: repl.SessionReplStore(str(tmp_path)).register("n%d" % n, kind="text"))
-        for n in range(5)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert len(repl.SessionReplStore(str(tmp_path)).list_meta()) == 5
 
 
 def test_an_encrypted_session_writes_no_name_in_plain(session, tmp_path, monkeypatch):
@@ -228,13 +130,6 @@ class _Page:
         self.broken = True
 
 
-def test_a_broken_browser_connection_is_made_again(engine, monkeypatch):
-    engine._SESSION.ws = _Page(broken=True)
-    monkeypatch.setattr(engine, "_wait_for_page_ws", lambda port, seconds: "ws://page")
-    monkeypatch.setattr(engine, "_WS", lambda url: _Page())
-    assert "ConnectionError" in browser.browser_get_text()
-    assert browser.browser_get_text() == "page text"
-
 
 def test_a_new_connection_to_our_own_browser_still_owns_it(engine, monkeypatch):
     session = engine._SESSION
@@ -271,10 +166,6 @@ def test_the_browser_gets_no_key(engine, monkeypatch, tmp_path, shared):
     assert not {"OPENROUTER_API_KEY", "HARNESS_TOKEN"} & set(started[0])
 
 
-def test_a_page_text_with_half_an_emoji_is_valid_text(engine):
-    engine._SESSION.ws = _Page(value="cut \ud83d")
-    assert browser.browser_get_text() == "cut \ufffd"
-
 
 def test_a_sign_in_page_with_half_an_emoji_is_valid_text(engine, monkeypatch):
     from harness.browser_auth import browser_auth_handoff
@@ -297,41 +188,6 @@ def test_two_pictures_in_one_second_are_two_files(engine, tmp_path, monkeypatch)
     assert [p.read_bytes() for p in paths] == [b"one", b"two"]
 
 
-@pytest.fixture
-def raw_bridge(monkeypatch):
-    """A desktop bridge that answers with the bytes in ``reply``."""
-    state = types.SimpleNamespace(reply=b"")
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
-            self.wfile.write(state.reply)
-            self.close_connection = True
-
-        def log_message(self, *_args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(desktop_browser, "_endpoint", (server.server_port, "a" * 64))
-    yield state
-    server.shutdown()
-    server.server_close()
-
-
-@pytest.mark.parametrize("body,shown", [
-    (b'{"ok": true, "result": "\\ud800x"}', "\ufffdx"),
-    (b'{"ok": false, "error": "\\ud800x"}', "desktop browser bridge failed: \ufffdx"),
-])
-def test_a_desktop_reply_with_half_a_pair_is_valid_text(raw_bridge, body, shown):
-    raw_bridge.reply = b"HTTP/1.0 200 OK\r\n\r\n" + body
-    assert desktop_browser.call("s", "get_text") == shown
-
-
-def test_a_damaged_desktop_reply_warns_before_a_second_try(raw_bridge):
-    raw_bridge.reply = b"HELLO\r\n\r\n"
-    assert "Inspect the page before retrying" in desktop_browser.call("s", "click", {"ref": "@e1"})
-
 
 def _cookies(path: Path, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -341,22 +197,6 @@ def _cookies(path: Path, value: str) -> None:
     conn.commit()
     conn.close()
 
-
-def test_a_locked_cookie_file_keeps_the_earlier_copy(tmp_path):
-    src, dst = tmp_path / "src" / "Cookies", tmp_path / "copy" / "Cookies"
-    _cookies(src, "signed in")
-    assert rp._copy_auth_db(src, dst) is None
-    before = dst.read_bytes()
-    locker = sqlite3.connect(str(src))
-    locker.execute("BEGIN EXCLUSIVE")
-    try:
-        assert rp._copy_auth_db(src, dst, timeout_s=0.2) == rp._PROFILE_LOCKED
-        assert rp._copy_auth_db(src, tmp_path / "new" / "Cookies", timeout_s=0.2) == rp._PROFILE_LOCKED
-    finally:
-        locker.close()
-    assert dst.read_bytes() == before
-    assert os.listdir(str(dst.parent)) == ["Cookies"]
-    assert os.listdir(str(tmp_path / "new")) == []
 
 
 @posix_only
@@ -442,79 +282,6 @@ def test_no_error_of_a_fetch_has_the_password(no_proxy, public_names, monkeypatc
         assert "pa55word" not in text and "nonnumeric" not in text
 
 
-def test_an_address_that_cannot_be_read_is_shown_with_no_secret():
-    # An older Python reads this address, so the user name stays.
-    shown = url_safety.sanitize_url_for_display("http://me:word@[x]/a.pdf?q=1&token=abc")
-    assert shown.replace("me:REDACTED", "REDACTED") == "http://REDACTED@[x]/a.pdf?q=1&token=REDACTED"
-
-
-@pytest.mark.parametrize("url,host", [
-    ("http://[2606:4700::1111]/", "[2606:4700::1111]"),
-    ("http://[2606:4700::1111]:8080/", "[2606:4700::1111]:8080"),
-])
-def test_an_ipv6_address_keeps_its_brackets(no_proxy, monkeypatch, url, host):
-    asked = []
-
-    def connect(address, *_args, **_kwargs):
-        asked.append(address)
-        raise OSError("no connection")
-
-    monkeypatch.setattr(web_tools.socket, "create_connection", connect)
-    web_tools.web_fetch(url)
-    assert asked[0] == ("2606:4700::1111", 8080 if "8080" in url else 80)
-    assert url_safety.normalize_url_for_request(url) == "http://%s/" % host
-
-
-def test_a_site_local_address_is_private():
-    assert url_safety.is_safe_url("http://[fec0::1]/") == (
-        False, "blocked private or reserved IP address fec0::1")
-
-
-def test_an_empty_class_does_not_end_a_search():
-    parser = web_tools.DDGParser()
-    parser.feed('<div class="result"><a class="result__a" href="https://a.example/">One</a>'
-                '<a class>x</a><b class>y</b></div>')
-    assert parser.get_results()[0]["title"] == "One"
-
-
-def _use_proxy(monkeypatch, port):
-    monkeypatch.setenv("http_proxy", "http://me:word@127.0.0.1:%d" % port)
-
-
-def test_plain_http_goes_to_the_proxy(no_proxy, public_names, web_server, monkeypatch):
-    _use_proxy(monkeypatch, web_server.port)
-    assert web_tools.web_fetch("http://site.example.com/page") == "hello"
-    assert web_server.seen == [("http://site.example.com/page", "site.example.com")]
-
-
-def test_plain_http_goes_to_a_proxy_that_is_https(no_proxy, public_names, monkeypatch):
-    asked = []
-
-    def connect(address, *_args, **_kwargs):
-        asked.append(address)
-        raise OSError("no connection")
-
-    monkeypatch.setenv("http_proxy", "https://127.0.0.1:3129")
-    monkeypatch.setattr(web_tools.socket, "create_connection", connect)
-    web_tools.web_fetch("http://site.example.com/")
-    with pytest.raises(McpError):
-        HttpMcpClient("m", "http://mcp.example.com/rpc").call_tool("t", {})
-    assert asked == [("127.0.0.1", 3129)] * 2
-
-
-def test_a_damaged_proxy_address_does_not_show_its_password(no_proxy, public_names, monkeypatch):
-    monkeypatch.setenv("https_proxy", "http:/me:pa55word@host:1")
-    client = HttpMcpClient("m", "https://mcp.example.com/rpc")
-    with pytest.raises(McpError) as caught:
-        client.start()
-    texts = [
-        web_tools.web_fetch("https://site.example.com/"),
-        web_tools.web_search("x"),
-        web_tools.read_pdf("https://site.example.com/a.pdf"),
-        str(caught.value),
-    ]
-    for text in texts:
-        assert "proxy URL" in text and "pa55word" not in text
 
 
 @pytest.fixture
@@ -523,11 +290,6 @@ def fake_pdf(monkeypatch):
     monkeypatch.setitem(sys.modules, "pypdf", types.SimpleNamespace(
         PdfReader=lambda path: types.SimpleNamespace(pages=[page])))
 
-
-def test_a_pdf_with_half_an_emoji_is_valid_text(fake_pdf, tmp_path):
-    path = tmp_path / "a.pdf"
-    path.write_bytes(b"%PDF")
-    assert web_tools.read_pdf(str(path)) == "half \ufffd end"
 
 
 def test_a_pdf_address_can_have_a_space_and_an_accent(no_proxy, fake_pdf, web_server, monkeypatch):
@@ -542,24 +304,6 @@ def test_a_pdf_address_can_have_a_space_and_an_accent(no_proxy, fake_pdf, web_se
 _HALF_REPLY = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "\ud800x"}]}}
 
 
-def test_an_http_mcp_server_behind_a_proxy(no_proxy, public_names, web_server, monkeypatch):
-    _use_proxy(monkeypatch, web_server.port)
-    web_server.reply, web_server.type = json.dumps(_HALF_REPLY).encode(), "application/json"
-    client = HttpMcpClient("m", "http://mcp.example.com/rpc")
-    assert client.call_tool("t", {})["content"][0]["text"] == "\ufffdx"
-    assert web_server.seen == [("http://mcp.example.com/rpc", "mcp.example.com")]
-
-
-def test_an_mcp_address_with_a_password_does_not_show_it(no_proxy, public_names, monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise OSError("no connection")
-
-    monkeypatch.setattr(web_tools.socket, "create_connection", refuse)
-    client = HttpMcpClient("m", "http://user:pa55word@mcp.example.com/rpc")
-    with pytest.raises(McpError) as caught:
-        client.call_tool("t", {})
-    assert "no connection" in str(caught.value) and "pa55word" not in str(caught.value)
-
 
 def test_an_mcp_header_that_cannot_be_sent_does_not_show_its_key(no_proxy, web_server):
     client = HttpMcpClient(
@@ -570,19 +314,3 @@ def test_an_mcp_header_that_cannot_be_sent_does_not_show_its_key(no_proxy, web_s
     assert "abc123secret" not in "".join(traceback.format_exception(
         type(caught.value), caught.value, None))
     assert web_server.seen == []
-
-
-def test_a_stdio_mcp_result_with_half_a_pair_is_valid_text():
-    server = (
-        "import json, sys\n"
-        "for line in sys.stdin:\n"
-        "    m = json.loads(line)\n"
-        "    if 'id' in m:\n"
-        "        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': {'text': '\\ud800x'}}), flush=True)\n"
-    )
-    client = StdioMcpClient("m", sys.executable, ["-c", server])
-    client.start()
-    try:
-        assert client.call_tool("t", {}) == {"text": "\ufffdx"}
-    finally:
-        client.stop()

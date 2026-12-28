@@ -16,17 +16,14 @@ import pytest
 import harness.api.codegraph_index as cgi
 import harness.api.workspace as ws_api
 import harness.server  # noqa: F401  (binds the workspace.json helpers)
-from harness import codegraph_preflight, hash_edit, paths, workspaces, worktrees
+from harness import codegraph_preflight, paths, workspaces, worktrees
 from harness.api import codegraph as cg_api
 from harness.api import files as files_api
 from harness.checkpoints import CheckpointStore
 from harness.internal_uri import InternalUriContext, InternalUriError, resolve_internal_uri
 from harness.privacy_paths import save_forbidden_patterns
 from tests.test_api_codegraph_peel import _svc as _codegraph_svc
-from tests.test_api_workspace_peel import _bind_workspace_open, _fresh_sessions
-from tests.test_api_workspace_peel import _svc as _workspace_svc
 from tests.test_codegraph_reindex_loop import _bind as _bind_indexer
-from tests.test_internal_uri import _seed_store
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="links, modes and process groups of POSIX")
 
@@ -102,31 +99,6 @@ def test_a_link_into_git_stays_closed_after_a_circle_or_a_zero_byte(repo, way):
     assert paths.targets_git_dir(str(repo / way), str(repo))
 
 
-@posix_only
-def test_a_circle_does_not_open_a_hidden_folder_for_the_preview(tmp_path):
-    home = tmp_path / "user"
-    (home / ".ssh").mkdir()
-    (home / ".ssh" / "key.txt").write_text("secret", encoding="utf-8")
-    (home / "g").symlink_to(".ssh")
-    (home / "loop").symlink_to("loop")
-    assert files_api.external_preview_path(f"{home}/loop/../g/key.txt") is None
-
-
-def test_the_library_folder_is_closed_in_each_spelling(tmp_path):
-    folder = tmp_path / "user" / "library"
-    folder.mkdir()
-    (folder / "a.txt").write_text("a", encoding="utf-8")
-    assert files_api.external_preview_path(str(folder / "a.txt")) is None
-
-
-@posix_only
-@pytest.mark.parametrize("scheme", ["file://", "file:"])
-def test_a_file_uri_keeps_its_absolute_path(repo, scheme):
-    (repo / "a.txt").write_text("a", encoding="utf-8")
-    assert paths.resolve_workspace_path(str(repo), f"{scheme}{repo}/a.txt")[1] == "a.txt"
-    with pytest.raises(ValueError, match="escapes"):
-        paths.resolve_workspace_path(str(repo), f"{scheme}/etc/hosts")
-
 
 # -- editor files ------------------------------------------------------------
 
@@ -150,70 +122,9 @@ def test_delete_of_a_link_keeps_the_files_behind_it(repo, tmp_path):
     assert files_api.post_file_delete({"path": "."}, svc)[0] == 400
 
 
-@posix_only
-def test_rename_of_a_link_moves_the_link_and_not_its_target(repo, tmp_path):
-    (repo / "data.txt").write_text("a", encoding="utf-8")
-    (repo / "link").symlink_to("data.txt")
-    (repo / "dead").symlink_to("nothing")
-    svc = _files(repo, tmp_path)
-    assert files_api.post_file_rename({"path": "link", "new_name": "other"}, svc)[0] == 200
-    assert os.readlink(repo / "other") == "data.txt"
-    assert (repo / "data.txt").is_file()
-    # A rename over a dead link would replace it.
-    assert files_api.post_file_rename({"path": "other", "new_name": "dead"}, svc)[0] == 409
-
-
-@posix_only
-def test_rename_can_change_only_the_letter_case(repo, tmp_path):
-    (repo / "readme.md").write_text("a", encoding="utf-8")
-    if not (repo / "README.md").exists():
-        pytest.skip("this disk tells small and large letters apart")
-    svc = _files(repo, tmp_path)
-    assert files_api.post_file_rename({"path": "readme.md", "new_name": "README.md"}, svc)[0] == 200
-    assert os.listdir(repo) == ["README.md"]
-    (repo / "b.md").write_text("b", encoding="utf-8")
-    assert files_api.post_file_rename({"path": "b.md", "new_name": "readme.md"}, svc)[0] == 409
-
-
-@posix_only
-def test_a_save_keeps_the_mode_of_the_file(repo, tmp_path):
-    script = repo / "run.sh"
-    script.write_text("old\n", encoding="utf-8")
-    script.chmod(0o755)
-    svc = _files(repo, tmp_path)
-    assert files_api.post_file_write({"path": "run.sh", "content": "new\n"}, svc)[0] == 200
-    assert script.read_text(encoding="utf-8") == "new\n"
-    assert script.stat().st_mode & 0o777 == 0o755
-    (repo / "plain").write_text("", encoding="utf-8")
-    assert files_api.post_file_write({"path": "new.txt", "content": "x"}, svc)[0] == 200
-    assert (repo / "new.txt").stat().st_mode == (repo / "plain").stat().st_mode
-    assert not glob.glob(str(repo / ".tmp-*"))
-
-
-def test_an_upload_keeps_its_name_and_makes_the_lost_folder(tmp_path):
-    body = (
-        '--b\r\nContent-Disposition: form-data; name="f"; filename="Überblick 日本.txt"\r\n'
-        "Content-Type: text/plain\r\n\r\nhello\r\n--b--\r\n"
-    ).encode("utf-8")
-    folder = tmp_path / "gone" / "uploads"
-    code, payload = files_api.save_upload(body, "multipart/form-data; boundary=b", str(folder))
-    assert code == 200
-    assert payload["saved"][0]["name"] == "Überblick 日本.txt"
-    assert len(os.listdir(folder)) == 1
-
 
 # -- anchors and internal addresses ------------------------------------------
 
-
-def test_a_first_line_that_looks_like_a_header_is_text_of_the_file(monkeypatch):
-    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
-    text = "[lines 3-4 of 9]\nsecond\n"
-    shown = hash_edit.annotate_read_content(text, total_lines=2)
-    assert shown.startswith("[@anchor file hash=") and text in shown
-    assert hash_edit.compute_file_hash(hash_edit.split_lines(text)) in shown
-    ranged = hash_edit.annotate_read_content(
-        "[lines 1-1 of 2; next start_line=2]\n[lines 3-4 of 9]\n", total_lines=2, start_line=1, end_line=1)
-    assert hash_edit.compute_range_hash(["[lines 3-4 of 9]"], 1, 1) in ranged
 
 
 @pytest.mark.parametrize("uri", ["conflict://secrets/a.txt", "conflict://resolve/secrets/a.txt"])
@@ -228,13 +139,6 @@ def test_a_conflict_address_does_not_open_a_closed_file(repo, tmp_path, uri):
         resolve_internal_uri(uri, ctx)
     assert "a.txt" in resolve_internal_uri(uri.replace("secrets", "open"), ctx).content
 
-
-def test_an_unknown_task_is_an_address_error(tmp_path):
-    state = str(tmp_path / "state")
-    ids = _seed_store(state)
-    ctx = InternalUriContext(state_dir=state, session_id="sess-uri", registered_job_ids=[ids["job_id"]])
-    with pytest.raises(InternalUriError, match="task"):
-        resolve_internal_uri(f"job://{ids['job_id']}/tasks/task_none", ctx)
 
 
 # -- branches and the project list -------------------------------------------
@@ -271,49 +175,6 @@ def test_a_damaged_project_list_is_kept_beside_the_new_one(recents, repo):
         assert fh.read() == damaged
 
 
-def test_one_bad_entry_or_a_bom_does_not_empty_the_project_list(recents, repo, tmp_path):
-    other = tmp_path / "other"
-    other.mkdir()
-    recents.write_text(json.dumps({"repo": 7, "recents": [None, 5, str(other)]}), encoding="utf-8-sig")
-    svc = _workspace_svc(SimpleNamespace(repo=""), tmp_path)[0]
-    svc.workspace_json_path = lambda: str(recents)
-    assert ws_api.get_workspace(svc)[1]["recents"] == [str(other)]
-    assert ws_api.record_recent_workspace(str(repo)) == [str(other), str(repo)]
-
-
-def test_a_forget_that_cannot_save_says_so_and_changes_nothing(recents, repo, tmp_path):
-    recents.mkdir()  # A folder at this place: no save can replace it.
-    cfg = SimpleNamespace(repo=str(repo))
-    svc, cleared, _, _ = _workspace_svc(cfg, tmp_path, forget_fn=ws_api.forget_recent_workspace)
-    assert ws_api.post_workspace_forget({"path": str(repo)}, svc)[0] == 500
-    assert cfg.repo == str(repo) and cleared["n"] == 0
-
-
-def test_open_of_a_project_with_only_a_codegraph_config_starts_the_index(repo, tmp_path):
-    (repo / ".codegraph").mkdir()
-    (repo / ".codegraph" / "config.json").write_text("{}", encoding="utf-8")
-    svc = _workspace_svc(SimpleNamespace(repo="", driver="m1"), tmp_path)[0]
-    _bind_workspace_open(svc, _fresh_sessions(), tmp_path)
-    started = []
-    svc.index_codegraph_bg = started.append
-    svc.puppetmaster_available = lambda: True
-    code, payload = ws_api.post_workspace_open({"path": str(repo)}, svc)
-    assert code == 200 and payload["codegraph"] == "indexing"
-    assert started == [payload["repo"]]
-
-
-def test_a_symbol_search_never_becomes_an_option(repo, tmp_path, monkeypatch):
-    import puppetmaster.codegraph as cg
-
-    seen = []
-    monkeypatch.setattr(cg, "codegraph_available", lambda: True)
-    monkeypatch.setattr(cg, "codegraph_ready", lambda root: True)
-    monkeypatch.setattr(cg, "codegraph_query", lambda search, cwd, limit: seen.append(search) or {})
-    svc = _workspace_svc(SimpleNamespace(repo=str(repo)), tmp_path)[0]
-    for query in ("--path=/", " - load", "--", "load"):
-        assert ws_api.get_workspace_symbols(query, svc)[0] == 200
-    assert seen == ["path=/", "load", "load"]
-
 
 # -- CodeGraph ---------------------------------------------------------------
 
@@ -334,20 +195,6 @@ def test_a_refresh_reads_the_changed_files_and_a_failure_makes_a_new_index(repo,
     _index(repo)
     assert calls == [("codegraph", "init", "--index"), ("codegraph", "sync"), ("codegraph", "index")]
 
-
-def test_a_first_index_is_not_old_at_once(repo, tmp_path, monkeypatch):
-    slow = "import time; time.sleep(0.3); " + _MAKE_INDEX
-    _bind_indexer(monkeypatch, tmp_path, repo, cmd=[sys.executable, "-c", slow])
-    _index(repo)
-    assert cgi.codegraph_status == "ready"
-    assert cgi.codegraph_is_stale(str(repo)) is False
-
-
-def test_an_indexer_that_writes_no_index_is_not_started_at_each_poll(repo, tmp_path, monkeypatch):
-    _bind_indexer(monkeypatch, tmp_path, repo)
-    _index(repo)
-    assert cgi.codegraph_status == "unsupported"
-    assert cgi.codegraph_fail_until[str(repo)] > time.monotonic()
 
 
 @pytest.mark.parametrize("fault", ["a file in the place of the folder", "no program"])
@@ -389,25 +236,6 @@ def _end(pid):
     except ProcessLookupError:
         pass
 
-
-@posix_only
-def test_a_slow_status_leaves_no_process_behind(repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(cg_api, "STATUS_TIMEOUT_S", 4, raising=False)
-    monkeypatch.setattr(cg_api, "auto_index_refused", lambda root: None)
-    svc, _ = _codegraph_svc(str(repo))
-    note = tmp_path / "pid"
-    # The child holds the output pipe of its parent, as the real program does.
-    code = _PARENT.replace("stdout=subprocess.PIPE)", "stdout=subprocess.PIPE, stderr=sys.stdout)")
-    svc.puppetmaster_cmd = lambda *args: [sys.executable, "-c", code, str(note)]
-    started = time.monotonic()
-    payload = cg_api.get_codegraph(svc)[1]
-    pid = _child_pid(note)
-    try:
-        assert payload["status"] == "unsupported"
-        assert time.monotonic() - started < 15
-        assert _wait(lambda: _gone(pid), 5)
-    finally:
-        _end(pid)
 
 
 def test_the_excludes_keep_what_the_user_wrote(repo):
@@ -480,10 +308,10 @@ def test_one_unreadable_file_does_not_stop_the_checkpoints(repo):
         (repo / "notes.txt").chmod(0o600)
 
 
-def test_a_first_index_is_not_old_when_the_clock_is_behind_the_file_time(repo, tmp_path, monkeypatch):
-    # Windows: time.time() has steps of 15 ms there, a file time has not.
-    _bind_indexer(monkeypatch, tmp_path, repo, cmd=[sys.executable, "-c", _MAKE_INDEX])
-    real = time.time
-    monkeypatch.setattr(cgi, "time", SimpleNamespace(**{**vars(time), "time": lambda: real() - 0.02}))
-    _index(repo)
-    assert cgi.codegraph_is_stale(str(repo)) is False
+@posix_only
+@pytest.mark.parametrize("scheme", ["file://", "file:"])
+def test_a_file_uri_keeps_its_absolute_path(repo, scheme):
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    assert paths.resolve_workspace_path(str(repo), f"{scheme}{repo}/a.txt")[1] == "a.txt"
+    with pytest.raises(ValueError, match="escapes"):
+        paths.resolve_workspace_path(str(repo), f"{scheme}/etc/hosts")

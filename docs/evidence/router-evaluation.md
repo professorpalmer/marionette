@@ -92,7 +92,8 @@ all-attempt totals. Until that evidence exists, verdicts remain INCONCLUSIVE.
 Even descriptive success differences in these six tasks are not a statistical
 quality-improvement claim.
 
-`tests/test_router_evaluation.py` creates actual temporary public PM SQLite jobs,
+`tests/test_router_evaluation.py` (in the git history up to v0.9.774) creates actual
+temporary public PM SQLite jobs,
 tasks and artifacts and round-trips their receipts through the ingestion CLI.
 It also calls PM's receipt builder with a supplied empty registry, so no provider,
 credential, network request or worker is needed. Fixture outcomes validate the

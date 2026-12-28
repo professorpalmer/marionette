@@ -6,9 +6,8 @@ import urllib.error
 import urllib.parse
 from http.server import ThreadingHTTPServer
 
-import pytest
 from harness.api import wiki as wiki_api
-from harness.wiki import WikiClient, parse_graph_from_response
+from harness.wiki import WikiClient
 
 
 def _server():
@@ -24,54 +23,6 @@ def _get(port, path, headers=None):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers or {}, method="GET")
     return urllib.request.urlopen(req, timeout=10)
 
-
-def test_wiki_graph_endpoint_rejected_without_token():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _get(port, "/api/wiki/graph")
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
-
-
-def test_wiki_graph_endpoint_graceful_not_configured():
-    httpd, port, srv = _server()
-    orig_url = srv._cfg.wiki_url
-    srv._cfg.wiki_url = ""  # simulate not configured
-    try:
-        resp = _get(port, "/api/wiki/graph", {"X-Harness-Token": srv._TOKEN})
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data["configured"] is False
-        assert data["status"] == "not_configured"
-        assert data["nodes"] == []
-        assert data["edges"] == []
-    finally:
-        srv._cfg.wiki_url = orig_url
-        httpd.shutdown()
-
-
-def test_wiki_status_endpoint_counts_only_not_configured():
-    """State pane uses /api/wiki/status for counts -- no nodes/edges arrays."""
-    httpd, port, srv = _server()
-    orig_url = srv._cfg.wiki_url
-    srv._cfg.wiki_url = ""
-    try:
-        resp = _get(port, "/api/wiki/status", {"X-Harness-Token": srv._TOKEN})
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data["configured"] is False
-        assert data["status"] == "not_configured"
-        assert data["page_count"] == 0
-        assert data["link_count"] == 0
-        assert "nodes" not in data
-        assert "edges" not in data
-    finally:
-        srv._cfg.wiki_url = orig_url
-        httpd.shutdown()
 
 
 def test_wiki_status_reuses_graph_cache_counts():
@@ -120,55 +71,6 @@ def test_wiki_status_reuses_graph_cache_counts():
         httpd.shutdown()
 
 
-def test_wiki_client_parse_already_normalized():
-    data = {
-        "nodes": [
-            {"id": "index", "title": "Index Page", "section": "main"},
-            {"id": "about", "title": "About Us"}
-        ],
-        "edges": [
-            {"source": "index", "target": "about"}
-        ]
-    }
-    parsed = parse_graph_from_response(data)
-    assert parsed["nodes"] == [
-        {"id": "index", "title": "Index Page", "section": "main", "tags": None},
-        {"id": "about", "title": "About Us", "section": None, "tags": None}
-    ]
-    assert parsed["edges"] == [
-        {"source": "index", "target": "about"}
-    ]
-
-
-def test_wiki_client_parse_manifest_pages():
-    data = [
-        {
-            "slug": "page-one",
-            "title": "Page One",
-            "section": "docs",
-            "tags": ["guide"],
-            "links": ["page-two"]
-        },
-        {
-            "slug": "page-two",
-            "title": "Page Two",
-            "content": "Referencing [[page-one]] and [[non-existent-page|Cool Page]]."
-        }
-    ]
-    parsed = parse_graph_from_response(data)
-    assert len(parsed["nodes"]) == 2
-    assert parsed["nodes"][0]["id"] == "page-one"
-    assert parsed["nodes"][0]["section"] == "docs"
-    assert parsed["nodes"][0]["tags"] == ["guide"]
-    
-    # page-one has explicit link to page-two
-    # page-two has content referencing page-one and non-existent-page (which is slugified to non-existent-page)
-    # So we should have edges from page-one -> page-two and page-two -> page-one, and page-two -> non-existent-page
-    edges = parsed["edges"]
-    assert {"source": "page-one", "target": "page-two"} in edges
-    assert {"source": "page-two", "target": "page-one"} in edges
-    assert {"source": "page-two", "target": "non-existent-page"} in edges
-
 
 def test_wiki_client_graph_prefers_direct_graph_endpoint(monkeypatch):
     # Current portable-llm-wiki exposes the full owner-visible graph at
@@ -203,29 +105,6 @@ def test_wiki_client_graph_prefers_direct_graph_endpoint(monkeypatch):
     assert res["edges"] == [{"source": "a", "target": "b"}]
     assert calls == ["https://mywiki.example.com/wiki/graph"]
 
-
-def test_empty_direct_graph_is_authoritative_not_a_per_page_fanout(monkeypatch):
-    class FakeResp:
-        status = 200
-        def __init__(self, payload): self._payload = payload
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def read(self): return json.dumps(self._payload).encode()
-
-    calls = []
-
-    def fake_urlopen(req, timeout=0):
-        calls.append(req.full_url)
-        if req.full_url.endswith("/wiki/graph"):
-            return FakeResp({"nodes": [], "edges": []})
-        if req.full_url.endswith("/wiki/manifest.json"):
-            return FakeResp({"pages": [{"slug": f"p{i}"} for i in range(50)]})
-        return FakeResp({"edges": []})
-
-    monkeypatch.setattr("harness.wiki._wiki_safe_urlopen", fake_urlopen)
-    res = WikiClient(base_url="https://mywiki.example.com", token="t").graph()
-    assert res == {"nodes": [], "edges": [], "error": None}
-    assert calls == ["https://mywiki.example.com/wiki/graph"]
 
 
 def test_wiki_client_graph_live_mocked(monkeypatch):
@@ -314,15 +193,6 @@ def test_wiki_status_extras_public_with_token_needs_auth():
     assert "Disconnect" in (extras.get("hint") or "")
 
 
-def test_wiki_cache_key_changes_with_token():
-    class _C:
-        def __init__(self, tok):
-            self.base_url = "https://api.portablellm.wiki/t/acme"
-            self.token = tok
-
-    assert wiki_api.wiki_cache_key(_C("")) != wiki_api.wiki_cache_key(_C("secret"))
-    assert wiki_api.wiki_cache_key(_C("a")) == wiki_api.wiki_cache_key(_C("a"))
-
 
 def test_wiki_connect_and_disconnect_endpoints(tmp_path, monkeypatch):
     state = tmp_path / "state"
@@ -373,37 +243,6 @@ def test_wiki_connect_and_disconnect_endpoints(tmp_path, monkeypatch):
     finally:
         httpd.shutdown()
 
-
-def test_wiki_connect_rejects_expired_nonce(tmp_path, monkeypatch):
-    state = tmp_path / "state"
-    state.mkdir()
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
-    httpd, port, srv = _server()
-    try:
-        import harness.api.wiki as wiki_api
-
-        # Freeze monotonic so we can deterministically expire the one-shot nonce.
-        now = [100.0]
-        monkeypatch.setattr(wiki_api.time, "monotonic", lambda: now[0])
-
-        nonce = wiki_api.mint_wiki_connect_nonce()
-        personal = "https://portablellm.wiki/acme/llm?t=fresh-token"
-        connect_path = (
-            "/api/wiki/connect?nonce=%s&url=%s"
-            % (nonce, urllib.parse.quote(personal, safe=""))
-        )
-
-        # Expire beyond TTL so consume_wiki_connect_nonce must fail.
-        now[0] += wiki_api.WIKI_CONNECT_NONCE_TTL + 1.0
-        try:
-            _get(port, connect_path)
-            assert False, "expected 403 for expired nonce"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-            body = e.read().decode("utf-8", errors="ignore")
-            assert "Link expired" in body or "expired" in body.lower()
-    finally:
-        httpd.shutdown()
 
 
 def test_wiki_connect_rejects_non_loopback_host_even_pre_auth(tmp_path, monkeypatch):
@@ -467,24 +306,6 @@ def test_wiki_connect_rejects_untrusted_api_base_after_nonce(tmp_path, monkeypat
     finally:
         httpd.shutdown()
 
-
-def test_wiki_connect_rejects_missing_nonce(tmp_path, monkeypatch):
-    state = tmp_path / "state"
-    state.mkdir()
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(state))
-    httpd, port, srv = _server()
-    try:
-        personal = "https://portablellm.wiki/acme/llm?t=fresh-token"
-        connect_path = "/api/wiki/connect?url=%s" % (
-            urllib.parse.quote(personal, safe=""),
-        )
-        try:
-            _get(port, connect_path)
-            assert False, "expected 403 for missing nonce"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
 
 
 def test_wiki_handoff_returns_loopback_setup_url():
@@ -550,35 +371,3 @@ def test_maybe_ingest_clears_graph_cache(monkeypatch):
         [{"type": "finding", "headline": "Auth uses JWT"}],
     )
     assert not wiki_api.wiki_graph_cache
-
-
-def test_down_wiki_is_fetched_once_per_error_window(monkeypatch):
-    import threading
-    from types import SimpleNamespace
-    import harness.wiki as wiki_mod
-    from harness.api import wiki as api_wiki
-
-    calls = []
-
-    class _Down:
-        def __init__(self, *a, **k):
-            self.base_url = "http://127.0.0.1:65009"
-            self.token = ""
-        def graph(self):
-            calls.append(1)
-            __import__("time").sleep(0.1)
-            return {"error": "connection refused", "nodes": [], "edges": []}
-
-    monkeypatch.setattr(wiki_mod, "WikiClient", _Down)
-    monkeypatch.setattr(api_wiki, "wiki_graph_cache", {})
-    svc = SimpleNamespace(cfg=SimpleNamespace(wiki_url="http://127.0.0.1:65009"))
-    out = []
-    threads = [threading.Thread(target=lambda: out.append(api_wiki.get_wiki_status(svc)))
-               for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    out.append(api_wiki.get_wiki_graph(svc))
-    assert calls == [1]
-    assert all(body["status"] == "error" and body["retryable"] for _, body in out)

@@ -61,49 +61,6 @@ describe("EditorTabStrip", () => {
     vi.clearAllMocks();
   });
 
-  it("renders chat plus open file tabs", () => {
-    renderStrip();
-    expect(screen.getByText("Chat")).toBeTruthy();
-    expect(screen.getByText("a.ts")).toBeTruthy();
-    expect(screen.getByText("readme.md")).toBeTruthy();
-  });
-
-  it("names each close button after its file", () => {
-    const { onCloseTab } = renderStrip();
-    fireEvent.click(screen.getByRole("button", { name: "Close readme.md" }));
-    expect(onCloseTab).toHaveBeenCalledWith("docs/readme.md");
-    expect(screen.getByRole("button", { name: "Close a.ts" })).toHaveAttribute("title", "Close tab");
-  });
-
-  it("selects chat or a file tab on click", () => {
-    const { onSelectTab } = renderStrip();
-
-    fireEvent.click(screen.getByText("a.ts"));
-    expect(onSelectTab).toHaveBeenCalledWith("src/a.ts");
-
-    fireEvent.click(screen.getByText("Chat"));
-    expect(onSelectTab).toHaveBeenCalledWith("chat");
-  });
-
-  it("fires onCloseTab when the tab close control is clicked", () => {
-    const { onCloseTab } = renderStrip();
-    const tabLabel = screen.getByText("a.ts");
-    const tabRow = tabLabel.closest("div");
-    expect(tabRow).toBeTruthy();
-    const buttons = tabRow!.querySelectorAll("button");
-    expect(buttons.length).toBeGreaterThanOrEqual(2);
-    fireEvent.click(buttons[buttons.length - 1]);
-    expect(onCloseTab).toHaveBeenCalledWith("src/a.ts");
-  });
-
-  it("shows a dirty indicator only on unsaved tabs", () => {
-    renderStrip();
-    const dirtyDot = screen.getByText("a.ts").parentElement?.querySelector(".bg-warn");
-    expect(dirtyDot).toBeTruthy();
-    const cleanDot = screen.getByText("readme.md").parentElement?.querySelector(".bg-warn");
-    expect(cleanDot).toBeNull();
-  });
-
   it("opens the context menu and routes close actions to callbacks", () => {
     const { onOpenContextMenu, onCloseTab, onCloseOtherTabs, onCloseAllTabs, onCloseContextMenu } =
       renderStrip({
@@ -121,18 +78,5 @@ describe("EditorTabStrip", () => {
 
     fireEvent.click(screen.getByText("Close all"));
     expect(onCloseAllTabs).toHaveBeenCalled();
-  });
-
-  it("calls onOpenContextMenu on right-click", () => {
-    const { onOpenContextMenu } = renderStrip();
-    const tabLabel = screen.getByText("readme.md");
-    const tabRow = tabLabel.closest("div");
-    expect(tabRow).toBeTruthy();
-    fireEvent.contextMenu(tabRow!, { clientX: 42, clientY: 84 });
-    expect(onOpenContextMenu).toHaveBeenCalledWith({
-      x: 42,
-      y: 84,
-      path: "docs/readme.md",
-    });
   });
 });

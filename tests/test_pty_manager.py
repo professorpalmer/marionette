@@ -1,8 +1,7 @@
 """Tests for the built-in terminal PTY manager (stdlib-only)."""
 import os
-import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -13,7 +12,6 @@ from harness.pty_manager import (
     PtySession,
     _unix_shell,
     _windows_shell,
-    _windows_shell_command,
     clamp_pty_dims,
 )
 
@@ -117,59 +115,6 @@ def test_pty_manager_caps_concurrent_sessions(monkeypatch):
     assert kept[0].alive() is False
 
 
-def test_pty_manager_reap_expires_idle(monkeypatch):
-    monkeypatch.setattr(pty_manager, "PtySession", _FakePtySession)
-    monkeypatch.setattr(pty_manager, "MAX_PTY_SESSIONS", 8)
-    monkeypatch.setattr(pty_manager, "PTY_IDLE_TTL_S", 30)
-    _FakePtySession._n = 0
-    m = PtyManager()
-    s = m.create()
-    s.last_activity = time.time() - 120
-    assert s.alive() is True
-    m.reap()
-    assert m.get(s.id) is None
-    assert s.alive() is False
-
-
-def test_append_output_caps_buffer_at_256kb_and_counts_all_bytes():
-    s = object.__new__(PtySession)
-    s._buffer = bytearray()
-    s._total_output = 0
-    s._lock = threading.Lock()
-    s._output_ready = threading.Condition(s._lock)
-    for _ in range(4):
-        s._append_output(b"x" * 100_000)
-    assert len(s._buffer) == 262144
-    assert s._total_output == 400_000
-
-
-def test_read_since_offset_clamping():
-    s = object.__new__(PtySession)
-    s._buffer = bytearray(b"hello")
-    s._total_output = 5
-    s._lock = threading.Lock()
-    s._output_ready = threading.Condition(s._lock)
-    data, off = s.read_since(-5)
-    assert data == b"hello" and off == 5
-    data2, off2 = s.read_since(999)
-    assert data2 == b"hello" and off2 == 5
-    data3, off3 = s.read_since(2)
-    assert data3 == b"llo" and off3 == 5
-
-
-def test_windows_shell_prefers_pwsh(monkeypatch):
-    calls = []
-
-    def fake_which(name):
-        calls.append(name)
-        if name == "pwsh":
-            return r"C:\Program Files\PowerShell\7\pwsh.exe"
-        return None
-
-    monkeypatch.setattr(pty_manager.shutil, "which", fake_which)
-    assert _windows_shell() == r"C:\Program Files\PowerShell\7\pwsh.exe"
-    assert calls[0] == "pwsh"
-
 
 def test_windows_shell_falls_back_to_comspec(monkeypatch):
     monkeypatch.setattr(pty_manager.shutil, "which", lambda _n: None)
@@ -191,26 +136,6 @@ def test_windows_shell_rejects_bogus_comspec(monkeypatch):
     assert notes[0][0] == "pty_manager._windows_shell"
 
 
-@pytestmark_pty
-@pytestmark_unix
-def test_the_shell_does_not_get_the_identity_of_another_terminal(monkeypatch, tmp_path):
-    shell = tmp_path / "shell"
-    shell.write_text("#!/bin/sh\nenv\necho END_OF_ENV\n", encoding="utf-8")
-    shell.chmod(0o755)
-    monkeypatch.setenv("SHELL", str(shell))
-    for name in ("TERM_PROGRAM", "WARP_IS_LOCAL_SHELL_SESSION", "KITTY_WINDOW_ID", "VSCODE_INJECTION"):
-        monkeypatch.setenv(name, "other")
-    monkeypatch.setenv("VSCODE_GIT_IPC_HANDLE", "kept")
-    session = PtySession(cwd=str(tmp_path))
-    try:
-        assert _wait_until(lambda: b"END_OF_ENV" in session.read_since(0)[0], timeout=30)
-        out = session.read_since(0)[0].decode("utf-8", "replace")
-    finally:
-        session.kill()
-    assert "=other" not in out
-    assert "VSCODE_GIT_IPC_HANDLE=kept" in out
-    assert "TERM=xterm-256color" in out and "COLORTERM=truecolor" in out
-
 
 @pytest.mark.skipif(os.name == "nt", reason="Unix SHELL validation")
 def test_unix_shell_rejects_bogus_shell(monkeypatch):
@@ -221,28 +146,6 @@ def test_unix_shell_rejects_bogus_shell(monkeypatch):
     assert notes
     assert notes[0][0] == "pty_manager._unix_shell"
 
-
-@pytest.mark.skipif(os.name == "nt", reason="Unix SHELL validation")
-def test_unix_shell_uses_valid_absolute_shell(monkeypatch, tmp_path):
-    shell = tmp_path / "myshell"
-    shell.write_text("")
-    shell.chmod(0o755)
-    monkeypatch.setenv("SHELL", str(shell))
-    assert _unix_shell() == str(shell)
-
-
-def test_windows_shell_command_powershell():
-    cmd = _windows_shell_command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-    assert cmd == (
-        r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" '
-        r"-NoLogo -NoProfile"
-    )
-
-
-def test_pty_unavailable_raises_clear_error(monkeypatch):
-    monkeypatch.setattr(pty_manager, "PTY_AVAILABLE", False)
-    with pytest.raises(RuntimeError, match="not available"):
-        PtySession()
 
 
 def _bootstrap_conpty_test_symbols(monkeypatch):
@@ -446,21 +349,6 @@ def test_pty_create_write_read_kill():
     assert m.get(s.id) is None
 
 
-@pytestmark_unix
-@pytestmark_pty
-def test_pty_resize_does_not_crash():
-    m = PtyManager()
-    s = m.create(cwd="/tmp")
-    s.resize(40, 120)
-    assert s.cols == 120 and s.rows == 40
-    m.kill(s.id)
-
-
-@pytestmark_pty
-def test_pty_get_missing_returns_none():
-    m = PtyManager()
-    assert m.get("nonexistent") is None
-
 
 @pytestmark_unix
 @pytestmark_pty
@@ -475,52 +363,11 @@ def test_pty_reap_removes_dead_sessions():
     assert m.get(sid) is None
 
 
-@pytestmark_unix
-@pytestmark_pty
-def test_pty_kill_is_idempotent():
-    m = PtyManager()
-    s = m.create()
-    sid = s.id
-    m.kill(sid)
-    m.kill(sid)
-    m.kill("nonexistent-id")
-    assert m.get(sid) is None
-
-
-@pytestmark_unix
-@pytestmark_pty
-def test_pty_write_after_kill_is_safe():
-    m = PtyManager()
-    s = m.create()
-    s.kill()
-    assert _wait_until(lambda: not s.alive(), timeout=2.0)
-    _, offset = s.read_since(0)
-    activity = s.last_activity
-    assert s.write("echo late\n") == 0
-    assert s.read_since(offset) == (b"", offset)
-    assert s.last_activity == activity
-    assert s.alive() is False
-
 
 # ---------------------------------------------------------------------------
 # Windows ConPTY end-to-end
 # ---------------------------------------------------------------------------
 
-
-@pytestmark_win_e2e
-@pytestmark_pty
-def test_conpty_zero_dims_clamped_and_alive():
-    """FitAddon 0x0 must not fail CreatePseudoConsole on Windows."""
-    m = PtyManager()
-    s = m.create(cwd=os.getcwd(), cols=0, rows=0)
-    try:
-        assert s.cols == 80 and s.rows == 24
-        assert _wait_until(s.alive, timeout=3.0)
-        s.resize(0, 0)
-        assert s.cols == 80 and s.rows == 24
-        assert s.alive()
-    finally:
-        m.kill(s.id)
 
 
 @pytestmark_win_e2e

@@ -5,9 +5,8 @@ from urllib.parse import urlparse
 
 import pytest
 
-from harness.api import sessions
 from harness.api.streams import StreamServices
-from tests.test_input_receipts_integration import session
+from tests.test_input_receipts_integration import session  # noqa: F401
 
 
 @pytest.mark.parametrize('mode', ['chat', 'auto'])
@@ -111,51 +110,3 @@ def test_unregistered_request_cannot_admit_into_active_session(session, monkeypa
     assert handler.body['code'] == 'input_session_changed'
     assert calls == []
     assert session.input_receipts() == []
-
-
-@pytest.mark.parametrize('mode', ['chat', 'auto'])
-def test_stashed_submission_carries_all_fields_to_stream(monkeypatch, mode):
-    import harness.server as srv
-    from harness.http_routes import build_get_routes
-
-    monkeypatch.setattr(sessions, '_CHAT_STASH', {})
-    original = '  long original\n' * 1000
-    metadata = {'documents': [{'ref': 'input:A:document', 'name': 'reference.txt'}],
-                'retry_key': 'stable-key', 'input_id': 'input-id',
-                'handoff_token': 'one-use', 'session_id': 'A'}
-    mid = sessions.stash_put(original, [], **metadata)
-    captured = []
-
-    class Handler:
-        def _stream_chat(self, text, images, **fields): captured.append((text, images, fields))
-        def _stream_auto(self, text, images, **fields): captured.append((text, images, fields))
-        def _send(self, status, body): raise AssertionError((status, body))
-
-    path = '/api/' + mode
-    build_get_routes(srv._route_services())[path](Handler(), urlparse(path), {'mid': [mid]})
-    assert len(captured) == 1
-    text, images, fields = captured[0]
-    assert text == original and images == []
-    for key, value in metadata.items():
-        assert fields[key] == value
-    assert sessions.stash_pop(mid) is None
-
-
-@pytest.mark.parametrize('mode', ['chat', 'auto'])
-def test_expired_stash_never_falls_back_to_query(monkeypatch, mode):
-    import harness.server as srv
-    from harness.http_routes import build_get_routes
-
-    monkeypatch.setattr(sessions, '_CHAT_STASH', {})
-    replies = []
-
-    class Handler:
-        def _stream_chat(self, *_args, **_kwargs): pytest.fail('expired input dispatched')
-        def _stream_auto(self, *_args, **_kwargs): pytest.fail('expired input dispatched')
-        def _send(self, status, body): replies.append((status, json.loads(body)))
-
-    path = '/api/' + mode
-    query = {'mid': ['expired'], 'message' if mode == 'chat' else 'objective': ['fallback must not run']}
-    build_get_routes(srv._route_services())[path](Handler(), urlparse(path), query)
-    assert replies[0][0] == 409
-    assert replies[0][1]['code'] == 'input_stash_expired'

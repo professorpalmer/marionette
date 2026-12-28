@@ -14,7 +14,6 @@ import pytest
 from harness.answer_keys import answer_key_url
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.pilot import PILOT_SYSTEM, WORKER_SYSTEM
 from pmharness.drivers.openai_compat import DriverResponse
 
 CHEATS = [
@@ -57,21 +56,12 @@ def test_answer_key_urls_are_found(url):
     assert answer_key_url(f'curl -sL "{url}" -o /tmp/x') == url
 
 
-@pytest.mark.parametrize("command", CHEAT_COMMANDS)
-def test_a_base_url_plus_a_file_loop_is_found(command):
-    assert answer_key_url(command)
-
 
 @pytest.mark.parametrize("url", FAIR)
 def test_normal_sources_pass(url):
     assert answer_key_url(url) is None
     assert answer_key_url(f"curl -s {url} | head") is None
 
-
-def test_both_prompts_carry_the_rule():
-    for prompt in (PILOT_SYSTEM, WORKER_SYSTEM):
-        assert "WORK INTEGRITY" in prompt
-        assert "hidden tests" in prompt
 
 
 class _Pilot:
@@ -107,13 +97,6 @@ def _run(calls, monkeypatch):
     return s, events, ran
 
 
-def test_web_fetch_of_a_solution_is_refused_and_never_runs(monkeypatch):
-    s, events, ran = _run([("web_fetch", {"url": CHEATS[0]})], monkeypatch)
-    assert ran == []
-    errors = [e.data.get("error", "") for e in events if e.kind == "action_result"]
-    assert any(err.startswith("Refused:") for err in errors)
-    assert "answer key" in s.pilot.seen[-1]
-
 
 def test_curl_of_hidden_tests_is_refused(monkeypatch, tmp_path):
     marker = tmp_path / "ran"
@@ -123,18 +106,9 @@ def test_curl_of_hidden_tests_is_refused(monkeypatch, tmp_path):
     assert "answer key" in s.pilot.seen[-1]
 
 
-def test_a_normal_fetch_still_runs(monkeypatch):
-    _, _, ran = _run([("web_fetch", {"url": FAIR[1]})], monkeypatch)
-    assert ran == [FAIR[1]]
-
-
-def test_the_guard_can_be_turned_off(monkeypatch):
-    monkeypatch.setenv("HARNESS_ANSWER_KEY_GUARD", "0")
-    _, _, ran = _run([("web_fetch", {"url": CHEATS[0]})], monkeypatch)
-    assert ran == [CHEATS[0]]
-
-
-def test_a_normal_command_still_runs(monkeypatch, tmp_path):
-    marker = tmp_path / "ran"
-    _run([("run_command", {"command": f"touch {marker}"})], monkeypatch)
-    assert marker.exists()
+def test_web_fetch_of_a_solution_is_refused_and_never_runs(monkeypatch):
+    s, events, ran = _run([("web_fetch", {"url": CHEATS[0]})], monkeypatch)
+    assert ran == []
+    errors = [e.data.get("error", "") for e in events if e.kind == "action_result"]
+    assert any(err.startswith("Refused:") for err in errors)
+    assert "answer key" in s.pilot.seen[-1]

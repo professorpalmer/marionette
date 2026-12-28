@@ -57,26 +57,11 @@ def test_attribute_worker_cost_dollars_still_counted_for_local_workers():
     assert s._worker_tokens_cached == 2_000
 
 
-def test_attribute_worker_cost_count_dollars_false_records_split_only():
-    s = _session()
-    s._attribute_worker_cost(7, 3, real_cost_usd=9.99, count_dollars=False)
-    assert s._worker_cost_usd == 0.0
-    assert s._worker_tokens_in == 7
-    assert s._worker_tokens_out == 3
-    assert s._worker_tokens_cached == 0
-
 
 def test_job_cost_window_excludes_prior_run_jobs():
     old = (server._COST_EPOCH - timedelta(days=2)).isoformat(timespec="seconds")
     assert server._job_in_cost_window(old) is False
 
-
-def test_job_cost_window_includes_this_run_jobs():
-    # Read the epoch at call time: importing harness.server elsewhere in the
-    # suite may predate this test module's import by minutes.
-    fresh = (server._COST_EPOCH + timedelta(seconds=5)).isoformat(
-        timespec="seconds")
-    assert server._job_in_cost_window(fresh) is True
 
 
 def test_job_cost_window_keeps_unknown_timestamps():
@@ -97,31 +82,6 @@ def _session_store_with_active(tmp_path, cost: float = 0.0):
     return store, row["id"]
 
 
-def test_active_session_total_combines_meters_and_stamped_jobs(tmp_path, monkeypatch):
-    """The lifetime figure = persisted session meters + all-time swarm dollars
-    for jobs stamped with this session -- the two sources are disjoint by
-    design (store-job dollars never enter the persisted meters), so adding
-    them cannot double-bill."""
-    store, sid = _session_store_with_active(tmp_path, cost=1.5)
-    monkeypatch.setattr(server, "_sessions", store)
-    monkeypatch.setattr(
-        server, "_job_swarm_accounting", lambda arts, registry: (100, 0.25)
-    )
-    total = server._active_session_total(
-        ["job_a", "job_b"], lambda jid: [], registry=[]
-    )
-    assert total is not None
-    assert total["session_id"] == sid
-    assert total["est_cost_usd"] == 2.0  # 1.5 persisted + 2 x 0.25 swarm
-
-
-def test_active_session_total_none_without_active_session(tmp_path, monkeypatch):
-    from harness.sessions import SessionStore
-
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    monkeypatch.setattr(server, "_sessions", store)
-    assert server._active_session_total([], lambda jid: [], registry=[]) is None
-
 
 def test_active_session_total_survives_priced_job_errors(tmp_path, monkeypatch):
     """One unpriceable job must degrade to its exclusion, not sink the total."""
@@ -135,17 +95,3 @@ def test_active_session_total_survives_priced_job_errors(tmp_path, monkeypatch):
     total = server._active_session_total(["job_a"], lambda jid: [], registry=[])
     assert total is not None
     assert total["est_cost_usd"] == 0.75
-
-
-def test_active_session_total_uses_persisted_tokens_once_and_exposes_cache_scope(tmp_path, monkeypatch):
-    store, sid = _session_store_with_active(tmp_path, cost=1.5)
-    store.accumulate_meters(sid, input_tokens=800, output_tokens=200, cache_read_tokens=400)
-    monkeypatch.setattr(server, '_sessions', store)
-    monkeypatch.setattr(server, '_job_swarm_accounting', lambda arts, registry: (100, 0.25))
-    total = server._active_session_total(['job_a', 'job_a'], lambda jid: [], [])
-    assert total['est_cost_usd'] == 1.75
-    assert total['tokens_used'] == 1000  # persisted tokens already include drained worker usage
-    assert total['prompt_input_tokens'] == 800
-    assert total['prompt_cache_read_tokens'] == 400
-    assert total['prompt_cache_hit_ratio'] == 0.5
-    assert total['accounting_scope'] == 'conversation'

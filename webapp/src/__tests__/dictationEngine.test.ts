@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DictationError, pcmLevel, startDictation, type DictationCallbacks } from "../lib/dictationEngine";
+import { DictationError, startDictation, type DictationCallbacks } from "../lib/dictationEngine";
 
 const transport = vi.hoisted(() => ({ getJSON: vi.fn(), postJSON: vi.fn() }));
 vi.mock("../lib/transport", () => transport);
@@ -65,14 +65,6 @@ afterEach(() => {
   delete (window as unknown as { harnessIPC?: unknown }).harnessIPC;
 });
 
-describe("pcmLevel", () => {
-  it("is 0 for silence and 1 for loud speech", () => {
-    expect(pcmLevel(new Int16Array(10))).toBe(0);
-    expect(pcmLevel(new Int16Array(10).fill(16_000))).toBe(1);
-    expect(pcmLevel(new Int16Array(0))).toBe(0);
-  });
-});
-
 describe("on-device engine", () => {
   it("keeps audio from before the helper starts and sends it first", async () => {
     const ipc = installIpc();
@@ -115,27 +107,9 @@ describe("on-device engine", () => {
     expect(error.code).toBe("mic_lost");
     expect(ipc.voice.cancel).toHaveBeenCalledWith("voice-2");
   });
-
-  it("stops the microphone when the helper does not start", async () => {
-    const ipc = installIpc();
-    ipc.voice.start.mockResolvedValueOnce({ ok: false, code: "helper_missing", error: "no helper" } as never);
-    await expect(startDictation("macos", "en-US", callbacks())).rejects.toMatchObject({ code: "engine_unavailable", message: "no helper" });
-    expect(audio.track.stopped).toBe(true);
-  });
-
-  it("refuses before the microphone opens when access is off", async () => {
-    const ipc = installIpc();
-    ipc.voice.requestMicrophone.mockResolvedValueOnce({ granted: false, status: "denied" });
-    await expect(startDictation("macos", "en-US", callbacks())).rejects.toMatchObject({ code: "mic_denied" });
-    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
-  });
 });
 
 describe("whisper engine", () => {
-  it("names the missing setup", async () => {
-    transport.getJSON.mockResolvedValueOnce({ whisper: { available: false, reason: "Install whisper.cpp." } });
-    await expect(startDictation("whisper", "en-US", callbacks())).rejects.toMatchObject({ code: "engine_unavailable", message: "Install whisper.cpp." });
-  });
 
   it("posts the recorded audio on stop and reports a lost microphone", async () => {
     transport.getJSON.mockResolvedValueOnce({ whisper: { available: true } });

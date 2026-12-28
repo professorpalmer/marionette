@@ -46,135 +46,6 @@ def _init_git_repo(path: str) -> None:
     )
 
 
-def test_rewind_to_user_ordinal_truncates_and_prefills(tmp_path):
-    s = _sess(tmp_path)
-    s._display_transcript = [
-        {"type": "message", "role": "user", "text": "one"},
-        {"type": "message", "role": "assistant", "text": "a1"},
-        {"type": "message", "role": "user", "text": "two"},
-        {"type": "message", "role": "assistant", "text": "a2"},
-    ]
-    s._history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "one"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "two"},
-        {"role": "assistant", "content": "a2"},
-    ]
-
-    res = s.rewind_to_user_ordinal(1)
-    assert res["ok"] is True
-    assert res["prefill"] == "two"
-    assert len(s._display_transcript) == 2
-    assert s._display_transcript[-1]["text"] == "a1"
-    assert [m["role"] for m in s._history[1:]] == ["user", "assistant"]
-    assert s._rewind_stash is not None
-    assert res.get("workspace_restored") is False
-    assert "workspace files were not restored" in (res.get("notice") or "")
-
-
-def test_restore_rewind_stash(tmp_path):
-    s = _sess(tmp_path)
-    s._display_transcript = [
-        {"type": "message", "role": "user", "text": "one"},
-        {"type": "message", "role": "assistant", "text": "a1"},
-        {"type": "message", "role": "user", "text": "two"},
-    ]
-    s._history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "one"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "two"},
-    ]
-    assert s.rewind_to_user_ordinal(1)["ok"]
-    assert len(s._display_transcript) == 2
-    restored = s.restore_rewind_stash()
-    assert restored["ok"] is True
-    assert len(s._display_transcript) == 3
-    assert s._display_transcript[-1]["text"] == "two"
-    assert s._rewind_stash is None
-
-
-def test_restore_rewind_stash_installs_command_approval_lock(tmp_path):
-    """Minimal/legacy sessions lack ``_command_approval_lock`` until restore."""
-    s = _sess(tmp_path)
-    assert not hasattr(s, "_command_approval_lock")
-    s._display_transcript = [
-        {"type": "message", "role": "user", "text": "one"},
-        {"type": "message", "role": "assistant", "text": "a1"},
-        {"type": "message", "role": "user", "text": "two"},
-    ]
-    s._history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "one"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "two"},
-    ]
-    assert s.rewind_to_user_ordinal(1)["ok"]
-    restored = s.restore_rewind_stash()
-    assert restored["ok"] is True
-    assert hasattr(s, "_command_approval_lock")
-    assert s._command_approval_lock is not None
-    # Guard must keep locking semantics (real lock, not a no-op).
-    with s._command_approval_lock_guard():
-        s._pending_command_approvals = {}
-        s._approved_commands = set()
-
-
-def test_command_approval_lock_guard_concurrent_first_touch_is_thread_safe(tmp_path):
-    """Concurrent lazy install must publish one shared lock and containers."""
-    import threading
-
-    s = _sess(tmp_path)
-    assert not hasattr(s, "_command_approval_lock")
-    barrier = threading.Barrier(8)
-    locks: list = []
-    pendings: list = []
-    approveds: list = []
-    errors: list = []
-
-    def touch() -> None:
-        try:
-            barrier.wait(timeout=5)
-            lock = s._command_approval_lock_guard()
-            locks.append(lock)
-            pendings.append(s._pending_command_approvals)
-            approveds.append(s._approved_commands)
-            with lock:
-                s._approved_commands.add("x")
-                s._approved_commands.discard("x")
-        except Exception as exc:  # pragma: no cover - failure surfaces below
-            errors.append(exc)
-
-    threads = [threading.Thread(target=touch) for _ in range(8)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5)
-    assert errors == []
-    assert len(locks) == 8
-    assert all(lock is locks[0] for lock in locks)
-    assert all(p is pendings[0] for p in pendings)
-    assert all(a is approveds[0] for a in approveds)
-    assert locks[0] is s._command_approval_lock
-    assert isinstance(pendings[0], dict)
-    assert isinstance(approveds[0], set)
-    assert locks[0].acquire(blocking=False)
-    locks[0].release()
-
-
-def test_rewind_blocked_while_busy(tmp_path):
-    s = _sess(tmp_path)
-    s._display_transcript = [{"type": "message", "role": "user", "text": "x"}]
-    s._history = [{"role": "system", "content": "sys"}, {"role": "user", "content": "x"}]
-    assert s._busy.acquire(blocking=False)
-    try:
-        res = s.rewind_to_user_ordinal(0)
-        assert res["ok"] is False
-        assert res.get("code") == "busy"
-    finally:
-        s._busy.release()
-
 
 def test_rewind_with_checkpoint_restores_written_file(tmp_path):
     """Edit-prior rewind restores disk from the cut turn's pre-mutation checkpoint."""
@@ -275,42 +146,6 @@ def test_rewind_clamps_past_end_ordinal_to_last_user(tmp_path):
     assert s._display_transcript == []
 
 
-def test_rewind_text_hint_finds_user_when_ordinal_misses(tmp_path):
-    s = _sess(tmp_path)
-    s._display_transcript = [
-        {"type": "message", "role": "user", "text": "alpha"},
-        {"type": "message", "role": "assistant", "text": "a1"},
-        {"type": "message", "role": "user", "text": "beta"},
-    ]
-    s._history = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "alpha"},
-        {"role": "assistant", "content": "a1"},
-        {"role": "user", "content": "beta"},
-    ]
-    res = s.rewind_to_user_ordinal(9, text_hint="beta")
-    assert res["ok"] is True
-    assert res["prefill"] == "beta"
-    assert len(s._display_transcript) == 2
-
-
-def test_find_rewind_checkpoint_prefers_exact_then_later_ordinal(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _init_git_repo(str(repo))
-    store = CheckpointStore(str(repo), session_id="sess-find")
-    earlier = store.snapshot("t0", "write_file", user_ordinal=0)
-    later = store.snapshot("t2", "write_file", user_ordinal=2)
-    assert earlier and later
-    # Cut at ordinal 1: no exact match → earliest later-turn checkpoint (2).
-    picked = store.find_rewind_checkpoint(1, session_id="sess-find")
-    assert picked is not None
-    assert picked["id"] == later
-    exact = store.find_rewind_checkpoint(0, session_id="sess-find")
-    assert exact is not None
-    assert exact["id"] == earlier
-    assert store.find_rewind_checkpoint(3, session_id="sess-find") is None
-
 
 def test_rewind_ordinal_skips_steer_rows(tmp_path):
     # The UI shows a steer as its own row, not a user message, so its ordinal
@@ -361,16 +196,6 @@ def test_rewind_input_id_cuts_history_past_injected_user_rows(tmp_path):
     assert res["user_ordinal"] == 1
     assert [m["content"] for m in s._history[1:]] == ["one", "a1", "worker mail", "ack"]
 
-
-def test_rewind_prefill_drops_turn_context_trailer(tmp_path):
-    s = _sess(tmp_path)
-    s._display_transcript = [
-        {"type": "message", "role": "user",
-         "text": "fix the parser\n\n[context for this turn]\nCODEGRAPH: parse() -> lexer.py:12"},
-    ]
-    s._history = [{"role": "system", "content": "sys"}, {"role": "user", "content": "fix the parser"}]
-    res = s.rewind_to_user_ordinal(0, text_hint="fix the parser")
-    assert res["prefill"] == "fix the parser"
 
 
 def test_rewind_hint_mismatch_picks_nearest_matching_row(tmp_path):

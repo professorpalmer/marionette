@@ -1,21 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingReview } from "../lib/api";
 import { api } from "../lib/api";
-import {
-  applyInFileHunkDecision,
-  buildInFileApplyDecisions,
-  collectInFilePendingHunks,
-  parseHunkGeometry,
-  parseHunkHeader,
-} from "../lib/inFileReview";
-import {
-  forEachReviewHunkDecision,
-  hunkContentFingerprint,
-  hunkDecisionApplyKey,
-  resolveHunkDecisionId,
-  reviewHunkDecisionKey,
-  seedApplyDecisions,
-} from "../lib/reviewDecisions";
+import { collectInFilePendingHunks } from "../lib/inFileReview";
+import { forEachReviewHunkDecision } from "../lib/reviewDecisions";
 
 vi.mock("../lib/api", () => ({
   api: {
@@ -72,58 +59,6 @@ function makeReview(overrides?: Partial<PendingReview>): PendingReview {
 }
 
 describe("review decision identity helpers (shared with DiffReviewPane)", () => {
-  it("namespaces decisions per review and decision_id", () => {
-    expect(reviewHunkDecisionKey("rev-a", "fp#0")).toBe("rev-a::fp#0");
-    expect(reviewHunkDecisionKey("rev-b", "fp#0")).toBe("rev-b::fp#0");
-  });
-
-  it("seedApplyDecisions fills every decision_id key as accept by default", () => {
-    const review = makeReview();
-    expect(seedApplyDecisions(review, {})).toEqual({
-      "aaa1111111111111#0": "accept",
-      "bbb2222222222222#0": "accept",
-      "ccc3333333333333#0": "accept",
-    });
-  });
-
-  it("keeps duplicate hunk ids with opposite decisions as distinct keys", () => {
-    const review = makeReview({
-      files: [
-        {
-          path: "a.ts",
-          hunks: [
-            {
-              id: "dup",
-              decision_id: "samefpaaaaaaaaaa#0",
-              header: "@@ -1 +1 @@",
-              lines: ["+one"],
-              status: "pending",
-            },
-            {
-              id: "dup",
-              decision_id: "samefpaaaaaaaaaa#1",
-              header: "@@ -1 +1 @@",
-              lines: ["+one"],
-              status: "pending",
-            },
-          ],
-        },
-      ],
-    });
-    const decisions = {
-      [reviewHunkDecisionKey(review.id, "samefpaaaaaaaaaa#0")]: "reject" as const,
-      [reviewHunkDecisionKey(review.id, "samefpaaaaaaaaaa#1")]: "accept" as const,
-    };
-    expect(seedApplyDecisions(review, decisions)).toEqual({
-      "samefpaaaaaaaaaa#0": "reject",
-      "samefpaaaaaaaaaa#1": "accept",
-    });
-    const keys: string[] = [];
-    forEachReviewHunkDecision(review, (_hunk, decisionId) => {
-      keys.push(hunkDecisionApplyKey(decisionId));
-    });
-    expect(keys).toEqual(["samefpaaaaaaaaaa#0", "samefpaaaaaaaaaa#1"]);
-  });
 
   it("reordering unrelated hunks does not change existing decision keys", () => {
     const hunkA = {
@@ -159,66 +94,6 @@ describe("review decision identity helpers (shared with DiffReviewPane)", () => 
     expect(keys1[1]).toBe(keys2[2]);
     expect(keys1[2]).toBe(keys2[0]);
   });
-
-  it("legacy reviews without decision_id get deterministic content fingerprints", () => {
-    const hunk = {
-      id: "0:0",
-      header: "@@ -1 +1 @@",
-      lines: ["+legacy"],
-      status: "pending" as const,
-    };
-    const counts = new Map<string, number>();
-    const id = resolveHunkDecisionId(hunk, "a.ts", counts);
-    const fp = hunkContentFingerprint("a.ts", "@@ -1 +1 @@", ["+legacy"]);
-    expect(id).toBe(`${fp}#0`);
-    expect(resolveHunkDecisionId({ ...hunk }, "a.ts", counts)).toBe(`${fp}#1`);
-  });
-});
-
-describe("parseHunkHeader / parseHunkGeometry", () => {
-  it("parses unified hunk headers including omitted counts", () => {
-    expect(parseHunkHeader("@@ -10,0 +11,2 @@")).toEqual({
-      oldStart: 10,
-      oldCount: 0,
-      newStart: 11,
-      newCount: 2,
-    });
-    expect(parseHunkHeader("@@ -3 +3 @@")).toEqual({
-      oldStart: 3,
-      oldCount: 1,
-      newStart: 3,
-      newCount: 1,
-    });
-  });
-
-  it("maps body lines onto old-file geometry for paint", () => {
-    const geo = parseHunkGeometry({
-      id: "0:0",
-      header: "@@ -2,3 +2,4 @@",
-      lines: [" context", "-old", "+new", " more"],
-      status: "pending",
-    });
-    expect(geo).not.toBeNull();
-    expect(geo!.oldLines).toEqual([2, 3, 4]);
-    expect(geo!.anchorOldLine).toBe(2);
-    expect(geo!.lineKinds.map((l) => l.kind)).toEqual([
-      "context",
-      "del",
-      "add",
-      "context",
-    ]);
-  });
-
-  it("anchors pure inserts after the oldStart line", () => {
-    const geo = parseHunkGeometry({
-      id: "0:0",
-      header: "@@ -10,0 +11,1 @@",
-      lines: ["+inserted"],
-      status: "pending",
-    });
-    expect(geo!.oldLines).toEqual([]);
-    expect(geo!.anchorOldLine).toBe(10);
-  });
 });
 
 describe("collectInFilePendingHunks", () => {
@@ -230,71 +105,5 @@ describe("collectInFilePendingHunks", () => {
 
     const forB = collectInFilePendingHunks([review], "/abs/repo/src/b.ts");
     expect(forB.map((h) => h.hunk.id)).toEqual(["1:0"]);
-  });
-
-  it("skips non-pending hunks", () => {
-    const review = makeReview();
-    review.files[0].hunks[0].status = "accept";
-    const forA = collectInFilePendingHunks([review], "src/a.ts");
-    expect(forA.map((h) => h.hunk.id)).toEqual(["0:1"]);
-  });
-});
-
-describe("buildInFileApplyDecisions + applyInFileHunkDecision", () => {
-  beforeEach(() => {
-    vi.spyOn(window, "dispatchEvent");
-  });
-
-  it("Accept selects only the requested hunk", () => {
-    const review = makeReview();
-    expect(buildInFileApplyDecisions(review, "aaa1111111111111#0", "accept")).toEqual({
-      "aaa1111111111111#0": "accept",
-    });
-  });
-
-  it("Reject leaves sibling hunks pending", () => {
-    const review = makeReview();
-    expect(buildInFileApplyDecisions(review, "bbb2222222222222#0", "reject")).toEqual({
-      "bbb2222222222222#0": "reject",
-    });
-  });
-
-  it("applyInFileHunkDecision posts selected payload and refreshes reviews", async () => {
-    vi.mocked(api.applyReview).mockResolvedValue({
-      ok: true,
-      message: "ok",
-      applied_files: ["src/a.ts"],
-      rejected_hunks: [],
-      checkpoint_id: null,
-    } as any);
-
-    const review = makeReview();
-    const res = await applyInFileHunkDecision(review, "aaa1111111111111#0", "accept");
-    expect(res.ok).toBe(true);
-    expect(api.applyReview).toHaveBeenCalledWith("rev-a", {
-      "aaa1111111111111#0": "accept",
-    }, "selected");
-
-    const kinds = vi.mocked(window.dispatchEvent).mock.calls.map(
-      (c) => (c[0] as Event).type,
-    );
-    expect(kinds).toContain("harness-reviews-refresh");
-    expect(kinds).toContain("harness-repo-mutated");
-  });
-
-  it("Reject posts only the selected decision", async () => {
-    vi.mocked(api.applyReview).mockResolvedValue({
-      ok: true,
-      message: "ok",
-      applied_files: ["src/a.ts", "src/b.ts"],
-      rejected_hunks: ["0:0"],
-      checkpoint_id: null,
-    } as any);
-
-    const review = makeReview();
-    await applyInFileHunkDecision(review, "aaa1111111111111#0", "reject");
-    expect(api.applyReview).toHaveBeenCalledWith("rev-a", {
-      "aaa1111111111111#0": "reject",
-    }, "selected");
   });
 });

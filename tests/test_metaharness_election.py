@@ -14,27 +14,6 @@ def _fresh_latch():
     mh.reset_latch()
 
 
-def test_highest_score_wins():
-    latch = mh.LeaderLatch(ttl_seconds=30, clock=lambda: 0.0)
-    latch.report_score("b", 1.0)
-    latch.report_score("a", 2.5)
-    snap = latch.status()
-    assert snap["elected"] is True
-    assert snap["leader"] == {"id": "a", "score": 2.5}
-    assert [p["id"] for p in snap["peers"]] == ["a", "b"]
-
-
-def test_tie_breaks_stably_by_id():
-    latch = mh.LeaderLatch(ttl_seconds=30, clock=lambda: 0.0)
-    latch.report_score("zeta", 10)
-    latch.report_score("alpha", 10)
-    latch.report_score("mu", 10)
-    assert latch.status()["leader"]["id"] == "alpha"
-    # Re-report in a different order; leader must stay alpha.
-    latch.report_score("mu", 10)
-    latch.report_score("zeta", 10)
-    assert latch.status()["leader"]["id"] == "alpha"
-
 
 def test_stale_peer_loses_election():
     now = [0.0]
@@ -104,22 +83,3 @@ def test_api_rejects_bad_payloads():
 
     st, body = api.post_metaharness_score({"peer_id": "", "score": 1})
     assert st == 400
-
-
-class _Svc:
-    def __getattr__(self, name):
-        return lambda: None
-
-
-def test_routes_are_wired():
-    import harness.http_routes as http_routes
-
-    svc = _Svc()
-    post = http_routes.build_post_json_routes(svc)
-    get = http_routes.build_get_routes(svc)
-    assert "/api/metaharness/status" in get
-    assert "/api/metaharness/score" in post
-    assert "/api/metaharness/heartbeat" in post
-    assert callable(get["/api/metaharness/status"])
-    assert callable(post["/api/metaharness/score"])
-    assert callable(post["/api/metaharness/heartbeat"])

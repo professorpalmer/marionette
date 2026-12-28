@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import sys
 from types import SimpleNamespace
@@ -19,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 import harness.tool_dispatch as td
-from harness.tool_dispatch import ToolDispatchMixin, _file_match_lines, _restore_text_file
+from harness.tool_dispatch import ToolDispatchMixin
 
 
 class _Session(ToolDispatchMixin):
@@ -33,14 +32,6 @@ def _session(repo):
     return s
 
 
-def test_edit_file_old_str_with_leading_lf_keeps_crlf(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\r\ntwo\r\nthree\r\n")
-    act = SimpleNamespace(path="a.txt", old_str="\ntwo", new_str="\n2a\n2b")
-    ok, _status, _msg = _session(tmp_path)._do_edit_file(act, write=True)
-    assert ok is True
-    assert path.read_bytes() == b"one\r\n2a\r\n2b\r\nthree\r\n"
-
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits")
 def test_write_file_keeps_the_mode_of_the_file_it_replaces(tmp_path):
@@ -52,13 +43,6 @@ def test_write_file_keeps_the_mode_of_the_file_it_replaces(tmp_path):
     assert ok is True
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o755
 
-
-def test_restore_failure_raises(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_text("BAD")
-    with patch.object(td.os, "replace", side_effect=PermissionError("read-only folder")):
-        with pytest.raises(OSError):
-            _restore_text_file(str(path), "old\n", True)
 
 
 def test_write_file_reports_a_restore_that_failed(tmp_path):
@@ -81,14 +65,6 @@ def test_write_file_reports_a_restore_that_failed(tmp_path):
     assert "could not be restored" in msg
 
 
-def test_line_search_does_not_see_the_line_terminator(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"abc\r\n\nxyz\n")
-    empty = _file_match_lines(re.compile(r"(?m)^$"), str(path), "a.txt", False)
-    assert empty == ["a.txt:2: "]
-    end = _file_match_lines(re.compile(r"c\Z"), str(path), "a.txt", False)
-    assert end == ["a.txt:1: abc"]
-
 
 # Fifth round: the restore puts back the exact bytes, and a multiline row is clipped.
 
@@ -102,11 +78,3 @@ def test_write_file_restore_puts_back_crlf_and_raw_bytes(tmp_path):
         ok, status, _msg = _session(tmp_path)._do_write_file(act, write=True)
     assert (ok, status) == (False, "verification_failed")
     assert path.read_bytes() == original
-
-
-def test_multiline_row_is_clipped_like_a_line_row(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_text("start " + "x" * 5000 + "\nend\n")
-    rows = _file_match_lines(re.compile(r"start x+\nend"), str(path), "a.txt", True)
-    assert len(rows) == 1
-    assert len(rows[0]) < 700

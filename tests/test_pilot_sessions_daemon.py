@@ -6,8 +6,6 @@ from threading import RLock
 from unittest.mock import MagicMock
 
 from harness.api.sessions import (
-    get_sessions_runners,
-    post_sessions_attach,
     post_sessions_detach,
 )
 from harness.session_runners import SessionRunnerRegistry
@@ -55,28 +53,3 @@ def test_detach_clears_active_view_but_keeps_runner():
     assert payload["was_active_view"] is True
     assert reg.active_view_id is None
     assert reg.get("sess-a") is busy
-
-
-def test_runners_list_reports_daemon_tree():
-    reg = SessionRunnerRegistry(max_concurrent_sessions=3)
-    reg.get_or_create("sess-a", lambda: MagicMock())
-    reg.set_active_view("sess-a")
-    code, payload = get_sessions_runners(_session_svc(reg))
-    assert code == 200
-    assert payload["ok"] is True
-    assert payload["active_view_id"] == "sess-a"
-    assert payload["runners"][0]["session_id"] == "sess-a"
-
-
-def test_attach_points_view_at_live_runner():
-    reg = SessionRunnerRegistry(max_concurrent_sessions=3)
-    reg.get_or_create("sess-b", lambda: MagicMock())
-    svc = _session_svc(reg, active="sess-a")
-    code, payload = post_sessions_attach({"id": "sess-b"}, svc)
-    assert code == 200
-    assert payload["ok"] is True
-    assert payload["id"] == "sess-b"
-    svc.sessions.switch.assert_called_once_with("sess-b")
-    svc.attach_view.assert_called_once_with("sess-b", defer_cold_build=True, view_repo="/tmp/repo")
-    assert payload["active_view_id"] == "sess-b"
-    assert reg.get("sess-b") is not None

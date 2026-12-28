@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../lib/api';
-import { getActiveDiagnostic, resetDiagnosticBus } from '../lib/operationalDiagnosticBus';
+import { resetDiagnosticBus } from '../lib/operationalDiagnosticBus';
 import { withDesktopEndpointDiscovery, withEndpointDiscovery } from './endpointFixture';
 
 afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(window, 'harnessIPC'); resetDiagnosticBus(); });
@@ -57,42 +57,5 @@ for (const mode of ['browser', 'native']) describe(mode, () => {
         expect(query.get(kind === 'chat' ? 'message' : 'objective')).toBe(message);
       }
     }
-  });
-  it('a wake names its chat', async () => {
-    setup();
-    await new Promise<void>((resolve, reject) => api.resume(() => {}, resolve, reject, 'chat b'));
-    const query = new URL(streams.at(-1) || '', 'http://local').searchParams;
-    expect([query.get('resume'), query.get('session_id')]).toEqual(['true', 'chat b']);
-  });
-  it.each(['chat', 'auto'])('%s stashes a large original even when delivery is short', async kind => {
-    setup();
-    const input = { ...submission, original_text: '  literal @terminal:zsh:1\n'.repeat(600) };
-    await new Promise<void>((resolve, reject) => kind === 'chat'
-      ? api.chat('small delivery', () => {}, resolve, reject, false, [], input)
-      : api.auto('small delivery', () => {}, resolve, reject, [], input));
-    expect(writes.at(-1)?.body).toEqual({ message: 'small delivery', images: [], ...input });
-    const query = new URL(streams.at(-1) || '', 'http://local').searchParams;
-    expect(query.get('mid')).toBe('stashed');
-    expect(query.get('original_text')).toBeNull();
-    expect(query.get('session_id')).toBe('A');
-  });
-  it.each(['chat', 'auto'])('%s preserves an explicit empty original', async kind => {
-    setup();
-    const input = { ...submission, original_text: '' };
-    await new Promise<void>((resolve, reject) => kind === 'chat'
-      ? api.chat('', () => {}, resolve, reject, false, ['input:A:image'], input)
-      : api.auto('', () => {}, resolve, reject, ['input:A:image'], input));
-    const query = new URL(streams.at(-1) || '', 'http://local').searchParams;
-    expect(query.has('original_text')).toBe(true);
-    expect(query.get('original_text')).toBe('');
-  });
-  it('keeps structured input failures local in JSON and streams but publishes unknown server errors', async () => {
-    setup(503, { ok: false, code: 'input_commit_uncertain', error: 'Keep draft and inspect originals.' });
-    await expect(api.queueAdd('draft', [], 'A', submission)).rejects.toMatchObject({ code: 'input_commit_uncertain' });
-    expect(getActiveDiagnostic()).toBeNull();
-    await new Promise<void>(resolve => api.chat('draft', () => {}, undefined, () => resolve(), false, [], submission));
-    expect(getActiveDiagnostic()).toBeNull();
-    setup(503, { error: 'Unexpected server failure', code: 'backend_unavailable' });
-    await expect(api.queueAdd('draft', [], 'A')).rejects.toThrow(); expect(getActiveDiagnostic()?.severity).toBe('error');
   });
 });

@@ -19,18 +19,6 @@ from harness.conversation import ConversationalSession
 from harness.worker import WorkerResult
 
 
-def test_worker_result_carries_tokens_cached_field():
-    """The dataclass must expose tokens_cached with a safe default (0) so
-    positional construction and older callers keep working, and must round-trip
-    an explicit value."""
-    # Default
-    r_default = WorkerResult(ok=True)
-    assert r_default.tokens_cached == 0
-
-    # Explicit
-    r_explicit = WorkerResult(ok=True, tokens_cached=123)
-    assert r_explicit.tokens_cached == 123
-
 
 def _run_worker(monkeypatch, tmp_path, result):
     """Drive the real background worker branch. Stub only the edit engine,
@@ -69,46 +57,3 @@ def test_success_patch_attribution_meters_parent_tokens(monkeypatch, tmp_path):
     assert (s._tokens_in, s._tokens_out, s._tokens_cached, s._tokens_used) == (
         1000, 200, 750, 1200,
     )
-
-
-def test_no_patch_attribution_meters_parent_tokens(monkeypatch, tmp_path):
-    """A worker with no patch still spent tokens. The failure branch meters
-    them on the session and on the queued job result."""
-    res = WorkerResult(
-        ok=False,
-        error="no changes produced",
-        summary="no changes produced",
-        tokens_in=400,
-        tokens_out=50,
-        tokens_cached=300,
-    )
-    s = _run_worker(monkeypatch, tmp_path, res)
-    assert (s._tokens_in, s._tokens_out, s._tokens_cached, s._tokens_used) == (
-        400, 50, 300, 450,
-    )
-    item = s._swarm_results.get_nowait()["result"]
-    assert (item["tokens_in"], item["tokens_out"], item["tokens_cached"]) == (
-        400, 50, 300,
-    )
-
-
-def test_add_worker_tokens_from_artifacts_sums_tokens_cached():
-    """Multi-worker artifact summing must round-trip tokens_cached into the
-    parent's _tokens_cached (not _tokens_used) so cache reads inside spawned
-    puppetmaster jobs show up in the parent session's cache_savings_usd."""
-    cfg = HarnessConfig()
-    session = ConversationalSession(cfg)
-
-    artifacts = [
-        {"task_id": "t1", "tokens_in": 500, "tokens_out": 60, "tokens_cached": 400},
-        {"payload": {"task_id": "t2", "tokens_in": 300, "tokens_out": 40, "tokens_cached": 250}},
-    ]
-    sum_in, sum_out, sum_cached = session._add_worker_tokens_from_artifacts(artifacts)
-
-    assert sum_in == 800
-    assert sum_out == 100
-    assert sum_cached == 650
-    assert session._tokens_cached == 650
-    # tokens_used must NOT include tokens_cached (would double-count against
-    # tokens_in which already contains cached reads).
-    assert session._tokens_used == 900

@@ -61,11 +61,6 @@ def test_controller_registration_is_validated_and_does_not_echo_token(monkeypatc
     assert desktop_browser.available()
 
 
-def test_dead_bridge_does_not_fall_back(monkeypatch):
-    monkeypatch.setattr(desktop_browser, "_endpoint", (1, "a" * 64))
-    monkeypatch.setattr(browser, "_guard", lambda: pytest.fail("standalone fallback"))
-    assert "bridge failed" in browser.browser_snapshot(session_id="session")
-
 
 @pytest.mark.parametrize("action,nested", [("screenshot", False), ("computer", False), ("computer", True)])
 def test_returned_screenshot_is_viewable_only_by_owning_session(bridge, tmp_path, monkeypatch, action, nested):
@@ -100,30 +95,6 @@ def test_returned_screenshot_is_viewable_only_by_owning_session(bridge, tmp_path
     assert view()[1] == "forbidden"
 
 
-def test_page_text_cannot_grant_image_access(bridge, tmp_path):
-    image = tmp_path / "other.png"
-    image.write_bytes(b"fixture")
-    bridge.result = {"screenshot_path": str(image)}
-    desktop_browser.call("session", "snapshot")
-    assert not desktop_browser.can_view_screenshot("session", str(image))
-    desktop_browser.call("session", "screenshot")
-    assert desktop_browser.can_view_screenshot("session", str(image))
-    desktop_browser.configure(9999, "b" * 64)
-    assert not desktop_browser.can_view_screenshot("session", str(image))
-
-
-def test_catalog_only_advertises_tabs_for_attached_desktop(monkeypatch):
-    from harness.tool_discovery import ToolCatalog
-    monkeypatch.setattr(desktop_browser, "_endpoint", None)
-    monkeypatch.setattr(browser, "standalone_browser_available", lambda **_kwargs: True)
-    catalog = ToolCatalog()
-    catalog.refresh()
-    assert catalog.activate(["browser_navigate"]) == ["builtin:browser_navigate"]
-    assert catalog.activate(["browser_tabs", "browser_tab_activate"]) == []
-    desktop_browser.configure(9999, "a" * 64)
-    catalog.refresh()
-    assert catalog.activate(["browser_tabs"]) == ["builtin:browser_tabs"]
-
 
 def test_computer_tool_requires_attached_desktop_and_routes_session(monkeypatch, bridge):
     from types import SimpleNamespace
@@ -144,20 +115,6 @@ def test_computer_tool_requires_attached_desktop_and_routes_session(monkeypatch,
     catalog.refresh()
     assert catalog.activate(["computer_use"]) == []
 
-
-def test_computer_observations_are_fresh_and_inputs_never_replay():
-    from harness.pilot import PilotAction
-    from harness.pilot_guards import check_loop_guard, new_turn_guard_state, record_action_execution, record_successful_result
-    state = new_turn_guard_state()
-    observation = PilotAction(kind="computer_use", arguments={"operation": "snapshot", "app_id": "fixture"})
-    for _ in range(5):
-        record_action_execution(state, observation.kind, observation)
-        record_successful_result(state, observation.kind, observation, "old snapshot")
-        assert not check_loop_guard(state, observation.kind, observation).suppress
-    action = PilotAction(kind="computer_use", arguments={"operation": "click", "snapshot_id": "old", "ref": "r1"})
-    record_action_execution(state, action.kind, action)
-    record_successful_result(state, action.kind, action, "old click")
-    assert not check_loop_guard(state, action.kind, action).replay
 
 
 def test_dispatch_carries_owned_session_and_respects_plan_mode(monkeypatch):

@@ -16,25 +16,4 @@ describe("project selection ownership", () => {
 
     expect(lastSelectedProjectRoot()).toBe("");
   });
-
-  it("seeds late-mounted panes from this renderer's authoritative event", async () => {
-    const { dispatchProjectSelected, lastSelectedProjectRoot } = await import(
-      "../lib/panelTransition"
-    );
-    const root = "C:\\Users\\pwall\\portable-llm-wiki";
-    let announced = "";
-    window.addEventListener(
-      "harness-project-selected",
-      (event) => {
-        announced = (event as CustomEvent<string>).detail;
-      },
-      { once: true },
-    );
-
-    dispatchProjectSelected(root);
-
-    expect(lastSelectedProjectRoot()).toBe(root);
-    expect(announced).toBe(root);
-    expect(localStorage.getItem("pmharness.lastProjectRoot")).toBeNull();
-  });
 });

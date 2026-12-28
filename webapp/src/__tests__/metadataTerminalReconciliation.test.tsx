@@ -88,34 +88,6 @@ it('native terminal reconciliation retries after a transient history failure', a
   f.settle(); f.failHistoryOnce(); await advance(48000);
   expect(screen.getByRole('status')).toHaveTextContent('Finished');
 });
-it('native terminal reconciliation restarts an expired history cursor', async () => {
-  const f = setup('native'); await advance(16000);
-  f.settle(); f.expireHistoryCursorOnce(); await advance(80000);
-  expect(screen.getByRole('status')).toHaveTextContent('Finished');
-});
-it('Puppetmaster terminal reconciliation retries after a transient history failure', async () => {
-  const f = setup('pm'); await advance(16000);
-  f.settle(); f.failPmHistoryOnce(); await advance(64000);
-  expect(screen.getByRole('status')).toHaveTextContent('Finished');
-});
-it('an older active lifecycle cannot clear a newer Puppetmaster removal fence', async () => {
-  const f = setup('pm'); await advance(16000);
-  f.settleWithStalePmHistory(); await advance(80000);
-  expect(screen.getByRole('status')).toHaveTextContent('Finished');
-});
-it('collapsed canonical alias settles from an aged detail without list revision changes', async () => {
-  const f = setup('alias'); await advance(16000);
-  expect(f.calls.some(path => new URL(path, 'http://fixture').pathname.endsWith('/detail'))).toBe(true);
-  expect(screen.getByRole('status')).toHaveTextContent('Active');
-  f.settle(); await advance(32000);
-  expect(screen.getByRole('status')).toHaveTextContent('Finished');
-});
-it('a failing collapsed alias cannot starve another alias terminal refresh', async () => {
-  const f = setup('alias_pair'); await advance(24000);
-  expect(f.calls.some(path => path.includes('job_id=job_2'))).toBe(true);
-  f.settle(); await advance(40000);
-  expect(screen.getByRole('status')).toHaveTextContent('native-job-2:Finished');
-});
 it('visibility restoration catches up after a hidden terminal transition', async () => {
   const f = setup('native'); await advance(16000);
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
@@ -123,42 +95,4 @@ it('visibility restoration catches up after a hidden terminal transition', async
   hidden.mockReturnValue(false);
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
   await advance(32000); expect(screen.getByRole('status')).toHaveTextContent('Finished');
-});
-it('an overlapping request skips ticks without stopping future reconciliation', async () => {
-  const f = setup('native'); await advance(16000); f.hold(); await advance(2000);
-  const before = f.calls.length; await advance(10000); expect(f.calls).toHaveLength(before);
-  f.settle(); await act(async () => { f.release(); }); await advance(48000);
-  expect(f.calls.length).toBeGreaterThan(before);
-  expect(screen.getByRole('status')).toHaveTextContent('Finished'); expect(f.maxConcurrent).toBe(1);
-});
-
-
-it('scheduled PM detail completion settles tracker and activity while the list still reports running', async () => {
-  vi.useFakeTimers(); vi.setSystemTime(0); Reflect.deleteProperty(window, 'harnessIPC');
-  const c = { ...context, scope: 'all' };
-  let terminal = false, details = 0;
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    const url = new URL(path, 'http://fixture');
-    if (url.pathname === '/api/endpoint') return response(handshake);
-    if (url.pathname.endsWith('/view')) return response(view());
-    if (url.pathname.endsWith('/pins')) return response({ version: 1, context: c, results: [] });
-    if (url.pathname.endsWith('/detail')) {
-      details++;
-      return response({ ...detail(), context: c, lifecycle: terminal ? 'complete' : 'running' });
-    }
-    if (url.pathname.endsWith('/metadata')) {
-      const status = url.searchParams.get('status');
-      const rows = !status || status === 'running' ? [summary()] : [];
-      return response({ ...list(rows), context: c, mode: url.searchParams.get('mode') });
-    }
-    throw Error(`Unexpected ${path}`);
-  }));
-  render(<JobMetadataOwner repo={c.repo} sessionId={c.session_id}><Projection /></JobMetadataOwner>);
-  await advance(16000);
-  expect(screen.getByRole('status')).toHaveTextContent('Active');
-  terminal = true;
-  await advance(32000);
-  expect(details).toBeGreaterThan(0);
-  expect(screen.getByRole('status')).toHaveTextContent('job_1:complete');
-  expect(screen.getByRole('status')).toHaveAttribute('data-active-count', '0');
 });

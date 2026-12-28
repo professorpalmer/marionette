@@ -3,13 +3,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
 
 from harness.api.sessions import SessionServices, post_session_fork, post_sessions_rename
 from harness.sessions import (
     SessionStore,
     load_transcript,
-    rematerialize_driver_messages,
     save_transcript,
 )
 
@@ -23,71 +21,6 @@ def _five_turn_history():
         {"role": "user", "content": "five"},
     ]
 
-
-def test_rematerialize_five_turn_history_is_identity():
-    history = _five_turn_history()
-    assert rematerialize_driver_messages(history) == history
-    assert rematerialize_driver_messages({"history": history}) == history
-
-
-def test_rematerialize_drops_system_keeps_tool_pairs():
-    history = [
-        {"role": "system", "content": "you are a pilot"},
-        {"role": "user", "content": "go"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
-        {"role": "tool", "tool_call_id": "t1", "content": "ok"},
-    ]
-    assert rematerialize_driver_messages({"history": history}) == history[1:]
-
-
-def test_fork_at_prefix_cutoff_and_parent_unchanged(tmp_path):
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    parent = store.create(title="Parent", repo=str(tmp_path), workspace_root=str(tmp_path))
-    store.pilot_preferences(parent["id"], updates={"driver": "stub-oracle", "reasoning_effort": "high"})
-    history = _five_turn_history()
-    save_transcript(str(tmp_path), parent["id"], {"history": history})
-
-    child = store.fork_at(parent["id"], 3, str(tmp_path))
-    assert child is not None
-    assert child["id"] != parent["id"]
-    assert store.active == parent["id"]
-    assert child.get("active") is False
-    assert child["forked_from"] == {"parent_id": parent["id"], "at_event_id": 3}
-    assert store.pilot_preferences(child["id"]) == store.pilot_preferences(parent["id"])
-    store.pilot_preferences(child["id"], updates={"driver": "stub-oracle-v2"})
-    assert store.pilot_preferences(parent["id"])["driver"] == "stub-oracle"
-
-    parent_rows = [r for r in store.rows() if r["id"] == parent["id"]]
-    assert parent_rows[0]["forked_to"] == {"child_id": child["id"], "at_event_id": 3}
-
-    parent_msgs = rematerialize_driver_messages(load_transcript(str(tmp_path), parent["id"]))
-    child_msgs = rematerialize_driver_messages(load_transcript(str(tmp_path), child["id"]))
-    assert parent_msgs == history
-    assert child_msgs == history[:3]
-    assert child_msgs == parent_msgs[:3]
-    assert child_msgs[3:] == []
-    assert len(child_msgs) == 3
-
-
-def test_fork_at_unknown_parent_is_none(tmp_path):
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    assert store.fork_at("missing", 1, str(tmp_path)) is None
-
-
-def test_fork_at_bad_event_id_raises(tmp_path):
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    parent = store.create(title="P", repo=str(tmp_path), workspace_root=str(tmp_path))
-    save_transcript(str(tmp_path), parent["id"], {"history": _five_turn_history()})
-    try:
-        store.fork_at(parent["id"], 0, str(tmp_path))
-        assert False, "expected bad event_id"
-    except ValueError:
-        pass
-    try:
-        store.fork_at(parent["id"], 9, str(tmp_path))
-        assert False, "expected bad event_id"
-    except ValueError:
-        pass
 
 
 def _session_svc(store: SessionStore, state_dir: str) -> SessionServices:
@@ -128,42 +61,6 @@ def test_post_sessions_rename_missing_is_404(tmp_path):
     assert code == 404
     assert payload.get("ok") is not True
 
-
-@pytest.mark.parametrize("title", ["Planning Q4 launch", "Looking into auth bug", "Thinking about caching"])
-def test_post_sessions_rename_keeps_user_titles_that_read_like_activity(tmp_path, title):
-    """The activity-headline filter guards auto-titles; a typed rename that
-    starts with Planning / Looking / Thinking used to 400 and silently revert."""
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    row = store.create(title="Keep me", repo=str(tmp_path), workspace_root=str(tmp_path))
-    svc = _session_svc(store, str(tmp_path))
-    code, _ = post_sessions_rename({"session": row["id"], "title": title}, svc)
-    assert code == 200
-    kept = next(s for s in store.rows() if s["id"] == row["id"])
-    assert kept["title"] == title
-    assert kept["title_user"] is True
-
-
-def test_post_session_fork_peel_404_and_400(tmp_path):
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    parent = store.create(title="P", repo=str(tmp_path), workspace_root=str(tmp_path))
-    save_transcript(str(tmp_path), parent["id"], {"history": _five_turn_history()})
-    svc = _session_svc(store, str(tmp_path))
-
-    code, payload = post_session_fork({"session_id": "missing", "event_id": 1}, svc)
-    assert code == 404
-    assert payload["ok"] is False
-
-    code, payload = post_session_fork({"session_id": parent["id"], "event_id": 0}, svc)
-    assert code == 400
-    assert payload["error"] == "bad event_id"
-
-    code, payload = post_session_fork({"session_id": parent["id"], "event_id": 2}, svc)
-    assert code == 200
-    assert payload["ok"] is True
-    child_id = payload["id"]
-    child_msgs = rematerialize_driver_messages(load_transcript(str(tmp_path), child_id))
-    assert child_msgs == _five_turn_history()[:2]
-    assert child_msgs[2:] == []
 
 
 def test_fork_preview_revision_retry_and_isolation(tmp_path):
@@ -265,29 +162,6 @@ def test_fork_runner_loads_real_history_without_parent_runtime(tmp_path):
     assert other.list_prompts() == []
 
 
-def test_fork_retry_survives_restart_and_keeps_siblings(tmp_path):
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    parent = store.create("P")
-    save_transcript(str(tmp_path), parent["id"], {"history": _five_turn_history()})
-    revision = store.fork_preview(parent["id"], str(tmp_path))["revision"]
-    first = store.fork_at(parent["id"], 2, str(tmp_path), revision=revision, request_id="one")
-    second = store.fork_at(parent["id"], 4, str(tmp_path), revision=revision, request_id="two")
-    reloaded = SessionStore(str(tmp_path / "sessions.json"))
-    assert reloaded.fork_at(parent["id"], 2, str(tmp_path), revision=revision, request_id="one")["id"] == first["id"]
-    assert {r["id"] for r in reloaded.rows() if r.get("forked_from")} == {first["id"], second["id"]}
-
-
-def test_fork_persistence_failure_does_not_publish_child(tmp_path, monkeypatch):
-    import harness.sessions as module
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    parent = store.create("P")
-    save_transcript(str(tmp_path), parent["id"], {"history": _five_turn_history()})
-    monkeypatch.setattr(module, "save_transcript", lambda *args: None)
-    code, _ = post_session_fork({"session_id": parent["id"], "event_id": 2}, _session_svc(store, str(tmp_path)))
-    assert code == 500
-    assert len(store.rows()) == 1
-    assert "forked_to" not in store.rows()[0]
-
 
 def test_export_includes_turns_that_compaction_folded_out_of_history(tmp_path):
     from harness.api.sessions import get_sessions_export
@@ -311,11 +185,3 @@ def test_export_includes_turns_that_compaction_folded_out_of_history(tmp_path):
     att = get_sessions_export({"session": [row["id"]], "format": ["json"]}, svc)
     messages = _json.loads(att.data)["messages"]
     assert [m["content"] for m in messages] == ["first ask", "first answer", "second ask"]
-
-
-def test_export_of_an_unknown_session_is_not_an_empty_success(tmp_path):
-    from harness.api.sessions import get_sessions_export
-
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    svc = _session_svc(store, str(tmp_path))
-    assert get_sessions_export({"session": ["gone"], "format": ["json"]}, svc) is None

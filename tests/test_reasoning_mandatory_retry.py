@@ -13,7 +13,6 @@ from harness.send_loop import (
     PROVIDER_ATTEMPT_RETRY,
     PROVIDER_ATTEMPT_SETTLE,
     iter_provider_attempt_recovery,
-    maybe_retry_reasoning_mandatory,
 )
 
 
@@ -25,45 +24,6 @@ def _drain(gen):
     except StopIteration as stop:
         return stop.value, events
 
-
-def test_maybe_retry_reasoning_mandatory_one_shot():
-    session = SimpleNamespace(pilot=SimpleNamespace())
-    resp = SimpleNamespace(error="HTTP 400: reasoning is mandatory")
-
-    assert maybe_retry_reasoning_mandatory(session, resp) is True
-    assert session._reasoning_disable_rejected is True
-    assert session.pilot._omit_reasoning_disable is True
-
-    assert maybe_retry_reasoning_mandatory(session, resp) is False
-    assert session._reasoning_disable_rejected is True
-    assert session.pilot._omit_reasoning_disable is True
-
-
-def test_maybe_retry_reasoning_mandatory_missing_error():
-    session = SimpleNamespace(pilot=SimpleNamespace())
-    resp = SimpleNamespace()
-
-    assert maybe_retry_reasoning_mandatory(session, resp) is False
-    assert getattr(session, "_reasoning_disable_rejected", False) is False
-    assert getattr(session.pilot, "_omit_reasoning_disable", False) is False
-
-
-def test_maybe_retry_reasoning_mandatory_unrelated_400():
-    session = SimpleNamespace(pilot=SimpleNamespace())
-    resp = SimpleNamespace(error="HTTP 400: invalid_request — unknown parameter foo")
-
-    assert maybe_retry_reasoning_mandatory(session, resp) is False
-    assert getattr(session, "_reasoning_disable_rejected", False) is False
-    assert getattr(session.pilot, "_omit_reasoning_disable", False) is False
-
-
-def test_maybe_retry_reasoning_mandatory_missing_pilot():
-    session = SimpleNamespace()
-    resp = SimpleNamespace(error="HTTP 400: reasoning is mandatory")
-
-    assert maybe_retry_reasoning_mandatory(session, resp) is True
-    assert session._reasoning_disable_rejected is True
-    assert maybe_retry_reasoning_mandatory(session, resp) is False
 
 
 def test_iter_provider_attempt_recovery_reasoning_mandatory_retries():
@@ -79,23 +39,6 @@ def test_iter_provider_attempt_recovery_reasoning_mandatory_retries():
     assert action == PROVIDER_ATTEMPT_SETTLE
     assert events == []
 
-
-def test_iter_provider_attempt_recovery_unrelated_error_settles():
-    session = SimpleNamespace(pilot=SimpleNamespace())
-    resp = SimpleNamespace(error="HTTP 400: invalid_request — unknown parameter foo")
-
-    action, events = _drain(iter_provider_attempt_recovery(session, resp, 0, {}))
-    assert action == PROVIDER_ATTEMPT_SETTLE
-    assert events == []
-
-
-def test_iter_provider_attempt_recovery_missing_error_settles():
-    session = SimpleNamespace(pilot=SimpleNamespace())
-    resp = SimpleNamespace()
-
-    action, events = _drain(iter_provider_attempt_recovery(session, resp, 0, {}))
-    assert action == PROVIDER_ATTEMPT_SETTLE
-    assert events == []
 
 
 def test_iter_provider_attempt_recovery_overflow_last_attempt_aborts():

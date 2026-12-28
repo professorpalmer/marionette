@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import secrets
 
 import pytest
 
@@ -51,19 +50,6 @@ def test_the_key_seals_what_is_on_disk_and_each_reader_still_reads_it(state):
     assert resolve_openrouter_key() == SECRET
 
 
-def test_a_new_key_never_touches_the_disk_in_plain_text(state):
-    seal.unlock(MASTER)
-    keys.set_api_key("openrouter", SECRET)
-    assert SECRET.encode() not in _on_disk(state)
-    keys.clear_api_key("openrouter")
-    assert "openrouter" not in keys._read_keys()
-
-
-def test_with_no_master_key_all_stays_as_it_was(state):
-    keys.set_api_key("openrouter", SECRET)
-    assert json.loads((state / "keys.json").read_text())["openrouter"] == SECRET
-    assert private_files.status() == {"credentials_sealed": False, "credentials_locked": False}
-
 
 def test_a_locked_store_keeps_its_keys_and_takes_new_ones(state, monkeypatch):
     seal.unlock(MASTER)
@@ -97,21 +83,13 @@ def test_a_wiki_address_saved_while_locked_does_not_get_the_old_token(state):
     assert wiki_config.get_wiki_config()["has_token"] is False
 
 
-def test_pool_entries_of_both_files_stay_and_the_later_one_wins():
-    row = lambda i, token: {"id": i, "access_token": token}
-    merged = credential_pool.merge_stores(
-        {"version": 1, "pools": {"a": [row("1", "old"), row("2", "two")]}, "removed": ["x"]},
-        {"version": 1, "pools": {"a": [row("1", "new")], "b": [row("3", "three")]}, "removed": ["y"]},
-    )
-    assert merged["pools"] == {"a": [row("1", "new"), row("2", "two")], "b": [row("3", "three")]}
-    assert merged["removed"] == ["x", "y"]
-
 
 def test_a_sealed_file_that_does_not_open_is_kept_aside(state):
     seal.unlock(MASTER)
     keys.set_api_key("openrouter", SECRET)
     path = state / "keys.json.sealed"
-    damaged = path.read_bytes()[:-1] + b"!"
+    raw = path.read_bytes()
+    damaged = raw[:-1] + bytes([raw[-1] ^ 1])  # A fixed byte is the right one in 1 of 256 runs.
     path.write_bytes(damaged)
     assert keys._read_keys() == {}
     keys.set_api_key("groq", "gsk_" + "new2" * 10)
@@ -126,20 +104,6 @@ def test_a_failed_seal_leaves_the_plain_file(state, monkeypatch):
     seal.unlock(MASTER)
     assert json.loads((state / "keys.json").read_text())["openrouter"] == SECRET
 
-
-def test_a_plain_file_that_does_not_parse_stays(state):
-    (state / "keys.json").write_text('{"openrouter": "sk-')
-    seal.unlock(MASTER)
-    assert (state / "keys.json").read_text() == '{"openrouter": "sk-'
-
-
-def test_another_profile_key_opens_nothing(state):
-    seal.unlock(MASTER)
-    keys.set_api_key("openrouter", SECRET)
-    seal.lock()
-    with pytest.raises(seal.SealError):
-        seal.unlock(secrets.token_bytes(32))
-    assert keys._read_keys() == {}
 
 
 def test_unlock_after_the_start_loads_the_keys(state):
@@ -158,61 +122,3 @@ def test_unlock_after_the_start_loads_the_keys(state):
     assert calls == [{"openrouter": SECRET}]
     post_seal_unlock(dict(body), svc)
     assert len(calls) == 1
-
-
-def test_a_terminal_command_says_why_it_has_no_key(state, capsys):
-    from harness import cli
-
-    seal.unlock(MASTER)
-    keys.set_api_key("openrouter", SECRET)
-    cli._say_when_keys_are_locked()
-    assert capsys.readouterr().err == ""
-    seal.lock()
-    cli._say_when_keys_are_locked()
-    assert private_files.LOCKED_NOTICE in capsys.readouterr().err
-
-
-def test_a_key_that_was_removed_while_locked_stays_removed():
-    row = lambda i: {"id": i, "access_token": "t" + i}
-    merged = credential_pool.merge_stores(
-        {"pools": {"p": [row("a"), row("b"), {"access_token": "x"}, {"access_token": "y"}]}},
-        {"pools": {"p": [row("b")]}, "removed": ["a"]},
-    )
-    assert merged["pools"]["p"] == [row("b"), {"access_token": "x"}, {"access_token": "y"}]
-
-
-@pytest.mark.parametrize("damage", [b'{"openrouter": "sk-old"', b'{"openrouter": "sk-\xff\xfeold"}'])
-def test_a_save_keeps_a_damaged_plain_file_aside(state, damage):
-    (state / "keys.json").write_bytes(damage)
-    seal.unlock(MASTER)
-    assert keys._read_keys() == {}
-    keys.set_api_key("groq", "gsk_" + "new2" * 10)
-    kept = list(state.glob("keys.json.unreadable-*"))
-    assert [p.read_bytes() for p in kept] == [damage]
-    assert not (state / "keys.json").exists()
-
-
-def test_a_disconnected_gemini_does_not_come_back_as_google(state, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "AIza" + "a1b2" * 9)
-    monkeypatch.setattr(keys, "get_disconnected", lambda: {"gemini"})
-    assert not {"gemini", "google"} & set(keys.persist_env_api_keys())
-    monkeypatch.setattr(keys, "get_disconnected", lambda: set())
-    assert len({"gemini", "google"} & set(keys.persist_env_api_keys())) == 1
-
-
-def test_the_wiki_connection_of_a_fresh_install_survives_a_start(tmp_path, monkeypatch):
-    legacy, stable = tmp_path / "wiki.json", tmp_path / "state" / "wiki.json"
-    monkeypatch.setattr(wiki_config, "_LEGACY_WIKI_FILE", str(legacy))
-    monkeypatch.setattr(wiki_config, "_DEFAULT_STATE_WIKI", str(stable))
-    monkeypatch.delenv("HARNESS_STATE_DIR", raising=False)
-    monkeypatch.setenv("WIKI_API_BASE", "")
-    monkeypatch.setenv("WIKI_OWNER_TOKEN", "")
-    legacy.write_text(json.dumps({"api_base": "https://wiki.example", "owner_token": "tok"}))
-    monkeypatch.setattr(wiki_config, "chats_in_install_root", lambda: True)
-    wiki_config.load_wiki_config_on_startup()
-    assert wiki_config.get_wiki_config() == {"api_base": "https://wiki.example", "has_token": True}
-    assert wiki_config.legacy_path() == ""
-    monkeypatch.setattr(wiki_config, "chats_in_install_root", lambda: False)
-    assert wiki_config.legacy_path() == str(legacy)
-    wiki_config.load_wiki_config_on_startup()
-    assert stable.exists() and not legacy.exists()

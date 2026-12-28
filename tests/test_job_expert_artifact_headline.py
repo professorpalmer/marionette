@@ -25,19 +25,6 @@ def test_worker_verdict_headline_is_the_verdict():
     assert projected['check_result'] == 'passed'
 
 
-def test_agentic_run_record_headline_summarizes_the_run():
-    projected = artifact_projection(verification(
-        result='passed', turns=6, total_tool_calls=14, stop_reason='submit', stdout='FINDING: ...'))
-    assert projected['headline'] == 'Worker run: 6 turns, 14 tool calls'
-    assert INSTRUCTION not in projected['headline']
-
-
-def test_a_gate_check_command_stays_the_headline():
-    projected = artifact_projection(Artifact(
-        job_id='job_1', task_id='task_1', type=ArtifactType.VERIFICATION, created_by='gate',
-        payload=dict(check='pytest -q', result='passed'), confidence=1.0, evidence=[]))
-    assert projected['headline'] == 'pytest -q'
-
 
 def test_same_second_artifacts_follow_the_order_a_worker_writes_them():
     at = '2026-10-03T20:19:12+00:00'

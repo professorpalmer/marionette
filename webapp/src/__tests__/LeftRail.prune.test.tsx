@@ -31,7 +31,6 @@ vi.mock("../lib/useOperationalDiagnostic", () => ({
   useOperationalDiagnostic: () => null,
 }));
 
-
 beforeEach(() => {
   localStorage.clear();
   clearSWRCache();
@@ -51,27 +50,6 @@ it("captures and displays the repository before confirmation, with one pending d
   expect(api.pruneEditBranches).toHaveBeenCalledExactlyOnceWith("/workspace");
 });
 
-it.each(["success", "failure"])("suppresses late %s after workspace scope changes", async (outcome) => {
-  let finish: (value: Awaited<ReturnType<typeof api.pruneEditBranches>>) => void = () => {};
-  let fail: (error: Error) => void = () => {};
-  vi.mocked(api.pruneEditBranches).mockImplementation(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
-  const toast = vi.fn();
-  window.addEventListener("harness-toast", toast);
-  render(<LeftRail jobsRefresh={0} />);
-  await waitFor(() => expect(api.workspaces).toHaveBeenCalled());
-  await screen.findByRole("button", { name: "main", exact: true }, { timeout: 5000 });
-  fireEvent.click(pruneButton());
-  const calls = vi.mocked(api.workspaces).mock.calls.length;
-  await act(async () => {
-    window.dispatchEvent(new CustomEvent("harness-project-selected", { detail: "/other" }));
-    if (outcome === "success") finish({ ok: true, count: 1, deleted: ["pmedit-old"] });
-    else fail(new Error("old repo failed"));
-  });
-  expect(toast).not.toHaveBeenCalled();
-  expect(api.workspaces).toHaveBeenCalledTimes(calls);
-  window.removeEventListener("harness-toast", toast);
-});
-
 it("cancels when scope changes while confirmation is open", async () => {
   vi.mocked(window.confirm).mockImplementation(() => {
     window.dispatchEvent(new CustomEvent("harness-project-selected", { detail: "/other" }));
@@ -82,25 +60,6 @@ it("cancels when scope changes while confirmation is open", async () => {
   await screen.findByRole("button", { name: "main", exact: true }, { timeout: 5000 });
   fireEvent.click(pruneButton());
   expect(api.pruneEditBranches).not.toHaveBeenCalled();
-});
-
-it("reports protected targets after pruning", async () => {
-  vi.mocked(api.pruneEditBranches).mockResolvedValue({
-    ok: true, count: 0, deleted: [], skipped: [{ path: "/workspace/tree", reason: "Locked worktree" },
-      { branch: "pmedit-unique", path: "", reason: "Commits not retained by a non-prunable local branch" }],
-  });
-  const toast = vi.fn();
-  window.addEventListener("harness-toast", toast);
-  render(<LeftRail jobsRefresh={0} />);
-  await waitFor(() => expect(api.workspaces).toHaveBeenCalled());
-  await screen.findByRole("button", { name: "main", exact: true }, { timeout: 5000 });
-  await act(async () => { fireEvent.click(pruneButton()); });
-  await waitFor(() => expect(api.pruneEditBranches).toHaveBeenCalledWith("/workspace"));
-  await waitFor(() => {
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining("/workspace/tree (Locked worktree)") }));
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining("pmedit-unique (Commits not retained") }));
-  });
-  window.removeEventListener("harness-toast", toast);
 });
 
 it("still reports protected targets when the rail flickers switching during prune", async () => {

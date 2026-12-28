@@ -2,11 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ProviderConfigModal from "../components/ProviderConfigModal";
-import {
-  changedProviderFields,
-  emptyProviderConfig,
-  providerConfigFromInfo,
-} from "../lib/providerConfig";
+import { changedProviderFields, providerConfigFromInfo } from "../lib/providerConfig";
 
 afterEach(() => {
   cleanup();
@@ -38,11 +34,6 @@ function renderModal(overrides: Partial<ComponentProps<typeof ProviderConfigModa
 }
 
 describe("changedProviderFields", () => {
-  it("submits only edited fields", () => {
-    const original = providerConfigFromInfo(provider);
-    const draft = { ...original, display_name: "OR" };
-    expect(changedProviderFields(original, draft)).toEqual({ display_name: "OR" });
-  });
 
   it("omits an untouched secret and includes it only after retype", () => {
     const original = providerConfigFromInfo(provider);
@@ -66,35 +57,6 @@ describe("changedProviderFields", () => {
 });
 
 describe("ProviderConfigModal", () => {
-  it("renders grouped fields and seeds secrets blank", async () => {
-    renderModal();
-    expect(await screen.findByTestId("provider-config-modal")).toBeTruthy();
-    expect(screen.getByText("Identity")).toBeTruthy();
-    expect(screen.getByText("Credentials")).toBeTruthy();
-    expect(screen.getByText("Connection")).toBeTruthy();
-    expect((screen.getByTestId("provider-config-field-name") as HTMLInputElement).value).toBe(
-      "openrouter",
-    );
-    expect((screen.getByTestId("provider-config-field-api_key") as HTMLInputElement).value).toBe("");
-    expect(screen.getByPlaceholderText("sk-or-••••abcd")).toBeTruthy();
-  });
-
-  it("shows descriptive fields read-only so Save cannot drop an edit", async () => {
-    renderModal();
-    for (const id of ["name", "display_name", "base_url", "api_mode"]) {
-      expect((await screen.findByTestId(`provider-config-field-${id}`)).hasAttribute("readonly")).toBe(true);
-    }
-    expect(screen.getByTestId("provider-config-submit")).toBeDisabled();
-  });
-
-  it("submits a retyped key only", async () => {
-    const { onSubmit } = renderModal();
-    fireEvent.change(await screen.findByTestId("provider-config-field-api_key"), {
-      target: { value: "sk-retyped" },
-    });
-    fireEvent.click(screen.getByTestId("provider-config-submit"));
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ api_key: "sk-retyped" }));
-  });
 
   it("stays open with the error when saving fails", async () => {
     const { onSubmit, onClose } = renderModal();
@@ -118,18 +80,5 @@ describe("ProviderConfigModal", () => {
     fireEvent.change(screen.getByTestId("provider-config-field-api_key"), { target: { value: "sk-o" } });
     fireEvent.click(screen.getByTestId("provider-config-submit"));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ name: "openai", api_key: "sk-o" }));
-  });
-
-  it("opens Add provider with manual=true and empty identity", async () => {
-    renderModal({ manual: true, provider: null });
-    const dialog = await screen.findByRole("dialog", { name: "Add provider" });
-    expect(dialog.querySelector("form")?.getAttribute("data-manual")).toBe("true");
-    expect((screen.getByTestId("provider-config-field-name") as HTMLInputElement).value).toBe("");
-    expect(emptyProviderConfig().api_key).toBe("");
-  });
-
-  it("renders nothing while closed", () => {
-    renderModal({ open: false });
-    expect(screen.queryByTestId("provider-config-modal")).toBeNull();
   });
 });

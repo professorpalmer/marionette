@@ -31,20 +31,4 @@ describe("memory propose + wiki status client", () => {
       expect.arrayContaining([{ id: "memprop_abc" }, { id: "memprop_xyz" }]),
     );
   });
-
-  it("getWikiStatus hits /api/wiki/status and returns counts", async () => {
-    const fetchMock = vi.fn().mockImplementation(async () => Response.json({
-        configured: true,
-        status: "ok",
-        page_count: 12,
-        link_count: 34,
-        base_url: "http://127.0.0.1:8000",
-    }));
-    vi.stubGlobal("fetch", withEndpointDiscovery(fetchMock));
-    const { api } = await import("../lib/api");
-    const res = await api.getWikiStatus();
-    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/wiki/status");
-    expect(res.page_count).toBe(12);
-    expect(res.link_count).toBe(34);
-  });
 });

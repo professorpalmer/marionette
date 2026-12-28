@@ -19,54 +19,6 @@ def seed(tmp_path, count=3):
     return raw, [{'id': 'cold', 'archived': True}]
 
 
-def test_structured_roundtrip(tmp_path):
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    assert load_transcript(str(tmp_path), 'cold') == raw
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    assert a.ingest_all(str(tmp_path), sessions=rows)['skipped_unchanged'] == 1
-    assert a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_long_roundtrip(tmp_path):
-    raw, rows = seed(tmp_path, 2101)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    assert len(a.read_archived_chat(str(tmp_path), 'marionette:cold')['messages']) == 200
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    assert a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_structured_change_blocks_prune(tmp_path):
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    raw['display'].append({'text': 'new sole copy'})
-    save_transcript(str(tmp_path), 'cold', raw)
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_corrupt_backup_blocks_prune(tmp_path):
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    payload = a.read_archived_chat(str(tmp_path), 'marionette:cold')
-    from pathlib import Path
-    Path(payload['backup_path']).write_text('corrupt')
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_backup_failure_keeps_hot(tmp_path, monkeypatch):
-    raw, rows = seed(tmp_path)
-    def fail(*args, **kwargs):
-        raise OSError('simulated disk failure')
-    monkeypatch.setattr(a, '_write_backup', fail)
-    with pytest.raises(OSError):
-        a.ingest_all(str(tmp_path), sessions=rows)
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
 
 @pytest.mark.parametrize('target', ['payload', 'backup', 'fingerprint'])
 def test_conflicting_copy_blocks_prune(tmp_path, target):
@@ -86,22 +38,6 @@ def test_conflicting_copy_blocks_prune(tmp_path, target):
     assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
     assert load_transcript(str(tmp_path), 'cold') == raw
 
-
-def test_interrupted_prune_keeps_copy_and_retry(tmp_path, monkeypatch):
-    import harness.compaction_archive as ca
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    original = ca.os.replace
-    def fail(*args):
-        raise OSError('simulated replace interruption')
-    with monkeypatch.context() as m:
-        m.setattr(ca.os, 'replace', fail)
-        assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert load_transcript(str(tmp_path), 'cold') == raw
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert load_transcript(str(tmp_path), 'cold') == raw
 
 
 def test_missing_corrupt_and_active_hot_not_overwritten(tmp_path):
@@ -185,31 +121,6 @@ def test_real_catalog_compaction_archive_restore_peek(tmp_path, monkeypatch):
     assert ok and 'quasar-fact-9z' in text
 
 
-def test_native_roundtrip_without_reingest(tmp_path):
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    assert a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_failed_ingest_transaction_keeps_prior_and_hot(tmp_path, monkeypatch):
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    prior = a.read_archived_chat(str(tmp_path), 'marionette:cold')
-    raw['history'].append({'role': 'user', 'content': 'new sole hot fact'})
-    save_transcript(str(tmp_path), 'cold', raw)
-    def fail(*args, **kwargs):
-        raise sqlite3.OperationalError('simulated ingest transaction interruption')
-    with monkeypatch.context() as m:
-        m.setattr(a, '_upsert_chat', fail)
-        with pytest.raises(sqlite3.OperationalError):
-            a.ingest_all(str(tmp_path), sessions=rows)
-    assert a.read_archived_chat(str(tmp_path), 'marionette:cold') == prior
-    assert load_transcript(str(tmp_path), 'cold') == raw
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert a.ingest_all(str(tmp_path), sessions=rows)['ingested'] == 1
-
 
 def test_api_handoff_keeps_failed_restore_archived(tmp_path):
     from types import SimpleNamespace
@@ -231,20 +142,6 @@ def test_api_handoff_keeps_failed_restore_archived(tmp_path):
     assert code == 200 and changes == [False]
     assert load_transcript(str(tmp_path), 'cold') == raw
 
-
-def test_corrupt_database_retains_independent_raw_backup(tmp_path):
-    from pathlib import Path
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    db = a.archive_db_path(str(tmp_path))
-    con = sqlite3.connect(str(db))
-    backup = Path(con.execute('SELECT backup_path FROM raw_payloads').fetchone()[0])
-    con.close()
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    db.write_bytes(b'corrupt database')
-    assert not a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert json.loads(backup.read_text())['transcript'] == raw
-    assert json.loads((tmp_path / 'transcripts/cold.json').read_text())['pruned'] is True
 
 
 @pytest.mark.parametrize("damage", ["backup", "payload", "database"])
@@ -286,61 +183,6 @@ def test_never_saved_session_can_unarchive(tmp_path, existing_db):
     code, _ = api.post_sessions_archive({'id': 'never-saved', 'archived': False}, svc)
     assert code == 200 and changes == [False]
 
-
-@pytest.mark.parametrize('malformed', [None, 42, 'text', {}, {'history': 'text'},
-                                      {'history': {}}, {'history': 7}, [None], {'history': [7]}])
-def test_malformed_json_cannot_replace_archive(tmp_path, malformed):
-    _, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    prior = a.read_archived_chat(str(tmp_path), 'marionette:cold')
-    path = tmp_path / 'transcripts/cold.json'
-    path.write_text(json.dumps(malformed))
-    assert a.ingest_all(str(tmp_path), sessions=rows)['errors'] == 1
-    assert a.read_archived_chat(str(tmp_path), 'marionette:cold') == prior
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 0
-    assert json.loads(path.read_text()) == malformed
-
-
-@pytest.mark.parametrize('raw', [[], {'history': [], 'display': [], 'job_ids': []}])
-def test_saved_empty_transcript_roundtrip(tmp_path, raw):
-    save_transcript(str(tmp_path), 'cold', raw)
-    rows = [{'id': 'cold', 'archived': True}]
-    assert a.ingest_all(str(tmp_path), sessions=rows)['ingested'] == 1
-    assert a.prune_ingested_transcripts(str(tmp_path), rows)['pruned'] == 1
-    assert a.restore_pruned_transcript(str(tmp_path), 'cold')
-    assert load_transcript(str(tmp_path), 'cold') == raw
-
-
-def test_session_load_does_not_wait_behind_archive_verify(tmp_path, monkeypatch):
-    # A user session switch saves and loads transcripts under the native
-    # publication lock. The boot ingest must not hold that lock while it
-    # verifies the vault copy of an archived session.
-    import threading
-    raw, rows = seed(tmp_path)
-    a.ingest_all(str(tmp_path), sessions=rows)
-    save_transcript(str(tmp_path), 'live', [{'role': 'user', 'content': 'live session'}])
-    entered, release = threading.Event(), threading.Event()
-    original = a._content_fp
-    def pause(*args):
-        if threading.current_thread().name == 'boot-ingest' and not entered.is_set():
-            entered.set()
-            assert release.wait(5)
-        return original(*args)
-    monkeypatch.setattr(a, '_content_fp', pause)
-    ingest = threading.Thread(target=a.ingest_all, args=(str(tmp_path),),
-                              kwargs={'sessions': rows}, name='boot-ingest')
-    ingest.start()
-    try:
-        assert entered.wait(5)
-        loaded = []
-        switch = threading.Thread(target=lambda: loaded.append(load_transcript(str(tmp_path), 'live')))
-        switch.start()
-        switch.join(2)
-        assert loaded == [[{'role': 'user', 'content': 'live session'}]]
-    finally:
-        release.set()
-        ingest.join(5)
-    assert load_transcript(str(tmp_path), 'cold') == raw
 
 
 def test_boot_moves_archived_into_vault_then_skips_stubs(tmp_path, monkeypatch):

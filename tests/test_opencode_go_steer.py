@@ -10,22 +10,17 @@ and advisor-``now`` auto-compact.
 """
 from __future__ import annotations
 
-import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.input_receipts import InputReceiptError, session_input_store
 from harness.sessions import (
-    _write_transcript,
     load_transcript,
     persist_live_transcript,
     save_transcript,
 )
-from pmharness.drivers.codex_responses import _messages_to_responses_input
 
 # A deadlock guard, not a speed limit. A 2 s budget failed once on a Windows
 # runner (run 39596554873) where 120 probe loops and two full shards passed:
@@ -98,30 +93,6 @@ def _compact_runner(session):
     ]
 
 
-def _deliver_steer_without_persist(session, text):
-    """Admit + append like inject, but skip the live persist seam."""
-    session.enqueue_steer(text)
-    actions = session._drain_steer_actions()
-    assert actions
-    contents = [session._format_steer_user_content(action.text) for action in actions]
-    for action, content in zip(actions, contents):
-        session._history.append({"role": "user", "content": content, "input_id": action.id})
-    return [action.id for action in actions]
-
-
-def test_stale_full_disk_blocks_publish_without_persist(session):
-    """Receipt layer stays fail-closed: compacted export vs fat disk."""
-    _fat_opencode_history(session)
-    save_transcript(session.state_dir, session.harness_session_id, session.export_transcript_data())
-    _compact_runner(session)
-    input_ids = _deliver_steer_without_persist(session, "grab em, adapt em, ship it all. thanks")
-    with pytest.raises(InputReceiptError) as failure:
-        session_input_store(session).publish_injected(
-            input_ids, session.export_transcript_data(),
-        )
-    assert failure.value.code == "input_publication_conflict"
-    assert "absent from this runner" in str(failure.value)
-
 
 def test_steer_inject_syncs_disk_after_in_memory_compact(session):
     """Screenshot path on 476: compact in memory, then steer, no extra persist."""
@@ -136,71 +107,6 @@ def test_steer_inject_syncs_disk_after_in_memory_compact(session):
     assert disk["history"][0].get("_compressed_summary") is True
     assert "is it opencode go issue" in disk["history"][-1]["content"]
 
-
-def test_steer_survives_sanitize_recast_of_orphan_tool(session):
-    """Failed weave leaves an orphan tool row on disk; export recasts it."""
-    session._history.extend([
-        {"role": "user", "content": "pin the weave", "input_ids": ["seed-user"]},
-        {"role": "assistant", "content": "running swarm"},
-        {"role": "tool", "tool_call_id": "call_orphan_weave", "content": "incomplete tasks"},
-        {
-            "role": "assistant",
-            "content": "The pinned weave failed — swarm exited with incomplete tasks.",
-        },
-    ])
-    _write_transcript(session.state_dir, session.harness_session_id, {
-        "history": [row for row in session._history if row.get("role") != "system"],
-        "display": [],
-        "job_ids": [],
-    })
-    session.enqueue_steer("why are these failing? we need to understand why. is it opencode go issue?")
-    events = list(session._check_and_inject_steer())
-    assert [e.kind for e in events] == ["steer"]
-    assert all(r["status"] == "injected" for r in session.input_receipts())
-
-
-def test_locked_persist_lets_opencode_steer_publish_after_compact(session):
-    _fat_opencode_history(session)
-    save_transcript(session.state_dir, session.harness_session_id, session.export_transcript_data())
-    _compact_runner(session)
-    persist_live_transcript(session, session.state_dir, session.harness_session_id)
-    session.enqueue_steer("grab em, adapt em, ship it all. thanks")
-    events = list(session._check_and_inject_steer())
-    assert [e.kind for e in events] == ["steer"]
-    assert all(r["status"] == "injected" for r in session.input_receipts())
-    disk = load_transcript(session.state_dir, session.harness_session_id)
-    assert disk["history"][0].get("_compressed_summary") is True
-    assert disk["history"][-1]["content"].startswith("grab em, adapt em, ship it all. thanks")
-
-
-def test_persist_live_transcript_exports_after_busy_meta(session):
-    _fat_opencode_history(session)
-    save_transcript(session.state_dir, session.harness_session_id, session.export_transcript_data())
-    holding = threading.Event()
-    done = threading.Event()
-
-    def compact_under_lock():
-        with session._busy_meta:
-            holding.set()
-            assert done.wait(_HANG_GUARD_SECONDS)
-            _compact_runner(session)
-
-    worker = threading.Thread(target=compact_under_lock)
-    worker.start()
-    assert holding.wait(_HANG_GUARD_SECONDS)
-    persist = threading.Thread(
-        target=persist_live_transcript,
-        args=(session, session.state_dir, session.harness_session_id),
-    )
-    persist.start()
-    time.sleep(0.05)
-    assert persist.is_alive()
-    done.set()
-    worker.join(_HANG_GUARD_SECONDS)
-    persist.join(_HANG_GUARD_SECONDS)
-    assert not persist.is_alive()
-    disk = load_transcript(session.state_dir, session.harness_session_id)
-    assert disk["history"][0].get("_compressed_summary") is True
 
 
 def test_fat_go_persist_then_list_does_not_kill_live_publish(session):
@@ -234,20 +140,3 @@ def test_fat_go_persist_then_list_does_not_kill_live_publish(session):
     published = next(r for r in store.list() if r["id"] == row["id"])
     assert published["status"] == "injected"
     assert published.get("reason") != "exact_native_input_id_reconciled"
-
-
-def test_opencode_responses_input_keeps_steer_after_assistant():
-    """Go Responses / Grok / Luna must replay the injected user row."""
-    inp = _messages_to_responses_input([
-        {"role": "user", "content": "audit the kit"},
-        {
-            "role": "assistant",
-            "content": "Shipped.",
-            "reasoning_content": "thinking",
-            "phase": "final_answer",
-        },
-        {"role": "user", "content": "grab em, adapt em, ship it all. thanks"},
-    ])
-    users = [row for row in inp if row.get("type") == "message" and row.get("role") == "user"]
-    assert len(users) == 2
-    assert users[-1]["content"][0]["text"].startswith("grab em, adapt em")

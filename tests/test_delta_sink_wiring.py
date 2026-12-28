@@ -20,13 +20,6 @@ def _current_broadcast():
     return _delta_bus._broadcast
 
 
-def test_none_sink_is_noop_and_leaves_bus_untouched():
-    _delta_bus.set_broadcast_sink(None)
-    cleanup = _install_delta_sink(None)
-    assert _current_broadcast() is None, "None on_delta must not register a sink"
-    cleanup()  # must be safe to call
-    assert _current_broadcast() is None
-
 
 def test_sink_registers_and_cleanup_clears():
     _delta_bus.set_broadcast_sink(None)

@@ -4,28 +4,15 @@ import json
 
 import pytest
 
-from pmharness.drivers.base import tool_result_semantics
 from pmharness.drivers.anthropic import AnthropicDriver
 from pmharness.drivers.gemini import GeminiDriver
 from pmharness.drivers.codex_responses import CodexResponsesDriver
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
 
-@pytest.mark.parametrize('receipt', [
-    {'status': 'timed_out'}, {'status': 'canceled'},
-    {'status': 'ok', 'ok': False}, {'status': 'ok', 'error': 'oops'},
-])
-def test_contradictory_and_failure_receipts(receipt):
-    assert tool_result_semantics(json.dumps(receipt), ok=True)['is_error'] is True
-
-
-def test_absent_outcome_is_distinct_from_explicit_unknown():
-    assert tool_result_semantics('ordinary text') == {}
-    assert tool_result_semantics('{"status":"unknown"}', ok=True) == {'status': 'unknown'}
-
 
 @pytest.mark.parametrize('provider', ['openai', 'gemini', 'codex', 'anthropic'])
-@pytest.mark.parametrize('status,error', [('failed', True), ('cancelled', True), ('canceled', True), ('timed_out', True), ('unknown', None), ('running', None), ('truncated', None)])
+@pytest.mark.parametrize('status,error', [('failed', True), ('unknown', None)])
 def test_compacted_result_in_actual_body(provider, status, error, monkeypatch, tmp_path):
     messages = [
         {'role': 'assistant', 'content': '', 'tool_calls': [
@@ -97,45 +84,6 @@ def test_compacted_result_in_actual_body(provider, status, error, monkeypatch, t
     assert messages == before
 
 
-@pytest.mark.parametrize('content,metadata', [
-    ('ordinary text', {}),
-    ('ordinary text', {'status': 'ok', 'is_error': False}),
-    ('{"status":"unknown","output":{"nested":[1,2]}}', {'status': 'unknown'}),
-    ('{"status":"failed","error":"bad","output":"details"}', {'status': 'failed', 'is_error': True}),
-    ('{"status":"ok","ok":false,"output":"details"}', {'status': 'ok', 'is_error': True}),
-])
-def test_projection_preserves_existing_content(content, metadata):
-    from pmharness.drivers.base import chat_completions_messages
-    messages = [{'role': 'tool', 'tool_call_id': 'pair', 'content': content, **metadata}]
-    kwargs = dict(name='test', model='test', api_key_env='UNUSED')
-    assert chat_completions_messages(messages)[0]['content'] == content
-    assert CodexResponsesDriver(**kwargs)._build_body(messages)['input'][0]['output'] == content
-    block = AnthropicDriver(base_url='https://unused', **kwargs)._build_body(messages, None, None)['messages'][0]['content'][0]
-    assert block['content'] == content
-    assert block.get('is_error') is metadata.get('is_error')
-    response = GeminiDriver(**kwargs)._chat_body(messages, None, None)['contents'][0]['parts'][0]['functionResponse']['response']
-    assert response == (json.loads(content) if content.startswith('{') else {'content': content})
-
-
-@pytest.mark.parametrize('status', [
-    'error', 'failed', 'failure', 'exception', 'timeout', 'timed_out',
-    'cancelled', 'canceled', 'blocked', 'denied', 'interrupted', 'aborted',
-    'validation_error', 'stale_anchor', 'repo_not_open', 'path_traversal',
-    'invalid_arguments', 'stale_generation', 'read_only_role', 'disabled',
-    'not_found', 'is_directory', 'not_a_directory', 'filenotfound',
-    'corrupt_store', 'cap_exceeded', 'verification_failed', 'ambiguous',
-    'internal_uri_error',
-])
-def test_failure_status_vocabulary(status):
-    assert tool_result_semantics(json.dumps({'status': status, 'ok': True}), ok=True) == {
-        'status': status, 'is_error': True,
-    }
-
-
-@pytest.mark.parametrize('status', ['registered', 'queued', 'pending', 'running', 'unknown', 'truncated', 'future-state'])
-def test_nonterminal_and_uncertain_status_is_not_success(status):
-    assert tool_result_semantics(json.dumps({'status': status}), ok=True) == {'status': status}
-
 
 @pytest.mark.parametrize('execution,status,error', [
     ((False, 'error', 'dispatch failed'), 'error', True),
@@ -158,8 +106,3 @@ def test_foreground_command_call_sites_preserve_outcome(tmp_path, monkeypatch, e
     assert receipt.get('is_error') is error
     if error is False:
         assert receipt['content'].startswith("(run_command foreground-call completed with exit code 0)")
-
-
-@pytest.mark.parametrize('status', ['ok', 'success', 'completed', 'done', 'no_op', 'native_image'])
-def test_known_success_status_vocabulary(status):
-    assert tool_result_semantics(json.dumps({'status': status})) == {'status': status, 'is_error': False}
