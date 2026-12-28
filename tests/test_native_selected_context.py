@@ -33,16 +33,17 @@ def test_real_dispatch_command_preview_and_no_model(tmp_path):
 
 def test_owned_provider_request_api_and_background_privacy(tmp_path):
     runner = Runner(tmp_path)
-    runner._register_local_job('local-request', 'Explain selected code', model='actual-model', engine='native', skip_routing_preview=True)
+    runner._register_local_job('local-request', 'Explain the code.\nSelected text', model='actual-model', engine='native', skip_routing_preview=True)
     index = runner.local_metadata_handle()
     reader = MetadataReader(lambda: ActiveContext('A', '/repo', 'generation'), KnownSources(()), index)
     query = {k: [v] for k, v in dict(ctx(), job_id='local-request', incarnation=index.incarnation, lane='children', include_context='true').items()}
     status, result = get_local_metadata_detail(query, reader)
     assert status == 200
-    assert result['selected_context']['request']['text'] == 'Explain selected code'
+    assert result['selected_context']['request']['text'] == 'Explain the code.\nSelected text'
     assert result['summary']['display']['model'] == 'native/actual-model'
     for lane in ('active', 'history'):
-        assert 'Explain selected code' not in json.dumps(index.read_page(ctx(), lane=lane))
+        page = json.dumps(index.read_page(ctx(), lane=lane))
+        assert 'Selected text' not in page  # Only the title, never the body.
     assert 'selected_context' not in selected(runner, 'local-request')
     for value in ('false', '1', '', 'TRUE'):
         assert get_local_metadata_detail(dict(query, include_context=[value]), reader)[0] == 400

@@ -1501,6 +1501,37 @@ class ConversationJobsMixin:
             # how this worker settled (applied, failed, or crashed).
             self._release_objective(claimed_objective or objective)
 
+    def _hold_for_wave(self, finished: list) -> list:
+        """The finished jobs that wake the pilot now.
+
+        Workers that started together wake it one time, when the last one
+        ends: one wake for each of 16 workers started and stopped the pilot 16
+        times. The rows and the results show at once. A turn that runs in
+        between reads them, so ``send`` empties the list.
+        """
+        ready = []
+        waiting = self._wave_results + finished
+        self._wave_results = []
+        for item in waiting:
+            wave = self._parallel_wave_id_for_child(item[0])
+            if wave and self._wave_still_runs(wave):
+                self._wave_results.append(item)
+            else:
+                ready.append(item)
+        return ready
+
+    def _wave_still_runs(self, wave_id: str) -> bool:
+        from harness.local_jobs import _TERMINAL_LOCAL_JOB_STATUSES
+
+        with self._local_jobs_lock:
+            ids = (self._local_jobs.get(wave_id) or {}).get("child_job_ids") or []
+            rows = [self._local_jobs.get(str(cid)) or {} for cid in ids]
+            running = any(
+                row and row.get("status") not in _TERMINAL_LOCAL_JOB_STATUSES for row in rows
+            )
+        # A result in the queue belongs to a job that says it ended already.
+        return running or not self._swarm_results.empty()
+
     def _try_recover_busy_for_swarm_drain(self) -> bool:
         """Force-release a stale/abandoned ``_busy`` so queued swarm results can drain.
 
@@ -1959,6 +1990,9 @@ class ConversationJobsMixin:
                     continue
             for event in flow_events:
                 yield event
+
+            if emit_resume:
+                finished_jobs = self._hold_for_wave(finished_jobs)
 
             # Coalesce: one merged user continuation + one pilot_resume per drain
             # pass (not per job). Keeps the keep-alive contract while avoiding

@@ -3,7 +3,7 @@ from __future__ import annotations
 """Lightweight per-turn task transaction (not a swarm).
 
 Immutable-style helpers for tracking goal, touched files, and verification
-across a single user ask. Intended for steer-merge context — never raises.
+across a single user ask, for the turn receipt and the verify reminder. Never raises.
 """
 
 from dataclasses import dataclass, field, replace
@@ -110,37 +110,3 @@ def as_dict(tx: Optional[TaskTransaction]) -> Dict[str, Any]:
     if tx.phase:
         out["phase"] = tx.phase
     return out
-
-
-def context_block(tx: Optional[TaskTransaction]) -> str:
-    """Compact markdown for steer merge; empty when only a goal is set."""
-    if not isinstance(tx, TaskTransaction):
-        return ""
-    has_extra = bool(
-        tx.constraints
-        or tx.plan
-        or tx.files
-        or tx.invariants
-        or tx.verification
-    )
-    if not has_extra:
-        return ""
-    lines: List[str] = ["## Task transaction"]
-    if tx.goal:
-        lines.append("goal: %s" % tx.goal)
-    if tx.phase:
-        lines.append("phase: %s" % tx.phase)
-    if tx.plan:
-        lines.append("plan: %s" % tx.plan)
-    if tx.constraints:
-        lines.append("constraints:")
-        lines.extend("- %s" % item for item in tx.constraints)
-    if tx.files:
-        lines.append("files:")
-        lines.extend("- %s" % path for path in tx.files)
-    if tx.invariants:
-        lines.append("invariants:")
-        lines.extend("- %s" % item for item in tx.invariants)
-    if tx.verification:
-        lines.append("verification: %s" % tx.verification)
-    return "\n".join(lines)

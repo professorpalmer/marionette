@@ -778,6 +778,14 @@ def stream_chat(
             write_done=False,
             ring=ring,
         )
+        if resume and ring.is_empty:
+            # Nothing to go on with (a Stop, or a turn that read the results).
+            # With no end frame the client says "Provider stream ended".
+            from ..conversation import ConvEvent
+            ended = append_stamped_ring_event(ring, ConvEvent("assistant_done", {
+                "turns": 0, "swarms": 0, "stop_cause": "natural"}))
+            if not detached and not sse_write(handler.wfile, _encode_chat_sse_frame(ended)):
+                detached = True
         # Drain swarm_result / pilot_resume onto the live client before
         # framing done. Framing done is not itself detach.
         for ev in turn_pilot.drain_swarm_results():

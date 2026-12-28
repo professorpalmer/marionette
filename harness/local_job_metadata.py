@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import secrets
 import threading
 import time
@@ -177,6 +178,15 @@ def selected_route(source, row, ordinal):
             result.update(task_id=tid, association='legacy_owner_single_task')
     return result
 
+def task_title(goal):
+    """The first sentence of a task, at most 120 characters. The rest of a prompt stays out."""
+    if not isinstance(goal, str):
+        return ''
+    title = ' '.join((goal[:2000].strip().splitlines() or [''])[0].split())
+    title = re.split(r'(?<=\w{2}[.!?])\s', title, maxsplit=1)[0].rstrip('.')
+    return title if len(title) <= 120 else title[:119].rstrip() + '\u2026'
+
+
 def operator_facts(jid, row, kind):
     """Copy only writer-owned scalars; receipt construction is never a read path."""
     if not any(key in row for key in ('model', 'adapter', 'tokens', 'financial_receipt',
@@ -189,6 +199,9 @@ def operator_facts(jid, row, kind):
     display['label'] = {'provider': 'Provider worker', 'run_command': 'Command',
                         'run_command_batch': 'Command batch',
                         'parallel_wave': 'Parallel wave'}[kind]
+    title = task_title(row.get({'provider': 'goal', 'parallel_wave': 'title'}.get(kind)))
+    if title:
+        display['goal_preview'] = title
     display['truncated'] = any(
         isinstance(row.get(key), str) and len(row[key]) > cap
         for key, cap in caps.items())

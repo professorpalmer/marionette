@@ -594,17 +594,7 @@ class SteerMixin:
         actions = self._drain_steer_actions()
         if not actions:
             return
-        contents = []
-        for action in actions:
-            content = self._format_steer_user_content(action.text)
-            try:
-                from .task_transaction import context_block
-                extra = context_block(getattr(self, '_task_tx', None))
-                if extra:
-                    content += '\n\n' + extra
-            except Exception:
-                pass
-            contents.append(content)
+        contents = [self._format_steer_user_content(action.text) for action in actions]
         if self._publish_input_actions(actions, contents):
             self._steer_pending = True
             for action in actions:

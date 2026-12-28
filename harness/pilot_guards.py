@@ -390,6 +390,26 @@ _SWARM_LAUNCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Everyday words for a launch: "blast it with swarms", "swarm it up", "as many
+# workers as you want", "start 16 workers". A question about workers is not one.
+_CASUAL_SWARM_RE = re.compile(
+    r"(?:"
+    r"\b(?:blast|hit|attack|smoke|tackle|crush|do|handle|fix|build|knock)\s+(?:\S+\s+){1,4}with\s+"
+    r"(?:\S+\s+){0,2}swarms?\b" + _WORKER_NOUN_END + r"|"
+    r"\bswarm\s+(?:it|this|that|them|these|those|everything|all)\b|"
+    r"\bas\s+many\s+(?:workers|agents|swarms)\s+as\b|"
+    r"\b" + _LAUNCH_VERB + r"\s+(?:\S+\s+){0,3}swarms\b" + _WORKER_NOUN_END + r"|"
+    r"\b" + _LAUNCH_VERB + r"\s+(?:up\s+to\s+|about\s+)?\d+\s+(?:\S+\s+){0,2}(?:workers|agents)\b"
+    + _WORKER_NOUN_END +
+    r")",
+    re.IGNORECASE,
+)
+_ASKS_ABOUT_RE = re.compile(
+    r"\b(?:why|how|what|when|where|who|which|did|does|was|were|told|asked|said|if|after|"
+    r"not|don['’]?t|dont|never)\b",
+    re.IGNORECASE,
+)
+
 _WINDOWS_OS_RE = re.compile(r"\bwindows\b", re.IGNORECASE)
 _OTHER_OS_RE = re.compile(r"\b(?:mac|macos|linux)\b", re.IGNORECASE)
 
@@ -874,6 +894,11 @@ def _delegation_signals(text: str) -> tuple:
             _SWARM_LAUNCH_RE.search(clause)
             or (
                 _EXPLICIT_SWARM_RE.search(clause)
+                and not _NARROW_INTENT_RE.search(clause)
+            )
+            or (
+                _CASUAL_SWARM_RE.search(clause)
+                and not _ASKS_ABOUT_RE.search(clause)
                 and not _NARROW_INTENT_RE.search(clause)
             )
         ):

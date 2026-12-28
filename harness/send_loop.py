@@ -667,6 +667,17 @@ class SendLoopMixin:
         if busy_gen is None:
             yield ConvEvent("error", {"error": "session busy or replaced: another request owns this runner"})
             return
+        try:
+            yield from self._send_owned(
+                busy_gen, user_message, images, plan, resume, input_id, handoff_token)
+        finally:
+            self._release_busy(busy_gen)  # Does nothing when the turn did it.
+
+    def _send_owned(self, busy_gen, user_message, images, plan, resume, input_id, handoff_token) -> Iterator[ConvEvent]:
+        """The turn of ``send``, which holds the lock as ``busy_gen``."""
+        from .conversation import ConvEvent
+        # The model reads the results that wait for their wave in this turn.
+        self._wave_results = []
         cache_controller = getattr(self, "cache_keep_warm", None)
         if cache_controller:
             cache_controller.foreground_start()
@@ -1689,6 +1700,7 @@ class SendLoopMixin:
             resp = None
             self._streamed_prose = ""  # reset per step; set if this step streams
             self._shown_prose = []
+            self._hinted_calls = []
             step_display_start = len(self._display_transcript)
             fault_waits = StreamFaultWaits()
             for attempt in fault_waits.attempts(OVERFLOW_RETRY_MAX_ATTEMPTS):

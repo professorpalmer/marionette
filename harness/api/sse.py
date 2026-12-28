@@ -116,6 +116,11 @@ class SseEventRing:
         self._entries: Deque[Tuple[int, float, SseRingEvent]] = deque()
 
     @property
+    def is_empty(self) -> bool:
+        """True when this turn gave no frame at all."""
+        return self._cursor == 0
+
+    @property
     def pinned(self) -> bool:
         return self._pinned
 

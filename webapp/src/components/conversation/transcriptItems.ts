@@ -897,10 +897,16 @@ export function steerRow(m: { text?: string; literal?: unknown; attachments?: un
   };
 }
 
-/** The turn read a steer. A stream that attaches again can send the event twice. */
+/** The turn read a steer. A stream that attaches again can send the event twice.
+ * It comes between two steps, so a call that still waits for its start was cut with its step. */
 export function appendSteer(items: Item[], row: SteerItem): Item[] {
   if (row.id && items.some((it) => it.kind === "steer" && it.id === row.id)) return items;
-  return [...items, row];
+  return [
+    ...items.filter((it) => it.kind !== "tool_prep" && !(
+      it.kind === "card" && it.card.running && !it.card.result && String(it.card.id || "").startsWith("tool-prep:")
+    )),
+    row,
+  ];
 }
 
 export function mergeTranscriptItems(local: Item[], remote: Item[]): Item[] {

@@ -219,8 +219,15 @@ def test_switch_workspace_soft_refuses_branch_locked_in_worktree(tmp_path):
     assert active and active[0]["name"] == "main"
 
     listed = {r["name"]: r for r in list_workspaces(str(repo))}
-    assert listed["pmedit-deadbeef"].get("worktree_path")
+    assert "pmedit-deadbeef" not in listed  # The scratch branch of a worker.
     assert "worktree_path" not in listed["main"]
+
+
+def test_a_swarm_adds_no_branches_to_the_list(tmp_path):
+    repo = _init_repo(tmp_path)
+    for name in ("feature", "pmedit-0a1b2c3d", "pmworker-0a1b2c3d"):
+        _git(repo, "branch", name)
+    assert {r["name"] for r in list_workspaces(str(repo))} == {"main", "feature"}
 
 
 

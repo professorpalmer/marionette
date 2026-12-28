@@ -31,12 +31,14 @@ class _Pilot:
     def chat(self, history, **_kw):
         raise AssertionError("the reply streams")
 
-    def chat_stream(self, history, on_delta=None, **_kw):
+    def chat_stream(self, history, on_delta=None, on_tool_hint=None, **_kw):
         self.calls += 1
         self.histories.append(json.loads(json.dumps(history)))
         if any(m.get("role") == "user" and "wrong room" in str(m.get("content")) for m in history):
             on_delta("Going back.")
             return DriverResponse(text="Going back.", tokens_out=2, meta={"stream_terminal": "stop"})
+        if self.step is _call_that_is_still_written:
+            return self.step(self, on_delta, on_tool_hint)
         return self.step(self, on_delta)
 
 
@@ -130,6 +132,25 @@ def test_a_reply_is_cut_and_its_text_stays(tmp_path):
     texts = [r.get("text") for r in session._display_transcript if r.get("role")]
     assert texts == ["find the save room", "I look at the first", "wrong room", "Going back."]
     assert [m["content"] for m in session.pilot.histories[1][-2:]] == ["I look at the first", "wrong room"]
+
+
+def _call_that_is_still_written(pilot, on_delta, on_tool_hint):
+    gone = threading.Event()
+    attach(gone.set)
+    on_delta("I start the workers.")
+    on_tool_hint("run_parallel")
+    pilot.working.set()
+    assert gone.wait(_HANG), "nothing cut the reply"
+    raise RequestAborted("The request was stopped.")
+
+
+def test_the_model_reads_that_its_cut_call_did_not_run(tmp_path):
+    session, events = _run(tmp_path, _call_that_is_still_written, lambda _s: True)
+    _check(session, events)
+    said, note, steer = [m["content"] for m in session.pilot.histories[1][-3:]]
+    assert said == "I start the workers." and steer == "wrong room"
+    assert note.startswith("[harness]") and "run_parallel" in note and "did not run" in note
+    assert "[harness]" not in json.dumps(session._display_transcript)
 
 
 def test_a_python_cell_ends(tmp_path):

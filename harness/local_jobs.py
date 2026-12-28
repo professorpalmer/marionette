@@ -104,6 +104,28 @@ def _child_outcome_kind(status: str) -> str:
     return "other"
 
 
+def shared_title(goals: list) -> str:
+    """The words that all ``goals`` start with, or "" for fewer than two words.
+
+    "Dugout redesign, slice SHOP" and "Dugout redesign, slice DRAFT" give
+    "Dugout redesign".
+    """
+    split = [goal.split() for goal in goals]
+    if len(split) < 2:
+        return ""
+    words = []
+    for column in zip(*split):
+        if len(set(column)) > 1 or len(words) == 12:
+            break
+        words.append(column[0])
+    title = " ".join(words)
+    # A clause that is cut in the middle ends at its last full part.
+    cut = max(title.rfind(mark) for mark in (",", ".", ":", ";"))
+    if cut > 0:
+        title = title[:cut]
+    return title if len(title.split()) >= 2 else ""
+
+
 def aggregate_parallel_wave_status(statuses: list) -> str:
     """Parent lifecycle from child terminal statuses. No artifact merge."""
     kinds = [_child_outcome_kind(s) for s in statuses]
@@ -801,6 +823,9 @@ class LocalJobsMixin:
             row = {
                 "id": wave_id,
                 "goal": objective or f"Parallel wave ({len(ids)} jobs)",
+                "title": shared_title([
+                    str((self._local_jobs.get(cid) or {}).get("goal") or "") for cid in ids
+                ]),
                 "status": "running",
                 "role": "parallel_wave",
                 "adapter": "parallel_wave",
@@ -2489,6 +2514,15 @@ class LocalJobsMixin:
             if job is None:
                 return False
             already_terminal = job.get("status") in _TERMINAL_LOCAL_JOB_STATUSES
+            wave_children = (
+                [str(cid) for cid in job.get("child_job_ids") or []]
+                if job.get("job_kind") == "parallel_wave" else None
+            )
+        if wave_children is not None:
+            # The wave takes its own end from its workers.
+            stopped = [self.cancel_local_job(cid) for cid in wave_children]
+            return any(stopped)
+        with self._local_jobs_lock:
             is_command_batch = (
                 job.get("job_kind") == "run_command_batch"
                 or job.get("role") == "command_batch"

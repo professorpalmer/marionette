@@ -132,6 +132,8 @@ def list_workspaces(repo: str) -> list[dict]:
         parts = line.split("\t")
         name = parts[0].strip()
         active = len(parts) > 1 and parts[1].strip() == "*"
+        if not active and name.startswith(("pmedit-", "pmworker-")):
+            continue  # The scratch branch of a worker. The tracker shows the worker.
         upstream_track = parts[2].strip() if len(parts) > 2 else ""
         row = asdict(Workspace(
             name=name,

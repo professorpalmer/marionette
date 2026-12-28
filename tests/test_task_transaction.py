@@ -6,7 +6,6 @@ from dataclasses import replace
 from harness.task_transaction import (
     TaskTransaction,
     as_dict,
-    context_block,
     new_transaction,
     note_files,
     note_verification,
@@ -91,34 +90,3 @@ def test_as_dict_omits_empty_lists_and_strings():
     assert "invariants" not in d
     assert "verification" not in d
     assert d["phase"] == "acting"
-
-
-def test_context_block_empty_when_only_goal():
-    tx = new_transaction("only a goal")
-    assert context_block(tx) == ""
-
-    empty = new_transaction("")
-    assert context_block(empty) == ""
-
-
-def test_context_block_compact_markdown_with_extras():
-    tx = note_files(new_transaction("ship it"), ["harness/task_transaction.py"])
-    tx = replace(tx, plan="add module + tests", constraints=["no version bump"])
-    tx = note_verification(tx, "pass")
-    block = context_block(tx)
-    assert block.startswith("## Task transaction")
-    assert "goal: ship it" in block
-    assert "phase: done" in block
-    assert "plan: add module + tests" in block
-    assert "- harness/task_transaction.py" in block
-    assert "- no version bump" in block
-    assert "verification: pass" in block
-
-
-def test_helpers_tolerate_bad_tx():
-    assert as_dict(None) == {}  # type: ignore[arg-type]
-    assert context_block(None) == ""  # type: ignore[arg-type]
-    recovered = note_files(None, ["a.py"])  # type: ignore[arg-type]
-    assert isinstance(recovered, TaskTransaction)
-    assert recovered.files == ["a.py"]
-    assert recovered.phase == "acting"
