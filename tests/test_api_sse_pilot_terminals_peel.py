@@ -173,6 +173,9 @@ def test_stream_chat_events_replays_then_terminals():
     assert "assistant_done" in blob
     # Framing done after non-done terminal (Wave 3 transport settle).
     assert '"kind": "done"' in blob or '"kind":"done"' in blob
+    # Cursors start again at each turn, so each frame names its turn.
+    frames = [json.loads(line[6:]) for line in blob.splitlines() if line.startswith("data: ")]
+    assert [(f["cursor"], f["generation"]) for f in frames if "cursor" in f] == [(1, 1), (2, 1)]
 
 
 def test_stream_chat_events_mid_watch_gap_emits_ring_miss_then_closes():

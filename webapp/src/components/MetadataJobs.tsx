@@ -9,7 +9,7 @@ import MetadataExpertPanels from './MetadataExpertPanels';
 import { navigationMatches, peekPendingSwarmNavigation, pinnedJobIds, queuePendingSwarmNavigation, swarmNavigationTarget, takePendingSwarmNavigation } from '../lib/pendingSwarmOpenJob';
 import type { SwarmNavigationTarget } from '../lib/pendingSwarmOpenJob';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Circle, ExternalLink, Info, Loader2, Network, X, XCircle } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Circle, ExternalLink, Info, Loader2, Network, Square, X, XCircle } from 'lucide-react';
 import { selectNativeMetadataControl } from '../lib/jobControl';
 import { api } from '../lib/api';
 import { jobArtifactKey, selectJobRef } from '../lib/jobArtifacts';
@@ -19,6 +19,7 @@ import { filterJobsByScope, JOB_SCOPE_CHANGED_EVENT, jobScopeForSession, loadJob
 // webpage — Board pops it out. Row click never replaces this list with an iframe.
 import { useSharedJobMetadata, metadataActivity, metadataJobs, metadataViewSessionId, currentExpert, currentHeader } from '../lib/jobMetadataContext';
 import { dashboardJobId, isSwarmTrackerJob } from '../lib/jobClassification';
+import { waveOutcome, workerWaves, type WorkerWave } from '../lib/workerWaves';
 import { jobDisplayTitle } from '../lib/jobDisplayTitle';
 import { dashboardLocateError, dashboardUnavailableMessage, trackerReadState } from '../lib/jobsDashboard';
 import { useSlashMenuPrefs } from './conversation/slashMenuPrefs';
@@ -454,7 +455,9 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
   const { expert } = useSlashMenuPrefs();
 
   const [notice, setNotice] = useState('');
-  const liveJobs = useMemo(() => metadataJobs(state).filter(isSwarmTrackerJob), [state]);
+  const allRows = useMemo(() => metadataJobs(state), [state]);
+  const liveJobs = useMemo(() => allRows.filter(isSwarmTrackerJob), [allRows]);
+  const [openWaves, setOpenWaves] = useState<string[]>([]);
   const retainedJobs = useRef<Job[]>([]);
   if (liveJobs.length > 0) retainedJobs.current = liveJobs;
   const discoveryIdle = state.view.kind === 'view' && !state.working && !state.error
@@ -606,8 +609,13 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     return (a.metadata_key ?? '').localeCompare(b.metadata_key ?? '');
   });
   const trackerCount = [...shown, ...hidden].filter(job => !isNativeActivity(job)).length;
-  const activeRows = shown.filter(j => isActive(j) && !isNativeActivity(j));
-  const finishedRows = shown.filter(j => !isActive(j) && !isNativeActivity(j));
+  // The finished workers of a wave that still runs stay with it.
+  const waves = workerWaves(shown, allRows);
+  const waveOf = new Map(waves.flatMap(wave => wave.workers.map(job => [job, wave] as const)));
+  const runs = (job: Job) => waveOf.get(job)?.active ?? isActive(job);
+  const activeRows = shown.filter(j => runs(j) && !isNativeActivity(j));
+  const finishedRows = shown.filter(j => !runs(j) && !isNativeActivity(j));
+  const lines = (rows: Job[]) => rows.filter(j => { const wave = waveOf.get(j); return !wave || wave.workers[0] === j; });
   const failedCount = finishedRows.filter(j => failedOutcomeStatuses.has(j.status)).length;
   const warningCount = finishedRows.filter(j => quality(j) === 'degraded').length;
   const cancelledCount = finishedRows.filter(j => j.status === 'cancelled').length;
@@ -625,7 +633,7 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
   const runningCount = shown.filter(isLiveObservation).length;
   // The green check counts successes only; failed / cancelled / timed-out
   // runs are finished but not completed, and a degraded outcome is not a pass.
-  const completedCount = shown.filter(j => succeeded.has(j.status) && j.outcome?.quality !== 'degraded' && !isNativeActivity(j)).length;
+  const completedCount = shown.filter(j => succeeded.has(j.status) && quality(j) !== 'degraded' && !isNativeActivity(j)).length;
   const hideFinished = () => {
     if (!finishedOpen) return;
     setPreferences(p => ({ ...p, dismissed: [...new Set([...p.dismissed, ...finishedRows.filter(j => j.read_status !== 'unavailable').flatMap(j => j.metadata_key ? [j.metadata_key] : [])])].slice(-200) }));
@@ -655,7 +663,39 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     setPending(null);
     setNotice('');
   };
-  const renderJob = (job: Job) => {
+  const stopWave = (wave: WorkerWave) => {
+    const selection = wave.wave?.local_ref && state.view.kind === 'view'
+      ? selectNativeMetadataControl(wave.wave.local_ref, state.view.context) : null;
+    if (!selection) { setNotice('These workers cannot be stopped from this view.'); return; }
+    void api.swarmCancel(selection)
+      .then(result => setNotice(result.ok ? '' : result.error || 'Stop was refused.'))
+      .catch(() => setNotice('Stop outcome is unconfirmed. Look at the workers before you try again.'));
+  };
+  const renderWave = (wave: WorkerWave) => {
+    const { workers, title } = wave;
+    const open = openWaves.includes(wave.key) || workers.some(j => preferences.expanded.includes(j.metadata_key ?? ''));
+    const ended = workers.filter(j => !isLiveObservation(j)).length;
+    const failed = workers.some(j => failedOutcomeStatuses.has(j.status));
+    const keys = workers.flatMap(j => j.metadata_key ? [j.metadata_key] : []);
+    const ours = !!wave.wave && wave.wave.session_id === activeSessionId;
+    return <div key={wave.key} data-testid="worker-wave" className={`relative shrink-0 ${wave.active || finishedOpen || open ? 'flex' : 'hidden'} flex-col border-b border-edge/25 last:border-b-0`}>
+      <button type="button" className="w-full flex items-center gap-2 py-1 pl-1.5 pr-6 hover:bg-panel2/25 text-left select-none cursor-pointer min-h-[1.625rem] focus-visible:outline focus-visible:outline-accent" aria-expanded={open} aria-label={`${title} · ${waveOutcome(workers)}`}
+        onClick={() => {
+          setOpenWaves(p => open ? p.filter(k => k !== wave.key) : [...p, wave.key]);
+          if (open) setPreferences(p => ({ ...p, expanded: p.expanded.filter(k => !keys.includes(k)) }));
+        }}>
+        <span className="shrink-0 text-faint">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
+        <span className="shrink-0">{wave.active ? <Loader2 size={12} className="animate-spin semantic-activity-spinner text-accent" /> : failed ? <XCircle size={12} className="text-risk" /> : <CheckCircle2 size={12} className="text-faint" />}</span>
+        <span className="font-semibold text-ui-11 text-txt truncate min-w-0 flex-1" title={title}>{title}</span>
+        {wave.active && <span className="text-ui-9 tabular-nums font-mono text-muted shrink-0">{ended}/{workers.length}</span>}
+        <span className={`text-ui-9 font-medium tabular-nums shrink-0 ${failed ? 'text-risk/80' : wave.active ? 'text-accent/80' : 'text-muted'}`}>{waveOutcome(workers)}</span>
+      </button>
+      {wave.active && ours && <button type="button" className="absolute right-1 top-1.5 text-faint/70 hover:text-risk" aria-label={`Stop all workers: ${title}`} title="Stop all workers" onClick={() => stopWave(wave)}><Square size={11} /></button>}
+      {!wave.active && <button type="button" className="absolute right-1 top-1 text-faint/50 hover:text-risk" aria-label={`Dismiss from Jobs: ${title}`} title="Dismiss from Jobs (stays in Puppetmaster history)" onClick={() => setPreferences(p => ({ ...p, dismissed: [...p.dismissed.filter(k => !keys.includes(k)), ...keys].slice(-200) }))}><X size={12} /></button>}
+      {open && <div className="ml-3 pl-1 border-l border-edge/40 flex flex-col">{workers.map(job => renderJob(job, true))}</div>}
+    </div>;
+  };
+  const renderJob = (job: Job, inWave = false) => {
     const key = job.metadata_key ?? '', title = jobDisplayTitle(job), open = preferences.expanded.includes(key);
     const listedLocal = job.local_ref
       ? state.local.observations.find(o => localKey(o.row.local_ref) === localKey(job.local_ref!))?.row
@@ -672,7 +712,7 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     const workerProgressFull = showWorkerProgress && finishedWorkers >= workerCount;
     const runningIcon = !job.local_ref && job.read_status !== 'unavailable' && job.status === 'running';
     const adapter = job.adapter || '';
-    const rowHidden = !isActive(job) && !isNativeActivity(job) && !finishedOpen && !open;
+    const rowHidden = !inWave && !isActive(job) && !isNativeActivity(job) && !finishedOpen && !open;
     // Tailwind's preflight [hidden] rule loses to the later .flex utility, so
     // the display class must flip with the attribute or the row stays visible.
     return <div className={`relative shrink-0 ${rowHidden ? 'hidden' : 'flex'} flex-col border-b border-edge/25 last:border-b-0`} key={key} hidden={rowHidden} data-job-id={job.id} data-job-source={job.source} data-testid={`inspect-${job.source}-${job.id}`} data-quality={quality(job)}
@@ -699,15 +739,16 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     </div>;
   };
   const jobList: ReactNode[] = [];
-  for (const job of [...activeRows, ...finishedRows]) {
-    if (job === activeRows[0]) {
+  const activeLines = lines(activeRows), finishedLines = lines(finishedRows);
+  for (const job of [...activeLines, ...finishedLines]) {
+    if (job === activeLines[0]) {
       jobList.push(<div key="active-head" className="flex items-center px-1 pt-0.5">
         <span className="text-ui-10 uppercase tracking-wider text-faint font-semibold">
           Active <span className="text-faint/60 normal-case tracking-normal">({activeRows.length})</span>
         </span>
       </div>);
     }
-    if (job === finishedRows[0]) {
+    if (job === finishedLines[0]) {
       jobList.push(<div key="finished-head" className="swarm-finished-head flex items-center justify-between px-1 pt-0.5">
         <button type="button" aria-expanded={finishedOpen} onClick={() => setFinishedOpen(open => !open)} className="flex items-center gap-1 min-w-0 text-ui-10 uppercase tracking-wider text-faint font-semibold hover:text-muted focus:outline-none">
           {finishedOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
@@ -721,7 +762,8 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
         {finishedOpen && <button type="button" aria-label="Hide finished" title="Hide all finished runs from Jobs (stays in Puppetmaster history)" onClick={hideFinished} className="shrink-0 whitespace-nowrap text-ui-9 text-faint/70 hover:text-risk uppercase tracking-wider focus:outline-none">Clear</button>}
       </div>);
     }
-    jobList.push(renderJob(job));
+    const wave = waveOf.get(job);
+    jobList.push(wave ? renderWave(wave) : renderJob(job));
   }
   return <section aria-label="Jobs" className="flex flex-col h-full overflow-hidden text-txt">
     <div className="shrink-0 flex items-center justify-between h-[var(--shell-rail-row-height)] px-2 border-b border-[var(--shell-panel-border)] select-none">

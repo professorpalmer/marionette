@@ -678,6 +678,8 @@ describe('SwarmPane canonical alias presentation', () => {
       expect(within(row).getByRole('button', { name: /canonical swarm goal · complete/ })).toHaveAttribute('aria-expanded', 'false');
       expect(row).toHaveAttribute('data-quality', 'degraded');
       expect(screen.getByText(/1 untrustworthy/i)).toBeVisible();
+      // A degraded run is no pass: the header has no green count.
+      expect(document.querySelector('.text-good\\/80')).toBeNull();
     } finally {
       fixture.unmount();
     }

@@ -63,14 +63,18 @@ def workspace_branches(open_repo: str, repo_arg: str) -> dict[str, Any]:
     repo = resolve_open_repo(open_repo, repo_arg)
     if not repo:
         return {"ok": False, "error": "No open workspace"}
-    rc, out, err = _git(repo, "branch", "--format=%(refname:short)\t%(HEAD)")
+    rc, out, err = _git(repo, "branch", "--format=%(refname:lstrip=2)\t%(HEAD)")
     if rc != 0:
         return {"ok": False, "error": err or "git branch failed"}
     branches = []
-    for line in out.splitlines():
-        if not line.strip():
+    for line in out.split("\n"):  # A branch name can hold U+2028, a line end for splitlines().
+        name, tab, head = line.rstrip("\r").partition("\t")
+        if not tab:
             continue
-        name, head = line.split("\t", 1)
+        if not name or " " in name:
+            continue  # A detached checkout: "(HEAD detached at 1a2b3c)".
+        if head != "*" and name.startswith(("pmedit-", "pmworker-")):
+            continue  # The scratch branch of a worker.
         branches.append({"name": name, "active": head == "*"})
     return {"ok": True, "branches": branches}
 

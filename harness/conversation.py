@@ -1113,6 +1113,8 @@ class ConversationalSession(
         self._busy_since = 0.0  # monotonic time the lock was acquired (0 = free)
         # Monotonic time of the current owner's last real outbound event.
         self._busy_last_progress = 0.0
+        # Finished workers of a run_parallel wave whose other workers still run.
+        self._wave_results: list = []
         self._interrupt_requested = False  # user hit Stop; allow faster busy recovery
         # After Stop: report runners idle + suppress swarm keep-alive resume until
         # the next real user send (abandoned generator may still hold _busy).
@@ -4918,7 +4920,7 @@ class ConversationalSession(
 
     def _run_swarm_background(
         self, job_id: str, objective: str, state_dir: Optional[str] = None,
-        target_repo: str = "",
+        target_repo: str = "", claimed_objective: str = "",
     ) -> None:
         try:
             # CORRECTNESS: Do NOT touch self._history here to maintain single-writer invariant.
@@ -4960,7 +4962,7 @@ class ConversationalSession(
             })
         finally:
             # Free the objective claimed at run_implement dispatch (external path).
-            self._release_objective(objective)
+            self._release_objective(claimed_objective or objective)
             # Ephemeral PM child state. The queued result already carries the
             # complete artifact snapshot from _await_and_apply_job, so late
             # drain / reload can reconcile without this directory.
@@ -5330,6 +5332,9 @@ class ConversationalSession(
             tripped = self._auto_limit or tripped
             self._auto_limit = ""
             if tripped:
+                # A limit can also come before a call starts. Then the step ends here.
+                self._sanitize_tool_pairs(
+                    reason="cancelled by the user (Stop)" if tripped == "cancelled" else f"Autopilot stopped: {tripped}")
                 yield from self._auto_halt_close(objective, budget, tripped)
                 return
 

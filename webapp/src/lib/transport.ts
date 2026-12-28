@@ -449,6 +449,8 @@ export function stream(
   onEvent: (ev: StreamEvent) => void,
   onDone?: () => void,
   onError?: (e: any) => void,
+  /** The session that this chat stream runs a turn for. */
+  chatSession?: string | null,
 ): () => void {
   const ctx = {operation:"stream", path, ...requestContext("GET", path, undefined, {})};
   let cancelled = false;
@@ -477,6 +479,7 @@ export function stream(
       };
       const request = endpointClient.prepare(path, pin);
       if (request.ringReset) onEvent({kind:"endpoint_replay_reset"});
+      if (chatSession) endpointClient.holdRing(chatSession, pin);
       if (cancelled) return;
       cancel = streamConnected(request.path, ev => {
         if (cancelled) return;

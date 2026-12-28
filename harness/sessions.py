@@ -1137,7 +1137,10 @@ def derive_title(prompt: str) -> str:
         # Markdown markers only: a heading, quote or list lead, and emphasis
         # at word edges. Marks inside a word stay (test_calc.py, re-run).
         cleaned = re.sub(r'^\s*(?:[#>]+|[-+*]|\d+[.)])\s+', '', cleaned)
-        cleaned = re.sub(r'(?<!\w)[*_~]+|[*_~]+(?!\w)', '', cleaned)
+        # So does a mark with no partner (~/.bashrc, _private, *.py), and a Python name (__init__.py).
+        for _ in range(2):  # Two times for ***both***.
+            cleaned = re.sub(r'(?<!\w)(?!__[a-z][a-z0-9_]*__(?!\w))(\*\*|~~|__|\*|_)(?=[^\s*_~])((?:(?!(?<!\w)\1).)*?)(?<=\S)\1(?!\w)',
+                             r'\2', cleaned)
         cleaned = ' '.join(cleaned.split())
         if cleaned:
             first_line = cleaned

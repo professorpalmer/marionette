@@ -101,7 +101,8 @@ def list_workspaces(repo: str) -> list[dict]:
     rc, out, _ = _git(
         repo,
         "branch",
-        "--format=%(refname:short)%09%(HEAD)%09%(upstream:track)",
+        # Not `refname:short`: that is "heads/v1" when a tag has the same name.
+        "--format=%(refname:lstrip=2)%09%(HEAD)%09%(upstream:track)%09.",  # The dot keeps the last name whole: _git strips.
     )
     if rc != 0:
         return []
@@ -126,12 +127,16 @@ def list_workspaces(repo: str) -> list[dict]:
     except Exception:
         held_by_branch = {}
     rows = []
-    for line in out.splitlines():
+    for line in out.split("\n"):  # A branch name can hold U+2028, a line end for splitlines().
         if not line.strip():
             continue
         parts = line.split("\t")
-        name = parts[0].strip()
+        name = parts[0]  # As git has it: U+00A0 at the end is a part of the name.
+        if not name or " " in name:
+            continue  # "(HEAD detached at 1a2b3c)" is no branch, and no name of one has a space.
         active = len(parts) > 1 and parts[1].strip() == "*"
+        if not active and name.startswith(("pmedit-", "pmworker-")):
+            continue  # The scratch branch of a worker. The tracker shows the worker.
         upstream_track = parts[2].strip() if len(parts) > 2 else ""
         row = asdict(Workspace(
             name=name,
@@ -155,12 +160,12 @@ def list_workspaces(repo: str) -> list[dict]:
 
 def _origin_branch_names(repo: str) -> set[str]:
     """Short names of origin/* heads (empty when origin is missing or unread)."""
-    rc, out, _ = _git(repo, "branch", "-r", "--format=%(refname:short)")
+    rc, out, _ = _git(repo, "branch", "-r", "--format=%(refname:lstrip=2)%09.")
     if rc != 0:
         return set()
     names: set[str] = set()
-    for line in out.splitlines():
-        name = line.strip()
+    for line in out.split("\n"):
+        name = line.partition("\t")[0]
         if not name.startswith("origin/"):
             continue
         short = name[len("origin/"):]

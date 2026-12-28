@@ -11,7 +11,7 @@ from test_local_job_metadata import Runner, ctx, forbidden
 
 
 def register(runner, jid='local-native'):
-    runner._register_local_job(jid, 'PRIVATE FULL PROMPT', role='implement',
+    runner._register_local_job(jid, 'Audit the parser. PRIVATE FULL PROMPT', role='implement',
                                engine='native', model='test-model')
     return runner._local_jobs[jid]
 
@@ -31,7 +31,8 @@ def test_real_finish_preserves_provider_spend_and_identity(tmp_path):
     assert result['economics']['estimated'] is False
     assert result['usage'] == dict(kind='reported', tokens=123, source='local_job_tokens')
     assert result['display'] == dict(label='Provider worker', model='native/test-model',
-                                     adapter='native', truncated=False)
+                                     adapter='native', truncated=False,
+                                     goal_preview='Audit the parser')
     assert 'PRIVATE' not in json.dumps(result)
     assert result['lifecycle'] == 'failed'  # Spend does not imply success.
 

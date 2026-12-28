@@ -64,6 +64,14 @@ import { appendStreamingTextToItems } from "../components/conversation/streamBub
 import type { Item } from "../components/TranscriptList";
 
 describe("a steer row mid-stream", () => {
+  it("takes the row of a call that was cut before it started away", () => {
+    const card = (id: string, more = {}) => ({ kind: "card" as const, card: { id, kind: "run_parallel", goal: "", running: true, ...more } });
+    const kept = [card("c1", { result: { num: 1 }, running: false }), card("tool-prep:x1", { running: false }), card("c2")];
+    const items = [...kept, card("tool-prep:run_parallel"), { kind: "tool_prep" as const, name: "run_parallel" }];
+    const row = { kind: "steer" as const, id: "s1", text: "wrong room" };
+    expect(appendSteer(items as never, row)).toEqual([...kept, row]);
+  });
+
   it("ends the bubble above it: the pilot answers under it", () => {
     const items: Item[] = [
       { kind: "msg", msg: { role: "user", text: "run the probes" } },

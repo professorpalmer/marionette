@@ -233,8 +233,9 @@ def clean_say(text: str) -> str:
     if is_working_ellipsis_fallback(result):
         return ""
     if len(result.strip()) < 5:
-        if result.strip() and result.strip() == text.strip():
-            # Nothing was removed: a short real reply ("Yes.", "42") stays.
+        kept = {line.strip() for line in result.splitlines()} | {""}
+        if result.strip() and all(line.strip() in kept for line in text.splitlines()):
+            # No text was removed: a short real reply ("Yes.", "42") stays.
             return result
         fallback = get_first_sentence(text)
         if is_working_ellipsis_fallback(fallback):

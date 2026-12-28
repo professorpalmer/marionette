@@ -219,8 +219,15 @@ def test_switch_workspace_soft_refuses_branch_locked_in_worktree(tmp_path):
     assert active and active[0]["name"] == "main"
 
     listed = {r["name"]: r for r in list_workspaces(str(repo))}
-    assert listed["pmedit-deadbeef"].get("worktree_path")
+    assert "pmedit-deadbeef" not in listed  # The scratch branch of a worker.
     assert "worktree_path" not in listed["main"]
+
+
+def test_a_swarm_adds_no_branches_to_the_list(tmp_path):
+    repo = _init_repo(tmp_path)
+    for name in ("feature", "pmedit-0a1b2c3d", "pmworker-0a1b2c3d"):
+        _git(repo, "branch", name)
+    assert {r["name"] for r in list_workspaces(str(repo))} == {"main", "feature"}
 
 
 
@@ -342,3 +349,19 @@ def test_list_workspaces_hides_gone_upstream_absorb_and_dest(tmp_path):
     assert "dest" not in names
     assert "absorb/marionette-223-scope-labels" not in names
     assert "feat/pm-pin-1.22.37" not in names
+
+
+def test_a_branch_with_the_name_of_a_tag_keeps_its_name(tmp_path):
+    from harness.git_workspace import workspace_branches
+
+    repo = _init_repo(tmp_path)
+    for ref in (("branch", "v1"), ("tag", "v1"), ("branch", "pmedit-1a2b3c4d")):
+        _git(repo, *ref)
+    assert [row["name"] for row in list_workspaces(str(repo))] == ["main", "v1"]
+    assert [row["name"] for row in workspace_branches(str(repo), str(repo))["branches"]] == ["main", "v1"]
+
+
+def test_a_detached_checkout_shows_only_real_branches(tmp_path):
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "--detach")
+    assert [(row["name"], row["active"]) for row in list_workspaces(str(repo))] == [("main", False)]

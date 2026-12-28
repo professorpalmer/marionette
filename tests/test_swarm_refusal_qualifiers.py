@@ -23,3 +23,26 @@ def test_refusal_with_a_model_word_is_solo(msg):
 ])
 def test_limits_and_other_nouns_keep_the_swarm(msg, policy):
     assert swarm_policy_for_message(msg) == policy
+
+
+@pytest.mark.parametrize("msg", [
+    "Go ahead and blast it with swarms, as many workers as you want, and smoke it all out",
+    "swarm it up big",
+    "start 16 workers",
+    "use as many agents as you need",
+])
+def test_everyday_words_for_a_swarm_are_a_launch(msg):
+    assert swarm_policy_for_message(msg) == "explicit"
+
+
+@pytest.mark.parametrize("msg", [
+    "okay, so i told the pilot to swarm it up big and it blew up my screen",
+    "why did you run 16 workers?",
+    "How do I start 16 workers?",
+    "do not start 16 workers",
+    "fix it with the swarm results",
+    "the swarms look bad",
+    "stop all workers",
+])
+def test_words_about_workers_are_no_launch(msg):
+    assert swarm_policy_for_message(msg) != "explicit"

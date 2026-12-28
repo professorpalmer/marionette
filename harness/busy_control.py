@@ -389,6 +389,9 @@ class BusyControlMixin:
             self._stop_holds_idle = False
             self._interrupted_swarms = False
             self._steer_boundary_drop_on_acquire = False
+            # Before this line said so, a turn that prepared its context read as
+            # idle, and the drain of a worker result took it for a dead one.
+            self._state = "thinking"
             gen = self._busy_gen
         # After Stop of an abandoned generation: never carry raced late steers
         # into this new unrelated send. (interrupt already drops; this covers
@@ -432,6 +435,7 @@ class BusyControlMixin:
                 return  # reaped (or already released) -- not ours to release
             self._busy_since = 0.0
             self._busy_last_progress = 0.0
+            self._state = "idle"
             # Abandoned-generation Stop sets this while _busy is held; once the
             # abandoned owner releases, post-unwind steers are legitimate again.
             self._steer_boundary_drop_on_acquire = False

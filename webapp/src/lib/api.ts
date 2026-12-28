@@ -2216,7 +2216,7 @@ export const api = {
     let cancelStream: (() => void) | null = null;
     const startStream = (url: string) => {
       if (cancelled) return;
-      cancelStream = stream(url + inputQuery(needsStash ? { ...submission, documents: undefined, original_text: undefined } : submission), onEvent, onDone, onError);
+      cancelStream = stream(url + inputQuery(needsStash ? { ...submission, documents: undefined, original_text: undefined } : submission), onEvent, onDone, onError, submission.session_id);
     };
     if (needsStash) {
       postJSON<{ id: string }>("/api/chat/stash", { message, images: images || [], ...submission })
@@ -2239,8 +2239,8 @@ export const api = {
   // Keep-alive continuation: generate a pilot turn off existing history (no new
   // user message). Fired when a background swarm finishes so the pilot assesses
   // the result and continues on its own -- even without autopilot.
-  resume: (onEvent: (e: StreamEvent) => void, onDone?: () => void, onError?: (e: any) => void) =>
-    stream("/api/chat?resume=true", onEvent, onDone, onError),
+  resume: (onEvent: (e: StreamEvent) => void, onDone?: () => void, onError?: (e: any) => void, session?: string | null) =>
+    stream(`/api/chat?resume=true${session ? `&session_id=${encodeURIComponent(session)}` : ""}`, onEvent, onDone, onError, session),
   /** Mid-turn SSE reattach: replay retained frames since ``since`` cursor. */
   chatEvents: (opts?: { session?: string; since?: number; generation?: number }) =>
     getJSON<ChatEventReplay>(chatEventsPath(opts || {})),
@@ -2360,7 +2360,7 @@ export const api = {
     let cancelStream: (() => void) | null = null;
     const startStream = (url: string) => {
       if (cancelled) return;
-      cancelStream = stream(url + inputQuery(needsStash ? { ...submission, documents: undefined, original_text: undefined } : submission), onEvent, onDone, onError);
+      cancelStream = stream(url + inputQuery(needsStash ? { ...submission, documents: undefined, original_text: undefined } : submission), onEvent, onDone, onError, submission.session_id);
     };
     if (needsStash) {
       postJSON<{ id: string }>("/api/chat/stash", { message: objective, images: images || [], ...submission })

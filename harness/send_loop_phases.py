@@ -727,6 +727,15 @@ def cut_for_steer(session: Any, step_display_start: int, resp: Any = None) -> bo
     if resp is not None:
         record_step_reasoning(session, resp, step_display_start)
     keep_cut_prose(session, step_display_start, resp)
+    calls = (getattr(resp, "meta", None) or {}).get("tool_calls") or []
+    names = [c.get("function", {}).get("name") for c in calls] or getattr(session, "_hinted_calls", None) or []
+    session._hinted_calls = []
+    names = list(dict.fromkeys(n for n in names if n))
+    if names:
+        # Without it the history says "I start the workers" and nothing says that none started.
+        session._history.append({"role": "user", "content": (
+            f"[harness] The user sent the next message now, so this step ended while you wrote a call "
+            f"({', '.join(names)}). The call did not run. Make it again if it is still needed.")})
     return True
 
 
@@ -1563,8 +1572,9 @@ def dispatch_pilot_provider_call(
                         pass
                 raise
             session._shown_prose = []
+            session._hinted_calls = []
             return (yield from drain_stream_queue(
-                q, accumulator=accumulator, shown=session._shown_prose,
+                q, accumulator=accumulator, shown=session._shown_prose, hinted=session._hinted_calls,
             ))
         resp = dispatch_sync_pilot_chat(
             session, tools_schema, sys_prompt, accumulator=accumulator,
@@ -1988,7 +1998,7 @@ def _emit_batched_delta(
 
 
 def drain_stream_queue(
-    q: Any, accumulator: Any = None, shown: Optional[list] = None,
+    q: Any, accumulator: Any = None, shown: Optional[list] = None, hinted: Optional[list] = None,
 ) -> Iterator[Any]:
     """Consume a ``run_stream`` queue and yield ConvEvents until done/error.
 
@@ -2287,6 +2297,9 @@ def drain_stream_queue(
             # Bare "tool" used to paint "Investigating · tool tool" in the fold.
             for ev in _flush_all():
                 yield ev
+            # A status comes from a CLI that runs its tools itself: that call did run.
+            if hinted is not None and not (isinstance(val, dict) and val.get("status")):
+                hinted.append(str((val.get("name") if isinstance(val, dict) else val) or "").strip())
             if isinstance(val, dict):
                 name = str(val.get("name") or "").strip()
                 if name or val.get("id"):

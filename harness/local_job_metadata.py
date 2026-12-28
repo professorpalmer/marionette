@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import secrets
 import threading
 import time
@@ -177,6 +178,23 @@ def selected_route(source, row, ordinal):
             result.update(task_id=tid, association='legacy_owner_single_task')
     return result
 
+def task_title(goal):
+    """The first sentence of a task, at most 120 characters. The rest of a prompt stays out."""
+    if not isinstance(goal, str):
+        return ''
+    # The first line, and nothing after a blank one. "e.g." and "i.e." end nothing, and a line that goes on in lower case is
+    # one wrapped sentence.
+    text = re.sub(r'(?i)\b(e\.g\.|i\.e\.)\s+(?=\S)', lambda m: m.group(1) + '\0',
+                  re.split(r'\n\s*\n', goal[:2000].strip(), maxsplit=1)[0])
+    text = re.sub(r'(?<![.!?])[ \t]*\r?\n[ \t]*(?=(\w))',
+                  lambda m: ' ' if m.group(1).islower() else m.group(0), text)
+    title = ' '.join((text.splitlines() or [''])[0].split())
+    title = re.sub(r'^\d+[.)]\s+(?=\S)', '', title)  # "1. Fix it": the number of a list.
+    title = re.split(r'(?:(?<=[.!?])|(?<=[.!?]["\'\u201d\u2019)\]]))\s', title, maxsplit=1)[0]
+    title = title.replace('\0', ' ').rstrip('. ')
+    return title if len(title) <= 120 else title[:119].rstrip() + '\u2026'
+
+
 def operator_facts(jid, row, kind):
     """Copy only writer-owned scalars; receipt construction is never a read path."""
     if not any(key in row for key in ('model', 'adapter', 'tokens', 'financial_receipt',
@@ -189,6 +207,9 @@ def operator_facts(jid, row, kind):
     display['label'] = {'provider': 'Provider worker', 'run_command': 'Command',
                         'run_command_batch': 'Command batch',
                         'parallel_wave': 'Parallel wave'}[kind]
+    title = task_title(row.get({'provider': 'goal', 'parallel_wave': 'title'}.get(kind)))
+    if title:
+        display['goal_preview'] = title
     display['truncated'] = any(
         isinstance(row.get(key), str) and len(row[key]) > cap
         for key, cap in caps.items())
@@ -368,6 +389,28 @@ class LocalMetadataIndex:
             raise InvalidReadRequest() from exc
 
     @staticmethod
+    def _newest_changes(journal, start, upper):
+        """The newest event of each row in ``(start, upper]``, as ``[(revision, row, previous states)]``.
+
+        A worker writes many states in a second. A reader needs the last one:
+        16 workers wrote more events than one page for each poll could give, so
+        the tracker showed finished workers as "running" for a minute. ``None``
+        for a damaged journal.
+        """
+        newest: dict = {}
+        for revision in range(start + 1, upper + 1):
+            event = journal[revision % JOURNAL_SIZE]
+            if event is None or event[0] != revision:
+                return None
+            _, row, previous = event
+            key = row['local_ref']['job_id']
+            before = newest.pop(key, (0, None, []))[2]
+            if previous is not None:
+                before.append(previous)
+            newest[key] = (revision, row, before)
+        return list(newest.values())
+
+    @staticmethod
     def _owned(row, context):
         return row is not None and (context['scope'] != 'session' or row['session_id'] == context['session_id'])
 
@@ -402,34 +445,46 @@ class LocalMetadataIndex:
             end = len(keys) if mode == 'snapshot' else upper
             scanned = 0
             budget = 22000  # Reserve envelope/context/cursor and ASCII escaping.
-            while offset < end and scanned < MAX_SCAN and len(result['rows']) < LIMIT:
-                if mode == 'snapshot':
-                    row, previous = self.rows[keys[offset]], None
+            if mode == 'snapshot':
+                pending = [(index + 1, self.rows[keys[index]], []) for index in range(offset, min(end, offset + MAX_SCAN))]
+            else:
+                # From the start of the traversal: a row that left on an earlier
+                # page can have its newest event on this one.
+                pending = self._newest_changes(journal, max(after_revision, revision - JOURNAL_SIZE), end)
+                if pending is not None:
+                    pending = [change for change in pending if change[0] > offset]
                 else:
-                    event = journal[(offset + 1) % JOURNAL_SIZE]
-                    if event is None or event[0] != offset + 1:
-                        result['page']['outcome'] = 'unavailable'
-                        result['rows'] = []
-                        result['missing'].append('journal_corrupt')
-                        return result
-                    _, row, previous = event
+                    result['page']['outcome'] = 'unavailable'
+                    result['missing'].append('journal_corrupt')
+                    return result
+
+            def member(row):
+                return self._owned(row, context) and (lane == 'history' or row.get('lifecycle') in ACTIVE)
+
+            full = False
+            for position, row, before in pending:
+                if scanned >= MAX_SCAN or len(result['rows']) >= LIMIT:
+                    full = True
+                    break
                 scanned += 1
                 item = None
-                current_member = self._owned(row, context) and (lane == 'history' or row.get('lifecycle') in ACTIVE)
-                previous_member = self._owned(previous, context) and (lane == 'history' or previous.get('lifecycle') in ACTIVE)
-                if current_member:
+                left = next((state for state in reversed(before) if member(state)), None)
+                if member(row):
                     item = row
-                elif mode == 'changes' and previous_member:
-                    item = dict(local_ref=row['local_ref'], session_id=previous['session_id'],
+                elif left is not None:
+                    item = dict(local_ref=row['local_ref'], session_id=left['session_id'],
                                 deleted=True, revision=row['revision'])
                 if item is not None:
                     size = len(encoded(item))
                     if size > budget:
+                        full = True
                         break
                     # Only small projected fields are serialized/copied, never execution bodies.
                     result['rows'].append(json.loads(encoded(item)))
                     budget -= size + 2
-                offset += 1
+                offset = position
+            if mode == 'changes' and not full:
+                offset = end
             complete = offset == end
             result['page'].update(outcome='complete' if complete else 'partial', revision=upper,
                                   checkpoint=upper if complete else after_revision, scanned=scanned,

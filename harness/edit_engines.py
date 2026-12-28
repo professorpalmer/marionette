@@ -1215,13 +1215,16 @@ def run_cursor_edit(
         pending["wr"] = wr
         return wr
 
+    worktree_entered = False
     try:
         repo_root = cwd or config.repo
         with _managed_worktree_collecting(
             repo_root, goal, cleanup_errors, pending,
         ) as wt_path:
+            worktree_entered = True
             patch_base = worktree_patch_base(wt_path)
             from pmharness.bridge import (
+                require_whole,
                 _analysis_instruction,
                 _analyze_max_turns,
                 worker_token_budget,
@@ -1275,6 +1278,7 @@ def run_cursor_edit(
                     worker_mode="inline",
                     label=job_label_for_session(session_id, dispatch_id=job_id),
                 )
+                require_whole(result)
             finally:
                 _cleanup_store_dir(tmp, cleanup_errors)
 
@@ -1293,11 +1297,15 @@ def run_cursor_edit(
                     managed_worktree_path=wt_path,
                     managed_worktree_mode="managed",
                 ), result)
+            # An edit job that changed nothing is no success, as in run_agentic_edit.
+            ok = not expects_diff or bool(patch.strip())
             return cursor_finish(WorkerResult(
-                ok=True,
+                ok=ok,
                 patch=patch,
                 files_changed=files_changed,
-                summary=final_text or ("ok" if expects_diff else "analysis complete"),
+                summary=final_text or (
+                    "analysis complete" if not expects_diff else "ok" if ok else "no changes produced"
+                ),
                 model=routed_model,
                 tokens_out=tokens_out,
                 tokens_in=tokens_in,
@@ -1309,7 +1317,7 @@ def run_cursor_edit(
     except Exception as exc:
         _diag("edit_engines.run_cursor_edit", exc)
         return _apply_cleanup_provenance(cursor_finish(WorkerResult(
-            ok=False, error=AGENTIC_ERROR,
+            ok=False, error=AGENTIC_ERROR if worktree_entered else WORKTREE_CREATE_FAILED,
             summary=str(exc),
         )), cleanup_errors)
 
@@ -1431,6 +1439,7 @@ def run_agentic_edit(
             patch_base = worktree_patch_base(wt_path)
             worktree_entered = True
             from pmharness.bridge import (
+                require_whole,
                 _analysis_capability_payload,
                 _analysis_instruction,
                 _analyze_max_turns,
@@ -1547,6 +1556,7 @@ def run_agentic_edit(
                         worker_mode="inline",
                         label=job_label_for_session(session_id, dispatch_id=job_id),
                     )
+                    require_whole(result)
                     pm_job_id = str(getattr(getattr(result, "job", None), "id", "") or "")
                     mapped_events = agentic_events_from_store(store, pm_job_id)
                     try:

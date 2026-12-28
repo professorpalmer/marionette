@@ -146,3 +146,8 @@ _BACKTICKS = (
 )
 def test_clean_say(text, expected):
     assert clean_say(text) == expected
+
+
+def test_a_short_reply_in_parts_stays():
+    assert clean_say("1\n\n\n\n2") == "1\n\n2"
+    assert clean_say("ok\n\nok") == "ok"

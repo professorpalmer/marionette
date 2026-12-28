@@ -399,6 +399,16 @@ def test_failed_objective_resume_cap_suppresses_pilot_resume():
     assert any(e.kind == "notice" and e.data.get("kind") == "resume_cap" for e in events)
 
 
+def test_a_patch_that_waits_for_review_is_no_failure():
+    s = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp()))
+    for i in range(4):
+        s._swarm_results.put({"job_id": f"local-held-{i}", "objective": "edit the page", "result": {
+            "applied": False, "files": [], "held_for_review": True, "has_patch_art": True,
+            "summary": "Patch held for review (ID: r1)", "error": None, "apply_msg": "",
+        }})
+        assert any(e.kind == "pilot_resume" for e in s.drain_swarm_results()), i
+
+
 def test_successful_substantive_work_resets_resume_cap():
     s = ConversationalSession(
         HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())

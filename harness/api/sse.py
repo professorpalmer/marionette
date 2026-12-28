@@ -116,6 +116,11 @@ class SseEventRing:
         self._entries: Deque[Tuple[int, float, SseRingEvent]] = deque()
 
     @property
+    def is_empty(self) -> bool:
+        """True when this turn gave no frame at all."""
+        return self._cursor == 0
+
+    @property
     def pinned(self) -> bool:
         return self._pinned
 
@@ -393,7 +398,7 @@ def get_chat_events(
     return 200, payload
 
 
-def _encode_chat_events_watch_frame(ev: dict) -> bytes:
+def _encode_chat_events_watch_frame(ev: dict, generation: Any = None) -> bytes:
     """SSE frame for a retained ring event (kind/data + cursor for reattach)."""
     frame: Dict[str, Any] = {
         "kind": ev.get("kind") or "event",
@@ -402,6 +407,9 @@ def _encode_chat_events_watch_frame(ev: dict) -> bytes:
     cursor = ev.get("cursor")
     if isinstance(cursor, int):
         frame["cursor"] = cursor
+    # Cursors start again at each turn: a client needs the turn beside it.
+    if isinstance(generation, int) and generation > 0:
+        frame["generation"] = generation
     turn = ev.get("turn")
     if turn is not None:
         frame["turn"] = turn
@@ -448,13 +456,13 @@ def stream_chat_events(
     handler._cors()
     handler.end_headers()
 
-    def _emit_batch(events: list) -> bool:
+    def _emit_batch(events: list, ring_generation: Any) -> bool:
         """Write frames; return False if client detached or terminal written."""
         nonlocal cursor
         for ev in events:
             if not isinstance(ev, dict):
                 continue
-            if not sse_write(handler.wfile, _encode_chat_events_watch_frame(ev)):
+            if not sse_write(handler.wfile, _encode_chat_events_watch_frame(ev, ring_generation)):
                 return False
             try:
                 c = int(ev.get("cursor") or 0)
@@ -477,7 +485,7 @@ def stream_chat_events(
 
     # Initial catch-up from the same payload get_chat_events already built.
     initial = payload.get("events") if isinstance(payload.get("events"), list) else []
-    if not _emit_batch(initial):
+    if not _emit_batch(initial, payload.get("generation")):
         return
     try:
         hw = int(payload.get("cursor") or cursor)
@@ -514,7 +522,7 @@ def stream_chat_events(
         events = batch.get("events") if isinstance(batch.get("events"), list) else []
         if events:
             idle_unpinned = 0
-            if not _emit_batch(events):
+            if not _emit_batch(events, batch.get("generation")):
                 return
             continue
         pinned = bool(getattr(ring, "pinned", False))

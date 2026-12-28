@@ -323,8 +323,16 @@ _WORKER_NOUN_END = (
     r"runs?|jobs?|ids?|cards?|panel|tab|code|config))"
 )
 
+# "never use 5 workers" is no order for 5 workers.
+_NEGATED_COUNT_RE = re.compile(
+    r"\b" + _REFUSAL_NEGATION + r"\s+" + _LAUNCH_VERB
+    + r"\s+(?:(?:up\s+to|about|more\s+than|over|exactly|just)\s+)?"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\S+\s+){0,2}?(?:workers?|agents?|swarms?)\b",
+    re.IGNORECASE,
+)
 _DELEGATION_OPT_OUT_RE = re.compile(
     r"(?:"
+    r"\b" + _REFUSAL_NEGATION + r"\s+(?:(?:use|call|launch|start)\s+)?run_(?:swarm|parallel|implement|flow)\b|"
     r"\bno\s+(?:(?:additional|more|external|remote|parallel)\s+)?(?:workers?|swarms?|delegation)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+(?:delegate|swarm)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+" + _LAUNCH_VERB + r"\s+"
@@ -387,6 +395,26 @@ _NARROW_INTENT_RE = re.compile(
 # phrase in the same clause ("Launch a swarm to find where is X").
 _SWARM_LAUNCH_RE = re.compile(
     r"\b" + _LAUNCH_VERB + r"\s+(?:(?:a|an|the|another|one)\s+)?swarm\b",
+    re.IGNORECASE,
+)
+
+# Everyday words for a launch: "blast it with swarms", "swarm it up", "as many
+# workers as you want", "start 16 workers". A question about workers is not one.
+_CASUAL_SWARM_RE = re.compile(
+    r"(?:"
+    r"\b(?:blast|hit|attack|smoke|tackle|crush|do|handle|fix|build|knock)\s+(?:\S+\s+){1,4}with\s+"
+    r"(?:\S+\s+){0,2}swarms?\b" + _WORKER_NOUN_END + r"|"
+    r"\bswarm\s+(?:it|this|that|them|these|those|everything|all)\b|"
+    r"\bas\s+many\s+(?:workers|agents|swarms)\s+as\b|"
+    r"\b" + _LAUNCH_VERB + r"\s+(?:\S+\s+){0,3}swarms\b" + _WORKER_NOUN_END + r"|"
+    r"\b" + _LAUNCH_VERB + r"\s+(?:up\s+to\s+|about\s+)?\d+\s+(?:\S+\s+){0,2}(?:workers|agents)\b"
+    + _WORKER_NOUN_END +
+    r")",
+    re.IGNORECASE,
+)
+_ASKS_ABOUT_RE = re.compile(
+    r"\b(?:why|how|what|when|where|who|which|did|does|was|were|told|asked|said|if|after|"
+    r"not|don['’]?t|dont|never)\b",
     re.IGNORECASE,
 )
 
@@ -870,10 +898,17 @@ def _delegation_signals(text: str) -> tuple:
     for clause in _INTENT_CLAUSE_SPLIT_RE.split(text):
         if _DELEGATION_OPT_OUT_RE.search(clause):
             refusal = True
-        elif not _EXPLICIT_SWARM_NEG_RE.search(clause) and (
+            continue
+        clause = _NEGATED_COUNT_RE.sub(" ", clause)
+        if not _EXPLICIT_SWARM_NEG_RE.search(clause) and (
             _SWARM_LAUNCH_RE.search(clause)
             or (
                 _EXPLICIT_SWARM_RE.search(clause)
+                and not _NARROW_INTENT_RE.search(clause)
+            )
+            or (
+                _CASUAL_SWARM_RE.search(clause)
+                and not _ASKS_ABOUT_RE.search(clause)
                 and not _NARROW_INTENT_RE.search(clause)
             )
         ):
@@ -2836,8 +2871,13 @@ _READ_ONLY_ANALYSIS_GOAL_RE = re.compile(
 _EDIT_CAPABLE_GOAL_RE = re.compile(
     r"\b(?:"
     r"implement|fix|patch|edit|write|add|create|refactor|migrate|"
-    r"delete|remove|rename|update|apply|land|ship"
-    r")\b",
+    r"delete|remove|rename|update|apply|land|ship|rewrite"
+    r")\b|"
+    # As an order only: "find ways to improve it" and "review the change" edit nothing.
+    r"(?:^|[.;:!?]\s+|\b(?:and|then|please)\s+)"
+    r"(?:replace|modify|convert|redesign|restyle|improve|optimi[sz]e|extend|extract|integrate|"
+    r"polish|redo|introduce|upgrade|simplify|rework|restructure|adjust|insert|install)\b|"
+    r"(?:^|[.;:!?]\s+|\b(?:then|please)\s+)(?:change|build|make|move|port|split|design|style|set\s+up)\b",
     re.IGNORECASE,
 )
 

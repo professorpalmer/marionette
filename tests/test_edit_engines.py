@@ -1806,8 +1806,20 @@ def test_cursor_edit_marks_scratch_and_stamps_host_dispatch(monkeypatch):
         label = json.loads(runs[0]["label"])
         assert label["session_id"] == "sess-c"
         assert label["dispatch_id"] == "local-cur-1"
+
+        # An edit job that changed nothing is no success.
+        monkeypatch.setattr("harness.edit_engines.finalize_worktree_patch", lambda _wt, _base: ("", []))
+        assert run_cursor_edit(cfg, "goal", session_id="sess-c", job_id="local-cur-2").ok is False
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+def test_a_cursor_edit_with_no_worktree_leaves_the_job_to_the_native_engine(monkeypatch, tmp_path):
+    from harness.edit_engines import run_cursor_edit
+
+    monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: True)
+    refused = run_cursor_edit(_cfg(str(tmp_path)), "goal", job_id="local-cur-3")
+    assert (refused.ok, refused.error) == (False, "worktree_create_failed")
 
 
 def test_run_edit_worker_dispatches_native(monkeypatch):

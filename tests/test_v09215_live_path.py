@@ -16,7 +16,7 @@ from harness.conversation import ConversationalSession
 from harness.mcp_client import McpTool
 from harness.task_profile import MICRO, STANDARD
 from harness.task_receipt import JSONL_FILENAME, load_receipts, prompt_hash
-from harness.task_transaction import as_dict, context_block
+from harness.task_transaction import as_dict
 from harness.tool_requirement import SoftToolRequirement
 from harness.wiki import WikiClient
 
@@ -201,24 +201,19 @@ def test_send_micro_compacts_live_catalog_descriptions(tmp_path):
     assert "Additional trailing detail" not in entry.description
 
 
-def test_steer_inject_includes_task_transaction_block(tmp_path):
+def test_a_steer_reaches_the_model_as_the_user_typed_it(tmp_path):
+    """A block with "phase: done" and "verification: pass" was added to it, and the pilot told the user it was wrong."""
     s = _session(tmp_path, auto_verify=False)
     s.pilot = _FakePilotWithActions([
         {"kind": "write_file", "path": "note.txt", "content": "hello"},
     ])
     list(s.send("typo in README.md"))
-    block = context_block(s._task_tx)
-    assert "## Task transaction" in block
+    assert as_dict(s._task_tx)["files"]
     s._history.append({"role": "user", "content": "(tool result)"})
     s.enqueue_steer("course correct")
     events = list(s._check_and_inject_steer())
     assert any(e.kind == "steer" for e in events)
-    injected = s._history[-1]
-    assert injected.get("role") == "user"
-    assert "course correct" in (injected.get("content") or "")
-    assert "[OUT-OF-BAND USER MESSAGE" not in (injected.get("content") or "")
-    assert "## Task transaction" in (injected.get("content") or "")
-    assert "note.txt" in (injected.get("content") or "")
+    assert s._history[-1]["role"] == "user" and s._history[-1]["content"] == "course correct"
 
 
 def test_session_steer_interrupt_delivery_stops_then_queues():

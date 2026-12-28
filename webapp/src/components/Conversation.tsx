@@ -3401,7 +3401,7 @@ export default function Conversation({
     // Leaving swarm-await chrome: next model turn owns busy (TTFT / tools).
     setWaitHint(null);
     const streamer = resume
-      ? (cb: any, done: any, err: any) => api.resume(cb, done, err)
+      ? (cb: any, done: any, err: any) => api.resume(cb, done, err, activeSessionIdRef.current)
       : useAuto
       ? (cb: any, done: any, err: any) => api.auto(msg, cb, done, err, imgPaths, requestSubmission)
       : (cb: any, done: any, err: any) => api.chat(msg, cb, done, err, usePlan, imgPaths, requestSubmission);

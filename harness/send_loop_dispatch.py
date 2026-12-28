@@ -12,6 +12,7 @@ Public orchestration stays on ``SendLoopMixin``; helpers take an explicit
 """
 
 import dataclasses
+import os
 import re
 import subprocess
 from typing import Any, Iterator, Optional
@@ -35,6 +36,11 @@ DISPATCH_ACTION_KINDS: frozenset[str] = frozenset({
     "run_swarm", "run_implement", "run_parallel", "run_flow", "flow_control",
     "route_task", "memory",
 })
+
+
+def _cli_mode(mode: str) -> str:
+    """The word of the Puppetmaster command line for a worker mode."""
+    return "implement" if mode == "implement" else "analyze"
 
 
 def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
@@ -99,6 +105,13 @@ def _stamp_local_job_agentic_pin(session, job_id: str, pin) -> None:
             session._persist_local_jobs_locked()
     except Exception:
         return
+
+
+def _objective_claim(session, goal: str, target_repo: str) -> str:
+    """The text that stands for a running objective. One goal for two repos is two jobs."""
+    home = resolve_effective_repo(session.config.repo) if session.config.repo else ""
+    target = os.path.realpath(resolve_effective_repo(target_repo)) if target_repo else ""
+    return goal if not target or target == os.path.realpath(home) else f"{goal} in {target}"
 
 
 def _submit_local_worker(session, job_id: str, goal: str, requested_adapter: str, repo: str,
@@ -1629,7 +1642,8 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         yield ConvEvent('action_result', {'id': aid, 'error': fanout_msg})
         session._append_action_result(act, aid, f'(run_implement {aid} refused by fan-out guard: {fanout_msg})', is_native)
         return None
-    if not session._claim_objective(act.goal):
+    claim = _objective_claim(session, act.goal, _target_repo_override)
+    if not session._claim_objective(claim):
         dedup_msg = "An identical objective is already running in a background worker -- not dispatching a duplicate. Wait for the in-flight worker's patch instead of re-issuing the same edit; duplicate workers race the same files and cause PATCH-DID-NOT-APPLY."
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         yield ConvEvent('action_result', {'id': aid, 'status': 'skipped', 'message': dedup_msg})
@@ -1639,7 +1653,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
     dispatched = False
     agentic_pin, strict_adapter, pin_error = _strict_agentic_dispatch(act)
     if pin_error:
-        session._release_objective(act.goal)
+        session._release_objective(claim)
         yield ConvEvent('action_start', {
             'id': aid, 'kind': 'run_implement', 'goal': act.goal,
             'cwd': effective_repo,
@@ -1656,7 +1670,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         adapter_remap_note = ''
     sealed_refusal = _sealed_adapter_refusal(session, act, agentic_pin)
     if sealed_refusal:
-        session._release_objective(act.goal)
+        session._release_objective(claim)
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         yield ConvEvent('action_result', {'id': aid, 'error': sealed_refusal})
         session._append_action_result(act, aid, f'(run_implement {aid} refused: {sealed_refusal})', is_native)
@@ -1706,12 +1720,12 @@ Yields the same ConvEvent stream. Generator return value is ``None``
             session._append_action_result(
                 act, aid, f'(run_implement {aid} refused: {refuse_msg})', is_native,
             )
-            session._release_objective(act.goal)
+            session._release_objective(claim)
             return None
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         try:
             import json
-            cmd = _puppetmaster_cmd(adapter, act.goal, '--cwd', effective_repo, '--mode', 'implement', '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
+            cmd = _puppetmaster_cmd(adapter, act.goal, '--cwd', effective_repo, '--mode', _cli_mode(_requested_mode), '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=effective_repo, encoding='utf-8', errors='replace')
             try:
                 from harness.worktrees import bind_worktree_subprocess
@@ -1742,9 +1756,10 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                     act.goal,
                     None,
                     effective_repo,
+                    claim,
                 ):
                     cap_msg = session._swarm_submit_reject_message()
-                    session._release_objective(act.goal)
+                    session._release_objective(claim)
                     yield ConvEvent('action_result', {'id': aid, 'error': cap_msg})
                     session._append_action_result(act, aid, f'(run_implement {aid} deferred: {cap_msg})', is_native)
                     return None
@@ -1753,16 +1768,16 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield ConvEvent('action_result', {'id': aid, 'job_id': job_id, 'status': 'pending', 'message': f'Dispatched background swarm job {job_id}'})
                 session._append_action_result(act, aid, f'(run_implement {aid} dispatched in background: job {job_id}' + (f'; {adapter_remap_note}' if adapter_remap_note else '') + ')', is_native)
                 yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
                 return 'return'
             else:
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 output = ''.join(all_output_lines)[:5000]
                 yield ConvEvent('action_result', {'id': aid, 'error': f'Failed to detect job_id. CLI output:\n{output}'})
                 session._append_action_result(act, aid, f'(run_implement {aid} failed: no job_id detected. Output:\n{output})', is_native)
         except Exception as e:
             if claimed and (not dispatched):
-                session._release_objective(act.goal)
+                session._release_objective(claim)
             yield ConvEvent('action_result', {'id': aid, 'error': str(e)})
             session._append_action_result(act, aid, f'(run_implement {aid} failed: {e})', is_native)
         return None
@@ -1802,7 +1817,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 )
                 _stamp_local_job_agentic_pin(session, job_id, agentic_pin)
             except Exception as e:
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 err = f'tracker register failed: {e}'
                 yield ConvEvent('action_result', {'id': aid, 'error': err})
                 session._append_action_result(act, aid, f'(run_implement {aid} failed: {err})', is_native)
@@ -1818,9 +1833,10 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 agentic_pin,
                 strict_adapter,
                 _worker_effort(act, agentic_pin),
+                claim,
             ):
                 cap_msg = session._swarm_submit_reject_message()
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 yield ConvEvent('action_result', {'id': aid, 'status': 'deferred', 'message': cap_msg})
                 session._append_action_result(act, aid, f'(run_implement {aid} deferred: {cap_msg})', is_native)
                 return None
@@ -1838,11 +1854,11 @@ Yields the same ConvEvent stream. Generator return value is ``None``
             yield ConvEvent('action_result', {'id': aid, 'job_id': job_id, 'status': 'pending', 'message': dispatch_msg})
             session._append_action_result(act, aid, f'(run_implement {aid} dispatched in background: job {job_id}' + (f'; {adapter_remap_note}' if adapter_remap_note else '') + ')', is_native)
             yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
             return 'return'
         except Exception as e:
             if claimed and (not dispatched):
-                session._release_objective(act.goal)
+                session._release_objective(claim)
             yield ConvEvent('action_result', {'id': aid, 'error': str(e)})
             session._append_action_result(act, aid, f'(run_implement {aid} failed: {e})', is_native)
         return None
@@ -2002,7 +2018,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 except Exception as e:
                     yield _result({'id': sub_aid, 'error': f'Failed to create temp state-dir: {e}'})
                     continue
-                cmd = _puppetmaster_cmd('--state-dir', state_dir, adapter, sub_goal, '--cwd', effective_repo, '--mode', mode, '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
+                cmd = _puppetmaster_cmd('--state-dir', state_dir, adapter, sub_goal, '--cwd', effective_repo, '--mode', _cli_mode(mode), '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
                 try:
                     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=effective_repo, encoding='utf-8', errors='replace')
                     try:
@@ -2101,7 +2117,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield _result({'id': aid, 'job_id': ','.join(job_ids_collected), 'status': 'pending', 'message': f"Dispatched parallel background swarm jobs: {', '.join(job_ids_collected)}"})
                 session._append_action_result(act, aid, f"(run_parallel dispatched {len(job_ids_collected)} jobs in background: {', '.join(job_ids_collected)})", is_native)
                 yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected)})
+                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected), 'stop_cause': 'natural'})
                 return 'return'
             yield _result({'id': aid, 'error': 'No jobs successfully dispatched'})
             session._append_action_result(act, aid, f'(run_parallel failed to dispatch any jobs)', is_native)
@@ -2153,12 +2169,13 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 except Exception:
                     _parallel_criteria = []
             for sub_goal in goals:
-                if not session._claim_objective(sub_goal):
+                asked_goal = sub_goal
+                claimed_goal = _objective_claim(session, sub_goal, _target_repo_override)
+                if not session._claim_objective(claimed_goal):
                     skipped_goals.append(sub_goal)
                     continue
                 # The worker text can grow below (narrowed scope, criteria).
                 # Every release must name the text that was claimed.
-                claimed_goal = sub_goal
                 # Analysis/review: skip adapter dispatch when a matching green
                 # prior job is still valid for this objective.
                 if _reuse_mod is not None and _mode in ('analysis', 'review'):
@@ -2360,7 +2377,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                             raise
                         if not submitted:
                             session._release_objective(claimed_goal)
-                            deferred_goals.append(claimed_goal)
+                            deferred_goals.append(asked_goal)
                             if session._last_swarm_submit_reason == "resource_pressure":
                                 break
                             continue
@@ -2460,7 +2477,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                             raise
                         if not submitted:
                             session._release_objective(claimed_goal)
-                            deferred_goals.append(claimed_goal)
+                            deferred_goals.append(asked_goal)
                             if session._last_swarm_submit_reason == "resource_pressure":
                                 break
                             continue
@@ -2530,7 +2547,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                     raise
                 if not submitted:
                     session._release_objective(claimed_goal)
-                    deferred_goals.append(claimed_goal)
+                    deferred_goals.append(asked_goal)
                     if session._last_swarm_submit_reason == "resource_pressure":
                         break
                     continue
@@ -2587,7 +2604,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 is_native,
             )
             yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected)})
+            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected), 'stop_cause': 'natural'})
             return 'return'
         except Exception as e:
             err = str(e) or e.__class__.__name__
@@ -2652,7 +2669,7 @@ def dispatch_flow_action(session, act, aid, is_native, *, turn_actions, action_i
     yield ConvEvent('action_result', {'id': aid, 'job_id': run_id, 'status': 'pending', 'message': message})
     session._append_action_result(act, aid, f'(run_flow {aid} dispatched in background: {message})', is_native)
     yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-    yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+    yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
     return 'return'
 
 
