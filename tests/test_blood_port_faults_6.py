@@ -366,3 +366,10 @@ def test_a_stream_that_timed_out_says_continue(tmp_path):
     session, _svc = _session(tmp_path)
     text = session._humanize_pilot_error("OpenCode Go Responses stream timed out (last event: response.created)")
     assert "timed out waiting for a stream finish (last event: response.created). Press Continue" in text
+
+
+def test_a_provider_message_with_a_key_in_it_is_shown_masked(tmp_path):
+    session, _svc = _session(tmp_path)
+    body = json.dumps({"error": {"message": f"bad header Bearer {KEY}", "code": 1}})
+    text = session._humanize_pilot_error(f"HTTP 400: {body}")
+    assert text.startswith("pilot: the provider returned HTTP 400: bad header") and "Zq7L" not in text

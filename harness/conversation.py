@@ -4281,14 +4281,19 @@ class ConversationalSession(
                 "Marionette."
             )
 
-        # A provider JSON body: show its message, never the body.
-        message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', s)
+        # A provider JSON body: show its message, never the body. The mask of a
+        # key can take the end of the JSON away, so the mask goes over the message.
+        message = _re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', str(raw))
         text = ""
         if message:
             try:
                 text = str(json.loads('"' + message.group(1) + '"')).strip()
             except ValueError:
                 text = message.group(1).strip()
+            try:
+                text = str(redact_api_secrets(text) or "")
+            except Exception:
+                text = ""
         if text:
             status_txt = f" HTTP {status}" if status else " an error"
             return f"pilot: the provider returned{status_txt}: {' '.join(text.split())[:300]}"
