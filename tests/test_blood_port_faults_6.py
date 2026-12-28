@@ -243,3 +243,42 @@ def test_a_refused_worker_model_has_one_full_stop(monkeypatch):
     assert flows._resolve_pin("no-such-model", "node a", ctx) is None
     assert ctx.problems == ["node a model 'no-such-model': I do not know this name. "
                             "Choose an exact Models-enabled live worker model."]
+
+
+@pytest.mark.parametrize("secure", [False, True])
+def test_a_stop_before_the_connection_is_open_sent_nothing(secure, monkeypatch):
+    from harness.mcp_http_client import HttpMcpClient
+    from pmharness.drivers import stoppable_net
+    scope = RequestAbort()
+    server = HttpMcpClient("s", f"http{'s' if secure else ''}://127.0.0.1:9/mcp")
+
+    def stop_in_the_lookup(*_args):
+        scope.abort()
+        stoppable_net.check_aborted()
+
+    monkeypatch.setattr("harness.web_tools._Pinned.dial", stop_in_the_lookup)
+    with request_scope(scope), pytest.raises(McpError) as caught:
+        server._post(server._call("tools/call", {}), 5)
+    assert "stopped by the user" in str(caught.value) and not caught.value.outcome_unknown
+
+
+# -- workers ------------------------------------------------------------------
+
+
+def test_a_worker_with_an_empty_answer_has_no_finding():
+    from types import SimpleNamespace
+
+    from pmharness.bridge import _compact_artifact, rescue_analysis_compact
+    task = "Look at the tests and name each file that has no test for the save room."
+    row = SimpleNamespace(type="verification", confidence=0.9, payload={"check": task, "failure": None, "last_message": ""})
+    assert [r["type"] for r in rescue_analysis_compact([_compact_artifact(row)])] == ["verification"]
+    row.payload["stdout"] = "The file rooms.py has no test. The file doors.py has a test for each function."
+    row.payload["check"] = "passed"
+    assert [r["type"] for r in rescue_analysis_compact([_compact_artifact(row)])] == ["verification", "finding"]
+
+
+def test_the_model_of_a_claude_worker_has_one_prefix():
+    from harness.model_identity import envelope_model_id
+    assert envelope_model_id("native", "claude-code/claude-opus-5-6") == "native/claude-opus-5-6"
+    assert envelope_model_id("native", "claude-opus-5-6") == "native/claude-opus-5-6"
+    assert envelope_model_id("agentic", "anthropic/claude-opus-5-6") == "agentic/anthropic/claude-opus-5-6"

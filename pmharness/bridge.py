@@ -678,6 +678,10 @@ def _compact_artifact(a: Any) -> dict:
     }
     if detail:
         compact["detail"] = detail[:1200]
+    check = payload.get("check")
+    if art_type == "verification" and isinstance(check, str) and body.strip() == check.strip():
+        # The text is the task that the worker got, not an answer.
+        compact["only_the_task"] = True
     compact.update(_artifact_provenance(a, payload))
     return compact
 
@@ -1257,7 +1261,7 @@ def _promote_degraded_prose(compact: list) -> list:
             return compact
         promoted = list(compact)
         for a in compact:
-            if str(a.get("type")) != "verification":
+            if str(a.get("type")) != "verification" or a.get("only_the_task"):
                 continue
             if _is_auth_failure_tag(a.get("failure"), a.get("headline")):
                 continue

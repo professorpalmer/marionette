@@ -395,8 +395,9 @@ class HttpMcpClient:
                 ctype = r.headers.get("Content-Type", "")
         except McpError:
             raise
-        except RequestAborted:
-            raise reply_lost(method, self._stopped()) from None
+        except RequestAborted as exc:
+            stopped = self._stopped()
+            raise (stopped if exc.before_send else reply_lost(method, stopped)) from None
         except urllib.error.HTTPError as e:
             # Application HTTP errors (4xx/5xx) do not clear liveness; the
             # server answered. Redirect/SSRF blocks also arrive as HTTPError.

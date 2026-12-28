@@ -106,6 +106,16 @@ class _Stoppable:
     def dial(self, address: Any, timeout: Any, source_address: Any) -> socket.socket:
         return open_connection(address, timeout, source_address)
 
+    def connect(self) -> None:
+        try:
+            self._connect_now()
+        except RequestAborted as exc:
+            exc.before_send = True
+            raise
+
+    def _connect_now(self) -> None:
+        super().connect()
+
     def _open_socket(self, address: Any, timeout: Any, source_address: Any) -> socket.socket:
         sock = self.dial(address, timeout, source_address)
         self._watch(sock)
@@ -151,9 +161,9 @@ class StoppableHTTPConnection(_Stoppable, http.client.HTTPConnection):
 
 
 class StoppableHTTPSConnection(_Stoppable, http.client.HTTPSConnection):
-    def connect(self) -> None:
+    def _connect_now(self) -> None:
         if not scope_open():
-            super().connect()
+            super()._connect_now()
             return
         http.client.HTTPConnection.connect(self)
         # The TLS object takes the handle of the plain socket, so register it
