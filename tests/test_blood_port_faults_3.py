@@ -1134,7 +1134,7 @@ def test_the_settings_show_the_reply_limit_that_counts(monkeypatch, value, shown
 
 
 @pytest.mark.parametrize("value, shown", [
-    ("abc", ("120", "40", "25")), ("", ("120", "40", "25")), ("0", ("0", "0", "0")), ("-5", ("0", "0", "0")), ("90", ("90", "90", "90"))])
+    ("abc", ("120", "40", "0")), ("", ("120", "40", "0")), ("0", ("0", "0", "0")), ("-5", ("0", "0", "0")), ("90", ("90", "90", "90"))])
 def test_the_settings_show_the_limits_that_count(monkeypatch, value, shown):
     from harness import server
 

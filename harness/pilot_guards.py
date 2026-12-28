@@ -35,7 +35,8 @@ HARNESS_TINY_WORKSPACE_TOOL_BUDGET (not set by default) tightens the tool cap
 in a tiny workspace, for the foreground pilot only. Nested native implement
 workers skip that tiny tighten and instead use an edit-first gate
 (HARNESS_EDIT_FIRST_READ_ALLOWANCE, default 2). After an accepted implement,
-remaining tools clamp to HARNESS_POST_IMPLEMENT_TOOL_ALLOWANCE (default 4).
+remaining tools of a set budget clamp to HARNESS_POST_IMPLEMENT_TOOL_ALLOWANCE
+(default 4).
 An applied patch with an explicit failed acceptance uses
 HARNESS_POST_IMPLEMENT_DIAGNOSIS_ALLOWANCE (default 12) and refuses another
 paid swarm until the user continues. Applied-without-a-stamp is not
