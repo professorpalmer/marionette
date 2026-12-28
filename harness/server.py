@@ -16,7 +16,7 @@ import time
 import threading
 import queue
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import secrets as _secrets
 import socket
 from typing import Any, Dict, Optional, Tuple
@@ -26,6 +26,7 @@ import uuid
 
 from dataclasses import replace as _dc_replace
 
+from .bounded_server import MAX_REQUESTS, BoundedServer, raise_open_file_limit
 from .config import HarnessConfig, chats_in_install_root, default_state_dir
 from .output_style import WORKER_OUTPUT_STYLE_ENV
 from .session import Session
@@ -4033,50 +4034,10 @@ def serve(host: str = "127.0.0.1", port: int = 8799, force: bool = False,
     except Exception as e:
         _diag("server.boot_restart_outcome", e)
 
-    # allow quick restarts without TIME_WAIT blocking the bind. POSIX-only:
-    # on Windows SO_REUSEADDR means "two live sockets may bind the same port",
-    # which silently defeats the already-in-use guard (EADDRINUSE never fires)
-    # and lets a second backend hijack the first one's port.
-    ThreadingHTTPServer.allow_reuse_address = os.name == "posix"
-
-    # Cap concurrent request threads. ThreadingHTTPServer is thread-per-request
-    # with NO ceiling, so a burst of slow requests (e.g. many hung provider
-    # calls) could fan out into unbounded threads and exhaust the process. A
-    # bounded semaphore acquired before each handler thread turns that into
-    # backpressure: excess connections wait in the accept queue instead.
-    # HARNESS_MAX_WORKERS counts the workers of a swarm, so it can only raise this.
-    _max_workers = max(64, _cfg.max_workers)
-
-    class _HarnessServer(ThreadingHTTPServer):
-        daemon_threads = True  # handler threads never block process shutdown
-        _worker_slots = threading.BoundedSemaphore(_max_workers)
-
-        def process_request(self, request, client_address):
-            # Acquire in the accept loop so we block accepting new work when at
-            # capacity; the slot is released when the handler thread finishes.
-            self._worker_slots.acquire()
-            super().process_request(request, client_address)
-
-        def process_request_thread(self, request, client_address):
-            try:
-                super().process_request_thread(request, client_address)
-            finally:
-                self._worker_slots.release()
-
-        def handle_error(self, request, client_address):
-            # The renderer closing a socket mid-request (navigating away, stopping
-            # a stream, swapping models) raises ConnectionResetError/BrokenPipeError
-            # deep in socketserver. That is benign -- suppress the per-request
-            # traceback that otherwise floods ~/.pmharness/electron.log and buries
-            # real errors. Anything else still gets a full traceback.
-            exc = sys.exc_info()[1]
-            if isinstance(exc, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
-                return
-            import traceback
-            traceback.print_exc()
-
     try:
-        srv = _HarnessServer((host, port), Handler)
+        raise_open_file_limit()
+        # HARNESS_MAX_WORKERS counts the workers of a swarm, so it can only raise this.
+        srv = BoundedServer((host, port), Handler, max(MAX_REQUESTS, _cfg.max_workers))
     except OSError as e:
         if e.errno == errno.EADDRINUSE:
             print(f"pm-harness: port {port} is already in use. Another harness GUI "

@@ -645,7 +645,7 @@ def test_a_bad_request_line_is_not_in_the_reply_and_the_log(monkeypatch):
 
     log = []
     monkeypatch.setattr("harness.diag.note", lambda *a, **k: log.append((a, k)))
-    server = srv.ThreadingHTTPServer(("127.0.0.1", 0), srv.Handler)
+    server = srv.BoundedServer(("127.0.0.1", 0), srv.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
