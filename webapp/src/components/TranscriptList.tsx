@@ -56,6 +56,7 @@ import { quoteSegments, type QuoteSegment } from "../lib/quotedInput";
 import {
   activityWorkDurationMs,
   activityHeadline,
+  WORKER_STEP,
   commandRowTitle,
   explorationBucket,
   cardEffectivelyRunning,
@@ -270,7 +271,8 @@ export type SwarmPendingItem = {
  * One headline step per swarm in a fold. A swarm shows as its run_swarm
  * card, its pill, or its result card, and which of these a fold holds
  * differs live, after the turn ends, and after a reload. Each job counts
- * once, so the fold names the swarm the same way in all three.
+ * once, so the fold names the swarm the same way in all three. The result of
+ * one worker of a wave counts as a worker: 16 of them are not 16 swarms.
  */
 export function foldSwarmSteps(items: readonly ActivityItem[]): { kind: string; target: string; running: boolean }[] {
   const steps: { kind: string; target: string; running: boolean }[] = [];
@@ -279,14 +281,16 @@ export function foldSwarmSteps(items: readonly ActivityItem[]): { kind: string; 
   for (const it of items) {
     if (it.kind !== "card" || explorationBucket(it.card.kind || "") !== "swarms") continue;
     const job = String(it.card.result?.job_id || "").trim();
-    if (job) seen.add(job);
+    // A run_parallel card names all its workers: "local-a,local-b".
+    for (const id of job.split(",")) if (id.trim()) seen.add(id.trim());
     if (it.card.id) seen.add(localSwarmJobId(it.card.id));
   }
   for (const it of items) {
     if (it.kind === "swarm_result") {
       if (counted([it.job_id])) continue;
       seen.add(it.job_id);
-      steps.push({ kind: "run_swarm", target: it.objective || "", running: false });
+      const worker = it.job_id.startsWith("local-") && !it.job_id.startsWith("local-swarm-");
+      steps.push({ kind: worker ? WORKER_STEP : "run_swarm", target: it.objective || "", running: false });
     }
   }
   for (const it of items) {

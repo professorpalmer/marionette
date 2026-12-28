@@ -200,6 +200,8 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
   let consecutiveIdlePolls = 0;
   let staleStreamIdlePolls = 0;
   let sawRunnerBusyThisStream = false;
+  // The ring generation whose turn end this subscription already saw.
+  let endedGeneration: number | undefined;
   // The session event store appends a `runners` event only when session state
   // changes, so a finished turn yields ONE idle event. The idle confirmations
   // below need a second sighting; take it by sampling session state directly
@@ -596,7 +598,10 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
           })) {
             continue;
           }
-          openBackendTurn(ringGeneration);
+          // `done` closes the transport of a turn. After the end frame of that
+          // turn it says nothing, and it is no start of a turn.
+          const closing = frame.kind === "done";
+          if (!closing) openBackendTurn(ringGeneration);
           recordPrimaryStreamFrame({ lastAppliedRingCursorRef, ringGenerationRef }, {
             cursor: ringCursor,
             generation: ringGeneration,
@@ -605,8 +610,11 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
             ringGeneration != null && ringGeneration === transcriptRing?.generation
             && ringCursor != null && ringCursor <= settledThrough
           ) {
+            if (terminal && !closing) endedGeneration = ringGeneration;
             continue;
           }
+          if (closing && ringGeneration != null && ringGeneration === endedGeneration) continue;
+          if (terminal && !closing) endedGeneration = ringGeneration;
           const streamEvent = storeStreamToStreamEvent(frame);
           if (thoughtRun.add(streamEvent, ringGeneration)) continue;
           thoughtRun.flush();
@@ -861,6 +869,7 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
         if (isTerminalStreamKind(kind, ev.data)) {
           sawTerminal = true;
           settled = true;
+          endedGeneration = positiveGeneration(ev.generation) ?? ringGenerationRef.current;
           settleLiveTerminal();
         }
       },

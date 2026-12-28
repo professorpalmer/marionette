@@ -86,6 +86,13 @@ export class EndpointSessionClient {
   headers(pin: Endpoint): Record<string,string> {
     return pin.kind === 'legacy' ? {} : {'X-Harness-Protocol':'1', 'X-Harness-Endpoint':pin.endpoint, 'X-Harness-Boot':pin.boot};
   }
+  /**
+   * A chat stream of this boot gives the session its ring position, so a later
+   * ring watch goes on from there and does not read the whole turn again.
+   */
+  holdRing(session: string, pin: Endpoint): void {
+    if (session && this.isCurrent(pin)) this.ringSessions.add(session);
+  }
   prepare(path: string, pin: Endpoint): EndpointRequest {
     if (!this.isCurrent(pin)) throw endpointRecoveryError();
     const url = new URL(path, 'http://harness.local');

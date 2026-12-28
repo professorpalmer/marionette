@@ -147,3 +147,21 @@ def test_a_stop_of_the_wave_stops_each_worker():
     assert [s._local_jobs[j]["status"] for j in ("a", "b", "c")] == ["completed", "cancelled", "cancelled"]
     assert s._local_jobs["local-wave-1"]["status"] not in ("running", "registered")
     assert s.cancel_local_job("local-wave-1") is False
+
+
+def test_each_turn_end_in_the_dispatch_names_its_cause():
+    """A turn that hands its work to workers ends clean, and says so."""
+    import ast
+    import inspect
+
+    from harness import send_loop, send_loop_dispatch
+
+    bare = []
+    for module in (send_loop, send_loop_dispatch):
+        for node in ast.walk(ast.parse(inspect.getsource(module))):
+            if isinstance(node, ast.Call) and len(node.args) == 2 and isinstance(node.args[1], ast.Dict) \
+                    and getattr(node.args[0], "value", None) == "assistant_done":
+                keys = {getattr(key, "value", None) for key in node.args[1].keys}
+                if "stop_cause" not in keys:
+                    bare.append((module.__name__, node.lineno))
+    assert bare == []

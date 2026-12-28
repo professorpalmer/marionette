@@ -4,6 +4,7 @@ import {
   clearActivityFoldPrefs, foldSwarmSteps, groupAgentActivity, TranscriptList,
   type Item, type SwarmPendingItem,
 } from "../components/TranscriptList";
+import { activityHeadline } from "../lib/turnProgress";
 import { applySwarmResultToItems, dropSwarmToolPrep } from "../components/conversation/streamApply";
 import { upsertToolPrep } from "../components/conversation/thinkingToolPrep";
 import { transcriptResponseToItems } from "../components/conversation/transcriptItems";
@@ -49,6 +50,17 @@ describe("foldSwarmSteps", () => {
     expect(both.map((s) => s.running)).toEqual([false, true]);
     // The same pill, settled: job_2 has no result row, so the pill counts it.
     expect(foldSwarmSteps([result, pill("partial", "job_1", { job_ids: ["job_1", "job_2"] })] as never)).toHaveLength(2);
+  });
+  it("one wave is one swarm, and its results are workers", () => {
+    const ids = ["local-a1", "local-b2", "local-c3"];
+    const card: Item = { kind: "card", card: { id: "call_1", kind: "run_parallel", goal: "pages", cwd: null, result: { job_id: ids.join(",") } } };
+    const results: Item[] = ids.map((id) => ({ kind: "swarm_result", job_id: id, applied: true, files: [], objective: "page" }));
+    // The turn that starts the wave: the card names all workers, so its pill adds nothing.
+    expect(foldSwarmSteps([card, pill("running", "", { job_ids: ids })] as never)).toEqual([]);
+    // The results that come later.
+    const steps = foldSwarmSteps(results as never);
+    expect(activityHeadline(steps, false)).toBe("Ran 3 workers");
+    expect(activityHeadline(steps.slice(0, 1), false)).toBe("Ran 1 worker");
   });
 });
 

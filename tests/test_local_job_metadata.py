@@ -84,6 +84,48 @@ def test_large_retained_native_page_never_reads_bodies(tmp_path, monkeypatch):
     assert len(ids) == len(set(ids)) == 1100
 
 
+def test_a_busy_wave_reads_in_one_page(tmp_path):
+    """16 workers wrote 960 states; one page gave some 20 of them, so the tracker was late for a minute."""
+    runner = Runner(tmp_path)
+    seed(runner, 16)
+    index = runner.local_metadata_handle()
+    for n in range(16):
+        runner._local_jobs[f'local-{n:04}']['status'] = 'running'
+    start, active_start = index.revision, index.active_revision
+    for step in range(60):
+        for n in range(16):
+            runner._local_jobs[f'local-{n:04}']['updated_at'] = 1000.0 + step
+    for n in range(15):
+        runner._local_jobs[f'local-{n:04}']['status'] = 'completed'
+    assert index.revision - start > 900
+    page = index.read_page(ctx(), mode='changes', after_revision=start)
+    assert page['page']['outcome'] == 'complete' and page['page']['checkpoint'] == index.revision
+    assert sorted(r['local_ref']['job_id'] for r in page['rows']) == [f'local-{n:04}' for n in range(16)]
+    assert [r['lifecycle'] for r in page['rows']].count('completed') == 15
+    live = index.read_page(ctx(), mode='changes', after_revision=active_start, lane='active')
+    assert live['page']['outcome'] == 'complete'
+    assert sum(r['deleted'] for r in live['rows']) == 15
+
+
+def test_a_row_that_leaves_on_an_earlier_page_is_still_removed(tmp_path):
+    runner = Runner(tmp_path)
+    seed(runner, 120)
+    index = runner.local_metadata_handle()
+    start = index.revision
+    runner._local_jobs['local-0000']['session_id'] = 'B'
+    for n in range(1, 120):
+        runner._local_jobs[f'local-{n:04}']['updated_at'] = 2000.0
+    runner._local_jobs['local-0000']['updated_at'] = 2000.0
+    gone, cursor = [], None
+    while True:
+        page = index.read_page(ctx(), mode='changes', after_revision=start, cursor=cursor)
+        gone += [r['local_ref']['job_id'] for r in page['rows'] if r['deleted']]
+        cursor = page['page']['next_cursor']
+        if cursor is None:
+            break
+    assert gone == ['local-0000']
+
+
 def test_changes_frozen_revision_removals_scope_and_journal(tmp_path):
     runner = Runner(tmp_path)
     seed(runner, 100)

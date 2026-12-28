@@ -1753,7 +1753,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield ConvEvent('action_result', {'id': aid, 'job_id': job_id, 'status': 'pending', 'message': f'Dispatched background swarm job {job_id}'})
                 session._append_action_result(act, aid, f'(run_implement {aid} dispatched in background: job {job_id}' + (f'; {adapter_remap_note}' if adapter_remap_note else '') + ')', is_native)
                 yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
                 return 'return'
             else:
                 session._release_objective(act.goal)
@@ -1838,7 +1838,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
             yield ConvEvent('action_result', {'id': aid, 'job_id': job_id, 'status': 'pending', 'message': dispatch_msg})
             session._append_action_result(act, aid, f'(run_implement {aid} dispatched in background: job {job_id}' + (f'; {adapter_remap_note}' if adapter_remap_note else '') + ')', is_native)
             yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
             return 'return'
         except Exception as e:
             if claimed and (not dispatched):
@@ -2101,7 +2101,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield _result({'id': aid, 'job_id': ','.join(job_ids_collected), 'status': 'pending', 'message': f"Dispatched parallel background swarm jobs: {', '.join(job_ids_collected)}"})
                 session._append_action_result(act, aid, f"(run_parallel dispatched {len(job_ids_collected)} jobs in background: {', '.join(job_ids_collected)})", is_native)
                 yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected)})
+                yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected), 'stop_cause': 'natural'})
                 return 'return'
             yield _result({'id': aid, 'error': 'No jobs successfully dispatched'})
             session._append_action_result(act, aid, f'(run_parallel failed to dispatch any jobs)', is_native)
@@ -2587,7 +2587,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 is_native,
             )
             yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected)})
+            yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + len(job_ids_collected), 'stop_cause': 'natural'})
             return 'return'
         except Exception as e:
             err = str(e) or e.__class__.__name__
@@ -2652,7 +2652,7 @@ def dispatch_flow_action(session, act, aid, is_native, *, turn_actions, action_i
     yield ConvEvent('action_result', {'id': aid, 'job_id': run_id, 'status': 'pending', 'message': message})
     session._append_action_result(act, aid, f'(run_flow {aid} dispatched in background: {message})', is_native)
     yield from session._answer_remaining_tool_calls(turn_actions, action_idx, is_native, action_seq)
-    yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1})
+    yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
     return 'return'
 
 

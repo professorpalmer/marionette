@@ -1195,7 +1195,7 @@ class SendLoopMixin:
                     pass
             text = "Reloaded MCP tools schema (refresh failed: %s)." % exc
         yield ConvEvent("message", {"role": "assistant", "text": text})
-        yield ConvEvent("assistant_done", {"turns": 0, "swarms": 0})
+        yield ConvEvent("assistant_done", {"turns": 0, "swarms": 0, "stop_cause": "natural"})
 
     def _get_codegraph_context(self, query: str) -> str:
         """Build a relevance-ranked CodeGraph context block for ``query``.

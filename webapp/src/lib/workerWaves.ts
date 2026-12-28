@@ -25,13 +25,17 @@ export function workerWaves(jobs: Job[], rows: Job[]): WorkerWave[] {
   return groups;
 }
 
-/** "3 running", "16 done", "2 failed, 14 done". */
-export function waveOutcome(workers: Job[]): string {
-  const count = (words: string[]) => workers.filter(job => words.includes(job.status)).length;
-  const running = workers.filter(job => nativeActiveStatuses.includes(job.status)).length;
-  const done = count(['completed', 'complete', 'done']);
-  const stopped = count(['cancelled']);
-  const failed = workers.length - running - done - stopped;
+/**
+ * "3 running", "16 done", "2 failed, 14 done". `live` is the rule of the list
+ * for a worker that runs: a finished worker keeps its last state until its
+ * result is read, and it is not a running one then.
+ */
+export function waveOutcome(workers: Job[], live: (job: Job) => boolean): string {
+  const running = workers.filter(live).length;
+  const ended = workers.filter(job => !live(job) && !nativeActiveStatuses.includes(job.status)).map(job => job.status);
+  const stopped = ended.filter(status => status === 'cancelled').length;
+  const failed = ended.filter(status => !['completed', 'complete', 'done', 'cancelled'].includes(status)).length;
   if (running) return failed ? `${running} running, ${failed} failed` : `${running} running`;
+  const done = workers.length - failed - stopped;
   return [[failed, 'failed'], [stopped, 'stopped'], [done, 'done']].filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(', ');
 }

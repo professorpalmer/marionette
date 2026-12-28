@@ -293,9 +293,13 @@ type ExplorationBucket =
   | "wiki"
   | "fetches"
   | "swarms"
+  | "workers"
   | "other";
 
 const SWARM_KINDS = new Set(["run_swarm", "run_parallel", "run_implement", "run_flow", "flow_control"]);
+
+/** The headline step of one worker of a wave (its result, not a tool call). */
+export const WORKER_STEP = "worker";
 
 /** Bucket a tool kind into Cursor-style exploration categories. */
 export function explorationBucket(kind: string): ExplorationBucket {
@@ -331,6 +335,7 @@ export function explorationBucket(kind: string): ExplorationBucket {
   ) {
     return "searches";
   }
+  if (k === WORKER_STEP) return "workers";
   if (SWARM_KINDS.has(k) || k.includes("swarm")) return "swarms";
   if (
     k === "run_command"
@@ -356,6 +361,7 @@ const BUCKET_LABELS: Record<ExplorationBucket, [string, string]> = {
   wiki: ["wiki query", "wiki queries"],
   fetches: ["fetch", "fetches"],
   swarms: ["swarm", "swarms"],
+  workers: ["worker", "workers"],
   other: ["step", "steps"],
 };
 
@@ -368,6 +374,7 @@ const BUCKET_ORDER: ExplorationBucket[] = [
   "fetches",
   "other",
   "swarms",
+  "workers",
 ];
 
 type HeadlineGroup = "explore" | "edit" | "run";
@@ -382,7 +389,7 @@ const HEADLINE_VERBS: Record<HeadlineGroup, ToolVerbs> = {
 
 function headlineGroup(bucket: ExplorationBucket): HeadlineGroup {
   if (bucket === "edits") return "edit";
-  if (bucket === "commands" || bucket === "swarms") return "run";
+  if (bucket === "commands" || bucket === "swarms" || bucket === "workers") return "run";
   return "explore";
 }
 
