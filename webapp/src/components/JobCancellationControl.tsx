@@ -32,10 +32,8 @@ export default function JobCancellationControl({ job, repo, sessionId, disabled 
   }
   // The kernel compares these exact generations and leases atomically before stopping.
   const selection = freshSelection ?? lastSelection.current.selection;
-  const context = useRef({ key, disabled, epoch: 0 });
-  if (context.current.key !== key || context.current.disabled !== disabled) {
-    context.current = { key, disabled, epoch: context.current.epoch + 1 };
-  }
+  const context = useRef({ key, epoch: 0 });
+  if (context.current.key !== key) context.current = { key, epoch: context.current.epoch + 1 };
   useEffect(() => {
     const invalidate = () => { context.current.epoch += 1; lastSelection.current = { key: '', selection: null }; };
     window.addEventListener('harness-session-changed', invalidate);
@@ -59,7 +57,7 @@ export default function JobCancellationControl({ job, repo, sessionId, disabled 
     publish(key, { kind: 'pending', request });
     try {
       const result = operation === 'receipt' ? await api.cancellationReceipt(request) : await api.requestCancellation(request);
-      if (context.current.epoch !== epoch || context.current.key !== key || context.current.disabled) {
+      if (context.current.epoch !== epoch || context.current.key !== key) {
         publish(key, { kind: 'unknown', request, message: 'Context changed; refresh the original receipt to reconcile.' });
         return;
       }

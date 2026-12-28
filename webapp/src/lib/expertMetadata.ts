@@ -82,7 +82,7 @@ export function parseExpertMetadata(value: unknown, references?: readonly Pick<E
       id: string(t.id, 'expert.task.id'), role: string(t.role, 'expert.task.role'), instruction: string(t.instruction, 'expert.task.instruction'), instruction_truncated: boolean(t.instruction_truncated, 'expert.task.instruction_truncated'),
       adapter: string(t.adapter, 'expert.task.adapter'), model, created_at: timestamp(t.created_at, 'expert.task.created_at'), updated_at: timestamp(t.updated_at, 'expert.task.updated_at'),
       usage: { tokens_in: nullableCount(u.tokens_in, 'expert.task.usage.tokens_in'), tokens_out: nullableCount(u.tokens_out, 'expert.task.usage.tokens_out'), est_cost_usd: number(u.est_cost_usd, 'expert.task.usage.est_cost_usd'), estimated: u.estimated === null ? null : boolean(u.estimated, 'expert.task.usage.estimated'), cost_provenance: nullableString(u.cost_provenance, 'expert.task.usage.cost_provenance'), ...(u.route_forecast_usd === undefined ? {} : { route_forecast_usd: number(u.route_forecast_usd, 'expert.task.usage.route_forecast_usd') }), ...(u.plan_billed === undefined ? {} : { plan_billed: boolean(u.plan_billed, 'expert.task.usage.plan_billed') }), ...(u.tokens === undefined ? {} : { tokens: nullableCount(u.tokens, 'expert.task.usage.tokens') }), ...(u.source_artifact_id === undefined ? {} : { source_artifact_id: nullableString(u.source_artifact_id, 'expert.task.usage.source_artifact_id') }) },
-    }; }, 50, 'expert.tasks'),
+    }; }, Infinity, 'expert.tasks'),
     artifacts: rows(v.artifacts, value => { const a = object(value, ['id', 'task_id', 'type', 'created_by', 'created_at', 'headline', 'detail', 'result', 'failure', 'confidence', 'model', 'adapter', 'policy', 'provider', 'role', 'est_cost_usd', 'rejected', 'check_result'], [], 'expert.artifact');
       const confidence = number(a.confidence, 'expert.artifact.confidence');
       const check = a.check_result === 'passed' || a.check_result === 'failed' || a.check_result === 'unavailable'
@@ -94,7 +94,7 @@ export function parseExpertMetadata(value: unknown, references?: readonly Pick<E
       model: nullableString(a.model, 'expert.artifact.model'), adapter: nullableString(a.adapter, 'expert.artifact.adapter'), policy: nullableString(a.policy, 'expert.artifact.policy'), provider: nullableString(a.provider, 'expert.artifact.provider'), role: nullableString(a.role, 'expert.artifact.role'), est_cost_usd: number(a.est_cost_usd, 'expert.artifact.est_cost_usd'),
       rejected: rows(a.rejected, value => { const r = object(value, ['model', 'reason'], [], 'expert.artifact.rejected'); return { model: string(r.model, 'expert.artifact.rejected.model'), reason: string(r.reason, 'expert.artifact.rejected.reason') }; }, 32, 'expert.artifact.rejected'),
       check_result: check,
-    }; }, 50, 'expert.artifacts'),
+    }; }, Infinity, 'expert.artifacts'),
     coverage: { tasks: choice(coverage.tasks, ['complete', 'partial', 'unknown'], 'expert.coverage.tasks'), artifacts: choice(coverage.artifacts, ['complete', 'partial', 'unknown'], 'expert.coverage.artifacts') },
     quality: choice(v.quality, ['ok', 'degraded', 'unverified'], 'expert.quality'),
   };
@@ -105,12 +105,14 @@ export function parseExpertMetadata(value: unknown, references?: readonly Pick<E
     parsed.live_economics = parseExpertHeader(economics.header);
     if (!parsed.live_economics?.usage) return invalid('expert.economics.header.usage');
     const usages = object(economics.tasks, undefined, undefined, 'expert.economics.tasks');
-    if (Object.keys(usages).length > 50 || Object.keys(usages).some(id => !parsed.tasks.some(t => t.id === id))) return invalid('expert.economics.tasks');
+    const taskIds = new Set(parsed.tasks.map(t => t.id));
+    const owners = new Map((references ?? parsed.artifacts).map(a => [a.id, a.task_id]));
+    if (Object.keys(usages).some(id => !taskIds.has(id))) return invalid('expert.economics.tasks');
     parsed.tasks = parsed.tasks.map(task => {
       if (!Object.hasOwn(usages, task.id)) return task;
       const u = object(usages[task.id], ['tokens_in', 'tokens_out', 'tokens', 'est_cost_usd', 'estimated', 'cost_provenance', 'source_artifact_id', 'route_forecast_usd', 'plan_billed'], [], 'expert.economics.task');
       let source = nullableString(u.source_artifact_id, 'expert.economics.task.source_artifact_id');
-      if (source !== null && !(references ?? parsed.artifacts).some(a => a.id === source && a.task_id === task.id)) source = null;
+      if (source !== null && owners.get(source) !== task.id) source = null;
       return { ...task, usage: { tokens_in: nullableCount(u.tokens_in, 'expert.economics.task.tokens_in'), tokens_out: nullableCount(u.tokens_out, 'expert.economics.task.tokens_out'), tokens: nullableCount(u.tokens, 'expert.economics.task.tokens'), est_cost_usd: number(u.est_cost_usd, 'expert.economics.task.est_cost_usd'), estimated: u.estimated === null ? null : boolean(u.estimated, 'expert.economics.task.estimated'), cost_provenance: nullableString(u.cost_provenance, 'expert.economics.task.cost_provenance'), source_artifact_id: source, route_forecast_usd: number(u.route_forecast_usd, 'expert.economics.task.route_forecast_usd'), plan_billed: boolean(u.plan_billed, 'expert.economics.task.plan_billed') } };
     });
   }

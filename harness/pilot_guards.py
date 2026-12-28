@@ -2602,9 +2602,14 @@ def check_iteration_budget(state: TurnGuardState, kind: str, act: Any) -> GuardV
 
 def swarm_objective(act: Any) -> str:
     """The goal of a run_swarm with its tasks: other tasks are another swarm."""
+    goal = getattr(act, "goal", "") or ""
     tasks = getattr(act, "tasks", None) or []
-    kind = "research" if getattr(act, "web", False) else ""
-    return "\n".join([kind, getattr(act, "goal", "") or "", *sorted(str(t) for t in tasks)]).strip()
+    if not tasks and not getattr(act, "web", False):
+        return goal
+    # A key drops line breaks and quotes, so the number of words keeps the border
+    # between two tasks: "a", "b c" is not the swarm "a b", "c".
+    parts = [f"{len(part.split())} {part}" for part in (goal, *sorted(_norm_whitespace(str(t)).lower() for t in tasks))]
+    return " | ".join([*(["research"] if getattr(act, "web", False) else []), *parts])
 
 
 def plumbing_swarm_fingerprint(goal: str, model: str = "") -> tuple[str, str]:

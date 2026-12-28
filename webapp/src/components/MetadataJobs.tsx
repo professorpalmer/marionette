@@ -396,7 +396,7 @@ function SelectedInspection({ job, navigation, compact, onReveal, onOpenDashboar
       {local && <><button className={button} onClick={() => inspect('tasks')}>Inspect workers</button><button className={button} onClick={() => inspect('routing')}>Inspect routing</button><button className={button} onClick={() => inspect('output')}>Inspect output</button><button className={button} onClick={() => inspect('children')}>Inspect children</button></>}
     </div>}
     {!compact && !local && !selectedPM && <p>Artifact preview is unavailable for this selection.</p>}
-    {view.kind === 'view' && (!local || canonicalSelection) && !deferAutoRead && <JobCancellationControl job={authorizedJob} repo={view.context.repo} sessionId={view.context.session_id} finished={terminal.has(job.status)} disabled={terminal.has(job.status) || view.refresh !== 'idle'} />}
+    {view.kind === 'view' && (!local || canonicalSelection) && !deferAutoRead && <JobCancellationControl job={authorizedJob} repo={view.context.repo} sessionId={view.context.session_id} finished={terminal.has(job.status)} disabled={terminal.has(job.status)} />}
     {!compact && !deferAutoRead && local && !canonicalSelection && view.kind === 'view' && job.session_id === view.context.session_id && <button className={button} disabled={!nativeSelection || !nativeFresh || (nativeSummary && terminal.has(nativeSummary.lifecycle)) || state.working || stopping} onClick={() => void nativeStop()}>Request native stop</button>}
     {local && !nativeSelection && <p>Native stop unavailable: this identity is not supported by the current execution control API.</p>}
     {stopNotice && <p role="status">{stopNotice}</p>}

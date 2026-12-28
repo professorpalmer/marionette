@@ -249,7 +249,16 @@ def test_frozen_change_continuation(env):
     assert get_job_metadata(query(ctx, selection, mode='changes', after_revision=upper, cursor=first['page']['next_cursor']), reader)[0] == 400
 
 
-def test_detail_exact_scope_and_budget(env):
+@pytest.fixture
+def one_page_reads(monkeypatch):
+    """A lane read that stops after its first page, as when a later page cannot be read."""
+    from harness import job_pages
+
+    monkeypatch.setattr('harness.job_readmodel.read_lane', lambda method, ref, most=None: job_pages.read_page(
+        method, ref, cursor=None, **job_pages.PAGE_BUDGET))
+
+
+def test_detail_exact_scope_and_budget(env, one_page_reads):
     store, reader, ctx, selection, _ = env
     j = job(store)
     expected = dict(tasks=set(), artifacts=set())
@@ -557,7 +566,7 @@ def test_invalid_scalar_and_corrupt_metadata_classification(env):
     assert corrupt['page']['checkpoint'] == 0
 
 
-def test_null_counts_and_independent_detail_cursors(env):
+def test_null_counts_and_independent_detail_cursors(env, one_page_reads):
     store, reader, ctx, selection, _ = env
     j = job(store)
     for i in range(60):

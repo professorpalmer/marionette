@@ -690,14 +690,18 @@ def test_model_pin_on_a_map_node_is_refused_and_belongs_on_the_template(tmp_path
     assert prepared["nodes"][0]["node"]["payload"]["pinned_model"] == "agentic/ok-x"
 
 
-def test_map_concurrency_is_clamped_and_nested_maps_run_one_at_a_time(tmp_path, routing):
+def test_the_pilot_sets_the_map_concurrency_and_a_nested_map_defaults_to_one(tmp_path, routing):
     child = {"entry": "inner", "nodes": [{"id": "inner", "kind": "map", "items": ["x", "y"],
                                           "node": {"kind": "judge", "task": "check {{item}}"}}]}
     graph = {"id": "wide", "entry": "fan", "nodes": [
         {"id": "fan", "kind": "map", "items": ["a", "b"], "concurrency": 200, "graph": child}]}
     prepared = _prepare(tmp_path, graph)
-    assert prepared["nodes"][0]["concurrency"] == flows.MAX_MAP_CONCURRENCY
+    assert prepared["nodes"][0]["concurrency"] == 200
     assert prepared["nodes"][0]["graph"]["nodes"][0]["concurrency"] == 1
+    template = {"id": "wide", "entry": "fan", "nodes": [
+        {"id": "fan", "kind": "map", "items": ["a", "b"], "node": child["nodes"][0]}]}
+    fan = _prepare(tmp_path, template)["nodes"][0]
+    assert "concurrency" not in fan and fan["node"]["concurrency"] == 1
 
 
 def test_templated_shell_command_needs_the_allowlist_under_the_guard(tmp_path, routing, monkeypatch):

@@ -146,3 +146,12 @@ it('shows the worker verdict as latest evidence when a worker saves its artifact
   const inspector = screen.getByRole('region', { name: 'Selected worker' });
   expect(within(inspector).getByText('Worker verdict PASS · passed')).toBeVisible();
 });
+
+it('names a worker of a task list by its own task', () => {
+  const tasks = [1, 2].map(n => ({ ...task(n), role: `task-0${n}`, instruction: `Research the range of model ${n}\n\nThis is your task, ${n} of 60.` }));
+  render(<CompactSwarmDashboard title="Compare the models" lifecycle="running" expert={{ ...expert, tasks, artifacts: [] }}
+    workerStatuses={new Map([['task-1', 'running'], ['task-2', 'queued']])} />);
+  const roster = within(screen.getByRole('group', { name: 'Workers' }));
+  expect(roster.getByText('01 Research the range of model 1')).toBeTruthy();
+  expect(roster.getByText('02 Research the range of model 2')).toBeTruthy();
+});

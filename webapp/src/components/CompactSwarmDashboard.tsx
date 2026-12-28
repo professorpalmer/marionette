@@ -1,6 +1,6 @@
 import { CheckCircle2, Circle, Cpu, Loader2, XCircle } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { expertWorkerModel, isExpertEngineStamp, resolveExpertRouting, rosterRoleName, workerIsRouting } from '../lib/expertRoutingFacts';
+import { expertWorkerModel, isExpertEngineStamp, resolveExpertRouting, rosterWorkerName, workerIsRouting } from '../lib/expertRoutingFacts';
 import { expertTaskOutcome } from '../lib/expertOutcomeFacts';
 import type { ExpertArtifact, ExpertMetadata, ExpertTask } from '../lib/expertMetadata';
 import { nativeActiveStatuses } from '../lib/localJobMetadata';
@@ -58,7 +58,7 @@ function nativeFact(task: LocalTask, index: number, route?: LocalRoute, headerMo
   return {
     key: `native:${task.task_id ?? index}`,
     taskId: task.task_id,
-    name: rosterRoleName(task.role, task.adapter),
+    name: rosterWorkerName(task.role, task.adapter, task.instruction),
     status: task.status || 'unknown',
     model,
     modelSource: realized ? 'recorded realized route' : assigned ? 'assigned task model' : routed ? 'recorded route forecast'
@@ -80,7 +80,7 @@ function expertFact(task: ExpertTask, status: string, expert: ExpertMetadata, ro
   return {
     key: `expert:${task.id}`,
     taskId: task.id,
-    name: rosterRoleName(task.role, task.adapter),
+    name: rosterWorkerName(task.role, task.adapter, task.instruction),
     status,
     model: model ?? (pending ? 'routing…' : null),
     modelSource: routed ? `recorded ${route?.created_by || 'route'}` : model ? 'assigned task model'
@@ -177,7 +177,7 @@ export default function CompactSwarmDashboard({
           data-status={worker.status} className="swarm-worker-row" onClick={() => setSelectedKey(worker.key)}
           onKeyDown={event => { if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) { event.preventDefault(); setSelectedKey(worker.key); } }}>
           {statusIcon(worker.status)}
-          <span className="swarm-worker-name">{worker.name}</span>
+          <span className="swarm-worker-name" title={worker.name}>{worker.name}</span>
           <span className="swarm-worker-model" title={worker.modelKind && worker.model ? `Model: ${worker.model}` : worker.model ?? 'No model recorded'}><Cpu size={11} aria-hidden /><span>{worker.model ?? 'No model recorded'}</span><small>{worker.modelKind}</small></span>
           <span className="swarm-worker-status">{worker.status}</span>
         </button>)}

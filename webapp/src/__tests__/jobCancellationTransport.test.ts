@@ -59,3 +59,16 @@ it('refuses malformed native incarnation instead of downgrading the request', as
   await expect(api.swarmCancel({ version: 1, source: 'local', local_incarnation: '', repo: '/repo', session_id: 'session', job_ref: { job_id: 'local-one', state_id: null } })).rejects.toThrow('incarnation');
   expect(postJSON).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['a running worker that ended', { generation: 3, lease_id: 'lease', owner: 'owner' }, { generation: 3, lease_id: null, owner: null }, true],
+  ['a queued worker that started', { generation: 3, lease_id: null, owner: null }, { generation: 4, lease_id: 'new', owner: 'w' }, true],
+  ['a later attempt', { generation: 3, lease_id: null, owner: null }, { generation: 5, lease_id: 'new', owner: 'w' }, false],
+  ['another lease', { generation: 3, lease_id: 'lease', owner: 'owner' }, { generation: 3, lease_id: 'other', owner: 'owner' }, false],
+])('the receipt of a busy swarm follows its workers: %s', (_name, seen, used, accepted) => {
+  const asked = structuredClone(request), value = result();
+  asked.selection.bindings = value.selection.bindings = [{ task_id: 'task', ...seen }];
+  value.receipt.bindings = [{ task_id: 'task', ...used }];
+  if (accepted) expect(parseCancellationResult(value, asked).receipt.bindings[0]).toMatchObject(used);
+  else expect(() => parseCancellationResult(value, asked)).toThrow();
+});

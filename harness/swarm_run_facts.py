@@ -40,6 +40,8 @@ CLASSIFICATION_POLICY = "policy"
 
 # file/path.ext or file/path.ext:123 — the first one in an artifact is its
 # evidence locus, the thing a reader can open to check the claim.
+# The path of a web page is not a file of the project.
+_WEB_ADDRESS_RE = re.compile(r"\b(?!file:)[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 _LOCUS_RE = re.compile(
     r"\b([\w./\\-]+\.[A-Za-z0-9]{1,6})(?::(\d+))?\b"
 )
@@ -211,7 +213,7 @@ def _is_file_path(path: str) -> bool:
 
 def _extract_locus(text: str) -> str:
     """First concrete ``path[:line]`` in *text*, or empty when none qualify."""
-    for match in _LOCUS_RE.finditer(str(text or "")):
+    for match in _LOCUS_RE.finditer(_WEB_ADDRESS_RE.sub(" ", str(text or ""))):
         path, line = match.group(1), match.group(2)
         if not _is_file_path(path):
             continue
@@ -372,7 +374,7 @@ def _normalized_text(value: Any) -> str:
 _VERIFY_STATUSES = frozenset({"passed", "verified"})
 _FAIL_STATUSES = frozenset({"failed", "fail", "error", "blocked", "rejected"})
 _MAX_EVIDENCE_ENTRIES = 64
-_MAX_ARTIFACT_ROWS = 500
+_MAX_ARTIFACT_ROWS = 20_000
 
 
 def _criterion_text(value: Any) -> str:

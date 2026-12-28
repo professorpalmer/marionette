@@ -53,12 +53,21 @@ function isBinding(value: unknown): value is TaskBinding {
     && (value.owner === null || typeof value.owner === 'string');
 }
 function isBindings(value: unknown): value is TaskBinding[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= 200
+  return Array.isArray(value) && value.length > 0
     && value.every(isBinding) && new Set(value.map(b => b.task_id)).size === value.length;
 }
-function bindingsKey(bindings: TaskBinding[]): string {
-  return JSON.stringify(bindings.map(b => [b.task_id, b.generation, b.lease_id, b.owner])
-    .sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+/** The same workers, each as it was or one step on: a queued one started, a running one ended.
+ *  Puppetmaster follows them the same way, and never to a later attempt. */
+function followsBindings(seen: TaskBinding[], used: TaskBinding[]): boolean {
+  const before = new Map(seen.map(b => [b.task_id, b]));
+  return used.length === seen.length && used.every(now => {
+    const then = before.get(now.task_id);
+    if (!then) return false;
+    if (then.generation === now.generation && then.lease_id === now.lease_id && then.owner === now.owner) return true;
+    if (then.generation === null || now.generation === null) return false;
+    return then.lease_id === null ? now.generation === then.generation || now.generation === then.generation + 1
+      : now.generation === then.generation && now.lease_id === null;
+  });
 }
 function isReceipt(value: unknown): value is CancellationReceipt {
   return record(value) && isPublicJobRef(value.job_ref) && typeof value.request_id === 'string'
@@ -74,10 +83,10 @@ export function parseCancellationResult(value: unknown, request: CancellationReq
       || value.selection.version !== 2 || value.selection.source !== s.source
       || value.selection.repo !== s.repo || value.selection.session_id !== s.session_id
       || jobRefKey(value.selection.job_ref) !== jobRefKey(s.job_ref)
-      || !isBindings(value.selection.bindings) || bindingsKey(value.selection.bindings) !== bindingsKey(s.bindings)
+      || !isBindings(value.selection.bindings) || !followsBindings(s.bindings, value.selection.bindings)
       || value.request_id !== request.request_id || !isReceipt(value.receipt)
       || value.receipt.request_id !== request.request_id || jobRefKey(value.receipt.job_ref) !== jobRefKey(s.job_ref)
-      || (value.receipt.outcome !== 'conflict' && bindingsKey(value.receipt.bindings) !== bindingsKey(s.bindings))) {
+      || (value.receipt.outcome !== 'conflict' && !followsBindings(s.bindings, value.receipt.bindings))) {
     throw new Error('Cancellation acknowledgement does not match the selected workers. Refresh the original receipt.');
   }
   return { ok: true, receipt: value.receipt };

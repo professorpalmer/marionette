@@ -77,6 +77,14 @@ export function rosterRoleName(role: string, adapter = ''): string {
     : name;
 }
 
+/** A worker of a task list has a number for a role. Its task is the first line of its brief. */
+export function rosterWorkerName(role: string, adapter: string, instruction: string): string {
+  const name = rosterRoleName(role, adapter);
+  const number = /^task-(\d+)$/.exec(name)?.[1];
+  const task = instruction.trim().split('\n', 1)[0].trim();
+  return number && task ? `${number} ${task.slice(0, 160)}` : name;
+}
+
 export function expertWorkerSlot(task: ExpertTask, status: string | null, route?: ExpertArtifact): string {
   const model = expertWorkerModel(task, route);
   if (model) return model;

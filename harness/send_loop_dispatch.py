@@ -336,12 +336,17 @@ def _row_failed(row: dict) -> bool:
     )
 
 
+def _names_source(line: str, source: str) -> bool:
+    """True when the line holds this source itself: ``a.py:10`` does not name ``a.py:1``."""
+    return bool(re.search(rf"(?<![\w./:-]){re.escape(source)}(?![\w/:-]|\.\w)", line))
+
+
 def _manifest_row(row: dict, job_id: str, workers: dict) -> str:
     """The claim, its sources, the worker, and the address of the full record."""
     parts = [digest_line(row, job_id)]
     evidence = row.get("evidence")
     sources = [str(entry)[:200] for entry in evidence[:4]] if isinstance(evidence, (list, tuple)) else []
-    if any(source not in parts[0] for source in sources):
+    if not all(_names_source(parts[0], source) for source in sources):
         parts.append(f"evidence: {'; '.join(sources)}")
     notes = [workers.get(str(row.get("task_id")), "")]
     if str(row.get("id") or "").strip():
@@ -430,8 +435,6 @@ def _looks_like_home_workspace(path: str) -> bool:
         abs_path = raw
     norm = abs_path.replace("\\", "/").rstrip("/").lower()
     if re.search(r"(?:^|/)(?:\.pmharness|pmharness)/(?:state/)?home$", norm):
-        return True
-    if norm.endswith("/home") and ("pmharness" in norm or ".marionette" in norm):
         return True
     try:
         from harness.server import _is_home_workspace
@@ -544,7 +547,7 @@ _MEMORY_SECRET_RE = re.compile(
 
 _PATH_REF_RE = re.compile(
     r"[\w./\\-]+\.(py|ts|tsx|js|jsx|cjs|mjs|json|md|toml|yml|yaml|css|html|rs|go|java|c|h|cpp|sh|ps1|bat)\b"
-    r"|line\s+\d+|:\d+\b|https?://\S+",
+    r"|line\s+\d+|[\w./\\-]+\.[a-z]\w*:\d+\b|\b(?:make|docker)file:\d+\b|https?://\S+",
     re.IGNORECASE,
 )
 
@@ -645,12 +648,12 @@ def _intent_worker_kwargs(act) -> dict:
 
 
 def _research_folder(session) -> str:
-    """An empty folder for workers that need the internet and no project."""
     import os
 
     from .config import default_state_dir
+    from .paths import research_folder
 
-    path = os.path.join(getattr(session, "state_dir", "") or str(default_state_dir()), "research")
+    path = research_folder(getattr(session, "state_dir", "") or str(default_state_dir()))
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -684,6 +687,10 @@ def _no_tool_calls_degrade_note(arts) -> str:
     return ""
 
 
+def _row_text(row: dict) -> str:
+    return str(row.get('body') or '').strip() or str(row.get('headline') or '').strip()
+
+
 def _is_substantive_artifact(a: dict) -> bool:
     """True when a FINDING/RISK/DECISION carries real analysis, not a stub.
 
@@ -704,11 +711,11 @@ def _is_substantive_artifact(a: dict) -> bool:
             )
             if _is_meta_degrade_artifact(a):
                 return False
-            text = str(a.get('body') or a.get('headline') or '').strip()
+            text = _row_text(a)
             if looks_like_reasoning_fragment(text):
                 return False
         except Exception:
-            text = str(a.get('body') or a.get('headline') or '').strip()
+            text = _row_text(a)
         if len(text) >= 200:
             return True
         if len(text) >= 20 and any(

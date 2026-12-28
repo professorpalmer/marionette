@@ -26,8 +26,6 @@ PAUSED_STATUSES = ("waiting", "interrupted")
 WAKE_STATUSES = TERMINAL_STATUSES + PAUSED_STATUSES
 CONTROLS = ("answer", "resume", "restart", "cut", "stop")
 DEFAULT_MAX_ACTIVE_FLOWS = 0
-# run_parallel's cap; a map nested in an item graph runs its items one at a time.
-MAX_MAP_CONCURRENCY = 8
 DEFAULT_RESTART_STEPS = 20
 # Consecutive unreadable status reads before an existing run is given up on.
 _MAX_READ_FAILURES = 10
@@ -306,16 +304,13 @@ def _walk_nodes(nodes: Any, prefix: str, ctx: _Boundary, *, depth: int) -> None:
         if kind == "shell":
             _check_shell(node, where, ctx)
         elif kind == "map":
-            limit = MAX_MAP_CONCURRENCY if depth == 0 else 1
-            concurrency = node.get("concurrency")
-            if concurrency is None:
-                if depth:
-                    node["concurrency"] = limit
-            elif isinstance(concurrency, int) and not isinstance(concurrency, bool) and concurrency > limit:
-                node["concurrency"] = limit
+            # The pilot chooses how many items run at once. Only a nested map that says
+            # nothing runs one at a time, because it multiplies with the map around it.
+            if depth and node.get("concurrency") is None:
+                node["concurrency"] = 1
             template = node.get("node")
             if isinstance(template, dict):
-                _walk_nodes([template], f"{where} template ", ctx, depth=depth)
+                _walk_nodes([template], f"{where} template ", ctx, depth=depth + 1)
             child = node.get("graph")
             if isinstance(child, dict):
                 child_where = f"{where} graph "

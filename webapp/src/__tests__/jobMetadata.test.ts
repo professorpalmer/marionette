@@ -65,6 +65,12 @@ describe('version 1 boundary', () => {
     expect(() => parseMetadataPins(result, context, [selection(2)])).toThrow();
     expect(() => parseMetadataPins({ ...result, results: [{ ...result.results[0], result: { kind: 'present', row: summary(2) } }] }, context, [selection()])).toThrow();
   });
+  it('the detail of a large swarm holds each worker', () => {
+    const d = detail(), row = d.tasks.rows[0];
+    d.tasks.rows = Array.from({ length: 250 }, (_, i) => ({ ...row, id: `task-${i}`, binding: { task_id: `task-${i}`, generation: 1, lease_id: null, owner: null } }));
+    d.tasks.page = { ...d.tasks.page, outcome: 'complete', scanned: 255, next_cursor: null, checkpoint: d.tasks.page.revision };
+    expect(parseMetadataDetail(d, context, selection(), { task_cursor: null, artifact_cursor: null }).tasks.rows).toHaveLength(250);
+  });
   it('detail validates both independent cursors, selection, binding and lack of authority', () => {
     const d = detail();
     d.tasks.page = { outcome: 'partial', revision: 100, scanned: 51, checkpoint: 0, next_cursor: token(1) };

@@ -9,7 +9,7 @@ const {MAX_JSON_BYTES, JSON_TIMEOUT_MS} = require('./json-request.cjs');
 
 const routes = [
   ['GET', '/api/jobs/metadata', 64 * 1024],
-  ['GET', '/api/jobs/metadata/detail', 96 * 1024],
+  ['GET', '/api/jobs/metadata/detail', 16 * 1024 * 1024],
   ['GET', '/api/jobs/metadata/local', 32 * 1024],
   ['GET', '/api/jobs/metadata/local/detail', 32 * 1024],
   ['GET', '/api/jobs/metadata/view', 16 * 1024],

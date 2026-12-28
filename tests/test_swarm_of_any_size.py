@@ -47,7 +47,7 @@ def test_each_task_has_its_own_worker_and_brief(monkeypatch, tmp_path, web):
     specs = _CapturingWorkerSpec._last_captured
     assert len({s.role for s in specs}) == 50
     for n, (spec, task) in enumerate(zip(specs, tasks), 1):
-        assert "Compare the parts" in spec.instruction and f"YOUR TASK, {n} of 50" in spec.instruction
+        assert "Compare the parts" in spec.instruction and f"your task, {n} of 50" in spec.instruction
         assert sum(f"{t}\n" in spec.instruction for t in tasks) == 1 and f"{task}\n" in spec.instruction
         assert spec.payload["allow_web"] is web
         assert ("web_search(query)" in spec.instruction) is web
@@ -110,3 +110,39 @@ def test_the_details_of_many_findings_share_the_room():
     rows = [_row(f"t{n}", "finding", f"claim {n}", body=f"claim {n} " + "detail " * 400) for n in range(300)]
     text = _render_swarm_delivery_manifest("job", rows, {})
     assert all(f"claim {n} (" in text for n in range(300)) and len(text) < 64_000
+
+
+def test_two_task_lists_are_two_swarms():
+    from types import SimpleNamespace
+    from harness.pilot_guards import plumbing_swarm_fingerprint, swarm_objective
+
+    def key(*tasks, web=False, goal="Audit"):
+        return plumbing_swarm_fingerprint(swarm_objective(SimpleNamespace(goal=goal, tasks=list(tasks), web=web)))
+
+    keys = [key(), key(web=True), key("check auth", "check billing"), key("check auth check billing"),
+            key("check", "auth check billing")]
+    assert len(set(keys)) == len(keys)
+    assert key("b", "a") == key("a", " B ") and key() == key(goal=" audit ")
+
+
+def test_a_manifest_row_names_each_source():
+    from harness.send_loop_dispatch import _is_substantive_artifact, _manifest_row
+
+    row = {"type": "finding", "id": "x", "headline": "h", "evidence": ["a.py:10", "a.py:1"]}
+    assert "evidence: a.py:10; a.py:1" in _manifest_row(row, "j", {})
+    assert "evidence:" not in _manifest_row({**row, "evidence": ["a.py:10"]}, "j", {})
+    page = _manifest_row({**row, "evidence": ["https://example.com/docs/page.html"]}, "j", {})
+    assert "locus=none" in page and "evidence: https://example.com/docs/page.html" in page
+    long_claim = "The lock in harness/state.py:42 is held while the callback runs"
+    assert _is_substantive_artifact({"body": "  ", "headline": long_claim})
+    assert not _is_substantive_artifact({"headline": "The tests won by a ratio of about 3:1 in each of the runs"})
+
+
+def test_research_needs_no_code_index(monkeypatch, tmp_path, capsys):
+    from pmharness import bridge
+
+    monkeypatch.setenv("HARNESS_REQUIRE_CODEGRAPH", "1")
+    bridge._warn_if_unindexed(str(tmp_path), web=True)
+    assert capsys.readouterr().err == ""
+    with pytest.raises(RuntimeError):
+        bridge._warn_if_unindexed(str(tmp_path))

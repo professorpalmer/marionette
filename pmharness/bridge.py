@@ -238,8 +238,9 @@ def _swarm_units(intent: DriverIntent) -> list:
     total = len(intent.tasks)
     return [
         (f"task-{n:0{len(str(total))}d}", (
-            f"{intent.goal}\n\nYOUR TASK, {n} of {total} (each other task has its own worker, "
-            f"so do only this one):\n{task}"
+            # The views show the start of a brief, so the task comes first.
+            f"{task}\n\nThis is your task, {n} of {total}. Each other task has its own worker, "
+            f"so do only this one. The goal of the whole swarm:\n{intent.goal}"
         ))
         for n, task in enumerate(intent.tasks, 1)
     ]
@@ -394,12 +395,12 @@ def _codegraph_indexed(repo_cwd: str) -> bool:
     return os.path.isdir(os.path.join(repo_cwd, ".codegraph"))
 
 
-def _warn_if_unindexed(repo_cwd: str) -> None:
+def _warn_if_unindexed(repo_cwd: str, *, web: bool = False) -> None:
     """Emit a clear warning (stderr) when real analysis runs on an unindexed repo.
     Set HARNESS_REQUIRE_CODEGRAPH=1 to hard-fail instead of degrade silently."""
     import os, sys
-    if _codegraph_indexed(repo_cwd):
-        return
+    if web or _codegraph_indexed(repo_cwd):
+        return  # Research on the internet reads no source.
     msg = (f"[harness] WARNING: {repo_cwd} has no .codegraph index -- real analysis "
            f"will run BLIND (no source context, ~30% accuracy vs ~81% indexed). "
            f"Run: python -m puppetmaster codegraph init --index  (cwd={repo_cwd})")
@@ -1707,7 +1708,7 @@ def execute_intent(
         if swarm_adapter == "cursor" and repo_cwd:
             # Platform Cursor SDK workers (CURSOR_API_KEY). Used when no agentic
             # HTTP provider is keyed — not the same as Settings Cursor CLI login.
-            _warn_if_unindexed(repo_cwd)
+            _warn_if_unindexed(repo_cwd, web=intent.web)
             from puppetmaster.workers import WorkerSpec
             specs = []
             for r, brief in _swarm_units(intent):
@@ -1745,7 +1746,7 @@ def execute_intent(
             adapter = "cursor"
         elif swarm_adapter == "agentic" and repo_cwd:
             # Settings constrain exact provider/model pairs within agentic.
-            _warn_if_unindexed(repo_cwd)
+            _warn_if_unindexed(repo_cwd, web=intent.web)
             from puppetmaster.workers import WorkerSpec
             try:
                 from harness.swarm_worker_allowlist import (
@@ -1885,7 +1886,7 @@ def execute_intent(
             adapter = pin_adapter
         elif swarm_adapter == "openai" and repo_cwd:
             _prepare_analysis_env()
-            _warn_if_unindexed(repo_cwd)
+            _warn_if_unindexed(repo_cwd, web=intent.web)
             from puppetmaster.workers import WorkerSpec
             specs = []
             for r, brief in _swarm_units(intent):

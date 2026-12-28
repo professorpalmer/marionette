@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 
 from puppetmaster.cost import is_cost_final_job_status, valid_terminal_cost_receipt
@@ -150,13 +151,24 @@ def model_name(value):
     return name
 
 
-def task_projection(task, usage):
+def text_limit(count):
+    """Characters for one long text, so that a view of many workers stays small."""
+    return max(256, min(2048, 65536 // max(count, 1)))
+
+
+def by_name(task):
+    """Workers of one job start together, so their names give the order: task-2, then task-10."""
+    return [(int(part), '') if part.isdecimal() else (-1, part)
+            for part in re.split(r'(\d+)', str(task.role or ''))], task.id
+
+
+def task_projection(task, usage, limit=2048):
     payload = task.payload
-    instruction = text(task.instruction, 2048) or ''
+    instruction = text(task.instruction, limit) or ''
     facts = usage.get('selected_facts', {})
     cost = number(facts.get('real_cost_usd'))
     return dict(id=task.id, role=text(task.role) or '', instruction=instruction,
-                instruction_truncated=len(task.instruction) > 2048,
+                instruction_truncated=len(task.instruction) > limit,
                 adapter=text(task.adapter) or '', model=model_name(payload.get('model')),
                 created_at=timestamp(task.created_at), updated_at=timestamp(task.updated_at),
                 usage=dict(tokens_in=number(facts.get('tokens_in')), tokens_out=number(facts.get('tokens_out')),
@@ -164,7 +176,7 @@ def task_projection(task, usage):
                            cost_provenance='provider' if cost is not None else None))
 
 
-def artifact_projection(artifact):
+def artifact_projection(artifact, limit=2048):
     p = artifact.payload
     kind = str(artifact.type)
     result = text(p.get('result'))
@@ -186,7 +198,7 @@ def artifact_projection(artifact):
     rejected = p.get('rejected', [])
     return dict(id=artifact.id, task_id=artifact.task_id or None, type=kind,
         created_by=text(artifact.created_by) or '', created_at=timestamp(artifact.created_at),
-        headline=headline, detail=text(p.get('detail', p.get('reason', p.get('why', p.get('mitigation')))), 2048),
+        headline=headline, detail=text(p.get('detail', p.get('reason', p.get('why', p.get('mitigation')))), limit),
         result=result, failure=text(p.get('failure', p.get('failure_class'))),
         confidence=confidence_value(artifact.confidence),
         model=model_name(p.get('adapter_model_name') or p.get('model') or p.get('model_id')),
@@ -218,7 +230,9 @@ def chronological(artifacts):
 def project(job, tasks, artifacts, coverage, *, registry=(), compaction=None):
     from .job_expert_economics import project_economics
     usage = select_usage_records(artifacts)
-    projected = [artifact_projection(a) for a in chronological(artifacts)]
+    limit = text_limit(max(len(tasks), len(artifacts) // 4))
+    tasks = sorted(tasks, key=by_name)
+    projected = [artifact_projection(a, limit) for a in chronological(artifacts)]
     task_ids = {task.id for task in tasks}
     failed = any((a['check_result'] == 'failed' or a['failure'])
                  and (a['task_id'] is None or a['task_id'] in task_ids) for a in projected)
@@ -237,6 +251,31 @@ def project(job, tasks, artifacts, coverage, *, registry=(), compaction=None):
         compaction_records=compaction['records'] if compaction['coverage'] == 'complete' else None)
     economics['compaction'] = dict(coverage=compaction['coverage'], reason=compaction['reason'])
     return dict(kind='available' if complete else 'partial', reason=None if complete else 'incomplete_coverage',
-                header=job_header(job), tasks=[task_projection(t, usage.get(t.id, {})) for t in tasks],
+                header=job_header(job), tasks=[task_projection(t, usage.get(t.id, {}), limit) for t in tasks],
                 artifacts=projected, coverage=coverage, quality=quality,
                 economics=economics)
+
+
+def fit(projected, spare, size):
+    """Drop records until ``spare`` is not negative. The route and the newest record of
+    each worker go last: the view shows these two for a worker."""
+    if spare >= 0:
+        return
+    keep, seen = set(), set()
+    for record in reversed(projected['artifacts']):
+        slot = (record['task_id'], record['type'] == 'routing')
+        if slot not in seen:
+            seen.add(slot)
+            keep.add(record['id'])
+    dropped = set()
+    for record in sorted(projected['artifacts'], key=lambda r: r['id'] in keep):
+        if spare >= 0:
+            break
+        dropped.add(record['id'])
+        spare += size(record) + 2
+    projected['artifacts'] = [r for r in projected['artifacts'] if r['id'] not in dropped]
+    for usage in projected['economics']['tasks'].values():
+        if usage.get('source_artifact_id') in dropped:
+            usage['source_artifact_id'] = None
+    projected['coverage']['artifacts'] = 'partial'
+    projected.update(kind='partial', reason='response_budget', quality='unverified')

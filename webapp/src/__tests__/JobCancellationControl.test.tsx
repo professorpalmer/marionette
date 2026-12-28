@@ -69,6 +69,17 @@ it('fences acknowledgement when context changes during the request', async () =>
   expect(screen.queryByText(/Local worker stop observed/)).not.toBeInTheDocument();
   expect(api.requestCancellation).toHaveBeenCalledTimes(1);
 });
+it('keeps the acknowledgement of a job that ends during the request', async () => {
+  const row = job();
+  let resolve: (value: ReturnType<typeof response>) => void = () => {};
+  vi.mocked(api.requestCancellation).mockReturnValue(new Promise(r => { resolve = r; }));
+  const view = render(<JobCancellationControl job={row} repo="/repo" sessionId="s" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Stop selected workers' }));
+  const request = vi.mocked(api.requestCancellation).mock.calls[0][0];
+  view.rerender(<JobCancellationControl job={row} repo="/repo" sessionId="s" finished disabled />);
+  await act(async () => resolve(response(request, 'observed_stop')));
+  expect(screen.getByText(/Local worker stop observed/)).toBeInTheDocument();
+});
 it.each(['partial', 'unavailable', 'cursor_expired'] as const)('refuses a %s view explicitly', status => {
   render(<JobCancellationControl job={{ ...job(), cancellation_view: { status, limit: 200 } }} repo="/repo" sessionId="s" />);
   const stop = screen.getByRole('button', { name: 'Stop selected workers' });
