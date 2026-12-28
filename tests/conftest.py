@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -586,6 +587,27 @@ def _reset_credential_pools(_session_environ):
             os.remove(os.path.join(shared, "auth_pool.json"))
         except OSError:
             pass
+
+
+if sys.platform == "darwin":
+    # An HTTP server looks up the name of its address when it binds. On the macOS
+    # runners of GitHub that takes 35 seconds for 127.0.0.1 in each new process.
+    socket.getfqdn = lambda name="": name or socket.gethostname()
+
+
+@pytest.fixture(autouse=True)
+def _drop_cached_route_tables():
+    """Drop the route tables that the server builds at its first request.
+
+    A table keeps the service factories of that moment. When a test with a
+    replaced ``_sse_services`` made the first request of a worker process, each
+    later test in that process got its fake replies (CI, 2026-12-28).
+    """
+    yield
+    server = sys.modules.get("harness.server")
+    if server is not None:
+        server._GET_ROUTES = None
+        server._POST_JSON_ROUTES = None
 
 
 @pytest.fixture(autouse=True)
