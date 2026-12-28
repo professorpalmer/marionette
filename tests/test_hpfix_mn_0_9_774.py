@@ -78,6 +78,10 @@ def test_a_title_ends_after_a_closing_quote():
 
     assert task_title('Rename the "main." Then update docs') == 'Rename the "main."'
     assert task_title("Fix it ... Then more") == "Fix it"
+    for gap in (" ", "\n", "\r\n  "):
+        for mark in ("e.g.", "i.e.", "E.g."):
+            assert task_title(f"Use a queue, {mark}{gap}a list. Then more") == f"Use a queue, {mark} a list"
+            assert task_title(f"Use a queue, {mark}{gap}Redis. Then more") == f"Use a queue, {mark} Redis"
     assert task_title("Fix the parser of the\n\u00e9cran view. Then more") == "Fix the parser of the \u00e9cran view"
 
 
