@@ -204,7 +204,11 @@ def parse_unified_diff(diff_text: str) -> list:
     return assign_decision_ids(files)
 
 
-def reconstruct_diff(files: list, decisions: dict) -> str:
+def reconstruct_diff(files: list, decisions: dict, *, without_hunks: bool = False) -> str:
+    """The patch of the accepted hunks.
+
+    ``without_hunks``: also the files that have none: a binary file, a rename, a new mode.
+    """
     out_lines = []
     fingerprint_counts: dict[str, int] = {}
     for f in files:
@@ -214,7 +218,7 @@ def reconstruct_diff(files: list, decisions: dict) -> str:
             dec = decision_for_hunk(decisions, h, path, fingerprint_counts)
             if dec == "accept":
                 accepted_hunks.append(h)
-        if not accepted_hunks:
+        if not accepted_hunks and (f["hunks"] or not without_hunks):
             continue
 
         for h_line in f["headers"]:

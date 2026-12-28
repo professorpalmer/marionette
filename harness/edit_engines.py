@@ -768,7 +768,8 @@ def finalize_worktree_patch(wt_path: str, base: str = "HEAD") -> tuple[str, list
         if rc_kept != 0:
             _raise_git_failed(wt_path, kept_args, rc_kept, err_kept, out_kept)
 
-    diff_args = ("diff", "--cached", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")
+    # --binary: without it a new picture is one line that `git apply` refuses.
+    diff_args = ("diff", "--cached", "--binary", *GIT_DIFF_CONTENT_ARGS, "--no-color", base, "--")
     p_diff = run_git(
         ["git", "-C", wt_path, *git_extra_args(), *diff_args],
         capture_output=True, timeout=30, env=git_spawn_env(),
