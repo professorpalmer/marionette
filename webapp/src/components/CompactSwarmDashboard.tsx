@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { expertWorkerModel, isExpertEngineStamp, resolveExpertRouting, rosterWorkerName, workerIsRouting } from '../lib/expertRoutingFacts';
 import { expertTaskOutcome } from '../lib/expertOutcomeFacts';
 import type { ExpertArtifact, ExpertMetadata, ExpertTask } from '../lib/expertMetadata';
+import { displayModelId } from '../lib/modelIdentity';
 import { nativeActiveStatuses } from '../lib/localJobMetadata';
 import type { LocalRoute, LocalTask } from '../lib/localJobMetadata';
 import WorkerInstruction from './WorkerInstruction';
@@ -45,7 +46,7 @@ function newestEvidence(artifacts: ExpertArtifact[], taskId: string): ExpertArti
 
 function knownModel(value: string | null | undefined): string | null {
   const model = value?.trim() || null;
-  return model && !isExpertEngineStamp(model) ? model : null;
+  return model && !isExpertEngineStamp(model) ? displayModelId(model) : null;
 }
 
 function nativeFact(task: LocalTask, index: number, route?: LocalRoute, headerModel?: string): WorkerFact {
@@ -140,9 +141,9 @@ export default function CompactSwarmDashboard({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [instructionKey, setInstructionKey] = useState<string | null>(null);
   const selected = workers.find(worker => worker.key === selectedKey) ?? workers[0] ?? null;
-  const finished = workers.filter(worker => /^(complete|completed|done|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
+  const finished = workers.filter(worker => /^(complete|completed|done|partial|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
   const active = workers.filter(worker => nativeActiveStatuses.includes(worker.status)).length;
-  const failed = workers.filter(worker => /^(failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || worker.quality === 'degraded').length;
+  const failed = workers.filter(worker => /^(partial|failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || worker.quality === 'degraded').length;
   const allWorkersKnown = workerCoverage === 'complete' && (!expert || expert.coverage.tasks === 'complete')
     && (workerCount == null || workerCount === workers.length);
   const totalWorkers = workerCount ?? (allWorkersKnown ? workers.length : null);

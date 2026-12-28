@@ -346,8 +346,9 @@ def _manifest_row(row: dict, job_id: str, workers: dict) -> str:
     parts = [digest_line(row, job_id)]
     evidence = row.get("evidence")
     sources = [str(entry)[:200] for entry in evidence[:4]] if isinstance(evidence, (list, tuple)) else []
-    if not all(_names_source(parts[0], source) for source in sources):
-        parts.append(f"evidence: {'; '.join(sources)}")
+    more = len(evidence) - len(sources) if sources else 0
+    if more or not all(_names_source(parts[0], source) for source in sources):
+        parts.append(f"evidence: {'; '.join(sources)}" + (f"; and {more} more in the full record" if more else ""))
     notes = [workers.get(str(row.get("task_id")), "")]
     if str(row.get("id") or "").strip():
         notes.append(f"artifact://{job_id}/{str(row['id']).strip()}")
@@ -718,8 +719,9 @@ def _is_substantive_artifact(a: dict) -> bool:
             text = _row_text(a)
         if len(text) >= 200:
             return True
-        if len(text) >= 20 and any(
-            str(entry).startswith(("https://", "http://")) for entry in a.get('evidence') or ()
+        evidence = a.get('evidence')
+        if len(text) >= 20 and isinstance(evidence, (list, tuple)) and any(
+            _PATH_REF_RE.search(str(entry)) for entry in evidence
         ):
             return True
         return len(text) >= 40 and bool(_PATH_REF_RE.search(text))

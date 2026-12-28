@@ -146,3 +146,46 @@ def test_research_needs_no_code_index(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().err == ""
     with pytest.raises(RuntimeError):
         bridge._warn_if_unindexed(str(tmp_path))
+
+
+def test_more_sources_than_a_row_shows_are_counted():
+    from harness.send_loop_dispatch import _manifest_row
+
+    row = {"id": "x", "type": "finding", "headline": "h", "evidence": [f"s{n}.py:{n}" for n in range(1, 7)]}
+    assert "s4.py:4; and 2 more in the full record" in _manifest_row(row, "j", {})
+    assert "more in the full record" not in _manifest_row({**row, "evidence": ["s1.py:1", "s2.py:2"]}, "j", {})
+
+
+def test_a_short_finding_with_a_file_for_evidence_is_a_finding():
+    from harness.send_loop_dispatch import _is_substantive_artifact
+
+    row = {"type": "finding", "headline": "The lock is never released"}
+    assert _is_substantive_artifact({**row, "evidence": ["harness/state.py:42"]})
+    assert not _is_substantive_artifact(row)
+    assert not _is_substantive_artifact({**row, "evidence": ["I looked at it"]})
+
+
+@pytest.mark.parametrize("cited, locus", [
+    ("/etc/app/conf.py:12", "/etc/app/conf.py:12"),
+    ("see .github/ci.yml:3", ".github/ci.yml:3"),
+    ("(../a/b.py:4)", "../a/b.py:4"),
+    ("~/notes/a.md", "~/notes/a.md"),
+    (r"C:\x\a.py:9", r"C:\x\a.py:9"),
+    ("file:///etc/a.conf:2", "/etc/a.conf:2"),
+    ("https://a.example/c.py then src/d.py:1", "src/d.py:1"),
+    ("...a.py", "a.py"),
+    ("datetime.utcnow", ""),
+])
+def test_the_place_of_a_finding_is_the_whole_path(cited, locus):
+    from harness.swarm_run_facts import _extract_locus
+
+    assert _extract_locus(cited) == locus
+
+
+def test_a_cut_does_not_show_half_a_key():
+    from harness.job_expert import text
+
+    key = "ghp_" + "a1B2" * 9
+    assert text(f"key {key} end", 14) == "key"
+    assert key[:6] not in text(key, 14)
+    assert text("one two three", 7) == "one two" and text("abcdef", 3) == "abc"

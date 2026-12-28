@@ -15,6 +15,12 @@ from .api.jobs import canonical_job_outcome
 def text(value, limit=512):
     if not isinstance(value, str):
         return None
+    if len(value) > limit and not value[limit].isspace():
+        # Half a key has no form that the mask knows, so the word at the cut goes away whole.
+        words = value[:limit].rsplit(None, 1)
+        if len(words) < 2:
+            return redact_secret_text(value)[:limit]
+        return redact_secret_text(words[0])
     return redact_secret_text(value[:limit])
 
 

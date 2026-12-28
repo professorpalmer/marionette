@@ -82,7 +82,7 @@ export function rosterWorkerName(role: string, adapter: string, instruction: str
   const name = rosterRoleName(role, adapter);
   const number = /^task-(\d+)$/.exec(name)?.[1];
   const task = instruction.trim().split('\n', 1)[0].trim();
-  return number && task ? `${number} ${task.slice(0, 160)}` : name;
+  return number && task ? `${number} ${[...task.slice(0, 320)].slice(0, 160).join('')}` : name;
 }
 
 export function expertWorkerSlot(task: ExpertTask, status: string | null, route?: ExpertArtifact): string {
