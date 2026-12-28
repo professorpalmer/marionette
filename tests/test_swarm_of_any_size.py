@@ -173,6 +173,13 @@ def test_a_short_finding_with_a_file_for_evidence_is_a_finding():
     (r"C:\x\a.py:9", r"C:\x\a.py:9"),
     ("file:///etc/a.conf:2", "/etc/a.conf:2"),
     ("https://a.example/c.py then src/d.py:1", "src/d.py:1"),
+    ("FILE:///etc/a.conf:2", "/etc/a.conf:2"),
+    ("file:///C:/x/a.py:3", "C:/x/a.py:3"),
+    ("file://localhost/etc/a.conf", "/etc/a.conf"),
+    ("profile: a.py", "a.py"),
+    ("node_modules/.bin/x", ""),
+    ("src/v1.2/run then src/a.py:5", "src/a.py:5"),
+    ("a.py:3/4", "a.py:3"),
     ("...a.py", "a.py"),
     ("datetime.utcnow", ""),
 ])
@@ -188,4 +195,18 @@ def test_a_cut_does_not_show_half_a_key():
     key = "ghp_" + "a1B2" * 9
     assert text(f"key {key} end", 14) == "key"
     assert key[:6] not in text(key, 14)
-    assert text("one two three", 7) == "one two" and text("abcdef", 3) == "abc"
+    assert text("one two three", 7) == "one two" and text("aaa bbb ccc", 8).split() == ["aaa", "bbb"]
+    assert text("abcdef", 3) == "abc"
+
+
+@pytest.mark.parametrize("path", [
+    "a.py", "src/a.py", "/etc/a.conf", "./a.py", "../../a.md", ".github/ci.yml", ".eslintrc.json", "~/.zsh/a.zsh",
+    "../.github/a.yml", "/.a/b.py", "C:\\x\\a.py", "C:/x/a.py", "\\\\srv\\s\\a.txt", "a-b/c_d.test.tsx",
+    "node_modules/.bin/x.js", "src/v1.2/a.py", "a/../b.py", "x/y.tar.gz",
+])
+def test_a_path_comes_back_whole_from_each_sentence(path):
+    from harness.swarm_run_facts import _extract_locus
+
+    for cited in (path, path + ":7"):
+        for line in ("{}", "see {} now", "({})", "`{}`", "'{}'", "at: {},", "={};", "in {}.", "https://x.example/z.py {}"):
+            assert _extract_locus(line.format(cited)) == cited

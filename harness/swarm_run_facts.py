@@ -41,11 +41,13 @@ CLASSIFICATION_POLICY = "policy"
 # file/path.ext or file/path.ext:123 — the first one in an artifact is its
 # evidence locus, the thing a reader can open to check the claim.
 # The path of a web page is not a file of the project.
-_WEB_ADDRESS_RE = re.compile(r"\b(?!file:)[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
+_WEB_ADDRESS_RE = re.compile(r"\b(?!file:)[a-z][a-z0-9+.-]{0,30}://\S+", re.IGNORECASE)
+# file:///etc/a.conf names /etc/a.conf, and file:///C:/a.py names C:/a.py.
+_FILE_ADDRESS_RE = re.compile(r"\bfile:(?://(?:localhost(?=/))?)?(?:/(?=[a-z]:[/\\]))?", re.IGNORECASE)
 _LOCUS_RE = re.compile(
     # The start of the path belongs to it: /etc/a.conf, ~/a.md, ../a.py, .github/a.yml, C:\a.py.
-    r"((?:(?<![\w./\\-])(?:(?:~|[A-Za-z]:)?[/\\]+|(?:\.{1,2}[/\\]+)+|\.(?=\w)))?"
-    r"\b[\w./\\-]+\.[A-Za-z0-9]{1,6})(?::(\d+))?\b"
+    r"((?:(?<![\w./\\-])(?:(?:~|[A-Za-z]:)(?=[/\\]))?(?:\.{0,2}[/\\])*\.?|(?<![\w/\\])(?<!\w[.-]))"
+    r"\b[\w./\\-]+\.[A-Za-z0-9]{1,6})(?![/\\])(?::(\d+))?\b"
 )
 
 # Bare filenames and path segments we treat as checkable loci. Dotted symbols
@@ -215,7 +217,7 @@ def _is_file_path(path: str) -> bool:
 
 def _extract_locus(text: str) -> str:
     """First concrete ``path[:line]`` in *text*, or empty when none qualify."""
-    for match in _LOCUS_RE.finditer(_WEB_ADDRESS_RE.sub(" ", str(text or "").replace("file://", " "))):
+    for match in _LOCUS_RE.finditer(_FILE_ADDRESS_RE.sub(" ", _WEB_ADDRESS_RE.sub(" ", str(text or "")))):
         path, line = match.group(1), match.group(2)
         if not _is_file_path(path):
             continue

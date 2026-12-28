@@ -15,7 +15,7 @@ from .api.jobs import canonical_job_outcome
 def text(value, limit=512):
     if not isinstance(value, str):
         return None
-    if len(value) > limit and not value[limit].isspace():
+    if len(value) > limit and not value[limit].isspace() and not value[limit - 1:limit].isspace():
         # Half a key has no form that the mask knows, so the word at the cut goes away whole.
         words = value[:limit].rsplit(None, 1)
         if len(words) < 2:
