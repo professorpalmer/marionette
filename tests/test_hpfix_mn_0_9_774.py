@@ -32,6 +32,7 @@ def test_one_goal_for_two_repos_is_two_jobs(tmp_path):
     here, same, other = (_objective_claim(s, "Fix the parser", target) for target in ("", str(one), str(two)))
     assert here == same == "Fix the parser" != other
     assert s._claim_objective(here) and not s._claim_objective(same) and s._claim_objective(other)
+    assert _objective_claim(s, "Fix the parser", str(two) + "/") == other
     s._release_objective(other)
     assert s._claim_objective(other) and not s._claim_objective(here)
 
@@ -41,6 +42,8 @@ def test_a_python_name_keeps_its_marks_in_a_title():
 
     assert derive_title("Fix __init__.py import") == "Fix __init__.py import"
     assert derive_title("Fix the **bold** and _soft_ parts") == "Fix the bold and soft parts"
+    for text in ("Edit ~/.bashrc please", "Fix _private_helper now", "List *.py and *.md files"):
+        assert derive_title(text) == text
 
 
 def test_a_branch_name_can_hold_a_line_separator(tmp_path):
@@ -50,16 +53,28 @@ def test_a_branch_name_can_hold_a_line_separator(tmp_path):
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "one"], check=True)
-    if subprocess.run([*git, "branch", "a\u2028b"]).returncode:
+    names = ["a\u2028b", "main", "x\u00a0"]
+    if any(subprocess.run([*git, "branch", name]).returncode for name in (names[0], names[2])):
         pytest.skip("this file system refuses the name")
-    assert [b["name"] for b in workspace_branches(str(tmp_path), str(tmp_path))["branches"]] == ["a\u2028b", "main"]
-    assert sorted(w["name"] for w in list_workspaces(str(tmp_path))) == ["a\u2028b", "main"]
+    assert [b["name"] for b in workspace_branches(str(tmp_path), str(tmp_path))["branches"]] == names
+    assert sorted(w["name"] for w in list_workspaces(str(tmp_path))) == names
+
+
+def test_an_edit_goal_is_no_review():
+    from harness.pilot_guards import is_read_only_analysis_goal as read_only
+
+    for goal in ("Rewrite the review page in React", "Redesign the audit log view", "Review the shop and improve it",
+                 "Build the review screen"):
+        assert not read_only(goal), goal
+    for goal in ("Review the change in shop.py", "Find ways to improve the parser", "Audit the build and design docs"):
+        assert read_only(goal), goal
 
 
 def test_a_title_ends_after_a_closing_quote():
     from harness.local_job_metadata import task_title
 
     assert task_title('Rename the "main." Then update docs') == 'Rename the "main."'
+    assert task_title("Fix it ... Then more") == "Fix it"
 
 
 def test_nothings_wrong_is_no_correction():

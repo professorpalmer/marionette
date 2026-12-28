@@ -102,7 +102,7 @@ def list_workspaces(repo: str) -> list[dict]:
         repo,
         "branch",
         # Not `refname:short`: that is "heads/v1" when a tag has the same name.
-        "--format=%(refname:lstrip=2)%09%(HEAD)%09%(upstream:track)",
+        "--format=%(refname:lstrip=2)%09%(HEAD)%09%(upstream:track)%09.",  # The dot keeps the last name whole: _git strips.
     )
     if rc != 0:
         return []
@@ -131,7 +131,7 @@ def list_workspaces(repo: str) -> list[dict]:
         if not line.strip():
             continue
         parts = line.split("\t")
-        name = parts[0].strip()
+        name = parts[0]  # As git has it: U+00A0 at the end is a part of the name.
         if not name or " " in name:
             continue  # "(HEAD detached at 1a2b3c)" is no branch, and no name of one has a space.
         active = len(parts) > 1 and parts[1].strip() == "*"

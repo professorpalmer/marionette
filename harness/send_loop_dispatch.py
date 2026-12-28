@@ -110,9 +110,8 @@ def _stamp_local_job_agentic_pin(session, job_id: str, pin) -> None:
 def _objective_claim(session, goal: str, target_repo: str) -> str:
     """The text that stands for a running objective. One goal for two repos is two jobs."""
     home = resolve_effective_repo(session.config.repo) if session.config.repo else ""
-    if not target_repo or os.path.realpath(resolve_effective_repo(target_repo)) == os.path.realpath(home):
-        return goal
-    return f"{goal} in {target_repo}"
+    target = os.path.realpath(resolve_effective_repo(target_repo)) if target_repo else ""
+    return goal if not target or target == os.path.realpath(home) else f"{goal} in {target}"
 
 
 def _submit_local_worker(session, job_id: str, goal: str, requested_adapter: str, repo: str,

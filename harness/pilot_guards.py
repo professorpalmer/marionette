@@ -2871,8 +2871,13 @@ _READ_ONLY_ANALYSIS_GOAL_RE = re.compile(
 _EDIT_CAPABLE_GOAL_RE = re.compile(
     r"\b(?:"
     r"implement|fix|patch|edit|write|add|create|refactor|migrate|"
-    r"delete|remove|rename|update|apply|land|ship"
-    r")\b",
+    r"delete|remove|rename|update|apply|land|ship|rewrite"
+    r")\b|"
+    # As an order only: "find ways to improve it" and "review the change" edit nothing.
+    r"(?:^|[.;:!?]\s+|\b(?:and|then|please)\s+)"
+    r"(?:replace|modify|convert|redesign|restyle|improve|optimi[sz]e|extend|extract|integrate|"
+    r"polish|redo|introduce|upgrade|simplify|rework|restructure|adjust|insert|install)\b|"
+    r"(?:^|[.;:!?]\s+|\b(?:then|please)\s+)(?:change|build|make|move|port|split|design|style|set\s+up)\b",
     re.IGNORECASE,
 )
 
