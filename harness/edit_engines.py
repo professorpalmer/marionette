@@ -1215,11 +1215,13 @@ def run_cursor_edit(
         pending["wr"] = wr
         return wr
 
+    worktree_entered = False
     try:
         repo_root = cwd or config.repo
         with _managed_worktree_collecting(
             repo_root, goal, cleanup_errors, pending,
         ) as wt_path:
+            worktree_entered = True
             patch_base = worktree_patch_base(wt_path)
             from pmharness.bridge import (
                 require_whole,
@@ -1315,7 +1317,7 @@ def run_cursor_edit(
     except Exception as exc:
         _diag("edit_engines.run_cursor_edit", exc)
         return _apply_cleanup_provenance(cursor_finish(WorkerResult(
-            ok=False, error=AGENTIC_ERROR,
+            ok=False, error=AGENTIC_ERROR if worktree_entered else WORKTREE_CREATE_FAILED,
             summary=str(exc),
         )), cleanup_errors)
 

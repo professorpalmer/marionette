@@ -1814,6 +1814,14 @@ def test_cursor_edit_marks_scratch_and_stamps_host_dispatch(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
+def test_a_cursor_edit_with_no_worktree_leaves_the_job_to_the_native_engine(monkeypatch, tmp_path):
+    from harness.edit_engines import run_cursor_edit
+
+    monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: True)
+    refused = run_cursor_edit(_cfg(str(tmp_path)), "goal", job_id="local-cur-3")
+    assert (refused.ok, refused.error) == (False, "worktree_create_failed")
+
+
 def test_run_edit_worker_dispatches_native(monkeypatch):
     repo_dir = create_temp_git_repo()
     try:
