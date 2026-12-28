@@ -88,6 +88,20 @@ def test_a_slow_computer_still_shows_the_count(swarm, monkeypatch):
     assert "header" not in pins[1]["result"]["row"], "no second long read starts after the time limit"
 
 
+def test_a_job_that_is_read_only_at_the_second_try_does_not_break_the_others(swarm, monkeypatch):
+    _store, _job, reader, selection = swarm
+    real, calls = reader._selected, []
+
+    def selected(*args, **more):
+        calls.append(1)
+        return (None, None, "store_unavailable") if len(calls) == 1 else real(*args, **more)
+
+    monkeypatch.setattr(reader, "_selected", selected)
+    first, second = reader.read_pins(selection.context, [selection, selection])["results"]
+    assert first["result"] == {"kind": "unavailable", "reason": "store_unavailable"}
+    assert second["result"]["kind"] == "present"
+
+
 def test_a_view_that_is_too_large_keeps_the_newest_record_of_each_worker():
     artifacts = [dict(id=f"{t}-{n}", task_id=f"t{t}", type="routing" if n == 0 else "finding", text="x" * 100)
                  for n in range(4) for t in range(10)]
