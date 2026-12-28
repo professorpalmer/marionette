@@ -625,6 +625,11 @@ class MetadataReader:
             result['expert'] = job_expert.unavailable('lane_revision_skew')
         else:
             result['expert'] = self._expert(store, row, selection, selected_pages, cursors)
+            # Puppetmaster stores a worker that the user stopped as a failed task.
+            stopped = {a['task_id'] for a in result['expert'].get('artifacts', ()) if a['failure'] == 'cancelled'}
+            for task in result['tasks']['rows']:
+                if task['status'] == 'failed' and task['id'] in stopped:
+                    task['status'] = 'cancelled'
         # Separate bounded reads are not a transaction. Never return lanes from a
         # selection that lost ownership or identity while they were being read. A live
         # job's summary revision advances under every worker write; that is the same

@@ -28,7 +28,8 @@ type WorkerFact = {
 function statusIcon(status: string) {
   if (/^(running|in_progress|started|stitching)$/i.test(status)) return <Loader2 size={12} className="semantic-activity-spinner swarm-worker-icon swarm-worker-icon-active" aria-hidden />;
   if (/^(complete|completed|done)$/i.test(status)) return <CheckCircle2 size={12} className="swarm-worker-icon swarm-worker-icon-good" aria-hidden />;
-  if (/^(failed|timeout|timed_out|truncated|interrupted|cancelled|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
+  if (/^(failed|timeout|timed_out|truncated|interrupted|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
+  if (/^cancelled$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon" aria-hidden />;
   return <Circle size={12} className="swarm-worker-icon" aria-hidden />;
 }
 
@@ -143,7 +144,8 @@ export default function CompactSwarmDashboard({
   const selected = workers.find(worker => worker.key === selectedKey) ?? workers[0] ?? null;
   const finished = workers.filter(worker => /^(complete|completed|done|partial|skipped|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
   const active = workers.filter(worker => nativeActiveStatuses.includes(worker.status)).length;
-  const failed = workers.filter(worker => /^(partial|failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || worker.quality === 'degraded').length;
+  const failed = workers.filter(worker => /^(partial|failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || (worker.quality === 'degraded' && worker.status !== 'cancelled')).length;
+  const stopped = workers.filter(worker => worker.status === 'cancelled').length;
   const allWorkersKnown = workerCoverage === 'complete' && (!expert || expert.coverage.tasks === 'complete')
     && (workerCount == null || workerCount === workers.length);
   const totalWorkers = workerCount ?? (allWorkersKnown ? workers.length : null);
@@ -159,7 +161,7 @@ export default function CompactSwarmDashboard({
     <header className="swarm-overview-heading" title={title}>
       <h3>Worker orchestration</h3>
       <span className="swarm-overview-status" data-status={lifecycle}>{lifecycle || 'unknown'}</span>
-      <p className="swarm-overview-caption">{active} active{failed ? ` · ${failed} with issues` : ''} · {routed}/{workers.length} routes recorded</p>
+      <p className="swarm-overview-caption">{active} active{failed ? ` · ${failed} with issues` : ''}{stopped ? ` · ${stopped} stopped` : ''} · {routed}/{workers.length} routes recorded</p>
     </header>
     <div className="swarm-metric-strip" aria-label="Known swarm metrics">
       {metric('Workers', totalWorkers === null ? `${workers.length}+` : String(totalWorkers), allWorkersKnown ? 'All worker records loaded' : `${workers.length} worker records loaded; coverage incomplete`)}
@@ -180,7 +182,7 @@ export default function CompactSwarmDashboard({
           {statusIcon(worker.status)}
           <span className="swarm-worker-name" title={worker.name}>{worker.name}</span>
           <span className="swarm-worker-model" title={worker.modelKind && worker.model ? `Model: ${worker.model}` : worker.model ?? 'No model recorded'}><Cpu size={11} aria-hidden /><span>{worker.model ?? 'No model recorded'}</span><small>{worker.modelKind}</small></span>
-          <span className="swarm-worker-status">{worker.status}</span>
+          <span className="swarm-worker-status">{worker.status === 'cancelled' ? 'stopped' : worker.status}</span>
         </button>)}
       </div>
       {selected && <section className="swarm-worker-inspector" aria-label="Selected worker">

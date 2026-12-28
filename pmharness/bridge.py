@@ -17,6 +17,7 @@ import copy
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from .intent import DriverIntent, ROLE_LENSES, infer_roles
@@ -808,6 +809,8 @@ def _artifact_provenance(a: Any, payload: dict) -> dict:
     return out
 
 
+# The status of a swarm in which only some workers finished starts with this word.
+PARTIAL_SWARM = "partial"
 _SIGNAL_TYPES = frozenset({"finding", "risk", "decision"})
 
 # Failure tags that mean the worker never submitted structured findings (tool
@@ -1572,6 +1575,73 @@ def _enrich_bridge_dispatch_error(exc: BaseException, store: Any) -> None:
         return
 
 
+def _finished_part(store: Any, job_id: str) -> Any:
+    """The result of a swarm whose other workers failed or were stopped, or None.
+
+    Puppetmaster ends the job with an error for one worker that it cannot
+    repair. The findings of the workers that finished are in the store.
+    """
+    if not job_id:
+        return None
+    try:
+        tasks = list(store.list_tasks(job_id))
+        artifacts = list(store.list_artifacts(job_id))
+        job = store.get_job(job_id)
+    except Exception:
+        return None
+    failures = {str(a.task_id): str((a.payload or {}).get("failure") or "") for a in artifacts
+                if (a.payload or {}).get("failure")}
+    if "analysis_worker_diff" in failures.values():
+        return None  # A worker that only reads changed files.
+    finished = {str(t.id) for t in tasks if str(t.status) == "complete"}
+    if not any(str(a.type) == "finding" or (str(a.type) in _SIGNAL_TYPES and str(a.task_id) in finished)
+               for a in artifacts):
+        return None
+    stopped = sum(str(t.id) not in finished and failures.get(str(t.id)) == "cancelled" for t in tasks)
+    failed = len(tasks) - len(finished) - stopped
+    status = f"{PARTIAL_SWARM}: {len(finished)} of {len(tasks)} workers finished"
+    status += "".join(f", {count} {what}" for count, what in ((failed, "failed"), (stopped, "stopped")) if count)
+    return SimpleNamespace(
+        job=SimpleNamespace(id=job.id, status=status), artifacts=artifacts,
+        summary=status, mode="analysis",
+    )
+
+
+def _swarm_bridge_result(result: Any, adapter: str) -> BridgeResult:
+    """What the pilot and the chat get from a swarm."""
+    artifacts = list(result.artifacts)
+    compact = _hoist_auth_risks([_compact_artifact(a) for a in artifacts])
+    compact = _promote_degraded_prose(compact)
+    auth_note = _auth_failure_note(compact)
+    # Drop reasoning-fragment "findings" so they never become digest headlines.
+    compact = [
+        a for a in compact
+        if not (
+            str(a.get("type") or "") in _SIGNAL_TYPES
+            and _looks_like_reasoning_fragment(
+                a.get("body") or a.get("headline") or ""
+            )
+            and not _is_meta_degrade_artifact(a)
+        )
+    ]
+    status, summary = _analysis_bridge_status(
+        compact,
+        job_status=str(result.job.status),
+        summary=result.summary or "",
+        auth_note=auth_note,
+    )
+    return _bridge_result(
+        job_id=result.job.id,
+        status=status,
+        mode=str(result.mode),
+        raw_num_artifacts=len(artifacts),
+        summary=_summary_leading_with_auth(summary, auth_note),
+        artifacts=compact,
+        auth_failure=auth_note,
+        adapter=adapter,
+    )
+
+
 def execute_intent(
     intent: DriverIntent,
     *,
@@ -1631,8 +1701,12 @@ def execute_intent(
         session_id or "", dispatch_id=dispatch_id or "",
     )
 
+    job_id = ""
+
     def publish_job(job: Any) -> None:
         """Publish an immutable public ref at PM creation, before workers run."""
+        nonlocal job_id
+        job_id = str(job.id)
         if on_job_created is None:
             return
         try:
@@ -1675,6 +1749,7 @@ def execute_intent(
     _sync_agentic_credential_env()
 
     _clear_delta_sink = _install_delta_sink(on_delta)
+    adapter = ""
     try:
         if intent.action == "run_prewalk":
             if not repo_cwd:
@@ -1737,13 +1812,13 @@ def execute_intent(
                         cwd=repo_cwd,
                     ),
                 ))
+            adapter = "cursor"
             result = Orchestrator(store).run(
                 intent.goal, specs=specs, worker_mode=worker_mode or "inline",
                 label=job_label,
                 origin="marionette", session_id=session_id or None,
                 on_job_created=publish_job,
             )
-            adapter = "cursor"
         elif swarm_adapter == "agentic" and repo_cwd:
             # Settings constrain exact provider/model pairs within agentic.
             _warn_if_unindexed(repo_cwd, web=intent.web)
@@ -1877,13 +1952,13 @@ def execute_intent(
                         cwd=repo_cwd,
                     ),
                 ))
+            adapter = pin_adapter
             result = Orchestrator(store).run(
                 intent.goal, specs=specs, worker_mode=worker_mode or "inline",
                 label=job_label,
                 origin="marionette", session_id=session_id or None,
                 on_job_created=publish_job,
             )
-            adapter = pin_adapter
         elif swarm_adapter == "openai" and repo_cwd:
             _prepare_analysis_env()
             _warn_if_unindexed(repo_cwd, web=intent.web)
@@ -1919,13 +1994,13 @@ def execute_intent(
                 ))
             # inline: the analysis worker runs in-process so the env-based key
             # wiring propagates reliably, and it yields richer multi-artifact output.
+            adapter = "openai"
             result = Orchestrator(store).run(
                 intent.goal, specs=specs, worker_mode=worker_mode or "inline",
                 label=job_label,
                 origin="marionette", session_id=session_id or None,
                 on_job_created=publish_job,
             )
-            adapter = "openai"
         else:
             # Product path never runs demo. Opt-in eval only.
             try:
@@ -1948,6 +2023,7 @@ def execute_intent(
                 replace(spec, adapter="local", payload={**spec.payload, "auto_route": False})
                 for spec in specs_for_roles(intent.roles)
             ]
+            adapter = "demo"
             result = Orchestrator(store).run(
                 intent.goal,
                 specs=specs,
@@ -1956,39 +2032,8 @@ def execute_intent(
                 origin="marionette", session_id=session_id or None,
                 on_job_created=publish_job,
             )
-            adapter = "demo"
 
-        artifacts = list(result.artifacts)
-        compact = _hoist_auth_risks([_compact_artifact(a) for a in artifacts])
-        compact = _promote_degraded_prose(compact)
-        auth_note = _auth_failure_note(compact)
-        # Drop reasoning-fragment "findings" so they never become digest headlines.
-        compact = [
-            a for a in compact
-            if not (
-                str(a.get("type") or "") in _SIGNAL_TYPES
-                and _looks_like_reasoning_fragment(
-                    a.get("body") or a.get("headline") or ""
-                )
-                and not _is_meta_degrade_artifact(a)
-            )
-        ]
-        status, summary = _analysis_bridge_status(
-            compact,
-            job_status=str(result.job.status),
-            summary=result.summary or "",
-            auth_note=auth_note,
-        )
-        return _bridge_result(
-            job_id=result.job.id,
-            status=status,
-            mode=str(result.mode),
-            raw_num_artifacts=len(artifacts),
-            summary=_summary_leading_with_auth(summary, auth_note),
-            artifacts=compact,
-            auth_failure=auth_note,
-            adapter=adapter,
-        )
+        return _swarm_bridge_result(result, adapter)
     except SystemExit as exc:
         # Inline workers share this process. crash_after_claim and similar
         # aborts must fail the dispatch, not take down the chat backend.
@@ -1996,6 +2041,9 @@ def execute_intent(
             f"swarm worker aborted without killing the backend ({exc})"
         ) from exc
     except Exception as exc:
+        kept = _finished_part(store, job_id) if intent.action == "run_swarm" else None
+        if kept is not None:
+            return _swarm_bridge_result(kept, adapter)
         _enrich_bridge_dispatch_error(exc, store)
         raise
     finally:

@@ -126,6 +126,20 @@ def test_midflight_selected_pins_and_running_page_dump_fixture(tmp_path):
         assert FIXTURE.read_bytes() == committed_fixture
 
 
+@pytest.mark.parametrize(('failure', 'shown'), [('cancelled', 'cancelled'), ('http_status:400', 'failed')])
+def test_a_worker_that_the_user_stopped_is_not_shown_as_failed(tmp_path, failure, shown):
+    store, job, tasks = _midflight_store(tmp_path)
+    task = next(t for t in store.list_tasks(job.id) if t.id == tasks[2].id)
+    store.save_artifact(Artifact(job.id, task.id, ArtifactType.VERIFICATION, 'worker', {
+        'check': 'cancellation', 'result': failure, 'failure': failure}, 1.0, ['stop']))
+    store.save_task(replace(task, status=TaskStatus.FAILED))
+    sources = KnownSources.from_roots([('harness', store.root, 'sqlite', False)])
+    ctx = ReadContext('session-A', '/repo', 'generation-1', 'session')
+    reader = MetadataReader(lambda: ActiveContext(ctx.session_id, ctx.repo, ctx.view_generation), sources)
+    detail = reader.read_selected_metadata(PMSelection(ctx, sources.stores[0].selection, store.job_ref(job.id)))
+    assert {row['id']: row['status'] for row in detail['tasks']['rows']}[task.id] == shown
+
+
 def test_lane_revision_skew_degrades_expert_not_lanes(tmp_path):
     from harness.job_readmodel import PAGE_BUDGET
 

@@ -1310,6 +1310,9 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
     # reference) must not turn the badge green -- a swarm whose workers choked
     # on the goal used to read as a clean "N findings" success.
     _substantive = [a for a in _signal if _is_substantive_artifact(a)]
+    from pmharness.bridge import PARTIAL_SWARM
+    _swarm_status = str(getattr(result, 'status', '') or '')
+    _unfinished = _swarm_status.startswith(PARTIAL_SWARM)
     _swarm_ok = (
         bool(_substantive)
         and (not auth_failure)
@@ -1334,6 +1337,8 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         )
     elif _substantive:
         _badge_summary = f'{len(_signal)} findings via {_ui_adapter} ({_ui_num} artifacts)'
+        if _unfinished:
+            _badge_summary += '. ' + _swarm_status.partition(': ')[2]
     elif _has_signal:
         _badge_summary = f'degraded: {len(_signal)} thin findings via {_ui_adapter} (no file-backed substance)'
     elif _ui_num:
@@ -1433,10 +1438,13 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
             _badge['invalidated_paths'] = _finish_invalidated
         if _finish_criteria:
             _badge['acceptance_criteria'] = list(_finish_criteria)
-    elif _swarm_ok:
+    elif _swarm_ok and not _unfinished:
         _badge['reuse_status'] = 'fresh'
         if _finish_criteria:
             _badge['acceptance_criteria'] = list(_finish_criteria)
+    if _unfinished:
+        # A later swarm with the same goal must not take this result as its own.
+        _finish_reuse_status, _finish_reuse_reason = 'invalidated', 'unfinished_workers'
     try:
         session._finish_local_job(
             _sync_local_id, ok=_swarm_ok, summary=_badge_summary,
@@ -1528,6 +1536,12 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         ) + stall
     elif not _substantive:
         stall = '\n(THIN SWARM FINDINGS — the findings above are generic one-liners with no file-backed evidence, a known failure mode when the goal is too long/multi-part for the workers. Do NOT present these as a completed audit. Re-dispatch narrowed workers with tight single-domain objectives.)' + stall
+    if _unfinished and not (_demo_refused or auth_failure):
+        stall += (
+            f'\n(PARTIAL SWARM: {_swarm_status.partition(": ")[2]}. Say this in your answer. '
+            'Run the task of a failed worker again only when its result is necessary. '
+            'Do not run a stopped worker again unless the user asks.)'
+        )
     _pilot_via = 'refused demo substrate' if _demo_refused else f'via {_ui_adapter}'
     swarm_facts = build_swarm_run_facts(
         job_id=_job_id_text,

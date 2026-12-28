@@ -317,6 +317,15 @@ def _agentic_store_failure_snapshot(store: Any, job_id: str = "") -> dict:
     return snap
 
 
+_MOST_NAMED_TASKS = 8
+
+
+def _first_of(items: list, separator: str) -> str:
+    """The first items of a list. A swarm can have hundreds of workers."""
+    more = len(items) - _MOST_NAMED_TASKS
+    return separator.join(items[:_MOST_NAMED_TASKS]) + (f" and {more} more" if more > 0 else "")
+
+
 def _format_agentic_engine_error(
     exc: BaseException,
     snapshot: Optional[dict] = None,
@@ -325,7 +334,7 @@ def _format_agentic_engine_error(
     """Pilot-facing summary for an agentic engine crash after store snapshot."""
     from harness.api.redaction import redact_secret_text
 
-    parts = [f"Agentic engine error: {redact_secret_text(str(exc))}"]
+    parts = [f"Agentic engine error: {_first_of(redact_secret_text(str(exc)).split('; '), '; ')}"]
     snap = snapshot or {}
     reason = redact_secret_text(str(snap.get("reason") or "").strip())
     provider_body = redact_secret_text(str(snap.get("provider_body") or "").strip())
@@ -342,7 +351,7 @@ def _format_agentic_engine_error(
             parts.append("job_status: " + job_status)
     statuses = [str(item) for item in (snap.get("task_statuses") or []) if str(item).strip()]
     if statuses:
-        parts.append("tasks: " + ", ".join(statuses))
+        parts.append("tasks: " + _first_of(statuses, ", "))
     worker_failure = redact_secret_text(
         str(snap.get("worker_failure") or "").strip()
     )

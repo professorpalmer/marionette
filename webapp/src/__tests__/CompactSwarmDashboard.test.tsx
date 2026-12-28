@@ -177,3 +177,11 @@ it('counts a worker that a Stop skipped as finished, with no fault', () => {
   expect(screen.getByText('1/1')).toBeVisible();
   expect(screen.queryByText(/with issues/)).toBeNull();
 });
+
+it('names a worker that the user stopped, and does not count it as a fault', () => {
+  render(<CompactSwarmDashboard title="Stopped" lifecycle="failed" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'cancelled' }]} />);
+  expect(within(screen.getByRole('group', { name: 'Workers' })).getByText('stopped')).toBeVisible();
+  expect(screen.getByText(/1 stopped/)).toBeVisible();
+  expect(screen.queryByText(/with issues/)).toBeNull();
+});

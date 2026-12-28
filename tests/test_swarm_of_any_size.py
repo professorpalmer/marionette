@@ -213,3 +213,50 @@ def test_a_path_comes_back_whole_from_each_sentence(path):
     for cited in (path, path + ":7"):
         for line in ("{}", "see {} now", "({})", "`{}`", "'{}'", "at: {},", "={};", "in {}.", "https://x.example/z.py {}"):
             assert _extract_locus(line.format(cited)) == cited
+
+
+def _broken_swarm(monkeypatch, tmp_path, ends, *, extra=()):
+    """Run a swarm whose engine stops with an error after each worker ended as ``ends`` says."""
+    from puppetmaster.models import Artifact, ArtifactType, Task, TaskStatus
+    from puppetmaster.orchestrator import Orchestrator
+
+    def run(self, goal, *, on_job_created=None, **_):
+        job = self.store.create_job(goal)
+        on_job_created(job)
+
+        def save(task, kind, payload):
+            self.store.save_artifact(Artifact(job.id, task.id, kind, "worker", payload, 0.9, ["a.py:1"]))
+
+        for n, end in enumerate(ends):
+            task = Task(job.id, f"task-{n}", "x", status=TaskStatus.COMPLETE if end == "ok" else TaskStatus.FAILED)
+            self.store.save_task(task)
+            if end == "ok":
+                save(task, ArtifactType.FINDING, {"claim": f"claim {n} in a.py:1"})
+            else:
+                save(task, ArtifactType.VERIFICATION, {"check": "run", "result": "failed", "failure": end})
+        for payload in extra:
+            save(task, ArtifactType.VERIFICATION, payload)
+        raise RuntimeError("swarm exited with incomplete tasks: " + "; ".join(
+            f"task-{n} t{n} failed" for n, end in enumerate(ends) if end != "ok"))
+
+    monkeypatch.setattr(Orchestrator, "run", run)
+    monkeypatch.setenv("HARNESS_SWARM_ADAPTER", "demo")
+    monkeypatch.setenv("HARNESS_ALLOW_DEMO_SWARM", "1")
+    return bridge.execute_intent(DriverIntent(action="run_swarm", goal="g"), state_dir=str(tmp_path / "pm"))
+
+
+def test_one_failed_worker_does_not_cost_the_findings_of_the_others(monkeypatch, tmp_path):
+    result = _broken_swarm(monkeypatch, tmp_path, ["ok", "http_status:400", "ok", "cancelled"])
+    assert result.status == "partial: 2 of 4 workers finished, 1 failed, 1 stopped"
+    assert [a["headline"] for a in result.artifacts if a["type"] == "finding"] == ["claim 0 in a.py:1", "claim 2 in a.py:1"]
+
+
+def test_a_swarm_with_no_finding_is_still_an_error_and_names_a_few_workers(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError) as error:
+        _broken_swarm(monkeypatch, tmp_path, ["http_status:400"] * 300)
+    assert "and 292 more" in str(error.value) and len(str(error.value)) < 1500
+
+
+def test_a_worker_that_changed_files_is_still_an_error(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError):
+        _broken_swarm(monkeypatch, tmp_path, ["ok"], extra=[{"check": "diff", "result": "failed", "failure": "analysis_worker_diff"}])
