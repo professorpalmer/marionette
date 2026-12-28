@@ -1139,7 +1139,7 @@ def derive_title(prompt: str) -> str:
         cleaned = re.sub(r'^\s*(?:[#>]+|[-+*]|\d+[.)])\s+', '', cleaned)
         # So does a mark with no partner (~/.bashrc, _private, *.py), and a Python name (__init__.py).
         for _ in range(2):  # Two times for ***both***.
-            cleaned = re.sub(r'(?<!\w)(?!__[a-z][a-z0-9_]*__(?!\w))(\*\*|~~|__|\*|_)(?=[^\s*_~])(.*?)(?<=[^\s])\1(?!\w)',
+            cleaned = re.sub(r'(?<!\w)(?!__[a-z][a-z0-9_]*__(?!\w))(\*\*|~~|__|\*|_)(?=[^\s*_~])((?:(?!(?<!\w)\1).)*?)(?<=\S)\1(?!\w)',
                              r'\2', cleaned)
         cleaned = ' '.join(cleaned.split())
         if cleaned:

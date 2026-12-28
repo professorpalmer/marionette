@@ -160,12 +160,12 @@ def list_workspaces(repo: str) -> list[dict]:
 
 def _origin_branch_names(repo: str) -> set[str]:
     """Short names of origin/* heads (empty when origin is missing or unread)."""
-    rc, out, _ = _git(repo, "branch", "-r", "--format=%(refname:short)")
+    rc, out, _ = _git(repo, "branch", "-r", "--format=%(refname:lstrip=2)%09.")
     if rc != 0:
         return set()
     names: set[str] = set()
-    for line in out.splitlines():
-        name = line.strip()
+    for line in out.split("\n"):
+        name = line.partition("\t")[0]
         if not name.startswith("origin/"):
             continue
         short = name[len("origin/"):]

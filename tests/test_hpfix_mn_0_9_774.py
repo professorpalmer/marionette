@@ -42,13 +42,14 @@ def test_a_python_name_keeps_its_marks_in_a_title():
 
     assert derive_title("Fix __init__.py import") == "Fix __init__.py import"
     assert derive_title("Fix the **bold** and _soft_ parts") == "Fix the bold and soft parts"
+    assert derive_title("Use _private and _other_ vars") == "Use _private and other vars"
     for text in ("Edit ~/.bashrc please", "Fix _private_helper now", "List *.py and *.md files"):
         assert derive_title(text) == text
 
 
 def test_a_branch_name_can_hold_a_line_separator(tmp_path):
     from harness.git_workspace import workspace_branches
-    from harness.workspaces import list_workspaces
+    from harness.workspaces import _origin_branch_names, list_workspaces
 
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
@@ -58,6 +59,8 @@ def test_a_branch_name_can_hold_a_line_separator(tmp_path):
         pytest.skip("this file system refuses the name")
     assert [b["name"] for b in workspace_branches(str(tmp_path), str(tmp_path))["branches"]] == names
     assert sorted(w["name"] for w in list_workspaces(str(tmp_path))) == names
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/dest\u00a0", "HEAD"], check=True)
+    assert _origin_branch_names(str(tmp_path)) == {"dest\u00a0"}
 
 
 def test_an_edit_goal_is_no_review():
@@ -75,6 +78,7 @@ def test_a_title_ends_after_a_closing_quote():
 
     assert task_title('Rename the "main." Then update docs') == 'Rename the "main."'
     assert task_title("Fix it ... Then more") == "Fix it"
+    assert task_title("Fix the parser of the\n\u00e9cran view. Then more") == "Fix the parser of the \u00e9cran view"
 
 
 def test_nothings_wrong_is_no_correction():
