@@ -183,7 +183,8 @@ def task_title(goal):
     if not isinstance(goal, str):
         return ''
     title = ' '.join((goal[:2000].strip().splitlines() or [''])[0].split())
-    title = re.split(r'(?<=\w{2}[.!?])\s', title, maxsplit=1)[0].rstrip('.')
+    # "e.g. x", "i.e. x" and the number of a list ("1. Fix it") end no sentence.
+    title = re.split(r'(?i)(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!^\d\.)\s', title, maxsplit=1)[0].rstrip('.')
     return title if len(title) <= 120 else title[:119].rstrip() + '\u2026'
 
 

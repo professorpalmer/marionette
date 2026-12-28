@@ -135,6 +135,22 @@ def test_the_shared_words_name_the_wave():
     assert shared_title(["Dugout UI redesign, slice SHOP. x", "Dugout UI redesign, slice DRAFT. y"]) == "Dugout UI redesign"
     assert shared_title(["Fix a", "Write b"]) == ""
     assert shared_title(["One task only"]) == ""
+    assert shared_title(["Update v1.2 docs for SHOP", "Update v1.2 docs for DRAFT"]) == "Update v1.2 docs for"
+
+
+def test_the_title_of_a_task_is_its_first_sentence():
+    from harness.local_job_metadata import task_title
+
+    assert task_title("Fix step 2. Then write the tests") == "Fix step 2"
+    assert task_title("Add plan B. Then more") == "Add plan B"
+    assert task_title("Use a queue, e.g. a list, for it. Then more") == "Use a queue, e.g. a list, for it"
+    assert task_title("1. Fix the parser. 2. Test it") == "1. Fix the parser"
+
+
+def test_the_command_line_gets_a_mode_that_it_knows():
+    from harness.send_loop_dispatch import _cli_mode
+
+    assert [_cli_mode(m) for m in ("implement", "analysis", "review")] == ["implement", "analyze", "analyze"]
 
 
 

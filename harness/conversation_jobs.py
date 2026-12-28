@@ -1907,6 +1907,7 @@ class ConversationJobsMixin:
                         not degraded
                         and not failed
                         and not analysis_ok
+                        and not held_for_review
                         and not (applied_files or [])
                     ):
                         # Empty-diff "success" with no substantive summary is

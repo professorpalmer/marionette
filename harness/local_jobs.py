@@ -118,12 +118,12 @@ def shared_title(goals: list) -> str:
         if len(set(column)) > 1 or len(words) == 12:
             break
         words.append(column[0])
-    title = " ".join(words)
-    # A clause that is cut in the middle ends at its last full part.
-    cut = max(title.rfind(mark) for mark in (",", ".", ":", ";"))
-    if cut > 0:
-        title = title[:cut]
-    return title if len(title.split()) >= 2 else ""
+    # A clause that is cut in the middle ends at its last full part. A mark in a
+    # word ("v1.2", "local_jobs.py") ends nothing.
+    ends = [index for index, word in enumerate(words) if word.endswith((",", ".", ":", ";"))]
+    if ends:
+        words = words[:ends[-1] + 1]
+    return " ".join(words).rstrip(",.:;") if len(words) >= 2 else ""
 
 
 def aggregate_parallel_wave_status(statuses: list) -> str:

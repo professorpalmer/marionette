@@ -5,6 +5,9 @@ import { localKey, nativeActiveStatuses } from './localJobMetadata';
 /** The workers of one `run_parallel` call: one row in the tracker, the workers inside. */
 export type WorkerWave = { key: string; title: string; wave?: Job; workers: Job[]; active: boolean };
 
+/** A worker that runs. A finished one keeps its last state until its result is read. */
+const live = (job: Job) => job.read_status !== 'unavailable' && nativeActiveStatuses.includes(job.status);
+
 /** The waves of `jobs` with two workers or more. `rows` are all native rows, the wave rows included. */
 export function workerWaves(jobs: Job[], rows: Job[]): WorkerWave[] {
   const parents = new Map(rows.filter(isWaveCoordinator).map(row => [row.metadata_key ?? '', row]));
@@ -14,7 +17,7 @@ export function workerWaves(jobs: Job[], rows: Job[]): WorkerWave[] {
     const key = localKey(job.parent_ref);
     const wave = waves.get(key) ?? { key, title: '', wave: parents.get(key), workers: [], active: false };
     wave.workers.push(job);
-    wave.active ||= nativeActiveStatuses.includes(job.status);
+    wave.active ||= live(job);
     waves.set(key, wave);
   }
   const groups = [...waves.values()].filter(wave => wave.workers.length > 1);
@@ -25,12 +28,8 @@ export function workerWaves(jobs: Job[], rows: Job[]): WorkerWave[] {
   return groups;
 }
 
-/**
- * "3 running", "16 done", "2 failed, 14 done". `live` is the rule of the list
- * for a worker that runs: a finished worker keeps its last state until its
- * result is read, and it is not a running one then.
- */
-export function waveOutcome(workers: Job[], live: (job: Job) => boolean): string {
+/** "3 running", "16 done", "2 failed, 14 done". */
+export function waveOutcome(workers: Job[]): string {
   const running = workers.filter(live).length;
   const ended = workers.filter(job => !live(job) && !nativeActiveStatuses.includes(job.status)).map(job => job.status);
   const stopped = ended.filter(status => status === 'cancelled').length;

@@ -37,6 +37,11 @@ DISPATCH_ACTION_KINDS: frozenset[str] = frozenset({
 })
 
 
+def _cli_mode(mode: str) -> str:
+    """The word of the Puppetmaster command line for a worker mode."""
+    return "implement" if mode == "implement" else "analyze"
+
+
 def _strict_agentic_dispatch(act) -> tuple[object, bool, str]:
     """Resolve an explicit vendor program pin or a direct provider pin without fallback."""
 
@@ -1711,7 +1716,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         try:
             import json
-            cmd = _puppetmaster_cmd(adapter, act.goal, '--cwd', effective_repo, '--mode', 'implement', '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
+            cmd = _puppetmaster_cmd(adapter, act.goal, '--cwd', effective_repo, '--mode', _cli_mode(_requested_mode), '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
             p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=effective_repo, encoding='utf-8', errors='replace')
             try:
                 from harness.worktrees import bind_worktree_subprocess
@@ -2002,7 +2007,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 except Exception as e:
                     yield _result({'id': sub_aid, 'error': f'Failed to create temp state-dir: {e}'})
                     continue
-                cmd = _puppetmaster_cmd('--state-dir', state_dir, adapter, sub_goal, '--cwd', effective_repo, '--mode', mode, '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
+                cmd = _puppetmaster_cmd('--state-dir', state_dir, adapter, sub_goal, '--cwd', effective_repo, '--mode', _cli_mode(mode), '--allow-dirty', '--allow-non-worktree', *session._job_dispatch_label_args())
                 try:
                     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=effective_repo, encoding='utf-8', errors='replace')
                     try:

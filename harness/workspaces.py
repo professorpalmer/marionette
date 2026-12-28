@@ -131,6 +131,8 @@ def list_workspaces(repo: str) -> list[dict]:
             continue
         parts = line.split("\t")
         name = parts[0].strip()
+        if " " in name:
+            continue  # "(HEAD detached at 1a2b3c)" is no branch, and no name of one has a space.
         active = len(parts) > 1 and parts[1].strip() == "*"
         if not active and name.startswith(("pmedit-", "pmworker-")):
             continue  # The scratch branch of a worker. The tracker shows the worker.

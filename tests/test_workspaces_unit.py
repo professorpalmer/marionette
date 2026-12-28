@@ -349,3 +349,9 @@ def test_list_workspaces_hides_gone_upstream_absorb_and_dest(tmp_path):
     assert "dest" not in names
     assert "absorb/marionette-223-scope-labels" not in names
     assert "feat/pm-pin-1.22.37" not in names
+
+
+def test_a_detached_checkout_shows_only_real_branches(tmp_path):
+    repo = _init_repo(tmp_path)
+    _git(repo, "checkout", "-q", "--detach")
+    assert [(row["name"], row["active"]) for row in list_workspaces(str(repo))] == [("main", False)]
