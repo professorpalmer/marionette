@@ -537,3 +537,16 @@ def test_add_worktree_returns_created_tree_when_cleanup_fails(monkeypatch, caplo
         assert "cleanup" in records[0].getMessage().lower()
     finally:
         shutil.rmtree(os.path.dirname(repo), ignore_errors=True)
+
+
+def test_the_cleanup_keeps_a_worktree_that_git_makes_now(monkeypatch, tmp_path):
+    from harness import worktrees as wt
+
+    removed = []
+    monkeypatch.setattr(wt, "remove_worktree", lambda repo, path, force=False: removed.append(path))
+    folder = tmp_path / ".pmharness-worktrees"
+    # `git worktree list` shows this before the branch and the commit are there.
+    half = {"path": str(folder / "pmworker-1"), "head": "0" * 40, "branch": "", "locked": False}
+    done = {**half, "path": str(folder / "pmworker-2"), "head": "a" * 40}
+    assert wt._remove_automatic_worktree(str(tmp_path / "repo"), half)
+    assert wt._remove_automatic_worktree(str(tmp_path / "repo"), done) == "" and removed == [done["path"]]
