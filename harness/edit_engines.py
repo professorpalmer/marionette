@@ -1222,6 +1222,7 @@ def run_cursor_edit(
         ) as wt_path:
             patch_base = worktree_patch_base(wt_path)
             from pmharness.bridge import (
+                require_whole,
                 _analysis_instruction,
                 _analyze_max_turns,
                 worker_token_budget,
@@ -1275,6 +1276,7 @@ def run_cursor_edit(
                     worker_mode="inline",
                     label=job_label_for_session(session_id, dispatch_id=job_id),
                 )
+                require_whole(result)
             finally:
                 _cleanup_store_dir(tmp, cleanup_errors)
 
@@ -1431,6 +1433,7 @@ def run_agentic_edit(
             patch_base = worktree_patch_base(wt_path)
             worktree_entered = True
             from pmharness.bridge import (
+                require_whole,
                 _analysis_capability_payload,
                 _analysis_instruction,
                 _analyze_max_turns,
@@ -1547,6 +1550,7 @@ def run_agentic_edit(
                         worker_mode="inline",
                         label=job_label_for_session(session_id, dispatch_id=job_id),
                     )
+                    require_whole(result)
                     pm_job_id = str(getattr(getattr(result, "job", None), "id", "") or "")
                     mapped_events = agentic_events_from_store(store, pm_job_id)
                     try:

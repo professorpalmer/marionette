@@ -119,3 +119,12 @@ def test_the_same_skill_again_keeps_its_version(tmp_path):
         return store.list("active")[0].version
 
     assert [add("one"), add("two"), add("two"), add("three")] == [1, 2, 2, 3]
+
+
+def test_a_swarm_with_a_failed_worker_is_not_whole():
+    from pmharness.bridge import require_whole
+
+    require_whole(SimpleNamespace(unfinished_tasks=[]))
+    require_whole(SimpleNamespace())  # Puppetmaster before 1.60.
+    with pytest.raises(RuntimeError, match="incomplete tasks: explore t1 failed"):
+        require_whole(SimpleNamespace(unfinished_tasks=["explore t1 failed (no key)"]))

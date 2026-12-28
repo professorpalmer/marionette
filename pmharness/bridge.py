@@ -1545,6 +1545,7 @@ def _execute_prewalk(
         session_id=session_id or None,
         on_job_created=on_job_created,
     )
+    require_whole(result)
     artifacts = list(result.artifacts)
     compact = _hoist_auth_risks([_compact_artifact(a) for a in artifacts])
     compact = _promote_degraded_prose(compact)
@@ -1581,11 +1582,21 @@ def _enrich_bridge_dispatch_error(exc: BaseException, store: Any) -> None:
         return
 
 
+def require_whole(result: Any) -> None:
+    """Raise when a worker of ``result`` failed or was stopped.
+
+    Since 1.60, Puppetmaster gives such a job as complete or cancelled and names
+    the workers in ``unfinished_tasks``. Before, it raised this error itself.
+    """
+    missing = getattr(result, "unfinished_tasks", None)
+    if isinstance(missing, list) and missing:
+        raise RuntimeError(f"swarm exited with incomplete tasks: {'; '.join(map(str, missing))}")
+
+
 def _finished_part(store: Any, job_id: str) -> Any:
     """The result of a swarm whose other workers failed or were stopped, or None.
 
-    Puppetmaster ends the job with an error for one worker that it cannot
-    repair. The findings of the workers that finished are in the store.
+    The findings of the workers that finished are in the store.
     """
     if not job_id:
         return None
@@ -2039,6 +2050,7 @@ def execute_intent(
                 on_job_created=publish_job,
             )
 
+        require_whole(result)
         return _swarm_bridge_result(result, adapter)
     except SystemExit as exc:
         # Inline workers share this process. crash_after_claim and similar
