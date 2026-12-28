@@ -141,7 +141,7 @@ export default function CompactSwarmDashboard({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [instructionKey, setInstructionKey] = useState<string | null>(null);
   const selected = workers.find(worker => worker.key === selectedKey) ?? workers[0] ?? null;
-  const finished = workers.filter(worker => /^(complete|completed|done|partial|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
+  const finished = workers.filter(worker => /^(complete|completed|done|partial|skipped|failed|cancelled|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status)).length;
   const active = workers.filter(worker => nativeActiveStatuses.includes(worker.status)).length;
   const failed = workers.filter(worker => /^(partial|failed|stalled|timeout|timed_out|interrupted|truncated)$/i.test(worker.status) || worker.quality === 'degraded').length;
   const allWorkersKnown = workerCoverage === 'complete' && (!expert || expert.coverage.tasks === 'complete')

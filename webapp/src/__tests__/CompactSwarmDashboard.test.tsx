@@ -170,3 +170,10 @@ it('cuts the name of a worker between characters', () => {
   const name = rosterWorkerName('task-01', 'agentic', 'a'.repeat(159) + '\u{1F600}'.repeat(3));
   expect(name).toBe('01 ' + 'a'.repeat(159) + '\u{1F600}');
 });
+
+it('counts a worker that a Stop skipped as finished, with no fault', () => {
+  render(<CompactSwarmDashboard title="Stopped" lifecycle="cancelled" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'skipped' }]} />);
+  expect(screen.getByText('1/1')).toBeVisible();
+  expect(screen.queryByText(/with issues/)).toBeNull();
+});
