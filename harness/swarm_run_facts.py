@@ -208,7 +208,9 @@ def _is_file_path(path: str) -> bool:
     if not candidate:
         return False
     if "/" in candidate or "\\" in candidate:
-        return True
+        # 3/4.5 and v1/v2.0 are numbers: a name has a word before the dot or a letter after it.
+        stem, dot, ext = re.split(r"[/\\]", candidate)[-1].rpartition(".")
+        return not dot or ext[:1].isalpha() or bool(re.search(r"[A-Za-z]{2}", stem))
     if "." not in candidate:
         return False
     ext = candidate.rsplit(".", 1)[-1].casefold()

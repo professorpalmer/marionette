@@ -20,8 +20,9 @@ def text(value, limit=512):
         words = value[:limit].rsplit(None, 1)
         if len(words) < 2:
             return redact_secret_text(value)[:limit]
-        return redact_secret_text(words[0])
-    return redact_secret_text(value[:limit])
+        value = words[0]
+    # The mask can be longer than what it hides.
+    return redact_secret_text(value[:limit])[:limit]
 
 
 def number(value):

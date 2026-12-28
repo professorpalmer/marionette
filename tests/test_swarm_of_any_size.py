@@ -180,6 +180,8 @@ def test_a_short_finding_with_a_file_for_evidence_is_a_finding():
     ("node_modules/.bin/x", ""),
     ("src/v1.2/run then src/a.py:5", "src/a.py:5"),
     ("a.py:3/4", "a.py:3"),
+    ("a ratio of 3/4.5 in src/a.py:7", "src/a.py:7"),
+    ("from v1/v2.0 to man/ls.1", "man/ls.1"),
     ("...a.py", "a.py"),
     ("datetime.utcnow", ""),
 ])
@@ -195,6 +197,7 @@ def test_a_cut_does_not_show_half_a_key():
     key = "ghp_" + "a1B2" * 9
     assert text(f"key {key} end", 14) == "key"
     assert key[:6] not in text(key, 14)
+    assert text("TOKEN=x", 10) == "TOKEN=REDA"
     assert text("one two three", 7) == "one two" and text("aaa bbb ccc", 8).split() == ["aaa", "bbb"]
     assert text("abcdef", 3) == "abc"
 
