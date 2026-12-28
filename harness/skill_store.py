@@ -409,7 +409,7 @@ class SkillStore:
             if existing:
                 self._versions_dir(skill.slug)
                 try:
-                    prior = _parse(existing.read_text(encoding="utf-8", errors="replace"))
+                    prior = _read_skill(existing)
                     saved = _parse(skill.to_markdown())
                     body_changed = (
                         prior.body != saved.body

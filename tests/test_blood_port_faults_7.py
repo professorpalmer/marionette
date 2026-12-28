@@ -53,6 +53,38 @@ def test_a_limit_of_autopilot_keeps_the_result_of_the_last_step(session, count):
     assert session.pilot.n == 1 and session._auto_limit == ""
 
 
+@pytest.mark.parametrize("stop, why", [(False, "Autopilot stopped: time limit"), (True, "cancelled by the user (Stop)")])
+def test_a_call_that_a_limit_or_a_stop_leaves_out_names_the_cause(session, monkeypatch, stop, why):  # noqa: F811
+    from harness.conversation import ConvEvent
+
+    call = {"id": "t1", "type": "function", "function": {"name": "run_command", "arguments": "{}"}}
+
+    def send(*_a, **_k):
+        session._history.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        if stop:
+            session._cancel.set()
+        yield ConvEvent("action_start", {"id": "a1", "kind": "run_command"})
+        raise AssertionError("the step went on")
+
+    monkeypatch.setattr(session, "send", send)
+    budget = AutoBudget()
+    budget.check = lambda: None if stop else ("time limit" if session._history[-1].get("tool_calls") else None)
+    list(session.run_auto("find the room", budget))
+    assert session._history[-1]["tool_call_id"] == "t1" and why in session._history[-1]["content"]
+
+
+def test_an_edit_of_a_skill_with_an_unknown_state_keeps_the_old_version(tmp_path):
+    from harness.skill_store import Skill
+
+    store = SkillStore(tmp_path / "skills")
+    path = store.save(Skill(name="Rooms", description="d", body="one", state="active"))
+    path.write_text(path.read_text(encoding="utf-8").replace("state: active", "state: live"), encoding="utf-8")
+    skill = store.get("rooms")
+    skill.body = "two"
+    store.save(skill)
+    assert store.list_versions("rooms") == [1] and store.get("rooms").version == 2
+
+
 @posix
 def test_a_hint_does_not_repeat_a_key(session):  # noqa: F811
     text = f"fatal: a branch named '{KEY}' already exists"

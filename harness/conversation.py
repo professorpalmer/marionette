@@ -5330,6 +5330,9 @@ class ConversationalSession(
             tripped = self._auto_limit or tripped
             self._auto_limit = ""
             if tripped:
+                # A limit can also come before a call starts. Then the step ends here.
+                self._sanitize_tool_pairs(
+                    reason="cancelled by the user (Stop)" if tripped == "cancelled" else f"Autopilot stopped: {tripped}")
                 yield from self._auto_halt_close(objective, budget, tripped)
                 return
 
