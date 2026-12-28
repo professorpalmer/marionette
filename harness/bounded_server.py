@@ -48,7 +48,11 @@ class BoundedServer(ThreadingHTTPServer):
     def process_request(self, request, client_address):
         # In the accept loop: at the ceiling, new connections stay in the queue.
         self._places.acquire()
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._places.release()  # No thread started, so none gives the place back.
+            raise
 
     def process_request_thread(self, request, client_address):
         try:
