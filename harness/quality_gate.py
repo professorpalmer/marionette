@@ -10,6 +10,7 @@ omits mtime by design).
 
 import hashlib
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field, replace
@@ -25,12 +26,12 @@ def _parse_cmds(raw: Any) -> List[str]:
     if raw is None:
         return []
     if isinstance(raw, (list, tuple)):
-        return [str(c).strip() for c in raw if str(c).strip()]
+        return [str(c).strip() for c in raw if c is not None and str(c).strip()]
     text = str(raw or "").strip()
     if not text:
         return []
     # Allow newline or ";;;" separators (semicolon alone is common in shells).
-    parts = [part for line in text.splitlines() for part in line.split(";;;")]
+    parts = re.split(r"\r?\n|;;;", text)
     return [p.strip() for p in parts if p.strip()]
 
 

@@ -83,7 +83,8 @@ def test_a_space_after_the_state_folder_makes_no_second_folder(state, monkeypatc
     monkeypatch.setenv("HARNESS_STATE_DIR", f"{state} ")
     keys._write_keys({"openrouter": KEY})
     assert (state / "keys.json").exists()
-    assert not os.path.exists(f"{state} ")
+    # Windows takes the space off by itself, so count the folders.
+    assert [name for name in os.listdir(state.parent) if name.startswith(state.name)] == [state.name]
 
 
 # -- encrypted sessions -----------------------------------------------------
@@ -287,15 +288,16 @@ def test_the_model_of_a_claude_worker_has_one_prefix():
 # -- found by the audit of these fixes ----------------------------------------
 
 
-def test_a_check_that_leaves_a_program_behind_keeps_its_result(tmp_path):
+@pytest.mark.parametrize("exit_code,look,limit", [(0, 0.5, 30), (3, 0.5, 30), (0, 60, 5)])
+def test_a_check_that_leaves_a_program_behind_keeps_its_result(tmp_path, monkeypatch, exit_code, look, limit):
+    monkeypatch.setattr("harness.project_command._LOOK_SECONDS", look)
     code = ("import subprocess, sys; print('checked', flush=True); "
-            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], start_new_session=True); "
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True); "
             "sys.exit(int(sys.argv[1]))")
-    for exit_code in (0, 3):
-        begin = time.monotonic()
-        out = run_project_command([sys.executable, "-c", code, str(exit_code)], shell=False, cwd=str(tmp_path), timeout=30)
-        assert (out[0], out[1].split(), out[2]) == (exit_code, ["checked"], "ok")
-        assert time.monotonic() - begin < 7
+    begin = time.monotonic()
+    out = run_project_command([sys.executable, "-c", code, str(exit_code)], shell=False, cwd=str(tmp_path), timeout=limit)
+    assert (out[0], out[1].split(), out[2]) == (exit_code, ["checked"], "ok")
+    assert time.monotonic() - begin < 18
 
 
 def test_encrypted_text_stays_when_its_key_file_is_gone(sealed, monkeypatch):  # noqa: F811
@@ -310,6 +312,7 @@ def test_encrypted_text_stays_when_its_key_file_is_gone(sealed, monkeypatch):  #
 
 @pytest.mark.parametrize("line,found", [
     ("check: lint", "check"), ("check::", "check"), ("lint check:", "check"), ("check := 1", None), ("check ::= 1", None),
+    ("check: X := 1", None), ("check: export X = 1", None), ("check: ; X=1 pytest", "check"),
     ("all:\n\tcheck: x", None), ("check = a:b", None),
 ])
 def test_a_makefile_target_is_a_rule(tmp_path, line, found):
@@ -321,6 +324,7 @@ def test_a_makefile_target_is_a_rule(tmp_path, line, found):
 def test_gate_commands_split_at_both_signs():
     from harness.quality_gate import _parse_cmds
     assert _parse_cmds("echo a;;;echo b\necho c; echo d") == ["echo a", "echo b", "echo c; echo d"]
+    assert _parse_cmds([None, "make test", " "]) == ["make test"]
 
 
 def test_an_inspect_run_does_not_use_the_real_list_of_disconnects(state, monkeypatch):
@@ -350,3 +354,15 @@ def test_a_wrong_claude_name_gets_no_registry_row(monkeypatch, tmp_path):
     path.write_text(json.dumps({"version": 1, "models": []}), encoding="utf-8")
     assert not ensure_claude_worker_row("claude-opus-4-foo")
     assert ensure_claude_worker_row("claude-sonnet-4-20250514")
+
+
+def test_a_finding_about_an_auth_failure_is_no_dead_key():
+    from pmharness.bridge import _is_auth_failure_tag
+    assert not _is_auth_failure_tag(None, "Auth failure path leaks a token")
+    assert _is_auth_failure_tag(None, "AUTH FAILURE: provider 'zai' rejected the API key")
+
+
+def test_a_stream_that_timed_out_says_continue(tmp_path):
+    session, _svc = _session(tmp_path)
+    text = session._humanize_pilot_error("OpenCode Go Responses stream timed out (last event: response.created)")
+    assert "timed out waiting for a stream finish (last event: response.created). Press Continue" in text

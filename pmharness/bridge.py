@@ -1178,10 +1178,8 @@ def _is_auth_failure_tag(failure: object, headline: object = "") -> bool:
         code = low.rsplit(":", 1)[-1]
         if code in ("401", "403"):
             return True
-    head = str(headline or "")
-    if "AUTH FAILURE" in head.upper():
-        return True
-    return False
+    # A finding can be about an auth failure, so only the note itself counts.
+    return str(headline or "").lstrip().startswith("AUTH FAILURE")
 
 
 def _provider_http_reject_note(compact: list) -> str:

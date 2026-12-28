@@ -82,13 +82,13 @@ def _has_package_json_script(repo: str, *scripts: str) -> bool:
 def _makefile_has_target(repo: str, *targets: str) -> str | None:
     """Return the first present Makefile target name (as a make invocation
     fragment), else None. Only inspects line-leading `target:` declarations: a
-    recipe line starts with a tab, and `name := value` sets a variable."""
+    recipe line starts with a tab, and `name := value` or `name: X = value` sets a variable."""
     raw = _read(repo, "Makefile") or _read(repo, "makefile")
     if not raw:
         return None
     present = set()
     for line in raw.splitlines():
-        rule = re.match(r"([\w./ -]+?)\s*:(?!:{0,2}=)", line)
+        rule = re.match(r"([\w./ -]+?)\s*:(?![^;#]*=)", line)
         if rule:
             present.update(rule.group(1).split())
     for t in targets:

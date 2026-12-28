@@ -11,8 +11,9 @@ from .child_env import model_child_env
 from .secret_vault import mask_secret_values
 
 
-# How often the wait looks whether the command itself ended.
-_LOOK_SECONDS = 1.0
+# How often the wait looks whether the command itself ended. A helper that it
+# left gets the same time to write its last output.
+_LOOK_SECONDS = 0.5
 
 
 def _has_exited(proc) -> bool:
@@ -21,7 +22,7 @@ def _has_exited(proc) -> bool:
     On POSIX the process stays unreaped, because its process group is ended next
     and a reaped id can belong to a new process.
     """
-    if os.name != "posix":
+    if os.name != "posix" or proc.returncode is not None:
         return proc.poll() is not None
     try:
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)],
@@ -61,18 +62,18 @@ def run_project_command(
             except subprocess.TimeoutExpired:
                 stopped = cancel_event is not None and cancel_event.is_set()
                 now = time.monotonic()
-                ended = False
-                if not stopped and now >= look:
+                late, ended = now >= deadline, False
+                if not stopped and (late or now >= look):
                     before, exited, look = exited, _has_exited(proc), now + _LOOK_SECONDS
-                    ended = before and exited  # Its helpers get one more look to write their last output.
-                if not stopped and not ended and now < deadline:
+                    ended = exited and (before or late)
+                if not (stopped or ended or late):
                     continue
             command_policy.kill_process_group(proc)
             try:
                 output, _ = proc.communicate(timeout=0.5 if ended else 2)
-            except subprocess.TimeoutExpired as late:
+            except subprocess.TimeoutExpired as cut_off:
                 # A program outside the group holds the output open.
-                output = late.output or ""
+                output = cut_off.output or ""
                 if isinstance(output, bytes):
                     output = output.decode("utf-8", errors="replace")
             if ended:
