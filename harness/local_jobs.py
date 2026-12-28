@@ -2536,11 +2536,11 @@ class LocalJobsMixin:
                 is_command_job
                 and isinstance(job.get("launch_checkpoint"), dict)
             )
+            if already_terminal:
+                return False  # No mark: a held patch of a finished job stays usable.
             ev = self._local_job_cancels.get(job_id)
             if ev is not None:
                 ev.set()
-            if already_terminal:
-                return False
             if is_command_batch:
                 # Aggregate cancel is handled below without wiping siblings.
                 pass

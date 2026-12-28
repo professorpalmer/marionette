@@ -268,6 +268,8 @@ describe("exploring headline / live line / exploration summary", () => {
     expect(activityHeadline([step("read_file"), step("run_command")], true)).toBe("Running 1 command, explored 1 file");
     expect(activityHeadline([step("run_command"), step("read_file")], true)).toBe("Ran 1 command, exploring 1 file");
     expect(activityHeadline([], false)).toBe("Explored");
+    expect(activityHeadline([step("search_wiki")], false)).not.toContain("search");
+    expect(activityHeadline([step("delete_file")], false)).toBe("Edited 1 file");
     // A call that a guard refused did not run.
     const refused = { ...step("edit_file", "b.md"), skipped: true };
     expect(activityHeadline([step("edit_file", "a.md"), refused, refused], false)).toBe("Edited 1 file, skipped 2 steps");

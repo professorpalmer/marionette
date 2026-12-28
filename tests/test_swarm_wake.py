@@ -129,6 +129,13 @@ def test_the_tracker_gets_names():
     assert title("local-wave-1", "parallel_wave") == "Dugout redesign"
 
 
+def test_a_stop_of_a_finished_worker_marks_nothing():
+    s = _session()
+    s._register_local_job("done1", "edit", role="implement", cwd="")
+    s._finish_local_job("done1", ok=True, summary="done")
+    assert s.cancel_local_job("done1") is False and not s._local_job_cancelled("done1")
+
+
 def test_the_shared_words_name_the_wave():
     from harness.local_jobs import shared_title
 
@@ -144,7 +151,8 @@ def test_the_title_of_a_task_is_its_first_sentence():
     assert task_title("Fix step 2. Then write the tests") == "Fix step 2"
     assert task_title("Add plan B. Then more") == "Add plan B"
     assert task_title("Use a queue, e.g. a list, for it. Then more") == "Use a queue, e.g. a list, for it"
-    assert task_title("1. Fix the parser. 2. Test it") == "1. Fix the parser"
+    assert task_title("1. Fix the parser. 2. Test it") == "Fix the parser"
+    assert task_title("10. Fix the parser") == "Fix the parser" and task_title("3.") == "3"
 
 
 def test_the_command_line_gets_a_mode_that_it_knows():

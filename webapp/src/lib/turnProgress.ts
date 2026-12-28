@@ -319,12 +319,15 @@ export function explorationBucket(kind: string): ExplorationBucket {
     || k === "hash_edit"
     || k === "apply_hashline"
     || k === "delete"
+    || k === "delete_file"
+    || k === "create_file"
     || k === "move"
     || k.startsWith("write_")
     || k.startsWith("edit_")
   ) {
     return "edits";
   }
+  if (k.includes("wiki")) return "wiki";
   if (
     k === "grep"
     || k === "search"
@@ -348,7 +351,6 @@ export function explorationBucket(kind: string): ExplorationBucket {
   ) {
     return "commands";
   }
-  if (k.includes("wiki")) return "wiki";
   if (k.includes("fetch") || k === "web_fetch") return "fetches";
   return "other";
 }

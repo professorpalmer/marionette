@@ -58,6 +58,12 @@ for (const mode of ['browser', 'native']) describe(mode, () => {
       }
     }
   });
+  it('a wake names its chat', async () => {
+    setup();
+    await new Promise<void>((resolve, reject) => api.resume(() => {}, resolve, reject, 'chat b'));
+    const query = new URL(streams.at(-1) || '', 'http://local').searchParams;
+    expect([query.get('resume'), query.get('session_id')]).toEqual(['true', 'chat b']);
+  });
   it.each(['chat', 'auto'])('%s stashes a large original even when delivery is short', async kind => {
     setup();
     const input = { ...submission, original_text: '  literal @terminal:zsh:1\n'.repeat(600) };

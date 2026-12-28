@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 type Frame = { kind: string; cursor: number; generation?: number };
 
 /** The view of a chat whose own stream ended its turn (generation 1, cursor 7). */
-function settledView(opts: { ringCursor: number; ringGeneration?: number; settled?: boolean; transcriptRing?: { generation: number; cursor: number } }) {
+function settledView(opts: { ringCursor: number; ringGeneration?: number; settled?: boolean; cursor?: number; transcriptRing?: { generation: number; cursor: number } }) {
   const applied: string[] = [];
   const turnSettledRef = { current: opts.settled ?? true };
   const opened = vi.fn();
@@ -20,7 +20,7 @@ function settledView(opts: { ringCursor: number; ringGeneration?: number; settle
     cachedSessionIdRef: { current: "sess" },
     localStreamActiveRef: { current: false },
     userStoppedRef: { current: false },
-    lastAppliedCursorRef: { current: 0 },
+    lastAppliedCursorRef: { current: opts.cursor ?? 0 },
     lastAppliedRingCursorRef: { current: opts.ringCursor },
     ringGenerationRef: { current: opts.ringGeneration },
     detachedBusyRef: { current: false },
@@ -57,6 +57,25 @@ const TURN: Frame[] = [
   { kind: "assistant_done", cursor: 7, generation: 1 },
   { kind: "done", cursor: 8, generation: 1 },
 ];
+
+describe("a ring that the server lost", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("gives the next ring its own cursor and shows the old one no second time", async () => {
+    vi.spyOn(api, "sessionTranscript").mockRejectedValue(new Error("none") as never);
+    const frame = (id: number, generation: number, cursor: number, kind: string) =>
+      ({ id, kind: "stream", data: { kind, cursor, generation, data: {} }, session_id: "sess" });
+    vi.spyOn(api, "readEventsSince").mockResolvedValue({
+      ok: true, session_id: "sess", cursor: 5, events: [
+        { id: 1, kind: "ring_miss", data: { ok: false, code: "ring_miss", missed: true, available: false, generation: 0 }, session_id: "sess" },
+        frame(2, 1, 6, "action_result"), frame(3, 2, 1, "message_delta"), frame(4, 2, 2, "message_delta"),
+      ],
+    } as never);
+    const view = settledView({ ringCursor: 7, ringGeneration: 1, settled: false, cursor: 1 });
+    await view.pullChatEvents();
+    expect(view.applied).toEqual(["message_delta", "message_delta"]);
+  });
+});
 
 describe("the end of a turn that the chat stream already showed", () => {
   afterEach(() => { vi.restoreAllMocks(); });

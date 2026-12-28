@@ -988,7 +988,7 @@ def test_a_wish_after_praise_is_a_correction():
     from harness.send_loop import SendLoopMixin
 
     me = SimpleNamespace(_total_tool_calls=1)
-    for wish in ("no errors, changes to the title please", "no bugs and fixes for b.py next"):
+    for wish in ("no errors, changes to the title please", "no errors or changes to the title please", "no bugs and fixes for b.py next"):
         assert SendLoopMixin._is_correction(me, wish), wish
     for praise in ("no errors, bugs, changes needed", "no errors, bugs", "No errors, bugs and failures. Thanks"):
         assert not SendLoopMixin._is_correction(me, praise), praise

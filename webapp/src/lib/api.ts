@@ -2240,7 +2240,7 @@ export const api = {
   // user message). Fired when a background swarm finishes so the pilot assesses
   // the result and continues on its own -- even without autopilot.
   resume: (onEvent: (e: StreamEvent) => void, onDone?: () => void, onError?: (e: any) => void, session?: string | null) =>
-    stream("/api/chat?resume=true", onEvent, onDone, onError, session),
+    stream(`/api/chat?resume=true${session ? `&session_id=${encodeURIComponent(session)}` : ""}`, onEvent, onDone, onError, session),
   /** Mid-turn SSE reattach: replay retained frames since ``since`` cursor. */
   chatEvents: (opts?: { session?: string; since?: number; generation?: number }) =>
     getJSON<ChatEventReplay>(chatEventsPath(opts || {})),

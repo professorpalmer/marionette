@@ -296,7 +296,7 @@ export function foldSwarmSteps(items: readonly ActivityItem[]): { kind: string; 
   for (const it of items) {
     if (it.kind !== "swarm_pending") continue;
     const ids = [...(it.job_ids || []), ...(it.terminal_job_ids || [])];
-    const running = swarmPendingStatusOf(it) === "running";
+    const running = ["running", "waiting"].includes(swarmPendingStatusOf(it));
     // One job of the pill can have its result while another one has none.
     const open = ids.some((id) => !seen.has(id) && !id.startsWith("local-swarm-"));
     if (counted(ids) && !open) continue;

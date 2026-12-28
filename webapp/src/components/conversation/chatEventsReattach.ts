@@ -202,6 +202,8 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
   let sawRunnerBusyThisStream = false;
   // The ring generation whose turn end this subscription already saw.
   let endedGeneration: number | undefined;
+  // The generation of the ring cursor when the server lost that ring.
+  let missedGeneration: number | undefined;
   // The session event store appends a `runners` event only when session state
   // changes, so a finished turn yields ONE idle event. The idle confirmations
   // below need a second sighting; take it by sampling session state directly
@@ -487,6 +489,8 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
     // A cursor counts inside one generation only.
     if (ringGenerationRef.current != null && ringGenerationRef.current !== prevGen) {
       lastAppliedRingCursorRef.current = 0;
+    } else if (ringGenerationRef.current == null) {
+      missedGeneration = prevGen ?? missedGeneration;
     }
     if (shouldHydrateTranscriptOnReplayMiss(replay)) {
       await hydrateDurableTranscript();
@@ -589,6 +593,13 @@ export function createChatEventsReattach(deps: ChatEventsReattachDeps) {
           const ringGeneration = positiveGeneration(frame.generation);
           if (generationFloor != null && ringGeneration != null && ringGeneration < generationFloor) {
             continue;
+          }
+          if (
+            ringGenerationRef.current == null && missedGeneration != null
+            && ringGeneration != null && ringGeneration > missedGeneration
+          ) {
+            // The ring that the cursor belongs to is gone, and this is the next one.
+            lastAppliedRingCursorRef.current = 0;
           }
           if (!shouldApplyStoreStreamAfterLive({
             ringCursor,
