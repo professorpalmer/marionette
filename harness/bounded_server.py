@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socketserver
 import sys
 import threading
 import traceback
@@ -44,6 +45,12 @@ class BoundedServer(ThreadingHTTPServer):
     def __init__(self, address, handler, max_requests: int = MAX_REQUESTS):
         self._places = threading.BoundedSemaphore(max_requests)
         super().__init__(address, handler)
+
+    def server_bind(self):
+        # HTTPServer also looks up the name of the address, and nothing reads it.
+        # On a computer with a bad name service, the start waited 35 seconds.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def process_request(self, request, client_address):
         # In the accept loop: at the ceiling, new connections stay in the queue.

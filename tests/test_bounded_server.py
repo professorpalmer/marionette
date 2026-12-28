@@ -47,3 +47,11 @@ def test_clients_that_come_at_one_time_all_get_an_answer():
         if loop.is_alive():
             server.shutdown()
         server.server_close()
+
+
+def test_the_start_does_not_wait_for_a_name_lookup(monkeypatch):
+    lookups = []
+    monkeypatch.setattr("socket.getfqdn", lambda name="": lookups.append(name) or name)
+    server = BoundedServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    server.server_close()
+    assert server.server_port and lookups == []
