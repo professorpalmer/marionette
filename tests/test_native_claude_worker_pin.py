@@ -109,7 +109,7 @@ def test_a_swarm_role_reaches_the_program(claude, monkeypatch, tmp_path):
     from test_bridge_agentic_swarm_routing import _CapturingWorkerSpec, _FakeOrchestrator
     monkeypatch.setattr("puppetmaster.workers.WorkerSpec", _CapturingWorkerSpec)
     monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _FakeOrchestrator)
-    monkeypatch.setattr(bridge, "_warn_if_unindexed", lambda *args: None)
+    monkeypatch.setattr(bridge, "_warn_if_unindexed", lambda *_, **_k: None)
     _CapturingWorkerSpec._last_captured = []
     result = bridge.execute_intent(DriverIntent(
         action="run_swarm", goal="Inspect routing", roles=["explore", "security-review"],
