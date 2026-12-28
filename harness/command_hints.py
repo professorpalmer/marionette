@@ -184,12 +184,13 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
 
 def _hint_command_not_found(command: str, output: str) -> Optional[str]:
     match = re.search(
-        r"(?:bash: line \d+: |bash: |sh: \d*:? ?|zsh: )?([\w.+-]+): (?:command )?not found",
+        # "NAME: not found" with no shell before it is a text of the program that ran.
+        r"([\w.+-]+): command not found|sh: (?:(?:line )?\d+: )?([\w.+-]+): not found",
         output,
     )
     if not match:
         return None
-    missing = match.group(1)
+    missing = match.group(1) or match.group(2)
     if missing == "python":
         return (
             "No bare `python` on PATH — use `python3`, or the project venv's "

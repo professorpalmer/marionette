@@ -84,10 +84,12 @@ def _reply_text(reply: dict, key: str, cap: int) -> str:
 
 def _end_child(proc: "subprocess.Popen[str]") -> None:
     """End the kernel and the programs that its cells started."""
-    from .command_policy import kill_process_group
+    from .command_policy import kill_left_group, kill_process_group
 
     if proc.poll() is None:
         kill_process_group(proc)
+    else:
+        kill_left_group(proc.pid)
 
 
 def _read_replies(stream, replies: "queue.Queue[Optional[dict]]") -> None:

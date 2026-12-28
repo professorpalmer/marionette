@@ -5293,7 +5293,9 @@ class ConversationalSession(
                 if ev.kind == "assistant_done":
                     # The end of one round. The run ends with auto_halt, so a
                     # client must keep the turn (and its Stop) open.
-                    if not self._cancel.is_set():
+                    if self._cancel.is_set():
+                        tripped = "cancelled"
+                    else:
                         ev.data["terminal"] = False
                     yield ev
                     break

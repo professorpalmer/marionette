@@ -49,12 +49,13 @@ def _ascii_words(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.strip().lower()).strip("-")
 
 
-def _words(name: str) -> str:
+def _words(name: str, symbols: bool = True) -> str:
     """The ASCII words of a name. Other letters cannot stay in a file name that
-    every system reads the same way, so a digest of the name stands in for them."""
+    every system reads the same way, so a digest of the name stands in for them.
+    With *symbols* also for the end of "C++" and "C#": they are not "C"."""
     text = unicodedata.normalize("NFC", name.strip())
     words = _ascii_words(text)
-    lost = any(not c.isascii() and (c.isalnum() or unicodedata.combining(c)) for c in text)
+    lost = symbols and re.search(r"[^\W_][+#]", text) or any(not c.isascii() and (c.isalnum() or unicodedata.combining(c)) for c in text)
     if text and (lost or not words):
         return "-".join(filter(None, (words, _digest(text.lower()))))
     return words
@@ -68,8 +69,8 @@ def _fit(words: str, room: int) -> str:
     return words[:room - 9].rstrip("-") + "-" + _digest(words)
 
 
-def _slug(name: str, *, fallback: str = "skill") -> str:
-    s = _fit(_words(name), SLUG_MAX) or fallback
+def _slug(name: str, *, fallback: str = "skill", symbols: bool = True) -> str:
+    s = _fit(_words(name, symbols), SLUG_MAX) or fallback
     stem = s.split(".", 1)[0].upper()
     if stem in _WIN_RESERVED:
         s = f"{s}-item-{_digest(s)}"
@@ -316,11 +317,11 @@ class SkillStore:
             if not vdir.is_dir():
                 return []
             out: List[int] = []
-            for f in sorted(vdir.glob("v*.md")):
+            for f in vdir.glob("v*.md"):
                 stem = f.stem
                 if stem.startswith("v") and stem[1:].isdigit():
                     out.append(int(stem[1:]))
-            return out
+            return sorted(out)
 
     def _needed_admit_support(self, skill: Skill) -> int:
         source = (skill.source or "").strip().lower()
@@ -387,7 +388,7 @@ class SkillStore:
             current = self.get(slug)
             if current:
                 self.snapshot_version(current)
-            restored.version = max(versions) + 1
+            restored.version = max([*versions, current.version if current else 0]) + 1
             restored.state = current.state if current else restored.state
             existing = self._find(restored.slug)
             p = self._path(restored.state, restored.slug)

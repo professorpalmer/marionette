@@ -3356,7 +3356,10 @@ def dispatch_readonly_action(
 
         if ok:
             # A listing of an internal address (job://) is text only.
-            count, result_text = (len(val.splitlines()), val) if isinstance(val, str) else val
+            from .internal_uri import EMPTY_DIRECTORY
+
+            count, result_text = (
+                (0 if val == EMPTY_DIRECTORY else len(val.splitlines()), val) if isinstance(val, str) else val)
             yield ConvEvent("action_result", {
                 "id": aid, "num": 1, "types": ["dir"], "adapter": "local", "mode": "tool",
                 "artifacts": [{"type": "dir", "headline": f"Listed {count} items in {act.path or '/'}"}],

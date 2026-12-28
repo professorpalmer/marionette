@@ -124,6 +124,30 @@ def owned_command_pids_for_tests(owner: Any = None) -> list[int]:
         return list(_owned_command_procs.get(token, {}).keys())
 
 
+def kill_left_group(leader: int) -> bool:
+    """End the group of a dead child of ours (POSIX). Its programs can live longer.
+
+    The system does not give the number of a group to a new process while the
+    group has a member. A live process with the number of the leader is thus not
+    ours: our group was empty before it started.
+    """
+    import signal
+
+    if os.name != "posix" or leader <= 1:
+        return False
+    try:
+        table = subprocess.run(
+            ["ps", "-axo", "pid=,pgid="], capture_output=True, text=True, timeout=2,
+        ).stdout
+        members = [row[0] for row in map(str.split, table.splitlines()) if row[1:] == [str(leader)]]
+        if not members or str(leader) in members or leader == os.getpgrp():
+            return False
+        os.killpg(leader, signal.SIGKILL)
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _descendants_outside_group(root: int) -> list[int]:
     """Live descendants of ``root`` that are not in its process group (POSIX).
 

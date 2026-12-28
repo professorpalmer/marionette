@@ -88,7 +88,7 @@ def workspace_diff(
     if staged:
         args.insert(1, "--cached")
     if file:
-        args.extend(["--", file])
+        args.extend(["--", f":(literal){file}"])  # "a*.txt" is a name, no pattern.
     rc, out, err = _git(repo, *args)
     if rc != 0:
         return {"ok": False, "error": err or "git diff failed"}

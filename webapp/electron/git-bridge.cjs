@@ -86,7 +86,7 @@ function registerGitBridge(ipcMain, opts = {}) {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
     const args = ["diff", ...GIT_DIFF_CONTENT_ARGS];
-    if (file) args.push("--", file);
+    if (file) args.push("--", `:(literal)${file}`);
     return git(repo, args);
   });
 
@@ -139,7 +139,7 @@ function registerGitBridge(ipcMain, opts = {}) {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
     const args = ["diff", "--cached", ...GIT_DIFF_CONTENT_ARGS];
-    if (file) args.push("--", file);
+    if (file) args.push("--", `:(literal)${file}`);
     return git(repo, args);
   });
 

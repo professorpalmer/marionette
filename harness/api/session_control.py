@@ -631,7 +631,7 @@ def post_session_loop(body: dict, svc: SessionControlServices) -> tuple[int, Jso
             else:
                 try:
                     until = float(raw_until)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return 400, {
                         "ok": False,
                         "error": "until must be a unix timestamp",

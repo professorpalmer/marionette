@@ -31,7 +31,9 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from ._exec import _puppetmaster_cmd
 from .child_env import model_child_env
-from .internal_uri import InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri
+from .internal_uri import (
+    EMPTY_DIRECTORY, InternalUriContext, InternalUriError, is_internal_uri, resolve_internal_uri,
+)
 from .paths import (
     existing_respelling, is_safe_path, open_regular_file, targets_git_dir, tool_target_path,
 )
@@ -1002,7 +1004,7 @@ class ToolDispatchMixin:
             except InternalUriError as exc:
                 return False, "internal_uri_error", str(exc)
             if resource.is_directory:
-                listing = resource.content or "(empty directory)"
+                listing = resource.content or EMPTY_DIRECTORY
                 return True, "success", (
                     "(path is a directory — listing contents; use list_dir next time)\n"
                     + listing
@@ -1207,7 +1209,7 @@ class ToolDispatchMixin:
                 suffix = "/" if e["is_dir"] else ""
                 size_str = f" ({e['size']} bytes)" if not e["is_dir"] else ""
                 text_list.append(f"{e['name']}{suffix}{size_str}")
-            result_text = "\n".join(text_list) if text_list else "(empty directory)"
+            result_text = "\n".join(text_list) if text_list else EMPTY_DIRECTORY
             return True, "success", (len(entries), result_text)
         except Exception as e:
             return False, "exception", str(e)
