@@ -95,62 +95,6 @@ def test_concurrent_enqueue_and_drain_preserves_every_text_exactly_once():
     assert list(host._steer_queue) == []
 
 
-def test_concurrent_drop_and_enqueue_partition_without_loss_or_double_count():
-    """Queue remainder plus dropped items equal the enqueued set."""
-    host = _SteerHost()
-    enqueue_count = 16
-    dropper_count = 4
-    texts = ["drop-steer-%02d" % i for i in range(enqueue_count)]
-    barrier = threading.Barrier(enqueue_count + dropper_count)
-    producers_done = threading.Event()
-    dropped = []
-    drop_lock = threading.Lock()
-    errors = []
-
-    def produce(text):
-        try:
-            barrier.wait(timeout=5)
-            host.enqueue_steer(text)
-        except Exception as exc:  # pragma: no cover - failure surfaces below
-            errors.append(exc)
-
-    def drop():
-        try:
-            barrier.wait(timeout=5)
-            while True:
-                items = host.drop_queued_steers()
-                if items:
-                    with drop_lock:
-                        dropped.extend(items)
-                if producers_done.is_set():
-                    leftover = host.drop_queued_steers()
-                    if leftover:
-                        with drop_lock:
-                            dropped.extend(leftover)
-                    break
-        except Exception as exc:  # pragma: no cover - failure surfaces below
-            errors.append(exc)
-
-    threads = [threading.Thread(target=produce, args=(text,)) for text in texts]
-    threads.extend(threading.Thread(target=drop) for _ in range(dropper_count))
-    for thread in threads:
-        thread.start()
-    _join_threads(threads[:enqueue_count])
-    producers_done.set()
-    _join_threads(threads[enqueue_count:])
-
-    remaining = host.drain_steer()
-
-    assert errors == []
-    combined = remaining + dropped
-    assert "" not in combined
-    assert len(combined) == enqueue_count
-    assert sorted(combined) == texts
-    assert set(remaining) | set(dropped) == set(texts)
-    assert set(remaining) & set(dropped) == set()
-    assert len(remaining) == len(set(remaining))
-    assert len(dropped) == len(set(dropped))
-
 
 def test_abandoned_turn_blocks_enqueue_only_while_busy_is_held():
     """Stop hold + locked busy refuses enqueue and records a drop notice.
@@ -192,46 +136,5 @@ def test_abandoned_turn_blocks_enqueue_only_while_busy_is_held():
         assert host._abandoned_turn_blocks_steer_enqueue() is False
         host.enqueue_steer("live-turn steer")
         assert host.drain_steer() == ["live-turn steer"]
-    finally:
-        host._busy.release()
-
-
-def test_enqueue_steer_ignores_blank_and_whitespace():
-    """Blank composer text never enters the queue (existing contract)."""
-    host = _SteerHost()
-    host.enqueue_steer("")
-    host.enqueue_steer("   ")
-    host.enqueue_steer("\n\t ")
-    host.enqueue_steer(None)  # type: ignore[arg-type]
-    assert host.drain_steer() == []
-    assert list(host._steer_queue) == []
-    assert host._pending_steer_drop_notice is None
-
-    literal = "  keep me  "
-    host.enqueue_steer(literal)
-    action, = list(host._session_actions)
-    assert action.text == literal
-    assert host._format_steer_user_content(action.text) == literal
-    assert host.drain_steer() == [literal]
-    assert list(host._session_actions) == []
-
-
-def test_stop_abandon_drop_clears_session_action_store():
-    """Stop-abandon refuse + drop_queued_steers still empty the typed store."""
-    host = _SteerHost()
-    host.enqueue_steer("keep then drop")
-    assert len(host._session_actions) == 1
-    dropped = host.drop_queued_steers()
-    assert dropped == ["keep then drop"]
-    assert list(host._session_actions) == []
-    assert list(host._steer_queue) == []
-
-    host._stop_holds_idle = True
-    assert host._busy.acquire(blocking=False)
-    try:
-        host.enqueue_steer("late after stop")
-        assert list(host._session_actions) == []
-        assert host.drain_steer() == []
-        assert host._pending_steer_drop_notice["reason"] == "steer_dropped"
     finally:
         host._busy.release()

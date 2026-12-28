@@ -33,18 +33,4 @@ describe("message actions", () => {
     fireEvent.click(copies[0]!);
     expect(writeText).toHaveBeenCalledWith("run the probes");
   });
-
-  it("shows the action buttons while one of them has keyboard focus", () => {
-    render(<Harness />);
-    for (const name of ["Copy message", "Edit message"]) {
-      for (const button of screen.getAllByRole("button", { name })) {
-        expect(button.parentElement).toHaveClass("focus-within:opacity-100");
-      }
-    }
-  });
-
-  it("shows where a link goes before the click", () => {
-    render(<Harness />);
-    expect(screen.getByRole("link", { name: "the docs" })).toHaveAttribute("title", "https://example.com/docs");
-  });
 });

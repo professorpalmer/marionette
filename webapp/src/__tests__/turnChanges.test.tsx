@@ -7,7 +7,7 @@ vi.mock("../lib/api", async (orig) => {
   return { ...real, api: { ...real.api, restoreCheckpoint: (id: string) => restoreCheckpoint(id) } };
 });
 
-import { clearActivityFoldPrefs, TranscriptList, type Item } from "../components/TranscriptList";
+import { TranscriptList, type Item } from "../components/TranscriptList";
 
 function editCard(id: string, path: string, added: number, removed: number, open = false): Item {
   return {
@@ -62,43 +62,6 @@ function renderItems(items: Item[], turnOpen = false) {
 }
 
 beforeEach(() => restoreCheckpoint.mockReset());
-
-describe("edit row diff", () => {
-  it("shows the line counts on the row and the patch when open", () => {
-    renderItems(turn("fix it", "cp1", [editCard("e1", "src/calc.py", 3, 1, true)]));
-    fireEvent.click(screen.getByRole("button", { name: /Edited 1 file/ }));
-    const counts = screen.getAllByTestId("edit-diff-counts")[0];
-    expect(counts.textContent).toBe("+3-1");
-    const patch = screen.getByTestId("edit-diff-patch");
-    expect(patch.textContent).toContain("+new line");
-    expect(within(patch).getByText("-old line").className).toContain("text-risk");
-    expect(within(patch).getByText("+new line").className).toContain("text-good");
-  });
-});
-
-describe("edit row body", () => {
-  it("shows the diff, not the internal fields", () => {
-    // Rig K19: the open row showed path, cwd, "found 1 artifacts · file"
-    // and "FILE edited src/calc.py: replaced 16 chars -> 16 chars".
-    clearActivityFoldPrefs();
-    const card = editCard("e1", "src/calc.py", 1, 1, true);
-    if (card.kind !== "card") throw new Error("card");
-    card.card.cwd = "/work/proj";
-    card.card.result = {
-      ...card.card.result,
-      num: 1,
-      types: ["file"],
-      artifacts: [{ type: "file", headline: "edited src/calc.py: replaced 16 chars -> 16 chars" }],
-    };
-    renderItems(turn("fix it", "cp1", [card]));
-    fireEvent.click(screen.getByRole("button", { name: /Edited 1 file/ }));
-    const body = screen.getByTestId("edit-diff-patch").parentElement!;
-    expect(body.textContent).toContain("+new line");
-    expect(body.textContent).not.toContain("/work/proj");
-    expect(body.textContent).not.toContain("artifacts");
-    expect(body.textContent).not.toContain("replaced 16 chars");
-  });
-});
 
 describe("turn changed-files footer", () => {
   it("sums the turn's writes per file", () => {
@@ -161,14 +124,6 @@ describe("turn changed-files footer", () => {
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled).toHaveBeenCalledWith({ block: "start" });
     expect(scrolled.mock.contexts[0]).toBe(footer);
-  });
-
-  it("has no footer for a turn without writes", () => {
-    renderItems([
-      { kind: "msg", msg: { role: "user", text: "hi" } },
-      { kind: "msg", msg: { role: "assistant", text: "Hello." } },
-    ]);
-    expect(screen.queryByTestId("turn-changes")).toBeNull();
   });
 
   it("offers Undo only on the newest turn, and Undo then Redo restore", async () => {

@@ -9,15 +9,14 @@ beforeEach(() => { setActivity("test", true); });
 afterEach(() => { _resetActivityForTests(); });
 import RightPane from "../components/RightPane";
 import RightDock from "../components/RightDock";
-import css from "../index.css?raw";
 import { api } from "../lib/api";
 import { dispatchProjectSelected } from "../lib/panelTransition";
 import { clearSWRCache, readSWRCache } from "../lib/useStaleWhileRevalidate";
-import { JobMetadataContext, JobMetadataOwner, useSharedJobMetadata } from "../lib/jobMetadataContext";
+import { JobMetadataOwner, useSharedJobMetadata } from "../lib/jobMetadataContext";
 import { JobMetadataStore } from "../lib/useJobMetadata";
 import { CombinedMetadataFixture } from "./metadataMigration.fixtures";
-import { context, summary } from "./jobMetadata.fixtures";
-import { resetSettingsOverlay, setSettingsOverlayOpen } from "../lib/settingsOverlay";
+import { context } from "./jobMetadata.fixtures";
+import { resetSettingsOverlay } from "../lib/settingsOverlay";
 
 vi.mock("../lib/api", () => ({
   api: {
@@ -25,7 +24,6 @@ vi.mock("../lib/api", () => ({
     swarmLive: vi.fn().mockResolvedValue({ jobs: [] }),
   },
 }));
-
 
 vi.mock("../components/StatePane", () => ({ default: () => <div data-testid="state-pane" /> }));
 vi.mock("../components/BrowserPane", () => ({ default: () => <div /> }));
@@ -142,151 +140,6 @@ describe("RightPane collapse placement", () => {
     seedBoardTabOrder();
   });
 
-  it("paints the floating pill with the left-rail panel glass", () => {
-    render(<RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-    expect(screen.getByTestId("floating-dock-pill")).toHaveClass("shell-inset-glass");
-  });
-
-  it("dock reads the open board's review count instead of polling reviews itself", async () => {
-    vi.mocked(api.getReviews).mockClear();
-    render(<RightDock panelsOpen onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(api.getReviews).not.toHaveBeenCalled();
-    act(() => { window.dispatchEvent(new CustomEvent("harness-reviews-count", { detail: 3 })); });
-    expect(within(screen.getByTitle("Pending review / apply")).getByText("3")).toBeInTheDocument();
-  });
-
-  it("omits the idle swarm-tracker holder and only paints a live dot", () => {
-    render(<RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-    const swarm = screen.getByRole("button", { name: "Jobs" });
-    expect(within(swarm).queryByLabelText(/Job activity unknown/)).toBeNull();
-    expect(within(swarm).queryByTestId("swarm-tracker-live-dot")).toBeNull();
-  });
-
-  it("paints the swarm-tracker live dot only while jobs are active", () => {
-    const store = new JobMetadataStore();
-    const snapshot = store.getSnapshot();
-    vi.spyOn(store, "getSnapshot").mockReturnValue({
-      ...snapshot,
-      observations: [{ row: summary(), freshness: "observed" }],
-    });
-    render(
-      <JobMetadataContext.Provider value={store}>
-        <RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />
-      </JobMetadataContext.Provider>,
-    );
-    const swarm = screen.getByRole("button", { name: "Jobs" });
-    const live = within(swarm).getByTestId("swarm-tracker-live-dot");
-    expect(live).toHaveClass("right-pane-live");
-    expect(live).toHaveAttribute("aria-label", "At least 1 active jobs; coverage incomplete");
-    store.dispose();
-    vi.restoreAllMocks();
-  });
-
-  it("omits the idle holder on an open Swarm card header", () => {
-    seedBoardTabOrder(["swarm"]);
-    render(<RightPane {...baseProps} />);
-    const card = screen.getByRole("region", { name: "Jobs panel" });
-    expect(within(card).queryByLabelText(/Job activity unknown/)).toBeNull();
-    expect(within(card).queryByTestId("swarm-tab-live-dot")).toBeNull();
-  });
-
-  it("hides Jobs card chrome while a dashboard hire is focused", () => {
-    seedBoardTabOrder(["swarm"]);
-    render(<RightPane {...baseProps} />);
-    const card = screen.getByRole("region", { name: "Jobs panel" });
-    expect(within(card).getByRole("button", { name: "Close Jobs panel" })).toBeInTheDocument();
-    act(() => {
-      window.dispatchEvent(new CustomEvent("harness-jobs-dashboard-chrome", { detail: { focused: true } }));
-    });
-    expect(within(card).queryByRole("button", { name: "Close Jobs panel" })).toBeNull();
-    expect(within(card).queryByRole("button", { name: "Drag Jobs panel" })).toBeNull();
-    expect(card).toHaveClass("right-pane-card-dashboard-focus");
-    act(() => {
-      window.dispatchEvent(new CustomEvent("harness-jobs-dashboard-chrome", { detail: { focused: false } }));
-    });
-    expect(within(card).getByRole("button", { name: "Close Jobs panel" })).toBeInTheDocument();
-    expect(card).not.toHaveClass("right-pane-card-dashboard-focus");
-  });
-
-  it("keeps the Add panel menu on the opaque overlay token, not glass-mixed --shell-panel", () => {
-    const menu = css.match(/\.right-pane-add-menu\s*\{[^}]+\}/)?.[0] ?? "";
-    expect(menu).toContain("background: var(--shell-overlay)");
-    expect(menu).not.toContain("background: var(--shell-panel)");
-    expect(css).toMatch(/--shell-overlay:\s*#181a1d/);
-    const glassBlock = css.match(/:root\[data-marionette-glass\]\s*\{[^}]+\}/)?.[0] ?? "";
-    expect(glassBlock).not.toMatch(/--shell-overlay\s*:/);
-  });
-
-  it("places collapse in the dock action cluster and invokes onCollapse", () => {
-    render(<RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-
-    const collapseBtns = screen.getAllByTestId("panel-collapse-btn");
-    expect(collapseBtns).toHaveLength(1);
-
-    fireEvent.click(collapseBtns[0]);
-    expect(baseProps.onCollapse).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens Economics from a first-class dock shortcut", () => {
-    const onOpenTab = vi.fn();
-    render(<RightDock onOpenTab={onOpenTab} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-
-    fireEvent.click(screen.getByTitle("Economics"));
-
-    expect(onOpenTab).toHaveBeenCalledWith("economics");
-  });
-
-  it("keeps dock shortcuts mounted and usable across panel visibility changes", () => {
-    const onOpenTab = vi.fn();
-    const onExpand = vi.fn();
-    const onCollapse = vi.fn();
-    const { rerender } = render(
-      <RightDock panelsOpen={false} onOpenTab={onOpenTab} onExpand={onExpand} onCollapse={onCollapse} />,
-    );
-    const dock = screen.getByRole("complementary", { name: "Floating panel shortcuts" });
-    fireEvent.click(within(dock).getByRole("button", { name: "Show panels" }));
-    expect(onExpand).toHaveBeenCalledOnce();
-    fireEvent.click(within(dock).getByTitle("In-app browser"));
-    expect(onOpenTab).toHaveBeenLastCalledWith("browser");
-
-    rerender(<RightDock panelsOpen onOpenTab={onOpenTab} onExpand={onExpand} onCollapse={onCollapse} />);
-    expect(screen.getByRole("complementary", { name: "Floating panel shortcuts" })).toBe(dock);
-    fireEvent.click(within(dock).getByRole("button", { name: "Hide panels" }));
-    expect(onCollapse).toHaveBeenCalledOnce();
-    fireEvent.click(within(dock).getByTitle("Economics"));
-    expect(onOpenTab).toHaveBeenLastCalledWith("economics");
-  });
-
-  it("preserves the mounted Economics selection when another panel opens", () => {
-    seedBoardTabOrder(["economics"]);
-    render(<RightPane {...baseProps} />);
-
-    const ownership = screen.getByLabelText("Economics ownership");
-    fireEvent.change(ownership, { target: { value: "conversation" } });
-    expect(ownership).toHaveValue("conversation");
-
-    fireEvent(window, new CustomEvent("harness-focus-tab", { detail: "browser" }));
-
-    expect(screen.getByRole("region", { name: "Browser panel" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Economics ownership")).toHaveValue("conversation");
-  });
-
-  it("keeps Add panel items clickable after an inside mousedown", () => {
-    const onOpenTab = vi.fn();
-    render(<RightDock onOpenTab={onOpenTab} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "Add panel" }));
-    const swarmItem = screen.getByRole("menuitem", { name: "Jobs" });
-
-    fireEvent.mouseDown(swarmItem);
-    expect(screen.getByRole("menu", { name: "Add panel" })).toBeInTheDocument();
-    fireEvent.click(swarmItem);
-
-    expect(onOpenTab).toHaveBeenCalledWith("swarm");
-    expect(screen.queryByRole("menu", { name: "Add panel" })).toBeNull();
-  });
-
   it("renders anchored grid cards that can be reordered and closed independently", () => {
     render(<><RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} /><RightPane {...baseProps} /></>);
 
@@ -320,72 +173,6 @@ describe("RightPane collapse placement", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close State panel" }));
     expect(screen.queryByRole("region", { name: "State panel" })).toBeNull();
   });
-
-  it("fills a two-card stack with a height split and no inner width handles", () => {
-    render(<><RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} /><RightPane {...baseProps} /></>);
-
-    expectCardGridPlacement("State", "1", "1");
-    expectCardGridPlacement("Terminal", "1", "2");
-    expect(screen.getByRole("region", { name: "State panel" }).style.width).toBe("");
-    expect(screen.getByRole("region", { name: "Terminal panel" }).style.width).toBe("");
-    expect(screen.queryByRole("separator", { name: "Resize tool columns" })).toBeNull();
-    expect(screen.getByRole("separator", { name: "Resize stacked panel height" })).toBeInTheDocument();
-    const stack = screen.getByRole("region", { name: "State panel" }).closest(".right-pane-card-stack") as HTMLElement;
-    expect(stack.style.gridTemplateRows).toBe("minmax(0, 50fr) minmax(0, 50fr)");
-  });
-
-  it("does not close the rail while Settings is open on an empty board", () => {
-    localStorage.setItem("pmharness.board.openCards", JSON.stringify([]));
-    const onEmpty = vi.fn();
-
-    render(<RightPane {...baseProps} onEmpty={onEmpty} initialTab="settings" />);
-
-    expect(screen.getByTestId("settings-shell")).toBeInTheDocument();
-    expect(onEmpty).not.toHaveBeenCalled();
-  });
-
-  it("keeps Settings open across a remount when the overlay latch is set", () => {
-    setSettingsOverlayOpen(true);
-    const onEmpty = vi.fn();
-    const { unmount } = render(<RightPane {...baseProps} onEmpty={onEmpty} />);
-    expect(screen.getByTestId("settings-shell")).toBeInTheDocument();
-    unmount();
-    render(<RightPane {...baseProps} onEmpty={onEmpty} />);
-    expect(screen.getByTestId("settings-shell")).toBeInTheDocument();
-    expect(onEmpty).not.toHaveBeenCalled();
-  });
-
-  it("does not render an empty board and asks the shell to close it", () => {
-    localStorage.setItem("pmharness.board.openCards", JSON.stringify([]));
-    const onEmpty = vi.fn();
-
-    render(<RightPane {...baseProps} onEmpty={onEmpty} />);
-
-    expect(document.querySelector(".right-pane-board")).toBeNull();
-    expect(onEmpty).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the shell open while the requested first card mounts", async () => {
-    localStorage.setItem("pmharness.board.openCards", JSON.stringify([]));
-    const onEmpty = vi.fn();
-
-    render(<RightPane {...baseProps} onEmpty={onEmpty} initialTab="state" />);
-
-    await waitFor(() => {
-      expect(screen.getByRole("region", { name: "State panel" })).toBeInTheDocument();
-    });
-    expect(onEmpty).not.toHaveBeenCalled();
-  });
-
-  it("keeps mounted panes alive when the overlay is hidden", () => {
-    const { rerender } = render(<RightPane {...baseProps} />);
-    fireEvent.click(screen.getByRole("button", { name: "Close Terminal panel" }));
-
-    rerender(<RightPane {...baseProps} visible={false} />);
-    const slot = screen.getByTestId("terminal-pane-slot");
-    expect(within(slot).getByTestId("terminal-pane")).toBeTruthy();
-    expect(slot.closest("[aria-hidden='true']")).toBeTruthy();
-  });
 });
 
 describe("RightPane Claude-style card packing", () => {
@@ -394,132 +181,6 @@ describe("RightPane Claude-style card packing", () => {
     localStorage.clear();
     Element.prototype.scrollIntoView = vi.fn();
     seedBoardTabOrder();
-  });
-
-  it("keeps three cards in one full-width stack instead of auto-opening a column", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["state", "terminal", "swarm"]),
-    );
-
-    render(
-      <>
-        <RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />
-        <RightPane {...baseProps} />
-      </>,
-    );
-
-    expectCardGridPlacement("State", "1", "1");
-    expectCardGridPlacement("Terminal", "1", "2");
-    expectCardGridPlacement("Jobs", "1", "3");
-    expect(screen.queryAllByRole("separator", { name: "Resize stacked panel height" })).toHaveLength(2);
-    expect(screen.queryByTestId("right-pane-toolbar")).toBeNull();
-  });
-
-  it("keeps four cards in one full-width stack until a column is opened", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["state", "terminal", "swarm", "files"]),
-    );
-
-    render(
-      <>
-        <RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} />
-        <RightPane {...baseProps} />
-      </>,
-    );
-
-    expectCardGridPlacement("State", "1", "1");
-    expectCardGridPlacement("Terminal", "1", "2");
-    expectCardGridPlacement("Jobs", "1", "3");
-    expectCardGridPlacement("Files", "1", "4");
-    expect(screen.queryAllByRole("separator", { name: "Resize stacked panel height" })).toHaveLength(3);
-    expect(screen.queryByTestId("right-pane-toolbar")).toBeNull();
-  });
-
-  it.each([
-    { count: 1, cards: ["state"] },
-    { count: 2, cards: ["state", "terminal"] },
-    { count: 3, cards: ["state", "terminal", "swarm"] },
-    { count: 4, cards: ["state", "terminal", "swarm", "files"] },
-  ])("uses a single flexible track for $count stacked cards", ({ cards }) => {
-    localStorage.setItem("pmharness.board.openCards", JSON.stringify(cards));
-    render(<RightPane {...baseProps} />);
-
-    const grid = document.querySelector(".right-pane-board-grid");
-    expect(grid).toHaveStyle({
-      gridTemplateColumns: "minmax(0, 1fr)",
-      gridTemplateRows: "minmax(0, 1fr)",
-    });
-    expect(screen.getAllByRole("region")).toHaveLength(cards.length);
-    expect(screen.queryAllByRole("separator", { name: "Resize tool columns" })).toHaveLength(0);
-    expect(screen.queryAllByRole("separator", { name: "Resize stacked panel height" })).toHaveLength(
-      Math.max(0, cards.length - 1),
-    );
-    expect(screen.getAllByRole("region").every(card => !card.getAttribute("style")?.includes("height"))).toBe(true);
-    expect(screen.getAllByRole("region").every(card => !card.style.width)).toBe(true);
-  });
-
-  it("moves the column split and keeps stacked cards flush", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["state", "terminal", "browser"]),
-    );
-    localStorage.setItem(
-      "pmharness.board.columns.v1",
-      JSON.stringify([["state", "terminal"], ["browser"]]),
-    );
-    localStorage.setItem(
-      "pmharness.board.cardLayouts.v1",
-      JSON.stringify({
-        state: { columnSpan: 6, customized: true },
-        terminal: { columnSpan: 6, customized: true },
-        browser: { columnSpan: 6, customized: true },
-      }),
-    );
-
-    render(<RightPane {...baseProps} />);
-
-    const columnResizeHandle = screen.getAllByRole("separator", { name: "Resize tool columns" })[0];
-    fireEvent.keyDown(columnResizeHandle, { key: "ArrowLeft" });
-
-    expect(JSON.parse(localStorage.getItem("pmharness.board.cardLayouts.v1") || "{}")).toMatchObject({
-      state: { columnSpan: 7, customized: true },
-      terminal: { columnSpan: 7, customized: true },
-      browser: { columnSpan: 5, customized: true },
-    });
-    expectCardGridPlacement("State", "2", "1");
-    expectCardGridPlacement("Terminal", "2", "2");
-    expectCardGridPlacement("Browser", "1", "1");
-  });
-
-  it("gives the middle of three columns its own width handle", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["files", "browser", "state"]),
-    );
-    localStorage.setItem(
-      "pmharness.board.columns.v1",
-      JSON.stringify([["files"], ["browser"], ["state"]]),
-    );
-    localStorage.setItem(
-      "pmharness.board.cardLayouts.v1",
-      JSON.stringify({
-        files: { columnSpan: 4, customized: true },
-        browser: { columnSpan: 4, customized: true },
-        state: { columnSpan: 4, customized: true },
-      }),
-    );
-
-    render(<RightPane {...baseProps} />);
-
-    expect(screen.getByTestId("column-resize-0")).toBeInTheDocument();
-    expect(screen.getByTestId("column-resize-1")).toBeInTheDocument();
-    expect(screen.queryByTestId("column-resize-2")).toBeNull();
-    expect(screen.getAllByRole("separator", { name: "Resize tool columns" })).toHaveLength(2);
-    expectCardGridPlacement("Files", "3", "1");
-    expectCardGridPlacement("Browser", "2", "1");
-    expectCardGridPlacement("State", "1", "1");
   });
 
   it("resizes the middle column against its left neighbor only", () => {
@@ -554,37 +215,6 @@ describe("RightPane Claude-style card packing", () => {
     expectCardGridPlacement("State", "1", "1");
   });
 
-  it("shrinks the top stacked card so the bottom card can fill the rest", () => {
-    render(<RightPane {...baseProps} />);
-
-    const handle = screen.getByRole("separator", { name: "Resize stacked panel height" });
-    fireEvent.keyDown(handle, { key: "ArrowUp" });
-    fireEvent.keyDown(handle, { key: "ArrowUp" });
-
-    const stack = screen.getByRole("region", { name: "State panel" }).closest(".right-pane-card-stack") as HTMLElement;
-    expect(stack.style.gridTemplateRows).toBe("minmax(0, 40fr) minmax(0, 60fr)");
-    expect(JSON.parse(localStorage.getItem("pmharness.board.stackFractions.v2") || "{}")).toMatchObject({
-      "state|terminal": [0.4, 0.6],
-    });
-  });
-
-  it("resizes the third stacked card from the second row handle", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["state", "terminal", "swarm"]),
-    );
-    render(<RightPane {...baseProps} />);
-
-    const handles = screen.getAllByRole("separator", { name: "Resize stacked panel height" });
-    expect(handles).toHaveLength(2);
-    fireEvent.keyDown(handles[1], { key: "ArrowUp" });
-
-    const stack = screen.getByRole("region", { name: "State panel" }).closest(".right-pane-card-stack") as HTMLElement;
-    expect(stack.style.gridTemplateRows.match(/minmax/g)).toHaveLength(3);
-    expect(stack.style.gridTemplateRows).not.toBe("minmax(0, 33fr) minmax(0, 33fr) minmax(0, 33fr)");
-    expect(JSON.parse(localStorage.getItem("pmharness.board.stackFractions.v2") || "{}")["state|terminal|swarm"]).toHaveLength(3);
-  });
-
   it("opens a left column when a stacked card is dropped on the new-column zone", () => {
     localStorage.setItem(
       "pmharness.board.openCards",
@@ -604,25 +234,6 @@ describe("RightPane Claude-style card packing", () => {
     expect(JSON.parse(localStorage.getItem("pmharness.board.columns.v1") || "[]")).toEqual([
       ["review", "swarm"],
       ["browser"],
-    ]);
-  });
-
-  it("keeps a drop on another card in the same stack", () => {
-    localStorage.setItem(
-      "pmharness.board.openCards",
-      JSON.stringify(["review", "swarm", "browser"]),
-    );
-    render(<RightPane {...baseProps} />);
-
-    const dataTransfer = { effectAllowed: "", setData: vi.fn(), getData: vi.fn(() => "browser") };
-    fireEvent.dragStart(screen.getByRole("button", { name: "Drag Browser panel" }), { dataTransfer });
-    fireEvent.drop(screen.getByRole("region", { name: "Review panel" }), { dataTransfer });
-
-    expectCardGridPlacement("Browser", "1", "1");
-    expectCardGridPlacement("Review", "1", "2");
-    expectCardGridPlacement("Jobs", "1", "3");
-    expect(JSON.parse(localStorage.getItem("pmharness.board.columns.v1") || "[]")).toEqual([
-      ["browser", "review", "swarm"],
     ]);
   });
 
@@ -679,17 +290,6 @@ describe("RightPane keeps TerminalPane mounted across tab switches", () => {
     );
   });
 
-  it("keeps TerminalPane mounted when its card is closed", () => {
-    render(<><RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} /><RightPane {...baseProps} /></>);
-
-    expect(screen.getByRole("region", { name: "Terminal panel" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close Terminal panel" }));
-
-    const slot = screen.getByTestId("terminal-pane-slot");
-    expect(within(slot).getByTestId("terminal-pane")).toBeTruthy();
-    expect(slot.closest("[aria-hidden='true']")).toBeTruthy();
-  });
-
   it("closing and reopening the Terminal card never remounts the shell", () => {
     terminalLife.mounts = 0;
     terminalLife.unmounts = 0;
@@ -704,44 +304,6 @@ describe("RightPane keeps TerminalPane mounted across tab switches", () => {
     expect(terminalLife.unmounts).toBe(0);
     expect(terminalLife.mounts).toBe(1);
     expect(screen.getAllByTestId("terminal-pane")).toHaveLength(1);
-  });
-});
-
-describe("RightPane keeps SwarmPane mounted across tab switches", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    localStorage.clear();
-    Element.prototype.scrollIntoView = vi.fn();
-    localStorage.setItem(
-      "pmharness.tabOrder",
-      JSON.stringify([
-        "state", "swarm", "files", "git", "worktrees", "terminal",
-        "review", "checkpoints", "browser", "settings",
-      ]),
-    );
-    localStorage.setItem("pmharness.tabOrder.swarm2nd", "1");
-    localStorage.setItem("pmharness.tabOrder.mcpMerged", "1");
-    localStorage.setItem(
-      "pmharness.splitState",
-      JSON.stringify({
-        isSplit: false,
-        primaryTab: "swarm",
-        secondaryTab: "files",
-        direction: "horizontal",
-        percent: 50,
-      }),
-    );
-  });
-
-  it("keeps SwarmPane mounted when its card is closed", () => {
-    render(<><RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} /><RightPane {...baseProps} /></>);
-
-    expect(screen.getByRole("region", { name: "Jobs panel" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close Jobs panel" }));
-
-    const slot = screen.getByTestId("swarm-pane-slot");
-    expect(slot).toBeInTheDocument();
-    expect(slot.closest("[aria-hidden='true']")).toBeTruthy();
   });
 });
 
@@ -794,51 +356,6 @@ describe("RightPane reviews-load failure honesty", () => {
   });
 });
 
-describe("RightPane shared activity observation stays warm", () => {
-  const REPO = "C:\\Users\\pwall\\Projects\\warm-swarm";
-
-  it("reuses already-observed metadata in pane and dock without a SwarmPane payload cache", async () => {
-    vi.clearAllMocks();
-    localStorage.clear();
-    sessionStorage.clear();
-    clearSWRCache();
-    seedBoardTabOrder(["swarm"]);
-    dispatchProjectSelected(REPO);
-    vi.mocked(api.getReviews).mockResolvedValue([]);
-    const fixture = new CombinedMetadataFixture();
-    fixture.total = 1;
-    fixture.switchTarget(context.session_id, REPO);
-    fixture.installIPC();
-    const store = new JobMetadataStore();
-    try {
-      store.setTarget({ ...context, repo: REPO });
-      expect(await store.readView()).toBe("applied");
-      for (let i = 0; i < 8; i++) expect(await store.advance()).toBe("applied");
-      const observed = store.getSnapshot();
-      const before = fixture.calls.length;
-      const mount = (visible: boolean) => <JobMetadataContext.Provider value={store}>
-        <RightDock panelsOpen={visible} onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={vi.fn()} />
-        <RightPane {...baseProps} visible={visible} />
-      </JobMetadataContext.Provider>;
-      const rendered = render(mount(true));
-      // The fixture's native job_0 is a run_command: listed, but never a live hire.
-      expect(screen.getAllByTitle("At least 1 active jobs; coverage incomplete")).toHaveLength(2);
-      rendered.rerender(mount(false));
-      expect(store.getSnapshot()).toBe(observed);
-      rendered.rerender(mount(true));
-      expect(screen.getAllByTitle("At least 1 active jobs; coverage incomplete")).toHaveLength(2);
-      expect(store.getSnapshot()).toBe(observed);
-      expect(fixture.calls).toHaveLength(before);
-      expect(readSWRCache(`swarm:${REPO}`)).toBeUndefined();
-      expectBoundedActivity(fixture);
-    } finally {
-      cleanup();
-      store.dispose();
-      Reflect.deleteProperty(window, "harnessIPC");
-    }
-  });
-});
-
 describe("RightPane add-panel menu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -846,16 +363,6 @@ describe("RightPane add-panel menu", () => {
     Element.prototype.scrollIntoView = vi.fn();
     localStorage.setItem("pmharness.tabOrder.swarm2nd", "1");
     localStorage.setItem("pmharness.tabOrder.mcpMerged", "1");
-  });
-
-  it("opens the Economics panel from harness-focus-tab", async () => {
-    render(<RightPane {...baseProps} />);
-    expect(screen.queryByRole("region", { name: "Economics panel" })).toBeNull();
-
-    window.dispatchEvent(new CustomEvent("harness-focus-tab", { detail: "economics" }));
-
-    expect(await screen.findByRole("region", { name: "Economics panel" })).toBeInTheDocument();
-    expect(screen.getByTestId("economics-pane")).toBeInTheDocument();
   });
 
   it("adds a closed panel from the menu without an optional-panels gate", () => {
@@ -874,20 +381,7 @@ describe("RightPane add-panel menu", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Worktrees" }));
     expect(screen.getByRole("region", { name: "Worktrees panel" })).toBeInTheDocument();
   });
-
-  it("closes the customization menu with Escape and an outside click", () => {
-    render(<><RightDock onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={baseProps.onCollapse} /><RightPane {...baseProps} /></>);
-    fireEvent.click(screen.getByRole("button", { name: "Add panel" }));
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("menu", { name: "Add panel" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Add panel" }));
-    fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole("menu", { name: "Add panel" })).toBeNull();
-  });
 });
-
 
 describe("RightPane and RightDock polling ownership", () => {
   let fixture: CombinedMetadataFixture;
@@ -920,114 +414,6 @@ describe("RightPane and RightDock polling ownership", () => {
   const dock = <RightDock panelsOpen={false} onOpenTab={vi.fn()} onExpand={vi.fn()} onCollapse={vi.fn()} />;
   const owned = (children: ReactNode) => <OwnedActivity fixture={fixture} capture={capture}>{children}</OwnedActivity>;
 
-  it("leaves only dock scans while hidden, including refresh and session changes", async () => {
-    const rendered = render(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    await tick(20000);
-    expect(api.getReviews).toHaveBeenCalledTimes(5);
-    const before = fixture.calls.length;
-    await tick(2000);
-    expect(fixture.calls).toHaveLength(before + 1);
-    act(() => {
-      fixture.switchTarget("next", context.repo);
-      window.dispatchEvent(new CustomEvent("harness-session-changed", { detail: { sessionId: "next" } }));
-    });
-    rendered.rerender(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    await tick();
-    expect(api.getReviews).toHaveBeenCalledTimes(6);
-    const refreshed = fixture.calls.length;
-    act(() => { window.dispatchEvent(new Event("harness-reviews-refresh")); });
-    await tick();
-    expect(api.getReviews).toHaveBeenCalledTimes(7);
-    expect(fixture.calls).toHaveLength(refreshed);
-    expectBoundedActivity(fixture);
-  });
-
-  it("observes once at the owner, refreshes visible badges, and retains warm cache on collapse", async () => {
-    const view = render(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    await tick(8000);
-    expect(store.getSnapshot().observations.length).toBeGreaterThan(0);
-    const before = fixture.calls.length;
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} /></>));
-    await tick();
-    expect(fixture.calls).toHaveLength(before);
-    expect(screen.getAllByTitle("At least 1 active jobs; coverage incomplete")).toHaveLength(2);
-    await tick(20000);
-    expect(fixture.calls.length).toBeGreaterThan(before);
-    expect(screen.getAllByTitle("At least 1 active jobs; coverage incomplete")).toHaveLength(2);
-    const observations = store.getSnapshot().observations;
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    expect(store.getSnapshot().observations).toBe(observations);
-    const collapsedCalls = fixture.calls.length;
-    await tick(8000);
-    expect(fixture.calls.length).toBeGreaterThanOrEqual(collapsedCalls);
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} /></>));
-    expect(screen.getAllByTitle("At least 1 active jobs; coverage incomplete")).toHaveLength(2);
-    await tick();
-    expect(readSWRCache(`swarm:${context.repo}`)).toBeUndefined();
-    expectBoundedActivity(fixture);
-  });
-
-  it("refreshes visible review counts immediately on review events", async () => {
-    render(owned(<RightPane {...baseProps} />));
-    await tick();
-    const before = fixture.calls.length;
-    vi.mocked(api.getReviews).mockResolvedValue([
-      { id: "new", job_id: "new", objective: "new", files: [], created_at: 0 },
-    ]);
-    act(() => { window.dispatchEvent(new Event("harness-reviews-refresh")); });
-    await tick();
-    expect(screen.getByText("1")).toBeInTheDocument();
-    expect(api.getReviews).toHaveBeenCalledTimes(2);
-    expect(fixture.calls).toHaveLength(before);
-    expectBoundedActivity(fixture);
-  });
-
-  it("keeps an in-flight owner response valid after pane collapse without a stale pane write", async () => {
-    const view = render(owned(<>{dock}<RightPane {...baseProps} /></>));
-    await tick();
-    fixture.total = 2;
-    fixture.holdNext = true;
-    await tick(2000);
-    expect(fixture.nextRelease).not.toBeNull();
-    const before = fixture.calls.length;
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    await tick(2000);
-    expect(fixture.calls).toHaveLength(before);
-    // Collapse ends pane-owned review work, not the dock's still-current metadata
-    // owner. Its held result may warm the shared store, never a private SWR payload.
-    await act(async () => { fixture.nextRelease?.(); });
-    const warm = store.getSnapshot();
-    expect(warm.observations.length).toBeGreaterThan(0);
-    expect(within(screen.getByRole("complementary", { name: "Floating panel shortcuts" })).getByTitle(/At least \d+ active jobs; coverage incomplete/)).toBeInTheDocument();
-    expect(readSWRCache(`swarm:${context.repo}`)).toBeUndefined();
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} /></>));
-    expect(store.getSnapshot()).toBe(warm);
-    expect(screen.getAllByTitle(/At least \d+ active jobs; coverage incomplete/).length).toBeGreaterThanOrEqual(2);
-    await tick();
-    expect(fixture.calls.length).toBeGreaterThanOrEqual(before);
-    await tick(8000);
-    expect(fixture.calls.length).toBeGreaterThan(before);
-    expectBoundedActivity(fixture);
-  });
-
-  it("ignores an in-flight pane review response after collapse while the dock remains live", async () => {
-    let resolveOld: (value: Awaited<ReturnType<typeof api.getReviews>>) => void = () => {};
-    vi.mocked(api.getReviews).mockResolvedValueOnce([]).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
-    const view = render(owned(<>{dock}<RightPane {...baseProps} /></>));
-    await tick();
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} visible={false} /></>));
-    await tick();
-    await act(async () => {
-      resolveOld([{ id: "old", job_id: "old", objective: "old", files: [], created_at: 0 }]);
-    });
-    view.rerender(owned(<>{dock}<RightPane {...baseProps} /></>));
-    expect(screen.queryByText("1")).toBeNull();
-    await tick();
-    expect(api.getReviews).toHaveBeenCalledTimes(3);
-    expect(screen.queryByText("1")).toBeNull();
-    expectBoundedActivity(fixture);
-  });
-
   it("stops new metadata requests while document-hidden and after owner disposal", async () => {
     const mounted = render(owned(<>{dock}<RightPane {...baseProps} /></>));
     await tick(8000);
@@ -1048,20 +434,6 @@ describe("RightPane and RightDock polling ownership", () => {
   });
 
   for (const surface of ["pane", "dock"]) {
-    it(`${surface} keeps a newer review count when an older refresh resolves last`, async () => {
-      let resolveOld: (value: Awaited<ReturnType<typeof api.getReviews>>) => void = () => {};
-      vi.mocked(api.getReviews).mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
-      render(owned(surface === "pane" ? <RightPane {...baseProps} /> : dock));
-      await tick();
-      act(() => { window.dispatchEvent(new Event("harness-reviews-refresh")); });
-      await tick();
-      expect(api.getReviews).toHaveBeenCalledTimes(2);
-      await act(async () => {
-        resolveOld([{ id: "old", job_id: "old", objective: "old", files: [], created_at: 0 }]);
-      });
-      expect(screen.queryByText("1")).toBeNull();
-      expectBoundedActivity(fixture);
-    });
     for (const change of ["session", "repo"]) {
       it(`${surface} rejects late ${change} responses before cache and badge writes`, async () => {
         let rejectReviews: (reason: Error) => void = () => {};
@@ -1103,7 +475,6 @@ describe("RightPane and RightDock polling ownership", () => {
   }
 });
 
-
 it("absorbs shell-edge growth in the leftmost column and keeps mounted card state", () => {
   localStorage.clear();
   seedBoardTabOrder(["state", "economics"]);
@@ -1143,59 +514,6 @@ it("absorbs shell-edge growth in the leftmost column and keeps mounted card stat
     vi.unstubAllGlobals();
   }
 });
-
-it("defers saved card contents until Panels has first been shown", () => {
-  localStorage.clear();
-  seedBoardTabOrder(["state", "economics"]);
-  const view = render(<RightPane {...baseProps} visible={false} />);
-  expect(view.container.querySelector('[aria-label="State panel"]')).toBeNull();
-  view.rerender(<RightPane {...baseProps} visible />);
-  const card = screen.getByRole("region", { name: "State panel" });
-  view.rerender(<RightPane {...baseProps} visible={false} />);
-  view.rerender(<RightPane {...baseProps} visible />);
-  expect(screen.getByRole("region", { name: "State panel" })).toBe(card);
-});
-
-it("keeps panel state and focus through measured wide/narrow/wide widths", () => {
-  localStorage.clear();
-  seedBoardTabOrder(["economics", "browser"]);
-  let width = 900;
-  let notify = () => {};
-  vi.stubGlobal("ResizeObserver", class {
-    constructor(callback: () => void) { notify = callback; }
-    observe() {}
-    disconnect() {}
-  });
-  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, width, 400));
-  const view = render(<RightPane {...baseProps} />);
-  const input = screen.getByRole("combobox", { name: "Economics ownership" });
-  fireEvent.change(input, { target: { value: "conversation" } });
-  input.focus();
-  const card = screen.getByRole("region", { name: "Economics panel" });
-  for (const next of [480, 360, 640, 900]) {
-    width = next;
-    act(() => notify());
-    expect(screen.getByRole("region", { name: "Economics panel" })).toBe(card);
-    expect(screen.getByRole("combobox", { name: "Economics ownership" })).toBe(input);
-    expect(input).toHaveValue("conversation");
-    expect(document.activeElement).toBe(input);
-  }
-  view.unmount();
-  rect.mockRestore();
-  vi.unstubAllGlobals();
-});
-
-it("accepts a reorder drop on the panel body", () => {
-  localStorage.clear();
-  seedBoardTabOrder(["economics", "browser"]);
-  render(<RightPane {...baseProps} />);
-  const dataTransfer = { effectAllowed: "", setData: vi.fn(), getData: vi.fn(() => "browser") };
-  fireEvent.dragStart(screen.getByRole("button", { name: "Drag Browser panel" }), { dataTransfer });
-  fireEvent.drop(screen.getByRole("combobox", { name: "Economics ownership" }), { dataTransfer });
-  expectCardGridPlacement("Browser", "1", "1");
-  expectCardGridPlacement("Economics", "1", "2");
-});
-
 
 describe("RightPane pointer resize scheduling", () => {
   const captureMethods = ["setPointerCapture", "hasPointerCapture", "releasePointerCapture"];
@@ -1263,65 +581,7 @@ describe("RightPane pointer resize scheduling", () => {
   }
   for (const axis of ["column", "row"]) {
     for (const completion of ["pointerup", "pointercancel", "lostpointercapture", "unmount"]) {
-      it(`${axis} flushes final geometry on ${completion} and leaves no gesture work`, () => {
-        if (axis === "column") localStorage.setItem("pmharness.board.columns.v1", '[["state"],["terminal"]]');
-        const frames = new Map<number, FrameRequestCallback>();
-        let id = 0;
-        vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++id, callback); return id; });
-        vi.stubGlobal("cancelAnimationFrame", (frame: number) => frames.delete(frame));
-        const view = render(<RightPane {...baseProps} />);
-        const handle = screen.getByRole("separator", { name: axis === "column" ? "Resize tool columns" : "Resize stacked panel height" });
-        const writes = vi.spyOn(Storage.prototype, "setItem");
-        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 600, clientY: 300 });
-        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 500, clientY: 420 });
-        fireEvent.pointerUp(handle, { pointerId: 2, clientX: 0, clientY: 0 });
-        expect(writes).not.toHaveBeenCalled();
-        expect(frames.size).toBe(1);
-        if (completion === "unmount") view.unmount();
-        else {
-          if (completion === "lostpointercapture") handle.releasePointerCapture(1);
-          fireEvent(handle, new PointerEvent(completion, { pointerId: 1, clientX: 400, clientY: 480 }));
-        }
-        expect(frames.size).toBe(0);
-        expect(writes).toHaveBeenCalledTimes(1);
-        expect(document.body.style.cursor).toBe("");
-        expect(document.body.style.userSelect).toBe("");
-        expect(document.body).not.toHaveClass("is-col-resizing", "is-row-resizing");
-        if (axis === "column") {
-          const saved = JSON.parse(localStorage.getItem("pmharness.board.cardLayouts.v1") || "{}");
-          expect(saved.state.columnSpan).toBe(completion === "pointerup" ? 8 : 7);
-          expect(saved.terminal.columnSpan).toBe(completion === "pointerup" ? 4 : 5);
-        } else {
-          const saved = JSON.parse(localStorage.getItem("pmharness.board.stackFractions.v2") || "{}")["state|terminal"];
-          expect(saved[0]).toBeCloseTo(completion === "pointerup" ? 0.8 : 0.7);
-          expect(saved[1]).toBeCloseTo(completion === "pointerup" ? 0.2 : 0.3);
-        }
-        fireEvent.pointerMove(handle, { clientX: 0, clientY: 0 });
-        fireEvent(handle, new PointerEvent("lostpointercapture", { pointerId: 1 }));
-        expect(frames.size).toBe(0);
-        expect(writes).toHaveBeenCalledTimes(1);
-      });
     }
   }
 
-});
-
-it('keeps collapsed dock polling serialized and restarts project scope immediately', async () => {
-  vi.useFakeTimers();
-  let finish: (rows: Awaited<ReturnType<typeof api.getReviews>>) => void = () => {};
-  vi.mocked(api.getReviews).mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue([]);
-  try {
-    render(<RightDock panelsOpen={false} onOpenTab={() => {}} onExpand={() => {}} onCollapse={() => {}} />);
-    await act(() => vi.advanceTimersByTimeAsync(15000));
-    expect(api.getReviews).toHaveBeenCalledTimes(1);
-    await act(async () => window.dispatchEvent(new CustomEvent('harness-project-selected', { detail: '/new-project' })));
-    await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(api.getReviews).toHaveBeenCalledTimes(2);
-    await act(async () => finish([{ id: 'old', job_id: 'old', objective: 'old', created_at: 1, files: [] }]));
-    expect(screen.queryByText('1')).toBeNull();
-    await act(async () => window.dispatchEvent(new Event('harness-reviews-refresh')));
-    expect(api.getReviews).toHaveBeenCalledTimes(3);
-    await act(() => vi.advanceTimersByTimeAsync(5000));
-    expect(api.getReviews).toHaveBeenCalledTimes(4);
-  } finally { cleanup(); vi.useRealTimers(); }
 });

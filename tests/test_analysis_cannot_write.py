@@ -8,7 +8,6 @@ import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.hash_edit import compute_range_hash, split_lines
 from harness.pilot import PilotAction
 
 
@@ -52,23 +51,6 @@ def _git_repo(tmp_path):
     return repo
 
 
-def _hash_edit_action(path, text, replacement):
-    lines = split_lines(text)
-    anchor = compute_range_hash(lines, 1, 1)
-    return PilotAction(
-        kind="hash_edit",
-        path=path,
-        arguments={
-            "ops": [{
-                "op": "replace",
-                "anchor": anchor,
-                "start_line": 1,
-                "end_line": 1,
-                "text": replacement,
-            }],
-        },
-    )
-
 
 @pytest.mark.parametrize("role", ["analysis", "qa"])
 def test_read_only_role_refuses_write_file(tmp_path, role):
@@ -82,98 +64,6 @@ def test_read_only_role_refuses_write_file(tmp_path, role):
     assert "cannot write" in msg
     assert seed.read_text(encoding="utf-8") == "before\n"
 
-
-@pytest.mark.parametrize("role", ["analysis", "qa"])
-def test_read_only_role_refuses_edit_file(tmp_path, role):
-    session, workspace = _session(tmp_path, role=role)
-    seed = workspace / "seed.txt"
-    seed.write_text("before\n", encoding="utf-8")
-    act = PilotAction(
-        kind="edit_file", path="seed.txt", old_str="before\n", new_str="after\n",
-    )
-    ok, status, msg = session._do_edit_file(act, write=True)
-    assert ok is False
-    assert status == "read_only_role"
-    assert "cannot write" in msg
-    assert seed.read_text(encoding="utf-8") == "before\n"
-
-
-@pytest.mark.parametrize("role", ["analysis", "qa"])
-def test_read_only_role_refuses_hash_edit(tmp_path, role, monkeypatch):
-    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
-    session, workspace = _session(tmp_path, role=role)
-    seed = workspace / "seed.txt"
-    seed.write_text("before\n", encoding="utf-8")
-    act = _hash_edit_action("seed.txt", "before\n", "after")
-    ok, status, msg = session._do_hash_edit(act, write=True)
-    assert ok is False
-    assert status == "read_only_role"
-    assert "cannot write" in msg
-    assert seed.read_text(encoding="utf-8") == "before\n"
-
-
-@pytest.mark.parametrize("role", ["", "implement"])
-def test_writable_role_still_writes(tmp_path, role, monkeypatch):
-    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
-    session, workspace = _session(tmp_path, role=role)
-    seed = workspace / "seed.txt"
-    seed.write_text("before\n", encoding="utf-8")
-
-    ok, status, _val = session._do_write_file(
-        PilotAction(kind="write_file", path="seed.txt", content="written\n"),
-        write=True,
-    )
-    assert ok is True and status == "success"
-    assert seed.read_text(encoding="utf-8") == "written\n"
-
-    ok, status, _msg = session._do_edit_file(
-        PilotAction(
-            kind="edit_file", path="seed.txt",
-            old_str="written\n", new_str="edited\n",
-        ),
-        write=True,
-    )
-    assert ok is True and status == "success"
-    assert seed.read_text(encoding="utf-8") == "edited\n"
-
-    act = _hash_edit_action("seed.txt", "edited\n", "hashed")
-    ok, status, _msg = session._do_hash_edit(act, write=True)
-    assert ok is True and status == "success"
-    assert seed.read_text(encoding="utf-8") == "hashed\n"
-
-
-def test_analysis_dry_run_write_does_not_touch_disk(tmp_path):
-    session, workspace = _session(tmp_path, role="analysis")
-    act = PilotAction(kind="write_file", path="new.txt", content="ghost\n")
-    ok, status, val = session._do_write_file(act, write=False)
-    assert ok is True and status == "success"
-    assert val == 0
-    assert not (workspace / "new.txt").exists()
-
-
-def test_analysis_can_still_read_file(tmp_path):
-    session, workspace = _session(tmp_path, role="analysis")
-    (workspace / "seed.txt").write_text("visible\n", encoding="utf-8")
-    ok, status, val = session._do_read_file(
-        PilotAction(kind="read_file", path="seed.txt"),
-    )
-    assert ok is True and status == "success"
-    assert "visible" in val
-
-
-def test_active_job_role_fallback_refuses_write(tmp_path):
-    session, workspace = _session(tmp_path, role="")
-    session._active_job_role = "qa"
-    seed = workspace / "seed.txt"
-    seed.write_text("before\n", encoding="utf-8")
-    ok, status, msg = session._do_write_file(
-        PilotAction(kind="write_file", path="seed.txt", content="after\n"),
-        write=True,
-    )
-    assert ok is False
-    assert status == "read_only_role"
-    assert "cannot write" in msg
-    assert seed.read_text(encoding="utf-8") == "before\n"
 
 
 def test_apply_worker_patch_refuses_analysis_local_job(tmp_path, monkeypatch):

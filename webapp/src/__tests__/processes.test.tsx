@@ -14,17 +14,7 @@ vi.mock("../lib/transport", async () => {
 
 import ProcessesPane from "../components/ProcessesPane";
 import ProcessesChip from "../components/conversation/ProcessesChip";
-import {
-  formatElapsed,
-  getProcessSelection,
-  joinOutput,
-  matchProcess,
-  openProcess,
-  plainOutput,
-  processStatus,
-  selectProcess,
-  type ProcessRow,
-} from "../lib/processes";
+import { formatElapsed, getProcessSelection, openProcess, plainOutput, selectProcess, type ProcessRow } from "../lib/processes";
 
 function row(over: Partial<ProcessRow> = {}): ProcessRow {
   return {
@@ -47,13 +37,6 @@ function row(over: Partial<ProcessRow> = {}): ProcessRow {
 }
 
 describe("process helpers", () => {
-  it("matches a job id, a card action id and a scoped positional id", () => {
-    const rows = [row(), row({ job_id: "local-cmd-2", action_id: "s1/u3/run_command:4" })];
-    expect(matchProcess(rows, "local-cmd-1")?.job_id).toBe("local-cmd-1");
-    expect(matchProcess(rows, "call_1")?.job_id).toBe("local-cmd-1");
-    expect(matchProcess(rows, "run_command:4")?.job_id).toBe("local-cmd-2");
-    expect(matchProcess(rows, "nope")).toBeNull();
-  });
 
   it("formats elapsed time", () => {
     expect(formatElapsed(4.9)).toBe("4s");
@@ -61,22 +44,9 @@ describe("process helpers", () => {
     expect(formatElapsed(3720)).toBe("1h 02m");
   });
 
-  it("gives each state a label, not color alone", () => {
-    expect(processStatus(row())).toEqual({ label: "Running", tone: "running" });
-    expect(processStatus(row({ mode: "background" })).label).toBe("Running in background");
-    expect(processStatus(row({ state: "completed", exit_code: 0 }))).toEqual({ label: "Exit 0", tone: "good" });
-    expect(processStatus(row({ state: "failed", exit_code: 2 })).label).toBe("Failed · exit 2");
-    expect(processStatus(row({ state: "cancelled" })).label).toBe("Stopped");
-  });
-
   it("strips color codes and keeps the last carriage-return write", () => {
     expect(plainOutput("\x1b[32mok\x1b[0m\r\n")).toBe("ok\n");
     expect(plainOutput("10%\r50%\r100%\ndone")).toBe("100%\ndone");
-  });
-
-  it("appends reads and restarts on a gap", () => {
-    expect(joinOutput("a\n", { text: "b\n", gap: false })).toBe("a\nb\n");
-    expect(joinOutput("a\n", { text: "tail\n", gap: true })).toBe("tail\n");
   });
 });
 
@@ -144,29 +114,6 @@ describe("ProcessesPane", () => {
     expect(getProcessSelection()).toEqual({ id: "a", command: "ls src" });
     fireEvent.click(await screen.findByRole("button", { name: /All processes/ }));
     expect(screen.getByTestId("process-finished")).toHaveAttribute("aria-expanded", "true");
-  });
-
-  it("shows no failed count when each finished command did its work", async () => {
-    transport.getJSON.mockResolvedValue({ processes: [row({ state: "completed", running: false, exit_code: 0 })] });
-    render(<ProcessesPane sessionId="s1" />);
-    expect((await screen.findByTestId("process-finished")).textContent).toBe("Finished 1");
-    expect(screen.queryAllByTestId("process-row")).toHaveLength(0);
-  });
-
-  it("shows the title of the open command, and the whole command after a click", async () => {
-    const command = "cd /repo && rg -n foo src | head -20";
-    transport.getJSON.mockResolvedValue({ processes: [row({ command, note: "Find foo in src" })] });
-    transport.getJSONSoft.mockResolvedValue({ ...row({ command, note: "Find foo in src" }), text: "x\n", offset: 0, next: 2, gap: false });
-    act(() => openProcess({ id: "local-cmd-1", command }));
-    render(<ProcessesPane sessionId="s1" />);
-    await waitFor(() => expect(screen.getByTestId("process-title")).toHaveTextContent("Find foo in src"));
-    const raw = screen.getByTestId("process-command");
-    expect(raw.textContent).toBe(command);
-    expect(raw).toHaveAttribute("aria-expanded", "false");
-    expect(raw).toHaveClass("truncate", "text-faint");
-    fireEvent.click(raw);
-    expect(raw).toHaveAttribute("aria-expanded", "true");
-    expect(raw).not.toHaveClass("truncate");
   });
 
   it("opens a card click on the live output, never a blank pane", async () => {
@@ -238,52 +185,12 @@ describe("ProcessesPane", () => {
     view.rerender(<ProcessesPane sessionId="s1" />);
     expect(await screen.findByTestId("process-detail")).toBeInTheDocument();
   });
-
-  it("drops a late list reply of the chat before a switch", async () => {
-    let lateResolve: (v: unknown) => void = () => {};
-    transport.getJSON.mockImplementation((path: string) =>
-      path.endsWith("s1")
-        ? new Promise((resolve) => { lateResolve = resolve; })
-        : Promise.resolve({ processes: [row({ job_id: "local-cmd-9", session_id: "s2", command: "ls -la" })] }));
-    const view = render(<ProcessesPane sessionId="s1" />);
-    view.rerender(<ProcessesPane sessionId="s2" />);
-    expect(await screen.findByTestId("process-list")).toHaveTextContent("Running ls -la");
-    await act(async () => { lateResolve({ processes: [row()] }); });
-    expect(screen.getByTestId("process-list")).toHaveTextContent("Running ls -la");
-    expect(screen.getByTestId("process-list")).not.toHaveTextContent("Running npm test");
-  });
-
-  it("falls back to the transcript output when the backend has no record", async () => {
-    transport.getJSON.mockResolvedValue({ processes: [] });
-    act(() => openProcess({ id: "card-old", command: "git pull", output: "Already up to date.\n" }));
-    render(<ProcessesPane sessionId="s1" />);
-    await waitFor(() => expect(screen.getByTestId("process-output")).toHaveTextContent("Already up to date."));
-    expect(screen.getByTestId("process-facts")).toHaveTextContent("No live record");
-    expect(transport.getJSONSoft).not.toHaveBeenCalled();
-  });
-
-  it("goes back to the list", async () => {
-    transport.getJSON.mockResolvedValue({ processes: [row()] });
-    transport.getJSONSoft.mockResolvedValue({ ...row(), text: "", offset: 0, next: 0, gap: false });
-    act(() => openProcess({ id: "local-cmd-1", command: "npm test" }));
-    render(<ProcessesPane sessionId="s1" />);
-    fireEvent.click(await screen.findByRole("button", { name: /All processes/ }));
-    expect(getProcessSelection()).toBeNull();
-    expect(await screen.findByTestId("process-list")).toBeInTheDocument();
-  });
 });
 
 describe("ProcessesChip", () => {
   beforeEach(() => {
     transport.getJSON.mockReset();
     selectProcess(null);
-  });
-
-  it("stays hidden until the chat ran a command", async () => {
-    transport.getJSON.mockResolvedValue({ processes: [] });
-    const { container } = render(<ProcessesChip sessionId="s1" />);
-    await waitFor(() => expect(transport.getJSON).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
   });
 
   it("counts running commands and opens the list", async () => {

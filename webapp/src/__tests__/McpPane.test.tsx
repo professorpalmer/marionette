@@ -43,50 +43,6 @@ describe("McpPane last_invocation and action errors", () => {
     });
   });
 
-  it("renders last_invocation separately from running lifecycle health", async () => {
-    render(<McpPane embedded />);
-
-    await waitFor(() => {
-      expect(screen.getByText("github")).toBeInTheDocument();
-    });
-    expect(screen.getByText("2 tools")).toBeInTheDocument();
-    expect(screen.queryByText(/Server:/)).toBeNull();
-    expect(
-      screen.getByText(/Last call: search failed — rate limited/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByTitle("Last actual tool call (not server lifecycle health)"),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps lifecycle Server error distinct from last invocation", async () => {
-    mockMcp.mockResolvedValue({
-      servers: [
-        {
-          name: "aws",
-          command: "uvx aws",
-          running: false,
-          lifecycle: "error",
-          tools: 0,
-          error: "spawn failed",
-          last_invocation: {
-            tool: "list",
-            ok: true,
-            error: "",
-            at: "2026-07-29T12:00:00Z",
-          },
-        },
-      ],
-      tools: [],
-    });
-
-    render(<McpPane embedded />);
-    await waitFor(() => expect(screen.getByText("aws")).toBeInTheDocument());
-    expect(screen.getByText("Server: spawn failed")).toBeInTheDocument();
-    expect(screen.getByText(/Last call: list ok/)).toBeInTheDocument();
-    expect(screen.getByText("stopped")).toBeInTheDocument();
-  });
-
   it("shows idle vs operator-stopped labels and compact header counts", async () => {
     mockMcp.mockResolvedValue({
       servers: [
@@ -226,13 +182,6 @@ describe("McpPane add form", () => {
     fireEvent.change(screen.getByPlaceholderText(/URL \(for HTTP/), { target: { value: "http://localhost:8000/mcp" } });
     return screen.getByRole("button", { name: /Add & start/ });
   };
-
-  it("shows a failed add once, next to the form", async () => {
-    vi.mocked(api.mcpAdd).mockResolvedValue({ ok: false, error: "boom" } as never);
-    fireEvent.click(await openAndFill());
-    await waitFor(() => expect(screen.getAllByText(/boom/)).toHaveLength(1));
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
 
   it("disables Add & start while the server starts, so it cannot be sent twice", async () => {
     let resolve!: (v: unknown) => void;

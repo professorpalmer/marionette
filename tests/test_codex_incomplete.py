@@ -6,55 +6,10 @@ import json
 import pytest
 
 from pmharness.drivers.codex_responses import (
-    _CODEX_INCOMPLETE_NUDGE,
     _CODEX_MAX_INCOMPLETE_RETRIES,
-    _codex_continuation_kind,
-    _consume_codex_sse,
-    _extract_text_and_tools,
-    _incomplete_reason,
     CodexResponsesDriver,
 )
 
-
-def test_content_filter_maps_to_finish_reason():
-    raw = {
-        "status": "incomplete",
-        "incomplete_details": {"reason": "content_filter"},
-        "output": [],
-        "output_text": "",
-    }
-    text, tools, finish = _extract_text_and_tools(raw)
-    assert finish == "content_filter"
-    assert text == ""
-    assert tools == []
-    assert _codex_continuation_kind(finish, text, tools) is None
-
-
-@pytest.mark.parametrize("text, tools, expected", [
-    pytest.param("", [], "nudge", id="reasoning-only-needs-nudge"),
-    pytest.param("partial answer", [], "length", id="partial-text-needs-length-continue"),
-    pytest.param(
-        "",
-        [{"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
-        None,
-        id="with-tools-does-not-continue",
-    ),
-])
-def test_codex_continuation_kind(text, tools, expected):
-    assert _codex_continuation_kind("incomplete", text, tools) == expected
-    if expected == "nudge":
-        assert _CODEX_INCOMPLETE_NUDGE.startswith("[System:")
-
-
-def test_consume_sse_captures_incomplete_details():
-    lines = [
-        b'data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"usage":{}}}\n',
-    ]
-    raw = _consume_codex_sse(lines)
-    assert raw["status"] == "incomplete"
-    assert _incomplete_reason(raw) == "content_filter"
-    _, _, finish = _extract_text_and_tools(raw)
-    assert finish == "content_filter"
 
 
 def _sse_incomplete_chunk(

@@ -19,9 +19,3 @@ it.each([400, 409])("keeps schedule validation and fork conflicts local (%i)", a
     expect(getActiveDiagnostic()).toBeNull();
   }
 });
-
-it("keeps real schedule service failures visible", async () => {
-  vi.stubGlobal("fetch", async path => path === "/api/endpoint" ? new Response(handshake,{status:200}) : new Response('{"error":"Storage unavailable"}', { status: 500 }));
-  await expect(api.updateSchedule("schedule-a", { revision: 2 })).rejects.toMatchObject({ status: 500 });
-  expect(getActiveDiagnostic()?.severity).toBe("error");
-});

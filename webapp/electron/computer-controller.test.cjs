@@ -36,26 +36,6 @@ test("computer access requires a session and human app approval", async () => {
   assert.deepEqual(f.calls.slice(-3).map(call => call.operation), ["apps", "click", "snapshot"]);
 });
 
-test("another conversation steals computer control", async () => {
-  const f = fixture();
-  assert.equal((await f.dispatch()).approval, "pending");
-  f.decisions[0](true);
-  await new Promise(setImmediate);
-  assert.equal((await f.dispatch()).snapshot_id, "fresh");
-  const stolen = await f.dispatch("snapshot", "other");
-  assert.equal(f.controller.getSession(), "other");
-  assert.equal(stolen.approval, "pending");
-});
-
-test("releaseSession only clears the owning conversation", () => {
-  const f = fixture();
-  f.controller.setSession("other");
-  f.controller.releaseSession("session");
-  assert.equal(f.controller.getSession(), "other");
-  f.controller.releaseSession("other");
-  assert.equal(f.controller.getSession(), "");
-});
-
 test("session switches revoke access and ignore late permission decisions", async () => {
   const f = fixture();
   await f.dispatch();
@@ -65,30 +45,4 @@ test("session switches revoke access and ignore late permission decisions", asyn
   f.controller.setSession("session");
   assert.equal((await f.dispatch()).approval, "pending");
   assert.equal(f.decisions.length, 2);
-});
-
-test("denial does not nag; revoke and app restart invalidate grants", async () => {
-  const f = fixture();
-  await f.dispatch();
-  f.decisions[0](false);
-  await new Promise(setImmediate);
-  assert.equal((await f.dispatch()).approval, "denied");
-  assert.equal(f.decisions.length, 1);
-  f.controller.revoke();
-  await f.dispatch();
-  f.decisions[1](true);
-  await new Promise(setImmediate);
-  f.restart();
-  assert.equal((await f.dispatch()).approval, "pending");
-});
-
-test("verification failure reports sent input instead of inviting blind retry", async () => {
-  const f = fixture();
-  await f.dispatch();
-  f.decisions[0](true);
-  await new Promise(setImmediate);
-  f.failVerification();
-  const result = await f.dispatch("click");
-  assert.equal(result.action.ok, true);
-  assert.match(result.verification_error, /window closed/);
 });

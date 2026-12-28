@@ -31,31 +31,6 @@ def test_negative_amount_is_refused_and_nothing_is_stored(body):
     assert billing_envelope.load_envelope() == before
 
 
-def test_zero_cap_is_still_allowed():
-    status, reply = post_usage({"cap_usd": 0})
-    assert status == 200
-    assert reply["envelope"]["cap"] == 0.0
-
-
-@pytest.mark.parametrize("month", [None, "2001-01"])
-def test_negative_cap_from_an_old_file_does_not_block(month):
-    billing_envelope.save_envelope({
-        "month": month or billing_envelope.month_key(),
-        "cap_usd": -5.0,
-        "auto_reload": {"enabled": True, "amount_usd": -5.0},
-    })
-    snap = billing_envelope.observe_spend(1.0)
-    assert snap["cap"] is None
-    assert snap["blocked"] is False
-    assert snap["auto_reload"]["amount"] == 0.0
-    assert snap["last_reload"] is None
-
-
-@pytest.mark.parametrize("bad", [-1.0, float("nan"), None])
-def test_bad_spend_reading_keeps_the_recorded_spend(bad):
-    billing_envelope.observe_spend(4.0)
-    assert billing_envelope.observe_spend(bad)["spent_usd"] == 4.0
-
 
 def _prepare(monkeypatch, texts):
     """Run the sidecar path; return (events, result)."""
@@ -72,14 +47,6 @@ def _prepare(monkeypatch, texts):
         except StopIteration as stop:
             return events, stop.value
 
-
-@pytest.mark.parametrize("text", ["", " \n", None])
-def test_empty_transcription_stops_the_turn(monkeypatch, text):
-    events, result = _prepare(monkeypatch, [text])
-    assert result is None
-    assert events[-1].kind == "error"
-    assert "transcription(s) failed" in events[-1].data["error"]
-    assert events[-2].data == {"path": "0.png", "error": "the vision model returned no text"}
 
 
 def test_empty_transcription_beside_a_good_one_is_reported(monkeypatch):

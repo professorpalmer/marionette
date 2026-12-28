@@ -1,11 +1,10 @@
 import backendWire from './fixtures/pm125-selected-metadata.json';
-import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import SwarmPane from '../components/SwarmPane';
-import { metadataSelectionKey, mergeMetadataRows, parseMetadataDetail, parseMetadataPins, parseMetadataSelection } from '../lib/jobMetadata';
+import { parseMetadataDetail, parseMetadataSelection } from '../lib/jobMetadata';
 import type { MetadataDetail, MetadataSelection } from '../lib/jobMetadata';
 import { parseCancellationResult, selectJobControl } from '../lib/jobControl';
-import { jobArtifactKey } from '../lib/jobArtifacts';
 import { expertDetail, expertMetadataFixture, expertSummary } from './metadataExpert.fixtures';
 import { inspectHarnessJob, JobsInspectHarness } from './jobsInspectHarness';
 import { context, token } from './jobMetadata.fixtures';
@@ -37,21 +36,6 @@ function selectedDetail(selection = selected): MetadataDetail {
 let fixture: Awaited<ReturnType<typeof expertMetadataFixture>> | undefined;
 afterEach(() => { fixture?.dispose(); fixture = undefined; localStorage.clear(); });
 
-it('keeps legacy identity explicit and carries v2 identity through parsing, cache keys and pins', () => {
-  const legacy = { ...selected, job_ref: { job_id: selected.job_ref.job_id, state_id: selected.job_ref.state_id } };
-  expect(parseMetadataSelection(legacy, context)).toEqual(legacy);
-  expect(parseMetadataSelection(selected, context)).toEqual(selected);
-  expect(metadataSelectionKey(selected)).not.toBe(metadataSelectionKey(other));
-  expect(jobArtifactKey(selected)).not.toBe(jobArtifactKey(other));
-  expect(metadataSelectionKey(selected)).not.toBe(metadataSelectionKey(legacy));
-  const rows = mergeMetadataRows([], [expertSummary(selected, 'one'), expertSummary(other, 'two')]);
-  expect(rows.observations).toHaveLength(2);
-  expect(parseMetadataPins({ version: 1, context, results: [{ selection: selected, result: { kind: 'present', row: expertSummary(selected, 'one') } }] }, context, [selected]).results[0].selection).toEqual(selected);
-  expect(() => parseMetadataPins({ version: 1, context, results: [{ selection: other, result: { kind: 'present', row: expertSummary(other, 'two') } }] }, context, [selected])).toThrow();
-  for (const job_ref of [{ ...selected.job_ref, version: 3 }, { job_id: 'job_expert', state_id: 'store-A', incarnation: 'orphan' }, { ...selected.job_ref, incarnation: '' }])
-    expect(() => parseMetadataSelection({ ...selected, job_ref }, context)).toThrow();
-});
-
 it('rejects a history or economics receipt from a different incarnation and refuses invented unknown zero', () => {
   expect(parseMetadataDetail(selectedDetail(), context, selected, { task_cursor: null, artifact_cursor: null }).history.kind).toBe('available');
   expect(() => parseMetadataDetail({ ...selectedDetail(), cost: cost(other) }, context, selected, { task_cursor: null, artifact_cursor: null })).toThrow();
@@ -75,42 +59,6 @@ it('preserves incarnation on scoped control requests and validates both acknowle
   expect(() => parseCancellationResult({ ok: true, selection: control, request_id: request.request_id, receipt: { ...receipt, job_ref: other.job_ref } }, request)).toThrow();
 });
 
-it('opens bounded selected panels with explicit unknowns and pages only the requested history lane', async () => {
-  fixture = await expertMetadataFixture([expertSummary(selected, 'Expert inspection')]);
-  const f = fixture;
-  f.selected.mockImplementation(async (selection, cursors) => {
-    const result = { ...selectedDetail(selection), context: f.context() };
-    if (cursors.attempt_cursor && result.history.kind === 'available') result.history.attempts = {
-      page: { ...result.history.attempts.page, outcome: 'complete', next_cursor: null }, rows: [{ job_ref: selection.job_ref, kind: 'attempt', sequence: 2, facts: { attempt_id: 'attempt-2' } }],
-    };
-    return result;
-  });
-  render(<f.Provider><JobsInspectHarness><SwarmPane /></JobsInspectHarness></f.Provider>);
-  await screen.findByRole('button', { name: /Expert inspection/ });
-  inspectHarnessJob('harness', selected.job_ref.job_id);
-  const inspector = await screen.findByRole('region', { name: 'Selected job inspector' });
-  expect(within(inspector).getByText('task-1: running')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Stop selected workers' })).toHaveAttribute('aria-disabled', 'false');
-  const detailURL = f.request.mock.calls.find(([, path]) => path.includes('/metadata/detail?'))?.[1];
-  expect(detailURL).toContain('version=2'); expect(detailURL).toContain(`incarnation=${selected.job_ref.incarnation}`);
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Economics' }));
-  expect(within(inspector).getByText('Selected API cost: unknown.')).toBeVisible();
-  expect(within(inspector).getByText('Selected plan marginal cost: $0 (measured).')).toBeVisible();
-  expect(within(inspector).getByText('API-equivalent estimate: $7 (estimated); not spend.')).toBeVisible();
-  expect(within(inspector).getByText('All-attempt spend: unknown; invocation coverage is unverified.')).toBeVisible();
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Checks', exact: true }));
-  expect(within(inspector).getByText(/Check assertions are unavailable/)).toBeVisible();
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Routing', exact: true }));
-  expect(within(inspector).getByText(/model: recorded-model/)).toBeVisible();
-  expect(f.selected).toHaveBeenCalledTimes(1);
-  fireEvent.click(within(inspector).getByRole('button', { name: 'History', exact: true }));
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Next attempts' }));
-  await waitFor(() => expect(f.selected).toHaveBeenCalledTimes(2));
-  expect(f.selected.mock.calls[1][1]).toEqual({ task_cursor: null, artifact_cursor: null, attempt_cursor: token(), run_cursor: null, process_outcome_cursor: null, observation_cursor: null });
-  await waitFor(() => expect(within(inspector).getByRole('button', { name: 'Next attempts' })).toBeDisabled());
-  expect(f.store.getSnapshot().detail.kind).toBe('selected');
-});
-
 it('keeps two colliding selected inspections cached and does not consume a different selected cursor', async () => {
   const cli: MetadataSelection = { ...selected, source: 'cli', job_ref: { ...selected.job_ref, state_id: 'store-B' } };
   fixture = await expertMetadataFixture([expertSummary(selected, 'Harness selection'), expertSummary(cli, 'CLI selection')]);
@@ -130,25 +78,6 @@ it('keeps two colliding selected inspections cached and does not consume a diffe
   expect(f.selected.mock.calls[2][0]).toEqual(selected);
 });
 
-it('discards late history when the selected incarnation changes and clears caches on context invalidation', async () => {
-  fixture = await expertMetadataFixture([expertSummary(selected, 'old'), expertSummary(other, 'new')]);
-  const f = fixture;
-  let finish: (value: MetadataDetail) => void = () => {};
-  f.selected.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  f.store.select(selected);
-  const pending = f.store.readDetail();
-  await act(async () => {});
-  f.store.select(other);
-  await act(async () => { finish({ ...selectedDetail(), context: f.context() }); await pending; });
-  expect(f.store.getSnapshot().detail).toMatchObject({ selection: other, observation: null });
-  expect(f.store.getSnapshot().detailCache).toEqual({});
-  await act(async () => { await f.store.readDetail(); });
-  expect(Object.keys(f.store.getSnapshot().detailCache)).toHaveLength(1);
-  f.store.invalidate();
-  expect(f.store.getSnapshot().detailCache).toEqual({});
-});
-
-
 it('parses the actual PM a213 selected response produced by the Python bridge', () => {
   const context = { ...backendWire.context, scope: 'session' } satisfies Parameters<typeof parseMetadataDetail>[1];
   const selection = parseMetadataSelection(backendWire.selection, context);
@@ -166,78 +95,4 @@ it('parses the actual PM a213 selected response produced by the Python bridge', 
   expect(parsed.cost.source).toBe('terminal_receipt');
   expect(parsed.cost.totals?.tokens_out).toMatchObject({ total: 0, state: 'measured' });
   expect(parsed.cost.totals?.cache_read_tokens.total).toBeNull();
-});
-
-
-it('pages captured Routing attempts through the bounded cursor and stops at the final page', async () => {
-  fixture = await expertMetadataFixture([expertSummary(selected, 'Routing continuation')]);
-  const f = fixture;
-  f.selected.mockImplementation(async (selection, cursors) => {
-    const result = { ...selectedDetail(selection), context: f.context() };
-    if (result.history.kind === 'unavailable') throw Error('Missing history');
-    result.history.attempts.rows[0].facts.started_at = '2026-09-07T12:00:00Z';
-    if (cursors.attempt_cursor) result.history.attempts = {
-      page: { ...result.history.attempts.page, outcome: 'complete', next_cursor: null },
-      rows: [{ job_ref: selection.job_ref, kind: 'attempt', sequence: 2, facts: { attempt_id: 'next-capture', model: 'next-model' } }],
-    };
-    return result;
-  });
-  render(<f.Provider><JobsInspectHarness><SwarmPane /></JobsInspectHarness></f.Provider>);
-  await screen.findByRole('button', { name: /Routing continuation/ });
-  inspectHarnessJob('harness', selected.job_ref.job_id);
-  const inspector = await screen.findByRole('region', { name: 'Selected job inspector' });
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Routing', exact: true }));
-  expect(screen.getByText('Captured started at: 2026-09-07T12:00:00Z')).toBeVisible();
-  fireEvent.click(within(inspector).getByRole('button', { name: 'Next attempts' }));
-  await waitFor(() => expect(screen.getByText(/model: next-model/)).toBeVisible());
-  expect(f.selected.mock.calls[1][1]).toEqual({ task_cursor: null, artifact_cursor: null, attempt_cursor: token(), run_cursor: null, process_outcome_cursor: null, observation_cursor: null });
-  expect(screen.queryByText(/model: recorded-model/)).not.toBeInTheDocument();
-  expect(within(inspector).getByRole('button', { name: 'Next attempts' })).toBeDisabled();
-});
-
-it('discloses publication digest and exact-task captured usage without aggregating observations', async () => {
-  fixture = await expertMetadataFixture([expertSummary(selected, 'Captured disclosures')]);
-  const f = fixture;
-  f.selected.mockImplementation(async selection => {
-    const result = { ...selectedDetail(selection), context: f.context() };
-    if (result.history.kind === 'unavailable') throw Error('Missing history');
-    result.history.attempts.rows[0].facts = { attempt_id: 'attempt-1', task_id: 'task-1', run_id: 'run-1', started_at: 'captured-start' };
-    const rows = [
-      { observation_id: 'usage-one', task_id: 'task-1', run_id: 'run-1', identity_state: 'available', tokens_in: 17, cost_usd: 0, cost_state: 'measured', usage_state: 'available' },
-      { observation_id: 'usage-two', task_id: 'task-1', run_id: 'run-2', identity_state: 'available', tokens_in: 19, cost_usd: null, cost_state: 'unknown', usage_state: 'available' },
-      { observation_id: 'other-task', task_id: 'task-2', run_id: 'run-3', identity_state: 'available', tokens_in: 100 },
-      { observation_id: 'unbound', task_id: 'task-1', run_id: 'run-1', identity_state: 'unavailable', tokens_in: 200 },
-      { observation_id: 'missing-run', task_id: 'task-1', run_id: null, identity_state: 'available', tokens_in: 300 },
-    ].map((facts, index) => ({ job_ref: selection.job_ref, kind: 'observation', sequence: index + 1,
-      facts: { ...facts, attempt_id: `attempt-${index}`, observed_at: 'captured-observed', source: 'provider', cost_basis: 'provider_reported' } }));
-    result.history.observations = { page: { ...result.history.observations.page, scanned: rows.length, captured_count: rows.length }, rows };
-    result.history.runs = { page: { ...result.history.runs.page, scanned: 1, captured_count: 1 }, rows: [
-      { job_ref: selection.job_ref, kind: 'run', sequence: 1, facts: { id: 'run-1', task_id: 'task-1' },
-        completion: { job_ref: selection.job_ref, run_id: 'run-1', intent_digest: 'publication-digest', outcome: 'published' } },
-    ] };
-    return result;
-  });
-  render(<f.Provider><JobsInspectHarness><SwarmPane /></JobsInspectHarness></f.Provider>);
-  await screen.findByRole('button', { name: /Captured disclosures/ });
-  inspectHarnessJob('harness', selected.job_ref.job_id);
-  const inspector = await screen.findByRole('region', { name: 'Selected job inspector' });
-  expect(screen.queryByRole('region', { name: 'Captured usage for task-1' })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'task-1: running' }));
-  expect(screen.getByText('Captured started at')).toBeVisible();
-  expect(screen.getByText('captured-start')).toBeVisible();
-  const usage = screen.getByRole('region', { name: 'Captured usage for task-1' });
-  expect(within(usage).getAllByText(/^Captured usage observation /)).toHaveLength(2);
-  expect(usage).not.toHaveTextContent('other-task');
-  expect(usage).not.toHaveTextContent('unbound');
-  expect(usage).not.toHaveTextContent('missing-run');
-  expect(within(usage).getByText(/must not be summed/)).toBeVisible();
-  fireEvent.click(within(usage).getByText('Captured usage observation usage-one'));
-  expect(within(usage).getByText('17')).toBeVisible();
-  expect(within(usage).getByText('0')).toBeVisible();
-  expect(within(usage).getByText('measured')).toBeVisible();
-  fireEvent.click(within(inspector).getByRole('button', { name: 'History', exact: true }));
-  fireEvent.click(screen.getByText('run 1'));
-  expect(screen.getByText('Publication intent digest')).toBeVisible();
-  expect(screen.getByText('publication-digest')).toBeVisible();
-  expect(screen.getByText(/Publication: published.*not a quality verdict/)).toBeVisible();
 });

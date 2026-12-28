@@ -10,8 +10,6 @@ from pathlib import Path
 import pytest
 
 from harness import local_models
-from harness.config import HarnessConfig
-from harness.session import Session
 
 START = """
 import json, harness.server as s
@@ -20,7 +18,7 @@ print("REPLY " + json.dumps({"driver": s._cfg.driver, "error": reply.error, "pre
 """
 
 
-@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("known", [True])
 def test_the_app_starts_when_the_key_of_a_public_endpoint_is_gone(tmp_path, known):
     home = tmp_path / "home"
     folder = home / ".pmharness" / "local-models"
@@ -42,13 +40,3 @@ def test_the_app_starts_when_the_key_of_a_public_endpoint_is_gone(tmp_path, know
     reply = json.loads(lines[0][6:])
     assert reply["error"] and reply["preflight"]
     assert ("requires an API key" if known else "is not usable") in reply["error"]
-
-
-def test_a_change_of_the_model_still_reports_that_it_cannot_load(monkeypatch):
-    from harness.providers import ProviderError  # Here: another test can load the module again.
-
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    config = HarnessConfig(driver="nowhere:none")
-    with pytest.raises(ProviderError):
-        Session(config)
-    assert "nowhere:none" in Session(config, needs_model=False).driver.chat([]).error

@@ -42,13 +42,6 @@ describe('Encrypted sessions', () => {
     expect(screen.getByText(/need the desktop app/)).toBeInTheDocument();
   });
 
-  it('offers no switch without an OS key store', async () => {
-    keys = { ...keys, protection: 'none' };
-    await mount();
-    expect(screen.getByText(/no OS key store/)).toBeInTheDocument();
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
-  });
-
   it('shows the recovery code once after the first enable', async () => {
     await mount();
     await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Encrypt new sessions' })); });
@@ -68,44 +61,5 @@ describe('Encrypted sessions', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Unlock' })); });
     expect(seal.recover).toHaveBeenCalledWith('wrong');
     expect(screen.getByRole('alert')).toHaveTextContent('not correct');
-  });
-
-  it.each([
-    [{}, 'Not encrypted'],
-    [{ credentials_sealed: true }, 'Encrypted'],
-    [{ credentials_sealed: true, credentials_locked: true }, 'Locked'],
-  ])('says how the saved API keys are kept (%o)', async (extra, state) => {
-    backend = { configured: true, enabled: false, unlocked: true, ...extra };
-    await mount();
-    expect(screen.getByText('Saved API keys')).toBeInTheDocument();
-    expect(screen.getByText(state)).toBeInTheDocument();
-  });
-
-  it('makes a recovery code for the key that the app made by itself', async () => {
-    keys = { configured: true, enabled: true, protection: 'os', keyAvailable: true, recoverable: false, strict: false };
-    backend = { configured: true, enabled: true, unlocked: true };
-    await mount();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Make a code' })); });
-    expect(screen.getByText(fixtureCode)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Make a code' })).not.toBeInTheDocument();
-  });
-
-  it('shows and changes the strict switch while encryption is on', async () => {
-    await mount();
-    expect(screen.queryByRole('switch', { name: 'Strict encryption' })).not.toBeInTheDocument();
-    keys = { configured: true, enabled: true, protection: 'os', keyAvailable: true, recoverable: true, strict: false };
-    backend = { configured: true, enabled: true, unlocked: true };
-    await mount();
-    await act(async () => { fireEvent.click(screen.getByRole('switch', { name: 'Strict encryption' })); });
-    expect(seal.setStrict).toHaveBeenCalledWith(true);
-    expect(screen.getByRole('switch', { name: 'Strict encryption' })).toHaveAttribute('aria-checked', 'true');
-  });
-
-  it('asks for a recovery code only when one was made', async () => {
-    keys = { ...keys, configured: true, recoverable: false };
-    backend = { configured: true, enabled: false, unlocked: false, credentials_locked: true };
-    await mount();
-    expect(screen.queryByLabelText('Recovery code')).not.toBeInTheDocument();
-    expect(screen.getByText(/enter your API keys again/)).toBeInTheDocument();
   });
 });

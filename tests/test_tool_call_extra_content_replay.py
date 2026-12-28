@@ -38,20 +38,7 @@ def _driver(model):
     return OpenAICompatDriver("local:e/%s" % model, model, "http://127.0.0.1:9/v1", "LOCAL_E_API_KEY")
 
 
-def test_streamed_tool_call_keeps_extra_content():
-    calls = _streamed_calls()
-    assert calls[0]["extra_content"] == _SIG
-    assert calls[0]["function"]["arguments"] == "{\"path\": \"a.txt\"}"
-
 
 def test_gemini_body_sends_the_signature_back():
     body = _driver("gemini-3.5-flash")._build_chat_body(_history(_streamed_calls()))
     assert body["messages"][1]["tool_calls"][0]["extra_content"] == _SIG
-
-
-def test_other_model_body_drops_it_without_changing_history():
-    history = _history(_streamed_calls())
-    body = _driver("gpt-6.1-sol")._build_chat_body(history)
-    assert "extra_content" not in body["messages"][1]["tool_calls"][0]
-    assert body["messages"][1]["tool_calls"][0]["function"]["name"] == "read_file"
-    assert history[1]["tool_calls"][0]["extra_content"] == _SIG

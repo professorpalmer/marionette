@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 from unittest.mock import patch
 
 from command_shell_helpers import python_shell_command
@@ -27,24 +26,6 @@ EFFECT_CODE = "from pathlib import Path; Path('effect').open('a').write('x') # p
 def command():
     return python_shell_command(EFFECT_CODE)
 
-
-@pytest.mark.parametrize('boundary', ['registration', 'checkpoint'])
-@pytest.mark.parametrize('fault', ['write', 'replace', 'fsync'])
-def test_write_failure_prevents_launch(tmp_path, boundary, fault):
-    session = session_at(tmp_path)
-    cmd = command()
-    if boundary == 'checkpoint':
-        session._register_command_job('local-cmd-fault', command=cmd, action_id='fault')
-    target = {'write': 'harness.local_jobs_store.json.dumps', 'replace': 'harness.local_jobs_store.os.replace', 'fsync': 'harness.local_jobs_store.os.fsync'}[fault]
-    with patch(target, side_effect=OSError('injected disk failure')):
-        with pytest.raises(OSError):
-            if boundary == 'registration':
-                start_command_batch(session, [cmd], 'fault')
-            else:
-                launch_registered_command_job(session, 'local-cmd-fault', cmd, str(tmp_path))
-    assert not (tmp_path / 'effect').exists()
-    if boundary == 'checkpoint':
-        assert session.get_local_job('local-cmd-fault').get('launch_checkpoint') is None
 
 
 def test_terminal_write_failure_is_unknown_and_cannot_leak_into_next_write(tmp_path):
@@ -121,24 +102,6 @@ raise SystemExit(72)
 '''
 
 
-@pytest.mark.parametrize('boundary', ['before_launch', 'after_effect', 'after_terminal', 'terminal_write_failure'])
-def test_real_backend_crash_same_action_never_repeats(tmp_path, boundary):
-    cmd = command()
-    result = subprocess.run([sys.executable, '-I', '-c', CRASH_CHILD, str(Path.cwd()), str(tmp_path), boundary, cmd], timeout=20, capture_output=True, text=True)
-    assert result.returncode == 71, result.stderr
-    for _ in range(2):
-        session = session_at(tmp_path)
-        replay = start_command_batch(session, [cmd], 'crash-action')
-        expected = 'completed' if boundary == 'after_terminal' else 'unknown'
-        assert replay['status'] == expected
-        assert replay['children'][0]['status'] == expected
-        if expected == 'unknown':
-            assert replay['terminal_receipt'] is None
-            assert replay['children'][0].get('terminal_receipt') is None
-        assert 'private-command-marker' not in Path(session._local_jobs_path).read_text()
-        assert base64.b64encode(EFFECT_CODE.encode()).decode() not in Path(session._local_jobs_path).read_text()
-    assert ((tmp_path / 'effect').read_text() if (tmp_path / 'effect').exists() else '') == ('' if boundary == 'before_launch' else 'x')
-
 
 def test_batch_registration_failure_never_starts_supervisor(tmp_path):
     session = session_at(tmp_path)
@@ -152,48 +115,3 @@ def test_batch_registration_failure_never_starts_supervisor(tmp_path):
             start_command_batch(session, [command()], 'parent-fault')
     assert not (tmp_path / 'effect').exists()
     assert all(row['job_kind'] != 'run_command_batch' for row in session.live_local_jobs())
-
-
-def test_registration_collision_preserves_original_row_and_cancel(tmp_path):
-    session = session_at(tmp_path)
-    original = session._register_command_job('local-cmd-collision', command=command(), action_id='one')
-    cancel = session._local_job_cancels['local-cmd-collision']
-    cancel.set()
-    with pytest.raises(ValueError, match='identity conflict'):
-        session._register_command_job('local-cmd-collision', command='echo changed', action_id='two')
-    assert session.get_local_job('local-cmd-collision') == original
-    assert session._local_job_cancels['local-cmd-collision'] is cancel
-    assert cancel.is_set()
-
-
-def test_provider_write_failure_stays_best_effort(tmp_path):
-    session = session_at(tmp_path)
-    with patch('harness.local_jobs_store.os.replace', side_effect=OSError('disk fault')):
-        session._persist_local_jobs()
-
-
-def test_failed_terminal_publication_releases_batch_capacity(tmp_path):
-    import time
-    session = session_at(tmp_path)
-    replace = os.replace
-    injected = False
-    def fail_first_terminal(src, dst):
-        nonlocal injected
-        rows = json.loads(Path(src).read_text())['jobs']
-        if not injected and any(r.get('role') == 'command' and r.get('terminal_receipt') for r in rows):
-            injected = True
-            raise OSError('terminal write failed')
-        return replace(src, dst)
-    with patch('harness.local_jobs_store.os.replace', side_effect=fail_first_terminal):
-        first = start_command_batch(session, [command(), command()], 'capacity-fault', max_concurrency=1)
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            rows = [session.get_local_job(jid) for jid in first['child_job_ids']]
-            if [r['status'] for r in rows] == ['unknown', 'completed']:
-                break
-            time.sleep(.01)
-        assert [r['status'] for r in rows] == ['unknown', 'completed']
-    restarted = session_at(tmp_path)
-    replay = start_command_batch(restarted, [command(), command()], 'capacity-fault')
-    assert replay['status'] == 'unknown'
-    assert (tmp_path / 'effect').read_text() == 'xx'

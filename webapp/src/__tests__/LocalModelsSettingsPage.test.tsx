@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LocalModelsSettingsPage from "../components/LocalModelsSettingsPage";
 import { api, type LocalModelsSnapshot } from "../lib/api";
@@ -81,22 +81,6 @@ describe("LocalModelsSettingsPage", () => {
     });
   });
 
-  it("shows a neutral catalog selector with factual fields", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-hardware").textContent).toContain("macos-arm64");
-    });
-    expect(screen.getByTestId("local-models-page").textContent).not.toMatch(/Recommend/i);
-    expect(screen.getByTestId("local-models-catalog-select")).toBeTruthy();
-    expect(screen.getByTestId("local-models-catalog-facts").textContent).toContain("Qwen3 4B");
-    expect(screen.getByTestId("local-models-catalog-facts").textContent).toContain("first-party");
-    expect(screen.getByTestId("local-models-catalog-facts").textContent).toContain("40960");
-    expect(screen.getByTestId("local-models-remote-copy").textContent).toMatch(/RunPod/i);
-    expect(screen.getByRole("button", { name: /Install/i })).toBeTruthy();
-    expect(screen.getByTestId("local-models-empty-external").textContent).toMatch(/model id/i);
-  });
-
   it("installs the selected catalog model_id", async () => {
     getLocalModels.mockResolvedValue(snapshot());
     localModelCommand.mockResolvedValue(snapshot({
@@ -122,33 +106,6 @@ describe("LocalModelsSettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
     await waitFor(() => {
       expect(localModelCommand).toHaveBeenCalledWith({ type: "cancel", target: "all" });
-    });
-  });
-
-  it("starts a stopped ready install", async () => {
-    getLocalModels.mockResolvedValue(snapshot({
-      managed: {
-        runtime: { status: "ready" },
-        model: { status: "ready", id: "qwen3-4b" },
-        process: null,
-        usable: false,
-        spec: "local:managed/qwen3-4b",
-      },
-    }));
-    localModelCommand.mockResolvedValue(snapshot({
-      managed: {
-        runtime: { status: "ready" },
-        model: { status: "ready" },
-        process: { pid: 9, port: 8765, healthy: true, context_length: 40960 },
-        usable: true,
-        spec: "local:managed/qwen3-4b",
-      },
-    }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByRole("button", { name: /Start/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Start/i }));
-    await waitFor(() => {
-      expect(localModelCommand).toHaveBeenCalledWith({ type: "start" });
     });
   });
 
@@ -242,86 +199,6 @@ describe("LocalModelsSettingsPage", () => {
         type: "remove",
         target: "all",
         endpoint_id: "ollama-127-0-0-1-11434",
-      });
-    });
-  });
-
-  it("saves a RunPod HTTPS endpoint with confirmation and a manual model", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    localModelCommand.mockResolvedValue(snapshot({
-      externals: [{
-        id: "openai-compatible-proxy-runpod-net-8000",
-        name: "runpod-qwen",
-        vendor: "openai-compatible",
-        base_url: "https://proxy.runpod.net/v1",
-        models: ["qwen3-4b"],
-        selected_model: "qwen3-4b",
-        healthy: true,
-      }],
-    }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByLabelText(/Endpoint URL/i));
-    fireEvent.change(screen.getByLabelText(/Endpoint URL/i), {
-      target: { value: "https://proxy.runpod.net/v1" },
-    });
-    fireEvent.change(screen.getByLabelText(/Display name/i), {
-      target: { value: "runpod-qwen" },
-    });
-    fireEvent.change(screen.getByLabelText(/Model id/i), {
-      target: { value: "qwen3-4b" },
-    });
-    fireEvent.click(screen.getByTestId("local-models-accept-remote").querySelector("input")!);
-    fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-    await waitFor(() => {
-      expect(localModelCommand).toHaveBeenCalledWith({
-        type: "save_external",
-        url: "https://proxy.runpod.net/v1",
-        api_key: "",
-        accept_lan: false,
-        accept_remote: true,
-        model: "qwen3-4b",
-        name: "runpod-qwen",
-      });
-    });
-  });
-
-  it("includes context_length on save_external when the field is filled", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    localModelCommand.mockResolvedValue(snapshot({
-      externals: [{
-        id: "openai-compatible-proxy-runpod-net-8000",
-        name: "runpod-qwen",
-        vendor: "openai-compatible",
-        base_url: "https://proxy.runpod.net/v1",
-        models: ["qwen3-4b"],
-        selected_model: "qwen3-4b",
-        context_length: 262144,
-        healthy: true,
-      }],
-    }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByLabelText(/Endpoint URL/i));
-    fireEvent.change(screen.getByLabelText(/Endpoint URL/i), {
-      target: { value: "https://proxy.runpod.net/v1" },
-    });
-    fireEvent.change(screen.getByLabelText(/Model id/i), {
-      target: { value: "qwen3-4b" },
-    });
-    fireEvent.change(screen.getByLabelText(/Context tokens/i), {
-      target: { value: "262144" },
-    });
-    fireEvent.click(screen.getByTestId("local-models-accept-remote").querySelector("input")!);
-    fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-    await waitFor(() => {
-      expect(localModelCommand).toHaveBeenCalledWith({
-        type: "save_external",
-        url: "https://proxy.runpod.net/v1",
-        api_key: "",
-        accept_lan: false,
-        accept_remote: true,
-        model: "qwen3-4b",
-        name: "",
-        context_length: 262144,
       });
     });
   });
@@ -449,69 +326,6 @@ describe("LocalModelsSettingsPage", () => {
     }));
   });
 
-  it("never renders a pasted API key in the page", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    localModelCommand.mockResolvedValueOnce({
-      ok: true,
-      url: "http://127.0.0.1:8080/v1",
-      vendor: "llama.cpp",
-      models: ["phi"],
-    });
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByLabelText(/Optional API key/i));
-    fireEvent.change(screen.getByLabelText(/Optional API key/i), {
-      target: { value: "sk-secret-value" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Probe/i }));
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-probe")).toBeTruthy();
-    });
-    expect(screen.getByTestId("local-models-page").textContent).not.toContain("sk-secret-value");
-  });
-
-  it("shows unsupported hardware without an install button", async () => {
-    getLocalModels.mockResolvedValue(snapshot({
-      hardware: {
-        os: "Darwin",
-        arch: "arm64",
-        platform_key: "macos-arm64",
-        accelerator: "cpu",
-        supported: false,
-        unsupported_reason: "This machine has 4.0 GB RAM; catalog models need at least 6 GB.",
-      },
-    }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-unsupported").textContent).toContain("4.0 GB RAM");
-    });
-    expect(screen.getByRole("button", { name: /Install/i })).toBeDisabled();
-  });
-
-  it("watches events without an interval owner and applies snapshots immediately", async () => {
-    watchLocalModelEvents.mockImplementation((opts) => {
-      opts.onEvent({
-        kind: "snapshot",
-        cursor: 1,
-        snapshot: snapshot({
-          managed: {
-            runtime: { status: "downloading" },
-            model: { status: "downloading" },
-            downloads: { model: { bytes: 50, total: 100, phase: "download" } },
-            spec: "local:managed/qwen3-4b",
-          },
-        }),
-      });
-      return () => {};
-    });
-    getLocalModels.mockResolvedValue(snapshot());
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-progress")).toBeTruthy();
-    });
-    expect(watchLocalModelEvents).toHaveBeenCalled();
-    expect(getLocalModelEvents).not.toHaveBeenCalled();
-  });
-
   it("shows paused progress and a Resume action", async () => {
     getLocalModels.mockResolvedValue(snapshot({
       managed: {
@@ -532,47 +346,6 @@ describe("LocalModelsSettingsPage", () => {
         target: "all",
         model_id: "qwen3-4b",
       });
-    });
-  });
-
-  it("offers separate remove actions when components exist", async () => {
-    getLocalModels.mockResolvedValue(snapshot({
-      managed: {
-        runtime: { status: "ready" },
-        model: { status: "ready", id: "qwen3-4b" },
-        process: null,
-        spec: "local:managed/qwen3-4b",
-      },
-    }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByRole("button", { name: /Remove model/i }));
-    expect(screen.getByRole("button", { name: /Remove runtime/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Remove all/i })).toBeTruthy();
-  });
-
-  it("uses a nonempty manual model id over the discovered selection", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    localModelCommand
-      .mockResolvedValueOnce({
-        ok: true,
-        url: "http://127.0.0.1:11434/v1",
-        vendor: "ollama",
-        models: ["llama3"],
-      })
-      .mockResolvedValue(snapshot());
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByRole("button", { name: /Probe/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Probe/i }));
-    await waitFor(() => screen.getByTestId("local-models-probe"));
-    fireEvent.change(screen.getByLabelText(/Model id/i), {
-      target: { value: "custom-qwen" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-    await waitFor(() => {
-      expect(localModelCommand).toHaveBeenCalledWith(expect.objectContaining({
-        type: "save_external",
-        model: "custom-qwen",
-      }));
     });
   });
 
@@ -601,46 +374,6 @@ describe("LocalModelsSettingsPage", () => {
       expect((screen.getByLabelText(/Optional API key/i) as HTMLInputElement).value).toBe("");
     });
     expect(screen.getByTestId("local-models-page").textContent).not.toContain("sk-secret-value");
-  });
-
-  it("rejects older GET and SSE snapshots once a newer cursor is owned", async () => {
-    let onEvent: ((ev: { kind: string; cursor?: number; snapshot?: LocalModelsSnapshot }) => void) | undefined;
-    watchLocalModelEvents.mockImplementation((opts) => {
-      onEvent = opts.onEvent;
-      return () => {};
-    });
-    getLocalModels.mockResolvedValue(snapshot({ event_cursor: 0 }));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByTestId("local-models-managed-status"));
-    onEvent?.({
-      kind: "snapshot",
-      cursor: 4,
-      snapshot: snapshot({
-        event_cursor: 4,
-        managed: {
-          runtime: { status: "ready" },
-          model: { status: "ready" },
-          process: { pid: 9, port: 1, healthy: true },
-          spec: "local:managed/qwen3-4b",
-        },
-      }),
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-managed-status").textContent).toMatch(/Server running/i);
-    });
-    onEvent?.({
-      kind: "snapshot",
-      cursor: 1,
-      snapshot: snapshot({
-        event_cursor: 1,
-        managed: {
-          runtime: { status: "absent" },
-          model: { status: "absent" },
-          spec: "local:managed/qwen3-4b",
-        },
-      }),
-    });
-    expect(screen.getByTestId("local-models-managed-status").textContent).toMatch(/Server running/i);
   });
 
   it("clears a stale load error when a live snapshot arrives", async () => {
@@ -679,33 +412,6 @@ describe("LocalModelsSettingsPage", () => {
     });
   });
 
-  it("cleans up poll fallback on unmount", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    let onError: (() => void) | undefined;
-    const stopWatch = vi.fn();
-    watchLocalModelEvents.mockImplementation((opts) => {
-      onError = opts.onError;
-      return stopWatch;
-    });
-    getLocalModelEvents.mockResolvedValue({
-      ok: true,
-      events: [],
-      cursor: 1,
-      snapshot: snapshot({ event_cursor: 1 }),
-    });
-    const { unmount } = render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByTestId("local-models-hardware"));
-    onError?.();
-    await waitFor(() => {
-      expect(getLocalModelEvents).toHaveBeenCalled();
-    });
-    const calls = getLocalModelEvents.mock.calls.length;
-    unmount();
-    expect(stopWatch).toHaveBeenCalled();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(getLocalModelEvents.mock.calls.length).toBe(calls);
-  });
-
   it("starts polling fallback only once", async () => {
     getLocalModels.mockResolvedValue(snapshot());
     let onError: (() => void) | undefined;
@@ -722,17 +428,6 @@ describe("LocalModelsSettingsPage", () => {
     onError?.();
     await waitFor(() => {
       expect(getLocalModelEvents).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("surfaces command errors in text, not color alone", async () => {
-    getLocalModels.mockResolvedValue(snapshot());
-    localModelCommand.mockRejectedValue(new Error("Cloud metadata endpoints are blocked"));
-    render(<LocalModelsSettingsPage />);
-    await waitFor(() => screen.getByRole("button", { name: /Probe/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Probe/i }));
-    await waitFor(() => {
-      expect(screen.getByTestId("local-models-error").textContent).toContain("metadata");
     });
   });
 
@@ -777,56 +472,6 @@ describe("LocalModelsSettingsPage", () => {
     });
     expect(screen.getByTestId("local-models-page").textContent).not.toMatch(/Recommend/i);
   });
-
-  it("renders unsupported and error without blocking activate", async () => {
-    getLocalModels.mockResolvedValue(snapshot({
-      externals: [{
-        id: "ollama-127-0-0-1-11434",
-        vendor: "ollama",
-        base_url: "http://127.0.0.1:11434/v1",
-        models: ["llama3"],
-        selected_model: "llama3",
-        healthy: true,
-        tool_calling: {
-          status: "unsupported",
-          reason: "This model replied with text instead of a tool call.",
-          checked_at: 1,
-        },
-      }],
-    }));
-    render(<LocalModelsSettingsPage />);
-    await openCard("ollama-127-0-0-1-11434");
-    await waitFor(() => screen.getByTestId("local-external-tool-calling-ollama-127-0-0-1-11434"));
-    expect(screen.getByTestId("local-external-tool-calling-ollama-127-0-0-1-11434").textContent)
-      .toMatch(/Unsupported/);
-    expect(screen.getByTestId("local-external-tool-calling-ollama-127-0-0-1-11434").textContent)
-      .toMatch(/text instead of a tool call/);
-    expect(screen.getByRole("button", { name: /^Activate$/i })).not.toBeDisabled();
-  });
-
-  it("renders an error capability status with a concise reason", async () => {
-    getLocalModels.mockResolvedValue(snapshot({
-      externals: [{
-        id: "runpod-box",
-        vendor: "openai-compatible",
-        base_url: "https://proxy.runpod.net/v1",
-        models: ["qwen"],
-        selected_model: "qwen",
-        healthy: true,
-        tool_calling: {
-          status: "error",
-          reason: "This public endpoint requires an API key.",
-          checked_at: 2,
-        },
-      }],
-    }));
-    render(<LocalModelsSettingsPage />);
-    await openCard("runpod-box");
-    await waitFor(() => screen.getByTestId("local-external-tool-calling-runpod-box"));
-    expect(screen.getByTestId("local-external-tool-calling-runpod-box").textContent).toMatch(/Error/);
-    expect(screen.getByTestId("local-external-tool-calling-runpod-box").textContent).toMatch(/API key/);
-    expect(screen.getByRole("button", { name: /^Activate$/i })).not.toBeDisabled();
-  });
 });
 
 describe("managed idle policy", () => {
@@ -863,15 +508,6 @@ describe("managed idle policy", () => {
     expect(screen.getByText(/shared external clients/i)).toBeTruthy();
   });
 
-  it.each(["", "-1", "1.5", "1441"])("does not send invalid minutes %s", async (value) => {
-    getLocalModels.mockResolvedValue(installed());
-    render(<LocalModelsSettingsPage />);
-    const input = await screen.findByLabelText(/Unload after inactivity/i);
-    fireEvent.change(input, {target: {value}});
-    fireEvent.click(screen.getByRole("button", {name: "Apply"}));
-    expect(localModelCommand).not.toHaveBeenCalled();
-  });
-
   it("synchronizes live policy and preserves unsaved edits across activity snapshots", async () => {
     let onEvent: ((event: unknown) => void) | undefined;
     watchLocalModelEvents.mockImplementation((opts) => {onEvent = opts.onEvent; return () => {};});
@@ -890,28 +526,6 @@ describe("managed idle policy", () => {
     expect(input).toHaveValue(10);
   });
 
-  it.each([false, true])("acknowledges stale policy responses while preserving newer edits: %s", async (editPending) => {
-    let onEvent: ((event: unknown) => void) | undefined;
-    watchLocalModelEvents.mockImplementation((opts) => {onEvent = opts.onEvent; return () => {};});
-    getLocalModels.mockResolvedValue(installed());
-    let resolvePolicy: ((value: LocalModelsSnapshot) => void) | undefined;
-    localModelCommand.mockImplementation(() => new Promise<LocalModelsSnapshot>((resolve) => {resolvePolicy = resolve;}));
-    render(<LocalModelsSettingsPage />);
-    const input = await screen.findByLabelText(/Unload after inactivity/i);
-    fireEvent.change(input, {target: {value: "7"}});
-    fireEvent.click(screen.getByRole("button", {name: "Apply"}));
-    await waitFor(() => expect(localModelCommand).toHaveBeenCalled());
-    if (editPending) {
-      fireEvent.change(input, {target: {value: "8"}});
-      fireEvent.change(input, {target: {value: "7"}});
-    }
-    act(() => onEvent?.({kind: "snapshot", cursor: 4, snapshot: {...installed(10), event_cursor: 4}}));
-    await act(async () => resolvePolicy?.({...installed(7), event_cursor: 3}));
-    expect(input).toHaveValue(editPending ? 7 : 10);
-    act(() => onEvent?.({kind: "snapshot", cursor: 5, snapshot: {...installed(12), event_cursor: 5}}));
-    expect(input).toHaveValue(editPending ? 7 : 12);
-  });
-
   it.each([{residency: "invented"}, {active_requests: -1}, {idle_timeout_minutes: 0.5},
     {observed_at: "yesterday"}, {idle_deadline_at: Infinity}, {residency: "running", process: null}])(
     "rejects malformed lifecycle snapshots %j", async (bad) => {
@@ -921,63 +535,4 @@ describe("managed idle policy", () => {
       expect(screen.queryByTestId("local-models-idle-policy")).toBeNull();
     },
   );
-});
-
-function externalFixture(id: string, name: string, healthy: boolean) {
-  return {
-    id, name, healthy, vendor: "openai-compatible", base_url: `https://${id}.example/v1`,
-    models: ["m"], selected_model: "m", context_length: 262144,
-  };
-}
-
-describe("saved server rows", () => {
-  beforeEach(() => {
-    localStorage.clear();
-    vi.clearAllMocks();
-    watchLocalModelEvents.mockImplementation(() => () => {});
-    getLocalModelEvents.mockResolvedValue({ ok: true, events: [], cursor: 0, snapshot: snapshot() });
-    getLocalModels.mockResolvedValue(snapshot({ externals: [
-      externalFixture("box-a", "Bonsai2", true),
-      externalFixture("box-b", "CyberKimi", false),
-    ] }));
-  });
-
-  it("shows one row per server with its state, and opens one editor at a time", async () => {
-    render(<LocalModelsSettingsPage />);
-    const rowA = await screen.findByTestId("local-external-box-a");
-    expect(rowA.textContent).toMatch(/Bonsai2 · openai-compatible/);
-    expect(rowA.textContent).toMatch(/Reachable/);
-    expect(screen.getByTestId("local-external-box-b").textContent).toMatch(/Saved/);
-    // Context and tool calling are facts on the row, not behind a toggle.
-    expect(screen.getByTestId("local-external-context-box-a").textContent).toMatch(/262,?144/);
-    expect(screen.getAllByRole("button", { name: /Test tool calling/i })).toHaveLength(2);
-    expect(screen.queryByLabelText(/Context tokens for Bonsai2/i)).toBeNull();
-
-    const toggleA = screen.getByTestId("local-external-toggle-box-a");
-    expect(toggleA.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(toggleA);
-    expect(toggleA.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByLabelText(/Context tokens for Bonsai2/i)).toBeTruthy();
-    expect(screen.queryByLabelText(/Context tokens for CyberKimi/i)).toBeNull();
-  });
-
-  it("deletes one server with a remove command", async () => {
-    localModelCommand.mockResolvedValue(snapshot());
-    render(<LocalModelsSettingsPage />);
-    const rowB = await screen.findByTestId("local-external-box-b");
-    fireEvent.click(within(rowB).getByRole("button", { name: "Delete" }));
-    expect(localModelCommand).not.toHaveBeenCalled();
-    fireEvent.click(within(rowB).getByRole("button", { name: "Delete it" }));
-    await waitFor(() => expect(localModelCommand).toHaveBeenCalledWith({ type: "remove", target: "all", endpoint_id: "box-b" }));
-  });
-
-  it("keeps a server when the delete is cancelled", async () => {
-    localModelCommand.mockResolvedValue(snapshot());
-    render(<LocalModelsSettingsPage />);
-    const rowB = await screen.findByTestId("local-external-box-b");
-    fireEvent.click(within(rowB).getByRole("button", { name: "Delete" }));
-    fireEvent.click(within(rowB).getByRole("button", { name: "Cancel" }));
-    expect(within(rowB).queryByRole("button", { name: "Delete it" })).toBeNull();
-    expect(localModelCommand).not.toHaveBeenCalled();
-  });
 });

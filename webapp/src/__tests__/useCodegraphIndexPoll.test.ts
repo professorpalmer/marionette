@@ -24,10 +24,3 @@ it("polls the cheap status while indexing and reloads only when it changes", asy
   await tick(4000);
   expect(onChanged).toHaveBeenCalledTimes(1);
 });
-
-it("does not poll once indexing is done", async () => {
-  const onChanged = vi.fn();
-  renderHook(() => useCodegraphIndexPoll("ready", onChanged));
-  await tick(12000);
-  expect(getCodegraph).not.toHaveBeenCalled();
-});

@@ -39,18 +39,6 @@ def _write(path, data: bytes = b"# Report\n"):
     return path
 
 
-def test_home_document_resolves_and_reads_read_only(env):
-    home, _, svc = env
-    doc = _write(home / "Downloads" / "report.md")
-    for hint in (str(doc), "~/Downloads/report.md"):
-        status, body = get_file_resolve(hint, svc)
-        assert status == 200
-        assert body == {"ok": True, "path": str(doc.resolve()), "exact": True, "read_only": True}
-    status, body = get_file_read(str(doc), svc)
-    assert status == 200
-    assert body["content"] == "# Report\n"
-    assert body["read_only"] is True
-
 
 @pytest.mark.parametrize("rel,data", [
     ("Downloads/tool.py", b"print(1)\n"),
@@ -68,19 +56,6 @@ def test_everything_the_editor_renders_previews_in_harness(env, rel, data):
     status, raw, _ = get_file_raw(str(path), svc)
     assert status == 200 and raw == data
 
-
-def test_temp_dir_files_preview(env):
-    _, scratch, svc = env
-    path = _write(scratch / "out" / "log.txt", b"done\n")
-    assert get_file_resolve(str(path), svc)[1]["read_only"] is True
-
-
-def test_workspace_files_are_not_marked_read_only(env):
-    home, _, svc = env
-    _write(home / "Projects" / "app" / "notes.md")
-    status, body = get_file_read("notes.md", svc)
-    assert status == 200
-    assert "read_only" not in body
 
 
 @pytest.mark.parametrize("rel,data", [

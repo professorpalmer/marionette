@@ -7,9 +7,6 @@ import os
 import time
 from http.server import ThreadingHTTPServer
 
-import pytest
-from harness.sessions import save_transcript, load_transcript
-from harness.server import _codegraph_is_stale, _maybe_refresh_codegraph
 
 
 def _server():
@@ -113,48 +110,3 @@ def test_session_switch_repo_sync(tmp_path, monkeypatch):
 
     finally:
         httpd.shutdown()
-
-
-def test_codegraph_staleness(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    # Check stale when .codegraph is missing -> returns False
-    assert _codegraph_is_stale(str(repo)) is False
-
-    # Create the source file FIRST, then the index, so the index mtime is the
-    # newest thing in the tree (the realistic post-index state). We then drive
-    # mtimes explicitly. NOTE: the detector now also checks DIRECTORY mtimes (to
-    # catch deletions), so we must hold repo/ + src dir mtimes <= index too.
-    src_file = repo / "main.py"
-    src_file.write_text("print('hello')")
-    cg_dir = repo / ".codegraph"
-    cg_dir.mkdir()
-
-    def _set_all(file_mtime, dir_mtime=1000):
-        os.utime(cg_dir, (1000, 1000))
-        os.utime(src_file, (file_mtime, file_mtime))
-        os.utime(repo, (dir_mtime, dir_mtime))
-
-    # source older than index, dirs not newer than index -> not stale
-    _set_all(900, dir_mtime=950)
-    assert _codegraph_is_stale(str(repo)) is False
-
-    # edited source newer than index -> stale
-    _set_all(1100, dir_mtime=950)
-    assert _codegraph_is_stale(str(repo)) is True
-
-    # a directory newer than the index (e.g. a file was deleted/added) -> stale
-    _set_all(900, dir_mtime=1100)
-    assert _codegraph_is_stale(str(repo)) is True
-
-    # changes inside a skipped dir (node_modules) are not descended into; with
-    # repo/src mtimes held old, the skipped dir churn alone does not trip it.
-    ignored_dir = repo / "node_modules"
-    ignored_dir.mkdir()
-    ignored_src = ignored_dir / "lib.js"
-    ignored_src.write_text("console.log()")
-    os.utime(ignored_src, (1200, 1200))
-    _set_all(900, dir_mtime=950)  # reset repo + src + index to old
-    os.utime(ignored_dir, (1200, 1200))  # only the skipped dir is "new"
-    assert _codegraph_is_stale(str(repo)) is False

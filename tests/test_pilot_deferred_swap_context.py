@@ -1,5 +1,4 @@
 """Deferred pilot swap must fail closed when OpenRouter metadata is unknown."""
-import pytest
 
 
 def test_deferred_swap_preserves_driver_on_unknown_openrouter_context(monkeypatch):

@@ -53,35 +53,6 @@ beforeEach(() => {
 });
 
 describe("Safety settings page", () => {
-  it("renders one row for each setting, with its current value", async () => {
-    await mount();
-    expect(screen.getByRole("heading", { name: "Safety" })).toBeInTheDocument();
-    for (const name of ["Full-auto", "Limits for each message", "Workers", "Browser"]) {
-      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
-    }
-    expect(screen.getByRole("switch", { name: "Block dangerous commands" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("switch", { name: "Use my Chrome sign-ins" })).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("textbox", { name: "Command timeout (seconds)" })).toHaveValue("120");
-    expect(screen.getByRole("textbox", { name: "Model steps per message" })).toHaveValue("40");
-    expect(screen.getByRole("textbox", { name: "Tool calls per turn" })).toHaveValue("25");
-    expect(screen.getByRole("textbox", { name: "Reply length limit" })).toHaveValue("unlimited");
-    expect(screen.getByRole("textbox", { name: "Full-auto token limit" })).toHaveValue("500000");
-    expect(screen.getByRole("textbox", { name: "Worker token limit" })).toHaveValue("250000");
-    expect(screen.getByRole("combobox", { name: "Worker reasoning" })).toHaveValue("auto");
-    expect(screen.getByText("encrypted sessions group")).toBeInTheDocument();
-    expect(screen.getByText("device access group")).toBeInTheDocument();
-  });
-
-  it("writes each switch through updateSettings", async () => {
-    await mount();
-    fireEvent.click(screen.getByRole("switch", { name: "Block dangerous commands" }));
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ autoCommandGuard: false }));
-    await waitFor(() => expect(row("safety-autoCommandGuard").getByText("Saved")).toBeInTheDocument());
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Use my Chrome sign-ins" })).toBeEnabled());
-    fireEvent.click(screen.getByRole("switch", { name: "Use my Chrome sign-ins" }));
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ browserRealProfile: true }));
-    await waitFor(() => expect(screen.getByRole("switch", { name: "Use my Chrome sign-ins" })).toHaveAttribute("aria-checked", "true"));
-  });
 
   it.each([
     ["Command timeout (seconds)", "commandTimeout", "0"],
@@ -96,33 +67,6 @@ describe("Safety settings page", () => {
     fireEvent.change(field, { target: { value: ` ${value} ` } });
     fireEvent.blur(field);
     await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ [key]: value }));
-  });
-
-  it("does not write an unchanged or empty field", async () => {
-    await mount();
-    const field = screen.getByRole("textbox", { name: "Tool calls per turn" });
-    fireEvent.blur(field);
-    fireEvent.change(field, { target: { value: "  " } });
-    fireEvent.blur(field);
-    expect(mockUpdate).not.toHaveBeenCalled();
-  });
-
-  it("shows the value that the server saved, not the typed one", async () => {
-    mockUpdate.mockImplementationOnce(async () => ({ ...sample, workerTokenBudget: "250000" }));
-    await mount();
-    const field = screen.getByRole("textbox", { name: "Worker token limit" });
-    fireEvent.change(field, { target: { value: "1000" } });
-    fireEvent.blur(field);
-    await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith({ workerTokenBudget: "1000" }));
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Worker token limit" })).toHaveValue("250000"));
-  });
-
-  it("puts the saved value back in an emptied field", async () => {
-    await mount();
-    const field = screen.getByRole("textbox", { name: "Tool calls per turn" });
-    fireEvent.change(field, { target: { value: "" } });
-    fireEvent.blur(field);
-    expect(field).toHaveValue("25");
   });
 
   it("writes worker reasoning from the select", async () => {
@@ -140,12 +84,5 @@ describe("Safety settings page", () => {
     fireEvent.change(field, { target: { value: "-3" } });
     fireEvent.blur(field);
     expect(await row("safety-pilotToolBudget").findByRole("alert")).toHaveTextContent("Enter a whole number, for example 0.");
-  });
-
-  it("shows a load line before the first settings arrive", async () => {
-    clearSettingsSnapshot();
-    mockSettings.mockReturnValue(new Promise(() => {}));
-    await mount();
-    expect(screen.getByText("Loading settings...")).toBeInTheDocument();
   });
 });

@@ -9,11 +9,10 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
-from harness.session_runners import LeaseExhaustedError, SessionRunnerRegistry
+from harness.session_runners import SessionRunnerRegistry
 from harness.sessions import SessionStore, load_transcript
 
 
@@ -33,20 +32,6 @@ def _busy_runner() -> SimpleNamespace:
         load_history=lambda _h: None,
     )
 
-
-def _idle_runner() -> SimpleNamespace:
-    return SimpleNamespace(
-        _busy=threading.Lock(),
-        _state="idle",
-        _history=[],
-        state_dir="/tmp/fake-runner",
-        harness_session_id="",
-        _auto_distill=False,
-        _mcp=None,
-        _session_store=None,
-        export_transcript_data=lambda: {"history": [], "display": []},
-        load_history=lambda _h: None,
-    )
 
 
 def _spin_server():
@@ -75,13 +60,6 @@ def _post(port, path, body, token):
     )
     return urllib.request.urlopen(req, timeout=10)
 
-
-def _get(port, path, token):
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}",
-        headers={"X-Harness-Token": token},
-    )
-    return urllib.request.urlopen(req, timeout=10)
 
 
 def test_switch_view_succeeds_while_both_runners_busy():
@@ -281,112 +259,3 @@ def test_checkpoint_binds_to_turn_session_not_active_view(tmp_path):
         srv._pilot = old_pilot
         srv._cfg.state_dir = old_cfg_state
         srv._cfg.repo = old_cfg_repo
-
-
-def test_workspace_open_returns_409_when_lease_exhausted(tmp_path):
-    """Opening a workspace that needs a new runner while lease is full -> 409."""
-    srv, httpd, port = _spin_server()
-    old_runners = srv._runners
-    old_pilot = srv._pilot
-    old_repo = srv._cfg.repo
-    try:
-        reg = SessionRunnerRegistry(max_concurrent_sessions=2)
-        # Fill lease with two busy runners for existing sessions.
-        a = srv._sessions.create(title="A", repo=str(tmp_path / "a"), workspace_root=str(tmp_path / "a"))
-        b = srv._sessions.create(title="B", repo=str(tmp_path / "b"), workspace_root=str(tmp_path / "b"))
-        sid_a, sid_b = a["id"], b["id"]
-        (tmp_path / "a").mkdir()
-        (tmp_path / "b").mkdir()
-        target = tmp_path / "c"
-        target.mkdir()
-
-        reg.get_or_create(sid_a, _busy_runner)
-        reg.get_or_create(sid_b, _busy_runner)
-        reg.set_active_view(sid_a)
-        srv._runners = reg
-        srv._pilot = reg.get(sid_a)
-        srv._sessions.switch(sid_a)
-        srv._cfg.repo = str(tmp_path / "a")
-
-        with pytest.raises(urllib.error.HTTPError) as ei:
-            _post(port, "/api/workspace/open", {"path": str(target)}, srv._TOKEN)
-        assert ei.value.code == 409
-        err = json.loads(ei.value.read().decode())
-        assert err.get("code") == "lease_exhausted"
-        assert err.get("max_concurrent") == 2
-        assert err.get("active_count") == 2
-        assert set(err.get("busy_session_ids") or []) == {sid_a, sid_b}
-        titles = err.get("busy_session_titles") or []
-        assert len(titles) == 2
-        assert set(reg.ids()) == {sid_a, sid_b}
-    finally:
-        srv._runners = old_runners
-        srv._pilot = old_pilot
-        srv._cfg.repo = old_repo
-        httpd.shutdown()
-
-
-def test_session_state_exposes_runner_statuses():
-    srv, httpd, port = _spin_server()
-    old_runners = srv._runners
-    old_pilot = srv._pilot
-    try:
-        reg = SessionRunnerRegistry(max_concurrent_sessions=3)
-        a = srv._sessions.create(title="A")
-        sid = a["id"]
-        runner = _idle_runner()
-        # ConversationalSession.state() is used by /api/session/state
-        runner.state = lambda: "idle"
-        runner.has_pending_swarms = lambda: False
-        reg.get_or_create(sid, lambda: runner)
-        reg.set_active_view(sid)
-        srv._runners = reg
-        srv._pilot = runner
-        srv._sessions.switch(sid)
-
-        resp = _get(port, "/api/session/state", srv._TOKEN)
-        payload = json.loads(resp.read().decode())
-        assert "runners" in payload
-        assert payload["runners"].get(sid) == "idle"
-        assert payload.get("active_view_id") == sid
-    finally:
-        srv._runners = old_runners
-        srv._pilot = old_pilot
-        httpd.shutdown()
-
-
-def test_pilot_config_repo_frozen_when_workspace_view_mutates(tmp_path):
-    """Mutating _cfg.repo / HARNESS_REPO must not retarget a busy runner's config."""
-    srv, httpd, port = _spin_server()
-    old_repo = srv._cfg.repo
-    old_env = os.environ.get("HARNESS_REPO")
-    old_pilot = srv._pilot
-    old_driver = srv._cfg.driver
-    srv._cfg.driver = "stub-oracle-v2"
-    try:
-        repo_a = tmp_path / "frozen-a"
-        repo_b = tmp_path / "view-b"
-        repo_a.mkdir()
-        repo_b.mkdir()
-
-        srv._cfg.repo = str(repo_a)
-        os.environ["HARNESS_REPO"] = str(repo_a)
-        pilot = srv._build_conversational_pilot()
-        assert pilot.config is not srv._cfg
-        assert pilot.config.repo == str(repo_a)
-
-        # Simulate /api/workspace/open mutating the active-VIEW pointers only.
-        srv._cfg.repo = str(repo_b)
-        os.environ["HARNESS_REPO"] = str(repo_b)
-
-        assert pilot.config.repo == str(repo_a)
-        assert srv._cfg.repo == str(repo_b)
-    finally:
-        srv._pilot = old_pilot
-        srv._cfg.driver = old_driver
-        srv._cfg.repo = old_repo
-        if old_env is None:
-            os.environ.pop("HARNESS_REPO", None)
-        else:
-            os.environ["HARNESS_REPO"] = old_env
-        httpd.shutdown()

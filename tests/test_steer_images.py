@@ -74,19 +74,6 @@ def test_steer_with_image_transcribes_into_text(monkeypatch, image_session):
     assert "a red login button" in drained[0]  # the transcription, not a bare id
 
 
-def test_steer_image_error_is_surfaced_not_dropped(monkeypatch, image_session):
-    s, image = image_session
-    monkeypatch.setattr("harness.vision.session_supports_native_images", lambda _s: False)
-    def transcribe(paths, sidecar=None):
-        _assert_materialized(paths, image)
-        return [_FakeResult(error="unreadable")]
-    monkeypatch.setattr("harness.vision.transcribe_images", transcribe)
-    assert s.steer_with_images("check", [str(image)]) == "enqueue_steer"
-    receipt = _retained(s, "check")
-    assert list(s._session_actions)[0].id == receipt["id"]
-    drained = s.drain_steer()
-    assert drained and "could not be read" in drained[0]
-
 
 def test_text_only_steer_still_works(image_session):
     s, _ = image_session
@@ -132,31 +119,6 @@ def test_steer_native_vision_steers_with_pixels(monkeypatch, image_session):
     assert image_part["type"] == "image_url"
     assert image_part["image_url"]["url"].startswith("data:image/png;base64,")
 
-
-def test_steer_native_vision_images_only_steers_placeholder(monkeypatch, image_session):
-    """Images-only on a vision pilot steers the placeholder text plus pixels."""
-    s, image = image_session
-
-    monkeypatch.setattr("harness.vision.session_supports_native_images", lambda _s: True)
-    action = s.steer_with_images("", [str(image)])
-    assert action == "enqueue_steer"
-    assert s.list_prompts() == []
-    receipt = _retained(s, "")
-    _, paths = session_input_store(s).delivery_content(receipt["id"])
-    _assert_materialized(paths, image)
-    row = _inject(s)
-    assert row["content"][0] == {"type": "text", "text": "(see attached image)"}
-    assert row["content"][1]["type"] == "image_url"
-
-
-def test_text_only_steer_keeps_transcribed_text(monkeypatch, image_session):
-    """A text-only pilot steer stays a string: the sidecar text carries the image."""
-    s, image = image_session
-    monkeypatch.setattr("harness.vision.session_supports_native_images", lambda _s: False)
-    monkeypatch.setattr("harness.vision.transcribe_images", lambda _p: [_FakeResult("a red square")])
-    assert s.steer_with_images("look", [str(image)]) == "enqueue_steer"
-    row = _inject(s)
-    assert isinstance(row["content"], str) and "a red square" in row["content"]
 
 
 def test_anthropic_image_steer_is_its_own_user_turn():

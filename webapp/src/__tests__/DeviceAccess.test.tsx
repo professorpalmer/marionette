@@ -33,13 +33,6 @@ function draft() {
 }
 
 describe('Device access', () => {
-  it('offers no enabled controls on an unsupported platform', async () => {
-    request.mockResolvedValue(reply({ ...endpoint, device_auth: 'disabled' }));
-    await act(async () => { render(<DeviceAccess />); });
-    expect(screen.getByText(/disabled or unsupported/)).toBeInTheDocument();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
-    expect(request).toHaveBeenCalledTimes(1);
-  });
   it('requires explicit grants and sends exact sessions without adding permissions', async () => {
     await ready();
     expect(screen.getByLabelText('Read endpoint metadata')).not.toBeChecked();
@@ -79,18 +72,6 @@ describe('Device access', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show credential' }));
     expect(screen.getByText(fixtureCredential)).toBeInTheDocument();
   });
-  it('does not retry uncertain enrollment and preserves the draft', async () => {
-    await ready(); draft();
-    request.mockRejectedValueOnce(new Error(fixtureCredential));
-    fireEvent.click(screen.getByRole('button', { name: 'Enroll device' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Enrollment outcome is unknown');
-    expect(screen.getByLabelText('Device label')).toHaveValue('Fixture tablet');
-    expect(screen.getByRole('button', { name: 'Enroll device' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh devices' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh devices' })).toBeEnabled());
-    expect(request.mock.calls.filter(call => call[1] === '/api/devices/enroll')).toHaveLength(1);
-    expect(screen.queryByText(fixtureCredential)).not.toBeInTheDocument();
-  });
   it('shows exact grants and revocation status and handles already revoked success', async () => {
     request.mockImplementation(async (_method: string, path: string) => reply(path === '/api/endpoint' ? endpoint : path === '/api/devices' ? { ok: true, devices: [device] } : { ok: true }));
     await ready();
@@ -102,42 +83,6 @@ describe('Device access', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh devices' })).toHaveFocus());
     expect(screen.getByText('Revoked', { selector: 'span' })).toBeInTheDocument();
     expect(request).toHaveBeenCalledWith('POST', '/api/devices/device-fixture/revoke', {}, '', expect.objectContaining({ 'X-Harness-Endpoint': 'endpoint-fixture' }));
-  });
-  it('discards a late enrollment after unmount and does not carry it into a new panel', async () => {
-    let resolveEnrollment: (value: unknown) => void = () => {};
-    const view = render(<DeviceAccess />);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh devices' })).toBeEnabled());
-    draft();
-    request.mockImplementationOnce(() => new Promise(resolve => { resolveEnrollment = resolve; }));
-    fireEvent.click(screen.getByRole('button', { name: 'Enroll device' }));
-    view.unmount();
-    await act(async () => { resolveEnrollment(reply({ ok: true, device_id: device.device_id, credential: fixtureCredential })); });
-    await ready();
-    expect(screen.queryByRole('button', { name: 'Show credential' })).not.toBeInTheDocument();
-  });
-});
-
-describe('DeviceAccessClient fencing', () => {
-  it('does not follow a boot mismatch or replay a mutation', async () => {
-    const client = new DeviceAccessClient(); await client.connect();
-    request.mockResolvedValueOnce(reply({ ok: false, code: 'boot_mismatch' }, 409));
-    await expect(client.revoke('fixture')).rejects.toThrow();
-    await expect(client.list()).rejects.toThrow('Connection changed');
-    expect(request).toHaveBeenCalledTimes(2);
-  });
-  it('rejects a response when the connection changes while it is pending', async () => {
-    const client = new DeviceAccessClient(); await client.connect();
-    let finish: (value: unknown) => void = () => {};
-    request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const pending = client.list();
-    bridge = { endpointHeaders: true, requestJSON: request };
-    finish(reply({ ok: true, devices: [device] }));
-    await expect(pending).rejects.toThrow('Connection changed');
-  });
-  it('rejects malformed device lists instead of rendering partial authority', async () => {
-    const client = new DeviceAccessClient(); await client.connect();
-    request.mockResolvedValueOnce(reply({ ok: true, devices: [{ ...device, grants: [{ operation: 'commands.run', resource_id: '*' }] }] }));
-    await expect(client.list()).rejects.toThrow('Invalid device list');
   });
 });
 

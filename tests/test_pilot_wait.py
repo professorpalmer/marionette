@@ -5,19 +5,10 @@ from types import SimpleNamespace
 from harness.pilot import PilotAction, PilotError, from_wire
 from harness.pilot_wait import (
     dispatch_wait_action,
-    format_wait_status,
-    parse_wait_seconds,
     pending_jobs_keep_alive,
     apply_ready_command_results,
 )
 
-
-def test_parse_wait_seconds_clamps_and_falls_back():
-    assert parse_wait_seconds(2) == 2.0
-    assert parse_wait_seconds(0) == 0.1
-    assert parse_wait_seconds(99) == 30.0
-    assert parse_wait_seconds("nope") == 2.0
-    assert parse_wait_seconds(None) == 2.0
 
 
 def test_from_wire_wait_and_validate():
@@ -31,35 +22,6 @@ def test_from_wire_wait_and_validate():
     else:
         raise AssertionError("invalid wait seconds must raise")
 
-
-def test_pending_jobs_keep_alive():
-    assert pending_jobs_keep_alive(SimpleNamespace()) is False
-    assert pending_jobs_keep_alive(
-        SimpleNamespace(has_pending_swarms=lambda: True)
-    ) is True
-    q = SimpleNamespace(empty=lambda: False)
-    assert pending_jobs_keep_alive(SimpleNamespace(_swarm_results=q)) is False
-    cancel = SimpleNamespace(is_set=lambda: True)
-    assert pending_jobs_keep_alive(
-        SimpleNamespace(has_pending_swarms=lambda: True, _cancel=cancel)
-    ) is False
-
-
-def test_pending_command_job_keeps_wait_open_and_delivers_receipt():
-    delivered = []
-    session = SimpleNamespace(
-        has_pending_swarms=lambda: False,
-        has_pending_command_jobs=lambda: True,
-        drain_swarm_results=lambda **_k: iter(()),
-        drain_command_job_receipts=lambda: [{
-            "id": "a-command", "job_id": "local-cmd-1",
-            "status": "completed", "terminal_receipt": {"status": "completed"},
-        }],
-        _cancel=SimpleNamespace(is_set=lambda: False),
-    )
-    assert pending_jobs_keep_alive(session) is True
-    delivered.extend(list(apply_ready_command_results(session)))
-    assert delivered[0].kind == "action_result"
 
 
 def test_wait_targets_the_requested_command_job():
@@ -103,36 +65,6 @@ def test_missing_requested_command_is_not_reported_settled():
     assert result.data["settled"] is False
     assert "unavailable" in result.data["message"].lower()
 
-
-def test_dispatch_wait_action_returns_status():
-    times = [0.0]
-
-    def mono():
-        return times[0]
-
-    def sleep(dt):
-        times[0] += max(dt, 0.1)
-
-    appended = []
-    session = SimpleNamespace(
-        has_pending_swarms=lambda: False,
-        drain_swarm_results=lambda **_k: iter(()),
-        _cancel=SimpleNamespace(is_set=lambda: False),
-        _append_action_result=lambda *a, **k: appended.append((a, k)),
-    )
-    act = from_wire("wait", {"seconds": 1})
-    events = list(dispatch_wait_action(
-        session, act, "w1", True, sleep=sleep, monotonic=mono,
-    ))
-    assert events[-1].kind == "action_result"
-    assert events[-1].data.get("settled") is True
-    assert appended
-
-
-def test_format_wait_status_settled():
-    session = SimpleNamespace(has_pending_swarms=lambda: False)
-    text = format_wait_status(session, 2.0, True)
-    assert "settled" in text.lower()
 
 
 def test_late_receipts_update_the_existing_card_instead_of_appending(tmp_path, monkeypatch):

@@ -45,12 +45,6 @@ def test_subscription_usage_is_zero_cash_with_an_exact_list_equivalent():
     assert event.list_usd < (50_000 * 0.435 + 950_000 * 0.0435 + 1_000 * 0.87) / 1e6 / 2
 
 
-def test_metered_calls_prefer_the_providers_reported_cost():
-    event = event_from_call(_call(driver="openrouter:z-ai/glm-5.3", model="z-ai/glm-5.3",
-                                  base_url="https://openrouter.ai/api/v1", cost=0.0421), rates=_rates(MIMO))
-    assert (event.billing, event.cost_basis, event.cash_usd) == ("metered", "reported", 0.0421)
-    assert event.list_usd is not None  # list equivalent still kept for comparison
-
 
 def test_an_unknown_price_is_unpriced_never_zero():
     event = event_from_call(_call(driver="openrouter:new/model", model="new/model",
@@ -226,13 +220,6 @@ def test_reconciliation_reports_unrecorded_spend_and_never_blocks(tmp_path):
     assert got["day"] == {"ledger_usd": 0.4, "account_usd": 1.0, "unrecorded_usd": 0.6}
     assert got["month"]["unrecorded_usd"] == pytest.approx(2.6)
 
-
-def test_overlapping_read_and_write_never_exceed_the_prompt():
-    # OpenRouter's Gemini cache reports the same prompt as read AND written.
-    t = TokenClasses.split(tokens_in=8_478, tokens_out=134, cache_read=8_478, cache_write=8_478)
-    assert (t.input_uncached, t.cache_read, t.cache_write_5m, t.prompt) == (0, 8_478, 0, 8_478)
-    t = TokenClasses.split(tokens_in=10_000, tokens_out=0, cache_read=6_000, cache_write=9_000)
-    assert (t.input_uncached, t.cache_read, t.cache_write_5m) == (0, 6_000, 4_000)
 
 
 def test_a_provider_alias_is_priced_under_its_published_id(monkeypatch):

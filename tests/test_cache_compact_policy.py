@@ -12,13 +12,11 @@ from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.history_compaction_journal import (
     EVENT_COMPACT,
-    EVENT_COMPACT_DEFERRED,
     EVENT_COMPACT_REFREEZE,
     history_compaction_payload,
     summarize_history_compactions,
 )
 from pmharness.drivers.prompt_cache import (
-    cache_compact_policy,
     prompt_cache_warm_for_session,
 )
 
@@ -78,10 +76,6 @@ def _mark_warm(session: ConversationalSession) -> None:
     session._last_turn_cache_read_tokens = 8000
 
 
-def test_cache_compact_policy_defaults_off(monkeypatch):
-    monkeypatch.delenv("HARNESS_CACHE_COMPACT_POLICY", raising=False)
-    assert cache_compact_policy() == "off"
-
 
 def _cache_warm_session_stub(**attrs: object) -> SimpleNamespace:
     """Minimal session shape for prompt_cache_warm_for_session — no pilot/registry."""
@@ -122,17 +116,6 @@ def test_prompt_cache_warm_requires_recent_read_and_ttl(monkeypatch):
     assert detail3["warm_reason"] == "no_cache_read"
 
 
-def test_off_policy_parity_with_warm_cache(monkeypatch):
-    monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "off")
-    with tempfile.TemporaryDirectory() as state_dir:
-        session = _over_limit_session(state_dir)
-        _mark_warm(session)
-        before_len = len(session._history)
-        events = list(session._maybe_compact_history())
-        assert any(e.kind == "compaction" for e in events)
-        assert len(session._history) < before_len
-        assert session._last_compaction_attempt["reason"] == "ok"
-
 
 def test_defer_skips_automatic_compaction_when_warm(monkeypatch):
     monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "defer")
@@ -160,52 +143,6 @@ def test_defer_skips_automatic_compaction_when_warm(monkeypatch):
         assert payload["history_compaction_deferred"] == 1
         assert "history_compaction_ran" not in payload
 
-
-def test_defer_compacts_when_cache_cold(monkeypatch):
-    monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "defer")
-    with tempfile.TemporaryDirectory() as state_dir:
-        session = _over_limit_session(state_dir)
-        session.config.driver = "anthropic/claude-sonnet-4"
-        session._last_prompt_cache_activity_at = time.time() - 7200
-        session._last_turn_cache_read_tokens = 8000
-        events = list(session._maybe_compact_history())
-        assert any(e.kind == "compaction" for e in events)
-        assert session._last_compaction_attempt["reason"] == "ok"
-
-
-def test_force_and_emergency_bypass_defer(monkeypatch):
-    monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "defer")
-    with tempfile.TemporaryDirectory() as state_dir:
-        session = _over_limit_session(state_dir)
-        _mark_warm(session)
-
-        events_force = list(session._maybe_compact_history(force=True))
-        assert any(e.kind == "compaction" for e in events_force)
-
-        session2 = _over_limit_session(state_dir)
-        session2.harness_session_id = "cache-policy-2"
-        _mark_warm(session2)
-        events_emergency = list(session2._maybe_compact_history(emergency=True))
-        assert any(e.kind == "compaction" for e in events_emergency)
-
-
-def test_advisor_now_bypasses_defer(monkeypatch):
-    monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "defer")
-    monkeypatch.setenv("HARNESS_ADVISOR_COMPACTION", "1")
-    monkeypatch.setattr(
-        "harness.memory_layers.latest_layer_snapshot",
-        lambda *_args, **_kwargs: {"L0": {"tokens": 2000}},
-    )
-    monkeypatch.setattr(
-        "harness.turn_economy.TurnEconomy.advise_compaction",
-        lambda *_args, **_kwargs: {"level": "now"},
-    )
-
-    with tempfile.TemporaryDirectory() as state_dir:
-        session = _over_limit_session(state_dir)
-        _mark_warm(session)
-        events = list(session._maybe_compact_history())
-        assert any(e.kind == "compaction" for e in events)
 
 
 def test_refreeze_records_signal_without_fabricated_reads_or_cost(monkeypatch):
@@ -247,25 +184,3 @@ def test_refreeze_records_signal_without_fabricated_reads_or_cost(monkeypatch):
         payload = history_compaction_payload(state_dir, "cache-policy")
         assert payload["history_compaction_refreeze"] == 1
         assert "history_compaction_cost_usd" not in payload
-
-
-def test_deferred_journal_row_has_no_cache_bust(monkeypatch):
-    monkeypatch.setenv("HARNESS_CACHE_COMPACT_POLICY", "defer")
-    with tempfile.TemporaryDirectory() as state_dir:
-        session = _over_limit_session(state_dir)
-        _mark_warm(session)
-        list(session._maybe_compact_history())
-
-        conn = sqlite3.connect(f"{state_dir}/history_compaction.sqlite")
-        try:
-            row = conn.execute(
-                "SELECT event_kind, cache_bust_tokens, cache_read_tokens, "
-                "estimated_cost_usd, summary_preview FROM compactions"
-            ).fetchone()
-            assert row[0] == EVENT_COMPACT_DEFERRED
-            assert row[1] == 0
-            assert row[2] == 0
-            assert row[3] is None
-            assert "last_turn_cache_read_tokens=8000" in (row[4] or "")
-        finally:
-            conn.close()

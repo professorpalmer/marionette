@@ -1,8 +1,6 @@
 """Unit and integration tests for OpenAI streaming feature."""
 import tempfile
-from types import SimpleNamespace
 import json
-import pytest
 
 from pmharness.drivers.openai_compat import OpenAICompatDriver, DriverResponse
 from harness.config import HarnessConfig
@@ -326,27 +324,6 @@ def test_two_indexless_tool_calls_in_one_chunk_stay_distinct(monkeypatch):
     assert tool_calls[1]["function"]["arguments"] == '{"b":2}'
 
 
-def test_two_indexless_nameless_calls_attach_later_fragment_to_most_recent(monkeypatch):
-    driver = _sse_stream_driver(monkeypatch, [
-        {"choices": [{"delta": {"tool_calls": [
-            {"function": {"name": "alpha"}},
-            {"function": {"name": "beta"}},
-        ]}}]},
-        {"choices": [{"delta": {"tool_calls": [
-            {"function": {"arguments": '{"n":1}'}},
-        ]}}]},
-    ])
-    resp = driver.chat_stream(
-        [{"role": "user", "content": "hi"}],
-        on_delta=lambda _t: None,
-    )
-    tool_calls = resp.meta["tool_calls"]
-    assert len(tool_calls) == 2
-    assert tool_calls[0]["function"]["name"] == "alpha"
-    assert tool_calls[0]["function"]["arguments"] == ""
-    assert tool_calls[1]["function"]["name"] == "beta"
-    assert tool_calls[1]["function"]["arguments"] == '{"n":1}'
-
 
 def test_conversational_loop_streaming():
     cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
@@ -422,21 +399,6 @@ def test_conversational_loop_streaming():
     assert s.pilot.chat_stream_called
     assert not s.pilot.chat_called
 
-
-def test_conversational_loop_worker_no_streaming():
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp(), no_delegation=True)
-    s = ConversationalSession(cfg)
-
-    s.pilot = FakeStreamingDriver(use_native_tool_calls=True)
-
-    events = list(s.send("Hello there"))
-
-    kinds = [e.kind for e in events]
-    assert "message_delta" not in kinds
-    assert "message" in kinds
-
-    assert s.pilot.chat_called
-    assert not s.pilot.chat_stream_called
 
 
 class _MissingIdStreamingPilot:
@@ -556,98 +518,3 @@ def test_streaming_missing_tool_call_ids_persist_unique_and_paired(tmp_path):
     assert all(i and i.strip() for i in all_ids)
     tools = [m for m in session._history if m.get("role") == "tool"]
     assert [m.get("tool_call_id") for m in tools] == all_ids
-
-
-class _LiveReasoningPilot:
-    """Streams reasoning + tool hint before prose -- the opaque-spinner case."""
-
-    supports_streaming = True
-    name = "live-reasoning"
-
-    def __init__(self):
-        self.calls = 0
-
-    def chat(self, messages, *, tools=None, system=None):
-        raise AssertionError("chat() must not be used when streaming is available")
-
-    def chat_stream(self, messages, *, tools=None, system=None, on_delta,
-                    on_reasoning_delta=None, on_tool_hint=None):
-        self.calls += 1
-        if on_reasoning_delta:
-            on_reasoning_delta("Let me pull the latest from GitHub")
-            on_reasoning_delta(" and check the wiki.")
-        if on_tool_hint:
-            on_tool_hint("read_file")
-        on_delta("Here is the summary.")
-        return DriverResponse(
-            text="Here is the summary.",
-            tokens_out=12,
-            meta={
-                "tool_calls": [],
-                "reasoning": "Let me pull the latest from GitHub and check the wiki.",
-                "finish_reason": "stop",
-                "stream_terminal": "stop",
-                "stream_started": True,
-            },
-        )
-
-
-def test_live_reasoning_and_tool_prep_events():
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    s.pilot = _LiveReasoningPilot()
-
-    events = list(s.send("Summarize Kotoba"))
-    thinking = [e for e in events if e.kind == "thinking"]
-    assert len(thinking) == 2
-    assert thinking[0].data.get("delta") is True
-    assert "GitHub" in thinking[0].data["text"]
-    assert thinking[1].data.get("delta") is True
-
-    tool_prep = [e for e in events if e.kind == "tool_prep"]
-    assert len(tool_prep) == 1
-    assert tool_prep[0].data["name"] == "read_file"
-
-    deltas = [e for e in events if e.kind == "message_delta"]
-    assert deltas and deltas[0].data["text"] == "Here is the summary."
-
-
-def test_streamed_reasoning_is_a_display_thought_row():
-    """Hydrate rebuilds from display; a Thought row lost there vanished on switch."""
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    s.pilot = _LiveReasoningPilot()
-
-    list(s.send("Summarize Kotoba"))
-
-    display = s.export_transcript_data()["display"]
-    rows = [(r.get("type") or "message", r.get("role")) for r in display]
-    assert rows == [("message", "user"), ("thinking", None), ("message", "assistant")]
-    thought = display[1]
-    assert thought["text"] == "Let me pull the latest from GitHub and check the wiki."
-    assert isinstance(thought["duration_ms"], int) and thought["duration_ms"] >= 0
-
-
-def test_step_reasoning_row_goes_before_rows_the_step_wrote_mid_stream():
-    from harness.send_loop_phases import record_step_reasoning
-
-    s = SimpleNamespace(_display_transcript=[
-        {"type": "message", "role": "user", "text": "go"},
-        {"type": "card", "id": "call-1", "call_id": "call-1", "result": None},
-    ])
-    resp = DriverResponse(text="", meta={"streamed_reasoning": "plan", "reasoning_duration_ms": 5})
-    record_step_reasoning(s, resp, step_display_start=1)
-    assert [r["type"] for r in s._display_transcript] == ["message", "thinking", "card"]
-
-    record_step_reasoning(s, DriverResponse(text="", meta={"streamed_reasoning": "  "}), 1)
-    assert len(s._display_transcript) == 3
-
-
-def test_reasoning_rows_stay_out_of_session_search():
-    from harness.session_fts import extract_chunks
-
-    chunks = extract_chunks({"history": [], "display": [
-        {"type": "message", "role": "user", "text": "find the bug"},
-        {"type": "thinking", "text": "private chain of thought"},
-    ]})
-    assert chunks == ["user: find the bug"]

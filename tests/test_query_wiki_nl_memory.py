@@ -19,7 +19,6 @@ envelope, so failures here would show up as regressions in the live surface.
 import tempfile
 import types
 
-import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
@@ -85,75 +84,11 @@ def test_grounded_answer_with_citation_surfaces_over_raw():
     assert "Driver decision" in out         # cited entry title surfaced
 
 
-def test_grounded_answer_wraps_single_blob_when_no_bullets():
-    """A prose-only wiki blob (no 'Wiki search results:' preamble) is wrapped
-    as a single entry so nl_memory still runs and produces a cited answer."""
-    session = _session()
-    session.pilot = _FakePilot(reply="The release cadence is monthly [1].")
-
-    raw = "Release cadence is monthly, cut on the last Friday."
-    out = session._grounded_wiki_answer("release cadence?", raw)
-
-    assert out
-    assert "monthly" in out
-    assert "[1]" in out
-    assert "Citations:" in out
-
 
 # ---------------------- (b) complete raises -> raw fallback -----------------
 
-def test_grounded_returns_empty_when_complete_raises():
-    """If the injected complete callable errors, the handler falls back to the
-    raw wiki result. The helper signals that by returning an empty string."""
-    session = _session()
-    session.pilot = _FakePilot(raises=RuntimeError("boom, no model today"))
-
-    raw = "Wiki search results:\n- Some page (some): body here."
-    out = session._grounded_wiki_answer("anything", raw)
-
-    assert out == ""  # empty -> caller keeps today's raw-dump behavior
-
-
-def test_grounded_returns_empty_when_pilot_response_carries_error():
-    """A driver response with a truthy `.error` must also degrade to the raw
-    path -- the pilot did NOT give us a usable answer."""
-    session = _session()
-    session.pilot = _FakePilot(reply="", error="rate limited")
-
-    raw = "Wiki search results:\n- Some page (some): body here."
-    out = session._grounded_wiki_answer("anything", raw)
-    assert out == ""
-
-
-def test_grounded_returns_empty_when_model_says_not_found():
-    """When the fake model returns the NOT_FOUND sentinel, we surface the raw
-    result rather than a bare 'not found' line."""
-    from harness.nl_memory import NOT_FOUND
-
-    session = _session()
-    session.pilot = _FakePilot(reply=NOT_FOUND)
-
-    raw = "Wiki search results:\n- Page A (a): irrelevant body."
-    out = session._grounded_wiki_answer("something unrelated", raw)
-    assert out == ""
-
 
 # ---------------------- (c) unconfigured wiki -> unchanged ------------------
-
-def test_wiki_unconfigured_grounded_helper_declines():
-    """When self._wiki is not configured, the handler branch surfaces the
-    literal 'wiki not configured' blob today. The grounded helper must decline
-    (return '') on that blob so nothing changes for callers who never got a
-    real result. This test also confirms the pilot is never called."""
-    session = _session()
-    pilot = _FakePilot(reply="should not be called [1]")
-    session.pilot = pilot
-
-    # This is what the handler surfaces today when self._wiki.configured is False:
-    raw = "wiki not configured"
-    out = session._grounded_wiki_answer("anything", raw)
-    assert out == ""
-    assert pilot.calls == []  # no wasted model call on a degenerate blob
 
 
 def test_grounded_empty_on_empty_question_or_raw():

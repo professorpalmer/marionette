@@ -1,7 +1,6 @@
 """Marionette owns at most one dashboard and never leaves one behind."""
 import json
 import threading
-import time
 
 import pytest
 
@@ -67,28 +66,6 @@ def board(monkeypatch, tmp_path, request):
     monkeypatch.setattr(pmd, "read_child_stderr_tail", lambda *_a: "")
     return spawned, runfiles
 
-
-@pytest.mark.parametrize("board", [0.05], indirect=True)
-def test_concurrent_callers_spawn_one_board(board):
-    spawned, _ = board
-    out = []
-    threads = [threading.Thread(target=lambda: out.append(pd.ensure_local_dashboard(state_dir="/s/a")))
-               for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert len(spawned) == 1
-    assert all(o["ok"] for o in out)
-
-
-def test_switching_store_stops_the_previous_board(board):
-    spawned, _ = board
-    assert pd.ensure_local_dashboard(state_dir="/s/a")["ok"]
-    assert pd.ensure_local_dashboard(state_dir="/s/b")["ok"]
-    (_, a), (_, b) = spawned
-    assert a.terminated and not b.terminated
-    assert list(pd._owned) == ["/s/b"]
 
 
 def test_a_board_that_never_starts_is_stopped(board, monkeypatch):

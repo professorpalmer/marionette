@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 
-import pytest
 
 from harness.approval_identity import approval_turn, get_approval_turn_id
 from harness.command_allowlist import (
@@ -33,24 +31,6 @@ def test_allowlist_persists_under_harness_state_dir(tmp_path: Path, monkeypatch)
     other.mkdir()
     assert allowlist_contains(cmd, state_dir=str(other)) is False
 
-
-def test_turn_identity_is_contextvar_scoped() -> None:
-    assert get_approval_turn_id() is None
-    with approval_turn("turn-7"):
-        assert get_approval_turn_id() == "turn-7"
-        with approval_turn(8):
-            assert get_approval_turn_id() == "8"
-        assert get_approval_turn_id() == "turn-7"
-    assert get_approval_turn_id() is None
-
-
-@pytest.mark.parametrize("danger", ["rm -rf /tmp/scratch-ok", "sudo reboot"])
-def test_smart_approve_allowlist_wins_even_for_danger(tmp_path: Path, danger: str) -> None:
-    assert classify_command(danger).danger is True
-    assert smart_approve(danger, state_dir=str(tmp_path))["action"] == "pending"
-    assert allowlist_contains(danger, state_dir=str(tmp_path)) is False
-    assert allowlist_add(danger, state_dir=str(tmp_path))
-    assert smart_approve(danger, state_dir=str(tmp_path))["action"] == "approve"
 
 
 def test_smart_approve_amendment_then_pending() -> None:

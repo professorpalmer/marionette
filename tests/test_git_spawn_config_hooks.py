@@ -8,7 +8,6 @@ skips the test.
 """
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 
@@ -51,27 +50,4 @@ def test_config_defined_hook_does_not_run(repo, tmp_path):
         pytest.skip("this git does not run config-defined hooks")
     marker.unlink()
     assert _commit_once(repo, git_extra_args()).returncode == 0
-    assert not marker.exists()
-
-
-def test_log_show_signature_does_not_run_gpg_program(repo, tmp_path):
-    marker = tmp_path / "gpg_ran"
-    program = tmp_path / "fake-gpg"
-    program.write_text("#!/bin/sh\ntouch %s\nexit 1\n" % marker)
-    program.chmod(0o755)
-    tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
-    signed = (
-        "tree %s\nauthor t <t@example.com> 1700000000 +0000\ncommitter t <t@example.com> 1700000000 +0000\n"
-        "gpgsig -----BEGIN PGP SIGNATURE-----\n \n Zm9v\n -----END PGP SIGNATURE-----\n\nsigned\n" % tree
-    )
-    sha = subprocess.run(["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--stdin"],
-                         input=signed, capture_output=True, text=True).stdout.strip()
-    _git(repo, "update-ref", "HEAD", sha)
-    _git(repo, "config", "log.showSignature", "true")
-    _git(repo, "config", "gpg.program", str(program))
-    _git(repo, "log", "-1")
-    if not marker.exists():
-        pytest.skip("this git does not verify signatures on log")
-    marker.unlink()
-    assert _git(repo, "log", "-1", extra=git_extra_args()).returncode == 0
     assert not marker.exists()

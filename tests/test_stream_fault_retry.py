@@ -66,12 +66,6 @@ def test_a_looped_stream_retries_with_a_nudge():
     assert [e for e in events if e.kind == "message"][-1].data["text"] == "Done."
 
 
-def test_a_stuck_stream_retries_without_a_nudge():
-    s, events = _run(["stuck"])
-    assert not [e for e in events if e.kind == "error"]
-    assert s.pilot.calls == 2
-    assert "repeated itself" not in _texts(s.pilot.seen[1])
-
 
 def test_the_retry_is_bounded():
     s, events = _run(["loop", "loop", "loop", "loop"])

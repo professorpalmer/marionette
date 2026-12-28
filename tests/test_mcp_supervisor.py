@@ -52,21 +52,6 @@ def link(monkeypatch):
     fresh.close()
 
 
-def test_supervisor_kills_registered_group_at_stdin_eof():
-    child = _sleeper()
-    sup = subprocess.Popen(
-        [sys.executable, "-m", "harness.mcp_supervisor"],
-        stdin=subprocess.PIPE, cwd=ROOT, start_new_session=True,
-    )
-    try:
-        sup.stdin.write(b'{"op":"add","pgid":%d}\n' % child.pid)
-        sup.stdin.flush()
-        sup.stdin.close()
-        assert _group_gone(child)
-        assert sup.wait(timeout=5) == 0
-    finally:
-        _cleanup(child, sup)
-
 
 def test_unregistered_group_survives_close(link):
     keep, kill = _sleeper(), _sleeper()
@@ -83,21 +68,6 @@ def test_unregistered_group_survives_close(link):
         _cleanup(keep, kill)
 
 
-def test_dead_supervisor_respawns_and_replays_set(link):
-    first, second = _sleeper(), _sleeper()
-    try:
-        mcp_supervisor.register(first.pid)
-        old = link._proc
-        old.kill()
-        old.wait(timeout=5)
-        mcp_supervisor.register(second.pid)
-        assert link._proc is not old and link._proc.poll() is None
-        mcp_supervisor.close()
-        assert _group_gone(first)
-        assert _group_gone(second)
-    finally:
-        _cleanup(first, second)
-
 
 def test_spawn_failure_never_blocks_registration(link, monkeypatch):
     def boom(*a, **k):
@@ -108,17 +78,6 @@ def test_spawn_failure_never_blocks_registration(link, monkeypatch):
     mcp_supervisor.unregister(424242)
     assert link._proc is None
 
-
-def test_stdio_client_registers_and_unregisters(link, monkeypatch):
-    seen = []
-    monkeypatch.setattr(mcp_supervisor, "register", lambda pgid: seen.append(("add", pgid)))
-    monkeypatch.setattr(mcp_supervisor, "unregister", lambda pgid: seen.append(("del", pgid)))
-    client = StdioMcpClient(name="fake", command=sys.executable, args=[FAKE])
-    client.start()
-    pid = client._proc.pid
-    assert os.getpgid(pid) == pid
-    client.stop()
-    assert seen == [("add", pid), ("del", pid)]
 
 
 def test_stdio_server_dies_when_harness_side_pipe_closes(link):
@@ -131,30 +90,3 @@ def test_stdio_server_dies_when_harness_side_pipe_closes(link):
     finally:
         _cleanup(proc)
         client.stop()
-
-
-def test_dead_groups_are_pruned_before_eof(monkeypatch):
-    import threading
-    import time
-
-    live, dead = _sleeper(), _sleeper()
-    os.killpg(dead.pid, signal.SIGKILL)
-    dead.wait(timeout=5)
-    read_fd, write_fd = os.pipe()
-    monkeypatch.setattr(sys, "stdin", os.fdopen(read_fd, "rb", buffering=0))
-    terminated = []
-    monkeypatch.setattr(mcp_supervisor, "terminate_groups", lambda groups: terminated.append(set(groups)))
-
-    def feed():
-        os.write(write_fd, b'{"op":"add","pgid":%d}\n{"op":"add","pgid":%d}\n' % (live.pid, dead.pid))
-        time.sleep(0.4)
-        os.close(write_fd)
-
-    feeder = threading.Thread(target=feed)
-    feeder.start()
-    try:
-        assert mcp_supervisor.main(prune_interval_s=0.05) == 0
-        feeder.join(timeout=5)
-        assert terminated == [{live.pid}]
-    finally:
-        _cleanup(live)

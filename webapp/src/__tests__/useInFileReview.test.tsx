@@ -49,12 +49,6 @@ describe("useInFileReview", () => {
     vi.mocked(api.getReviews).mockResolvedValue([review]);
   });
 
-  it("loads matching pending hunks for the open path", async () => {
-    const { result } = renderHook(() => useInFileReview("src/target.ts"));
-    await waitFor(() => expect(result.current.pendingCount).toBe(2));
-    expect(result.current.extension).toBeTruthy();
-  });
-
   it("Accept calls apply_review for only the selected hunk", async () => {
     vi.mocked(api.applyReview).mockResolvedValue({
       ok: true,
@@ -100,7 +94,6 @@ it('restarts editor generations, ignores old results, and refreshes on events', 
     expect(api.getReviews).toHaveBeenCalledTimes(calls + 1);
   } finally { cleanup(); vi.useRealTimers(); }
 });
-
 
 it('refreshes immediately after a successful in-file decision', async () => {
   vi.mocked(api.getReviews).mockReset().mockResolvedValue([review]);

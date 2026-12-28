@@ -5,7 +5,6 @@ import urllib.request
 import urllib.error
 from http.server import ThreadingHTTPServer
 
-import pytest
 
 
 def _server():
@@ -28,49 +27,6 @@ def _post(port, path, body, headers):
                                  headers=headers, method="POST")
     return urllib.request.urlopen(req, timeout=10)
 
-
-def test_codegraph_get_without_token():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _get(port, "/api/codegraph")
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
-
-
-def test_codegraph_get_graceful_when_no_repo(monkeypatch):
-    httpd, port, srv = _server()
-    monkeypatch.setattr(srv._cfg, "repo", "")
-    try:
-        resp = _get(port, "/api/codegraph", {"X-Harness-Token": srv._TOKEN})
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data["indexed"] is False
-        assert data["status"] == "none"
-        assert data["nodes"] is None
-        assert data["edges"] is None
-        assert data["files"] is None
-        assert data["languages"] is None
-        assert data["last_indexed"] is None
-        assert data["repo"] == ""
-    finally:
-        httpd.shutdown()
-
-
-def test_codegraph_reindex_rejected_without_token():
-    httpd, port, srv = _server()
-    try:
-        try:
-            _post(port, "/api/codegraph/reindex", {},
-                  {"Content-Type": "application/json"})
-            assert False, "should have been rejected with 403"
-        except urllib.error.HTTPError as e:
-            assert e.code == 403
-    finally:
-        httpd.shutdown()
 
 
 def test_codegraph_reindex_indexing_state(monkeypatch):

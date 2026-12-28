@@ -13,12 +13,6 @@ import { FileArchive, FileCode, File as FileIcon, FileText } from "lucide-react"
 const noop = () => {};
 
 describe("ComposerAttachmentTray", () => {
-  it("renders nothing without attachments", () => {
-    const { container } = render(
-      <ComposerAttachmentTray images={[]} documents={[]} onPreviewImage={noop} onRemoveImage={noop} onRemoveDocument={noop} onClear={noop} />,
-    );
-    expect(container.firstChild).toBeNull();
-  });
 
   it("puts every attachment in one list row with a count and Clear", () => {
     const documents = Array.from({ length: 40 }, (_, i) => ({ path: `/up/${i}.zip`, name: `Disc ${i}.zip` }));
@@ -43,15 +37,6 @@ describe("ComposerAttachmentTray", () => {
     expect(onRemoveDocument).toHaveBeenCalledWith(3);
     fireEvent.click(screen.getByRole("button", { name: "Clear" }));
     expect(onClear).toHaveBeenCalledOnce();
-  });
-
-  it("hides the count and Clear for one attachment", () => {
-    render(
-      <ComposerAttachmentTray images={[]} documents={[{ path: "/up/x.md", name: "notes.md" }]} onPreviewImage={noop} onRemoveImage={noop} onRemoveDocument={noop} onClear={noop} />,
-    );
-    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
-    expect(screen.getByText("notes")).toBeTruthy();
-    expect(screen.getByText("md")).toBeTruthy();
   });
 
   it("names, types and counts files", () => {

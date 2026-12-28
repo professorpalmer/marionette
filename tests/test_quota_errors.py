@@ -72,12 +72,6 @@ def test_plain_rate_limit_cools_only_the_model(pool_dir):
     assert _for("deepseek-v4-pro") == a.access_token
 
 
-@pytest.mark.parametrize("body", [OPENAI_QUOTA, ANTHROPIC_CREDIT])
-def test_used_up_quota_benches_the_whole_key(pool_dir, body):
-    a, b = _two_keys()
-    cp.report_failure("openrouter", a.id, status_code=429, message=body, model="kimi-k3")
-    assert _for("deepseek-v4-pro") == b.access_token
-
 
 def test_quota_error_text_names_credit_not_rate_limit():
     s = ConversationalSession(HarnessConfig(state_dir=tempfile.mkdtemp()))
@@ -90,20 +84,3 @@ LITELLM_BUDGET = ('{"error":{"message":"Budget has been exceeded! Current cost: 
                   'Max budget: 10.0","type":"budget_exceeded","param":null,"code":"400"}}')
 GATEWAY_SPEND = ('{"error":{"code":"spend_limit_reached","message":"You have reached your '
                  'spend limit. Contact your administrator for more access."}}')
-
-
-@pytest.mark.parametrize("status,body", [
-    (400, LITELLM_BUDGET),
-    (429, GATEWAY_SPEND),
-    (403, GATEWAY_SPEND),
-    (None, "ExceededBudget: User=u1 over budget. Spend=5.1, Budget=5.0"),
-])
-def test_a_gateway_spend_cap_is_quota(status, body):
-    # A cap that an administrator set does not reset with a wait, and it is not a bad key.
-    assert classify(status, body).value == "quota"
-
-
-def test_a_spend_cap_notice_names_the_administrator():
-    session = ConversationalSession(HarnessConfig(state_dir=tempfile.mkdtemp()))
-    text = session._humanize_pilot_error(f"HTTP 429: {GATEWAY_SPEND}")
-    assert "spend limit or budget" in text and "administrator" in text

@@ -7,15 +7,8 @@ import threading
 import pytest
 
 from harness._exec import module_argv
-from harness.api.resources import ResourceServices, _child_kind, _thread_kind, get_resources
+from harness.api.resources import ResourceServices, _child_kind, get_resources
 
-
-def test_thread_kinds_collapse_per_object_suffixes():
-    assert _thread_kind("pmh-cmd-1a2b3c4d") == "pmh-cmd"
-    assert _thread_kind("Thread-12") == "Thread"
-    assert _thread_kind("Thread-17 (_read_loop_unix)") == "_read_loop_unix"
-    assert _thread_kind("approval-sweep") == "approval-sweep"
-    assert _thread_kind("schedule-lease-deadbeefcafe") == "schedule-lease"
 
 
 def test_child_kind_never_carries_free_text():

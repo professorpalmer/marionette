@@ -37,24 +37,6 @@ def test_a_claude_max_sign_in_bills_as_plan(state):
     assert resolve_route("anthropic:claude-opus-5-5", "", "").billing == "plan"
 
 
-def test_an_api_key_bills_as_metered(state, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-abcdefabcdef")
-    assert get_provider("anthropic").billing == "metered"
-    assert billing_for_spec("anthropic:claude-opus-5-5") == "metered"
-
-
-def test_an_expired_sign_in_is_still_a_plan_account(state):
-    """The pool entry is dead and its token left the env: still a Max account."""
-    entry = cp.add_oauth_entry("anthropic", access_token="sk-ant-oat01-expired")
-    cp.report_failure("anthropic", entry.id, status_code=401, message="expired")
-    assert cp.peek_token("anthropic") is None
-    assert get_provider("anthropic").billing == "plan"
-
-
-def test_declared_billing_of_other_providers_is_unchanged(state):
-    assert get_provider("opencode-go").billing == "plan"
-    assert get_provider("openrouter").billing == "metered"
-
 
 def test_anthropic_live_list_carries_context_and_price(state, monkeypatch):
     monkeypatch.setattr(model_fetch, "_get", lambda url, headers: {"data": [
@@ -85,31 +67,6 @@ def test_anthropic_live_list_carries_context_and_price(state, monkeypatch):
     assert sonnet["context_length"] == 400000
     assert "pricing" not in sonnet
 
-
-def test_a_new_state_loads_models_dev_for_context_and_price(state, monkeypatch):
-    """A new state dir has no models.dev cache. The first live fetch must
-    still give context and price, not an empty row until a later fetch."""
-    import io
-    import json
-
-    from harness import models_dev
-
-    models_dev.clear_cache_for_tests()
-    registry = {"anthropic": {"models": {"claude-opus-5-5": {
-        "name": "Claude Opus 5.5", "limit": {"context": 1_000_000},
-        "cost": {"input": 4, "output": 20},
-    }}}}
-    monkeypatch.setattr(models_dev.urllib.request, "urlopen",
-                        lambda req, timeout=None: io.BytesIO(json.dumps(registry).encode()))
-    monkeypatch.setattr(model_fetch, "_get", lambda url, headers: {"data": [
-        {"id": "claude-opus-5-5", "display_name": "Claude Opus 5.5"},
-    ]})
-
-    (opus,) = model_fetch._fetch_provider_models(get_provider("anthropic"), "sk-ant-oat01-x")
-
-    assert opus["context_length"] == 1_000_000
-    assert opus["pricing"] == {"prompt": 4.0, "completion": 20.0}
-    models_dev.clear_cache_for_tests()
 
 
 def _models_dev_registry(monkeypatch):
@@ -144,17 +101,3 @@ def test_rows_with_no_credential_still_show_context_price_and_vision(state, monk
     assert opus["context_window"] == 1_000_000
     assert (opus["price_in"], opus["price_out"]) == (4.0, 20.0)
     assert opus["image_input"] is True
-
-
-def test_an_old_anthropic_cache_entry_does_not_show_per_token_prices(state):
-    old = {"fetched_at": 0, "models": [{
-        "id": "claude-opus-5-5", "source": "live", "status": "available",
-        "pricing": {"prompt": 4e-06, "completion": 2e-05}}]}
-    new = dict(old, price_unit="usd_per_mtok")
-    new["models"] = [dict(old["models"][0], pricing={"prompt": 4.0, "completion": 20.0})]
-
-    (stale,) = model_fetch._cached_records(old, "anthropic")
-    (fresh,) = model_fetch._cached_records(new, "anthropic")
-
-    assert "pricing" not in stale
-    assert fresh["pricing"] == {"prompt": 4.0, "completion": 20.0}

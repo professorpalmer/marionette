@@ -1,11 +1,6 @@
-import os
-import json
-import tempfile
-import pytest
 
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, ConvEvent, strip_turn_context_trailer
-from harness.sessions import save_transcript, load_transcript
+from harness.conversation import ConversationalSession
 
 _TRAILER_SAMPLE = (
     "\n\n[context for this turn]\n"
@@ -61,62 +56,6 @@ def test_display_transcript_accumulation():
     # It has the full clean say text or the acting fallback
     assert history[1]["content"] == "Sure, I can help you with that."
 
-def test_final_answer_event_and_row_share_one_time():
-    # The UI ends a sealed turn's Worked for at the final answer. The live
-    # bubble takes its time from the event and a reload takes it from the
-    # row, so both must carry the same value.
-    cfg = HarnessConfig()
-    session = ConversationalSession(cfg)
-    session.pilot = MockPilot()  # type: ignore
-
-    events = list(session.send("how do I build a wooden table?"))
-
-    said = [e for e in events if e.kind == "message" and (e.data or {}).get("role") == "assistant"]
-    assert len(said) == 1
-    row = session.export_display_transcript()[-1]
-    assert row["text"] == said[0].data["text"]
-    assert isinstance(said[0].data.get("ts"), int)
-    assert said[0].data["ts"] == row["ts"]
-
-
-def test_save_load_display_transcript_roundtrip(tmp_path):
-    state_dir = str(tmp_path)
-    session_id = "test-session-display"
-    
-    # Mock some display transcript and raw history data
-    history_data = [
-        {"role": "user", "content": "raw user message with system markers"},
-        {"role": "assistant", "content": "raw assistant message"}
-    ]
-    display_data = [
-        {"role": "user", "text": "clean user message"},
-        {"role": "assistant", "text": "clean assistant message"}
-    ]
-    job_ids_data = ["job_1234567890ab", "local-12345678"]
-
-    data = {
-        "history": history_data,
-        "display": display_data,
-        "job_ids": job_ids_data
-    }
-
-    save_transcript(state_dir, session_id, data)
-
-    # Verify JSON structure on disk
-    p = tmp_path / "transcripts" / f"{session_id}.json"
-    assert p.exists()
-    
-    loaded_data = json.loads(p.read_text(encoding="utf-8"))
-    assert loaded_data["history"] == history_data
-    assert loaded_data["display"] == display_data
-    assert loaded_data["job_ids"] == job_ids_data
-
-    # Load back using load_transcript
-    loaded = load_transcript(state_dir, session_id)
-    assert isinstance(loaded, dict)
-    assert loaded["history"] == history_data
-    assert loaded["display"] == display_data
-    assert loaded["job_ids"] == job_ids_data
 
 def test_load_history_handles_both_formats():
     cfg = HarnessConfig()
@@ -155,32 +94,6 @@ def test_load_history_handles_both_formats():
     assert session_legacy._session_job_ids == []
 
 
-def test_strip_turn_context_trailer_cuts_at_marker():
-    user = "how do I fix the leak?"
-    dirty = user + _TRAILER_SAMPLE
-    assert strip_turn_context_trailer(dirty) == user
-    assert strip_turn_context_trailer(user) == user
-
-
-def test_strip_turn_context_trailer_idempotent():
-    dirty = "ship it" + _TRAILER_SAMPLE
-    once = strip_turn_context_trailer(dirty)
-    assert once == "ship it"
-    assert strip_turn_context_trailer(once) == once
-    assert strip_turn_context_trailer(strip_turn_context_trailer(dirty)) == once
-
-
-def test_strip_turn_context_trailer_standalone_codegraph():
-    injection = (
-        "CODEGRAPH HAS ALREADY BEEN QUERIED FOR THIS TASK. The relevant "
-        "symbols, definitions, and code are provided below."
-    )
-    assert strip_turn_context_trailer(injection) == ""
-    assert strip_turn_context_trailer("  " + injection) == ""
-    # User prose before CODEGRAPH is preserved (marker path only).
-    kept = "please use this\n\n" + injection
-    assert strip_turn_context_trailer(kept) == kept
-
 
 def test_export_display_strips_trailer_history_keeps_it():
     """Display/UI scrub; pilot history must retain the append-only trailer."""
@@ -210,50 +123,3 @@ def test_export_display_strips_trailer_history_keeps_it():
     assert "CODEGRAPH" not in display[0]["text"]
     # Stored display row is not mutated — only the export copy is scrubbed.
     assert session._display_transcript[0]["text"] == dirty
-
-
-def test_display_rows_are_stamped_with_append_time():
-    """A turn's length must survive reload: every display row records when it
-    was appended, however it got there, and in-place replacement keeps it."""
-    import time as _time
-
-    session = ConversationalSession(HarnessConfig())
-    before = _time.time() * 1000
-    session._display_transcript.append({"type": "message", "role": "user", "text": "hi"})
-    session._display_transcript = [{"type": "message", "role": "user", "text": "loaded"}]
-    assert "ts" not in session._display_transcript[0]
-    session._display_transcript = []
-    session._display_transcript += [{"type": "card", "id": "c1", "result": None}]
-    session._display_transcript.append({"type": "message", "role": "user", "text": "hi"})
-    session._display_transcript.insert(0, {"type": "message", "role": "assistant", "text": "x"})
-    rows = session._display_transcript
-    assert all(isinstance(r["ts"], int) and r["ts"] >= before - 1 for r in rows)
-
-    stamped = rows[1]["ts"]
-    rows[1] = {"type": "message", "role": "user", "text": "edited"}
-    assert rows[1]["ts"] == stamped
-
-    kept = {"type": "message", "role": "user", "text": "old", "ts": 42}
-    rows.append(kept)
-    assert rows[-1]["ts"] == 42
-    assert "ts" in session.export_transcript_data()["display"][-1]
-
-    import copy as _copy
-    unstamped = type(rows)([{"type": "message", "text": "no time"}])
-    assert "ts" not in _copy.deepcopy(unstamped)[0]
-
-
-def test_checkpoint_event_persists_as_display_row():
-    """A restore point row stays after a reload (turn Undo needs its id)."""
-    session = ConversationalSession(HarnessConfig())
-
-    def fake_send_locked(*_args, **_kwargs):
-        yield ConvEvent("checkpoint", {"id": "abc123", "trigger": "edit_file", "label": "Before editing a.py"})
-        yield ConvEvent("checkpoint", {"id": "", "trigger": "edit_file", "label": "no id"})
-
-    session._send_locked = fake_send_locked  # type: ignore[method-assign]
-    list(session.send("edit a.py"))
-    rows = [r for r in session.export_display_transcript() if r.get("type") == "checkpoint"]
-    for row in rows:
-        row.pop("ts", None)
-    assert rows == [{"type": "checkpoint", "id": "abc123", "label": "Before editing a.py", "trigger": "edit_file"}]

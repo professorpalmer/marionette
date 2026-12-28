@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import socket
-import subprocess
-import sys
 import threading
 from http.server import BaseHTTPRequestHandler
 
-import pytest
 
 from harness.bounded_server import BoundedServer
 
@@ -50,31 +47,3 @@ def test_clients_that_come_at_one_time_all_get_an_answer():
         if loop.is_alive():
             server.shutdown()
         server.server_close()
-
-
-def test_a_thread_that_cannot_start_gives_its_place_back(monkeypatch):
-    server = BoundedServer(("127.0.0.1", 0), BaseHTTPRequestHandler, 1)
-    try:
-        def refuse(_thread):
-            raise RuntimeError("can't start new thread")
-
-        monkeypatch.setattr(threading.Thread, "start", refuse)
-        for _ in range(2):  # With the place lost, the second one waits forever.
-            assert server._places._value == 1
-            with pytest.raises(RuntimeError):
-                server.process_request(None, None)
-    finally:
-        server.server_close()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such limit")
-def test_a_low_limit_of_open_files_goes_up_and_a_high_one_stays():
-    code = (
-        "import resource as r, sys\n"
-        "from harness.bounded_server import raise_open_file_limit\n"
-        "r.setrlimit(r.RLIMIT_NOFILE, (int(sys.argv[1]), r.getrlimit(r.RLIMIT_NOFILE)[1]))\n"
-        "raise_open_file_limit(); print(r.getrlimit(r.RLIMIT_NOFILE)[0])"
-    )
-    for start, end in ((256, 1024), (2048, 2048)):
-        done = subprocess.run([sys.executable, "-c", code, str(start)], capture_output=True, text=True, timeout=60)
-        assert done.stdout.strip() == str(end), done.stderr

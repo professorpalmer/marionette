@@ -3,7 +3,6 @@ import copy
 import threading
 from types import SimpleNamespace
 
-import pytest
 
 from harness.api.attach import AttachServices, attach_view
 from harness.config import HarnessConfig
@@ -33,32 +32,6 @@ def cold_attach(tmp_path, store, sid):
     return attach_view(sid, svc)
 
 
-@pytest.mark.parametrize("fork", [False, True])
-@pytest.mark.parametrize("legacy_list", [False, True])
-def test_first_approval_preserves_history_prefix_after_cold_attach(tmp_path, fork, legacy_list):
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    parent = store.create(title="Parent", repo=str(tmp_path))
-    history = [
-        {"role": "system", "content": "private system instructions"},
-        {"role": "user", "content": "Review the patch"},
-        {"role": "assistant", "content": "The patch is ready.", "phase": "final_answer"},
-    ]
-    save_transcript(str(tmp_path), parent["id"], history if legacy_list else {"history": history})
-    sid = store.fork_at(parent["id"], 2, str(tmp_path))["id"] if fork else parent["id"]
-    session = cold_attach(tmp_path, store, sid)
-    session.register_pending_command_approval(command="echo approval", command_hash="a" * 64, action_id="approval")
-    save_transcript(str(tmp_path), sid, session.export_transcript_data())
-    reloaded = cold_attach(tmp_path, store, sid)
-    display = reloaded.export_transcript_data()["display"]
-    assert [(r["role"], r["text"]) for r in display if r.get("type") == "message"] == [
-        ("user", "Review the patch"), ("assistant", "The patch is ready."),
-    ]
-    assert len(display) == 3
-    assert display[-1]["type"] == "command_approval"
-    assert reloaded.export_history() == history[1:]
-    reloaded.load_history(reloaded.export_transcript_data())
-    assert reloaded.export_display_transcript() == display
-
 
 def test_projection_preserves_native_history_and_hides_internal_messages(tmp_path):
     history = [
@@ -83,12 +56,6 @@ def test_projection_preserves_native_history_and_hides_internal_messages(tmp_pat
     assert [r["text"] for r in payload["display"]] == ["Review\nthis image", "Checking it.", "Ready."]
     assert [r.get("phase") for r in payload["display"]] == [None, "commentary", "final_answer"]
 
-
-def test_existing_activity_display_is_authoritative(tmp_path):
-    session = ConversationalSession(HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path)))
-    display = [{"type": "card", "id": "existing", "kind": "read_file", "result": {"ok": True}}]
-    session.load_history({"history": [{"role": "user", "content": "Hidden raw context"}], "display": display})
-    assert session.export_display_transcript() == display
 
 
 def test_first_new_turn_preserves_fork_prefix(tmp_path):

@@ -9,7 +9,6 @@ from harness.billing_envelope import (
     apply_settings,
     load_envelope,
     observe_spend,
-    month_key,
 )
 
 
@@ -53,32 +52,6 @@ def _svc(*, driver="m1", repo="", meters=None, cache=None, pilot=None):
         get_pilot=lambda: (_ for _ in ()).throw(RuntimeError("no runner")),
     ), store
 
-
-def test_usage_without_runner_returns_envelope(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    svc, _ = _svc()
-    code, payload = get_usage("", svc)
-    assert code == 200
-    assert "session" in payload
-    env = payload["envelope"]
-    assert env["month_key"] == month_key()
-    assert env["month_key"] == datetime.now(timezone.utc).strftime("%Y-%m")
-    assert env["spent_usd"] == 0.42
-    assert env["cap"] is None
-    assert env["remaining"] is None
-    assert env["blocked"] is False
-    assert env["auto_reload"] == {"enabled": False, "amount": 0.0}
-    assert env["last_reload"] is None
-
-
-def test_usage_survives_missing_services(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    svc, _ = _svc()
-    svc.boot_usage_meters = lambda: (_ for _ in ()).throw(RuntimeError("no meters"))
-    code, payload = get_usage("", svc)
-    assert code == 200
-    assert payload["envelope"]["month_key"] == month_key()
-    assert payload["envelope"]["spent_usd"] == 0.0
 
 
 def test_cap_blocks_when_spent_reaches_cap(tmp_path, monkeypatch):

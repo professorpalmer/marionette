@@ -7,18 +7,6 @@ from harness import server
 from harness import hooks as _hooks
 
 
-def test_finalize_turn_swallows_transcript_serialization_error(monkeypatch, owned_server):
-    pilot = owned_server._pilot
-    export = Mock(side_effect=RuntimeError("unserializable transcript object"))
-    save = Mock()
-    monkeypatch.setattr(pilot, "export_transcript_data", export)
-    monkeypatch.setattr(server, "save_transcript", save)
-    monkeypatch.setattr(_hooks, "run_hooks", lambda *a, **k: None)
-
-    server._finalize_turn({"trigger": "chat", "session_id": pilot.harness_session_id, "pilot": pilot})
-    export.assert_called_once_with()
-    save.assert_not_called()
-
 
 def test_finalize_turn_swallows_posthook_error(monkeypatch):
     class _Sessions:

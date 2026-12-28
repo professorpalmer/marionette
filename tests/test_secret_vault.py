@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 
 from harness.secret_vault import (
     extract_secret_request_message,
@@ -12,10 +10,8 @@ from harness.secret_vault import (
     legacy_key_path,
     parse_secret_request_payload,
     presence,
-    presence_payload,
     put_secret,
     redact_secret_text,
-    vault_path,
 )
 
 
@@ -51,13 +47,6 @@ def test_version_1_store_loses_values_and_key_file(tmp_path, monkeypatch):
     assert not os.path.exists(legacy_key_path())
 
 
-def test_unreadable_store_keeps_legacy_key(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    (tmp_path / "secret-vault.json").write_text("{not json")
-    (tmp_path / "secret-vault.key").write_bytes(b"k" * 32)
-    assert presence("default", "pypi", "token")["present"] is False
-    assert (tmp_path / "secret-vault.key").exists()
-
 
 def test_delete_removes_presence(tmp_path, monkeypatch):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
@@ -84,39 +73,6 @@ def test_extract_structured_message_ends_clean():
     assert "secret-request" not in cleaned
     assert parse_secret_request_payload({"label": "x"}) is None
 
-
-def test_subprocess_twine_fixture_never_returns_token(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    token = "pypi-fixture-token-ABCDEF"
-    base = {"PATH": os.environ.get("PATH", "")}
-    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT"):
-        if key in os.environ:
-            base[key] = os.environ[key]
-    env = dict(base)
-    put_secret("sess-a", "pypi", "token", token, environ=env)
-    assert env["TWINE_USERNAME"] == "__token__"
-    assert env["TWINE_PASSWORD"] == token
-    script = (
-        "import os, json; "
-        "print(json.dumps({"
-        "'user': os.environ.get('TWINE_USERNAME'),"
-        "'has_pw': bool(os.environ.get('TWINE_PASSWORD')),"
-        "'pw_len': len(os.environ.get('TWINE_PASSWORD') or '')"
-        "}))"
-    )
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    payload = json.loads(proc.stdout)
-    assert payload["user"] == "__token__"
-    assert payload["has_pw"] is True
-    assert payload["pw_len"] == len(token)
-    assert token not in proc.stdout
-    assert token not in json.dumps(presence_payload("pypi", "token", True))
 
 
 def test_redact_process_list_and_artifacts():

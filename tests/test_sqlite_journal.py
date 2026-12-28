@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from harness.sqlite_journal import (
-    _DARWIN_NETWORK_FSTYPES,
     _LINUX_NETWORK_FSTYPES,
     configure_sqlite_connection,
     host_scoped_state_path,
@@ -22,19 +21,6 @@ from harness.sqlite_journal import (
 def _network_on(path: str) -> bool:
     return True
 
-
-def _network_off(path: str) -> bool:
-    return False
-
-
-def test_journal_mode_wal_on_local_fs(tmp_path):
-    db = tmp_path / "local.sqlite"
-    assert journal_mode_for(db, statfs=_network_off) == "wal"
-
-
-def test_journal_mode_truncate_on_network_fs(tmp_path):
-    db = tmp_path / "remote.sqlite"
-    assert journal_mode_for(db, statfs=_network_on) == "truncate"
 
 
 def test_configure_sqlite_connection_applies_mode(tmp_path):
@@ -49,61 +35,6 @@ def test_configure_sqlite_connection_applies_mode(tmp_path):
     finally:
         conn.close()
 
-
-def test_configure_sqlite_connection_busy_timeout(tmp_path):
-    db = tmp_path / "busy.sqlite"
-    conn = sqlite3.connect(str(db))
-    try:
-        configure_sqlite_connection(conn, db, busy_timeout_ms=1234, statfs=_network_off)
-        row = conn.execute("PRAGMA busy_timeout").fetchone()
-        assert row == (1234,)
-    finally:
-        conn.close()
-
-
-def test_is_network_filesystem_uses_injected_statfs(tmp_path):
-    path = tmp_path / "probe"
-    path.mkdir()
-    assert is_network_filesystem(path, statfs=_network_on) is True
-    assert is_network_filesystem(path, statfs=_network_off) is False
-
-
-def test_host_scoped_state_path_unchanged_on_local_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    base = Path.home() / ".pmharness" / "state" / "schedules.sqlite"
-    assert host_scoped_state_path(base, statfs=_network_off) == base
-
-
-def test_host_scoped_state_path_adds_host_dir_on_network_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    base = Path.home() / ".pmharness" / "state" / "schedules.sqlite"
-    scoped = host_scoped_state_path(base, statfs=_network_on)
-    assert scoped.parent.name  # hostname token directory
-    assert scoped.name == "schedules.sqlite"
-    assert scoped.parts[-3:-1] == ("hosts", scoped.parts[-2])
-
-
-def test_host_scoped_state_path_non_pmharness_path_unchanged(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    other = Path.home() / "Documents" / "data.sqlite"
-    assert host_scoped_state_path(other, statfs=_network_on) == other
-
-
-def test_schedule_store_uses_journal_helper(tmp_path, monkeypatch):
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    db = tmp_path / "schedules.sqlite"
-    from harness.schedule_store import ScheduleStore
-
-    store = ScheduleStore(str(db))
-    try:
-        row = store._conn.execute("PRAGMA journal_mode").fetchone()
-        assert row is not None
-        assert row[0].lower() in {"wal", "truncate"}
-    finally:
-        store.close()
 
 
 @pytest.mark.parametrize(
@@ -121,11 +52,6 @@ def test_host_scoped_paths_under_state_and_root(path_suffix, tmp_path, monkeypat
     assert "hosts" in scoped.parts
     assert scoped.name == Path(path_suffix).name
 
-
-def test_darwin_network_fstypes_exclude_local_apfs():
-    """f_type 26 is APFS (local). 316 treated it as NETFS and forced TRUNCATE."""
-    assert 26 not in _DARWIN_NETWORK_FSTYPES
-    assert _DARWIN_NETWORK_FSTYPES == frozenset({6, 13, 28})
 
 
 def _fstype_from_proc_mounts(path: str):

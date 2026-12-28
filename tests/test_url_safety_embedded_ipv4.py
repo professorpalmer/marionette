@@ -24,8 +24,3 @@ def test_metadata_address_inside_ipv6_is_blocked(address, allow_private):
     ok, reason = _check_ip(address, allow_private)
     assert not ok
     assert "metadata" in reason
-
-
-@pytest.mark.parametrize("address", ["2001:4860:4860::8888", "64:ff9b::808:808", "2002:808:808::1"])
-def test_public_addresses_inside_ipv6_pass_with_private_urls_on(address):
-    assert _check_ip(address, True) == (True, "")

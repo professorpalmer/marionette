@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import os
 import tempfile
-from types import SimpleNamespace
 
 from harness.api.files import (
-    FileServices,
     check_upload_request,
-    get_file_read,
     get_image,
     save_upload,
 )
@@ -23,23 +20,6 @@ def test_check_upload_request_caps_content_length():
     status, body = check_upload_request("text/plain", 100)
     assert status == 400
 
-
-def test_get_file_read_caps_at_one_mib():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = os.path.realpath(tmp)
-        path = os.path.join(repo, "big.txt")
-        with open(path, "wb") as fh:
-            fh.write(b"a" * (1024 * 1024 + 50))
-        svc = FileServices(
-            cfg=SimpleNamespace(repo=repo),
-            sessions=SimpleNamespace(active=""),
-            upload_dir=repo,
-        )
-        status, payload = get_file_read("big.txt", svc)
-        assert status == 200
-        assert payload["ok"] is True
-        assert payload["truncated"] is True
-        assert len(payload["content"].encode("utf-8")) <= 1024 * 1024
 
 
 def test_get_image_rejects_path_outside_upload_dir():

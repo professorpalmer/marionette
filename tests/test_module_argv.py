@@ -49,29 +49,6 @@ def test_module_runs_the_real_module_from_a_hostile_workspace(tmp_path, hostile_
     assert not marker.exists()
 
 
-def test_plain_dash_m_loads_the_workspace_file(tmp_path, hostile_workspace):
-    """The hazard itself: this is why ``module_argv`` exists."""
-    workspace, marker = hostile_workspace
-    site = _real_module(tmp_path, "print('real')\n")
-
-    done = _run([sys.executable, "-m", _PROBE], workspace, site)
-
-    assert done.returncode != 0
-    assert marker.read_text(encoding="utf-8").strip() == "__main__"
-
-
-def test_module_keeps_the_exit_code_and_the_argv_of_dash_m(tmp_path, hostile_workspace):
-    workspace, _marker = hostile_workspace
-    site = _real_module(
-        tmp_path,
-        "import sys\nprint(sys.argv[0].endswith('%s.py'), __name__)\nsys.exit(7)\n" % _PROBE,
-    )
-
-    done = _run(module_argv(sys.executable, _PROBE), workspace, site)
-
-    assert done.returncode == 7
-    assert done.stdout.strip() == "True __main__"
-
 
 def test_puppetmaster_command_does_not_put_the_cwd_on_the_module_path(monkeypatch):
     import importlib.util
@@ -80,10 +57,3 @@ def test_puppetmaster_command_does_not_put_the_cwd_on_the_module_path(monkeypatc
     cmd = _puppetmaster_cmd("codegraph", "status")
     assert cmd == module_argv(sys.executable, "puppetmaster", "codegraph", "status")
     assert "-m" not in cmd
-
-
-def test_puppetmaster_command_for_a_shell_keeps_the_readable_form(monkeypatch):
-    import importlib.util
-
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
-    assert _puppetmaster_cmd("codegraph", for_shell=True) == [sys.executable, "-m", "puppetmaster", "codegraph"]

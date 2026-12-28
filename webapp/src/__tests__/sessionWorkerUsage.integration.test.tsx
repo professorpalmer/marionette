@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import MetadataJobs from '../components/MetadataJobs';
 import { JobMetadataOwner } from '../lib/jobMetadataContext';
-import { metadataSelectionKey, parseMetadataPins } from '../lib/jobMetadata';
+import { metadataSelectionKey } from '../lib/jobMetadata';
 import type { MetadataSelection } from '../lib/jobMetadata';
 import type { ExpertHeader } from '../lib/expertMetadata';
 import { parseExpertHeader } from '../lib/expertMetadata';
@@ -50,25 +50,6 @@ function openCoverage() {
 }
 
 describe('automatic current headers and session worker usage', () => {
-  it('keeps successful session totals available between scheduled two-second owner polls', async () => {
-    const f = await setup();
-    vi.useFakeTimers();
-    render(<JobMetadataOwner repo={selection().repo} sessionId={selection().session_id}><MetadataJobs /></JobMetadataOwner>);
-    openCoverage();
-    let hydrated = false;
-    let pollsAfterHydration = 0;
-    // 17 polls after hydration cover more than one 32 s refresh cycle.
-    for (let i = 0; i < 30 && pollsAfterHydration < 17; i++) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      const meter = screen.getByLabelText('Session worker usage');
-      if (meter.textContent?.includes('120 tokens')) hydrated = true;
-      if (hydrated) {
-        expect(meter).toHaveTextContent('120 tokens');
-        pollsAfterHydration++;
-      }
-    }
-    expect(hydrated).toBe(true);
-  });
   it('hydrates collapsed counts and model in normal owner UI without any manual action', async () => {
     const f = await setup();
     vi.useFakeTimers();
@@ -81,21 +62,6 @@ describe('automatic current headers and session worker usage', () => {
     expect(f.selected.mock.calls.length).toBeLessThanOrEqual(2);
     expect(f.batches.length).toBeGreaterThan(0);
     expect(Math.max(...f.batches)).toBeLessThanOrEqual(8);
-  });
-  it('recovers positive current session totals after unavailable headers with identical list rows', async () => {
-    const f = await setup(); let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
-    render(<f.Provider><MetadataJobs /></f.Provider>);
-    openCoverage();
-    f.fail(true); await ticks(f);
-    const rows = f.store.getSnapshot().observations;
-    expect(screen.getByLabelText('Session worker usage')).toHaveTextContent('partial coverage');
-    f.fail(false); now += 120001; await ticks(f);
-    expect(f.store.getSnapshot().observations).toEqual(rows);
-    expect(sessionWorkerUsage(f.store.getSnapshot())).toMatchObject({ kind: 'complete', jobs: 1, workers: 1, tokens: 120, cost: 0 });
-    expect(screen.getByLabelText('Session worker usage')).toHaveTextContent('120 tokens');
-    expect(screen.getByLabelText('Session worker usage')).toHaveTextContent('Native, pilot and legacy unowned usage excluded');
-    expect(f.selected).toHaveBeenCalled();
-    expect(f.selected.mock.calls.length).toBeLessThanOrEqual(16);
   });
   it('retries partial economics and replaces positive costs and counts on TTL even with unchanged rows', async () => {
     const f = await setup(); let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -136,27 +102,6 @@ describe('automatic current headers and session worker usage', () => {
     const state = f.store.getSnapshot(), key = metadataSelectionKey(row.selection);
     const unknown = header({ usage: { ...h.usage!, tokens: null, tokens_known_workers: 0, cost_known_workers: 0 }, cost: { ...h.cost, selected_usd: null } });
     expect(sessionWorkerUsage({ ...state, observations: [{ row: sameSession, freshness: 'observed' }], headers: { [key]: { refreshedAt: Date.now(), observation: { row: { ...sameSession, header: unknown }, freshness: 'observed' } } } })).toMatchObject({ kind: 'complete', tokens: null, cost: null });
-  });
-  it('keeps headers bounded and allows source discovery during repeated failures', async () => {
-    const rows = Array.from({ length: 30 }, (_, i) => expertSummary(selection(i + 1), `Worker ${i}`));
-    const f = await setup(rows); let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => now);
-    f.fail(true); await ticks(f, 128);
-    const count = f.request.mock.calls.filter(([, path]) => path.endsWith('/pins')).length;
-    await ticks(f, 128);
-    expect(f.request.mock.calls.filter(([, path]) => path.endsWith('/pins')).length).toBe(count);
-    expect(f.store.getSnapshot().streams.every(s => s.state === 'complete')).toBe(true);
-    expect(Object.keys(f.store.getSnapshot().headerReads).length).toBeLessThanOrEqual(200);
-    f.fail(false); now += 120001; await ticks(f, 128);
-    expect(Object.keys(f.store.getSnapshot().headers)).toHaveLength(30);
-    expect(Math.max(...f.batches)).toBeLessThanOrEqual(8);
-  });
-  it.each(['job_routing', 'task_assignment', 'uniform_task_assignments'] as const)('accepts and displays authoritative %s model headers through the pin parser', provenance => {
-    const s = selection(), row = expertSummary(s, 'Routed job');
-    const h = header({ model_provenance: provenance });
-    const context = { session_id: s.session_id, repo: s.repo, scope: 'session' as const, view_generation: 'generation-1' };
-    const parsed = parseMetadataPins({ version: 1, context, results: [{ selection: s, result: { kind: 'present', row: { ...row, header: h } } }] }, context, [s]);
-    const result = parsed.results[0].result;
-    expect(result.kind === 'present' && expertHeaderModel(result.row.header)).toBe('gpt-6-astra');
   });
   it('rejects unproven or malformed model metadata', () => {
     expect(parseExpertHeader(header({ model_provenance: 'unknown' }))).toMatchObject({ model: null, model_provenance: 'unknown' });

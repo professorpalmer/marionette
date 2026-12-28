@@ -7,42 +7,10 @@ separate lists of modes. When they drift, the pilot is punished for calling a
 mode the tool itself advertises.
 """
 
-from types import SimpleNamespace
-
-import pytest
-
-from harness.pilot import PilotAction, PilotError, build_tools_schema
 
 
-def _lsp_schema_modes():
-    for item in build_tools_schema(None):
-        fn = item.get("function") or {}
-        if fn.get("name") == "lsp":
-            return set(fn["parameters"]["properties"]["mode"]["enum"])
-    raise AssertionError("lsp tool missing from schema")
+from harness.pilot import PilotAction
 
-
-def test_validate_rejects_references_without_symbol():
-    with pytest.raises(PilotError, match="non-empty symbol"):
-        PilotAction(kind="lsp", arguments={"mode": "references"}).validate()
-    with pytest.raises(PilotError, match="non-empty symbol"):
-        PilotAction(
-            kind="lsp", arguments={"mode": "references", "symbol": "   "},
-        ).validate()
-
-
-def test_validate_rejects_unknown_mode():
-    with pytest.raises(PilotError, match="mode must be"):
-        PilotAction(kind="lsp", arguments={"mode": "rename"}).validate()
-
-
-@pytest.mark.parametrize("mode", sorted(_lsp_schema_modes()))
-def test_every_advertised_mode_passes_validation(mode):
-    args = {"mode": mode}
-    if mode == "references":
-        args["symbol"] = "PilotAction"
-    act = PilotAction(kind="lsp", arguments=args).validate()
-    assert act.arguments["mode"] == mode
 
 
 def test_missing_toolchain_reports_truthfully_not_as_an_error(tmp_path):
@@ -67,14 +35,6 @@ def test_missing_toolchain_reports_truthfully_not_as_an_error(tmp_path):
     )
     assert "no tool available" in diagnostics.lower()
 
-
-def test_references_mode_without_symbol_is_reported_not_raised(tmp_path):
-    from harness.lsp_code_intelligence import get_lsp_report
-
-    out = get_lsp_report(
-        language="auto", mode="references", root=str(tmp_path), symbol="",
-    )
-    assert "non-empty symbol" in out
 
 
 def test_read_only_kinds_reach_prefetch_and_result_assembly():

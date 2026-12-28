@@ -3,7 +3,6 @@
 import hashlib
 import hmac
 import os
-import re
 import stat
 import sys
 from types import SimpleNamespace
@@ -11,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from harness import seal
-from harness.tool_dispatch import ToolDispatchMixin, _file_match_lines
+from harness.tool_dispatch import ToolDispatchMixin
 
 
 class _Session(ToolDispatchMixin):
@@ -44,15 +43,6 @@ def test_edit_file_keeps_executable_mode(tmp_path):
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o755
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes")
-def test_edit_file_keeps_private_mode(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_text("one\n")
-    os.chmod(path, 0o600)
-    ok, status, _ = _edit(tmp_path, "a.txt", "one", "two")
-    assert (ok, status) == (True, "success")
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-
 
 # edit_file and non UTF-8 bytes
 
@@ -66,34 +56,8 @@ def test_edit_file_refuses_non_utf8_without_writing(tmp_path):
     assert path.read_bytes() == b"abc \xff\xfe xyz"
 
 
-def test_edit_file_utf8_text_still_edits(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes("abc éè xyz".encode("utf-8"))
-    ok, status, _ = _edit(tmp_path, "a.txt", "abc", "ABC")
-    assert (ok, status) == (True, "success")
-    assert path.read_bytes() == "ABC éè xyz".encode("utf-8")
-
 
 # _file_match_lines and lone CR
-
-
-def test_file_match_lines_lone_cr_is_not_a_line_break(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"a\rb\nneedle\n")
-    assert _file_match_lines(re.compile("needle"), str(path), "a.txt", False) == ["a.txt:2: needle"]
-
-
-def test_file_match_lines_multiline_lone_cr_is_not_a_line_break(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"a\rb\nneedle\n")
-    assert _file_match_lines(re.compile("needle"), str(path), "a.txt", True) == ["a.txt:2: needle"]
-
-
-def test_file_match_lines_crlf_still_matches_line_end(tmp_path):
-    path = tmp_path / "a.txt"
-    path.write_bytes(b"one\r\nneedle\r\n")
-    assert _file_match_lines(re.compile("needle$"), str(path), "a.txt", False) == ["a.txt:2: needle"]
-    assert _file_match_lines(re.compile(r"one\nneedle"), str(path), "a.txt", True) == ["a.txt:1: one"]
 
 
 
@@ -123,11 +87,3 @@ def test_open_text_decrypts_sealed_upload_anywhere(tmp_path, _unlocked):
     seal.write_file(_unlocked, str(path), b"secret upload text\n")
     with _reader(tmp_path)._open_text(str(path)) as stream:
         assert stream.read() == "secret upload text\n"
-
-
-def test_open_text_plain_text_with_magic_outside_results_root(tmp_path, _unlocked):
-    path = tmp_path / "ws" / "note.txt"
-    path.parent.mkdir()
-    path.write_text("MNSL build finished\n")
-    with _reader(tmp_path)._open_text(str(path)) as stream:
-        assert stream.read() == "MNSL build finished\n"

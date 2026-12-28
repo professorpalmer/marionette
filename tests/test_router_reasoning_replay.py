@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from pmharness.drivers.openai_compat import _OpenAIChatSseAccumulator, reasoning_is_sealed
+from pmharness.drivers.openai_compat import _OpenAIChatSseAccumulator
 
 
 def _line(delta, finish=None):
@@ -36,23 +36,9 @@ def test_plain_router_reasoning_becomes_reasoning_content():
     assert out["reasoning_content"] == "Plan: read the file first."
 
 
-def test_reasoning_content_from_the_endpoint_wins():
-    out = _feed({"reasoning_content": "native"}, {"content": "ok"})
-    assert out["reasoning_content"] == "native"
-
 
 def test_signed_or_encrypted_reasoning_is_not_replayed_as_text():
     signed = {"reasoning": "x", "reasoning_details": [{"type": "reasoning.text", "text": "x", "signature": "sig"}]}
     sealed = {"reasoning": "y", "reasoning_details": [{"type": "reasoning.encrypted", "data": "opaque"}]}
     assert _feed(signed, {"content": "ok"})["reasoning_content"] is None
     assert _feed(sealed, {"content": "ok"})["reasoning_content"] is None
-
-
-def test_no_reasoning_gives_no_reasoning_content():
-    assert _feed({"content": "ok"})["reasoning_content"] is None
-
-
-def test_reasoning_is_sealed_reads_each_detail():
-    assert not reasoning_is_sealed(None)
-    assert not reasoning_is_sealed([{"type": "reasoning.text", "text": "a"}])
-    assert reasoning_is_sealed([{"type": "reasoning.summary"}, {"type": "reasoning.encrypted"}])

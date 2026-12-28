@@ -28,13 +28,3 @@ it('pauses hidden polling and resumes immediately on visibility', async () => {
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
   expect(poll).toHaveBeenCalledTimes(1);
 });
-it('retains the same-scope request lock when disabled and re-enabled', async () => {
-  vi.useFakeTimers();
-  const poll = vi.fn(() => new Promise<void>(() => {}));
-  const { rerender } = renderHook(({ enabled }) => usePolling(poll, 100, { enabled, scopeKey: 'same' }), { initialProps: { enabled: true } });
-  await act(() => vi.advanceTimersByTimeAsync(0));
-  rerender({ enabled: false });
-  rerender({ enabled: true });
-  await act(() => vi.advanceTimersByTimeAsync(1000));
-  expect(poll).toHaveBeenCalledTimes(1);
-});

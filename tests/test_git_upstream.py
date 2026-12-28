@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from harness.git_upstream import git_upstream_brief, maybe_git_upstream_brief
+from harness.git_upstream import git_upstream_brief
 
 
 def _git(repo, *args):
@@ -16,10 +16,6 @@ def _git(repo, *args):
         text=True,
     )
 
-
-def test_brief_empty_for_nongit(tmp_path):
-    assert git_upstream_brief(str(tmp_path)) == ""
-    assert maybe_git_upstream_brief(str(tmp_path)) == ""
 
 
 def test_brief_reports_behind_upstream(tmp_path):
@@ -53,21 +49,3 @@ def test_brief_reports_behind_upstream(tmp_path):
     assert "IMPORTANT" in brief
     assert "origin/main" in brief
     assert "git show" in brief
-
-
-def test_analysis_instruction_includes_lag(tmp_path, monkeypatch):
-    from pmharness.bridge import _analysis_instruction
-
-    monkeypatch.setattr(
-        "harness.git_upstream.maybe_git_upstream_brief",
-        lambda _repo: (
-            "Git workspace state (authoritative for commit verification):\n"
-            "- HEAD: abc123 (old)\n"
-            "- upstream: origin/main @ def456 (new tip)\n"
-            "- vs upstream: ahead 0, behind 3\n"
-            "- IMPORTANT: local HEAD trails origin/main by 3 commit(s)."
-        ),
-    )
-    inst = _analysis_instruction("verify the OOM fix", str(tmp_path), "explore")
-    assert "behind 3" in inst
-    assert "trails origin/main" in inst

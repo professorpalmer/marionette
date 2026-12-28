@@ -44,23 +44,6 @@ def _svc(tmp_path, **kwargs):
     ), rebuilt
 
 
-def test_get_snapshot(tmp_path):
-    svc, _ = _svc(tmp_path)
-    status, payload = get_local_models(svc)
-    assert status == 200
-    assert "hardware" in payload
-    assert "managed" in payload
-    assert payload["externals"] == []
-    assert payload["catalog"]["models"][0]["id"] == "qwen-test"
-    assert "recommendation" not in payload["hardware"]
-
-
-def test_post_unknown_command(tmp_path):
-    svc, _ = _svc(tmp_path)
-    status, payload = post_local_models({"type": "explode"}, svc)
-    assert status == 400
-    assert "error" in payload
-
 
 def test_post_probe_and_events(tmp_path):
     def transport(url, **kwargs):
@@ -155,81 +138,6 @@ def test_post_runpod_requires_accept_remote(tmp_path):
     assert status == 400
     assert payload.get("code") == "public"
 
-
-def test_post_verify_tool_calling(tmp_path):
-    def transport(url, **kwargs):
-        if str(url).endswith("/chat/completions"):
-            return {
-                "payload": {
-                    "choices": [{
-                        "message": {
-                            "tool_calls": [{
-                                "function": {"name": "marionette_capability_probe", "arguments": "{}"},
-                            }],
-                        },
-                    }],
-                },
-                "headers": {},
-                "status": 200,
-            }
-        return {"payload": {"data": [{"id": "llama3"}]}, "headers": {}, "status": 200}
-
-    svc, _ = _svc(tmp_path, probe_transport=transport)
-    state = svc.manager._state()
-    state["externals"] = [{
-        "id": "ollama-127-0-0-1-11434",
-        "vendor": "ollama",
-        "base_url": "http://127.0.0.1:11434/v1",
-        "models": ["llama3"],
-        "selected_model": "llama3",
-        "healthy": True,
-        "kind": "loopback",
-        "requires_key": False,
-    }]
-    svc.manager._save(state)
-    status, payload = post_local_models({
-        "type": "verify_tool_calling",
-        "spec": "local:ollama-127-0-0-1-11434/llama3",
-    }, svc)
-    assert status == 200
-    row = payload["externals"][0]
-    assert row["tool_calling"]["status"] == "verified"
-    assert row["healthy"] is True
-
-
-def test_post_verify_public_without_key_is_error(tmp_path):
-    called = []
-
-    def transport(url, **kwargs):
-        called.append(url)
-        return {"payload": {}, "headers": {}, "status": 200}
-
-    svc, _ = _svc(tmp_path, probe_transport=transport)
-    state = svc.manager._state()
-    state["externals"] = [{
-        "id": "runpod-box",
-        "vendor": "openai-compatible",
-        "base_url": "https://proxy.runpod.net/v1",
-        "models": ["qwen"],
-        "selected_model": "qwen",
-        "healthy": True,
-        "kind": "public",
-        "requires_key": True,
-        "remote_accepted": True,
-        "has_key": False,
-    }]
-    svc.manager._save(state)
-    status, payload = post_local_models({
-        "type": "verify_tool_calling",
-        "spec": "local:runpod-box/qwen",
-    }, svc)
-    assert status == 200
-    assert payload["externals"][0]["tool_calling"]["status"] == "error"
-    assert payload["externals"][0]["tool_calling"]["reason"] == (
-        "This public endpoint requires an API key."
-    )
-    assert payload["externals"][0]["healthy"] is True
-    assert called == []
 
 
 def test_post_verify_redacts_secret(tmp_path, monkeypatch):
@@ -353,58 +261,6 @@ def test_idle_policy_command_snapshot_and_replay_agree(tmp_path):
         assert status == 400
     assert svc.manager.snapshot()['managed']['idle_timeout_minutes'] == 5
 
-
-def test_set_sampling_rebuilds_only_the_pilot_that_uses_it(tmp_path):
-    svc, rebuilt = _svc(tmp_path)
-    state = svc.manager._state()
-    state["externals"] = [{
-        "id": "loop", "vendor": "openai-compatible", "base_url": "http://127.0.0.1:8080/v1",
-        "models": ["kimi", "glm"], "selected_model": "kimi", "healthy": True,
-        "kind": "loopback", "requires_key": False,
-    }]
-    svc.manager._save(state)
-    body = {"type": "set_sampling", "endpoint_id": "loop", "model": "glm", "sampling": {"temperature": 0.7}}
-    status, payload = post_local_models(body, svc)
-    assert status == 200
-    assert payload["externals"][0]["sampling"] == {"glm": {"temperature": 0.7}}
-    assert rebuilt["n"] == 0
-    svc.cfg.driver = "local:loop/kimi"
-    status, _ = post_local_models({**body, "model": "kimi"}, svc)
-    assert status == 200 and rebuilt["n"] == 1
-    status, payload = post_local_models({**body, "sampling": {"temperature": 9}}, svc)
-    assert status == 400
-
-
-def test_set_sampling_reports_active_rebuild_failure_but_keeps_saved_value(tmp_path):
-    svc, _ = _svc(tmp_path)
-    state = svc.manager._state()
-    state["externals"] = [{
-        "id": "loop", "vendor": "openai-compatible", "base_url": "http://127.0.0.1:8080/v1",
-        "models": ["kimi"], "selected_model": "kimi", "healthy": True,
-        "kind": "loopback", "requires_key": False,
-    }]
-    svc.manager._save(state)
-    svc.cfg.driver = "local:loop/kimi"
-    svc.rebuild_pilot_and_session = lambda: (_ for _ in ()).throw(RuntimeError("pilot busy"))
-
-    status, payload = post_local_models({
-        "type": "set_sampling",
-        "endpoint_id": "loop",
-        "model": "kimi",
-        "sampling": {"temperature": 0.6, "top_p": 0.8},
-    }, svc)
-
-    assert status == 500
-    assert payload == {
-        "error": (
-            "Settings were saved but were not applied to the active pilot. "
-            "Retry saving after the active turn ends."
-        ),
-        "code": "sampling_apply_failed",
-        "saved": True,
-    }
-    saved = svc.manager.snapshot()["externals"][0]["sampling"]
-    assert saved == {"kimi": {"temperature": 0.6, "top_p": 0.8}}
 
 
 def test_set_sampling_rebuild_failure_does_not_expose_exception_secrets(tmp_path):

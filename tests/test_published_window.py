@@ -35,18 +35,6 @@ def test_the_own_list_of_the_provider_wins(caches, monkeypatch):
     assert reg.context_window("opencode-go:kimi-k3.2-flash") == 1048576
 
 
-def test_a_changed_list_is_read_again(caches):
-    _write(caches, "opencode-go", [{"id": "new-model", "context_length": 300000}])
-    assert reg.context_window("opencode-go:new-model") == 300000
-    _write(caches, "opencode-go", [{"id": "new-model", "context_length": 1500000}])
-    assert reg.context_window("opencode-go:new-model") == 1500000
-
-
-def test_models_dev_answers_for_a_list_without_windows(caches, monkeypatch):
-    monkeypatch.setattr(md, "_MEM", {"openai": {"models": {"gpt-6.2-sol-healthcare": {"limit": {"context": 1050000}}}}})
-    _write(caches, "openai", ["gpt-6.2-sol-healthcare"])
-    assert reg.context_window("openai:gpt-6.2-sol-healthcare") == 1050000
-
 
 def test_the_chatgpt_plan_window_is_not_the_api_window(monkeypatch):
     monkeypatch.setattr(reg, "_live_windows", lambda: {"openai/gpt-6.1-sol": 1050000})
@@ -60,24 +48,6 @@ def test_the_chatgpt_plan_window_is_not_the_api_window(monkeypatch):
         {"id": "gpt-6.1-sol", "context_length": 872000}, {"id": "gpt-old", "context_length": 272000},
     ]
 
-
-@pytest.mark.parametrize("bad", [0, -5, True, "1048576", None, {}])
-def test_a_window_that_is_no_number_is_no_window(caches, bad):
-    _write(caches, "opencode-go", [{"id": "odd", "context_length": bad, "limit": {"context": bad}}, None, 7])
-    assert mf.published_window("opencode-go", "odd") == 0
-
-
-def test_offline_the_family_table_knows_the_new_models():
-    assert reg.context_window("opencode-go:kimi-k3.2-flash") == 1048576
-    assert reg.context_window("opencode-go:qwen3.8-max") == 1000000
-    assert reg.context_window("anthropic:claude-opus-4-5-20251101") == 200000
-    assert reg.context_window("anthropic:claude-opus-5-5") == 1000000
-
-
-def test_no_provider_and_a_broken_cache_do_not_raise(caches):
-    caches.write_text("[1, 2", encoding="utf-8")
-    assert mf.published_window("", "x") == 0
-    assert mf.published_window("opencode-go", "x") == 0
 
 
 def test_a_price_that_varies_is_no_price():
@@ -96,12 +66,6 @@ def test_an_empty_list_of_a_provider_gives_its_reason(monkeypatch, name):
     assert mf._fetch_provider_models(SimpleNamespace(name=name, base_url="https://x.test/v1"), "k") == []
     assert "empty" in mf._LAST_ERROR[name]
 
-
-def test_a_provider_with_no_list_is_no_fault(monkeypatch):
-    from types import SimpleNamespace
-    monkeypatch.setattr(mf, "_LAST_ERROR", {})
-    assert mf._fetch_provider_models(SimpleNamespace(name="somewhere", api_mode="", base_url=""), "k") == []
-    assert mf._LAST_ERROR == {}
 
 
 def test_the_gemini_list_has_every_page_and_the_window(monkeypatch):

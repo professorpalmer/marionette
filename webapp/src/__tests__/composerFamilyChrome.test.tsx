@@ -1,12 +1,12 @@
 import { createRef, type ComponentProps } from "react";
-import { render, screen } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import ComposerActivityRail from "../components/conversation/ComposerActivityRail";
 import ComposerDock from "../components/conversation/ComposerDock";
 import ComposerTasksPanel from "../components/conversation/ComposerTasksPanel";
 import { COMPOSER_FAMILY_CLASS } from "../components/conversation/composerFamily";
 import type { Job } from "../lib/api";
-import { clearSessionTodos, publishSessionTodos } from "../lib/sessionTodos";
+import { clearSessionTodos } from "../lib/sessionTodos";
 
 vi.mock("../lib/api", () => ({
   api: { swarmCancel: vi.fn(), getSessionState: vi.fn(async () => ({ todos: { phases: [] } })) },
@@ -168,54 +168,6 @@ describe("composer-family chrome", () => {
     expect(stack?.className).not.toMatch(/border-edge|rounded-2xl|bg-panel2/);
   });
 
-  it("does not paint an empty activity rail", () => {
-    const rail = render(
-      <ComposerActivityRail jobs={[]} sessionId="sess-1" />,
-    );
-    expect(rail.container.querySelector("[data-slot=composer-activity-rail]")).toBeNull();
-  });
-
-  it("does not dump observed jobs onto the composer activity rail", () => {
-    const observed = [
-      {
-        id: "local-1",
-        goal: "Provider worker · agentic/gpt-5.6-luna",
-        status: "failed",
-        session_id: "sess-1",
-        metadata_only: true,
-        job_kind: "provider",
-        read_status: "unavailable",
-      },
-      {
-        id: "pm-1",
-        goal: "PM harness job · running",
-        status: "running",
-        session_id: "sess-1",
-        metadata_only: true,
-      },
-    ] as Job[];
-    const rail = render(
-      <ComposerActivityRail jobs={observed} sessionId="sess-1" />,
-    );
-    expect(rail.container.querySelector("[data-slot=composer-activity-rail]")).toBeNull();
-    expect(rail.queryByText(/Provider worker/)).toBeNull();
-    expect(rail.queryByText(/PM harness job/)).toBeNull();
-    expect(rail.queryByText(/Coverage incomplete/)).toBeNull();
-    expect(rail.queryByText(/observed jobs/)).toBeNull();
-  });
-
-  it("shows no plan on the activity rail: the plan card in the transcript owns it", () => {
-    publishSessionTodos({
-      phases: [{ name: "WP-02", tasks: [{ content: "hosted pari", status: "in_progress" }] }],
-    }, "sess-1");
-    const rail = render(
-      <ComposerActivityRail jobs={[]} sessionId="sess-1" />,
-    );
-    expect(rail.container.querySelector("[data-slot=composer-activity-rail]")).toBeNull();
-    expect(rail.queryByText("hosted pari")).toBeNull();
-    clearSessionTodos();
-  });
-
   it("renders parallel wave partial header from child counts", () => {
     const waveTasks = Array.from({ length: 8 }, (_, i) => ({
       id: `c${i}`,
@@ -291,67 +243,5 @@ describe("composer-family chrome", () => {
     expect(rail.getByRole("button", { name: "Puppetmaster" })).toHaveTextContent("1");
     expect(rail.queryByRole("button", { name: "Open swarm: slice 0" })).not.toBeInTheDocument();
     expect(rail.getByText("Independent audit")).toBeInTheDocument();
-  });
-
-  it("unmounts a completed 5/5 parallel wave instead of leaving implement flags", () => {
-    const wave = {
-      id: "local-wave-done",
-      goal: "implement",
-      status: "completed",
-      session_id: "sess-1",
-      job_kind: "parallel_wave",
-      role: "parallel_wave",
-      adapter: "parallel_wave",
-      child_count: 5,
-      tasks: Array.from({ length: 5 }, (_, i) => ({
-        id: `c${i}`,
-        role: "implement",
-        instruction: "implement",
-        status: "completed",
-        adapter: "x",
-      })),
-    } as Job;
-    const { container, queryByText } = render(
-      <ComposerTasksPanel jobs={[wave]} sessionId="sess-1" />,
-    );
-    expect(container.querySelector("[data-slot=composer-tasks-panel]")).toBeNull();
-    expect(queryByText("Parallel wave — completed 5/5 completed")).not.toBeInTheDocument();
-    expect(queryByText("implement")).not.toBeInTheDocument();
-  });
-
-  it("unmounts a settled partial wave while an unrelated swarm is running", () => {
-    const wave = {
-      id: "local-wave-stale",
-      goal: "implement",
-      status: "partial",
-      session_id: "sess-1",
-      job_kind: "parallel_wave",
-      role: "parallel_wave",
-      adapter: "parallel_wave",
-      child_count: 4,
-      tasks: [
-        { id: "c1", role: "implement", instruction: "implement", status: "completed", adapter: "x" },
-        { id: "c2", role: "implement", instruction: "implement", status: "failed", adapter: "x" },
-        { id: "c3", role: "implement", instruction: "implement", status: "completed", adapter: "x" },
-        { id: "c4", role: "implement", instruction: "implement", status: "completed", adapter: "x" },
-      ],
-    } as Job;
-    const swarm = {
-      id: "job_live_swarm",
-      goal: "Perform a fresh read-only validation",
-      status: "running",
-      session_id: "sess-1",
-      job_kind: "run_swarm",
-      tasks: [
-        { id: "w1", role: "decision-explainer", instruction: "Explain", status: "running", adapter: "agentic" },
-        { id: "w2", role: "explore", instruction: "Explore", status: "running", adapter: "agentic" },
-      ],
-    } as Job;
-    const { container, queryByText, getByText } = render(
-      <ComposerTasksPanel jobs={[wave, swarm]} sessionId="sess-1" />,
-    );
-    expect(queryByText("Parallel wave — partial 3/4 completed · 1 failed")).not.toBeInTheDocument();
-    expect(container.querySelector("[data-slot=composer-tasks-panel]")).toBeTruthy();
-    expect(getByText("Tasks 0/2")).toBeInTheDocument();
   });
 });

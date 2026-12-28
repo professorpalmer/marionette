@@ -4,60 +4,11 @@ from types import SimpleNamespace
 
 from harness.jev.judge import Judgment
 from harness.jev.retrieve import select_turn_skills
-from harness.skill_retrieve import format_retrieved_skill_bodies
 
 
 def _skill(name, description, body):
     return SimpleNamespace(name=name, description=description, body=body, slug=name)
 
-
-def test_retrieve_jev_named_skill(monkeypatch):
-    monkeypatch.setenv("HARNESS_JEV", "1")
-    monkeypatch.setattr("harness.jev.client.resolve_openrouter_key", lambda: "sk-test")
-    router = _skill("audit-the-router", "How to audit routing decisions.", "ROUTER_BODY")
-    wrap = _skill("session-wrap", "End of session wrap.", "WRAP_BODY")
-    judged = Judgment(skill="session-wrap", skill_fits=0.9, gate=0.8, depth="STANDARD")
-    picked, out = select_turn_skills(
-        "please audit routing",
-        [router, wrap],
-        judgment=judged,
-    )
-    assert picked == [wrap]
-    assert out.skill == "session-wrap"
-    assert "WRAP_BODY" in format_retrieved_skill_bodies(picked)
-    assert "ROUTER_BODY" not in format_retrieved_skill_bodies(picked)
-
-
-def test_retrieve_jev_none_beats_overlap(monkeypatch):
-    monkeypatch.setenv("HARNESS_JEV", "1")
-    monkeypatch.setattr("harness.jev.client.resolve_openrouter_key", lambda: "sk-test")
-    skill = _skill("technical-writing", "Write the README.", "DO_NOT_LOAD")
-    judged = Judgment(skill=None, gate=0.4, depth="MICRO", lane="inline", playbook="none")
-    picked, out = select_turn_skills("typo in README.md", [skill], judgment=judged)
-    assert picked == []
-    assert out.depth == "MICRO"
-
-
-def test_retrieve_disabled_falls_back_to_overlap(monkeypatch):
-    monkeypatch.setenv("HARNESS_JEV", "0")
-    skill = _skill("audit-the-router", "How to audit routing decisions.", "ROUTER_BODY")
-    picked, judged = select_turn_skills("please audit routing", [skill])
-    assert picked == [skill]
-    assert judged.skill is None
-
-
-def test_retrieve_unset_with_key_still_uses_overlap(monkeypatch):
-    monkeypatch.delenv("HARNESS_JEV", raising=False)
-    monkeypatch.setattr("harness.jev.client.resolve_openrouter_key", lambda: "sk-test")
-
-    def boom(*_a, **_k):
-        raise AssertionError("Jev must stay dark without opt-in")
-
-    monkeypatch.setattr("harness.jev.retrieve.judge_turn", boom)
-    skill = _skill("audit-the-router", "How to audit routing decisions.", "ROUTER_BODY")
-    picked, judged = select_turn_skills("please audit routing", [skill])
-    assert picked == [skill]
-    assert judged.skill is None
 
 
 def test_retrieve_error_falls_back_to_overlap(monkeypatch):

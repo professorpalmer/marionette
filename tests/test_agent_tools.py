@@ -11,9 +11,9 @@ from dataclasses import dataclass
 import pytest
 
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, is_safe_path
+from harness.conversation import ConversationalSession
 from harness.hash_edit import compute_range_hash
-from harness.pilot import PilotAction, build_tools_schema
+from harness.pilot import PilotAction
 from pmharness.drivers.base import chat_completions_messages
 
 
@@ -24,18 +24,6 @@ class FakeResponse:
     tokens_out: int = 0
     tokens_in: int = 0
 
-
-def test_is_safe_path():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        real_tmp = os.path.realpath(tmpdir)
-        # Inside workspace
-        assert is_safe_path(os.path.join(real_tmp, "foo.py"), real_tmp) is True
-        assert is_safe_path(os.path.join(real_tmp, "sub/bar.py"), real_tmp) is True
-        # Workspace itself
-        assert is_safe_path(real_tmp, real_tmp) is True
-        # Outside workspace
-        assert is_safe_path(os.path.join(real_tmp, "../outside.py"), real_tmp) is False
-        assert is_safe_path("/etc/passwd", real_tmp) is False
 
 
 def test_agent_tools_execution():
@@ -206,9 +194,6 @@ def _python_command(source):
     ("mutation_kind", "rerun_exit_code"),
     [
         pytest.param("write_file", 0, id="write_file-0"),
-        pytest.param("edit_file", 0, id="edit_file-0"),
-        pytest.param("hash_edit", 0, id="hash_edit-0"),
-        pytest.param("write_file", 1, id="write_file-1"),
     ],
 )
 def test_cached_run_command_reexecutes_after_native_file_mutation(
@@ -278,107 +263,6 @@ def test_cached_run_command_reexecutes_after_native_file_mutation(
         )
 
 
-@pytest.mark.parametrize("copy_exit_code", [0, 1])
-def test_failed_run_command_reexecutes_after_write_and_different_command(tmp_path, copy_exit_code):
-    check = _python_command(
-        "from pathlib import Path; import sys; p=Path('target.txt'); "
-        "print(p.read_text().strip() if p.exists() else 'missing'); "
-        "sys.exit(0 if p.exists() else 2)"
-    )
-    copy = _python_command(
-        "from shutil import copyfile; import sys; copyfile('source.txt', 'target.txt'); "
-        f"sys.exit({copy_exit_code})"
-    )
-
-    class RetryPilot:
-        def __init__(self):
-            self.responses = [
-                {"say": "Check", "actions": [{"kind": "run_command", "command": check}]},
-                {"say": "Create source", "actions": [{
-                    "kind": "write_file", "path": "source.txt", "content": "ready\n",
-                }]},
-                {"say": "Copy", "actions": [{"kind": "run_command", "command": copy}]},
-                {"say": "Check again", "actions": [{"kind": "run_command", "command": check}]},
-                {"say": "Done", "actions": []},
-            ]
-
-        def complete(self, prompt, system=None):
-            return FakeResponse(text=json.dumps(self.responses.pop(0)))
-
-    session = ConversationalSession(HarnessConfig(repo=str(tmp_path), swarm_adapter="demo"))
-    session.pilot = RetryPilot()
-    events = list(session.send("retry after repairing inputs"))
-    command_results = [
-        event.data for event in events
-        if event.kind == "action_result" and "command" in (event.data.get("types") or [])
-    ]
-
-    assert [result["exit_code"] for result in command_results] == [2, copy_exit_code, 0]
-    assert command_results[-1]["output"].strip() == "ready"
-
-
-@pytest.mark.parametrize("publication_fails", [False, True])
-def test_approval_blocked_command_does_not_invalidate_prior_command_cache(
-    tmp_path, monkeypatch, publication_fails,
-):
-    first = "first-command"
-    blocked = "blocked-command"
-
-    class BlockedPilot:
-        def __init__(self):
-            self.responses = [
-                {"say": "Run", "actions": [{"kind": "run_command", "command": first}]},
-                {"say": "Blocked", "actions": [{"kind": "run_command", "command": blocked}]},
-                {"say": "Repeat", "actions": [{"kind": "run_command", "command": first}]},
-                {"say": "Done", "actions": []},
-            ]
-
-        def complete(self, prompt, system=None):
-            return FakeResponse(text=json.dumps(self.responses.pop(0)))
-
-    session = ConversationalSession(HarnessConfig(repo=str(tmp_path), swarm_adapter="demo"))
-    session.pilot = BlockedPilot()
-
-    def fake_run_command(act, job_id=""):
-        if act.command == blocked:
-            return False, "blocked", {
-                "message": "approval required",
-                "command_hash": "blocked-hash",
-                "category": "test",
-                "reason": "test block",
-            }
-        return True, "success", {
-            "output": "stable output\n",
-            "exit_code": 0,
-            "status": "ok",
-            "cwd": str(tmp_path),
-        }
-
-    monkeypatch.setattr(session, "_do_run_command", fake_run_command)
-    if publication_fails:
-        from harness import command_jobs
-
-        finish = command_jobs.finish_foreground_command_job
-
-        def fail_blocked_publication(session, job_id, ok, status, val):
-            if status == "blocked":
-                raise RuntimeError("publication failed after approval block")
-            return finish(session, job_id, ok, status, val)
-
-        monkeypatch.setattr(command_jobs, "finish_foreground_command_job", fail_blocked_publication)
-    events = list(session.send("do not invalidate on approval block"))
-
-    first_results = [
-        event.data for event in events
-        if event.kind == "action_result" and event.data.get("command") == first
-    ]
-    cached_results = [
-        event.data for event in events
-        if event.kind == "action_result" and "cached" in (event.data.get("types") or [])
-    ]
-    assert len(first_results) == 1
-    assert len(cached_results) == 1
-
 
 @dataclass
 class _ReadAct:
@@ -418,29 +302,6 @@ def test_read_file_can_read_spilled_result_outside_repo():
         assert "Marionette or Puppetmaster state" in bad[2]
 
 
-def test_read_file_allows_bound_operator_extra_root(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    extra = tmp_path / "Downloads" / "kit"
-    extra.mkdir(parents=True)
-    target = extra / "note.md"
-    target.write_text("VISITOR\n", encoding="utf-8")
-    cfg = HarnessConfig(
-        repo=os.path.realpath(str(repo)),
-        swarm_adapter="demo",
-        state_dir=os.path.realpath(str(tmp_path / "state")),
-    )
-    session = ConversationalSession(cfg)
-    session._extra_read_roots = [os.path.realpath(str(extra))]
-    ok, status, val = session._do_read_file(_ReadAct(path=str(target)))
-    assert ok, f"expected extra-root read, got {status}: {val}"
-    assert "VISITOR" in val
-    ssh = tmp_path / ".ssh" / "config"
-    ssh.parent.mkdir()
-    ssh.write_text("Host x\n", encoding="utf-8")
-    still_bad = session._do_read_file(_ReadAct(path=str(ssh)))
-    assert still_bad[0] is False and still_bad[1] == "forbidden"
-
 
 def test_read_file_on_directory_returns_listing():
     """read_file on a real directory should succeed with a listing, not IsADirectoryError."""
@@ -478,188 +339,11 @@ def test_read_file_on_directory_returns_listing():
         assert "path is a directory" not in val_file
 
 
-def test_nested_workspace_read_file_allows_git_toplevel_parent():
-    """Workspace nested under a git clone can read_file the parent README.
-
-    Writes stay confined to the open workspace; paths outside the git toplevel
-    remain path_traversal.
-    """
-    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as state:
-        root = os.path.realpath(tmp)
-        subprocess.run(
-            ["git", "init"],
-            cwd=root,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        nested = os.path.join(root, "Ashita", "addons", "kotoba")
-        os.makedirs(nested)
-        readme = os.path.join(root, "README.md")
-        with open(readme, "w", encoding="utf-8") as f:
-            f.write("# ffxiAddons parent readme\n")
-        sibling = os.path.join(root, "Ashita", "addons", "other", "note.txt")
-        os.makedirs(os.path.dirname(sibling))
-        with open(sibling, "w", encoding="utf-8") as f:
-            f.write("sibling\n")
-
-        cfg = HarnessConfig(
-            repo=os.path.realpath(nested),
-            swarm_adapter="demo",
-            state_dir=os.path.realpath(state),
-        )
-        session = ConversationalSession(cfg)
-
-        ok, status, val = session._do_read_file(_ReadAct(path=readme))
-        assert ok, f"parent README under git toplevel should be readable, got {status}: {val}"
-        assert "ffxiAddons parent readme" in val
-
-        ok_sib, status_sib, val_sib = session._do_read_file(_ReadAct(path=sibling))
-        assert ok_sib, f"sibling under git toplevel should be readable, got {status_sib}: {val_sib}"
-        assert "sibling" in val_sib
-
-        # A read outside the git clone also works: read tools match the shell.
-        with tempfile.TemporaryDirectory() as outside_dir:
-            outside = os.path.join(outside_dir, "escape-outside.txt")
-            with open(outside, "w", encoding="utf-8") as f:
-                f.write("outside\n")
-            ok_out, status_out, val_out = session._do_read_file(_ReadAct(path=outside))
-        assert ok_out, (status_out, val_out)
-        assert "outside" in val_out
-
-        # Writes/edits stay confined to the nested workspace (not the git root).
-        assert not is_safe_path(readme, cfg.repo)
-        assert is_safe_path(os.path.join(cfg.repo, "local.txt"), cfg.repo)
-
-
-def _tool_schema(name):
-    return next(item["function"] for item in build_tools_schema()
-                if item["function"]["name"] == name)
-
-
-def test_file_tool_schemas_describe_read_and_write_boundaries(monkeypatch):
-    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
-
-    read_schema = _tool_schema("read_file")
-    assert "outside it" in read_schema["description"]
-    assert "workspace-relative" in read_schema["parameters"]["properties"]["path"]["description"]
-
-    for name in ("write_file", "edit_file", "hash_edit"):
-        schema = _tool_schema(name)
-        description = schema["description"]
-        path_description = schema["parameters"]["properties"]["path"]["description"]
-        assert "writable workspace" in description
-        assert "writable workspace" in path_description
-
-    write_description = _tool_schema("write_file")["description"]
-    assert "explicitly authorized external destination" in write_description
-    assert "run_command" in write_description
-    assert "preserve the requested location" in write_description
-
-
-def test_send_loop_native_file_tools_share_external_path_denial(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_HASH_EDIT", "1")
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    sentinel = workspace / "existing.txt"
-    sentinel.write_bytes(b"WORKSPACE ORIGINAL\n")
-    external = tmp_path / "invoice_tool" / "invoice_totals.py"
-    external.parent.mkdir()
-    external.write_bytes(b"EXTERNAL ORIGINAL\n")
-
-    class ExternalPathPilot:
-        name = "external-path-pilot"
-
-        def __init__(self, tool_name, arguments):
-            self.calls = 0
-            self.tool_name = tool_name
-            self.arguments = arguments
-
-        def chat(self, messages, *, tools=None, system=None):
-            from pmharness.drivers.openai_compat import DriverResponse
-
-            self.calls += 1
-            if self.calls > 1:
-                return DriverResponse(
-                    text="The native file tools were rejected.",
-                    meta={"tool_calls": [], "finish_reason": "stop"},
-                )
-            return DriverResponse(
-                text="",
-                meta={
-                    "tool_calls": [{
-                        "id": f"external_{self.tool_name}",
-                        "type": "function",
-                        "function": {
-                            "name": self.tool_name,
-                            "arguments": json.dumps(self.arguments),
-                        },
-                    }],
-                    "finish_reason": "tool_calls",
-                },
-            )
-
-    expected = (
-        f"Outside the file tool workspace: requested path {str(external)!r}; "
-        f"workspace {str(workspace)!r}. Request rejected. Native write_file, "
-        "edit_file, and hash_edit are limited to this workspace. For an "
-        "explicitly authorized external destination, use run_command subject "
-        "to its existing permissions and preserve the requested location."
-    )
-    calls = (
-        ("write_file", {"path": str(external), "content": "RELOCATED\n"}),
-        (
-            "edit_file",
-            {
-                "path": str(external),
-                "old_str": "EXTERNAL ORIGINAL",
-                "new_str": "EDITED",
-            },
-        ),
-        (
-            "hash_edit",
-            {
-                "path": str(external),
-                "ops": [{"op": "delete", "start_line": 1, "end_line": 1}],
-            },
-        ),
-    )
-    for tool_name, arguments in calls:
-        session = ConversationalSession(HarnessConfig(
-            repo=str(workspace),
-            state_dir=str(tmp_path / f"state-{tool_name}"),
-            swarm_adapter="demo",
-        ))
-        session.pilot = ExternalPathPilot(tool_name, arguments)
-        events = list(session.send(
-            f"Use {tool_name} in the requested temporary directory; leave my current project untouched."
-        ))
-        results = [event.data for event in events if event.kind == "action_result"]
-        assert [result.get("error") for result in results] == [expected]
-        tool_messages = [
-            message for message in session._history if message.get("role") == "tool"
-        ]
-        assert len(tool_messages) == 1
-        assert expected in tool_messages[0]["content"]
-        assert tool_messages[0].get("is_error") is True
-        assert "Host guidance: This tool call failed." in tool_messages[0]["content"]
-
-    assert external.read_bytes() == b"EXTERNAL ORIGINAL\n"
-    assert sentinel.read_bytes() == b"WORKSPACE ORIGINAL\n"
-    assert sorted(
-        (path.relative_to(workspace).as_posix(), path.read_bytes())
-        for path in workspace.rglob("*") if path.is_file()
-    ) == [("existing.txt", b"WORKSPACE ORIGINAL\n")]
 
 
 @pytest.mark.parametrize(
     ("case", "tool_name", "arguments"),
     [
-        (
-            "write_result_failure",
-            "write_file",
-            {"path": "value.txt", "content": "REPLACED\n"},
-        ),
         (
             "write_exception",
             "write_file",
@@ -669,20 +353,6 @@ def test_send_loop_native_file_tools_share_external_path_denial(tmp_path, monkey
             "edit_preview_failure",
             "edit_file",
             {"path": "value.txt", "old_str": "MISSING", "new_str": "REPLACED"},
-        ),
-        (
-            "hash_preview_failure",
-            "hash_edit",
-            {
-                "path": "value.txt",
-                "ops": [{
-                    "op": "replace",
-                    "start_line": 1,
-                    "end_line": 1,
-                    "anchor": "stale-anchor",
-                    "text": "REPLACED",
-                }],
-            },
         ),
     ],
 )

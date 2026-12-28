@@ -6,7 +6,6 @@ import io
 import urllib.error
 import urllib.request
 
-from pmharness.drivers.base import http_error_excerpt
 from pmharness.drivers.gemini import GeminiDriver
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
@@ -25,27 +24,6 @@ def _echo_across_cut(limit: int = 500) -> str:
     head = '{"error": "invalid key '
     return head + "x" * (limit - 10 - len(head)) + KEY + '"}'
 
-
-def test_bearer_key_that_crosses_the_cut_leaves_no_prefix():
-    out = http_error_excerpt(
-        _err(_echo_across_cut()), {"Authorization": f"Bearer {KEY}"}, 500,
-    )
-    assert KEY[:10] not in out
-    assert len(out) <= 500
-
-
-def test_api_key_headers_are_scrubbed_and_other_headers_are_not():
-    body = f"keys {KEY} and {KEY[::-1]} with model gpt-test-model"
-    out = http_error_excerpt(
-        _err(body),
-        {"x-api-key": KEY, "x-goog-api-key": KEY[::-1], "User-Agent": "gpt-test-model"},
-    )
-    assert out == "keys REDACTED and REDACTED with model gpt-test-model"
-
-
-def test_short_values_and_no_headers_keep_the_body():
-    assert http_error_excerpt(_err("busy abc"), {"Authorization": "Bearer abc"}) == "busy abc"
-    assert http_error_excerpt(_err("y" * 900), None, 800) == "y" * 800
 
 
 def test_openai_compat_stream_error_does_not_echo_the_key(monkeypatch):

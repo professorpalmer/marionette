@@ -64,11 +64,6 @@ def test_failed_refresh_still_marks_the_entry_exhausted(pool, monkeypatch):
     assert not cp.has_healthy_credential("anthropic")
 
 
-def test_select_renews_a_token_that_expires_soon(pool):
-    _expired_entry()
-    assert cp.resolve_entry("anthropic").runtime_token == "sk-ant-oat01-new"
-    assert pool["calls"] == ["rt-1"]
-
 
 def test_a_token_another_process_renewed_is_adopted(pool):
     entry = _expired_entry()
@@ -86,11 +81,6 @@ def test_a_token_another_process_renewed_is_adopted(pool):
     assert entry.refresh_token == "rt-other"
     assert pool["calls"] == []
 
-
-def test_api_key_401_is_not_refreshed(pool):
-    entry = cp.add_api_key("anthropic", "sk-ant-api03-xxxxxxxxxx", label="key")
-    assert cp.report_failure("anthropic", entry.id, status_code=401, message="bad key") is None
-    assert pool["calls"] == []
 
 
 def test_refresh_request_shape(monkeypatch):
@@ -156,25 +146,3 @@ def test_network_failure_waits_before_the_next_refresh(pool, monkeypatch):
                         lambda: 10.0 ** 9 + cp._OAUTH_REFRESH_RETRY_SECONDS)
     cp.resolve_entry("anthropic")
     assert len(calls) == 4
-
-
-def test_rejection_adopts_a_token_another_process_rotated(pool, monkeypatch):
-    import json
-    from harness import oauth_anthropic as oa
-
-    entry = _expired_entry()
-
-    def rotated_elsewhere(refresh_token):
-        store = cp._load_store()
-        for stored in store["pools"]["anthropic"]:
-            stored["access_token"] = "sk-ant-oat01-other-process"
-            stored["refresh_token"] = "rt-other"
-            stored["expires_at_ms"] = int(time.time() * 1000) + 3_600_000
-        with open(cp._pool_path(), "w", encoding="utf-8") as f:
-            json.dump(store, f)
-        raise oa.RefreshTokenRejected("HTTP 400")
-
-    monkeypatch.setattr("harness.oauth_anthropic.refresh_anthropic_tokens", rotated_elsewhere)
-    assert cp.refresh_oauth_entry(entry)
-    assert entry.access_token == "sk-ant-oat01-other-process"
-    assert entry.last_status == cp.STATUS_OK

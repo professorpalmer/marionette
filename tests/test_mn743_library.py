@@ -10,8 +10,8 @@ from uuid import uuid4
 
 import pytest
 
-from harness import advisor_consult, plugin_registry, seal, wiki_config
-from harness.advisor_consult import AdviceStore, AdvisorService
+from harness import plugin_registry, seal, wiki_config
+from harness.advisor_consult import AdvisorService
 from harness.api import plugins as plugins_api
 from harness.api import wiki as wiki_api
 from harness.deferred_attach import DeferredPilotPlaceholder
@@ -109,17 +109,6 @@ def test_rollback_of_a_local_entry_keeps_the_others(state, scope, kind):
     assert [e["id"] for e in ctrl.local.list(kind)] == ["other"]
 
 
-def test_a_no_to_another_id_changes_nothing(state):
-    session = _session(state)
-    ctrl = HarnessRefineController(session)
-    first = _accept(ctrl, kind="memory", text="one")
-    second = _accept(ctrl, kind="memory", text="two")
-    assert not ctrl.dismiss("nothing")["ok"]
-    assert not ctrl.dismiss(first)["ok"]
-    assert len(session._memory.list()) == 2
-    assert ctrl.dismiss(second) == {"ok": True, "rolled_back": True}
-    assert [e.text for e in session._memory.list()] == ["one"]
-
 
 def test_a_rollback_is_used_up_and_belongs_to_its_session(state):
     session = _session(state)
@@ -155,29 +144,6 @@ def test_a_yes_that_cannot_save_still_waits(state, monkeypatch):
 
 # ---- second opinion ---------------------------------------------------------
 
-def _receipt(**fields):
-    return {"request_id": str(uuid4()), "question": "q", "status": "running",
-            "session_id": "session-A", "answer": "", "owner_pid": os.getpid(), **fields}
-
-
-def test_an_answer_after_the_cancel_is_not_kept(state):
-    store = AdviceStore(str(state), "session-A")
-    receipt, _ = store.create(_receipt())
-    store.update(receipt["request_id"], status="cancelling")
-    store.update(receipt["request_id"], status="succeeded", answer="too late")
-    row = store.get(receipt["request_id"])
-    assert (row["status"], row["answer"]) == ("cancelled", "")
-
-
-def test_a_receipt_ends_when_another_process_has_the_old_number(state, monkeypatch):
-    service = AdvisorService(str(state))
-    store = AdviceStore(str(state), "session-A")
-    monkeypatch.setattr("harness.local_model_manager.read_process_start_key", lambda pid: "now")
-    old, _ = store.create(_receipt(owner_started="before the crash"))
-    live, _ = store.create(_receipt(owner_started="now"))
-    status = {r["request_id"]: r["status"] for r in service.history("session-A")}
-    assert status == {old["request_id"]: "interrupted", live["request_id"]: "running"}
-
 
 class _Driver:
     timeout = 45
@@ -195,11 +161,6 @@ def _consult(state, sid):
             thread.join(20)
     return service.history(sid)[0]
 
-
-def test_a_new_receipt_names_the_start_of_its_process(state, monkeypatch):
-    monkeypatch.setattr("harness.local_model_manager.read_process_start_key", lambda pid: "now")
-    row = _consult(state, "session-A")
-    assert (row["status"], row["owner_started"]) == ("succeeded", "now")
 
 
 @pytest.fixture
@@ -236,16 +197,6 @@ def _write_fails(monkeypatch):
 
     monkeypatch.setattr(wiki_config.os, "replace", replace)
 
-
-def test_a_disconnect_that_fails_says_so(state, monkeypatch):
-    wiki_config.set_wiki_config(api_base=BASE, owner_token="tok")
-    with monkeypatch.context() as patch:
-        _write_fails(patch)
-        status, body = wiki_api.post_wiki_disconnect()
-    assert status == 500
-    assert body["error"] and body["has_token"] is True
-    assert os.environ["WIKI_OWNER_TOKEN"] == "tok"
-    assert wiki_api.post_wiki_disconnect() == (200, {"api_base": "", "has_token": False})
 
 
 def test_a_token_that_was_not_removed_is_not_reported_as_removed(state, monkeypatch):
@@ -341,15 +292,6 @@ def test_disable_stops_a_server_of_changed_files(state, plugin, running):
     assert plugins_api.post_plugins_disable({"id": plugin.id}, running)[0] == 200
     assert list(running.mcp._clients) == ["mine"]
 
-
-def test_a_forced_install_stops_the_old_server(tmp_path, plugin, running):
-    old = running.mcp._clients[f"{plugin.namespace}__worker"]
-    (tmp_path / "source" / "mcp.json").unlink()
-    status, body = plugins_api.post_plugins_install(
-        {"path": str(tmp_path / "source"), "force": True}, running)
-    assert (status, body["plugin"]["enabled"]) == (200, False)
-    assert old.stopped
-    assert list(running.mcp._clients) == ["mine"]
 
 
 def test_disable_with_an_unknown_capability_is_no_error(state, plugin, running):

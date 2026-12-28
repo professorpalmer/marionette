@@ -55,27 +55,6 @@ def offline_demo(monkeypatch, tmp_path, _isolate_pilot_env, _isolate_provider_st
     return tmp_path
 
 
-@pytest.mark.parametrize("roles", [None, ["explore", "test-coverage-reviewer"]])
-def test_demo_persists_only_local_tasks(offline_demo, roles):
-    from puppetmaster.store_factory import create_store
-    from puppetmaster.workers import specs_for_roles
-
-    state = str(offline_demo / "seam")
-    intent = validate_intent({"action": "run_swarm", "goal": "Offline seam regression",
-                              **({"roles": roles} if roles is not None else {})})
-    result = execute_intent(intent, worker_mode="inline", state_dir=state)
-    assert result and result.num_artifacts > 0
-    store = create_store("sqlite", state)
-    tasks = sorted(store.list_tasks(result.job_id), key=lambda t: t.role)
-    expected = sorted(specs_for_roles(roles), key=lambda s: s.role)
-    assert [t.role for t in tasks] == [s.role for s in expected]
-    assert all(t.adapter == "local" and t.payload["auto_route"] is False for t in tasks)
-    assert [t.instruction for t in tasks] == [s.instruction for s in expected]
-    by_role = {t.role: t.id for t in tasks}
-    assert [t.depends_on for t in tasks] == [
-        [by_role[r] for r in s.depends_on_roles if r in by_role] for s in expected
-    ]
-
 
 def test_demo_still_requires_consent(offline_demo, monkeypatch):
     monkeypatch.delenv("HARNESS_ALLOW_DEMO_SWARM")

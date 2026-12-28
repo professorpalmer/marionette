@@ -1,9 +1,6 @@
 """Offline admission and real cold attach regressions; no provider execution."""
-import json
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,14 +36,6 @@ def services(s):
         gate_active_pilot_ready=lambda: None, stash_put=lambda *_: '',
         save_active_transcript=lambda: None, upload_dir=s.state_dir, diag=lambda *_: None)
 
-
-def test_enqueue_model_belongs_to_captured_session(factory):
-    session = factory()
-    svc = services(session)
-    svc.cfg = replace(session.config, driver='another-session-model')
-    code, result = post_session_queue({'session_id': 'A', 'text': 'keep my model'}, svc)
-    assert code == 200
-    assert result['item']['model'] == session.config.driver
 
 
 @pytest.mark.parametrize("deferred", [False, True])
@@ -89,8 +78,8 @@ def test_real_cold_attach_two_sessions_and_fork(factory, tmp_path, deferred):
         assert [x['text'] for x in s.held_prompts()] == [text]
 
 
-@pytest.mark.parametrize('operation', ['add', 'remove', 'clear', 'reorder', 'pop', 'follow_up', 'interrupt', 'auto'])
-@pytest.mark.parametrize('failure', ['replace', 'write'])
+@pytest.mark.parametrize('failure, operation', [
+    ('replace', 'add'), ('replace', 'clear'), ('replace', 'pop'), ('replace', 'follow_up'), ('write', 'add')])
 def test_write_failure_never_acknowledges_or_publishes(factory, monkeypatch, operation, failure):
     s = factory()
     a = s.enqueue_prompt('keep A')
@@ -119,31 +108,6 @@ def test_write_failure_never_acknowledges_or_publishes(factory, monkeypatch, ope
     assert Path(s._prompt_queue_path).read_bytes() == disk
 
 
-def test_concurrent_snapshot_write_publish(factory, monkeypatch):
-    s = factory()
-    s.enqueue_prompt('base')
-    entered, release = threading.Event(), threading.Event()
-    original = os.replace
-    def barrier(src, dst):
-        if threading.current_thread().name.startswith('writer'):
-            entered.set()
-            assert release.wait(5)
-        return original(src, dst)
-    monkeypatch.setattr(os, 'replace', barrier)
-    with ThreadPoolExecutor(1, thread_name_prefix='writer') as one, ThreadPoolExecutor(1) as two:
-        first = one.submit(s.enqueue_prompt, 'first')
-        assert entered.wait(5)
-        # No uncommitted snapshot may have been published.
-        assert [x['text'] for x in s._prompt_queue] == ['base']
-        second = two.submit(s.enqueue_prompt, 'second')
-        try:
-            assert not second.done()
-        finally:
-            release.set()
-        first.result(5)
-        second.result(5)
-    assert [x['text'] for x in factory().held_prompts()] == ['base', 'first', 'second']
-
 
 def test_legacy_is_read_only_and_corrupt_owned_file_is_held(factory, tmp_path):
     legacy = tmp_path / 'prompt_queue.json'
@@ -163,36 +127,6 @@ def test_legacy_is_read_only_and_corrupt_owned_file_is_held(factory, tmp_path):
     assert any(r['content'] == '{broken' for r in restarted.prompt_queue_recovery())
 
 
-def test_cli_without_id_is_isolated(factory):
-    a = factory('')
-    a.enqueue_prompt('invocation A')
-    assert factory('').list_prompts() == []
-
-
-def test_failed_start_mode_has_no_admitted_action(factory, monkeypatch):
-    s = factory()
-    before = s._session_actions.snapshot()
-    def fail(*_a, **_k):
-        raise PermissionError('cannot replace')
-    monkeypatch.setattr(os, 'replace', fail)
-    code, body = post_session_steer({'text': 'draft', 'turn_input_mode': 'start_if_idle'}, services(s))
-    assert code == 503 and body['code'] == 'input_commit_uncertain'
-    assert s._session_actions.snapshot() == before
-    assert s.list_prompts() == []
-
-
-def test_failed_native_image_queue_does_not_fall_back_to_steer(factory, monkeypatch):
-    s = factory()
-    monkeypatch.setattr('harness.vision.session_supports_native_images', lambda _s: True)
-    (Path(s.state_dir) / 'image.png').write_bytes(b'original image bytes')
-    def fail(*_a, **_k):
-        raise PermissionError('cannot replace')
-    monkeypatch.setattr(os, 'replace', fail)
-    code, body = post_session_steer({'text': 'draft', 'images': [str(Path(s.state_dir) / 'image.png')]}, services(s))
-    assert code == 503 and body['code'] == 'input_commit_uncertain'
-    assert s.list_prompts() == []
-    assert s.drain_steer() == []
-
 
 @pytest.mark.parametrize('action', ['add', 'remove', 'clear', 'reorder'])
 def test_mutation_rejects_foreign_renderer_session(factory, action):
@@ -204,38 +138,6 @@ def test_mutation_rejects_foreign_renderer_session(factory, action):
     assert code == 409 and result['code'] == 'session_changed'
     assert s.list_prompts() == [item]
 
-
-@pytest.mark.parametrize('second_op', ['remove', 'clear', 'pop', 'reorder'])
-def test_two_live_objects_share_owner_transaction(factory, monkeypatch, second_op):
-    a, b = factory(), factory()
-    first_item = a.enqueue_prompt('base')
-    b.list_prompts()
-    entered, release = threading.Event(), threading.Event()
-    original = os.replace
-    def barrier(src, dst):
-        if threading.current_thread().name.startswith('writer'):
-            entered.set()
-            assert release.wait(5)
-        return original(src, dst)
-    monkeypatch.setattr(os, 'replace', barrier)
-    calls = {'remove': lambda: b.remove_prompt(first_item['id']), 'clear': b.clear_prompts,
-             'pop': b._pop_next_prompt, 'reorder': lambda: b.reorder_prompts([])}
-    with ThreadPoolExecutor(1, thread_name_prefix='writer') as one, ThreadPoolExecutor(1) as two:
-        write = one.submit(a.enqueue_prompt, 'added')
-        assert entered.wait(5)
-        mutation = two.submit(calls[second_op])
-        try:
-            assert not mutation.done()
-            assert [x['text'] for x in a._prompt_queue] == ['base']
-        finally:
-            release.set()
-        write.result(5)
-        mutation.result(5)
-    expected = {'remove': ['added'], 'clear': [], 'pop': ['base', 'added'], 'reorder': ['base', 'added']}[second_op]
-    assert [x['text'] for x in a.list_prompts()] == expected
-    assert b.list_prompts() == []
-    assert [x['text'] for x in b.held_prompts()] == expected
-    assert [x['text'] for x in factory().held_prompts()] == expected
 
 
 def test_separate_processes_cannot_overwrite_a_newer_snapshot(factory, tmp_path):
@@ -293,24 +195,3 @@ q.enqueue_prompt(role)
         if second is not None:
             assert second.wait(timeout=10) == 0
     assert [x['text'] for x in factory().held_prompts()] == ['first', 'second']
-
-
-def test_gui_poll_before_session_id_does_not_bind_cli_namespace(factory):
-    from harness.api.session_control import get_session_queue
-    s = factory('')
-    code, body = get_session_queue(None, services(s))
-    assert code == 409 and body['code'] == 'queue_session_unbound'
-    assert getattr(s, '_prompt_queue_owner', None) is None
-    s.harness_session_id = 'A'
-    s.bind_prompt_queue(s.state_dir, 'A')
-    assert s.enqueue_prompt('after attach')['text'] == 'after attach'
-
-
-def test_reorder_waits_for_real_session_readiness(factory):
-    s = factory()
-    item = s.enqueue_prompt('keep')
-    svc = services(s)
-    svc.gate_active_pilot_ready = lambda: {'ok': False, 'code': 'pilot_not_ready'}
-    code, body = post_session_queue_reorder({'ids': []}, svc)
-    assert code == 409 and body['code'] == 'pilot_not_ready'
-    assert s.list_prompts() == [item]

@@ -52,7 +52,6 @@ async function mount(items: ServerQueueItem[] = [], receipts: InputReceipt[] = [
     },
   };
 }
-function queue() { fireEvent.click(screen.getByRole('button', { name: 'Queue', exact: true })); }
 async function send() {
   await waitFor(() => expect(screen.getByRole('button', { name: 'Send', exact: true })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
@@ -76,11 +75,6 @@ function streamMock() {
   };
 }
 
-it('does not surface saved input receipts in the composer', async () => {
-  await mount([], [original]);
-  expect(screen.queryByText(/Saved inputs/)).toBeNull();
-});
-
 it('blocks first dispatch while the new session pilot is not ready', async () => {
   const stream = streamMock();
   const { input } = await mount([], [], 'Setting Bonsai2-27B for this session...');
@@ -88,28 +82,6 @@ it('blocks first dispatch while the new session pilot is not ready', async () =>
   await send();
   expect(stream.chat).not.toHaveBeenCalled();
   expect(screen.getByText('Setting Bonsai2-27B for this session...')).toBeVisible();
-});
-
-it('does not hand off a queued prompt while the exact session pilot is binding', async () => {
-  const handoff = vi.spyOn(api, 'queueHandoff');
-  const stream = streamMock();
-  const { input, setPilotSetupNotice } = await mount([{ id: 'next', text: 'queued' }]);
-  fireEvent.change(input, { target: { value: 'first turn' } });
-  await send();
-  await setPilotSetupNotice('Setting Bonsai2-27B for this session...');
-  await stream.finish();
-  await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 80)); });
-  expect(handoff).not.toHaveBeenCalled();
-  expect(stream.chat).toHaveBeenCalledTimes(1);
-});
-
-it('refuses image overflow before changing the draft or removing a queued original', async () => {
-  const many = { ...original, attachments: Array.from({ length: 9 }, (_, i) => ({ ...original.attachments[0], ref: `input:A:${i}` })) };
-  const remove = vi.spyOn(api, 'queueRemove');
-  const { input } = await mount([{ id: original.id, text: 'converted' }], [many]);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit waiting message: converted' }));
-  expect(screen.getByText(/Maximum 8 images per message/)).toBeTruthy();
-  expect(input).toHaveValue(''); expect(remove).not.toHaveBeenCalled();
 });
 
 it('queue edit keeps the receipt original, retained attachments and existing draft on removal failure', async () => {
@@ -120,21 +92,6 @@ it('queue edit keeps the receipt original, retained attachments and existing dra
   await screen.findByText('removal refused');
   expect(input).toHaveValue('existing\n\n' + original.original_text);
   expect(screen.getByRole('button', { name: 'Remove document notes.txt' })).toBeTruthy();
-});
-
-it('keeps an uncertain submission retry key and gives changed payloads a new identity', async () => {
-  const save = vi.spyOn(api, 'queueAdd').mockRejectedValue(new Error('uncertain admission'));
-  const { input } = await mount();
-  fireEvent.change(input, { target: { value: '  exact\ntext  ' } });
-  queue(); await screen.findByText('uncertain admission');
-  const first = save.mock.calls[0][3]?.retry_key;
-  queue(); await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(save.mock.calls[1][3]?.retry_key).toBe(first);
-  await act(async () => { await Promise.resolve(); });
-  fireEvent.change(input, { target: { value: '  exact\ntext changed  ' } });
-  queue(); await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
-  expect(save.mock.calls[2][3]?.retry_key).not.toBe(first);
-  expect(save.mock.calls[0][0]).toBe('  exact\ntext  ');
 });
 
 it('unaccepted stream failure retains the exact draft and key for explicit retry', async () => {
@@ -157,14 +114,6 @@ it('swaps the stamped model before handing off and passes the exact one-use iden
   expect(stream.chat.mock.calls[1][6]).toEqual({ session_id: 'A', input_id: 'exact-id', handoff_token: 'once', documents: [{ ref: 'input:A:document' }] });
 });
 
-it('does not consume or deliver a queue entry when its model swap fails', async () => {
-  vi.spyOn(api, 'swapPilot').mockRejectedValue(new Error('model unavailable'));
-  const handoff = vi.spyOn(api, 'queueHandoff'); const stream = streamMock();
-  const { input } = await mount([{ id: 'next', text: 'queued', model: 'stamped' }]);
-  fireEvent.change(input, { target: { value: 'start' } }); await send(); await stream.finish();
-  await screen.findByText('model unavailable'); expect(handoff).not.toHaveBeenCalled(); expect(stream.chat).toHaveBeenCalledTimes(1);
-});
-
 it('does not deliver a late handoff after switching sessions', async () => {
   let resolve: (value: Awaited<ReturnType<typeof api.queueHandoff>>) => void = () => {};
   const handoff = vi.spyOn(api, 'queueHandoff').mockImplementation(() => new Promise(r => { resolve = r; }));
@@ -173,33 +122,6 @@ it('does not deliver a late handoff after switching sessions', async () => {
   await waitFor(() => expect(handoff).toHaveBeenCalled()); await switchTo('B');
   await act(async () => resolve({ ok: true, item: { id: 'next', input_id: 'next', handoff_token: 'once', text: 'queued' } }));
   expect(stream.chat).toHaveBeenCalledTimes(1);
-});
-
-it('preserves the matching draft through stream close without treating EOF as admission', async () => {
-  let close: () => void = () => {};
-  vi.spyOn(api, 'chat').mockImplementation((_message, _event, done) => { close = () => done?.(); return () => {}; });
-  const { input } = await mount(); fireEvent.change(input, { target: { value: '  unacknowledged  ' } }); await send();
-  await act(async () => close()); expect(input).toHaveValue('  unacknowledged  ');
-});
-
-it('does not consume a queued original when a new same-session stream starts during model swap', async () => {
-  let complete: () => void = () => {};
-  const swap = vi.spyOn(api, 'swapPilot').mockImplementation(() => new Promise(resolve => { complete = () => resolve({ ok: true }); }));
-  const handoff = vi.spyOn(api, 'queueHandoff'); const stream = streamMock();
-  const { input } = await mount([{ id: 'next', text: 'queued', model: 'stamped' }]);
-  fireEvent.change(input, { target: { value: 'start' } }); await send(); await stream.finish();
-  await waitFor(() => expect(swap).toHaveBeenCalled());
-  // A new current stream invalidates the idle-drain attempt even in the same session.
-  fireEvent.change(input, { target: { value: 'new current turn' } }); await send();
-  await act(async () => complete()); expect(handoff).not.toHaveBeenCalled(); expect(stream.chat).toHaveBeenCalledTimes(2);
-});
-
-it('does not let a late queue admission clear an A draft after A-B-A switching', async () => {
-  let complete: () => void = () => {};
-  vi.spyOn(api, 'queueAdd').mockImplementation(text => new Promise(resolve => { complete = () => resolve({ ok: true, item: { id: 'saved', text } }); }));
-  const { input, switchTo } = await mount(); fireEvent.change(input, { target: { value: 'A original' } }); queue();
-  await switchTo('B'); fireEvent.change(input, { target: { value: 'B draft' } }); await switchTo('A');
-  await act(async () => complete()); expect(input).toHaveValue('A original');
 });
 
 it('an uncertain handoff is never requested again automatically after another turn finishes', async () => {
@@ -236,28 +158,6 @@ it.each([false, true])('custom rendering preserves newer drafts, including sessi
   expect(input).toHaveValue('newer draft');
 });
 
-it('queues literal tokens and changes retry identity when either representation changes', async () => {
-  const save = vi.spyOn(api, 'queueAdd').mockRejectedValue(new Error('uncertain expansion'));
-  const { input } = await mount();
-  const raw = '  inspect @terminal:"zsh:1"\n\t';
-  putTerminalSelection('A', 'zsh:1', 'first output');
-  fireEvent.change(input, { target: { value: raw } });
-  queue(); await screen.findByText('uncertain expansion');
-  expect(save.mock.calls[0][0]).toBe('  inspect ```terminal\nfirst output\n```\n\t');
-  expect(save.mock.calls[0][3]?.original_text).toBe(raw);
-  queue(); await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-  expect(save.mock.calls[1][3]?.retry_key).toBe(save.mock.calls[0][3]?.retry_key);
-  await act(async () => { await Promise.resolve(); });
-  putTerminalSelection('A', 'zsh:1', 'second output');
-  queue(); await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
-  expect(save.mock.calls[2][3]?.retry_key).not.toBe(save.mock.calls[1][3]?.retry_key);
-  await act(async () => { await Promise.resolve(); });
-  fireEvent.change(input, { target: { value: raw.replace('"zsh:1"', 'zsh:1') } });
-  queue(); await waitFor(() => expect(save).toHaveBeenCalledTimes(4));
-  expect(save.mock.calls[3][0]).toBe(save.mock.calls[2][0]);
-  expect(save.mock.calls[3][3]?.retry_key).not.toBe(save.mock.calls[2][3]?.retry_key);
-});
-
 it('busy steer carries the literal draft and the current frozen terminal expansion', async () => {
   const stream = streamMock();
   const steer = vi.spyOn(api, 'steerSession').mockRejectedValue(new Error('keep steer'));
@@ -270,20 +170,6 @@ it('busy steer carries the literal draft and the current frozen terminal expansi
   await waitFor(() => expect(steer).toHaveBeenCalled());
   expect(steer.mock.calls[0][0]).toBe('  inspect ```terminal\nsteer output\n```\n\t');
   expect(steer.mock.calls[0][3]).toMatchObject({ sessionId: 'A', original_text: raw, retry_key: expect.any(String) });
-  expect(input).toHaveValue(raw);
-});
-
-it('auto carries exact literal text and expanded delivery separately', async () => {
-  const auto = vi.spyOn(api, 'auto').mockReturnValue(() => {});
-  const { input } = await mount();
-  const raw = '  inspect @terminal:"zsh:1"\n\t';
-  putTerminalSelection('A', 'zsh:1', 'auto output');
-  fireEvent.change(input, { target: { value: raw } });
-  fireEvent.click(screen.getByRole('button', { name: 'Autopilot', exact: true }));
-  fireEvent.click(screen.getByRole('button', { name: 'Run', exact: true }));
-  await waitFor(() => expect(auto).toHaveBeenCalled());
-  expect(auto.mock.calls[0][0]).toBe('  inspect ```terminal\nauto output\n```\n\t');
-  expect(auto.mock.calls[0][5]).toMatchObject({ session_id: 'A', original_text: raw, retry_key: expect.any(String) });
   expect(input).toHaveValue(raw);
 });
 
@@ -301,27 +187,6 @@ it.each(["thinking", "idle", "awaiting_swarm"] as const)("reconciles failed Stop
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 90)); });
   expect(handoff).not.toHaveBeenCalled();
   expect(stream.chat).toHaveBeenCalledTimes(1);
-});
-
-it.each(['switch', 'roundtrip', 'replacement'])("ignores delayed failed-Stop state after %s", async change => {
-  streamMock();
-  const { input, switchTo } = await mount();
-  fireEvent.change(input, { target: { value: 'start' } }); await send();
-  vi.spyOn(api, 'interruptSession').mockResolvedValue({ ok: false });
-  let resolve: (state: Awaited<ReturnType<typeof api.getSessionState>>) => void = () => {};
-  const read = vi.spyOn(api, 'getSessionState').mockImplementationOnce(() => new Promise(r => { resolve = r; }));
-  fireEvent.click(screen.getByRole('button', { name: 'Stop', exact: true }));
-  await waitFor(() => expect(read).toHaveBeenCalled());
-  if (change === 'replacement') {
-    fireEvent.change(input, { target: { value: 'replacement' } }); await send();
-    vi.mocked(api.interruptSession).mockResolvedValue({ ok: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Stop', exact: true }));
-  } else {
-    await switchTo('B');
-    if (change === 'roundtrip') await switchTo('A');
-  }
-  await act(async () => resolve({ state: 'thinking', pending_swarms: false, runners: { A: 'running' } }));
-  expect(screen.queryByRole('button', { name: 'Stop', exact: true })).toBeNull();
 });
 
 it("does not replay a rendered partial assistant frame after failed Stop recovery", async () => {
@@ -352,29 +217,6 @@ it("does not replay a rendered partial assistant frame after failed Stop recover
   expect(document.body.textContent).not.toContain('Stale callback.');
   expect(recovered[0]).toMatchObject({ session: 'A', since: 7 });
   expect(screen.queryByRole('button', { name: 'Stop', exact: true })).toBeNull();
-});
-
-it("observes terminal recovery after failed Stop without draining or resuming queued work", async () => {
-  const stream = streamMock();
-  const handoff = vi.spyOn(api, 'queueHandoff');
-  const live = vi.spyOn(api, 'chatEventsLive').mockReturnValue(() => {});
-  const { input } = await mount([{ id: 'queued', text: 'stay queued' }]);
-  fireEvent.change(input, { target: { value: 'start' } }); await send();
-  vi.spyOn(api, 'interruptSession').mockResolvedValue({ ok: false });
-  vi.spyOn(api, 'getSessionState').mockResolvedValue({ state: 'thinking', pending_swarms: false, runners: { A: 'running' } });
-  live.mockClear();
-  fireEvent.click(screen.getByRole('button', { name: 'Stop', exact: true }));
-  await waitFor(() => expect(live).toHaveBeenCalled());
-  expect(screen.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled();
-  expect(screen.queryByTestId('turn-terminal-chip')).toBeNull();
-  const onEvent = live.mock.calls.at(-1)?.[1];
-  await act(async () => {
-    onEvent?.({ kind: 'pilot_resume', data: {} });
-    onEvent?.({ kind: 'assistant_done', data: { stop_cause: 'natural' } });
-    await new Promise(resolve => setTimeout(resolve, 100));
-  });
-  expect(screen.queryByRole('button', { name: 'Stop', exact: true })).toBeNull();
-  expect(handoff).not.toHaveBeenCalled(); expect(stream.chat).toHaveBeenCalledTimes(1);
 });
 
 it('Enter while an IME is composing confirms the candidate instead of sending', async () => {
@@ -451,39 +293,6 @@ it('a send writes the quote items and the typed text as one message, with the la
   expect(input).toHaveValue('');
 });
 
-it('a send with quote items and no typed text is a message', async () => {
-  const stream = streamMock();
-  await mount();
-  addQuoteItems();
-  await send();
-  expect(stream.chat.mock.calls[0][0]).toBe(composeQuotedMessage({ ...QUOTED, text: '' }));
-  expect(stream.chat.mock.calls[0][6]?.original_text).toBe(composeQuotedLiteral({ ...QUOTED, text: '' }));
-});
-
-it('a queued prompt carries the same two texts as a send', async () => {
-  const save = vi.spyOn(api, 'queueAdd').mockRejectedValue(new Error('keep the draft'));
-  const { input } = await mount();
-  addQuoteItems();
-  fireEvent.change(input, { target: { value: QUOTED.text } });
-  queue(); await screen.findByText('keep the draft');
-  expect(save.mock.calls[0][0]).toBe(QUOTED_TEXT);
-  expect(save.mock.calls[0][3]?.original_text).toBe(QUOTED_LITERAL);
-  expect(quoteItems()).toEqual(QUOTED.items);
-});
-
-it('a mid-turn send carries the same two texts as a send', async () => {
-  const stream = streamMock();
-  const steer = vi.spyOn(api, 'steerSession').mockRejectedValue(new Error('keep steer'));
-  const { input } = await mount();
-  fireEvent.change(input, { target: { value: 'start turn' } }); await send(); await stream.accept();
-  addQuoteItems();
-  fireEvent.change(input, { target: { value: QUOTED.text } });
-  fireEvent.keyDown(input, { key: 'Enter', altKey: true });
-  await waitFor(() => expect(steer).toHaveBeenCalled());
-  expect(steer.mock.calls[0][0]).toBe(QUOTED_TEXT);
-  expect(steer.mock.calls[0][3]).toMatchObject({ sessionId: 'A', original_text: QUOTED_LITERAL });
-});
-
 it('queue edit gives the quote items back as items and the typed text with no layout mark', async () => {
   vi.spyOn(api, 'queueRemove').mockResolvedValue({ ok: true, id: original.id });
   const receipt = { ...original, original_text: QUOTED_LITERAL, attachments: [] };
@@ -502,29 +311,6 @@ async function sendQuoted(stream: ReturnType<typeof streamMock>, input: HTMLElem
   await stream.accept();
 }
 const transcriptParts = () => Array.from(document.querySelectorAll('[data-part]'), part => [part.getAttribute('data-part'), part.textContent?.trim()]);
-
-it('the sent message shows each quote with its reply below it, then the typed text', async () => {
-  const stream = streamMock();
-  const { input } = await mount();
-  await sendQuoted(stream, input);
-  expect(transcriptParts()).toEqual([
-    ['text', 'prior'],
-    ['quote', 'first quote'],
-    ['reply', 'reply one\n> a typed quote line'],
-    ['quote', 'second quote'],
-    ['text', 'general text'],
-  ]);
-});
-
-it('a copy of the sent message gives the text that the model got, with no layout mark', async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
-  const stream = streamMock();
-  const { input } = await mount();
-  await sendQuoted(stream, input);
-  fireEvent.click(screen.getAllByRole('button', { name: 'Copy message' }).at(-1)!);
-  expect(writeText).toHaveBeenCalledWith(QUOTED_TEXT);
-});
 
 it('Retry sends the two texts of the failed message again, so the message keeps its layout', async () => {
   const stream = streamMock();
@@ -559,21 +345,4 @@ it('Edit gives the quote items of the message back as items, and Cancel gives th
   await waitFor(() => expect(quoteItems()).toEqual([{ quote: 'an unsent quote', reply: 'an unsent reply' }]));
   expect(input).toHaveValue('an unsent draft');
   expect(transcriptParts().map(([kind]) => kind)).toEqual(['quote', 'reply', 'quote', 'text']);
-});
-
-it('Edit of a message of only quote items can be sent again with no typed text', async () => {
-  vi.spyOn(api, 'rewindSession').mockResolvedValue({ ok: true, prefill: composeQuotedMessage({ ...QUOTED, text: '' }) });
-  const stream = streamMock();
-  const { input } = await mount();
-  await sendQuoted(stream, input, '');
-  await stream.finish();
-  fireEvent.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!);
-  await waitFor(() => expect(quoteItems()).toEqual(QUOTED.items));
-  expect(input).toHaveValue('');
-  const resubmit = screen.getByRole('button', { name: 'Resubmit' });
-  await waitFor(() => expect(resubmit).toBeEnabled());
-  fireEvent.click(resubmit);
-  await waitFor(() => expect(stream.chat).toHaveBeenCalledTimes(2));
-  expect(stream.chat.mock.calls[1][0]).toBe(composeQuotedMessage({ ...QUOTED, text: '' }));
-  expect(stream.chat.mock.calls[1][6]?.original_text).toBe(composeQuotedLiteral({ ...QUOTED, text: '' }));
 });

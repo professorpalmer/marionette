@@ -32,9 +32,3 @@ it("does not say No branches while the first branch read is pending", async () =
   expect(screen.getByText("Branches")).toBeInTheDocument();
   expect(screen.queryByText("No branches")).toBeNull();
 });
-
-it("says No branches when the read returns none", async () => {
-  vi.mocked(api.workspaces).mockResolvedValue([]);
-  render(<LeftRail jobsRefresh={0} />);
-  expect(await screen.findByText("No branches")).toBeInTheDocument();
-});

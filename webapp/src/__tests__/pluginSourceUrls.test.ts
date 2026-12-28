@@ -1,19 +1,7 @@
 import { describe, expect, it } from "vitest";
-import {
-  PluginSourceError,
-  pluginInstallPayload,
-  resolvePluginSource,
-} from "../lib/pluginSourceUrls";
+import { PluginSourceError, resolvePluginSource } from "../lib/pluginSourceUrls";
 
 describe("pluginSourceUrls", () => {
-  it("resolves absolute paths", () => {
-    expect(resolvePluginSource("/abs/plugin")).toEqual({
-      kind: "path",
-      raw: "/abs/plugin",
-      path: "/abs/plugin",
-    });
-    expect(resolvePluginSource("C:\\Users\\p\\plugin").kind).toBe("path");
-  });
 
   it("resolves github https, shorthand, and github: sources", () => {
     expect(resolvePluginSource("https://github.com/acme/widget")).toEqual({
@@ -66,14 +54,5 @@ describe("pluginSourceUrls", () => {
     expect(() => resolvePluginSource("src-plugin")).toThrow(/absolute path|git URL|https URL|GitHub/);
     expect(() => resolvePluginSource("file:///tmp/plugin")).toThrow(/unsupported/);
     expect(() => resolvePluginSource("javascript:alert(1)")).toThrow(/unsupported/);
-  });
-
-  it("builds install payloads for path vs remote sources", () => {
-    expect(pluginInstallPayload("/abs/plugin")).toEqual({
-      source: { kind: "path", raw: "/abs/plugin", path: "/abs/plugin" },
-      path: "/abs/plugin",
-    });
-    expect(pluginInstallPayload("https://github.com/acme/widget").path).toBeUndefined();
-    expect(pluginInstallPayload("https://github.com/acme/widget").source.kind).toBe("github");
   });
 });

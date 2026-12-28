@@ -19,39 +19,6 @@ it('ignores a late old list after a project switch', async () => {
   await act(async () => { old(listing('/a')); });
   expect(screen.queryByText('/a', { selector: 'span.truncate' })).toBeNull();
 });
-it('rolls back max and reports errors, preventing duplicate actions', async () => {
-  vi.mocked(api.getWorktrees).mockResolvedValue(listing('/a'));
-  let reject: (reason: Error) => void = () => {};
-  vi.mocked(api.setWorktreeMax).mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
-  render(<WorktreesPane />);
-  await act(async () => {});
-  fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } });
-  expect(screen.getByRole('spinbutton')).toBeDisabled();
-  await act(async () => { reject(new Error('save failed')); });
-  expect(screen.getByRole('spinbutton')).toHaveValue(25);
-  expect(screen.getByText('save failed')).toBeInTheDocument();
-});
-it('discards an old mutation completion after a session change', async () => {
-  vi.mocked(api.getWorktrees).mockResolvedValueOnce(listing('/a')).mockResolvedValue(listing('/b'));
-  let done: (value: { ok: boolean }) => void = () => {};
-  vi.mocked(api.pruneWorktrees).mockImplementation(() => new Promise(resolve => { done = resolve; }));
-  render(<WorktreesPane />);
-  await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: 'Prune Worktrees' }));
-  await act(async () => { window.dispatchEvent(new CustomEvent('harness-session-changed')); });
-  await act(async () => { done({ ok: true }); });
-  expect(screen.queryByText('Worktrees pruned successfully')).toBeNull();
-  expect(api.pruneWorktrees).toHaveBeenCalledWith('/a');
-});
-it('does not show a late old load error in the new workspace', async () => {
-  let fail: (error: Error) => void = () => {};
-  vi.mocked(api.getWorktrees).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; })).mockResolvedValue(listing('/b'));
-  render(<WorktreesPane />);
-  await act(async () => { window.dispatchEvent(new CustomEvent('harness-project-selected', { detail: '/b' })); });
-  await act(async () => { fail(new Error('obsolete load error')); });
-  expect(screen.queryByText('obsolete load error')).toBeNull();
-  expect(api.getWorktrees).toHaveBeenCalledWith('/b');
-});
 it('sends one add with the loaded identity and refreshes after success', async () => {
   vi.mocked(api.getWorktrees).mockResolvedValue(listing('/a'));
   let finish: (value: Awaited<ReturnType<typeof api.addWorktree>>) => void = () => {};

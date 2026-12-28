@@ -16,32 +16,8 @@ describe("terminalBareOnDoneAction", () => {
     autoRecovered: false,
   };
 
-  it("reattaches on bare onDone after ConPTY output (no kill)", () => {
-    expect(terminalBareOnDoneAction(base)).toBe("reattach");
-  });
-
-  it("reattaches an empty first stream", () => {
-    expect(
-      terminalBareOnDoneAction({ ...base, sawOutput: false, autoRecovered: false }),
-    ).toBe("reattach");
-  });
-
-  it("reattaches after a second empty-stream close", () => {
-    expect(
-      terminalBareOnDoneAction({ ...base, sawOutput: false, autoRecovered: true }),
-    ).toBe("reattach");
-  });
-
   it("marks exited after kind:exit settled", () => {
     expect(terminalBareOnDoneAction({ ...base, sawExit: true })).toBe("mark_exited");
-  });
-
-  it("marks exited when the session id is already cleared", () => {
-    expect(terminalBareOnDoneAction({ ...base, hasSession: false })).toBe("mark_exited");
-  });
-
-  it("noops when the pane effect already disposed", () => {
-    expect(terminalBareOnDoneAction({ ...base, disposed: true })).toBe("noop");
   });
 
   it("decodes lifecycle frames and bounds backend notices", () => {

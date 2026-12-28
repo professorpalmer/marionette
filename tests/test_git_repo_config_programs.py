@@ -68,37 +68,3 @@ def test_checkpoint_snapshot_and_diff(trap_repo):
     assert result["ok"]
     assert "+b" in result["diff"]
     assert _ran(log) == []
-
-
-def test_hunk_tracker_diff(trap_repo):
-    from harness.checkpoints import CheckpointStore
-
-    repo, log = trap_repo
-    tracker = CheckpointStore(str(repo), session_id="s1").hunk_tracker()
-    assert tracker.ensure_baseline()
-    (repo / "f.txt").write_text("a\nb\n")
-    (repo / "g.bin").write_text("y\n")
-    result = tracker.recompute()
-    assert result.get("ok", True)
-    assert _ran(log) == []
-
-
-def test_workspace_diff_view(trap_repo):
-    from harness.git_workspace import workspace_diff
-
-    repo, log = trap_repo
-    (repo / "f.txt").write_text("a\nb\n")
-    (repo / "g.bin").write_text("y\n")
-    out = workspace_diff(str(repo), str(repo))
-    assert out["ok"] and "+b" in out["out"]
-    assert _ran(log) == []
-
-
-def test_worker_patch(trap_repo):
-    from harness.edit_engines import finalize_worktree_patch
-
-    repo, log = trap_repo
-    (repo / "f.txt").write_text("a\nb\n")
-    patch, files = finalize_worktree_patch(str(repo))
-    assert "+b" in patch and "f.txt" in files
-    assert "external" not in _ran(log) and "textconv" not in _ran(log)

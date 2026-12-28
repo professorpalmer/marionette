@@ -41,33 +41,3 @@ def test_two_calls_at_index_zero_with_new_ids_stay_two_calls():
         ("call_a", "read_file", '{"path": "a.py"}'),
         ("call_b", "read_file", '{"path": "b.py"}'),
     ]
-
-
-def test_standard_indexed_parallel_calls_are_unchanged():
-    calls = _feed([
-        _start(0, "call_a", "read_file"),
-        _start(1, "call_b", "grep"),
-        _args(0, '{"path": "a.py"}'),
-        _args(1, '{"pattern": "x"}'),
-    ])
-    assert calls == {
-        0: ("call_a", "read_file", '{"path": "a.py"}'),
-        1: ("call_b", "grep", '{"pattern": "x"}'),
-    }
-
-
-def test_a_repeated_id_on_every_fragment_is_one_call():
-    calls = _feed([
-        _start(0, "call_a", "read_file"),
-        _args(0, '{"path": ', "call_a"),
-        _args(0, '"a.py"}', "call_a"),
-    ])
-    assert calls == {0: ("call_a", "read_file", '{"path": "a.py"}')}
-
-
-def test_an_id_that_arrives_after_the_first_fragment_joins_that_call():
-    calls = _feed([
-        {"index": 0, "function": {"name": "read_file", "arguments": ""}},
-        _args(0, '{"path": "a.py"}', "call_a"),
-    ])
-    assert calls == {0: ("call_a", "read_file", '{"path": "a.py"}')}

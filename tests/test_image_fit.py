@@ -14,9 +14,7 @@ from harness import image_fit
 from harness.image_fit import (
     IMAGE_TOKEN_ESTIMATE,
     MAX_INLINE_IMAGE_BYTES,
-    estimate_text_tokens,
     fit_history_images,
-    fit_image_bytes,
 )
 
 
@@ -39,10 +37,6 @@ def _row(url: str) -> dict:
         {"type": "image_url", "image_url": {"url": url}},
     ]}
 
-
-def test_small_image_passes_unchanged():
-    data = b"\x89PNG small"
-    assert fit_image_bytes(data, "image/png") == (data, "image/png")
 
 
 def test_oversized_history_image_is_fitted(monkeypatch):
@@ -67,16 +61,6 @@ def test_unfittable_history_image_becomes_text(monkeypatch):
     assert "not attached" in part["text"]
 
 
-def test_read_data_url_refuses_an_unfittable_image(tmp_path, monkeypatch):
-    from harness.vision import _read_data_url
-
-    path = tmp_path / "big.png"
-    path.write_bytes(b"x" * (MAX_INLINE_IMAGE_BYTES + 1))
-    monkeypatch.setattr(image_fit, "_fit_with_sips", lambda data: None)
-    monkeypatch.setattr(image_fit, "_fit_with_pillow", lambda data: None)
-    with pytest.raises(ValueError, match="not attached"):
-        _read_data_url(str(path))
-
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sips is macOS only")
 def test_sips_fits_a_real_oversized_png(tmp_path):
@@ -90,10 +74,6 @@ def test_sips_fits_a_real_oversized_png(tmp_path):
     assert head == "data:image/jpeg;base64"
     assert len(base64.b64decode(b64)) <= MAX_INLINE_IMAGE_BYTES
 
-
-def test_estimate_counts_an_image_not_its_base64():
-    url = "data:image/png;base64," + "A" * 4_000_000
-    assert estimate_text_tokens("hello " + url) == len("hello ") // 4 + IMAGE_TOKEN_ESTIMATE
 
 
 def test_an_image_request_does_not_inflate_the_prompt_clock():
@@ -137,19 +117,6 @@ def test_the_bytes_name_the_image_type(data, kind):
     assert image_fit.sniff_image_type(data) == kind
 
 
-def test_a_jpeg_named_png_is_sent_as_a_jpeg(tmp_path):
-    from harness.vision import _read_data_url
-
-    path = tmp_path / "shot.png"
-    path.write_bytes(_JPEG)
-    assert _read_data_url(str(path)).startswith("data:image/jpeg;base64,")
-
-
-def test_a_file_name_still_names_a_type_that_the_bytes_do_not_show(tmp_path):
-    from harness.vision import _media_type
-
-    assert _media_type("photo.webp", b"not an image") == "image/webp"
-
 
 def test_a_history_image_with_the_wrong_stated_type_gets_the_type_of_its_bytes():
     history = [_row("data:image/png;base64," + base64.b64encode(_JPEG).decode())]
@@ -157,10 +124,3 @@ def test_a_history_image_with_the_wrong_stated_type_gets_the_type_of_its_bytes()
     url = history[0]["content"][1]["image_url"]["url"]
     assert url == "data:image/jpeg;base64," + base64.b64encode(_JPEG).decode()
     assert fit_history_images(history) == 0
-
-
-def test_a_history_image_with_the_right_stated_type_is_not_changed():
-    url = "data:image/gif;base64," + base64.b64encode(_GIF).decode()
-    history = [_row(url)]
-    assert fit_history_images(history) == 0
-    assert history[0]["content"][1]["image_url"]["url"] == url

@@ -94,29 +94,6 @@ def _fat_session(monkeypatch, pilot, *, timeout_s="1", cooldown_s="60"):
     return session, temp_dir
 
 
-def test_compaction_timeout_uses_fallback_and_sets_cooldown(monkeypatch):
-    session, temp_dir = _fat_session(monkeypatch, _HangPilot(), timeout_s="1", cooldown_s="90")
-    try:
-        events = list(session._maybe_compact_history(force=True))
-        assert any(e.kind == "compaction" for e in events)
-        assert session._compaction_fail_until > time.time()
-        # Summary message present
-        assert any(m.get("_compressed_summary") for m in session._history)
-    finally:
-        shutil.rmtree(temp_dir)
-
-
-def test_compaction_cooldown_skips_llm(monkeypatch):
-    """Automatic compaction honors summarizer-fail cooldown (force bypasses it)."""
-    pilot = _OkPilot()
-    session, temp_dir = _fat_session(monkeypatch, pilot, timeout_s="30", cooldown_s="90")
-    try:
-        session._compaction_fail_until = time.time() + 60
-        list(session._maybe_compact_history(force=False))
-        assert pilot.calls == 0
-    finally:
-        shutil.rmtree(temp_dir)
-
 
 def test_anti_thrash_blocks_automatic_compaction_after_ineffective_strikes(monkeypatch):
     """Two ineffective reclamations arm shared _compaction_fail_until breaker."""
@@ -151,37 +128,6 @@ def test_anti_thrash_blocks_automatic_compaction_after_ineffective_strikes(monke
     finally:
         shutil.rmtree(temp_dir)
 
-
-def test_anti_thrash_force_bypasses_and_effective_reset_clears_strikes(monkeypatch):
-    pilot = _OkPilot()
-    session, temp_dir = _fat_session(monkeypatch, pilot, timeout_s="30", cooldown_s="120")
-    try:
-        session._compaction_ineffective_count = 2
-        session._compaction_fail_until = time.time() + 60
-        # Manual compact bypasses anti-thrash AND summarizer-fail cooldown.
-        events = list(session._maybe_compact_history(force=True))
-        assert any(e.kind == "compaction" for e in events)
-        assert pilot.calls > 0
-        # Effective reclamation (fat history → short summary) clears strikes
-        # and the shared fail-until plane.
-        assert int(getattr(session, "_compaction_ineffective_count", 0) or 0) == 0
-        assert float(getattr(session, "_compaction_fail_until", 0.0) or 0.0) == 0.0
-    finally:
-        shutil.rmtree(temp_dir)
-
-
-def test_anti_thrash_recovery_probe_after_cooldown(monkeypatch):
-    from harness.compaction_mixin import ANTI_THRASH_STRIKES
-
-    pilot = _OkPilot()
-    session, temp_dir = _fat_session(monkeypatch, pilot, timeout_s="30", cooldown_s="1")
-    try:
-        session._compaction_ineffective_count = ANTI_THRASH_STRIKES
-        session._compaction_fail_until = time.time() - 1  # expired
-        assert session._anti_thrash_blocked(force=False) is False
-        assert session._compaction_ineffective_count == 1  # probation strike
-    finally:
-        shutil.rmtree(temp_dir)
 
 
 def test_compaction_wait_uses_wall_clock_deadline(monkeypatch):

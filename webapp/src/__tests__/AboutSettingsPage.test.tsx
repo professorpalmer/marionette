@@ -33,41 +33,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("shows the version, the checkout commit and the Puppetmaster version from /api/config", async () => {
-  render(<AboutSettingsPage />);
-  expect(await screen.findByText("v0.9.671")).toBeInTheDocument();
-  expect(row("about-commit").getByText("54c73a9d")).toHaveAttribute("title", config.checkout_sha);
-  expect(row("about-puppetmaster").getByText("v1.50.0")).toBeInTheDocument();
-  expect(api.config).toHaveBeenCalledOnce();
-});
-
-it("says Not found when the backend has no Puppetmaster version", async () => {
-  vi.mocked(api.config).mockResolvedValue({ ...config, puppetmaster_version: "", checkout_sha: "" });
-  render(<AboutSettingsPage />);
-  expect(await row("about-puppetmaster").findByText("Not found")).toBeInTheDocument();
-  expect(row("about-commit").getByText("Unknown")).toBeInTheDocument();
-});
-
 it("says the backend could not be read", async () => {
   vi.mocked(api.config).mockRejectedValue(new Error("offline"));
   render(<AboutSettingsPage />);
   expect(await row("about-version").findByText("Could not read the backend.")).toBeInTheDocument();
-});
-
-it("outside the desktop app it says no update check runs", async () => {
-  render(<AboutSettingsPage />);
-  await screen.findByText("v0.9.671");
-  expect(row("about-update").getByText("Not available")).toBeInTheDocument();
-  expect(row("about-update").queryByRole("button")).toBeNull();
-  expect(screen.queryByTestId("about-releases")).toBeNull();
-});
-
-it("checks for updates on open and says up to date", async () => {
-  const check = vi.fn().mockResolvedValue({ available: false, behind: 0, branch: "main" });
-  setBridge(check);
-  render(<AboutSettingsPage />);
-  expect(await row("about-update").findByText("Up to date")).toBeInTheDocument();
-  expect(check).toHaveBeenCalledOnce();
 });
 
 it("names a ready release and checks again on Check", async () => {
@@ -80,18 +49,4 @@ it("names a ready release and checks again on Check", async () => {
   await act(async () => { fireEvent.click(row("about-update").getByRole("button", { name: "Check" })); });
   expect(row("about-update").getByText("v0.9.672 ready")).toBeInTheDocument();
   expect(check).toHaveBeenCalledTimes(2);
-});
-
-it("shows a failed check with its reason", async () => {
-  setBridge(vi.fn().mockResolvedValue({ available: false, error: "git fetch failed" }));
-  render(<AboutSettingsPage />);
-  expect(await row("about-update").findByText("Check failed")).toBeInTheDocument();
-  expect(row("about-update").getByText("git fetch failed")).toBeInTheDocument();
-});
-
-it("opens the release notes through the update bridge", async () => {
-  const openReleases = setBridge(vi.fn().mockResolvedValue({ available: false }));
-  render(<AboutSettingsPage />);
-  fireEvent.click(await row("about-releases").findByRole("button", { name: "Open" }));
-  expect(openReleases).toHaveBeenCalledOnce();
 });

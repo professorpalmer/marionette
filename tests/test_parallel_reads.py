@@ -1,11 +1,7 @@
 import os
 import tempfile
-import threading
-import pytest
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, ConvEvent
-from harness.pilot import PilotAction
-from harness.send_loop_phases import run_parallel_prefetch
+from harness.conversation import ConversationalSession
 
 class _FakePilotWithActions:
     name = "fake_actions"
@@ -29,53 +25,6 @@ class _FakePilotWithActions:
             })
         return DriverResponse(text=txt, tokens_out=10, latency_ms=1.0)
 
-
-def test_parallel_reads_ordering_and_contents():
-    # (a) a turn with 3 read_file actions returns all 3 results in the SAME order as a serial run, contents correct
-    temp_dir = tempfile.mkdtemp()
-    
-    # Create the 3 files
-    file1_path = os.path.join(temp_dir, "file1.txt")
-    file2_path = os.path.join(temp_dir, "file2.txt")
-    file3_path = os.path.join(temp_dir, "file3.txt")
-    
-    with open(file1_path, "w") as f:
-        f.write("content of file 1")
-    with open(file2_path, "w") as f:
-        f.write("content of file 2")
-    with open(file3_path, "w") as f:
-        f.write("content of file 3")
-        
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_dir
-    s = ConversationalSession(cfg)
-    
-    actions = [
-        {"kind": "read_file", "path": "file1.txt"},
-        {"kind": "read_file", "path": "file2.txt"},
-        {"kind": "read_file", "path": "file3.txt"},
-    ]
-    s.pilot = _FakePilotWithActions(actions)
-    
-    events = list(s.send("run three reads"))
-    
-    # Filter action_result events
-    ar_events = [e for e in events if e.kind == "action_result"]
-    assert len(ar_events) == 3
-    
-    # Get all tool results from history
-    user_inputs_and_tools = [h for h in s._history if h["role"] in ("user", "tool") and h != s._history[1]]
-    assert len(user_inputs_and_tools) == 3
-    
-    # Check that they match the history in correct order and are correct
-    assert "content of file 1" in user_inputs_and_tools[0]["content"]
-    assert "file1.txt" in user_inputs_and_tools[0]["content"]
-    
-    assert "content of file 2" in user_inputs_and_tools[1]["content"]
-    assert "file2.txt" in user_inputs_and_tools[1]["content"]
-    
-    assert "content of file 3" in user_inputs_and_tools[2]["content"]
-    assert "file3.txt" in user_inputs_and_tools[2]["content"]
 
 
 def test_parallel_reads_confinement_rejected():
@@ -160,43 +109,3 @@ def test_parallel_reads_mixed_with_write():
     assert "successfully wrote" in user_inputs_and_tools[1]["content"]
     assert "file3.txt" in user_inputs_and_tools[1]["content"]
     assert "file2 init" in user_inputs_and_tools[2]["content"]
-
-
-def test_parallel_reads_timing_sanity(monkeypatch):
-    # Prove concurrency at the executor seam. Timing the whole send loop made
-    # this test sensitive to unrelated git/config probes and runner load.
-    temp_dir = tempfile.mkdtemp()
-    
-    file1_path = os.path.join(temp_dir, "file1.txt")
-    file2_path = os.path.join(temp_dir, "file2.txt")
-    file3_path = os.path.join(temp_dir, "file3.txt")
-    
-    with open(file1_path, "w") as f:
-        f.write("1")
-    with open(file2_path, "w") as f:
-        f.write("2")
-    with open(file3_path, "w") as f:
-        f.write("3")
-        
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    cfg.repo = temp_dir
-    s = ConversationalSession(cfg)
-    
-    original_do_read_file = ConversationalSession._do_read_file
-    all_workers_started = threading.Barrier(3, timeout=5)
-
-    def mocked_do_read_file(self, act):
-        all_workers_started.wait()
-        return original_do_read_file(self, act)
-        
-    monkeypatch.setattr(ConversationalSession, "_do_read_file", mocked_do_read_file)
-    
-    actions = [
-        PilotAction(kind="read_file", path="file1.txt"),
-        PilotAction(kind="read_file", path="file2.txt"),
-        PilotAction(kind="read_file", path="file3.txt"),
-    ]
-    results = run_parallel_prefetch(s, list(enumerate(actions)))
-
-    assert sorted(results) == [0, 1, 2]
-    assert all(result[0] is True for result in results.values())

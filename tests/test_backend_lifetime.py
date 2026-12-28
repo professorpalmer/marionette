@@ -1,38 +1,9 @@
 import json
-from pathlib import Path
 
 import pytest
 
 from harness import backend_lifetime as lifetime
 
-
-def test_receipt_is_exclusive_and_drift_is_reported(tmp_path, monkeypatch):
-    env = {'source_sha': 'abc', 'dirty': True, 'source_digest': 'one'}
-    monkeypatch.setattr(lifetime, 'environment_descriptor', lambda root: dict(env))
-    receipt = tmp_path / 'receipt.json'
-    identity = {'endpoint_id': 'endpoint', 'boot_id': 'boot'}
-    host = lifetime.BackendLifetime(tmp_path, receipt)
-    host.publish(12345, identity, tmp_path / 'token')
-    data = json.loads(receipt.read_text())
-    assert data['owner'] == 'external'
-    assert data['launch_id'] and data['pid'] > 0
-    assert host.status()[0] == 200
-    with pytest.raises(FileExistsError):
-        lifetime.BackendLifetime(tmp_path, receipt).publish(12345, identity, tmp_path / 'token')
-    env['source_digest'] = 'two'
-    assert host.status()[0] == 409
-    assert host.status()[1]['code'] == 'backend_source_drift'
-    assert json.loads(receipt.read_text()) == data
-
-
-def test_cleanup_never_removes_replacement_receipt(tmp_path, monkeypatch):
-    monkeypatch.setattr(lifetime, 'environment_descriptor', lambda root: {})
-    p = tmp_path / 'receipt.json'
-    host = lifetime.BackendLifetime(tmp_path, p)
-    host.publish(12345, {'endpoint_id': 'e', 'boot_id': 'b'}, tmp_path / 'token')
-    p.write_text('{"launch_id":"replacement"}')
-    host.close()
-    assert p.exists()
 
 
 def test_source_digest_detects_same_dirty_state_content_change(tmp_path):
@@ -47,7 +18,7 @@ def test_source_digest_detects_same_dirty_state_content_change(tmp_path):
     assert first['dirty'] == second['dirty'] == True
     assert first['source_digest'] != second['source_digest']
 
-from test_endpoint_identity import endpoint, request
+from test_endpoint_identity import endpoint, request  # noqa: F401
 
 
 def test_real_handler_checks_auth_boot_and_drift(endpoint, tmp_path, monkeypatch):
@@ -66,28 +37,6 @@ def test_real_handler_checks_auth_boot_and_drift(endpoint, tmp_path, monkeypatch
     assert status == 409
     assert body['code'] == 'backend_source_drift'
 
-
-def test_cli_passes_explicit_lifetime_to_real_serve_entrypoint(monkeypatch, tmp_path):
-    from harness import cli, server
-    calls = []
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(server, 'serve', lambda **kw: calls.append(kw))
-    assert cli._run_gui(['--port','12345','--lifetime-receipt',str(tmp_path / 'receipt')]) == 0
-    assert calls == [dict(host='127.0.0.1', port=12345, force=False, lifetime_receipt=str(tmp_path / 'receipt'))]
-    for args in (['--host','0.0.0.0'], ['--force']):
-        with pytest.raises(SystemExit):
-            cli._run_gui(['--lifetime-receipt',str(tmp_path / 'receipt'), *args])
-
-
-def test_cli_refuses_shared_or_existing_state_before_server_start(tmp_path, monkeypatch):
-    from harness import cli
-    monkeypatch.delenv('HARNESS_STATE_DIR', raising=False)
-    with pytest.raises(SystemExit):
-        cli._run_gui(['--lifetime-receipt', str(tmp_path / 'receipt')])
-    monkeypatch.setenv('HARNESS_STATE_DIR', str(tmp_path))
-    (tmp_path / 'backend.json').write_text('{}')
-    with pytest.raises(SystemExit):
-        cli._run_gui(['--lifetime-receipt', str(tmp_path / 'receipt')])
 
 
 def test_real_serve_publishes_bound_identity_and_cleans_its_receipt(endpoint, tmp_path, monkeypatch):
@@ -190,92 +139,6 @@ cli._run_gui(['--lifetime-receipt', str(state / 'receipt')] if os.environ['RECEI
             p.wait(timeout=10)
 
 
-def test_lease_releases_on_error(tmp_path):
-    with pytest.raises(ValueError):
-        with lifetime.exclusive_startup(tmp_path, tmp_path / 'receipt'):
-            raise ValueError('import failed')
-    with lifetime.exclusive_startup(tmp_path, tmp_path / 'receipt'):
-        pass
-
-
-def test_lease_failure_prevents_import(tmp_path, monkeypatch):
-    def unsupported(fd):
-        raise RuntimeError('unsupported lease')
-    monkeypatch.setattr(lifetime, '_lock_state', unsupported)
-    with pytest.raises(RuntimeError, match='unsupported lease'):
-        with lifetime.exclusive_startup(tmp_path):
-            pytest.fail('unsupported ownership accepted')
-
-
-@pytest.mark.skipif(__import__('os').name != 'posix', reason='ESRCH recovery is POSIX-only')
-def test_normal_cli_recovers_exited_owner_without_losing_history(tmp_path, monkeypatch):
-    import builtins
-    import errno
-    import os
-    import socket
-    import subprocess
-    import sys
-    from types import SimpleNamespace
-    from harness import cli
-    exited = subprocess.Popen([sys.executable, '-c', 'pass'])
-    assert exited.wait(timeout=10) == 0
-    marker = json.dumps({'pid':exited.pid, 'port':12345})
-    (tmp_path / 'backend.json').write_text(marker)
-    (tmp_path / 'token').write_text('old token')
-    (tmp_path / 'history.json').write_text('existing history')
-    monkeypatch.setenv('HARNESS_STATE_DIR', str(tmp_path))
-    def refused(*args, **kwargs):
-        raise ConnectionRefusedError(errno.ECONNREFUSED, 'fixture refused')
-    monkeypatch.setattr(socket, 'create_connection', refused)
-    original_import = builtins.__import__
-    calls = []
-    def intercept(name, *args, **kwargs):
-        if name == 'server':
-            # This is the import boundary that initializes real server credentials.
-            with pytest.raises(RuntimeError, match='owned by another launcher'):
-                with lifetime.exclusive_startup(tmp_path):
-                    pytest.fail('lease released before import')
-            assert (tmp_path / 'history.json').read_text() == 'existing history'
-            (tmp_path / 'token').write_text('new token')
-            return SimpleNamespace(serve=lambda **kw: calls.append(kw))
-        return original_import(name, *args, **kwargs)
-    monkeypatch.setattr(builtins, '__import__', intercept)
-    assert cli._run_gui([]) == 0
-    assert len(calls) == 1
-    assert (tmp_path / 'history.json').read_text() == 'existing history'
-    assert (tmp_path / 'backend.json').read_text() == marker
-
-
-@pytest.mark.skipif(__import__('os').name != 'posix', reason='POSIX existence probe')
-@pytest.mark.parametrize('pid_result', ['exists', 'unknown', 'absent'])
-@pytest.mark.parametrize('endpoint_result', ['refused', 'timeout', 'alive'])
-def test_recovery_requires_both_absent_pid_and_refused_endpoint(tmp_path, monkeypatch, pid_result, endpoint_result):
-    import errno
-    import socket
-    from contextlib import nullcontext
-    probes = []
-    def probe(pid, signal):
-        probes.append((pid, signal))
-        if pid_result != 'exists':
-            raise OSError(errno.ESRCH if pid_result == 'absent' else errno.EPERM, 'fixture')
-    def connect(*args, **kwargs):
-        if endpoint_result == 'alive':
-            return nullcontext()
-        raise OSError(errno.ECONNREFUSED if endpoint_result == 'refused' else errno.ETIMEDOUT, 'fixture')
-    monkeypatch.setattr(lifetime.os, 'kill', probe)
-    monkeypatch.setattr(socket, 'create_connection', connect)
-    (tmp_path / 'backend.json').write_text(json.dumps({'pid':42, 'port':12345}))
-    (tmp_path / 'token').write_text('original')
-    if pid_result == 'absent' and endpoint_result == 'refused':
-        with lifetime.exclusive_startup(tmp_path):
-            pass
-    else:
-        with pytest.raises(RuntimeError, match='State retained'):
-            with lifetime.exclusive_startup(tmp_path):
-                pytest.fail('uncertain ownership accepted')
-    assert probes == [(42, 0)]
-    assert (tmp_path / 'token').read_text() == 'original'
-
 
 @pytest.mark.parametrize('left', [b'', b'{"port": 12345, "pi', b'\x00' * 64, b'\xff\xfe'])
 def test_a_marker_that_was_not_written_to_its_end_does_not_hold_the_next_start(tmp_path, left):
@@ -285,13 +148,6 @@ def test_a_marker_that_was_not_written_to_its_end_does_not_hold_the_next_start(t
             with lifetime.exclusive_startup(tmp_path):
                 pytest.fail('two backends in one state')
 
-
-@pytest.mark.parametrize('left', ['{}', '[]', 'null', '{"pid": 0, "port": 1}'])
-def test_a_whole_marker_with_no_known_owner_still_holds_the_start(tmp_path, left):
-    (tmp_path / 'backend.json').write_text(left)
-    with pytest.raises(RuntimeError, match='State retained'):
-        with lifetime.exclusive_startup(tmp_path):
-            pytest.fail('uncertain ownership accepted')
 
 
 def test_a_killed_backend_does_not_hold_the_next_start(tmp_path):

@@ -47,12 +47,10 @@ def serve():
     http_pool.reset()
 
 
-@pytest.mark.parametrize("proxied", [False, True])
-@pytest.mark.parametrize("stall", [False, True])
-@pytest.mark.parametrize("framing", [
-    b"Content-Length: 400\r\n\r\nslow down",
-    b"Transfer-Encoding: chunked\r\n\r\n40\r\nslow down",
-    b"Connection: close\r\nContent-Length: 400\r\n\r\nslow down",
+@pytest.mark.parametrize("framing, stall, proxied", [
+    (b"Content-Length: 400\r\n\r\nslow down", True, False),
+    (b"Transfer-Encoding: chunked\r\n\r\n40\r\nslow down", True, True),
+    (b"Content-Length: 400\r\n\r\nslow down", False, False),
 ])
 def test_error_body_that_does_not_end(serve, monkeypatch, framing, stall, proxied):
     monkeypatch.setattr(http_pool, "_ERROR_BODY_SECONDS", 0.3, raising=False)

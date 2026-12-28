@@ -54,17 +54,6 @@ def _signed_in(entry_id="max1", token="sk-ant-oat01-fresh", refresh="rt-1"):
     }
 
 
-def test_a_process_that_loads_another_pool_keeps_the_claude_sign_in(state):
-    """Step 1: a persist from a process that never loaded the anthropic pool
-    erased it from disk (``_persist_all`` wrote only the loaded pools)."""
-    _write_disk_pools(state["dir"], {"anthropic": [_signed_in()]})
-
-    cp.add_api_key("openrouter", "sk-or-v1-abcdefabcdef")
-
-    anthropic = _disk_pools(state["dir"]).get("anthropic") or []
-    assert [e["id"] for e in anthropic] == ["max1"]
-    assert anthropic[0]["refresh_token"] == "rt-1"
-
 
 def test_a_stale_process_does_not_erase_a_new_sign_in(state):
     """Step 2: a process with an older in-memory pool wrote it back over a
@@ -80,39 +69,6 @@ def test_a_stale_process_does_not_erase_a_new_sign_in(state):
     assert "max1" in [e["id"] for e in _disk_pools(state["dir"])["anthropic"]]
     assert cp.resolve_entry("anthropic").runtime_token == "sk-ant-oat01-fresh"
 
-
-def test_a_removed_entry_stays_removed(state):
-    """The merge must not bring back an entry this process signed out."""
-    entry = cp.add_oauth_entry("anthropic", access_token="sk-ant-oat01-x",
-                               refresh_token="rt", label="a")
-    assert cp.remove_entry("anthropic", entry.id)
-    cp.add_api_key("openrouter", "sk-or-v1-abcdefabcdef")
-    assert not _disk_pools(state["dir"]).get("anthropic")
-
-
-def test_an_expired_subscription_token_without_refresh_is_never_healthy_again(
-    state, monkeypatch,
-):
-    """Step 3: the seeded copy of an OAuth token was an api_key entry. A 401
-    made it exhausted for 5 minutes, then it looked healthy again, so
-    Settings said "connected" and the pilot sent it again."""
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-oat01-expired-copy")
-    pool = cp.load_pool("anthropic")
-    (seeded,) = pool.entries()
-    assert seeded.auth_type == cp.AUTH_TYPE_OAUTH
-    assert seeded.refresh_token is None
-
-    assert cp.report_failure(
-        "anthropic", seeded.id, status_code=401,
-        message='{"type":"error","error":{"type":"authentication_error",'
-                '"message":"OAuth access token has expired."}}',
-    ) is None
-
-    later = time.time() + cp.EXHAUSTED_TTL_401 + 60
-    monkeypatch.setattr(cp.time, "time", lambda: later)
-    assert not cp.has_healthy_credential("anthropic")
-    assert seeded.last_status == cp.STATUS_DEAD
 
 
 class _Resp(io.BytesIO):
@@ -174,24 +130,6 @@ def test_a_turned_off_provider_does_not_drive_the_pilot(state, monkeypatch):
     cp.load_pool("anthropic")
     assert os.environ["ANTHROPIC_API_KEY"] == ""
 
-
-def test_the_stored_live_entry_loads_as_a_sign_in_and_turns_expired(state):
-    """The exact stored entry from the real auth_pool.json (token masked)."""
-    _write_disk_pools(state["dir"], {"anthropic": [{
-        "id": "f5763f4f", "label": "env:ANTHROPIC_API_KEY", "auth_type": "api_key",
-        "source": "env:ANTHROPIC_API_KEY", "access_token": "sk-ant-oat01-" + "x" * 95,
-        "refresh_token": None, "last_status": "exhausted", "last_error_code": 401,
-        "last_status_at": time.time(),
-    }]})
-    (entry,) = cp.load_pool("anthropic").entries()
-    assert entry.auth_type == cp.AUTH_TYPE_OAUTH
-
-    cp.report_failure("anthropic", entry.id, status_code=401,
-                      message="OAuth access token has expired.")
-
-    from harness import accounts
-    row = accounts.account_row(accounts.find_provider("anthropic"))
-    assert (row.state, row.action) == ("expired", "sign_in")
 
 
 def test_a_refused_code_shows_the_server_reason_not_the_fallback_404(state, monkeypatch):

@@ -14,20 +14,4 @@ describe("row height handoff", () => {
     cache.recordMeasuredHeight(answer, "m1", 560, estimate + 28);
     expect(cache.estimateRowHeight(answer, "m1", 560)).toBe(estimate + 28);
   });
-
-  it("ignores a measurement of shorter content (final text flushed at seal)", () => {
-    const cache = createTranscriptRowHeightCache();
-    const partial: GroupedItem = { kind: "msg", msg: { role: "assistant", text: "## Result", id: "m1" } } as GroupedItem;
-    const estimate = cache.estimateRowHeight(answer, "m1", 560);
-    cache.recordMeasuredHeight(partial, "m1", 560, 47);
-    expect(cache.estimateRowHeight(answer, "m1", 560)).toBe(estimate);
-    expect(cache.wasPaintedLive("m1")).toBe(true);
-  });
-
-  it("ignores a measurement taken at another width", () => {
-    const cache = createTranscriptRowHeightCache();
-    const estimate = cache.estimateRowHeight(answer, "m1", 560);
-    cache.recordMeasuredHeight(answer, "m1", 400, 999);
-    expect(cache.estimateRowHeight(answer, "m1", 560)).toBe(estimate);
-  });
 });

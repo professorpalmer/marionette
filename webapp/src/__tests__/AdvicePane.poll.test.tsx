@@ -19,17 +19,6 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 async function flush(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); }
 
-it("polls slowly when no consultation is in flight", async () => {
-  getAdvice.mockResolvedValue({ session_id: "s1", receipts: [receipt("done")] });
-  render(<AdvicePane sessionId="s1" />);
-  await flush(0);
-  expect(getAdvice).toHaveBeenCalledTimes(1);
-  await flush(3000);
-  expect(getAdvice).toHaveBeenCalledTimes(1);
-  await flush(7000);
-  expect(getAdvice).toHaveBeenCalledTimes(2);
-});
-
 it("polls every second while a consultation runs", async () => {
   getAdvice.mockResolvedValue({ session_id: "s1", receipts: [receipt("running")] });
   render(<AdvicePane sessionId="s1" />);

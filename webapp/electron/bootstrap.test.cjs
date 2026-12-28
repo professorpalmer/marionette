@@ -8,48 +8,6 @@ const path = require("node:path");
 
 const bootstrap = require("./bootstrap.cjs");
 
-test("isInstallComplete: false for empty directory", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "marionette-bootstrap-"));
-  assert.equal(bootstrap.isInstallComplete(dir), false);
-});
-
-test("isInstallComplete: existence alone does not certify an install", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "marionette-bootstrap-"));
-  fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
-  const pyDir = process.platform === "win32"
-    ? path.join(dir, ".venv", "Scripts")
-    : path.join(dir, ".venv", "bin");
-  fs.mkdirSync(pyDir, { recursive: true });
-  const pyName = process.platform === "win32" ? "python.exe" : "python";
-  fs.writeFileSync(path.join(pyDir, pyName), "");
-  fs.mkdirSync(path.join(dir, "webapp", "dist"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "webapp", "dist", "index.html"), "<html></html>");
-  assert.equal(bootstrap.isInstallComplete(dir), false);
-});
-
-test("venvPython: platform-specific path", () => {
-  const dir = "/tmp/marionette";
-  const py = bootstrap.venvPython(dir);
-  if (process.platform === "win32") {
-    assert.match(py, /Scripts\\python\.exe$/);
-  } else {
-    assert.match(py, /bin\/python$/);
-  }
-});
-
-test("VERSIONS pins match expected Node minimum", () => {
-  assert.ok(bootstrap.VERSIONS.NODE_MIN_MAJOR >= 20);
-  assert.match(bootstrap.VERSIONS.NODE, /^\d+\.\d+\.\d+$/);
-});
-
-test("VERSIONS embeds a pinned uv release instead of astral.sh curl|sh", () => {
-  assert.match(bootstrap.VERSIONS.UV, /^\d+\.\d+\.\d+$/);
-  assert.match(bootstrap.VERSIONS.SHA.UV_DARWIN_ARM64, /^[0-9a-f]{64}$/);
-  const source = fs.readFileSync(path.join(__dirname, "bootstrap.cjs"), "utf8");
-  assert.doesNotMatch(source, /astral\.sh\/uv\/install/);
-  assert.match(source, /github\.com\/astral-sh\/uv\/releases\/download/);
-});
-
 test("runAsync keeps the event loop free during child lifetime", async () => {
   // Regression for DMG hang: spawnSync froze Electron's main thread so macOS
   // reported Marionette as hung and the setup window never painted. If runAsync

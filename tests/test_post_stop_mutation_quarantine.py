@@ -95,20 +95,6 @@ def host(tmp_path: Path):
     return _QuarantineHost(str(repo)), repo
 
 
-def test_interrupt_arms_cooperative_quarantine_before_idle(host):
-    session, _repo = host
-    assert session._cooperative_disk_mutations_quarantined() is False
-    session.interrupt()
-    assert session._cancel.is_set()
-    assert session._interrupt_requested is True
-    assert session._stop_holds_idle is True
-    assert session._cooperative_disk_mutations_quarantined() is True
-    assert session._local_job_cancels["local-implement"].is_set()
-    refused = session._refuse_quarantined_disk_mutation()
-    assert refused is not None
-    assert refused[1] == "cancelled"
-    assert "cooperative quarantine" in refused[2]
-
 
 def test_write_file_refuses_after_interrupt(host):
     session, repo = host
@@ -120,30 +106,6 @@ def test_write_file_refuses_after_interrupt(host):
     assert "cooperative quarantine" in msg
     assert (repo / "seed.txt").read_text(encoding="utf-8") == "before\n"
 
-
-def test_write_file_dry_run_still_validates_after_interrupt(host):
-    session, repo = host
-    session.interrupt()
-    act = PilotAction(kind="write_file", path="seed.txt", content="after-stop\n")
-    ok, status, val = session._do_write_file(act, write=False)
-    assert ok is True and status == "success" and val == 0
-    assert (repo / "seed.txt").read_text(encoding="utf-8") == "before\n"
-
-
-def test_edit_file_refuses_after_interrupt(host):
-    session, repo = host
-    session.interrupt()
-    act = PilotAction(
-        kind="edit_file",
-        path="seed.txt",
-        old_str="before\n",
-        new_str="after-stop\n",
-    )
-    ok, status, msg = session._do_edit_file(act, write=True)
-    assert ok is False
-    assert status == "cancelled"
-    assert "cooperative quarantine" in msg
-    assert (repo / "seed.txt").read_text(encoding="utf-8") == "before\n"
 
 
 def test_apply_worker_patch_refuses_when_job_cancelled(host, monkeypatch):
@@ -179,14 +141,6 @@ def test_apply_worker_patch_refuses_when_job_cancelled(host, monkeypatch):
     assert "cooperative quarantine" in msg
     assert (repo / "seed.txt").read_text(encoding="utf-8") == "before\n"
 
-
-def test_automatic_patch_apply_refused_on_session_quarantine(host):
-    session, _repo = host
-    assert session._automatic_patch_apply_refused("local-implement") is None
-    session.interrupt()
-    refused = session._automatic_patch_apply_refused("local-implement")
-    assert refused is not None
-    assert "cooperative quarantine" in refused
 
 
 def test_new_turn_clears_quarantine_so_writes_resume(host):

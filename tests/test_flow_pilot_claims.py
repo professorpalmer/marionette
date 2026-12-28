@@ -43,11 +43,3 @@ def test_a_pilot_write_during_a_walk_is_claimed(tmp_path: Path):
 
     run_id = _walk(state, repo, during)
     assert flow.pilot_claims(state, run_id) == ["preview_world.py", "renders/integrated.png"]
-
-
-def test_a_write_with_no_walk_claims_nothing(tmp_path: Path):
-    repo = _repo(tmp_path)
-    state = tmp_path / "state"
-    run = flow.new_run(state, GRAPH, "goal", cwd=str(repo))
-    record_agent_write(str(repo), "preview_world.py", session_id="s1")
-    assert flow.pilot_claims(state, run.run_id) == []

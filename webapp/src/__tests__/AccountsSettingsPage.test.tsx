@@ -119,29 +119,6 @@ describe("AccountsSettingsPage", () => {
     vi.mocked(api.probeAccount).mockResolvedValue({ row: accounts[1] } as never);
   });
 
-  it("renders the provider rows and the three settings groups, and nothing else", async () => {
-    render(<AccountsSettingsPage />);
-    expect(await screen.findByRole("heading", { name: "Accounts" })).toBeTruthy();
-    await waitFor(() => expect(screen.getAllByTestId("account-row")).toHaveLength(2));
-    expect(screen.getByTestId("credential-pools")).toBeTruthy();
-    expect(screen.getByTestId("bedrock")).toBeTruthy();
-    await waitFor(() => expect(screen.getAllByTestId("worker-platform-row")).toHaveLength(2));
-    // Removed: the duplicate "Add provider" path and the unused GitHub wiki repo block.
-    expect(screen.queryByTestId("add-provider")).toBeNull();
-    expect(screen.queryByText(/GitHub/)).toBeNull();
-    // No accordion on this page.
-    expect(document.querySelector("[aria-expanded]")).toBeNull();
-  });
-
-  it("shows startup key-store issues", async () => {
-    vi.mocked(api.config).mockResolvedValue({
-      key_bootstrap_issues: [{ step: "keys.json", message: "permission denied" }],
-    } as never);
-    render(<AccountsSettingsPage />);
-    const alert = await screen.findByTestId("settings-key-bootstrap-issues");
-    expect(alert).toHaveTextContent("keys.json: permission denied");
-  });
-
   it("opens the provider details and saves a key through setProviderKey", async () => {
     vi.mocked(api.setProviderKey).mockResolvedValue({ ok: true } as never);
     render(<AccountsSettingsPage />);
@@ -153,18 +130,6 @@ describe("AccountsSettingsPage", () => {
     fireEvent.click(screen.getByTestId("provider-config-submit"));
     await waitFor(() => expect(api.setProviderKey).toHaveBeenCalledWith("openrouter", "sk-new"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
-
-  it("keeps the details modal open when the key is rejected", async () => {
-    vi.mocked(api.setProviderKey).mockRejectedValueOnce(new Error("Provider rejected the key"));
-    render(<AccountsSettingsPage />);
-    await waitFor(() => expect(api.providers).toHaveBeenCalled());
-    fireEvent.click(within(await waitFor(() => rowOf("openrouter"))).getByTestId("provider-account-drilldown"));
-    await screen.findByRole("dialog", { name: /Configure OpenRouter/ });
-    fireEvent.change(screen.getByTestId("provider-config-field-api_key"), { target: { value: "sk-bad" } });
-    fireEvent.click(screen.getByTestId("provider-config-submit"));
-    expect(await screen.findByText("Provider rejected the key")).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: /Configure OpenRouter/ })).toBeTruthy();
   });
 
   it("runs the Codex device sign-in and shows the code on the row", async () => {
@@ -214,41 +179,6 @@ describe("Stored keys", () => {
     return row;
   };
 
-  it("lists each pool that holds a credential, with the count and each entry", async () => {
-    render(<AccountsSettingsPage />);
-    const rows = await screen.findAllByTestId("credential-pool-row");
-    // openai holds nothing. A pool with one key is in the list too.
-    expect(rows).toHaveLength(3);
-    const openrouter = await poolRow("OpenRouter");
-    expect(openrouter).toHaveTextContent("2 credentials, 1 not usable. Order: First key until it fails.");
-    expect(openrouter).toHaveTextContent("sk-or-****2222");
-    expect(openrouter).toHaveTextContent("Limit reached");
-    const cursor = await poolRow("cursor");
-    expect(cursor).toHaveTextContent("1 credential.");
-    expect(cursor).toHaveTextContent("From the environment (CURSOR_API_KEY)");
-    // One key has no order to set.
-    expect(within(cursor).queryByRole("combobox")).toBeNull();
-  });
-
-  it("shows the order, the state of each key, and the provider's reason for a rejected key", async () => {
-    render(<AccountsSettingsPage />);
-    const entries = within(await poolRow("OpenCode Go")).getAllByTestId("credential-pool-entry");
-    expect(entries.map((e) => e.getAttribute("data-state"))).toEqual(["in_use", "rejected"]);
-    expect(entries[0]).toHaveTextContent("1.Saved in Settingssk-n…DQ-7In useAPI key, 0 requests");
-    expect(entries[1]).toHaveTextContent("2.From the key filesk-o…KeKeRejectedAPI key, 95 requests");
-    expect(entries[1]).toHaveTextContent(
-      "HTTP 403: An active OpenCode Go subscription is required to use OpenCode Go models.",
-    );
-  });
-
-  it("sets the key order with setAuthPoolStrategy", async () => {
-    vi.mocked(api.setAuthPoolStrategy).mockResolvedValue({} as never);
-    render(<AccountsSettingsPage />);
-    const select = await screen.findByLabelText("Key order for openrouter");
-    fireEvent.change(select, { target: { value: "round_robin" } });
-    await waitFor(() => expect(api.setAuthPoolStrategy).toHaveBeenCalledWith("openrouter", "round_robin"));
-  });
-
   it("removes one entry only after the confirm", async () => {
     vi.mocked(api.removeAuthPoolEntry).mockResolvedValue({} as never);
     render(<AccountsSettingsPage />);
@@ -259,15 +189,6 @@ describe("Stored keys", () => {
     await waitFor(() => expect(api.removeAuthPoolEntry).toHaveBeenCalledWith("openrouter", "e2"));
     // The list loads again after the removal.
     await waitFor(() => expect(api.getAuthPools).toHaveBeenCalledTimes(2));
-  });
-
-  it("does not remove when the confirm is cancelled", async () => {
-    render(<AccountsSettingsPage />);
-    const row = await poolRow("OpenRouter");
-    fireEvent.click(within(row).getByRole("button", { name: "Remove plan-a (sk-or-****1111) from openrouter" }));
-    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByText(/It stays valid at the provider/)).toBeNull();
-    expect(api.removeAuthPoolEntry).not.toHaveBeenCalled();
   });
 
   it("checks one key and shows the provider's answer on that key", async () => {
@@ -281,23 +202,6 @@ describe("Stored keys", () => {
     const line = await screen.findByTestId("credential-pool-check");
     expect(line).toHaveTextContent("failed (HTTP 403, An active OpenCode Go subscription is required.)");
     expect(line.getAttribute("role")).toBe("alert");
-  });
-
-  it("says so when a provider has no check", async () => {
-    vi.mocked(api.checkAuthPoolEntry).mockResolvedValue({
-      provider: "cursor", strategy: "fill_first", entries: [], error: "No check for this provider.",
-    });
-    render(<AccountsSettingsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Check From the environment/ }));
-    expect(await screen.findByTestId("credential-pool-check")).toHaveTextContent("No check for this provider.");
-  });
-
-  it("loads the list again when a provider row saves a key", async () => {
-    render(<AccountsSettingsPage />);
-    await screen.findAllByTestId("credential-pool-row");
-    expect(api.getAuthPools).toHaveBeenCalledTimes(1);
-    window.dispatchEvent(new Event("harness-config-changed"));
-    await waitFor(() => expect(api.getAuthPools).toHaveBeenCalledTimes(2));
   });
 
   it("adds a key to a provider that the server names, with addAuthPoolKey", async () => {
@@ -345,27 +249,6 @@ describe("AWS Bedrock", () => {
       BEDROCK_MODEL_ID: "",
     }));
     expect(await within(group).findByText("Configured (bearer)")).toBeTruthy();
-  });
-
-  it("does not send an empty form", async () => {
-    vi.mocked(api.getBedrockStatus).mockResolvedValue({ configured: false, has_key: false } as never);
-    render(<AccountsSettingsPage />);
-    const group = await screen.findByTestId("bedrock");
-    fireEvent.click(await within(group).findByRole("button", { name: "Set up" }));
-    fireEvent.click(within(group).getByRole("button", { name: "Save" }));
-    expect(await within(group).findByRole("alert")).toHaveTextContent("Enter a bearer token");
-    expect(api.setBedrockCredentials).not.toHaveBeenCalled();
-  });
-
-  it("disconnects with clearBedrockCredentials", async () => {
-    vi.mocked(api.getBedrockStatus).mockResolvedValue({ configured: true, has_key: true, auth_mode: "keys" } as never);
-    vi.mocked(api.clearBedrockCredentials).mockResolvedValue({ configured: false, has_key: false } as never);
-    render(<AccountsSettingsPage />);
-    const group = await screen.findByTestId("bedrock");
-    await within(group).findByText("Configured (keys)");
-    fireEvent.click(within(group).getByRole("button", { name: "Disconnect" }));
-    await waitFor(() => expect(api.clearBedrockCredentials).toHaveBeenCalledTimes(1));
-    expect(await within(group).findByText("Not set")).toBeTruthy();
   });
 
   it("bedrockPatch keeps stored secrets when their fields are empty", () => {

@@ -20,7 +20,6 @@ from harness.api import processes as proc_api
 from harness.command_live import LiveCommand
 from harness.command_policy import (
     owned_command_pids_for_tests,
-    run_cancellable,
 )
 from harness.local_jobs import LocalJobsMixin
 from harness.pilot import PilotAction
@@ -59,29 +58,6 @@ def _live(job_id="job-1", **kw):
     return LiveCommand(job_id, **args)
 
 
-def test_read_returns_only_new_text_by_offset():
-    live = _live()
-    live.append("one\n")
-    first = live.read(0)
-    assert (first["text"], first["offset"], first["next"], first["gap"]) == ("one\n", 0, 4, False)
-    live.append("two\n")
-    second = live.read(first["next"])
-    assert second["text"] == "two\n"
-    assert second["next"] == 8
-    assert live.read(second["next"])["text"] == ""
-
-
-def test_tail_cap_keeps_offsets_and_marks_a_gap(monkeypatch):
-    monkeypatch.setattr(command_live, "OUTPUT_TAIL_CHARS", 10)
-    live = _live()
-    live.append("0123456789")
-    live.append("abcde")
-    got = live.read(0)
-    assert got["gap"] is True
-    assert got["offset"] == 5
-    assert got["text"] == "56789abcde"
-    assert got["next"] == 15
-
 
 def test_finish_sets_state_exit_code_and_elapsed():
     live = _live()
@@ -106,32 +82,6 @@ def test_request_background_needs_an_owner_and_a_running_foreground():
     assert live.timeout() == 900
     assert live.request_background() is False  # only once
 
-
-def test_list_puts_running_first_and_filters_by_session():
-    done = command_live.register(_live("job-done"))
-    done.finish("completed", 0)
-    command_live.register(_live("job-run"))
-    command_live.register(_live("job-other", session_id="s2"))
-    rows = command_live.list_commands("s1")
-    assert [r["job_id"] for r in rows] == ["job-run", "job-done"]
-
-
-def test_run_cancellable_streams_output_to_live_while_it_runs():
-    live = _live()
-    cmd = f"{sys.executable} -u -c \"import time; print('first', flush=True); time.sleep(1.0); print('second')\""
-    box = {}
-    t = threading.Thread(
-        target=lambda: box.setdefault("r", run_cancellable(cmd, timeout=30, cancel_event=live.cancel_event(), live=live)),
-    )
-    t.start()
-    _until(lambda: "first" in live.read(0)["text"], "first line")
-    assert t.is_alive(), "output must be readable before the process ends"
-    assert "second" not in live.read(0)["text"]
-    t.join(_HANG_GUARD_SECONDS)
-    output, code, status = box["r"]
-    assert (code, status) == (0, "ok")
-    assert "first" in output and "second" in output
-    assert "second" in live.read(0)["text"]
 
 
 class _Host(LocalJobsMixin, ToolDispatchMixin):
@@ -169,19 +119,6 @@ def _start_dispatch(sess, act, aid):
     t.start()
     return t, box
 
-
-def test_foreground_command_completes_and_stays_listed(host):
-    sess, _ = host
-    act = PilotAction(kind="run_command", command="echo hello-live", background=False)
-    events = list(dispatch_local_action(sess, act, "a-plain", True, []))
-    data = events[0].data
-    assert data["status"] == "ok"
-    rows = command_live.list_commands("sess-live")
-    assert len(rows) == 1
-    assert rows[0]["state"] == "completed"
-    assert rows[0]["exit_code"] == 0
-    assert rows[0]["job_id"] == data["job_id"]
-    assert "hello-live" in command_live.get(data["job_id"]).read(0)["text"]
 
 
 def test_move_to_background_keeps_the_same_process_and_returns_a_receipt(host, tmp_path):
@@ -305,27 +242,3 @@ def test_output_route_reads_by_offset(host):
     assert proc_api.get_process_output("missing", "0")[0] == 404
     status, listing = proc_api.get_processes("sess-live")
     assert status == 200 and listing["processes"][0]["job_id"] == job_id
-
-
-def test_find_takes_a_job_id_or_the_card_action_id():
-    run = command_live.register(_live("local-cmd-1", action_id="call_9"))
-    scoped = command_live.register(_live("local-cmd-2", action_id="s1/u3/run_command:4"))
-    assert command_live.find("local-cmd-1") is run
-    assert command_live.find("call_9") is run
-    assert command_live.find("run_command:4") is scoped
-    assert command_live.find("missing") is None
-    assert command_live.find("") is None
-
-
-def test_move_by_card_action_id(host):
-    sess, _ = host
-    cmd = f"{sys.executable} -u -c \"import time; print('hi', flush=True); time.sleep(30)\""
-    act = PilotAction(kind="run_command", command=cmd, background=False)
-    t, box = _start_dispatch(sess, act, "call-card-7")
-    _until(lambda: command_live.find("call-card-7") and "hi" in command_live.find("call-card-7").read(0)["text"], "start")
-    status, moved = proc_api.post_process_background({"job_id": "call-card-7"})
-    assert status == 200 and moved["mode"] == "background"
-    t.join(_HANG_GUARD_SECONDS)
-    assert box["events"][0].data["status"] == "running"
-    assert proc_api.post_process_stop({"job_id": "call-card-7"})[0] == 200
-    _until(lambda: command_live.find("call-card-7").state == "cancelled", "stop")

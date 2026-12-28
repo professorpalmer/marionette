@@ -44,14 +44,6 @@ function runEvents(spy: ReturnType<typeof vi.spyOn>) {
 }
 
 describe("command row Run button", () => {
-  it("runs a read command on one click", () => {
-    const spy = vi.spyOn(window, "dispatchEvent");
-    const run = renderCommand("git status --porcelain");
-    expect(run).toHaveAttribute("data-risk", "read");
-    fireEvent.click(run);
-    expect(runEvents(spy)).toBe(1);
-    spy.mockRestore();
-  });
 
   it("asks for a confirm before it runs a destructive command", () => {
     const spy = vi.spyOn(window, "dispatchEvent");

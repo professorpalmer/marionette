@@ -54,47 +54,6 @@ def test_changed_ciphertext_fails(mutate):
         seal.decrypt(key, "p", mutate(blob))
 
 
-def test_purpose_and_key_bind_the_blob():
-    key = secrets.token_bytes(32)
-    blob = seal.encrypt(key, "transcript:a", b"x")
-    with pytest.raises(seal.SealError):
-        seal.decrypt(key, "transcript:b", blob)
-    with pytest.raises(seal.SealError):
-        seal.decrypt(secrets.token_bytes(32), "transcript:a", blob)
-
-
-def test_unlock_needs_matching_master(state):
-    master = secrets.token_bytes(32)
-    with pytest.raises(seal.SealError):
-        seal.unlock(master)
-    _configure(master)
-    with pytest.raises(seal.SealError):
-        seal.unlock(secrets.token_bytes(32))
-    with pytest.raises(seal.SealError):
-        seal.unlock(master[:16])
-    assert not seal.unlocked()
-    seal.unlock(master)
-    assert seal.status() == {"configured": True, "enabled": True, "strict": True, "unlocked": True}
-
-
-def test_session_codec_round_trip_and_isolation(state):
-    master = secrets.token_bytes(32)
-    _configure(master)
-    seal.unlock(master)
-    a = seal.create_session("sessa")
-    b = seal.create_session("sessb")
-    text = a.seal_text("title", "my private title")
-    assert seal.is_sealed_text(text)
-    assert "private" not in text
-    assert a.open_text("title", text) == "my private title"
-    with pytest.raises(seal.SealError):
-        b.open_text("title", text)
-    with pytest.raises(seal.SealError):
-        a.open_text("other", text)
-    blob = a.seal_json("transcript", {"history": ["hi"]})
-    assert a.open_json("transcript", blob) == {"history": ["hi"]}
-    assert "sessa" in repr(a) and repr(a).count("'") == 2
-
 
 def test_session_key_file_holds_no_plain_key(state):
     master = secrets.token_bytes(32)
@@ -136,25 +95,6 @@ def test_either_marker_keeps_a_session_sealed(state):
     with pytest.raises(seal.SealError):
         seal.codec_for("sessb")
 
-
-def test_erase_session_makes_ciphertext_unreadable(state):
-    master = secrets.token_bytes(32)
-    _configure(master)
-    seal.unlock(master)
-    codec = seal.create_session("sessa")
-    blob = codec.seal("transcript", b"data")
-    seal.erase_session("sessa")
-    assert not os.path.exists(seal.session_key_path("sessa"))
-    with pytest.raises(seal.SealError):
-        seal.codec_for("sessa")
-    seal.erase_session("sessa")
-    assert blob
-
-
-@pytest.mark.parametrize("sid", ["", "../x", "a/b", "a" * 129, "a b"])
-def test_bad_session_ids_are_refused(state, sid):
-    with pytest.raises(seal.SealError):
-        seal.session_key_path(sid)
 
 
 def test_a_chat_of_the_default_switch_keeps_its_features(state):

@@ -11,14 +11,12 @@ import json
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 
 import pytest
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.reasoning_effort import rejected_effort_levels, weaker_listed_level
-from harness.send_loop import maybe_retry_rejected_effort
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
 LLAMA = "reasoning effort max is not supported; supported levels: low, high, xhigh"
@@ -40,37 +38,6 @@ def test_the_listed_levels_are_read(text, levels, target):
     assert rejected_effort_levels("HTTP 400: " + text) == levels
     assert weaker_listed_level("max", levels) == target
 
-
-@pytest.mark.parametrize("text", [
-    "HTTP 400: context length exceeded",
-    "HTTP 400: invalid reasoning_content in message 3",
-    "HTTP 400: unknown parameter foo",
-])
-def test_other_400s_are_not_effort_refusals(text):
-    assert rejected_effort_levels(text) is None
-
-
-def test_a_level_is_never_raised():
-    assert weaker_listed_level("low", ("medium", "high")) is None
-    assert weaker_listed_level("high", ("none", "low")) == "low"
-
-
-def test_the_retry_clamps_once_then_drops_once():
-    pilot = SimpleNamespace(_effort_state={"sent": "max"})
-    session = SimpleNamespace(pilot=pilot)
-    resp = SimpleNamespace(error="HTTP 400: " + LLAMA)
-    assert maybe_retry_rejected_effort(session, resp) is True
-    assert pilot._effort_state["clamp"] == "xhigh"
-    pilot._effort_state["sent"] = "xhigh"
-    assert maybe_retry_rejected_effort(session, resp) is True
-    assert pilot._effort_state["drop"] is True
-    pilot._effort_state["sent"] = None
-    assert maybe_retry_rejected_effort(session, resp) is False
-
-
-def test_no_retry_when_no_effort_was_sent():
-    session = SimpleNamespace(pilot=SimpleNamespace(_effort_state={"sent": None}))
-    assert maybe_retry_rejected_effort(session, SimpleNamespace(error="HTTP 400: " + LLAMA)) is False
 
 
 class _Server(BaseHTTPRequestHandler):

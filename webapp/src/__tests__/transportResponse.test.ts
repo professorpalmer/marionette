@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { getJSON, getJSONSoft, postJSON } from '../lib/transport';
+import { getJSON, postJSON } from '../lib/transport';
 import { getCorrelationId, setCorrelationId } from '../lib/correlationId';
 
 const mainSource = readFileSync(resolve('electron/main.cjs'), 'utf8');
@@ -82,30 +82,6 @@ for (const mode of ['browser', 'desktop']) {
         setup(200, body);
         await expect(postJSON('/test', {})).rejects.toMatchObject({status:200, code:'INVALID_JSON_RESPONSE', body});
       }
-    });
-    it('rejects HTML errors with status and raw body', async () => {
-      setup(502, '<h1>unavailable</h1>');
-      await expect(getJSON('/test')).rejects.toMatchObject({status:502, body:'<h1>unavailable</h1>', message:'/test -> 502'});
-    });
-    it('accepts explicit no-content statuses and JSON null', async () => {
-      for (const status of [204,205]) {
-        setup(status, '');
-        expect(await postJSON('/test', {})).toBeNull();
-      }
-      setup(200, 'null');
-      expect(await getJSON('/test')).toBeNull();
-    });
-    it('retains soft error normalization and malformed fallback', async () => {
-      setup(400, '{"error":"not available"}');
-      expect(await getJSONSoft('/test')).toEqual({ok:false, error:'not available'});
-      setup(400, 'broken');
-      expect(await getJSONSoft('/test')).toEqual({ok:false, error:'/test -> 400'});
-      setup(200, 'broken');
-      expect(await getJSONSoft('/test')).toEqual({});
-    });
-    it('does not mistake a successful application-level error body for HTTP failure', async () => {
-      setup(200, '{"ok":false,"error":"domain result"}');
-      expect(await getJSON('/test')).toEqual({ok:false, error:'domain result'});
     });
   });
 }

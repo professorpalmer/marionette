@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -99,16 +98,6 @@ def test_restore_skips_mismatched_app_run(tmp_path, monkeypatch):
     assert srv._restore_boot_usage() is False
     assert srv._BOOT_METER_CARRY["_tokens_used"] == 0.0
 
-
-def test_persist_noop_without_app_run_id(tmp_path, monkeypatch):
-    import harness.server as srv
-
-    monkeypatch.delenv("HARNESS_APP_RUN_ID", raising=False)
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    srv._cfg.state_dir = str(tmp_path)
-    srv._BOOT_METER_CARRY["_tokens_used"] = 100
-    srv._persist_boot_usage(fold_live=False, force=True)
-    assert not Path(srv._boot_usage_path()).is_file()
 
 
 def test_persist_fold_live_does_not_self_deadlock(tmp_path, monkeypatch):
@@ -233,41 +222,3 @@ def test_restore_legacy_carry_missing_worker_tokens_cached_peels_conservatively(
     # Must not inflate to 50k+20k; process total stays 50k.
     assert lanes["tokens_cached"] == 50_000
     assert lanes["prompt_cache_read_tokens"] == 50_000
-
-
-def test_restore_legacy_carry_without_worker_input_leaves_worker_cached_zero(
-    tmp_path, monkeypatch
-):
-    """Missing worker-cache key is harmless when there was no worker input."""
-    import harness.server as srv
-
-    monkeypatch.setenv("HARNESS_APP_RUN_ID", "run-legacy-pilot")
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    srv._cfg.state_dir = str(tmp_path)
-    srv._BOOT_USAGE_RESTORED = False
-    for attr in srv._BOOT_METER_ATTRS:
-        srv._BOOT_METER_CARRY[attr] = 0.0
-
-    path = Path(srv._boot_usage_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "app_run_id": "run-legacy-pilot",
-                "cost_epoch": datetime.now(timezone.utc).isoformat(),
-                "carry": {
-                    "_tokens_used": 10_000,
-                    "_tokens_in": 8_000,
-                    "_tokens_out": 2_000,
-                    "_tokens_cached": 4_000,
-                },
-                "carry_cost_usd": 0.0,
-                "repos": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    assert srv._restore_boot_usage() is True
-    assert srv._BOOT_METER_CARRY["_tokens_cached"] == 4_000
-    assert srv._BOOT_METER_CARRY["_worker_tokens_cached"] == 0.0

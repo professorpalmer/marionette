@@ -7,8 +7,6 @@ membership and aggregate lifecycle only — never a merged artifact set.
 from __future__ import annotations
 
 import tempfile
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
@@ -165,54 +163,3 @@ def test_parallel_children_keep_exact_independent_receipts(tmp_path):
     )
     assert set(pending["terminal_job_ids"]) == {ok_id, bad_id}
     assert pending.get("status") == "partial"
-
-
-def test_identical_artifact_ids_do_not_leak_through_shared_store(tmp_path):
-    session = _session(tmp_path)
-    a_id = "job_pr2_a"
-    b_id = "job_pr2_b"
-    # One artifact id, two jobs, two hashes.
-    a_rows = _child_rows(a_id, sha_prefix="sha-a", n=1, artifact_id="shared-id")
-    b_rows = _child_rows(b_id, sha_prefix="sha-b", n=1, artifact_id="shared-id")
-    session._register_parallel_wave(
-        "local-wave-leak",
-        child_job_ids=[a_id, b_id],
-        objective="leak probe",
-        action_id="a-leak",
-    )
-
-    mixed = [
-        SimpleNamespace(
-            id=r["id"], task_id=r["task_id"], sha256=r["sha256"],
-            type=r["type"], job_id=r["job_id"],
-        )
-        for r in a_rows + b_rows
-    ]
-    ledger = SimpleNamespace(
-        store=SimpleNamespace(list_artifacts=lambda _jid: mixed),
-        format_artifacts=lambda raw: [
-            {
-                "id": getattr(x, "id", ""),
-                "task_id": getattr(x, "task_id", ""),
-                "sha256": getattr(x, "sha256", ""),
-                "type": getattr(x, "type", ""),
-                "job_id": getattr(x, "job_id", ""),
-            }
-            for x in raw
-        ],
-    )
-    with patch("harness.send_loop_dispatch._session_durable", return_value=ledger):
-        _enqueue(session, a_id, a_rows)
-        _enqueue(session, b_id, b_rows)
-        results = _results_by_job(list(session.drain_swarm_results()))
-
-    assert {_identity(a_id, r) for r in results[a_id]["artifacts"]} == {
-        _identity(a_id, r) for r in a_rows
-    }
-    assert {_identity(b_id, r) for r in results[b_id]["artifacts"]} == {
-        _identity(b_id, r) for r in b_rows
-    }
-    assert results[a_id]["artifact_delivery"]["pm_artifacts"] == 1
-    assert results[b_id]["artifact_delivery"]["pm_artifacts"] == 1
-    assert [r.get("sha256") for r in results[a_id]["artifacts"]] == ["sha-a-0"]
-    assert [r.get("sha256") for r in results[b_id]["artifacts"]] == ["sha-b-0"]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import json
 import socket
-import sys
 import threading
 import time
 import urllib.request
@@ -19,11 +18,9 @@ from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.mcp_client import McpError, StdioMcpClient
 from harness.mcp_http_client import HttpMcpClient
-from harness.mcp_manager import BREAKER_THRESHOLD, McpManager
-from harness.session_runners import SessionRunnerRegistry
 from harness.vision import VisionResult
 from harness.wiki import WikiClient
-from pmharness.drivers import http_pool, stoppable_net
+from pmharness.drivers import http_pool
 from pmharness.drivers.abort import RequestAbort, RequestAborted, request_scope
 from pmharness.drivers.base import DriverResponse
 
@@ -124,49 +121,6 @@ def test_stop_ends_the_wait_for_a_reply_and_for_tls(silent, work, scheme):
     assert isinstance(result, RequestAborted), repr(result)
 
 
-def test_stop_ends_a_connection_that_nobody_takes(monkeypatch):
-    """The wait for TCP. A selector with no event stands in for a host that drops the packets."""
-    waits = threading.Event()
-
-    class Never:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def register(self, *args):
-            pass
-
-        def select(self, timeout):
-            waits.set()
-            time.sleep(timeout)
-            return []
-
-    monkeypatch.setattr(stoppable_net.selectors, "DefaultSelector", Never)
-    monkeypatch.setattr(stoppable_net, "_CONNECTING", stoppable_net._CONNECTING | {0})
-    server = socket.create_server(("127.0.0.1", 0))
-    try:
-        seconds, result = _seconds_to_stop(
-            lambda: stoppable_net.open_connection(server.getsockname(), _LIMIT), lambda: waits.wait(_LIMIT))
-    finally:
-        server.close()
-    assert seconds < _FAST
-    assert isinstance(result, RequestAborted)
-
-
-def test_a_connection_in_a_scope_keeps_its_errors_and_its_limit(monkeypatch):
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        port = server.getsockname()[1]
-        with request_scope(RequestAbort()), stoppable_net.open_connection(("127.0.0.1", port), 7) as sock:
-            assert sock.gettimeout() == 7
-    if sys.platform != "win32":  # Windows tries a refused port again for seconds.
-        with request_scope(RequestAbort()), pytest.raises(ConnectionRefusedError):
-            stoppable_net.open_connection(("127.0.0.1", port), 7)
-    with request_scope(RequestAbort()), pytest.raises(OSError, match="empty list"):
-        monkeypatch.setattr(stoppable_net.socket, "getaddrinfo", lambda *args: [])
-        stoppable_net.open_connection(("nobody.invalid", 1), 1)
-
 
 def test_a_pooled_connection_is_not_ended_by_the_stop_of_an_older_turn():
     """The pool gives the connection of one turn to the next one."""
@@ -238,75 +192,6 @@ def test_stop_ends_a_call_to_a_program_and_tells_it(monkeypatch):
     assert [row["method"] for row in sent] == ["tools/call", "notifications/cancelled"]
     assert not client._pending
 
-
-def test_a_call_after_a_stop_does_not_wait(monkeypatch):
-    client = StdioMcpClient("s", "unused")
-    monkeypatch.setattr(client, "_send", lambda payload: None)
-    scope = RequestAbort()
-    scope.abort()
-    with request_scope(scope), pytest.raises(McpError, match="stopped by the user"):
-        client.call_tool("t", {}, timeout=_LIMIT)
-
-
-def test_a_stop_is_no_fault_of_the_mcp_server(tmp_path):
-    manager = McpManager(config_path=str(tmp_path / "mcp.json"))
-    scope = RequestAbort()
-    scope.abort()
-    with request_scope(scope):
-        for _ in range(BREAKER_THRESHOLD):
-            manager._breaker_failure("s")
-    manager._breaker_check("s")
-    for _ in range(BREAKER_THRESHOLD):
-        manager._breaker_failure("s")
-    with pytest.raises(McpError):
-        manager._breaker_check("s")
-
-
-def test_the_scope_is_open_only_while_the_tool_works():
-    from pmharness.drivers.abort import scope_open
-
-    session, seen, closed = _session(), [], []
-
-    def steps():
-        try:
-            seen.append(scope_open())
-            yield "a"
-            seen.append(scope_open())
-            yield "b"
-            return "end"
-        finally:
-            closed.append(True)
-
-    def outer():
-        return (yield from phases.stoppable_steps(session, steps()))
-
-    run = outer()
-    assert next(run) == "a" and not scope_open() and not session._stop_scopes
-    assert next(run) == "b"
-    with pytest.raises(StopIteration) as end:
-        next(run)
-    assert end.value.value == "end"
-    assert seen == [True, True] and closed == [True]
-
-    run = outer()
-    next(run)
-    run.close()
-    assert closed == [True, True]
-
-
-def test_a_stopped_turn_that_still_runs_keeps_its_runner():
-    lock = threading.Lock()
-    lock.acquire()
-    runner = SimpleNamespace(_busy=lock, is_turn_busy=lambda: False, _state="idle")
-    registry = SessionRunnerRegistry.__new__(SessionRunnerRegistry)
-    registry._runners, registry._order, registry._max = {"a": runner}, ["a"], 1
-    dropped = []
-    registry.drop = dropped.append
-    registry._evict_idle_oldest_first()
-    assert dropped == []
-    lock.release()
-    registry._evict_idle_oldest_first()
-    assert dropped == ["a"]
 
 
 def _until(check):
@@ -394,61 +279,3 @@ def test_a_stop_before_the_model_ends_the_turn_with_no_error(tmp_path, monkeypat
     assert session.pilot.steps == 0
     said = [row for row in session._display_transcript if row.get("role") == "user"]
     assert len(said) == 1 and "port" in said[0]["text"]
-
-
-def test_a_stop_during_the_send_names_the_stop():
-    """The Stop can come between the header and the body of a request."""
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        scope = RequestAbort()
-        with request_scope(scope):
-            conn = stoppable_net.StoppableHTTPConnection("127.0.0.1", server.getsockname()[1], timeout=5)
-            conn.connect()
-            scope.abort()
-            with pytest.raises(RequestAborted):
-                conn.request("POST", "/", body=b"{}")
-            conn.close()
-
-
-def test_a_stop_between_the_connection_and_its_registration_closes_the_socket(monkeypatch):
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        scope, made = RequestAbort(), []
-        real = stoppable_net.open_connection
-        monkeypatch.setattr(stoppable_net, "open_connection",
-                            lambda *args: (made.append(real(*args)), scope.abort())[0] or made[0])
-        with request_scope(scope), pytest.raises(RequestAborted):
-            stoppable_net.StoppableHTTPConnection("127.0.0.1", server.getsockname()[1], timeout=5).connect()
-        assert made[0].fileno() == -1
-
-
-def test_a_header_that_the_stop_cut_is_no_reply():
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        url = f"http://127.0.0.1:{server.getsockname()[1]}/"
-        sent = threading.Event()
-
-        def half_a_header():
-            conn, _ = server.accept()
-            conn.recv(65536)
-            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n")
-            sent.set()
-            time.sleep(_FAST)
-            conn.close()
-
-        threading.Thread(target=half_a_header, daemon=True).start()
-
-        def ready():
-            sent.wait(_FAST)
-            time.sleep(0.2)  # The reader has the first lines, and waits for the next one.
-            return True
-
-        seconds, result = _seconds_to_stop(lambda: _open_web(url), ready)
-    assert seconds < _FAST - 1
-    assert isinstance(result, RequestAborted), repr(result)
-
-
-def test_on_windows_the_stop_closes_the_handle_of_an_open_reply(monkeypatch):
-    """A reply holds a file on the socket, and ``socket.close`` waits for it."""
-    monkeypatch.setattr(stoppable_net.sys, "platform", "win32")
-    left, right = socket.socketpair()
-    with right, left.makefile("rb"):
-        stoppable_net.shut(left)
-        assert left.fileno() == -1

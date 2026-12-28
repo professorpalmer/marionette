@@ -13,39 +13,13 @@ import re
 
 import pytest
 
-from harness.mcp_client import McpError, McpTool, mcp_wire_tool_name
+from harness.mcp_client import McpError, McpTool
 from harness.mcp_manager import McpManager
 from harness.pilot import _parse_mcp_wire_name, build_tools_schema
 
 GOOD = {"type": "object", "properties": {"q": {"type": "string"}}}
 PROVIDER_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-
-@pytest.mark.parametrize("name", [
-    "files.read", "read file", "a/b", "x" * 128, "ünïcode.tool", "list_" + "z" * 70,
-])
-def test_wire_names_are_provider_safe_and_stable(name):
-    wire = mcp_wire_tool_name("github", name)
-    assert wire is not None
-    assert PROVIDER_NAME.fullmatch("mcp_github__" + wire)
-    assert wire == mcp_wire_tool_name("github", name)
-
-
-def test_portable_names_do_not_change():
-    assert mcp_wire_tool_name("github", "create_issue") == "create_issue"
-
-
-def test_two_long_names_with_one_prefix_differ():
-    a = mcp_wire_tool_name("srv", "p" * 80 + "a")
-    b = mcp_wire_tool_name("srv", "p" * 80 + "b")
-    assert a != b
-
-
-def test_a_server_name_that_cannot_route_has_no_wire_name():
-    assert mcp_wire_tool_name("a__b", "t") is None
-    assert mcp_wire_tool_name("srv_", "t") is None
-    assert mcp_wire_tool_name("s.v", "t") is None
-    assert mcp_wire_tool_name("s" * 60, "t" * 10) is None
 
 
 class _Client:

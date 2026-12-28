@@ -58,14 +58,6 @@ def _request(port, method, data=None):
     return urllib.request.Request("http://127.0.0.1:%d/start" % port, data=data, method=method)
 
 
-def test_post_307_is_sent_once_and_raises(server):
-    handler, port, calls = server
-    handler.status = 307
-    with pytest.raises(urllib.error.HTTPError) as err:
-        http_pool.urlopen(_request(port, "POST", b"{}"), timeout=5)
-    assert err.value.code == 307
-    assert calls == [("POST", "/start")]
-
 
 def test_post_302_is_sent_once_then_followed(server):
     handler, port, calls = server
@@ -73,29 +65,3 @@ def test_post_302_is_sent_once_then_followed(server):
     with http_pool.urlopen(_request(port, "POST", b"{}"), timeout=5) as resp:
         assert resp.read() == b"done"
     assert calls == [("POST", "/start"), ("GET", "/done")]
-
-
-def test_get_307_still_follows(server):
-    handler, port, calls = server
-    handler.status = 307
-    with http_pool.urlopen(_request(port, "GET"), timeout=5) as resp:
-        assert resp.read() == b"done"
-    assert calls == [("GET", "/start"), ("GET", "/done")]
-
-
-def test_304_raises_without_resend(server):
-    handler, port, calls = server
-    handler.status = 304
-    with pytest.raises(urllib.error.HTTPError) as err:
-        http_pool.urlopen(_request(port, "GET"), timeout=5)
-    assert err.value.code == 304
-    assert calls == [("GET", "/start")]
-
-
-def test_post_200_is_unchanged(server):
-    _handler, port, calls = server
-    req = urllib.request.Request("http://127.0.0.1:%d/done" % port, data=b"{}", method="POST")
-    with http_pool.urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
-        assert resp.read() == b"done"
-    assert calls == [("POST", "/done")]

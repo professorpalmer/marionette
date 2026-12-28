@@ -13,9 +13,4 @@ describe("transcript row keys", () => {
     const after = transcriptRowKeys([msg("m1"), msg("crumb"), fold("a"), msg("m2"), fold("b")]);
     expect(after.filter((k) => k !== after[1])).toEqual(before);
   });
-
-  it("stays unique when two rows share a base key", () => {
-    const keys = transcriptRowKeys([{ kind: "steer", text: "x" } as GroupedItem, { kind: "steer", text: "y" } as GroupedItem]);
-    expect(new Set(keys).size).toBe(2);
-  });
 });

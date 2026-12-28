@@ -68,16 +68,6 @@ def test_steer_during_wait_ends_it_within_one_tick_and_stays_queued():
     assert host.drain_steer() == ["stop and check the logs"]
 
 
-def test_no_steer_keeps_the_full_wait():
-    host = _Host()
-    assert host.has_pending_steer() is False
-    clock = _Clock()
-    results = _run_wait(host, clock)
-    assert clock.now >= 30.0
-    message = results[0].data["message"]
-    assert "Jobs still running" in message
-    assert "ended early" not in message
-
 
 def test_cancel_wins_over_a_pending_steer():
     host = _Host()

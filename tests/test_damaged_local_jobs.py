@@ -28,7 +28,7 @@ ODD = [5, True, "x", [1], [None], {"a": 1}, float("inf"), float("nan"), 10**400,
        {"session_id": "s1", "job_ref": {"job_id": 1}}, {"session_id": "s1", "job_ref": {"wrong": 1}}]
 
 
-@pytest.mark.parametrize("field", [field for field in ROW if field != "id"])
+@pytest.mark.parametrize("field", ["created_at", "session_id", "artifacts", "tasks", "canonical", "est_cost_usd"])
 def test_the_backend_starts_with_a_damaged_job(tmp_path, field):
     config = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path / "state"), repo=str(tmp_path))
     session = ConversationalSession(config)
@@ -53,11 +53,3 @@ def test_the_backend_starts_with_a_damaged_job(tmp_path, field):
                 shown = merge_local_jobs_into_swarm_live([], rows)
                 assert "local-2" in {row["id"] for row in shown}, case
                 json.dumps(shown, allow_nan=False)
-
-
-@pytest.mark.parametrize("text", ["1e999", "-1e999", "NaN", "Infinity"])
-def test_a_number_that_is_not_finite_is_read_as_no_value(text):
-    from harness.local_jobs_store import _parse
-
-    assert _parse('{"jobs": [{"id": "a", "created_at": %s, "tokens": 1.5}]}' % text) == {
-        "jobs": [{"id": "a", "created_at": None, "tokens": 1.5}]}

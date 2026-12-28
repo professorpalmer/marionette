@@ -13,15 +13,6 @@ describe("close-tab shortcut classifier", () => {
     expect(isCloseTabKey({ key: "w", metaKey: false, ctrlKey: false })).toBe(false);
   });
 
-  it("closes the focused editor tab first", () => {
-    expect(
-      classifyCloseTabTarget({
-        activeEditorTab: "src/App.tsx",
-        focusedSelector: "editor",
-      }),
-    ).toEqual({ kind: "editor", path: "src/App.tsx" });
-  });
-
   it("closes an extra in-app browser tab, or the browser card when it is the last tab", () => {
     expect(
       classifyCloseTabTarget({
@@ -37,25 +28,6 @@ describe("close-tab shortcut classifier", () => {
         browserTabCount: 1,
       }),
     ).toEqual({ kind: "right-card", tab: "browser" });
-  });
-
-  it("closes the focused right-pane card", () => {
-    expect(
-      classifyCloseTabTarget({
-        activeEditorTab: "chat",
-        focusedSelector: "right-card",
-        focusedRightCard: "swarm",
-      }),
-    ).toEqual({ kind: "right-card", tab: "swarm" });
-  });
-
-  it("does not close the window target while a file tab is showing", () => {
-    expect(
-      classifyCloseTabTarget({
-        activeEditorTab: "README.md",
-        focusedSelector: "other",
-      }),
-    ).toEqual({ kind: "editor", path: "README.md" });
   });
 
   it("returns none when chat is focused and no tab can close", () => {

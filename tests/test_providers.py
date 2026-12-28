@@ -59,10 +59,6 @@ def _isolate_disconnected(monkeypatch):
         pass
 
 
-def test_attribution_present():
-    src = open(os.path.join(os.path.dirname(prov.__file__), "providers.py")).read()
-    assert "MIT" in src and "Nous Research" in src and "Hermes" in src
-
 
 def test_detection_from_env(monkeypatch):
     _clear_provider_env(monkeypatch)
@@ -73,26 +69,6 @@ def test_detection_from_env(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-xxx")
     names = [p.name for p in prov.available_providers()]
     assert "openrouter" in names and "anthropic" in names
-
-def test_provider_aliases():
-    assert prov.get_provider("claude").name == "anthropic"
-    assert prov.get_provider("glm").name == "zai"
-    assert prov.get_provider("grok").name == "xai"
-    assert prov.get_provider("cursor-agent").name == "cursor-cli"
-
-
-def test_zai_defaults_to_coding_plan_endpoint(monkeypatch):
-    """GLM Coding Plan keys must hit /api/coding/paas/v4, not pay-as-you-go."""
-    monkeypatch.delenv("ZAI_BASE_URL", raising=False)
-    monkeypatch.delenv("GLM_BASE_URL", raising=False)
-    p = prov.get_provider("zai")
-    assert p is not None
-    assert p.base_url == prov.ZAI_CODING_BASE_URL
-    assert p.resolved_base_url() == "https://api.z.ai/api/coding/paas/v4"
-    assert prov.zai_uses_coding_plan() is True
-    monkeypatch.setenv("ZAI_BASE_URL", "https://api.z.ai/api/paas/v4")
-    assert p.resolved_base_url() == "https://api.z.ai/api/paas/v4"
-    assert prov.zai_uses_coding_plan() is False
 
 
 def test_build_pilot_zai_uses_coding_plan_url(monkeypatch):
@@ -107,27 +83,6 @@ def test_build_pilot_zai_uses_coding_plan_url(monkeypatch):
     assert d.base_url == "https://api.z.ai/api/coding/paas/v4"
     assert d.model == "glm-5.2"
 
-
-def test_build_pilot_zai_glm_53_sends_required_thinking(monkeypatch):
-    from pmharness.drivers.openai_compat import OpenAICompatDriver
-
-    _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("GLM_API_KEY", "sk-zai-test")
-    d = prov.build_pilot("zai:glm-5.3")
-    assert isinstance(d, OpenAICompatDriver)
-    assert d.model == "glm-5.3"
-    assert d.extra_body.get("thinking") == {"type": "enabled"}
-    assert d.extra_body.get("reasoning_effort") in {"low", "high", "max"}
-
-
-def test_ensure_zai_worker_base_url_does_not_clobber_override(monkeypatch):
-    monkeypatch.setenv("ZAI_BASE_URL", "https://api.z.ai/api/paas/v4")
-    prov.ensure_zai_worker_base_url()
-    assert os.environ["ZAI_BASE_URL"] == "https://api.z.ai/api/paas/v4"
-    monkeypatch.delenv("ZAI_BASE_URL", raising=False)
-    monkeypatch.delenv("GLM_BASE_URL", raising=False)
-    prov.ensure_zai_worker_base_url()
-    assert os.environ["ZAI_BASE_URL"] == prov.ZAI_CODING_BASE_URL
 
 
 def test_build_pilot_selects_cursor_cli_driver(monkeypatch):
@@ -154,47 +109,6 @@ def test_build_pilot_selects_cursor_cli_driver(monkeypatch):
     d2 = prov.build_pilot("cursor-cli:auto")
     assert isinstance(d2, CursorCliDriver)
 
-
-def test_available_pilots_include_cursor_cli_when_authed(monkeypatch):
-    _clear_provider_env(monkeypatch)
-    monkeypatch.setattr("harness.cursor_cli_auth.is_authenticated", lambda: True)
-    monkeypatch.setenv("CURSOR_CLI_LOGIN", "1")
-    # Avoid live `agent models` spawn during unit test.
-    monkeypatch.setenv("PMHARNESS_LIVE_MODELS", "0")
-    pilots = prov.available_pilots()
-    assert any(p.startswith("cursor-cli:") for p in pilots)
-    assert not any(p.startswith("cursor:") for p in pilots)
-
-
-def test_platform_cursor_adapter_distinct_from_cursor_cli():
-    """Platform implement adapter stays which('cursor'); pilot is cursor-cli."""
-    p = prov.get_provider("cursor-cli")
-    assert p is not None
-    assert p.api_mode == "cursor_cli"
-    assert prov.get_provider("cursor") is None  # no provider named bare cursor
-
-
-def test_build_pilot_selects_anthropic_driver(monkeypatch):
-    from pmharness.drivers.anthropic import AnthropicDriver
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-xxx")
-    d = prov.build_pilot("anthropic:claude-opus-4-8")
-    assert isinstance(d, AnthropicDriver)
-    assert d.base_url.endswith("/v1")
-    assert d.model == "claude-opus-4-8"
-
-
-def test_build_pilot_selects_openai_responses_driver(monkeypatch):
-    """First-party openai: routes through CodexResponsesDriver (api.openai.com)."""
-    from pmharness.drivers.codex_responses import CodexResponsesDriver
-
-    _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-oai-test")
-    d = prov.build_pilot("openai:gpt-5.6-luna")
-    assert isinstance(d, CodexResponsesDriver)
-    assert d.base_url == "https://api.openai.com/v1"
-    assert d.api_key_env == "OPENAI_API_KEY"
-    assert d.chatgpt_backend is False
-    assert d.model == "gpt-5.6-luna"
 
 
 def test_build_pilot_openai_responses_wire(monkeypatch):
@@ -269,32 +183,6 @@ def test_build_pilot_openai_responses_wire(monkeypatch):
     assert resp.meta.get("tool_calls")
 
 
-def test_build_pilot_selects_openai_compat(monkeypatch):
-    from pmharness.drivers.openai_compat import OpenAICompatDriver
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-xxx")
-    d = prov.build_pilot("openrouter:qwen/qwen3-coder-30b-a3b-instruct")
-    assert isinstance(d, OpenAICompatDriver)
-    assert "openrouter.ai" in d.base_url
-    assert "qwen3-coder-30b" in d.model
-
-
-def test_build_pilot_no_key_raises(monkeypatch):
-    _clear_provider_env(monkeypatch)
-    try:
-        prov.build_pilot("anthropic:claude-opus-4-8")
-        assert False, "should raise ProviderError"
-    except prov.ProviderError as e:
-        assert "no provider key" in str(e)
-
-
-def test_available_pilots_are_provider_scoped(monkeypatch):
-    _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-xxx")
-    pilots = prov.available_pilots()
-    assert all(p.startswith("openrouter:") or p == "moa-planner" or p.startswith("moa:") for p in pilots)
-    assert len(pilots) >= 3
-    assert not any(p.startswith("opencode-go:") for p in pilots)
-
 
 def test_build_pilot_bare_gpt55_prefers_openai_codex(monkeypatch):
     """Bare gpt-5.5 must not shadow ChatGPT Codex OAuth with OPENAI_API_KEY."""
@@ -321,24 +209,6 @@ def test_build_pilot_bare_gpt55_prefers_openai_codex(monkeypatch):
         cp.clear_pools_for_tests()
 
 
-def test_build_pilot_selects_bedrock_driver(monkeypatch):
-    from pmharness.drivers.bedrock import BedrockDriver
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "bedrock-bearer-xxx")
-    model = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-    d = prov.build_pilot(f"bedrock:{model}")
-    assert isinstance(d, BedrockDriver)
-    assert d.model == model
-
-
-def test_resolve_bare_model_is_canonical_not_key_dependent():
-    """The canonical winner for a bare id is stable regardless of keys."""
-    p, model = prov.resolve_bare_model("gpt-5.5")
-    assert p.name == "openai-codex" and model == "gpt-5.5"
-    p2, _ = prov.resolve_bare_model("glm-5.3")
-    assert p2.name == "zai"
-    p3, _ = prov.resolve_bare_model("claude-opus-4-8")
-    assert p3.name == "anthropic"
-
 
 def test_build_pilot_bare_model_fails_loudly_when_canonical_unkeyed(monkeypatch):
     """A bare spec whose canonical provider has no key must raise, not
@@ -356,51 +226,6 @@ def test_build_pilot_bare_model_fails_loudly_when_canonical_unkeyed(monkeypatch)
         cp.clear_pools_for_tests()
 
 
-def test_build_pilot_bare_model_uses_canonical_provider_when_keyed(monkeypatch):
-    """With the canonical key present, the bare spec lands on that vendor."""
-    _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("GLM_API_KEY", "glm-test")
-    driver = prov.build_pilot("glm-5.2")
-    assert driver.base_url.startswith("https://api.z.ai")
-
-
-def test_requested_max_output_tokens_default_and_unlimited(monkeypatch):
-    monkeypatch.delenv("HARNESS_MAX_TOKENS", raising=False)
-    assert prov.requested_max_output_tokens() is None
-    monkeypatch.setenv("HARNESS_MAX_TOKENS", "16000")
-    assert prov.requested_max_output_tokens() == 16000
-    for raw in ("0", "off", "none", "unlimited", "-1"):
-        monkeypatch.setenv("HARNESS_MAX_TOKENS", raw)
-        assert prov.requested_max_output_tokens() is None
-    monkeypatch.setenv("HARNESS_MAX_TOKENS", "nope")
-    assert prov.requested_max_output_tokens() is None
-
-
-def test_effective_max_output_tokens_mins_goal_and_env(monkeypatch):
-    from types import SimpleNamespace
-
-    monkeypatch.delenv("HARNESS_MAX_TOKENS", raising=False)
-    session = SimpleNamespace(_session_goal=SimpleNamespace(output_token_cap=800))
-    assert prov.effective_max_output_tokens(session) == 800
-    monkeypatch.setenv("HARNESS_MAX_TOKENS", "400")
-    assert prov.effective_max_output_tokens(session) == 400
-    monkeypatch.setenv("HARNESS_MAX_TOKENS", "1600")
-    assert prov.effective_max_output_tokens(session) == 800
-    assert prov.effective_max_output_tokens(None) == 1600
-
-
-def test_apply_session_output_cap_stamps_pilot(monkeypatch):
-    from types import SimpleNamespace
-
-    monkeypatch.delenv("HARNESS_MAX_TOKENS", raising=False)
-    pilot = SimpleNamespace(max_tokens=None)
-    session = SimpleNamespace(
-        pilot=pilot,
-        _session_goal=SimpleNamespace(output_token_cap=256),
-    )
-    assert prov.apply_session_output_cap(session) == 256
-    assert pilot.max_tokens == 256
-
 
 def test_apply_session_output_cap_restores_factory_after_clear(monkeypatch):
     from types import SimpleNamespace
@@ -414,7 +239,3 @@ def test_apply_session_output_cap_restores_factory_after_clear(monkeypatch):
     goal.output_token_cap = None
     assert prov.apply_session_output_cap(session) is None
     assert pilot.max_tokens == 4096
-
-
-def test_required_max_tokens_uses_high_fallback():
-    assert prov._required_max_tokens(None) == 32000

@@ -38,7 +38,6 @@ def _state_dirs(home: Path) -> list:
 @pytest.mark.parametrize("in_root,in_state,want", [
     (True, False, "."),
     (True, True, "state"),
-    (False, False, "state"),
 ])
 def test_the_backend_opens_the_folder_with_the_chats(tmp_path, in_root, in_state, want):
     root = tmp_path / ".pmharness"

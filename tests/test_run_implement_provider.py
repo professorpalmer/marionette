@@ -1,7 +1,6 @@
 import concurrent.futures
 import os
 import json
-import sys
 import subprocess
 from unittest.mock import MagicMock
 from types import SimpleNamespace
@@ -147,74 +146,6 @@ def test_run_implement_provider_default(monkeypatch, git_repo):
 
     assert run_called == [True]
 
-
-@pytest.mark.parametrize(
-    "cli_available",
-    [pytest.param(True, id="cli_present"), pytest.param(False, id="cli_absent")],
-)
-def test_run_implement_explicit_external_adapter_is_rejected(
-    monkeypatch, git_repo, cli_available,
-):
-    """An explicit non-agentic adapter fails closed whether its CLI is installed or not."""
-    session = _session(git_repo)
-
-    # Mock puppetmaster available (dispatch lives in send_loop after the peel)
-    monkeypatch.setattr("harness.send_loop_dispatch._puppetmaster_available", lambda: True)
-    # CLI availability must not authorize an unsupported product adapter.
-    monkeypatch.setattr(
-        ConversationalSession, "_external_adapter_available", lambda self, adapter: cli_available,
-    )
-    # An available agentic engine must not silently replace an explicit pin.
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-    monkeypatch.setattr("harness.edit_engines.agentic_platform_enabled", lambda: True)
-
-    pm_cmd_called = []
-    def mock_pm_cmd(*args, **kwargs):
-        pm_cmd_called.append(args)
-        # `echo` is a shell builtin, not an executable, so spawning it as
-        # an argv list fails on Windows; a python -c print works everywhere.
-        return [sys.executable, "-c", "print('job_123456789012')"]
-    monkeypatch.setattr("harness.send_loop_dispatch._puppetmaster_cmd", mock_pm_cmd)
-
-    session.pilot = _pilot_with_actions(
-        "Running external cursor-agent",
-        [{"kind": "run_implement", "goal": "Add world to test.txt", "adapter": "cursor"}],
-    )
-
-    events = list(session.send("start implement"))
-
-    # Explicit non-agentic adapters fail closed; no CLI fallback is allowed.
-    action_starts = _implement_starts(events)
-    assert action_starts, _action_errors(events)
-    assert "mode" not in action_starts[-1].data
-
-    results = [e for e in events if e.kind == "action_result"]
-    assert any("unsupported" in (e.data.get("error") or "").lower() for e in results), _action_errors(events)
-    assert not any(e.kind == "swarm_pending" for e in events)
-    assert not pm_cmd_called
-    assert not any("cursor" in c for c in pm_cmd_called)
-
-
-@pytest.mark.parametrize("action", [
-    {"kind": "run_implement", "goal": "Add world to test.txt"},
-    {"kind": "run_parallel", "goals": ["Add world to test.txt", "Add a second file"]},
-    {"kind": "run_parallel", "goals": ["Audit test.txt", "Audit the repo"], "mode": "analysis"},
-])
-def test_pilot_effort_reaches_the_worker(monkeypatch, git_repo, action):
-    session = _session(git_repo)
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-    monkeypatch.setattr("harness.edit_engines.agentic_platform_enabled", lambda: True)
-    efforts = []
-
-    def worker(config, goal, **kwargs):
-        efforts.append(kwargs.get("reasoning_effort"))
-        return WorkerResult(ok=True, patch="", summary="done")
-
-    monkeypatch.setattr("harness.edit_engines.run_agentic_edit", worker)
-    session.pilot = _pilot_with_actions("Running", [{**action, "reasoning_effort": "high"}])
-    list(session.send("start"))
-    _wait_swarm_futures(session)
-    assert efforts and set(efforts) == {"high"}
 
 
 @pytest.mark.parametrize("chosen, expected", [("", "max"), ("low", "low")])

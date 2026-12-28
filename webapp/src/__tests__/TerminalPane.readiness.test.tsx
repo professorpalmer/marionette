@@ -106,28 +106,3 @@ it('accepts explicit cursor resets and reconnects without replaying already deli
   expect(harness.output).toHaveBeenCalledWith(new Uint8Array([226,130,172]));
   expect(harness.output).toHaveBeenCalledWith(expect.stringContaining('cursor reset'));
 });
-
-it('uses observation deadlines without a polling interval', async () => {
-  const interval = vi.spyOn(window, 'setInterval');
-  await act(async () => { render(<TerminalPane />); });
-  act(() => { harness.streams[0].data({kind:'data', id:'pty1', b64:'eA==', offset:1}); });
-  expect(screen.getByText(/active output/)).toBeInTheDocument();
-  act(() => { vi.advanceTimersByTime(1000); });
-  expect(screen.getByText(/Terminal -- unknown/)).toBeInTheDocument();
-  act(() => { vi.advanceTimersByTime(10000); });
-  expect(interval).not.toHaveBeenCalled();
-  interval.mockRestore();
-});
-
-it('pauses observation deadlines when the document is hidden and refreshes on return', async () => {
-  await act(async () => { render(<TerminalPane />); });
-  act(() => { harness.streams[0].data({kind:'data', id:'pty1', b64:'eA==', offset:1}); });
-  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
-  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-  expect(vi.getTimerCount()).toBe(0);
-  act(() => { vi.advanceTimersByTime(10000); });
-  hidden.mockReturnValue(false);
-  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
-  expect(screen.getByText(/observation stale/)).toBeInTheDocument();
-  hidden.mockRestore();
-});

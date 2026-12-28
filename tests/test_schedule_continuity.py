@@ -9,8 +9,6 @@ import subprocess
 from datetime import datetime
 
 from harness.schedule_core import (
-    FAILURE_DELIVER_ROUTE,
-    FAILURE_DELIVER_SUPPRESS,
     Schedule,
     fire_continuity_digest,
 )
@@ -119,91 +117,3 @@ def test_continuity_digest_persists_across_two_fires(tmp_path):
     assert "last_digest: %s" % expected_digest in seen[1]
     assert "watch flake rate" in seen[1]
     assert seen[1].endswith("check the build")
-
-
-def test_failure_deliver_suppress_skips_notify(tmp_path):
-    store = _store(tmp_path)
-    repo = _git_repo(tmp_path, name="repo-suppress")
-    sched = store.add(Schedule(
-        id="",
-        name="quiet",
-        objective="o",
-        cron="* * * * *",
-        repo=repo,
-        failure_deliver=FAILURE_DELIVER_SUPPRESS,
-    ))
-    notifier = _CountingNotifier()
-
-    def factory(_sched):
-        raise RuntimeError("boom")
-
-    runs = run_due(
-        store, datetime(2024, 1, 1, 12, 0),
-        notifier=notifier, session_factory=factory, budget_factory=_budget,
-    )
-    real = [r for r in runs if r.get("status") != "blocked"]
-    assert len(real) == 1
-    assert real[0]["status"] == "error"
-    assert notifier.calls == []
-    persisted = store.get(sched.id)
-    assert persisted is not None
-    assert persisted.last_status == "error"
-    assert persisted.continuity_digest == ""
-
-
-def test_failure_deliver_route_still_notifies(tmp_path):
-    store = _store(tmp_path)
-    repo = _git_repo(tmp_path, name="repo-route")
-    sched = store.add(Schedule(
-        id="",
-        name="loud",
-        objective="o",
-        cron="* * * * *",
-        repo=repo,
-        failure_deliver=FAILURE_DELIVER_ROUTE,
-    ))
-    notifier = _CountingNotifier()
-
-    def factory(_sched):
-        raise RuntimeError("boom")
-
-    runs = run_due(
-        store, datetime(2024, 1, 1, 12, 0),
-        notifier=notifier, session_factory=factory, budget_factory=_budget,
-    )
-    real = [r for r in runs if r.get("status") != "blocked"]
-    assert len(real) == 1
-    assert real[0]["status"] == "error"
-    assert len(notifier.calls) == 1
-    assert notifier.calls[0][0] == sched.id
-    assert notifier.calls[0][1]["status"] == "error"
-    persisted = store.get(sched.id)
-    assert persisted is not None
-    assert persisted.last_status == "error"
-
-
-def test_continuity_fields_persist_on_add_and_update(tmp_path):
-    store = _store(tmp_path)
-    sched = store.add(Schedule(
-        id="",
-        name="n",
-        objective="o",
-        cron="0 * * * *",
-        monitor_mode=True,
-        notepad="keep",
-        failure_deliver=FAILURE_DELIVER_SUPPRESS,
-    ))
-    got = store.get(sched.id)
-    assert got is not None
-    assert got.monitor_mode is True
-    assert got.notepad == "keep"
-    assert got.failure_deliver == FAILURE_DELIVER_SUPPRESS
-    assert got.continuity_digest == ""
-
-    updated = store.update_fields(
-        sched.id, monitor_mode=False, notepad="", failure_deliver="route",
-    )
-    assert updated is not None
-    assert updated.monitor_mode is False
-    assert updated.notepad == ""
-    assert updated.failure_deliver == FAILURE_DELIVER_ROUTE

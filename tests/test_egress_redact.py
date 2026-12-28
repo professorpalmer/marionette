@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 
-import pytest
 
 from harness.egress_redact import (
     REDACTED,

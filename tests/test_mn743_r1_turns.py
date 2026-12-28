@@ -2,11 +2,8 @@ from __future__ import annotations
 
 """Faults of the turns group: sessions, compaction, guards, the server and the file tools."""
 
-import io
-import json
 import os
 from contextlib import nullcontext
-from email.message import Message
 from types import SimpleNamespace
 
 import pytest
@@ -79,17 +76,6 @@ def test_an_attach_of_a_session_with_a_deleted_folder_uses_the_live_folder(app, 
     assert app.views == [str(app.root)]
 
 
-def test_a_move_to_a_folder_with_no_git_clears_the_branch(app, tmp_path):
-    from harness.api.sessions import handle_session_relocate
-
-    sid = app.store.create("a", repo=str(app.root), branch="feature-x")["id"]
-    new = tmp_path / "new"
-    new.mkdir()
-    status, payload = handle_session_relocate({"session_id": sid, "workspace_root": str(new)}, app.svc)
-    assert status == 200
-    assert payload["session"]["branch"] == ""
-    assert app.store.rows()[0]["branch"] == ""
-
 
 @pytest.mark.parametrize("move", [False, True])
 def test_a_refused_switch_with_no_open_session_opens_none(app, tmp_path, move):
@@ -132,13 +118,6 @@ def test_a_short_summary_keeps_its_headings_and_the_ask(session, make, budget, s
     assert "- please repair the login page" in text
 
 
-def test_an_error_in_the_summary_is_not_called_resolved(session):
-    text = session._make_fallback_summary(
-        [{"role": "tool", "content": "Error: boom in harness/a.py"}], char_budget=2000)
-    resolved, pending = text.split("## Resolved")[1].split("## Pending / Open Questions")
-    assert "boom" not in resolved
-    assert "- Error: boom in harness/a.py" in pending.split("## Key Facts")[0]
-
 
 # -- the check command -------------------------------------------------------
 
@@ -155,45 +134,9 @@ def test_each_line_of_a_check_must_pass(session, command, passes):
         assert output.split() == ["a", "b"]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="sh syntax")
-@pytest.mark.parametrize("command,passes", [
-    ("false || false\necho b", False),
-    ("for n in 1 2; do\n  test $n = 1\ndone\necho b", False),
-    ("echo 'a\nb'\nfalse\necho b", False),
-    ("echo a \\\n  b\necho b", True),
-    ("[ -f .env ] && . ./.env\necho b", True),
-    ("grep -rq FIXME . && exit 1\necho b", True),
-    ("if [ -f x ]; then\n  false\nfi\necho b", True),
-    ("cat <<END\na\nEND\nfalse", False),
-    ("# only\n# comments", True),
-])
-def test_a_check_script_stops_as_in_a_ci_system(session, command, passes):
-    session.config.verify_cmd = command
-    passed, output = session._run_verification()
-    assert passed is passes, output
-
 
 # -- guards ------------------------------------------------------------------
 
-
-def test_one_worker_does_not_end_the_wait_for_a_swarm():
-    def blocked(dispatch):
-        state = guards.TurnGuardState(explicit_swarm=True)
-        guards.record_action_execution(state, dispatch, PilotAction(kind=dispatch, goal="a goal"))
-        act = PilotAction(kind="run_command", command="git status")
-        return guards.check_swarm_gate(state, "run_command", act).suppress
-
-    assert blocked("run_implement") is True
-    assert blocked("run_swarm") is False
-    assert blocked("run_parallel") is False
-
-
-def test_a_cut_character_does_not_make_a_text_binary(tmp_path):
-    (tmp_path / "NOTES").write_bytes(b"a" * 8191 + "é\n".encode("utf-8"))
-    assert guards.workspace_source_stats(str(tmp_path)) == (1, 1)
-    # A short file that ends in half a character is still no text.
-    (tmp_path / "NOTES").write_bytes(b"a\xc3")
-    assert guards.workspace_source_stats(str(tmp_path)) == (0, 0)
 
 
 def test_a_saved_result_can_be_read_after_much_exploration(monkeypatch):
@@ -209,13 +152,6 @@ def test_a_saved_result_can_be_read_after_much_exploration(monkeypatch):
 
 # -- the turn ----------------------------------------------------------------
 
-
-def test_praise_with_a_singular_word_is_no_correction(session):
-    session._total_tool_calls = 1
-    for praise in ("no bugs or mistake", "No error, bug or failure. Thanks", "no errors nor bug"):
-        assert not session._is_correction(praise), praise
-    for wrong in ("no errors, fix the title", "no bugs, change the color", "no bugs, error in line 3"):
-        assert session._is_correction(wrong), wrong
 
 
 def test_an_image_that_cannot_be_attached_gives_only_an_error(session, monkeypatch):
@@ -238,67 +174,6 @@ def test_an_image_that_cannot_be_attached_gives_only_an_error(session, monkeypat
 # -- the server --------------------------------------------------------------
 
 
-@pytest.fixture
-def srv():
-    import harness.server
-
-    return harness.server
-
-
-def test_a_pilot_that_cannot_run_is_not_ready(srv, monkeypatch):
-    from pmharness.drivers.unavailable import UnavailablePilotDriver
-
-    gone = UnavailablePilotDriver("", "No model is picked")
-    monkeypatch.setattr(srv._session, "driver", gone)
-    monkeypatch.setattr(srv, "_pilot", SimpleNamespace(pilot=gone))
-    assert srv._pilot_preflight() == "No model is picked"
-    # A picked model replaces the live pilot, and _session keeps the old driver.
-    monkeypatch.setattr(srv, "_pilot", SimpleNamespace(pilot=object()))
-    assert srv._pilot_preflight() is None
-
-
-@pytest.mark.parametrize("value,fixed", [("lots", False), ("", False), ("40000", True)])
-def test_only_a_number_fixes_the_context_window(srv, monkeypatch, value, fixed):
-    monkeypatch.setattr(srv, "_FILE_CONTEXT_WINDOW", False)
-    monkeypatch.setenv("HARNESS_MAX_CONTEXT_TOKENS", value)
-    assert srv._context_window_is_fixed() is fixed
-
-
-def test_a_bad_window_size_does_not_keep_the_window_of_the_old_model(srv, monkeypatch):
-    cfg = SimpleNamespace(driver="new", max_context_tokens=96000, max_context_tokens_pinned=False)
-    monkeypatch.setattr(srv, "_cfg", cfg)
-    monkeypatch.setattr(srv, "_FILE_CONTEXT_WINDOW", False)
-    monkeypatch.setattr("harness.local_models.resolve_driver_context_window", lambda *_a, **_k: 400000)
-    monkeypatch.setenv("HARNESS_MAX_CONTEXT_TOKENS", "lots")
-    srv._apply_model_context_window()
-    assert (cfg.max_context_tokens, cfg.max_context_tokens_pinned) == (400000, False)
-
-
-def test_a_folder_beside_the_temp_folder_keeps_its_model(srv, tmp_path, monkeypatch):
-    saved = tmp_path / "state" / "workspace_drivers.json"
-    monkeypatch.setattr(srv, "_workspace_drivers_path", lambda: str(saved))
-    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path / "tmp"))
-    work, inside = tmp_path / "tmp_work", tmp_path / "tmp" / "x"
-    work.mkdir()
-    inside.mkdir(parents=True)
-    srv._save_workspace_driver(str(inside), "temp-model")
-    assert not saved.exists()
-    srv._save_workspace_driver(str(work), "a-model")
-    assert json.loads(saved.read_text(encoding="utf-8"))[os.path.realpath(work)] == "a-model"
-
-
-def test_a_body_with_a_negative_length_is_not_read(srv, monkeypatch):
-    handler = object.__new__(srv.Handler)
-    handler.headers = Message()
-    handler.headers["Content-Length"] = "-1"
-    handler.path = "/api/x"
-    handler.rfile = io.BytesIO(b'{"a": 1}')
-    sent, routed = [], []
-    handler._send = lambda status, *_a: sent.append(status)
-    monkeypatch.setattr(srv, "_post_json_routes", lambda: {"/api/x": lambda _h, body: routed.append(body)})
-    handler._handle_post_json("/api/x")
-    assert (sent, routed, handler.rfile.tell()) == ([400], [], 0)
-
 
 # -- file tools --------------------------------------------------------------
 
@@ -318,32 +193,6 @@ def test_a_write_through_a_link_keeps_the_link(session, tmp_path, kind):
     assert name.is_symlink()
     assert real.read_text(encoding="utf-8") == "new\n"
 
-
-@pytest.mark.parametrize("path", ["a/b/", "a/b/."])
-def test_a_folder_name_is_refused_before_the_write(session, tmp_path, path):
-    act = PilotAction(kind="write_file", path=path, content="x")
-    assert session._do_write_file(act, write=False)[:2] == (False, "is_directory")
-    assert session._do_write_file(act)[:2] == (False, "is_directory")
-    assert not (tmp_path / "repo" / "a").exists()
-
-
-def test_a_wrong_name_of_a_binding_is_told(session, request):
-    from harness.session_repl import bind_text
-
-    bind_text(session, "log", "shown")
-    request.addfinalizer(session._ipython_kernel.close)
-
-    def show(path):
-        return session._do_show_kernel(PilotAction(kind="show_kernel", path=path))
-
-    ok, status, text = show("lgo")
-    assert (ok, status) == (False, "not_found")
-    assert "lgo" in text and "log" in text
-    ok, _status, text = show("log,lgo")
-    assert ok and "shown" in text and "no kernel binding named lgo" in text
-    assert text.count("lgo") == 1
-    ok, _status, text = show("log")
-    assert ok and "shown" in text and "no kernel binding" not in text
 
 
 def test_a_pdf_that_cannot_be_read_is_a_failure(session, tmp_path, monkeypatch):

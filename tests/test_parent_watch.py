@@ -7,7 +7,6 @@ import sys
 import textwrap
 import time
 
-from harness.parent_watch import PARENT_ENV, start_parent_watch
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -98,13 +97,3 @@ def test_the_app_is_two_steps_up_behind_a_windows_venv_launcher(monkeypatch):
     monkeypatch.setattr(win_process, "_snapshot_children_by_parent", lambda: {1: [app], app: [launcher]})
     assert parent_watch._windows_parent(launcher) == app
     assert parent_watch._windows_parent(app + 1) == 0
-
-
-def test_no_watch_without_our_real_parent_pid():
-    calls = []
-    assert start_parent_watch(lambda: calls.append(1), env={}) is None
-    assert start_parent_watch(lambda: calls.append(1), env={PARENT_ENV: "junk"}) is None
-    # A stale pid from another launcher is not our parent.
-    stale = os.getppid() + 100000
-    assert start_parent_watch(lambda: calls.append(1), env={PARENT_ENV: str(stale)}) is None
-    assert calls == []

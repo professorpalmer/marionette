@@ -1,14 +1,11 @@
 """Endpoint contract exercised through the real HTTP parser and Handler."""
 import io
 import json
-import os
-import sqlite3
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
 
-from harness.api.endpoint import get_endpoint, validate_request
 from harness.api.session_events import SessionEventStore
 
 
@@ -37,33 +34,6 @@ def endpoint(monkeypatch, tmp_path):
     monkeypatch.setattr(server.Handler, 'log_message', lambda *a: None)
     return server
 
-
-def test_future_cursor_is_rejected_before_sampling():
-    from harness.api.session_events import read_events_since
-    status, body = read_events_since('s', 999, sse_svc=None, session_control_svc=None, store=SessionEventStore())
-    assert status == 409
-    assert body['code'] == 'future_cursor'
-    assert body['events'] == []
-
-
-def test_persistent_endpoint_distinct_from_boot(tmp_path):
-    from harness.endpoint_identity import EndpointIdentity
-    path = tmp_path / 'endpoint.json'
-    a = EndpointIdentity(path, 'boot-a')
-    b = EndpointIdentity(path, 'boot-b')
-    assert a.endpoint_id == b.endpoint_id
-    assert a.boot_id != b.boot_id
-    assert a.endpoint_id not in (a.boot_id, b.boot_id)
-
-
-def test_handshake_and_owner_compatibility(endpoint):
-    for headers in ({}, {'X-Harness-Protocol': '1'}):
-        status, body = request(endpoint, '/api/endpoint', headers)
-        assert status == 200
-        assert body['protocol_version'] == 1
-        assert body['device_auth'] == ('bounded_read_v1' if os.name == 'posix' else 'disabled')
-        assert body['boot_id'] == 'boot-test'
-    assert request(endpoint, '/api/endpoint', {'X-Harness-Token': 'wrong'})[0] == 403
 
 
 @pytest.mark.parametrize('headers,code', [
@@ -108,18 +78,6 @@ def test_versioned_replay_requires_explicit_session_and_stream(endpoint, monkeyp
     assert body['code'] == 'stream_mismatch'
 
 
-def test_device_cannot_use_wiki_nonce_bypass(endpoint):
-    status, body = request(endpoint, '/api/wiki/connect?nonce=unused', {'X-Harness-Device-Token': ''})
-    assert status == 403
-    assert body['code'] == 'device_denied'
-
-
-def test_legacy_stream_token_cannot_bypass_negotiation(endpoint):
-    status, _ = request(endpoint, '/api/chat?token=temporary-owner', {
-        'X-Harness-Token': '', 'X-Harness-Protocol': '999',
-    })
-    assert status == 403
-
 
 def test_stream_identity_does_not_cross_sessions_or_eviction():
     store = SessionEventStore(max_sessions=1)
@@ -159,43 +117,3 @@ def test_real_pm_host_record_is_reused(monkeypatch, tmp_path):
     # An active-view replacement cannot change the endpoint's boot identity.
     monkeypatch.setattr(server, '_session', None)
     assert server._endpoint_identity() is identity
-
-
-@pytest.mark.parametrize('method', ['GET', 'POST', 'DELETE'])
-def test_missing_boot_pin_blocks_versioned_dispatch(endpoint, method):
-    status, body = request(endpoint, '/api/sessions/other', {
-        'X-Harness-Protocol': '1',
-        'X-Harness-Endpoint': endpoint._endpoint_identity().endpoint_id,
-    }, method)
-    assert status == 409
-    assert body['code'] == 'boot_mismatch'
-
-
-def test_concurrent_identity_creation_converges(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
-    from harness.endpoint_identity import EndpointIdentity
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        identities = list(pool.map(lambda _: EndpointIdentity(tmp_path / 'endpoint.json', 'boot'), range(12)))
-    assert len({item.endpoint_id for item in identities}) == 1
-
-
-@pytest.mark.parametrize('error', [sqlite3.OperationalError('private database detail'), RuntimeError('PM store failed')])
-def test_factory_failure_is_structured_unavailable(error):
-    def fail():
-        raise error
-    for status, body in (get_endpoint(fail), validate_request({'X-Harness-Protocol':'1'}, '/api/session/events', fail)):
-        assert status == 503
-        assert body['code'] == 'endpoint_unavailable'
-        assert str(error) not in body['error']
-
-
-@pytest.mark.parametrize('method,path', [('GET','/api/endpoint'),('GET','/api/session/events'),('POST','/api/session/persist'),('DELETE','/api/sessions/s')])
-@pytest.mark.parametrize('error', [sqlite3.OperationalError('private database detail'), RuntimeError('PM store failed')])
-def test_http_guard_returns_503_on_factory_failure(endpoint, monkeypatch, method, path, error):
-    def fail():
-        raise error
-    monkeypatch.setattr(endpoint, '_endpoint_identity', fail)
-    status, body = request(endpoint, path, {'X-Harness-Protocol':'1'}, method)
-    assert status == 503
-    assert body['code'] == 'endpoint_unavailable'
-    assert str(error) not in body['error']

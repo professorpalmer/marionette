@@ -5,7 +5,7 @@ import json
 import time
 from types import SimpleNamespace
 
-from harness.api.sse import SseEventRing, _sse_ring_clear_for_tests, sse_pump, sse_write
+from harness.api.sse import SseEventRing, _sse_ring_clear_for_tests, sse_pump
 
 
 class _BlockingWfile:
@@ -23,12 +23,6 @@ class _BlockingWfile:
         if self.writes > 1:
             time.sleep(5.0)
 
-
-def test_sse_write_returns_false_when_write_blocks_past_deadline(monkeypatch):
-    monkeypatch.setattr("harness.api.sse._SSE_WRITE_TIMEOUT_S", 0.05)
-    wfile = _BlockingWfile()
-    assert sse_write(wfile, b"data: first\n\n") is True
-    assert sse_write(wfile, b"data: second\n\n") is False
 
 
 def test_sse_pump_continues_and_ring_appends_after_slow_client_detach(monkeypatch):

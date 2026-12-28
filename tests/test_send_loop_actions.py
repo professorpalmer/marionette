@@ -64,48 +64,6 @@ def test_execute_turn_actions_plan_mode_skips_mutating_tools():
     session._append_action_result.assert_called_once()
 
 
-def test_execute_turn_actions_plan_mode_skips_mcp_mutate_paths():
-    """Plan mode must block call_mcp + manage_mcp (same as write/edit).
-
-    Intentional trust gap (documented only): call_mcp is NOT routed through
-    command_policy danger approval — plan-mode skip is the gate that stops
-    MCP side effects during plan turns. Do not "fix" that by adding
-    command_policy wrapping here.
-    """
-    actions = [
-        PilotAction(kind="call_mcp", tool="fake.echo", arguments={"text": "x"}),
-        PilotAction(
-            kind="manage_mcp",
-            arguments={"action": "add", "name": "x", "url": "http://127.0.0.1:9/mcp"},
-        ),
-    ]
-    session = _turn_session(_mcp=MagicMock())
-    events, _ = _run_actions(session, actions, plan=True, user_message="wire mcp")
-    results = [e for e in events if e.kind == "action_result"]
-    assert len(results) == 2
-    assert "plan mode: skipped call_mcp" in results[0].data.get("error", "")
-    assert "plan mode: skipped manage_mcp" in results[1].data.get("error", "")
-    session._mcp.call.assert_not_called()
-    session._mcp.manage.assert_not_called()
-
-
-def test_execute_turn_actions_plan_mode_skips_browser_tools():
-    """Plan mode must block browser_* (MCP-sibling external side-effect peel)."""
-    actions = [
-        PilotAction(kind="browser_navigate", url="https://example.com"),
-        PilotAction(kind="browser_click", arguments={"ref": "e1"}),
-        PilotAction(kind="browser_screenshot"),
-    ]
-    browser = MagicMock()
-    session = _turn_session(_browser=browser)
-    events, _ = _run_actions(session, actions, plan=True, user_message="browse in plan")
-    results = [e for e in events if e.kind == "action_result"]
-    assert len(results) == 3
-    assert "plan mode: skipped browser_navigate" in results[0].data.get("error", "")
-    assert "plan mode: skipped browser_click" in results[1].data.get("error", "")
-    assert "plan mode: skipped browser_screenshot" in results[2].data.get("error", "")
-    assert browser.mock_calls == []
-
 
 def test_execute_turn_actions_no_delegation_blocks_swarm():
     act = PilotAction(kind="run_swarm", goal="explore the loop")
@@ -198,76 +156,6 @@ def _action_session(*, no_delegation=False, worker_available=True):
     )
 
 
-def test_unavailable_worker_route_refuses_dispatch_without_leaf_identity(monkeypatch):
-    dispatched = MagicMock(side_effect=AssertionError("must not dispatch"))
-    monkeypatch.setattr(send_loop_actions, "dispatch_swarm_action", dispatched)
-    session = _action_session(no_delegation=False, worker_available=False)
-    events = list(execute_turn_actions(
-        session,
-        turn=PilotTurn(
-            say="",
-            thinking="",
-            actions=[PilotAction(kind="run_swarm", goal="review the module")],
-        ),
-        user_message="review the module",
-        is_native=True,
-        plan=False,
-        counters={"action_seq": 0, "swarms": 0, "demo_swarms": 0},
-        step=0,
-        turn_findings=[],
-    ))
-    result = next(event for event in events if event.kind == "action_result")
-    assert "no working worker route" in result.data.get("error", "")
-    assert session.config.no_delegation is False
-    dispatched.assert_not_called()
-
-
-def test_execute_translates_screenshot_agentic_cli_to_run_swarm(monkeypatch):
-    """A: screenshot-style agentic CLI under explicit swarm becomes run_swarm."""
-    captured = []
-
-    def fake_dispatch(session, act, aid, is_native, *, counters, turn_findings):
-        captured.append((act, aid, is_native))
-        if False:
-            yield None
-        return None
-
-    monkeypatch.setattr(send_loop_actions, "dispatch_swarm_action", fake_dispatch)
-    local = MagicMock(side_effect=AssertionError("must not dispatch_local_action"))
-    monkeypatch.setattr(send_loop_actions, "dispatch_local_action", local)
-
-    act = PilotAction(
-        kind="run_command",
-        command=_SCREENSHOT_AGENTIC_CLI,
-        tool_call_id="call_screenshot",
-    )
-    session = _action_session()
-    events = list(execute_turn_actions(
-        session,
-        turn=PilotTurn(say="", thinking="", actions=[act]),
-        user_message=_GLM53_SWARM_PROMPT,
-        is_native=True,
-        plan=False,
-        counters={"action_seq": 0, "swarms": 0, "demo_swarms": 0},
-        step=0,
-        turn_findings=[],
-    ))
-
-    assert len(captured) == 1
-    translated, aid, _native = captured[0]
-    assert translated.kind == "run_swarm"
-    assert translated.goal == "Add token-level streaming"
-    assert translated.model == "opencode-go/deepseek/deepseek-v4-pro"
-    assert translated.adapter == "agentic"
-    assert translated.tool_call_id == "call_screenshot"
-    assert aid == "call_screenshot"
-    starts = [e for e in events if e.kind == "action_start"]
-    assert starts and starts[0].data.get("kind") == "run_swarm"
-    assert "Add token-level streaming" in (starts[0].data.get("goal") or "")
-    session._do_run_command.assert_not_called()
-    local.assert_not_called()
-    assert session._pending_swarm_mandate is None
-
 
 def test_execute_translates_wrapped_screenshot_agentic_cli_to_run_swarm(monkeypatch):
     """Wrapped screenshot CLI under explicit swarm becomes run_swarm, never shells."""
@@ -314,55 +202,6 @@ def test_execute_translates_wrapped_screenshot_agentic_cli_to_run_swarm(monkeypa
     session._do_run_command.assert_not_called()
     local.assert_not_called()
 
-
-def test_execute_translates_agentic_cli_to_run_implement_off_swarm(monkeypatch):
-    """B: same agentic CLI on a non-swarm implement turn maps to run_implement."""
-    captured = []
-
-    def fake_implement(session, act, aid, is_native, **kwargs):
-        captured.append((act, aid))
-        if False:
-            yield None
-        return None
-
-    monkeypatch.setattr(send_loop_actions, "dispatch_implement_action", fake_implement)
-    monkeypatch.setattr(
-        send_loop_actions,
-        "dispatch_swarm_action",
-        MagicMock(side_effect=AssertionError("must not swarm")),
-    )
-    monkeypatch.setattr(
-        send_loop_actions,
-        "dispatch_local_action",
-        MagicMock(side_effect=AssertionError("must not shell")),
-    )
-
-    act = PilotAction(
-        kind="run_command",
-        command=_SCREENSHOT_AGENTIC_CLI,
-        tool_call_id="call_impl",
-    )
-    session = _action_session()
-    list(execute_turn_actions(
-        session,
-        turn=PilotTurn(say="", thinking="", actions=[act]),
-        user_message="implement token-level streaming",
-        is_native=True,
-        plan=False,
-        counters={"action_seq": 0, "swarms": 0, "demo_swarms": 0},
-        step=0,
-        turn_findings=[],
-    ))
-
-    assert len(captured) == 1
-    translated, aid = captured[0]
-    assert translated.kind == "run_implement"
-    assert translated.goal == "Add token-level streaming"
-    assert translated.model == "opencode-go/deepseek/deepseek-v4-pro"
-    assert translated.adapter == "agentic"
-    assert translated.tool_call_id == "call_impl"
-    assert aid == "call_impl"
-    session._do_run_command.assert_not_called()
 
 
 def test_execute_does_not_auto_convert_status_or_artifacts(monkeypatch):

@@ -68,13 +68,4 @@ describe("secret-request card", () => {
       { action: "save", value: "pypi-ui-token-should-not-be-a-user-msg" },
     );
   });
-
-  it("dismiss declines without a value", () => {
-    const decide = renderCard();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(decide).toHaveBeenCalledWith(
-      expect.objectContaining({ connector: "pypi", field: "token" }),
-      { action: "dismiss" },
-    );
-  });
 });

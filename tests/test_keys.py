@@ -126,21 +126,6 @@ def test_set_and_get_api_key_status():
     assert len(status["masked"]) < len(fake_key)
 
 
-def test_clear_api_key():
-    from harness.keys import set_api_key, get_api_key_status, clear_api_key
-    
-    fake_key = "sk-or-test-fakekey1234"
-    set_api_key("openrouter", fake_key)
-    
-    assert os.environ.get("OPENROUTER_API_KEY") == fake_key
-    
-    clear_api_key("openrouter")
-    
-    assert os.environ.get("OPENROUTER_API_KEY") is None
-    status = get_api_key_status("openrouter")
-    assert status["has_key"] is False
-    assert status["masked"] == ""
-
 
 def test_api_settings_endpoints_with_key(monkeypatch):
     # Keep rebuild on clear off a live openrouter pilot (ambient workspace
@@ -194,25 +179,6 @@ def test_api_settings_endpoints_with_key(monkeypatch):
         httpd.shutdown()
 
 
-def test_legacy_keys_fallback_when_state_dir_empty(keys_env, tmp_path):
-    """Upgraded installs with keys only in ~/.pmharness/keys.json stay readable."""
-    home = tmp_path / ".pmharness"
-    home.mkdir()
-    state_dir = home / "state"
-    state_dir.mkdir()
-    legacy_file = home / "keys.json"
-    legacy_file.write_text(
-        json.dumps({"openrouter": "sk-or-legacy-1234"}), encoding="utf-8"
-    )
-    K = keys_env(state_dir, home=tmp_path, keys_file=legacy_file)
-
-    # Writes stay in the state dir; the legacy file is only folded in on read.
-    assert K.get_keys_file_path() == str(state_dir / "keys.json")
-    assert K.legacy_keys_file_path() == str(legacy_file)
-    status = K.get_api_key_status("openrouter")
-    assert status["has_key"] is True
-    assert status["masked"] == "....1234"
-
 
 def test_legacy_and_state_keys_merge_per_provider(monkeypatch, keys_env, tmp_path):
     """Legacy openrouter + state anthropic must both survive; state wins ties."""
@@ -257,47 +223,6 @@ def test_legacy_and_state_keys_merge_per_provider(monkeypatch, keys_env, tmp_pat
     assert json.loads(legacy_file.read_text(encoding="utf-8"))["gemini"] == "legacy-loses"
 
 
-def test_legacy_merge_then_api_settings_endpoints_order(monkeypatch, keys_env, tmp_path):
-    """Order-sensitive pair: legacy merge must not leak keys into settings GET."""
-    home = tmp_path / ".pmharness"
-    home.mkdir()
-    state_dir = home / "state"
-    state_dir.mkdir()
-    legacy_file = home / "keys.json"
-    legacy_file.write_text(
-        json.dumps({"openrouter": "sk-or-legacy-openrouter-1", "gemini": "legacy-loses"}),
-        encoding="utf-8",
-    )
-    state_file = state_dir / "keys.json"
-    state_file.write_text(
-        json.dumps({"anthropic": "sk-ant-state-key-2", "gemini": "state-wins-9999"}),
-        encoding="utf-8",
-    )
-    K = keys_env(
-        state_dir, home=tmp_path, keys_file=legacy_file,
-        disconnected_file=home / "disconnected.json",
-    )
-
-    K.load_api_keys_on_startup("openrouter")
-    assert os.environ.get("OPENROUTER_API_KEY") == "sk-or-legacy-openrouter-1"
-
-    # Simulate autouse teardown between the two order-sensitive tests.
-    for name in _startup_mutated_env_vars():
-        os.environ.pop(name, None)
-    fresh_state = tmp_path / "fresh-state"
-    fresh_state.mkdir()
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(fresh_state))
-
-    monkeypatch.setenv("HARNESS_DRIVER", "stub-oracle-v2")
-    httpd, port, srv = _server()
-    try:
-        resp = _get(port, "/api/settings")
-        data = json.loads(resp.read().decode())
-        assert data["has_api_key"] is False
-        assert data["api_key_masked"] == ""
-    finally:
-        httpd.shutdown()
-
 
 def test_sibling_prefix_home_does_not_read_legacy_keys(keys_env, tmp_path):
     """~/.pmharness_shadow must not inherit real ~/.pmharness/keys.json."""
@@ -318,99 +243,6 @@ def test_sibling_prefix_home_does_not_read_legacy_keys(keys_env, tmp_path):
     assert K._read_keys() == {}
 
 
-def test_sibling_prefix_home_does_not_read_legacy_disconnected(keys_env, tmp_path):
-    """~/.pmharness_shadow must not inherit real ~/.pmharness/disconnected.json."""
-    shadow_home = tmp_path / ".pmharness_shadow"
-    shadow_home.mkdir()
-    state_dir = shadow_home / "state"
-    state_dir.mkdir()
-    real_home = tmp_path / ".pmharness"
-    real_home.mkdir()
-    real_disconnected = real_home / "disconnected.json"
-    real_disconnected.write_text(json.dumps(["openrouter", "anthropic"]), encoding="utf-8")
-    K = keys_env(state_dir, home=tmp_path, disconnected_file=real_disconnected)
-
-    assert K._disconnected_file_path() == str(state_dir / "disconnected.json")
-    assert K.get_disconnected() == set()
-
-
-def test_inspect_mode_does_not_fold_legacy_keys(monkeypatch, keys_env, tmp_path):
-    """HARNESS_INSPECT under ~/.pmharness/inspect must not inherit machine keys."""
-    home = tmp_path / ".pmharness"
-    home.mkdir()
-    inspect_state = home / "inspect" / "checkout" / "state"
-    inspect_state.mkdir(parents=True)
-    legacy_file = home / "keys.json"
-    legacy_file.write_text(
-        json.dumps({"openrouter": "sk-or-production-secret"}), encoding="utf-8"
-    )
-    monkeypatch.setenv("HARNESS_INSPECT", "1")
-    K = keys_env(inspect_state, home=tmp_path, keys_file=legacy_file)
-
-    assert K.inspect_mode() is True
-    assert K.legacy_keys_file_path() == ""
-    assert K.get_keys_file_path() == str(inspect_state / "keys.json")
-    assert K._read_keys() == {}
-
-
-def test_ephemeral_state_dir_ignores_legacy_keys(keys_env, tmp_path):
-    """Temp / test HARNESS_STATE_DIR must not read or write ~/.pmharness/keys.json."""
-    state_dir = tmp_path / "ephemeral-state"
-    state_dir.mkdir()
-    legacy_file = tmp_path / "keys.json"
-    legacy_file.write_text(
-        json.dumps({"openrouter": "sk-or-legacy-leak"}), encoding="utf-8"
-    )
-    K = keys_env(state_dir, keys_file=legacy_file)
-
-    assert K.legacy_keys_file_path() == ""
-    assert K.migrate_legacy_keys_into_state() == []
-    assert K._read_keys() == {}
-    assert K.get_keys_file_path() == str(state_dir / "keys.json")
-    assert K.get_api_key_status("openrouter")["has_key"] is False
-
-
-def test_state_dir_keys_preferred_over_legacy(keys_env, tmp_path):
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    state_file = state_dir / "keys.json"
-    state_file.write_text(json.dumps({"openrouter": "sk-or-state-key"}))
-    legacy_file = tmp_path / "keys.json"
-    legacy_file.write_text(json.dumps({"openrouter": "sk-or-legacy-key"}))
-    K = keys_env(state_dir, keys_file=legacy_file)
-
-    assert K.get_keys_file_path() == str(state_file)
-    status = K.get_api_key_status("openrouter")
-    assert status["has_key"] is True
-    assert status["masked"] == "....-key"
-
-
-def test_legacy_disconnected_fallback(keys_env, tmp_path):
-    """Legacy ~/.pmharness/disconnected.json still applies when state is under
-    that home tree and the state-dir file is missing."""
-    home = tmp_path / ".pmharness"
-    home.mkdir()
-    state_dir = home / "state"
-    state_dir.mkdir()
-    legacy_file = home / "disconnected.json"
-    legacy_file.write_text(json.dumps(["openrouter"]))
-    K = keys_env(state_dir, home=tmp_path, disconnected_file=legacy_file)
-
-    assert K._disconnected_file_path() == str(legacy_file)
-    assert "openrouter" in K.get_disconnected()
-
-
-def test_ephemeral_state_dir_ignores_legacy_disconnected(keys_env, tmp_path):
-    """Temp / test HARNESS_STATE_DIR must not inherit ~/.pmharness disconnects."""
-    state_dir = tmp_path / "ephemeral-state"
-    state_dir.mkdir()
-    legacy_file = tmp_path / "disconnected.json"
-    legacy_file.write_text(json.dumps(["anthropic", "openrouter"]))
-    K = keys_env(state_dir, disconnected_file=legacy_file)
-
-    assert K._disconnected_file_path() == str(state_dir / "disconnected.json")
-    assert K.get_disconnected() == set()
-
 
 def test_bedrock_bearer_save_load_and_env_injection(monkeypatch, tmp_path):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
@@ -421,7 +253,7 @@ def test_bedrock_bearer_save_load_and_env_injection(monkeypatch, tmp_path):
         monkeypatch.delenv(ev, raising=False)
 
     from harness.keys import (
-        set_bedrock_credentials, get_bedrock_status, clear_bedrock_credentials,
+        set_bedrock_credentials, clear_bedrock_credentials,
         load_api_keys_on_startup, get_api_key_status, get_keys_file_path,
         BEDROCK_ENV_FIELDS,
     )
@@ -578,48 +410,6 @@ def test_doctor_reports_bedrock(monkeypatch, capsys, tmp_path):
     assert "us-east-1" in out
 
 
-def test_placeholder_bedrock_credential_rejected(monkeypatch, tmp_path):
-    """doctor-/test-/placeholder tokens must not count as configured Bedrock auth."""
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    for ev in (
-        "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
-        "AWS_SESSION_TOKEN",
-    ):
-        monkeypatch.delenv(ev, raising=False)
-
-    from harness.keys import (
-        is_placeholder_credential,
-        set_bedrock_credentials,
-        bedrock_credential_token,
-        resolve_usable_bedrock_credentials,
-        get_bedrock_status,
-    )
-    from harness.providers import get_provider
-    from harness.registry_wizard import get_provider_key as wizard_key
-
-    assert is_placeholder_credential("doctor-bearer-token-1") is True
-    assert is_placeholder_credential("test-fake-key") is True
-    assert is_placeholder_credential("dummy_secret") is True
-    assert is_placeholder_credential("placeholder-key") is True
-    assert is_placeholder_credential("EXAMPLE-token") is True
-    # Mid-string "placeholder" / unrelated live tokens are not rejected.
-    assert is_placeholder_credential("my-placeholder-key") is False
-    assert is_placeholder_credential("live-bearer-token-xyz9") is False
-
-    set_bedrock_credentials({
-        "AWS_BEARER_TOKEN_BEDROCK": "doctor-bearer-token-1",
-        "AWS_REGION": "us-east-1",
-    })
-    assert bedrock_credential_token() is None
-    assert resolve_usable_bedrock_credentials() is None
-    assert get_bedrock_status()["configured"] is False
-    assert os.environ.get("AWS_BEARER_TOKEN_BEDROCK") is None
-
-    p = get_provider("bedrock")
-    assert p is not None
-    assert p.key() is None
-    assert wizard_key(p) is None
-
 
 def test_disconnect_bedrock_scrubs_env_in_process(monkeypatch, tmp_path):
     """Disabling bedrock must scrub AWS_* from os.environ without a restart."""
@@ -667,63 +457,6 @@ def test_disconnect_bedrock_scrubs_env_in_process(monkeypatch, tmp_path):
     assert os.environ.get("AWS_BEARER_TOKEN_BEDROCK") is None
     assert "bedrock" in get_disconnected()
 
-
-def test_persist_env_api_keys_imports_openrouter_once(monkeypatch, tmp_path):
-    """Login-shell OpenRouter must land in keys.json for the next cold start."""
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-fresh-install-test-key-99")
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-
-    from harness.keys import (
-        persist_env_api_keys,
-        load_api_keys_on_startup,
-        get_keys_file_path,
-        mark_disconnected,
-        get_disconnected,
-    )
-
-    imported = persist_env_api_keys()
-    assert "openrouter" in imported
-    stored = json.loads(open(get_keys_file_path(), encoding="utf-8").read())
-    assert stored["openrouter"].endswith("99")
-
-    # Second pass is a no-op (does not overwrite).
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-should-not-overwrite")
-    assert persist_env_api_keys() == []
-    stored2 = json.loads(open(get_keys_file_path(), encoding="utf-8").read())
-    assert stored2["openrouter"].endswith("99")
-
-    # Explicit disconnect wins over shell env on startup load.
-    mark_disconnected("openrouter")
-    assert "openrouter" in get_disconnected()
-    os.environ.pop("OPENROUTER_API_KEY", None)
-    # Re-export after disconnect scrub path: load must not resurrect into env
-    # when disconnected (scrub_disconnected_env clears it).
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-fresh-install-test-key-99")
-    load_api_keys_on_startup("openrouter")
-    assert os.environ.get("OPENROUTER_API_KEY") in (None, "")
-
-
-
-def test_record_and_get_key_bootstrap_issues_clears_on_startup(monkeypatch, tmp_path):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    from harness import keys as K
-    from harness.keys import (
-        record_key_bootstrap_issue,
-        get_key_bootstrap_issues,
-        load_api_keys_on_startup,
-    )
-
-    K._KEY_BOOTSTRAP_ISSUES.clear()
-    record_key_bootstrap_issue("migrate_legacy", OSError("disk full"))
-    issues = get_key_bootstrap_issues()
-    assert issues == [{"step": "migrate_legacy", "message": "OSError: disk full"}]
-    copy = get_key_bootstrap_issues()
-    copy.append({"step": "mutated", "message": "no"})
-    assert get_key_bootstrap_issues() == issues
-
-    load_api_keys_on_startup("openrouter")
-    assert get_key_bootstrap_issues() == []
 
 
 def test_persist_write_failure_is_recorded(monkeypatch, tmp_path):

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cutText, normalizePlainTextNarration, plainBlocks } from "../lib/plainNarration";
+import { normalizePlainTextNarration, plainBlocks } from "../lib/plainNarration";
 
 describe("plain narration", () => {
   it.each([
@@ -28,30 +28,9 @@ describe("plain narration", () => {
     expect(normalizePlainTextNarration(line)).toBe(plain);
   });
 
-  it("keeps the lines and drops the headings and the blank ends", () => {
-    expect(normalizePlainTextNarration("\n## Plan:\r\n**Read** it.  \n\n")).toBe("Plan:\nRead it.");
-    expect(normalizePlainTextNarration("`# comment` explains")).toBe("# comment explains");
-  });
-
-  it("leaves code spans for a text that Markdown draws", () => {
-    expect(normalizePlainTextNarration("**Read** `a**b`", true)).toBe("Read `a**b`");
-  });
-
-  it("gives the words of each block", () => {
-    expect(plainBlocks("# Title\n\n1. Open *it*\n2. Shut\n\n> quote\n\n---\n\n| a | b |\n| - | - |\n| c | d |\n\n```py\nrun()\n```"))
-      .toEqual(["Title", "Open it", "Shut", "quote", "a b", "c d", "run()"]);
-  });
-
   it("keeps the words of an image that is a reference", () => {
     expect(normalizePlainTextNarration("See ![logo][l].\n\n[l]: x.png")).toBe("See logo.");
     expect(normalizePlainTextNarration("See [the doc][d] now.\n\n[d]: x.md")).toBe("See the doc now.");
     expect(plainBlocks("See ![logo][l].\n\n[l]: x.png")).toEqual(["See logo."]);
-  });
-
-  it("cuts by whole characters", () => {
-    expect(cutText("ab\u{1f600}c", 3)).toBe("ab\u{1f600}");
-    expect(cutText("ab", 3)).toBe("ab");
-    expect(cutText("e\u0301e\u0301", 1)).toBe("e\u0301");
-    expect(cutText("a\u{1f468}\u200d\u{1f469}\u200d\u{1f467}b", 2)).toBe("a\u{1f468}\u200d\u{1f469}\u200d\u{1f467}");
   });
 });

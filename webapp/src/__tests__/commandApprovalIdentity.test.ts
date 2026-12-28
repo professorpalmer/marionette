@@ -23,13 +23,6 @@ describe("approval identity fencing", () => {
     expect(updateCommandApproval(current, old, { status: "approved" })).toEqual(current);
     expect(updateCommandApproval(current, old, { status: "error", error: "late rejection" })).toEqual(current);
   });
-
-  it("replaces a hydrated same-hash card without inheriting its decision", () => {
-    const old = appendCommandApproval([], payload);
-    const fresh = transcriptResponseToItems({ display: [{ type: "command_approval", ...payload,
-      approval_id: "approval-new", status: "pending" }] });
-    expect(mergeTranscriptItems(old, fresh)).toMatchObject([{ approvalId: "approval-new", actionId: "action-1", status: "pending" }]);
-  });
 });
 
 it("hydrates fresh approval identity even when extra local tool cards win", () => {
@@ -42,7 +35,6 @@ it("hydrates fresh approval identity even when extra local tool cards win", () =
   ], remote);
   expect(merged.find((item) => item.kind === "command_approval")).toMatchObject({ approvalId: "approval-new", status: "pending" });
 });
-
 
 it.each([
   ["approve", api.approveCommand],

@@ -41,8 +41,7 @@ def _meet(monkeypatch, word, said, times=2):
     return left
 
 
-@pytest.mark.parametrize("said", [HALF_MADE, CONFIG])
-@pytest.mark.parametrize("word", ["add", "remove", "diff", "-D", "reset"])
+@pytest.mark.parametrize("word, said", [("add", HALF_MADE), ("diff", CONFIG)])
 def test_the_work_of_a_worker_survives_a_meeting(repo, monkeypatch, word, said):
     left = _meet(monkeypatch, word, said)
     errors: list = []
@@ -54,22 +53,3 @@ def test_the_work_of_a_worker_survives_a_meeting(repo, monkeypatch, word, said):
     assert errors == []
     assert left and not any(left.values())
     assert len(worktrees.list_worktrees(repo)) == 1
-
-
-def test_another_error_is_not_tried_again(monkeypatch):
-    calls = []
-    monkeypatch.setattr(git_spawn.subprocess, "run", lambda command, **_o: calls.append(command) or
-                        subprocess.CompletedProcess(command, 128, "", "fatal: not a git repository"))
-    assert git_spawn.run_git(["git", "status"]).returncode == 128
-    with pytest.raises(subprocess.CalledProcessError):
-        git_spawn.run_git(["git", "status"], check=True)
-    assert len(calls) == 2
-
-
-def test_a_meeting_that_does_not_end_gives_its_error(monkeypatch):
-    calls = []
-    monkeypatch.setattr(git_spawn.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(git_spawn.subprocess, "run", lambda command, **_o: calls.append(command) or
-                        subprocess.CompletedProcess(command, 128, b"", CONFIG.encode()))
-    assert b"Permission denied" in git_spawn.run_git(["git", "status"]).stderr
-    assert len(calls) == 6

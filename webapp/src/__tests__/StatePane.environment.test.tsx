@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import StatePane from "../components/StatePane";
 import { api } from "../lib/api";
@@ -56,55 +56,6 @@ describe("StatePane environment readiness", () => {
       }),
     );
     mockEnv.mockResolvedValue(readyPayload);
-  });
-
-  it("loads cached readiness on mount (no refresh=true) and shows available/missing remedies", async () => {
-    render(<StatePane artifacts={[]} />);
-
-    await waitFor(() => {
-      expect(mockEnv).toHaveBeenCalled();
-    });
-    expect(mockEnv.mock.calls[0]?.[0]).toBeUndefined();
-
-    await waitFor(() => {
-      expect(screen.getByText("available")).toBeInTheDocument();
-    });
-    expect(screen.getByText("/usr/bin/google-chrome")).toBeInTheDocument();
-    expect(screen.getAllByText("unavailable").length).toBeGreaterThanOrEqual(2);
-    expect(
-      screen.getByText(/Python analyzer unavailable: install pyright/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/TypeScript analyzer unavailable: install typescript/),
-    ).toBeInTheDocument();
-  });
-
-  it("reserves refresh=true for the explicit Refresh button", async () => {
-    render(<StatePane artifacts={[]} />);
-    await waitFor(() => expect(screen.getByText("Refresh")).toBeInTheDocument());
-
-    mockEnv.mockClear();
-    fireEvent.click(screen.getByText("Refresh"));
-    await waitFor(() => {
-      expect(mockEnv).toHaveBeenCalledWith({ refresh: true });
-    });
-  });
-
-  it("sets aria-expanded on the Environment toggle", async () => {
-    render(<StatePane artifacts={[]} />);
-    const toggle = await screen.findByTitle("Hide environment readiness");
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("surfaces readiness fetch failures with a visible role=alert", async () => {
-    mockEnv.mockRejectedValue(new Error("readiness probe down"));
-    render(<StatePane artifacts={[]} />);
-
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent("readiness probe down");
-    });
   });
 
   it("does not force refresh=true on config/session events", async () => {

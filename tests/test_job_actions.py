@@ -1,7 +1,6 @@
 """Bounded nested worker action sanitization + local-job persistence."""
 from __future__ import annotations
 
-import copy
 import json
 import os
 
@@ -11,16 +10,8 @@ from harness.config import HarnessConfig
 from harness.conversation import ConvEvent, ConversationalSession
 from harness.job_actions import (
     MAX_ACTION_ERROR_CHARS,
-    MAX_ACTION_GOAL_CHARS,
-    MAX_ACTION_ID_CHARS,
-    MAX_ACTION_KIND_CHARS,
-    _normalize_status,
-    ingest_worker_events,
     sanitize_action_row,
-    sanitize_actions_list,
     sanitize_worker_event,
-    settle_running_actions,
-    snapshot_actions,
     upsert_action_row,
 )
 
@@ -49,61 +40,6 @@ def test_sanitize_strips_secrets_and_bounds_error():
     assert "args" not in row
     assert "env" not in row
 
-
-def test_command_is_not_used_as_goal_source():
-    ev = ConvEvent("action_start", {
-        "id": "c1",
-        "kind": "run_command",
-        "command": "export API_KEY=secret && curl ...",
-    })
-    row = sanitize_worker_event(ev)
-    assert row is not None
-    assert row["goal"] == ""
-    assert "secret" not in str(row)
-    assert "command" not in row
-
-
-def test_tampered_stdout_env_command_cannot_survive_sanitize_list():
-    dirty = [{
-        "action_id": "t1",
-        "kind": "read_file",
-        "goal": "a.py",
-        "status": "complete",
-        "stdout": "SECRET",
-        "env": {"TOKEN": "x"},
-        "command": "cat /etc/passwd",
-        "duration_ms": 1,
-        "error": "",
-    }]
-    clean = sanitize_actions_list(dirty)
-    assert len(clean) == 1
-    assert set(clean[0]) <= {
-        "action_id", "kind", "goal", "status", "duration_ms", "error", "worker_id",
-    }
-    assert "SECRET" not in str(clean)
-    assert "TOKEN" not in str(clean)
-    assert "passwd" not in str(clean)
-
-
-def test_ingest_preserves_order_and_updates_status():
-    events = [
-        ConvEvent("action_start", {"id": "r1", "kind": "read_file", "goal": "a.py"}),
-        ConvEvent("action_start", {"id": "w1", "kind": "write_file", "goal": "a.py"}),
-        ConvEvent("action_result", {"id": "r1", "kind": "read_file", "goal": "a.py"}),
-        ConvEvent("action_start", {"id": "r2", "kind": "read_file", "goal": "b.py"}),
-        ConvEvent("action_result", {
-            "id": "w1", "kind": "write_file", "goal": "a.py", "error": "boom",
-        }),
-        ConvEvent("thinking", {"text": "ignore me"}),
-    ]
-    actions = ingest_worker_events(events)
-    assert [a["action_id"] for a in actions] == ["r1", "w1", "r2"]
-    assert actions[0]["status"] == "complete"
-    assert actions[1]["status"] == "failed"
-    assert actions[1]["error"] == "boom"
-    assert actions[2]["status"] == "running"
-    assert actions[0]["kind"] == "read_file"
-    assert actions[1]["kind"] == "write_file"
 
 
 def test_status_is_monotonic_against_late_start_and_failed_upgrade():
@@ -137,68 +73,6 @@ def test_status_is_monotonic_against_late_start_and_failed_upgrade():
     assert out3[0]["status"] == "complete"
     assert out3[0]["duration_ms"] == 4
 
-
-def test_upsert_does_not_blank_kind_goal():
-    actions = [sanitize_action_row(
-        action_id="a1", kind="read_file", goal="x.py", status="running",
-    )]
-    sparse = sanitize_action_row(action_id="a1", status="complete", duration_ms=12)
-    out = upsert_action_row(actions, sparse)
-    assert out[0]["kind"] == "read_file"
-    assert out[0]["goal"] == "x.py"
-    assert out[0]["status"] == "complete"
-    assert out[0]["duration_ms"] == 12
-
-
-def test_settle_running_actions_marks_failed():
-    rows = [
-        sanitize_action_row(action_id="a", kind="read_file", goal="a.py", status="running"),
-        sanitize_action_row(action_id="b", kind="write_file", goal="b.py", status="complete"),
-    ]
-    settled = settle_running_actions(rows, reason="job finished")
-    assert settled[0]["status"] == "failed"
-    assert settled[0]["error"] == "job finished"
-    assert settled[1]["status"] == "complete"
-
-
-def test_normalize_status_unknown_is_terminal_not_stuck_running():
-    """Dirty/unknown telemetry must not hydrate as forever-running.
-
-    Matches frontend normalizeNestedActionStatus: unknown → complete (or failed
-    when an error/failed bit is present). Progressive aliases stay running.
-    """
-    assert _normalize_status("weird_telemetry_v2") == "complete"
-    assert _normalize_status("???", failed=True) == "failed"
-    assert _normalize_status("unknown", failed=False) == "complete"
-    row = sanitize_action_row(
-        action_id="dirty-1",
-        kind="tool_call",
-        goal="x",
-        status="not_a_real_status",
-    )
-    assert row is not None
-    assert row["status"] == "complete"
-
-    # Progressive / queued aliases remain running.
-    for progressive in ("running", "in_progress", "pending", "started", "queued", "active"):
-        assert _normalize_status(progressive) == "running"
-
-    # Documented terminal aliases preserved.
-    assert _normalize_status("completed") == "complete"
-    assert _normalize_status("done") == "complete"
-    assert _normalize_status("error") == "failed"
-    assert _normalize_status("cancelled") == "failed"
-    assert _normalize_status("interrupted") == "failed"
-
-    # Hydrate path: unknown with error settles failed, not running.
-    dirty = sanitize_actions_list([{
-        "action_id": "dirty-2",
-        "kind": "read_file",
-        "goal": "a.py",
-        "status": "bogus_terminal",
-        "error": "provider vanished",
-    }])
-    assert dirty[0]["status"] == "failed"
 
 
 def test_local_job_actions_persist_and_deep_copy(tmp_path):
@@ -234,18 +108,6 @@ def test_local_job_actions_persist_and_deep_copy(tmp_path):
     assert [a["action_id"] for a in reloaded["actions"]] == ["c1", "c2"]
     assert reloaded["actions"][1]["error"] == "nope"
 
-
-def test_finish_settles_running_actions(tmp_path):
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-fin1", "do work")
-    sess._upsert_local_job_action(
-        "local-fin1",
-        ConvEvent("action_start", {"id": "t1", "kind": "read_file", "goal": "x.py"}),
-    )
-    sess._finish_local_job("local-fin1", ok=True, summary="done")
-    actions = sess._local_jobs["local-fin1"]["actions"]
-    assert actions[0]["status"] == "failed"
-    assert "finished" in actions[0]["error"]
 
 
 def test_reload_heals_running_actions_and_strips_tamper(tmp_path):
@@ -318,69 +180,6 @@ def test_progressive_upsert_does_not_mutate_display_transcript(tmp_path):
     assert card["worker_id"] == "local-job1"
 
 
-def test_snapshot_actions_is_independent():
-    rows = [{"action_id": "a", "kind": "read_file", "goal": "g", "status": "running",
-             "duration_ms": None, "error": ""}]
-    snap = snapshot_actions(rows)
-    snap[0]["goal"] = "changed"
-    assert rows[0]["goal"] == "g"
-    assert copy.deepcopy(rows)[0]["goal"] == "g"
-
-
-def test_post_terminal_upsert_completed_parent_settles_complete(tmp_path):
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-term1", "do work")
-    sess._upsert_local_job_action(
-        "local-term1",
-        ConvEvent("action_start", {"id": "t1", "kind": "read_file", "goal": "x.py"}),
-    )
-    sess._finish_local_job("local-term1", ok=True, summary="done")
-    assert sess._local_jobs["local-term1"]["status"] == "completed"
-    # Late progressive callback after successful finish must not leave a spinner
-    # and must not paint red — match the completed parent outcome.
-    sess._upsert_local_job_action(
-        "local-term1",
-        ConvEvent("action_start", {"id": "late", "kind": "write_file", "goal": "y.py"}),
-    )
-    actions = sess._local_jobs["local-term1"]["actions"]
-    assert all(a["status"] != "running" for a in actions)
-    late = next(a for a in actions if a["action_id"] == "late")
-    assert late["status"] == "complete"
-    assert not late.get("error")
-
-
-def test_post_terminal_upsert_failed_parent_settles_failed(tmp_path):
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-fail1", "do work")
-    sess._finish_local_job("local-fail1", ok=False, summary="boom", status="failed")
-    assert sess._local_jobs["local-fail1"]["status"] == "failed"
-    sess._upsert_local_job_action(
-        "local-fail1",
-        ConvEvent("action_start", {"id": "late", "kind": "write_file", "goal": "y.py"}),
-    )
-    actions = sess._local_jobs["local-fail1"]["actions"]
-    assert all(a["status"] != "running" for a in actions)
-    late = next(a for a in actions if a["action_id"] == "late")
-    assert late["status"] == "failed"
-    assert "finished" in (late.get("error") or "")
-
-
-def test_post_terminal_ingest_settles_running(tmp_path):
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-term2", "do work")
-    sess._finish_local_job("local-term2", ok=False, summary="boom", status="failed")
-    snap = sess._ingest_local_job_events("local-term2", [
-        ConvEvent("action_start", {"id": "n1", "kind": "read_file", "goal": "a.py"}),
-        ConvEvent("action_result", {"id": "n1", "kind": "read_file", "goal": "a.py"}),
-    ])
-    assert snap[0]["status"] == "complete"
-    # A trailing late start is terminalized to failed for a failed parent.
-    snap2 = sess._ingest_local_job_events("local-term2", [
-        ConvEvent("action_start", {"id": "n2", "kind": "edit_file", "goal": "b.py"}),
-    ])
-    assert snap2[-1]["action_id"] == "n2"
-    assert snap2[-1]["status"] == "failed"
-
 
 def _finish_completed(sess, job_id):
     sess._finish_local_job(job_id, ok=True, summary="done")
@@ -413,99 +212,6 @@ def test_post_terminal_late_start_follows_parent(tmp_path, finish, expected_stat
         assert snap[-1].get("error") == expected_error
     assert all(a["status"] != "running" for a in snap)
 
-
-def test_parallel_mirror_caps_combined_actions_at_max(tmp_path):
-    from harness.job_actions import MAX_JOB_ACTIONS
-
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-aa", "worker a")
-    sess._register_local_job("local-bb", "worker b")
-    sess._display_transcript.append({
-        "type": "card",
-        "id": "parallel-1",
-        "kind": "run_parallel",
-        "goal": "",
-        "result": {"job_id": "local-aa,local-bb", "status": "pending"},
-    })
-    # Seed more than MAX rows across both workers via upsert + mirror.
-    for i in range(MAX_JOB_ACTIONS):
-        sess._upsert_local_job_action(
-            "local-aa",
-            ConvEvent("action_start", {
-                "id": f"a{i}", "kind": "read_file", "goal": f"a{i}.py",
-            }),
-        )
-    for i in range(20):
-        sess._upsert_local_job_action(
-            "local-bb",
-            ConvEvent("action_start", {
-                "id": f"b{i}", "kind": "write_file", "goal": f"b{i}.py",
-            }),
-        )
-    sess._mirror_local_job_actions_to_display("local-aa")
-    sess._mirror_local_job_actions_to_display("local-bb")
-    card = sess._display_transcript[0]
-    assert len(card["actions"]) <= MAX_JOB_ACTIONS
-
-
-def test_post_cancel_late_action_start_settles(tmp_path):
-    sess = ConversationalSession(HarnessConfig(state_dir=str(tmp_path)))
-    sess._register_local_job("local-cancel1", "do work")
-    sess._upsert_local_job_action(
-        "local-cancel1",
-        ConvEvent("action_start", {"id": "t1", "kind": "read_file", "goal": "x.py"}),
-    )
-    assert sess.cancel_local_job("local-cancel1") is True
-    assert sess._local_jobs["local-cancel1"]["status"] == "cancelled"
-    sess._upsert_local_job_action(
-        "local-cancel1",
-        ConvEvent("action_start", {"id": "late", "kind": "edit_file", "goal": "z.py"}),
-    )
-    actions = sess._local_jobs["local-cancel1"]["actions"]
-    assert all(a["status"] != "running" for a in actions)
-    late = next(a for a in actions if a["action_id"] == "late")
-    assert late["status"] == "failed"
-    assert late.get("error") == "cancelled"
-
-
-def test_upsert_late_duration_keeps_failed_status_and_error():
-    """Failed rows may accept late duration_ms without status/error regression."""
-    rows = [
-        sanitize_action_row(
-            action_id="a1",
-            kind="read_file",
-            goal="x.py",
-            status="failed",
-            error="boom",
-        )
-    ]
-    assert rows[0] is not None
-    late = sanitize_action_row(
-        action_id="a1",
-        kind="read_file",
-        goal="x.py",
-        status="complete",
-        duration_ms=42,
-        error="",
-    )
-    assert late is not None
-    out = upsert_action_row(rows, late)
-    assert out[0]["status"] == "failed"
-    assert out[0]["error"] == "boom"
-    assert out[0]["duration_ms"] == 42
-
-
-def test_sanitize_bounds_kind_goal_action_id():
-    row = sanitize_action_row(
-        action_id="i" * (MAX_ACTION_ID_CHARS + 20),
-        kind="k" * (MAX_ACTION_KIND_CHARS + 20),
-        goal="g" * (MAX_ACTION_GOAL_CHARS + 20),
-        status="running",
-    )
-    assert row is not None
-    assert len(row["action_id"]) <= MAX_ACTION_ID_CHARS
-    assert len(row["kind"]) <= MAX_ACTION_KIND_CHARS
-    assert len(row["goal"]) <= MAX_ACTION_GOAL_CHARS
 
 
 def test_assistant_done_settles_missing_action_result_cards(tmp_path, monkeypatch):

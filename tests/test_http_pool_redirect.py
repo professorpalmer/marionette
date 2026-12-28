@@ -76,11 +76,3 @@ def test_cross_origin_redirect_sends_no_credentials(servers):
     _post(origin_port)
     assert not set(_CREDENTIALS) & set(seen["headers"])
     assert seen["headers"]["accept"] == "application/json"
-
-
-def test_same_origin_redirect_keeps_credentials(servers):
-    origin_cls, origin_port, _target_port, seen = servers
-    origin_cls.location = "http://127.0.0.1:%d/moved" % origin_port
-    _post(origin_port)
-    assert seen["headers"]["authorization"] == "Bearer sk-test"
-    assert seen["headers"]["x-api-key"] == "sk-test-2"

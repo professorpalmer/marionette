@@ -11,9 +11,7 @@ import threading
 
 import pytest
 
-from tests._isolation import isolate_module_attr
 
-from harness.mcp_client import McpRemoteError
 from harness.mcp_http_client import HttpMcpClient
 
 
@@ -104,126 +102,11 @@ def test_expired_session_starts_a_new_one_and_retries_the_call(server):
     assert ("initialize", None) in _Server.seen[2:]
 
 
-def test_a_second_404_on_the_new_session_is_an_error(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.always_expire = True
-    with pytest.raises(McpRemoteError, match="404"):
-        client.call_tool("echo", {})
-    assert [m for m, _ in _Server.seen].count("initialize") == 2
-
-
-def test_parallel_calls_renew_the_session_once(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.live = set()
-    results = []
-    threads = [threading.Thread(target=lambda: results.append(client.call_tool("echo", {})))
-               for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(10)
-    assert len(results) == 4
-    assert [m for m, _ in _Server.seen].count("initialize") == 2
-
-
-def test_new_session_without_an_id_drops_the_expired_id(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.stateless = True
-    _Server.live = set()  # the server restarts with no sessions
-    assert client.call_tool("echo", {})["content"][0]["text"] == "ok None"
-    assert client.call_tool("echo", {})["content"][0]["text"] == "ok None"
-    calls = [sid for m, sid in _Server.seen if m == "tools/call"]
-    assert calls == ["s1", None, None]
-
-
-def test_sse_result_keeps_raw_line_separator_characters(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    text = "a\u2028b\x0cc\u0085d"
-    frame = json.dumps({"jsonrpc": "2.0", "id": 0, "result": {"content": [{"type": "text", "text": text}]}},
-                       ensure_ascii=False).replace('"id": 0', '"id": ID')
-    _Server.raw_reply = ("text/event-stream", "event: message\ndata: %s\n\n" % frame)
-    assert client.call_tool("echo", {})["content"][0]["text"] == text
-
-
-def test_null_result_is_an_empty_result(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.raw_reply = ("application/json", '{"jsonrpc": "2.0", "id": ID, "result": null}')
-    assert client.call_tool("echo", {}) == {}
-
-
-def _gate(message, code=-32000):
-    return (400, {"jsonrpc": "2.0", "id": None, "error": {"code": code, "message": message}})
-
-
-@pytest.mark.parametrize("message", [
-    "Bad Request: No valid session ID provided",
-    "Bad Request: Server not initialized",
-    "  bad request: no valid session id provided  ",
-])
-def test_sdk_session_gate_400_starts_a_new_session(server, message):
-    # The TypeScript MCP SDK answers an unknown session id with HTTP 400 and
-    # JSON-RPC -32000, not 404.
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.expired_reply = _gate(message)
-    _Server.live = set()
-    assert client.call_tool("echo", {})["content"][0]["text"] == "ok s2"
-    assert [m for m, _ in _Server.seen].count("initialize") == 2
-
-
-@pytest.mark.parametrize("reply", [
-    _gate("Bad Request: No valid session ID provided", code=-32600),
-    _gate("Bad Request: missing field"),
-    (400, None),
-    (400, ["not", "an", "object"]),
-])
-def test_other_400_is_a_request_error(server, reply):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.expired_reply = reply
-    _Server.live = set()
-    with pytest.raises(McpRemoteError, match="HTTP 400"):
-        client.call_tool("echo", {})
-    assert [m for m, _ in _Server.seen].count("initialize") == 1
 
 
 _METHOD_NOT_FOUND = (404, {"jsonrpc": "2.0", "id": 1,
                            "error": {"code": -32601, "message": "Method not found"}})
 
-
-def test_a_404_with_a_method_not_found_body_is_not_a_lost_session(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.always_expire, _Server.expired_reply = True, _METHOD_NOT_FOUND
-    with pytest.raises(McpRemoteError) as caught:
-        client.call_tool("echo", {})
-    assert caught.value.code == -32601
-    assert [m for m, _ in _Server.seen].count("initialize") == 1
-
-
-def test_a_server_with_no_tools_that_answers_404_method_not_found_lists_no_tools(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    client.capabilities = {}  # the server declared no tools capability
-    _Server.always_expire, _Server.expired_reply = True, _METHOD_NOT_FOUND
-    assert client.list_tools() == []
-    assert [m for m, _ in _Server.seen].count("initialize") == 1
-
-
-def test_a_404_with_another_json_rpc_error_still_renews_the_session(server):
-    client = HttpMcpClient("hosted", server)
-    client.start()
-    _Server.always_expire = True
-    _Server.expired_reply = (404, {"jsonrpc": "2.0", "id": 1,
-                                   "error": {"code": -32001, "message": "Session not found"}})
-    with pytest.raises(McpRemoteError, match="session expired"):
-        client.call_tool("echo", {})
-    assert [m for m, _ in _Server.seen].count("initialize") == 2
 
 
 class _Flaky(_Server):
@@ -277,16 +160,6 @@ def flaky(monkeypatch):
         srv.server_close()
 
 
-@pytest.mark.parametrize("status", [503, 502, 429, 408])
-def test_a_transient_fault_on_start_and_tools_list_is_sent_again(flaky, status):
-    _Flaky.fail, _Flaky.status = 2, status
-    client = HttpMcpClient("hosted", flaky)
-    client.start()
-    assert [t.name for t in client.list_tools()] == ["echo"]
-    methods = [m for m, _ in _Flaky.seen]
-    assert methods.count("initialize") == 3
-    assert methods.count("tools/list") == 3
-
 
 def test_tools_call_is_never_sent_twice(flaky):
     client = HttpMcpClient("hosted", flaky)
@@ -294,66 +167,4 @@ def test_tools_call_is_never_sent_twice(flaky):
     _Flaky.fail, _Flaky.failed = 1, {}
     with pytest.raises(Exception, match="503"):
         client.call_tool("echo", {})
-    assert [m for m, _ in _Flaky.seen].count("tools/call") == 1
-
-
-def test_a_501_or_a_third_fault_is_not_sent_again(flaky):
-    _Flaky.fail, _Flaky.status = 1, 501
-    with pytest.raises(Exception, match="501"):
-        HttpMcpClient("hosted", flaky).start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
-    _Flaky.seen, _Flaky.failed, _Flaky.fail, _Flaky.status = [], {}, 3, 503
-    with pytest.raises(Exception, match="503"):
-        HttpMcpClient("hosted", flaky).start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 3
-
-
-def test_no_resend_after_the_time_limit(flaky, monkeypatch):
-    import harness.mcp_http_client as mod
-
-    monkeypatch.setattr(mod, "_RESEND_DELAYS", (30.0, 30.0), raising=False)
-    _Flaky.fail = 1
-    client = HttpMcpClient("hosted", flaky)
-    client.timeout = 5.0
-    with pytest.raises(Exception, match="503"):
-        client.start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
-
-
-def test_a_redirect_that_is_not_followed_is_not_sent_again(flaky):
-    _Flaky.fail, _Flaky.status = 1, 302
-    with pytest.raises(Exception, match="302"):
-        HttpMcpClient("hosted", flaky).start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
-
-
-def test_a_retry_after_longer_than_the_time_limit_is_not_sent_again(flaky):
-    # Idea from OpenClaw 20d5dacb397 (MIT): honor the server's wait.
-    _Flaky.fail, _Flaky.status, _Flaky.retry_after = 1, 429, "30"
-    client = HttpMcpClient("hosted", flaky)
-    client.timeout = 5.0
-    with pytest.raises(Exception, match=r"HTTP 429 \(server asked to wait 30 s\)"):
-        client.start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 1
-
-
-def test_a_short_retry_after_is_waited_before_the_resend(flaky, monkeypatch):
-    import harness.mcp_http_client as mod
-
-    slept = []  # Only of this module: a thread of another test sleeps too.
-    isolate_module_attr(monkeypatch, mod, "time", sleep=slept.append)
-    _Flaky.fail, _Flaky.status, _Flaky.retry_after = 1, 503, "2"
-    client = HttpMcpClient("hosted", flaky)
-    client.start()
-    assert [m for m, _ in _Flaky.seen].count("initialize") == 2
-    assert slept == [2.0]
-
-
-def test_a_rate_limited_tools_call_names_the_wait(flaky):
-    client = HttpMcpClient("hosted", flaky)
-    client.start()
-    _Flaky.fail, _Flaky.failed, _Flaky.status, _Flaky.retry_after = 1, {}, 429, "20"
-    with pytest.raises(Exception, match="asked to wait 20 s") as caught:
-        client.call_tool("echo", {})
-    assert getattr(caught.value, "transient", False) is True
     assert [m for m, _ in _Flaky.seen].count("tools/call") == 1

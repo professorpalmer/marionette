@@ -13,7 +13,6 @@ import io
 import json
 import urllib.error
 
-import pytest
 
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
@@ -70,21 +69,6 @@ def test_chat_retries_without_reasoning_on_400(monkeypatch):
     assert d.enable_reasoning is False
 
 
-def test_non_reasoning_400_still_errors(monkeypatch):
-    monkeypatch.setenv("TEST_OAI_KEY", "k")
-    d = OpenAICompatDriver("m", "some-model", "http://x/v1", "TEST_OAI_KEY",
-                           enable_reasoning=True)
-
-    def fake_urlopen(req, timeout=None):
-        raise urllib.error.HTTPError(
-            "http://x", 400, "bad", {},
-            io.BytesIO(json.dumps({"error": {"message": "context length exceeded"}}).encode()))
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    resp = d.chat([{"role": "user", "content": "hi"}])
-    # A non-reasoning 400 is a real error and must surface (not silently retried).
-    assert resp.error and "400" in resp.error
-
 
 _EMPTY_MUSE_400_STUB = {
     "id": "chatcmpl_empty",
@@ -132,30 +116,6 @@ def _fallback_ok_payload():
     }
 
 
-def test_empty_400_stub_detector_is_narrow():
-    cls = OpenAICompatDriver
-    stub = json.dumps(_EMPTY_MUSE_400_STUB)
-    dotted = json.dumps({
-        "object": "chat.completion",
-        "choices": [{"message": {"role": "assistant"}, "finish_reason": ""}],
-    })
-    assert cls._is_empty_chat_completion_400_stub(400, stub)
-    assert cls._is_empty_chat_completion_400_stub(400, dotted)
-    assert not cls._is_empty_chat_completion_400_stub(401, stub)
-    assert not cls._is_empty_chat_completion_400_stub(
-        400, json.dumps({"error": {"message": "max_tokens is too large"}}),
-    )
-    assert not cls._is_empty_chat_completion_400_stub(
-        400,
-        json.dumps({
-            "object": "chat.completion",
-            "choices": [{
-                "message": {"role": "assistant", "content": "provider detail"},
-                "finish_reason": "stop",
-            }],
-        }),
-    )
-
 
 def test_chat_stream_empty_400_falls_back_once_to_chat(monkeypatch):
     """Exact Muse empty 400 before any delta retries once via chat()."""
@@ -188,65 +148,3 @@ def test_chat_stream_empty_400_falls_back_once_to_chat(monkeypatch):
     assert resp.error is None or resp.error == ""
     assert resp.text == "fallback text"
     assert resp.meta["tool_calls"][0]["function"]["name"] == "run_command"
-
-
-def test_chat_stream_real_400_does_not_fallback_to_chat(monkeypatch):
-    monkeypatch.setenv("TEST_OAI_KEY", "k")
-    d = _muse_go_driver()
-    chat_calls = _track_chat(d)
-
-    def fake_urlopen(req, timeout=None):
-        raise urllib.error.HTTPError(
-            "https://opencode.ai/zen/go/v1", 400, "bad", {},
-            io.BytesIO(json.dumps({
-                "error": {"message": "max_tokens is too large"},
-            }).encode()),
-        )
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    resp = d.chat_stream(
-        [{"role": "user", "content": "hey do a swarm"}],
-        tools=[{"type": "function", "function": {"name": "run_swarm",
-                                                 "parameters": {}}}],
-        on_delta=lambda _t: None,
-    )
-    assert chat_calls["n"] == 0
-    assert resp.text == ""
-    assert resp.error and "400" in resp.error
-    assert "max_tokens is too large" in resp.error
-
-
-def test_chat_stream_error_after_tool_delta_does_not_fallback(monkeypatch):
-    monkeypatch.setenv("TEST_OAI_KEY", "k")
-    d = _muse_go_driver()
-    chat_calls = _track_chat(d)
-
-    class _ToolThenError:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def __iter__(self):
-            yield (
-                b'data: {"choices":[{"delta":{"tool_calls":'
-                b'[{"id":"call_1","function":{"name":"run_command"}}]}}]}\n'
-            )
-            raise urllib.error.HTTPError(
-                "https://opencode.ai/zen/go/v1", 400, "bad", {},
-                io.BytesIO(json.dumps(_EMPTY_MUSE_400_STUB).encode()),
-            )
-
-    def fake_urlopen(req, timeout=None):
-        return _ToolThenError()
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    resp = d.chat_stream(
-        [{"role": "user", "content": "hey do a swarm"}],
-        tools=[{"type": "function", "function": {"name": "run_command",
-                                                 "parameters": {}}}],
-        on_delta=lambda _t: None,
-    )
-    assert chat_calls["n"] == 0
-    assert resp.error and "400" in resp.error

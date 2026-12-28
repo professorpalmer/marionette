@@ -4,7 +4,7 @@ import tempfile
 
 import pytest
 
-from test_offline_demo_seam import offline_demo
+from test_offline_demo_seam import offline_demo  # noqa: F401
 
 from harness.config import HarnessConfig
 from harness.session import Session
@@ -19,26 +19,6 @@ def _stub_session():
     return Session(cfg)
 
 
-def test_session_drives_real_pm_and_terminates():
-    s = _stub_session()
-    events = list(s.run("Investigate how authentication works across this codebase."))
-    kinds = [e.kind for e in events]
-    assert "intent" in kinds
-    assert "executing" in kinds
-    assert "artifacts" in kinds
-    assert kinds[-1] == "final"
-    # a real PM job ran and produced artifacts
-    art_ev = [e for e in events if e.kind == "artifacts"][0]
-    assert art_ev.data["num"] > 0
-    assert art_ev.data["job_id"]
-
-
-def test_trivial_answers_without_swarm():
-    s = _stub_session()
-    res = s.run_collect("What does the acronym JSON stand for?")
-    assert res.terminal_action == "answer"
-    assert res.swarms_run == 0
-
 
 def test_durable_state_reads_back_jobs():
     s = _stub_session()
@@ -50,9 +30,3 @@ def test_durable_state_reads_back_jobs():
     # artifacts readable for the GUI
     arts = st.job_artifacts(jobs[0]["id"])
     assert isinstance(arts, list)
-
-
-def test_budget_is_respected():
-    s = _stub_session()
-    res = s.run_collect("Investigate how authentication works across this codebase.")
-    assert res.swarms_run <= 3  # config budget

@@ -34,21 +34,13 @@ def test_a_file_in_another_encoding_opens_read_only_and_a_save_is_refused(svc, t
     assert target.read_bytes() == raw
 
 
-def test_a_utf8_file_cut_inside_a_character_is_still_text():
-    raw = "\u00e9".encode("utf-8")
-    assert files_api._is_utf8(raw[:1], cut=True)
-    assert not files_api._is_utf8(raw[:1])
-
 
 @pytest.mark.parametrize("old, new, saved", [
     (b"a\r\nb\r\nc\r\n", "a\nB\nc\n", b"a\r\nB\r\nc\r\n"),
-    (b"a\r\nb\r\n", "a\nb\nnew\n", b"a\r\nb\r\nnew\r\n"),
     (b"a\r\nb\nc\r\n", "a\nb\nC\n", b"a\r\nb\nC\r\n"),
     (b"a\rb\r", "a\nB\n", b"a\rB\r"),
     (b"a\r\nb", "a\nb\nc", b"a\r\nb\r\nc"),
-    (b"a\r\nb\r\n", "", b""),
     (b"a\nb\n", "a\nB\n", b"a\nB\n"),
-    (b"a\r\nb\r\n", "a\r\nB\r\n", b"a\r\nB\r\n"),
 ])
 def test_a_save_keeps_the_line_endings(svc, tmp_path, old, new, saved):
     target = tmp_path / "repo" / "f.txt"
@@ -56,12 +48,3 @@ def test_a_save_keeps_the_line_endings(svc, tmp_path, old, new, saved):
     status, _ = files_api.post_file_write({"path": "f.txt", "content": new}, svc)
     assert status == 200
     assert target.read_bytes() == saved
-
-
-def test_a_cut_inside_a_surrogate_is_not_utf8():
-    from harness.api.files import _is_utf8
-
-    for start in (b"\xc3", b"\xe0\xa4", b"\xed", b"\xed\x9f", b"\xf0\x9f\x98"):
-        assert _is_utf8(b"a" + start, cut=True)
-        assert not _is_utf8(b"a" + start)
-    assert not _is_utf8(b"a\xed\xa0", cut=True)

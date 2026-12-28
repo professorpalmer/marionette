@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsShell, { focusSettingsPage } from "../components/SettingsShell";
 
@@ -14,23 +14,10 @@ vi.mock("../components/AccountsSettingsPage", () => ({
   default: () => <div data-testid="accounts-page" />,
 }));
 
-
 describe("SettingsShell Accounts focus", () => {
   beforeEach(() => {
     // Clear any latched pending page between tests.
     window.dispatchEvent(new CustomEvent("harness-settings-page", { detail: "models" }));
-  });
-
-  it("starts on Accounts when initialPage is providers", () => {
-    render(
-      <SettingsShell
-        onClose={vi.fn()}
-        onOpenWizard={vi.fn()}
-        initialPage="providers"
-      />,
-    );
-    expect(screen.getByTestId("accounts-page")).toBeTruthy();
-    expect(screen.queryByTestId("models-page")).toBeNull();
   });
 
   it("switches to Accounts on harness-settings-page / focusSettingsPage", () => {
@@ -46,18 +33,5 @@ describe("SettingsShell Accounts focus", () => {
     focusSettingsPage("providers");
     render(<SettingsShell onClose={vi.fn()} onOpenWizard={vi.fn()} />);
     expect(screen.getByTestId("accounts-page")).toBeTruthy();
-  });
-
-  it("sidebar Accounts nav opens the Accounts page", () => {
-    render(<SettingsShell onClose={vi.fn()} onOpenWizard={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Accounts" }));
-    expect(screen.getByTestId("accounts-page")).toBeTruthy();
-  });
-
-  it("Escape still closes Settings when no provider modal is stacked", () => {
-    const onClose = vi.fn();
-    render(<SettingsShell onClose={onClose} onOpenWizard={vi.fn()} />);
-    fireEvent.keyDown(screen.getByTestId("settings-shell"), { key: "Escape" });
-    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

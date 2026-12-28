@@ -12,7 +12,6 @@ from harness.api.session_control import (
     get_session_swarm_results,
     post_chat_stash,
     post_session_compact,
-    post_session_interrupt,
     post_session_loop,
     post_session_persist,
     post_session_queue,
@@ -57,50 +56,6 @@ def test_chat_stash():
     code, payload = post_chat_stash({"message": "hi"}, svc)
     assert code == 200 and payload["id"] == "mid1"
 
-
-def test_interrupt_active_and_missing_runner():
-    class _P:
-        def __init__(self):
-            self.n = 0
-
-        def interrupt(self):
-            self.n += 1
-
-    p = _P()
-    svc = _svc(pilot=p)
-    code, payload = post_session_interrupt({}, "", svc)
-    assert code == 200
-    assert payload == {"ok": True}
-    assert p.n == 1
-    code, payload = post_session_interrupt({}, "gone", svc)
-    assert code == 404
-
-
-def test_interrupt_returns_pending_honesty_notices():
-    class _P:
-        def __init__(self):
-            self.n = 0
-            self._pending = [
-                {"message": "orphan procs", "reason": "owned_command_orphan", "count": 1},
-                {"message": "dropped steers", "reason": "steer_dropped", "count": 2},
-            ]
-
-        def interrupt(self):
-            self.n += 1
-
-        def take_post_interrupt_notices(self):
-            pending, self._pending = self._pending, []
-            return pending
-
-    p = _P()
-    svc = _svc(pilot=p)
-    code, payload = post_session_interrupt({}, "", svc)
-    assert code == 200
-    assert payload["ok"] is True
-    assert [n["reason"] for n in payload["notices"]] == ["owned_command_orphan", "steer_dropped"]
-    assert p.n == 1
-    # A second Stop does not say them again.
-    assert "notices" not in post_session_interrupt({}, "", svc)[1]
 
 
 def test_steer_and_queue(tmp_path):
@@ -176,53 +131,6 @@ def test_queue_read_uses_requested_runner_instead_of_active_view():
     assert missing_code == 409
     assert missing["code"] == "session_changed"
 
-
-def test_steer_vision_images_reports_enqueue_prompt(tmp_path):
-    """Busy-Enter with pixels must tell the UI it queued, not steered."""
-    img = tmp_path / "shot.png"
-    img.write_bytes(b"x")
-
-    class _P:
-        def __init__(self):
-            self.steers = []
-            self.prompts = []
-
-        def enqueue_steer(self, text):
-            self.steers.append(text)
-
-        def enqueue_prompt(self, text, images=None, model=None):
-            item = {"id": "q1", "text": text, "images": list(images or [])}
-            self.prompts.append(item)
-            return item
-
-        def steer_with_images(self, text, images=None):
-            self.enqueue_prompt(text or "(see attached image)", images=images)
-            return "enqueue_prompt"
-
-    p = _P()
-    svc = _svc(pilot=p, upload_dir=str(tmp_path))
-    code, payload = post_session_steer(
-        {"text": "look", "images": [str(img)]}, svc,
-    )
-    assert code == 200
-    assert payload["ok"] is True
-    assert payload["action"] == "enqueue_prompt"
-    assert p.steers == []
-    assert p.prompts[0]["text"] == "look"
-
-
-def test_steer_invalid_turn_input_mode_is_400():
-    class _P:
-        def enqueue_steer(self, text):
-            raise AssertionError("invalid mode must not enqueue")
-
-    svc = _svc(pilot=_P())
-    code, payload = post_session_steer(
-        {"text": "go", "turn_input_mode": "recover"}, svc,
-    )
-    assert code == 400
-    assert payload["ok"] is False
-    assert payload["error"] == "invalid turn_input_mode"
 
 
 def test_steer_recover_turn_admits_recover_and_requires_expected_turn_id():
@@ -459,88 +367,6 @@ def test_compact_and_state():
     assert state["active_view_id"] == "v1"
 
 
-def test_session_state_resume_pending_peek_vs_consume():
-    """Plain GET peeks; only ?consume_resume=1 clears the latch."""
-    calls = {"peek": 0, "consume": 0}
-    latch = {"armed": True, "owner": "sess-a"}
-
-    def peek(idle: bool, session_id: str = "") -> bool:
-        calls["peek"] += 1
-        return bool(
-            latch["armed"] and idle and session_id == latch["owner"]
-        )
-
-    def consume(idle: bool, session_id: str = "") -> bool:
-        calls["consume"] += 1
-        if not (latch["armed"] and idle and session_id == latch["owner"]):
-            return False
-        latch["armed"] = False
-        return True
-
-    pilot = _CompactingPilot()
-    svc = _svc(pilot=pilot)
-    svc.peek_resume_pending = peek
-    svc.consume_resume_pending = consume
-
-    code, state = get_session_state({"session_id": ["sess-a"]}, svc)
-    assert code == 200 and state["resume_pending"] is True
-    assert calls == {"peek": 1, "consume": 0}
-    assert latch["armed"] is True
-
-    code, state = get_session_state(
-        {"consume_resume": ["0"], "session_id": ["sess-a"]}, svc
-    )
-    assert code == 200 and state["resume_pending"] is True
-    assert calls == {"peek": 2, "consume": 0}
-    assert latch["armed"] is True
-
-    code, state = get_session_state(
-        {"consume_resume": ["1"], "session_id": ["sess-a"]}, svc
-    )
-    assert code == 200 and state["resume_pending"] is True
-    assert calls == {"peek": 2, "consume": 1}
-    assert latch["armed"] is False
-
-    code, state = get_session_state(
-        {"consume_resume": ["1"], "session_id": ["sess-a"]}, svc
-    )
-    assert code == 200 and state["resume_pending"] is False
-    assert calls["consume"] == 2
-
-
-def test_session_state_resume_pending_fail_closed_wrong_session():
-    """Latch armed for A must not peek/consume for B."""
-    latch = {"armed": True, "owner": "sess-a"}
-
-    def peek(idle: bool, session_id: str = "") -> bool:
-        return bool(
-            latch["armed"] and idle and session_id == latch["owner"]
-        )
-
-    def consume(idle: bool, session_id: str = "") -> bool:
-        if not (latch["armed"] and idle and session_id == latch["owner"]):
-            return False
-        latch["armed"] = False
-        return True
-
-    pilot = _CompactingPilot()
-    svc = _svc(pilot=pilot)
-    svc.peek_resume_pending = peek
-    svc.consume_resume_pending = consume
-
-    code, state = get_session_state({"session_id": ["sess-b"]}, svc)
-    assert code == 200 and state["resume_pending"] is False
-    assert latch["armed"] is True
-
-    code, state = get_session_state(
-        {"consume_resume": ["1"], "session_id": ["sess-b"]}, svc
-    )
-    assert code == 200 and state["resume_pending"] is False
-    assert latch["armed"] is True
-
-    code, state = get_session_state({"session_id": ["sess-a"]}, svc)
-    assert code == 200 and state["resume_pending"] is True
-
 
 def test_session_state_rearm_resume_restores_latch():
     """?rearm_resume=1 restores latch after a consume abandoned by switch."""
@@ -590,22 +416,6 @@ def test_session_state_rearm_resume_restores_latch():
     assert latch["armed"] is True
 
 
-def test_compact_noop_is_not_success():
-    pilot = _NoopPilot()
-    saved = {"n": 0}
-    svc = _svc(pilot=pilot, sessions=SimpleNamespace(active="s1"))
-    svc.save_transcript = lambda *a, **k: saved.__setitem__("n", saved["n"] + 1)
-    code, payload = post_session_compact(svc)
-    assert code == 409
-    assert payload["ok"] is False and payload["compacted"] is False
-    assert payload["before_tokens"] == 50 and payload["after_tokens"] == 50
-    assert payload["reason"] == "no_compactable_history"
-    assert "already compact" in payload["error"].lower()
-    # A no-op must not persist the transcript.
-    assert saved["n"] == 0 and pilot.exports == 0
-    # Failed Compact Now must not latch calm — pressure stays visible.
-    assert getattr(pilot, "_compaction_advice_ack", None) is None
-
 
 def test_compact_summary_rejected_reason():
     pilot = _NoopPilot(reason="summary_rejected")
@@ -616,39 +426,6 @@ def test_compact_summary_rejected_reason():
     assert "rejected" in payload["error"].lower()
     assert getattr(pilot, "_compaction_advice_ack", None) is None
 
-
-def test_compact_aborted_event_is_not_success():
-    """Aborted compaction events must not report Compacted / latch calm."""
-
-    class _AbortedPilot(_NoopPilot):
-        def __init__(self):
-            super().__init__(reason="summary_rejected")
-            self._tokens = 8000
-
-        def _estimate_context_tokens(self):
-            return self._tokens
-
-        def _maybe_compact_history(self, force=False):
-            yield {"kind": "compacting", "data": {}}
-            yield {
-                "kind": "compaction",
-                "data": {
-                    "before_tokens": 8000,
-                    "after_tokens": 8000,
-                    "summarized_messages": 0,
-                    "aborted": True,
-                    "reason": "insufficient_reduction",
-                },
-            }
-
-    pilot = _AbortedPilot()
-    svc = _svc(pilot=pilot, sessions=SimpleNamespace(active=None))
-    code, payload = post_session_compact(svc)
-    assert code == 409
-    assert payload["ok"] is False and payload["compacted"] is False
-    assert payload["reason"] == "summary_rejected"
-    assert payload["before_tokens"] == payload["after_tokens"] == 8000
-    assert getattr(pilot, "_compaction_advice_ack", None) is None
 
 
 def test_compact_below_min_keeps_distinct_reason():

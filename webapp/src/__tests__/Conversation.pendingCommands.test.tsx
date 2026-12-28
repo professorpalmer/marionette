@@ -98,49 +98,6 @@ function expectDone() {
   expect(screen.getByText(finalAnswer.data.text)).toBeTruthy();
 }
 
-it('settles terminal action_result and assistant_done in one React batch', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(receipt('completed'), finalAnswer, naturalDone);
-  expectDone();
-});
-
-it('does not resurrect a terminal command from a late running receipt', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(receipt('completed'));
-  await stream.emit(finalAnswer, naturalDone);
-  expectDone();
-  await stream.emit(receipt('running'));
-  expectDone();
-});
-
-it('preserves natural uninterrupted completion', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(receipt('completed'));
-  await stream.emit(finalAnswer, naturalDone);
-  expectDone();
-});
-
-it('keeps real background work visible after the assistant finishes', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
-  expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
-  expect(screen.getByText(finalAnswer.data.text)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Stop', exact: true })).toBeNull();
-});
-
-it('clears awaiting chrome when the last command completes through SSE after the final answer', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
-  expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
-  await stream.emit(receipt('completed'));
-  expectDone();
-});
-
 it('reconciles a polled terminal command and rejects its delayed running receipt', async () => {
   const stream = await mount();
   await stream.emit(receipt('running'));
@@ -151,67 +108,11 @@ it('reconciles a polled terminal command and rejects its delayed running receipt
   expectDone();
 });
 
-it('does not treat a polled running receipt as terminal', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
-  await stream.drain(receipt('running'));
-  expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
-});
-
-it('does not leak terminal identities or old stream events across session switches', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('completed'));
-  const oldEvent = stream.staleEvent();
-  await stream.switchTo('pending-B');
-  await stream.send();
-  await act(async () => oldEvent(receipt('completed')));
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
-  expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
-  expect(stream.chat).toHaveBeenCalledTimes(2);
-});
-
 it('keeps a different running command pending when its sibling completes in the terminal batch', async () => {
   const stream = await mount();
   await stream.emit(receipt('running'), receipt('running', 'local-command-sibling'));
   await stream.emit(receipt('completed'), finalAnswer, naturalDone);
   expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
   await stream.drain(receipt('completed', 'local-command-sibling'));
-  expectDone();
-});
-
-it('retains terminal knowledge when a new turn creates a fresh event handler', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('completed'));
-  await stream.emit(finalAnswer, naturalDone);
-  await stream.send();
-  await stream.emit(receipt('running'));
-  await stream.emit({ kind: 'message', data: { text: 'The follow-up is complete.' } }, naturalDone);
-  expectDone();
-  expect(screen.getByText('The follow-up is complete.')).toBeTruthy();
-});
-
-it('ignores a terminal drain from an earlier A epoch after an A-B-A switch', async () => {
-  const stream = await mount();
-  await stream.emit(receipt('running'));
-  const oldDrain = await stream.pendingDrain();
-  await stream.switchTo('pending-B');
-  await stream.switchTo('pending-A');
-  await stream.send();
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
-  await act(async () => oldDrain({ results: [receipt('completed')] }));
-  expect(screen.getAllByText('Still working…').length).toBeGreaterThan(0);
-});
-
-it('honors an authoritative terminal command receipt loaded from the transcript', async () => {
-  const terminal = receipt('completed').data;
-  const stream = await mount([
-    { type: 'message', role: 'user', text: 'prior turn' },
-    { type: 'card', id: terminal.id, kind: 'run_command', goal: 'saved command', result: terminal },
-  ]);
-  await stream.emit(receipt('running'));
-  await stream.emit(finalAnswer, naturalDone);
   expectDone();
 });

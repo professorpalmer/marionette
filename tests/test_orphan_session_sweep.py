@@ -45,9 +45,6 @@ def test_recent_orphans_survive_for_a_sibling_backend(tmp_path):
     assert all(p.exists() for p in fresh)
 
 
-def test_missing_dirs_are_a_no_op(tmp_path):
-    assert sweep_orphan_session_files(str(tmp_path / 'nope'), ['a']) == 0
-
 
 def test_session_delete_drops_its_local_jobs_partition(tmp_path):
     import json

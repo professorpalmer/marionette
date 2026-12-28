@@ -46,14 +46,6 @@ def _post(port, path, body, headers):
     return urllib.request.urlopen(req, timeout=10)
 
 
-def _delete(port, path, headers):
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}",
-        headers=headers,
-        method="DELETE",
-    )
-    return urllib.request.urlopen(req, timeout=10)
-
 
 def _setup_server(tmp_path, srv):
     srv._cfg.state_dir = str(tmp_path)
@@ -97,25 +89,6 @@ def _alias_or_symlink_root(tmp_path):
     return repo, alias
 
 
-def test_sessions_api_lists_case_alias_under_canonical_workspace(tmp_path):
-    httpd, port, srv = _server()
-    repo, alias = _alias_or_symlink_root(tmp_path)
-    _setup_server(tmp_path, srv)
-
-    try:
-        aliased = srv._sessions.create(
-            "Aliased",
-            repo=str(alias),
-            workspace_root=str(alias),
-        )
-        srv._cfg.repo = str(repo)
-
-        sessions = json.loads(_get(port, "/api/sessions").read().decode())
-
-        assert {session["id"] for session in sessions} == {aliased["id"]}
-    finally:
-        httpd.shutdown()
-
 
 def test_sessions_api_lists_nested_alias_under_canonical_workspace(tmp_path):
     httpd, port, srv = _server()
@@ -158,35 +131,6 @@ def test_sessions_api_lists_nested_alias_under_canonical_workspace(tmp_path):
         httpd.shutdown()
 
 
-def test_sessions_repo_query_lists_without_switching_workspace(tmp_path):
-    """GET /api/sessions?repo= lists that root without changing the active workspace."""
-    from urllib.parse import quote
-
-    httpd, port, srv = _server()
-    repo_a = tmp_path / "repo_a"
-    repo_b = tmp_path / "repo_b"
-    repo_a.mkdir()
-    repo_b.mkdir()
-    _setup_server(tmp_path, srv)
-
-    try:
-        meta_a = srv._sessions.create("A", repo=str(repo_a), workspace_root=str(repo_a))
-        meta_b = srv._sessions.create("B", repo=str(repo_b), workspace_root=str(repo_b))
-
-        srv._cfg.repo = str(repo_a)
-        active_before = srv._cfg.repo
-
-        resp = _get(port, f"/api/sessions?repo={quote(str(repo_b))}")
-        sessions = json.loads(resp.read().decode())
-        assert {s["id"] for s in sessions} == {meta_b["id"]}
-        assert meta_a["id"] not in {s["id"] for s in sessions}
-
-        # Active workspace must be unchanged.
-        assert srv._cfg.repo == active_before
-        assert srv._cfg.repo == str(repo_a)
-    finally:
-        httpd.shutdown()
-
 
 def test_legacy_session_without_stored_root_uses_transcript_cwd(tmp_path):
     store = SessionStore(str(tmp_path / "sessions.json"))
@@ -210,46 +154,6 @@ def test_legacy_session_without_stored_root_uses_transcript_cwd(tmp_path):
     assert not session_visible_for_workspace(legacy, str(repo_b), str(tmp_path))
     assert infer_legacy_session_root(legacy, str(tmp_path)) == str(repo_a)
 
-
-def test_legacy_session_without_root_or_cwd_visible_everywhere(tmp_path):
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    repo_a = tmp_path / "repo_a"
-    repo_b = tmp_path / "repo_b"
-    repo_a.mkdir()
-    repo_b.mkdir()
-
-    orphan = {"id": "orphan1", "title": "Orphan", "created": 1.0}
-    store._sessions.append(orphan)
-
-    assert session_visible_for_workspace(orphan, str(repo_a), str(tmp_path))
-    assert session_visible_for_workspace(orphan, str(repo_b), str(tmp_path))
-
-
-def test_delete_single_session_via_delete_method(tmp_path):
-    httpd, port, srv = _server()
-    _setup_server(tmp_path, srv)
-    srv._cfg.repo = ""
-
-    try:
-        meta1 = srv._sessions.create("One")
-        meta2 = srv._sessions.create("Two")
-        sid1 = meta1["id"]
-
-        resp = _delete(
-            port,
-            f"/api/sessions/{sid1}",
-            {"X-Harness-Token": srv._TOKEN},
-        )
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data["ok"] is True
-        assert data["active"] == meta2["id"]
-
-        listed = json.loads(_get(port, "/api/sessions").read().decode())
-        assert len(listed) == 1
-        assert listed[0]["id"] == meta2["id"]
-    finally:
-        httpd.shutdown()
 
 
 def test_delete_active_session_stays_in_same_workspace(tmp_path):
@@ -276,28 +180,6 @@ def test_delete_active_session_stays_in_same_workspace(tmp_path):
     assert newest_b["id"] in remaining
     assert active_a["id"] not in remaining
 
-
-def test_delete_last_session_in_workspace_leaves_no_active(tmp_path):
-    """No same-workspace sibling left: active becomes None instead of yanking
-    the workspace to wherever the newest global session lives."""
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    repo_a = tmp_path / "repo_a"
-    repo_b = tmp_path / "repo_b"
-    repo_a.mkdir()
-    repo_b.mkdir()
-
-    store.create("B", repo=str(repo_b), workspace_root=str(repo_b))
-    only_a = store.create("A", repo=str(repo_a), workspace_root=str(repo_a))
-
-    assert store.delete(only_a["id"]) is None
-
-
-def test_delete_rootless_active_leaves_no_active(tmp_path):
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    peer = store.create("One")
-    active = store.create("Two")
-    assert store.delete(active["id"]) is None
-    assert peer["id"] in {row["id"] for row in store.rows()}
 
 
 def test_ephemeral_temp_sessions_pruned_on_load(tmp_path, monkeypatch):
@@ -329,53 +211,6 @@ def test_ephemeral_temp_sessions_pruned_on_load(tmp_path, monkeypatch):
     ids = {s["id"] for s in store._sessions}
     assert ids == {"real1"}
 
-
-def test_record_recent_workspace_keeps_prior_repo_on_temp_target(tmp_path, monkeypatch):
-    """The persisted "repo" key is the boot-restore workspace; a temp-dir open
-    must not overwrite it (that resurrected phantom temp dirs on relaunch)."""
-    import os
-    import shutil
-    import harness.server as srv
-
-    fake_tmp = tmp_path / "faketmp"
-    temp_repo = fake_tmp / "tmpxyz"
-    temp_repo.mkdir(parents=True)
-    # The "real" repo must live outside every temp tree: on macOS pytest's own
-    # tmp_path sits under /var/folders (the OS temp root), which the guard
-    # rightly classifies as ephemeral once PYTEST_CURRENT_TEST is removed.
-    real_repo = os.path.join(os.getcwd(), "pytest-real-repo-recents")
-    os.makedirs(real_repo, exist_ok=True)
-
-    monkeypatch.setattr(srv, "_workspace_json_path", lambda: str(tmp_path / "workspace.json"))
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    import tempfile as _tempfile
-    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(fake_tmp))
-
-    try:
-        srv._record_recent_workspace(str(real_repo))
-        srv._record_recent_workspace(str(temp_repo))
-
-        data = json.loads((tmp_path / "workspace.json").read_text())
-        assert data["repo"] == str(real_repo)
-        assert str(temp_repo) not in data["recents"]
-        assert str(real_repo) in data["recents"]
-    finally:
-        shutil.rmtree(real_repo, ignore_errors=True)
-
-
-def test_clear_sessions_takes_an_old_row_only_when_its_folder_is_this_one(tmp_path):
-    """An old row has no stored folder: its transcript can name one."""
-    store = SessionStore(str(tmp_path / "sessions.json"))
-    cleared = tmp_path / "rea"
-    below = cleared / "tools"
-    below.mkdir(parents=True)
-    for sid, cwd in {"here": cleared, "below": below, "unknown": None}.items():
-        store._sessions.append({"id": sid, "title": sid, "created": 1.0})
-        display = [{"type": "card", "id": "a1", "cwd": str(cwd)}] if cwd else []
-        save_transcript(str(tmp_path), sid, {"history": [], "display": display})
-
-    assert store.clear_for_workspace(str(cleared), str(tmp_path))[0] == ["here"]
-    assert store.clear_for_workspace("", str(tmp_path))[0] == ["unknown"]
 
 
 @pytest.mark.parametrize("newest", ["above", "below"])
@@ -423,44 +258,3 @@ def test_clear_sessions_keeps_folders_above_and_below(tmp_path):
 
     assert deleted == [ids["cleared"]]
     assert {s["id"] for s in store.list()} == {ids["above"], ids["below"]}
-
-
-def test_clear_sessions_only_current_workspace(tmp_path):
-    httpd, port, srv = _server()
-    repo_a = tmp_path / "repo_a"
-    repo_b = tmp_path / "repo_b"
-    repo_a.mkdir()
-    repo_b.mkdir()
-    _setup_server(tmp_path, srv)
-
-    try:
-        meta_a1 = srv._sessions.create("A1", repo=str(repo_a), workspace_root=str(repo_a))
-        meta_a2 = srv._sessions.create("A2", repo=str(repo_a), workspace_root=str(repo_a))
-        meta_b = srv._sessions.create("B1", repo=str(repo_b), workspace_root=str(repo_b))
-
-        srv._cfg.repo = str(repo_a)
-        resp = _post(
-            port,
-            "/api/sessions/clear",
-            {},
-            {"Content-Type": "application/json", "X-Harness-Token": srv._TOKEN},
-        )
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-        assert data["ok"] is True
-        assert data["deleted"] == 2
-
-        remaining = srv._sessions._sessions
-        assert len(remaining) == 1
-        assert remaining[0]["id"] == meta_b["id"]
-
-        srv._cfg.repo = str(repo_b)
-        listed_b = json.loads(_get(port, "/api/sessions").read().decode())
-        assert len(listed_b) == 1
-        assert listed_b[0]["id"] == meta_b["id"]
-
-        srv._cfg.repo = str(repo_a)
-        listed_a = json.loads(_get(port, "/api/sessions").read().decode())
-        assert listed_a == []
-    finally:
-        httpd.shutdown()

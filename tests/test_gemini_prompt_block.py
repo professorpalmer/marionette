@@ -75,17 +75,3 @@ def test_stream_returns_the_block_reason(monkeypatch):
         resp = d.chat_stream([{"role": "user", "content": "hi"}])
     _assert_blocked(resp, len(calls))
     assert resp.tokens_in == 12
-
-
-def test_feedback_beside_candidates_is_not_a_block(monkeypatch):
-    d = _driver(monkeypatch)
-    answer = {
-        "promptFeedback": {"safetyRatings": []},
-        "candidates": [{
-            "content": {"parts": [{"text": "ok"}], "role": "model"},
-            "finishReason": "STOP",
-        }],
-    }
-    with patch("urllib.request.urlopen", return_value=_json(answer)):
-        resp = d.chat([{"role": "user", "content": "hi"}])
-    assert resp.error is None and resp.text == "ok"

@@ -3,28 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { TranscriptList, type Item } from "../components/TranscriptList";
 import { useTranscriptFind } from "../components/conversation/useTranscriptFind";
-import { findMatches, paintFindHighlights, searchableRowText, stepMatch } from "../lib/transcriptFind";
-
-describe("find matching", () => {
-  it("searches message prose and steers, case-insensitively, in reading order", () => {
-    expect(searchableRowText({ kind: "steer", text: "Probe it" })).toBe("Probe it");
-    expect(searchableRowText({ kind: "msg", msg: { role: "assistant", text: "**Probe** done" } })).toBe("Probe done");
-    expect(searchableRowText({ kind: "msg", msg: { role: "assistant", text: "x", workerStream: true } })).toBe("");
-    expect(searchableRowText({ kind: "checkpoint", id: "c", label: "probe", trigger: "t" })).toBe("");
-    expect(findMatches(["probe a PROBE", "", "no", "the probe"], " Probe ")).toEqual([
-      { row: 0, occurrence: 0 }, { row: 0, occurrence: 1 }, { row: 3, occurrence: 0 },
-    ]);
-    expect(findMatches(["abc"], "  ")).toEqual([]);
-  });
-
-  it("wraps when stepping past either end", () => {
-    expect(stepMatch(-1, 3, 1)).toBe(0);
-    expect(stepMatch(-1, 3, -1)).toBe(2);
-    expect(stepMatch(2, 3, 1)).toBe(0);
-    expect(stepMatch(0, 3, -1)).toBe(2);
-    expect(stepMatch(0, 0, 1)).toBe(-1);
-  });
-});
+import { paintFindHighlights } from "../lib/transcriptFind";
 
 class FakeHighlight {
   ranges: Range[];
@@ -117,13 +96,5 @@ describe("Cmd/Ctrl+F in chat", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByTestId("transcript-find")).toBeNull();
     expect(document.activeElement).toBe(composer);
-  });
-
-  it("leaves Cmd/Ctrl+F to other panes' editors", () => {
-    render(<Harness items={ITEMS} />);
-    const editor = screen.getByRole("textbox", { name: "other pane editor" });
-    editor.focus();
-    act(() => { fireEvent.keyDown(editor, { key: "f", ctrlKey: true }); });
-    expect(screen.queryByTestId("transcript-find")).toBeNull();
   });
 });

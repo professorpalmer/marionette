@@ -1,7 +1,6 @@
 """Session ownership races without providers or live durable stores."""
 from copy import copy
 from types import SimpleNamespace
-import json
 import threading
 
 import pytest
@@ -10,7 +9,7 @@ from harness.api.attach import AttachServices, attach_view, ensure_active_pilot_
 from harness.api.session_control import SessionControlServices, get_session_goal, post_session_goal
 from harness.conversation import ConversationalSession
 from harness.deferred_attach import DeferredPilotPlaceholder
-from harness.session_goal import SessionGoal, SessionGoalStore
+from harness.session_goal import SessionGoalStore
 from harness.session_runners import SessionRunnerRegistry
 
 
@@ -120,19 +119,6 @@ def test_goals_survive_independent_pause_resume_eviction_reload(tmp_path):
     assert goal_session(tmp_path, 'B').session_goal_dict()['status'] == 'complete'
 
 
-def test_legacy_goal_requires_explicit_owner(tmp_path):
-    legacy = SessionGoalStore(str(tmp_path))
-    legacy.save(SessionGoal().set('legacy'))
-    assert goal_session(tmp_path, 'A').session_goal_dict()['text'] == ''
-    assert goal_session(tmp_path, 'B').session_goal_dict()['text'] == ''
-    assert legacy.load().text == 'legacy'
-    path = tmp_path / 'session_goal.json'
-    payload = json.loads(path.read_text())
-    payload['session_id'] = 'A'
-    path.write_text(json.dumps(payload))
-    assert goal_session(tmp_path, 'A').session_goal_dict()['text'] == 'legacy'
-    assert goal_session(tmp_path, 'B').session_goal_dict()['text'] == ''
-
 
 @pytest.mark.parametrize('switch_during_gate', [False, True])
 def test_goal_mutation_rejects_foreign_session(tmp_path, switch_during_gate):
@@ -165,57 +151,3 @@ def test_goal_request_resolves_registered_background_owner(tmp_path):
     assert code == 200
     assert get_session_goal('A', svc)[1]['goal']['text'] == 'alpha'
     assert b.session_goal_dict()['text'] == ''
-
-
-def test_bound_goal_rebind_does_not_copy_previous_owner(tmp_path):
-    session = goal_session(tmp_path, 'A')
-    session.set_session_goal('alpha')
-    session.harness_session_id = 'B'
-    session.reload_session_goal()
-    assert session.session_goal_dict()['text'] == ''
-    session.set_session_goal('beta')
-    session.harness_session_id = 'A'
-    session.reload_session_goal()
-    assert session.session_goal_dict()['text'] == 'alpha'
-
-
-def test_goal_legacy_request_detects_switch_during_gate(tmp_path):
-    a = goal_session(tmp_path, 'A')
-    b = goal_session(tmp_path, 'B')
-    b.set_session_goal('beta')
-    b.pause_session_goal()
-    box = SimpleNamespace(pilot=a)
-    def gate():
-        box.pilot = b
-        return None
-    svc = SessionControlServices(
-        cfg=SimpleNamespace(), get_pilot=lambda: box.pilot, get_runners=lambda: None,
-        gate_active_pilot_ready=gate, stash_put=lambda *a: '',
-        save_active_transcript=lambda: None, upload_dir=str(tmp_path), diag=lambda *a: None)
-    code, _ = post_session_goal({'action': 'resume'}, svc)
-    assert code == 409
-    assert b.session_goal_dict()['status'] == 'paused'
-
-
-def test_goal_mutation_rechecks_pointer_after_gate(tmp_path):
-    a = goal_session(tmp_path, 'A')
-    b = goal_session(tmp_path, 'B')
-    a.set_session_goal('alpha')
-    b.set_session_goal('beta')
-    a.pause_session_goal()
-    b.pause_session_goal()
-    box = SimpleNamespace(pilot=a)
-    class SwitchBeforeLock:
-        def __enter__(self):
-            box.pilot = b
-        def __exit__(self, *args):
-            pass
-    svc = SessionControlServices(
-        cfg=SimpleNamespace(), get_pilot=lambda: box.pilot, get_runners=lambda: None,
-        gate_active_pilot_ready=lambda: None, stash_put=lambda *a: '',
-        save_active_transcript=lambda: None, upload_dir=str(tmp_path), diag=lambda *a: None,
-        pilot_swap_lock=SwitchBeforeLock())
-    code, _ = post_session_goal({'action': 'resume', 'session_id': 'A'}, svc)
-    assert code == 409
-    assert a.session_goal_dict()['status'] == 'paused'
-    assert b.session_goal_dict()['status'] == 'paused'

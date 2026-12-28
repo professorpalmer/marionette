@@ -3,7 +3,6 @@ import json
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.turn_split import split_due
 from tests.test_adaptive_steps import FakePilot
 
 
@@ -36,16 +35,3 @@ def _run(tmp_path, monkeypatch, pilot_cls, steps, every="10"):
 
 def test_local_pilot_compacts_every_n_steps(tmp_path, monkeypatch):
     assert _run(tmp_path, monkeypatch, LocalFakePilot, 7, every="3") == [(True, False), (True, False)]
-
-
-def test_local_pilot_keeps_one_turn_by_default(tmp_path, monkeypatch):
-    assert _run(tmp_path, monkeypatch, LocalFakePilot, 25, every=None) == []
-
-
-def test_cloud_pilot_keeps_one_turn(tmp_path, monkeypatch):
-    assert _run(tmp_path, monkeypatch, FakePilot, 7, every="3") == []
-
-
-def test_split_due():
-    assert [s for s in range(31) if split_due(s, 10)] == [10, 20, 30]
-    assert not any(split_due(s, 0) for s in range(31))

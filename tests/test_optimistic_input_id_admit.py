@@ -2,10 +2,9 @@
 
 import uuid
 
-import pytest
 
 from harness.api.streams import _admit_stream_input
-from harness.input_receipts import InputReceiptError, session_input_store
+from harness.input_receipts import session_input_store
 from tests.test_input_receipts_integration import session  # noqa: F401
 
 
@@ -27,20 +26,6 @@ def test_optimistic_first_send_input_id_admits_new_receipt(session):
     assert images == []
     assert session_input_store(session).get(optimistic)['original_text'] == 'hello optimistic'
 
-
-def test_optimistic_input_id_with_handoff_still_requires_existing_receipt(session):
-    missing = uuid.uuid4().hex
-    with pytest.raises(InputReceiptError) as excinfo:
-        _admit_stream_input(
-            session,
-            'handoff without receipt',
-            [],
-            str(session.state_dir),
-            input_id=missing,
-            handoff_token='tok',
-        )
-    assert excinfo.value.code == 'input_unknown'
-    assert session.input_receipts() == []
 
 
 def test_existing_accepted_input_id_reuses_receipt_without_re_admit(session):

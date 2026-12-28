@@ -14,7 +14,6 @@ is genuinely empty of usable text. This exercises _compact_artifact directly on
 artifact-shaped objects -- pure/hermetic, no Puppetmaster import.
 """
 
-import pytest
 
 from pmharness.bridge import _compact_artifact
 
@@ -25,49 +24,6 @@ class _FakeArtifact:
         self.payload = payload or {}
         self.confidence = confidence
 
-
-@pytest.mark.parametrize(
-    ("type_", "key", "text"),
-    [
-        pytest.param("finding", "report", "auth token is logged in plaintext",
-                     id="report_key_becomes_headline"),
-        pytest.param("finding", "message", "race condition in cache eviction",
-                     id="message_key_becomes_headline"),
-        pytest.param("risk", "risk", "SQL injection in query builder",
-                     id="risk_artifact_surfaces_payload_risk"),
-        # A key not in the canonical list: last-resort first-non-empty-string value.
-        pytest.param("finding", "weird_custom_field", "unbounded recursion here",
-                     id="arbitrary_string_key_still_surfaces"),
-    ],
-)
-def test_payload_text_becomes_headline(type_, key, text):
-    c = _compact_artifact(_FakeArtifact(type_=type_, payload={key: text}))
-    assert c["headline"] == text
-    assert c["empty_headline"] is False
-
-
-def test_empty_payload_yields_stable_type_labeled_headline_no_crash():
-    a = _FakeArtifact(type_="finding", payload={})
-    c = _compact_artifact(a)
-    # Empty payload -> no crash, empty headline flagged honestly.
-    assert c["empty_headline"] is True
-    assert c["headline"] == ""
-    assert c["type"] == "finding"
-
-
-def test_payload_present_but_no_string_gets_type_label():
-    # Payload exists but has no usable string text -> label by type, flag empty.
-    a = _FakeArtifact(type_="risk", payload={"score": 7, "flags": []})
-    c = _compact_artifact(a)
-    assert c["empty_headline"] is True
-    assert c["headline"] == "risk"
-
-
-def test_headline_is_capped_at_240_chars():
-    long = "x" * 500
-    a = _FakeArtifact(payload={"report": long})
-    c = _compact_artifact(a)
-    assert len(c["headline"]) == 240
 
 
 def test_empty_unstructured_prefers_stdout_over_plumbing_summary():

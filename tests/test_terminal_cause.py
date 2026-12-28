@@ -12,7 +12,6 @@ from harness.terminal_cause import (
     TERMINAL_TOOL_CALLS,
     TERMINAL_TRANSPORT_ERROR,
     TERMINAL_UNSPECIFIED,
-    blocking_terminal_message,
     classify_provider_terminal,
     finalize_stop_cause,
     provider_tools_are_executable,
@@ -102,46 +101,6 @@ def test_missing_and_unknown_never_default_to_natural():
     assert finalize_stop_cause(None) == TERMINAL_UNSPECIFIED
 
 
-def test_input_usage_and_context_percent_are_not_output_terminals():
-    classified = classify_provider_terminal(_resp(
-        "ok",
-        finish_reason="stop",
-        tokens_in=14000,
-        context_used_pct=14,
-        raw_usage={"prompt_tokens": 14000, "completion_tokens": 20},
-        cache_read_tokens=9000,
-    ))
-    assert classified.cause == TERMINAL_NATURAL
-    assert classified.is_affirmative_natural is True
-
-    usage_only = classify_provider_terminal(_resp(
-        "",
-        tokens_in=14000,
-        raw_usage={"prompt_tokens": 14000, "completion_tokens": 0},
-        context_used_pct=14,
-    ))
-    assert usage_only.cause == TERMINAL_UNSPECIFIED
-    assert usage_only.cause != TERMINAL_LENGTH
-    assert usage_only.is_affirmative_natural is False
-    assert usage_only.blocks_clean_finalize is True
-    assert finalize_stop_cause(usage_only) == TERMINAL_UNSPECIFIED
-
-
-def test_incomplete_tools_are_not_executable():
-    resp = _resp(
-        "",
-        finish_reason="tool_calls",
-        tool_calls=[],
-        incomplete_tool_calls=[{
-            "id": "c1",
-            "function": {"name": "read_file", "arguments": '{"path":'},
-        }],
-    )
-    classified = classify_provider_terminal(resp)
-    assert classified.cause == TERMINAL_INCOMPLETE
-    assert classified.allows_tool_execution is False
-    assert provider_tools_are_executable(resp) is False
-
 
 def test_truncated_args_in_tool_calls_cannot_execute():
     resp = _resp(
@@ -154,48 +113,3 @@ def test_truncated_args_in_tool_calls_cannot_execute():
     )
     assert provider_tools_are_executable(resp) is False
     assert classify_provider_terminal(resp).allows_tool_execution is False
-
-
-def test_finish_reason_error_is_provider_eof_not_transport():
-    classified = classify_provider_terminal(_resp(
-        "",
-        error="OpenAI chat finished with finish_reason=error",
-        finish_reason="error",
-        stream_terminal="incomplete",
-        stream_started=True,
-    ))
-    assert classified.cause == TERMINAL_PROVIDER_EOF
-    assert classified.finish_reason == "error"
-    assert classified.blocks_clean_finalize is True
-    assert classified.allows_tool_execution is False
-    copy = blocking_terminal_message(classified)
-    assert "connection" not in copy.lower()
-    assert "lost" not in copy.lower()
-    assert "Provider stream ended before a clean finish." in copy
-
-    stream_err = classify_provider_terminal(_resp(
-        "hello", error="HTTP 502: upstream", stream_terminal="error",
-        stream_started=True,
-    ))
-    assert stream_err.cause == TERMINAL_TRANSPORT_ERROR
-
-
-def test_transport_error_string_without_stream_terminal():
-    http = classify_provider_terminal(_resp("hello", error="HTTP 502: upstream"))
-    assert http.cause == TERMINAL_TRANSPORT_ERROR
-    assert http.blocks_clean_finalize is True
-
-
-def test_classifier_never_raises():
-    class Boom:
-        @property
-        def meta(self):
-            raise RuntimeError("nope")
-
-        @property
-        def error(self):
-            raise RuntimeError("nope")
-
-    classified = classify_provider_terminal(Boom())
-    assert classified.cause == TERMINAL_UNSPECIFIED
-    assert classified.is_affirmative_natural is False

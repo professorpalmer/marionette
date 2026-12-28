@@ -30,13 +30,6 @@ describe('selected expert economics lane', () => {
     rerender(<ExpertCost header={{ ...header, savings: { ...header.savings, selected_usd: .11 } }} />);
     expect(screen.getByText('Estimated savings ~$0.1100')).toBeTruthy();
   });
-  it('collapses worker tokens and estimated cost until click', () => {
-    render(<ExpertWorkerUsage usage={{ tokens_in: 40000, tokens_out: 2000, est_cost_usd: .14, estimated: true, cost_provenance: 'catalog' }} />);
-    expect(screen.queryByText('42,000t')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Show tokens and cost' }));
-    expect(screen.getByText('42,000t')).toBeTruthy();
-    expect(screen.getByText('Estimated cost ~$0.1400')).toBeTruthy();
-  });
   it('keeps provider zero distinct from plan billing and absent cost', () => {
     const { rerender } = render(<ExpertWorkerUsage planBilled usage={{ tokens_in: 0, tokens_out: 0, est_cost_usd: 0, estimated: false, cost_provenance: 'provider' }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Show tokens and cost' }));

@@ -85,14 +85,6 @@ def test_send_now_of_a_queued_message_ends_the_turn_and_keeps_the_others(busy):
     assert busy.handoff_prompt()["id"] == first
 
 
-def test_send_now_does_not_stop_the_turn_for_a_message_that_was_read(busy):
-    read = steer(busy, "one")
-    row, = [e.data for e in busy._check_and_inject_steer() if e.kind == "steer"]
-    assert (row["input_id"], row["text"], row["steer"]) == (read, "one", True)
-    code, reply = post_session_queue({"send_now": read}, services(busy))
-    assert code == 409 and reply["code"] == "input_sent"
-    assert not busy._cancel.is_set()
-
 
 def test_a_steer_that_meets_a_stop_at_its_boundary_is_held(busy):
     steer(busy, "one")

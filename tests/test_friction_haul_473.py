@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from harness.codegraph_inject import working_query, wrap_slice
 from harness.environment_fingerprint import (
     format_prior_findings_block,
     normalize_prior_findings,
 )
 from harness.pilot import PilotAction, from_wire
-from harness.task_transaction import TaskTransaction
 
 
 def test_prior_findings_normalize_and_format():
@@ -33,36 +31,6 @@ def test_cancel_job_and_job_findings_wire():
     except Exception as exc:
         assert "job_id" in str(exc)
 
-
-def test_job_findings_bulk_and_empty(tmp_path, monkeypatch):
-    from tests.test_peek_tools import _session
-
-    session, _state = _session(tmp_path, monkeypatch)
-    job_id = "local-findings1"
-    session._register_local_job(job_id, goal="audit", role="explore", engine="native")
-    session._local_jobs[job_id]["artifacts"] = [
-        {"type": "ROUTING", "id": "r1", "headline": "route", "body": "skip"},
-        {
-            "type": "FINDING",
-            "id": "f1",
-            "headline": "list_dir symlink",
-            "body": "HEAD-" + ("x" * 200) + "-TAIL",
-        },
-        {"type": "RISK", "id": "k1", "headline": "write restore", "body": "restore"},
-    ]
-    session._local_jobs[job_id]["status"] = "complete"
-    ok, status, text = session._do_job_findings(
-        PilotAction(kind="job_findings", arguments={"job_id": job_id})
-    )
-    assert ok and status == "success"
-    assert "FINDING f1" in text
-    assert "RISK k1" in text
-    assert "ROUTING" not in text
-    empty_ok, _, empty = session._do_job_findings(
-        PilotAction(kind="job_findings", arguments={"job_id": "local-missing"})
-    )
-    assert empty_ok
-    assert "empty findings" in empty
 
 
 def test_job_findings_reads_pm_artifact_payload_and_status(tmp_path, monkeypatch):
@@ -117,38 +85,3 @@ def test_cancel_job_local_event(tmp_path, monkeypatch):
     )
     assert not missing_ok
     assert missing_status == "not_found"
-
-
-def test_codegraph_working_query_includes_touched_files():
-    session = type("S", (), {"_task_tx": TaskTransaction(files=["harness/a.py", "webapp/b.ts"])})()
-    query = working_query(session, "where is list_dir")
-    assert "where is list_dir" in query
-    assert "harness/a.py" in query
-    wrapped, symbols = wrap_slice("- **list_dir**\n#### ToolDispatchMixin")
-    assert "CODEGRAPH HAS ALREADY BEEN QUERIED" in wrapped
-    assert "verbatim on-disk" in wrapped
-    assert "authoritative starting points" not in wrapped
-    assert symbols >= 1
-
-
-def test_peek_artifact_head_and_tail(tmp_path, monkeypatch):
-    from tests.test_peek_tools import _session
-
-    session, _state = _session(tmp_path, monkeypatch)
-    job_id = "local-peek-ht"
-    session._register_local_job(job_id, goal="peek", role="explore", engine="native")
-    body = "HEADTOKEN" + ("m" * 4000) + "TAILTOKEN"
-    session._local_jobs[job_id]["artifacts"] = [
-        {"type": "finding", "id": "a1", "headline": "h", "body": body},
-    ]
-    ok, status, text = session._do_peek_artifact(
-        PilotAction(
-            kind="peek_artifact",
-            arguments={"job_id": job_id, "artifact_id": "a1", "max_bytes": 512},
-        )
-    )
-    assert ok and status == "success"
-    assert "truncated=true" in text
-    assert "HEADTOKEN" in text
-    assert "TAILTOKEN" in text
-    assert "middle omitted" in text

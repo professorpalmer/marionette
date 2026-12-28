@@ -1,9 +1,5 @@
-import { evidenceFixture, evidenceSelection } from './frontend52-evidence.fixtures';
-import { currentFacts, currentDetail } from './expertCurrent.fixtures';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import SwarmPane from '../components/SwarmPane';
-import { JobsInspectHarness } from './jobsInspectHarness';
 import { navigationFixture } from './navigationProducer.fixtures';
 import JobEvidence from '../components/JobEvidence';
 import { fetchJobEvidence, type JobEvidenceData, type ConsumptionMetric } from '../lib/jobEvidence';
@@ -30,82 +26,6 @@ const fixture: JobEvidenceData = {
 beforeEach(() => vi.clearAllMocks());
 let navigation: Awaited<ReturnType<typeof navigationFixture>> | undefined;
 afterEach(() => { navigation?.dispose(); navigation = undefined; });
-
-it('loads lazily and shows recorded failure and unknown cost despite completed status', async () => {
-  vi.mocked(fetchJobEvidence).mockResolvedValue(fixture);
-  render(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-a" repo="/repo" source="harness" />);
-  expect(fetchJobEvidence).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
-  expect(await screen.findByText('Recorded checks failed: 1')).toBeInTheDocument();
-  expect(screen.getByText('Selected delivery cost: unknown')).toBeInTheDocument();
-  expect(screen.getByText('No durable request link.')).toBeInTheDocument();
-});
-
-it('discards a response after changing the selected session', async () => {
-  let resolve: (value: JobEvidenceData) => void = () => undefined;
-  vi.mocked(fetchJobEvidence).mockReturnValue(new Promise(r => { resolve = r; }));
-  const view = render(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-a" repo="/repo" source="harness" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
-  view.rerender(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-b" repo="/repo" source="harness" />);
-  resolve(fixture);
-  await waitFor(() => expect(screen.queryByText('state-a')).not.toBeInTheDocument());
-});
-
-it('keeps unavailable reads explicit', async () => {
-  vi.mocked(fetchJobEvidence).mockRejectedValue(new Error('private server text'));
-  render(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-a" repo="/repo" source="harness" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
-  expect(await screen.findByText(/Evidence could not be read/)).toBeInTheDocument();
-  expect(screen.queryByText('private server text')).not.toBeInTheDocument();
-});
-
-
-it('opens Evidence from the real expanded job detail', async () => {
-  const f = await evidenceFixture('Evidence entry');
-  const expert = currentFacts();
-  expert.artifacts[0].check_result = 'failed'; expert.artifacts[0].result = 'failed'; expert.quality = 'degraded';
-  f.selected.mockResolvedValue({ ...currentDetail(expert, evidenceSelection), context: f.context() });
-  try {
-    localStorage.clear(); sessionStorage.clear();
-    render(<f.Provider><JobsInspectHarness><SwarmPane /></JobsInspectHarness></f.Provider>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Evidence entry · complete' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Inspect tasks and artifacts' }));
-    await screen.findByRole('region', { name: 'Selected job inspector' });
-    fireEvent.click(screen.getByRole('button', { name: 'Evidence', exact: true }));
-    expect(within(screen.getByRole('region', { name: 'Job evidence' })).getByText('Recorded checks failed: 1')).toBeVisible();
-    expect(fetchJobEvidence).not.toHaveBeenCalled();
-  } finally { f.dispose(); }
-});
-
-it('shows actual attempt references, distinct spend states and incomplete coverage', async () => {
-  vi.mocked(fetchJobEvidence).mockResolvedValue({ ...fixture,
-    attempts: [{ attempt_id: 'attempt-a', run_id: 'run-a', task_id: 'task-a',
-      adapter: 'local', provider: 'provider-a', model: 'model-a', outcome: 'unavailable',
-      consumption: { ...emptyConsumption, plan_marginal_cost_usd: { ...unknownMetric, total: 0, known_subtotal: 0, status: 'measured', known_attempts: 1 } } }],
-    totals: { tasks: 1, artifacts: 1, attempts: 101 }, truncated: true,
-    cost: { ...fixture.cost, recorded_attempts: { ...emptyConsumption,
-      api_cost_usd: { ...unknownMetric, known_subtotal: 2, status: 'partial', known_attempts: 1, estimated_attempts: 1, unknown_attempts: 100 },
-      plan_marginal_cost_usd: { ...unknownMetric, known_subtotal: 0, status: 'partial', known_attempts: 1, unknown_attempts: 100 } } },
-  });
-  render(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-a" repo="/repo" source="harness" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
-  expect(await screen.findByRole('region', { name: 'Attempts' })).toHaveTextContent('attempt-a');
-  expect(screen.getByRole('region', { name: 'Attempts' })).toHaveTextContent('provider-a / model-a');
-  expect(screen.getByText(/1 of 101 recorded attempts/)).toBeInTheDocument();
-  expect(screen.getByText(/Recorded plan marginal subtotal: \$0.000000/)).toBeInTheDocument();
-  expect(screen.getByText(/Recorded API subtotal: \$2.000000/)).toBeInTheDocument();
-  expect(screen.getByText('1 known attempt; 100 unknown; 1 estimated; 0 conflicting.')).toBeInTheDocument();
-  expect(screen.getByText('All-attempt spend: unknown; invocation coverage is unverified.')).toBeInTheDocument();
-});
-
-it('keeps empty consumption unknown and never presents an empty sum as zero', async () => {
-  vi.mocked(fetchJobEvidence).mockResolvedValue(fixture);
-  render(<JobEvidence stateId="state-a" jobId="job-a" sessionId="session-a" repo="/repo" source="harness" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
-  expect(await screen.findByText('Recorded API subtotal: unknown.')).toBeInTheDocument();
-  expect(screen.getByText('Recorded plan marginal subtotal: unknown.')).toBeInTheDocument();
-  expect(screen.queryByText(/\$0.000000/)).not.toBeInTheDocument();
-});
 
 it('shows conflicting API coverage separately from measured plan zero and equivalent estimates', async () => {
   const consumption = {

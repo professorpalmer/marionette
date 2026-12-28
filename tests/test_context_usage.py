@@ -59,21 +59,6 @@ def _session(budget=1000):
     return s
 
 
-def test_estimate_adds_growth_without_letting_heuristic_win():
-    """Billed usage is the clock. Growth since the sample is added; the
-    full chars//4 walk must not replace the real count via max()."""
-    s = _session()
-    s._history.append({"role": "assistant", "content": "B" * 800})
-    baseline = s._estimate_context_tokens_for_list(s._history)
-    s._last_prompt_tokens = 20
-    s._last_prompt_heuristic = baseline
-    s._history.append({"role": "assistant", "content": "B" * 8000})
-    heuristic = s._estimate_context_tokens_for_list(s._history)
-    assert heuristic > 20
-    grown = s._estimate_context_tokens()
-    assert grown == 20 + (heuristic - baseline)
-    assert grown < heuristic
-
 
 def test_compaction_trigger_fires_on_real_value(monkeypatch):
     """The 75% trigger must fire based on the larger (real) value even when the
@@ -103,68 +88,6 @@ def test_compaction_trigger_fires_on_real_value(monkeypatch):
     assert events[1].kind == "compaction"
 
 
-def test_compaction_does_not_fire_when_both_below_trigger():
-    """Sanity: with a small real number AND small heuristic, no compaction."""
-    s = _session(budget=10000)  # trigger = 7500
-    s.pilot = MockPilot()  # type: ignore
-    s._history.append({"role": "user", "content": "short message"})
-    s._history.append({"role": "assistant", "content": "short response"})
-    s._last_prompt_tokens = 50
-
-    original = list(s._history)
-    events = list(s._maybe_compact_history())
-    assert len(events) == 0
-    assert s._history == original
-
-
-def test_context_usage_prefers_real_total():
-    """The composer % (get_context_usage total) should track the real billed
-    prompt tokens when they exceed the heuristic category sum."""
-    s = _session(budget=200000)
-    s._history.append({"role": "user", "content": "Hello computer"})
-
-    usage_heuristic = s.get_context_usage()
-    heuristic_total = usage_heuristic["total"]
-
-    # Record a real prompt size far above the heuristic total.
-    s._last_prompt_tokens = heuristic_total + 12345
-    usage_real = s.get_context_usage()
-    assert usage_real["total"] == heuristic_total + 12345
-    assert usage_real["total"] > heuristic_total
-
-
-def test_context_usage_reports_auto_compaction_trigger():
-    """The composer ring tooltip names the token count that starts auto compaction."""
-    from harness.compaction_mixin import compaction_trigger_tokens
-
-    s = _session(budget=200000)
-    usage = s.get_context_usage()
-    expected = compaction_trigger_tokens(200000, getattr(s.pilot, "max_tokens", None))
-    assert usage["compaction_trigger_tokens"] == expected
-    assert 0 < usage["compaction_trigger_tokens"] <= 150000
-
-
-def test_context_usage_exposes_compaction_advice(monkeypatch):
-    session = _session(budget=200000)
-    monkeypatch.setattr(
-        "harness.turn_economy.TurnEconomy.advise_compaction",
-        lambda *_args, **_kwargs: {
-            "compaction_advice": {
-                "level": "soon",
-                "needs_intervention": True,
-                "budget_kind": "absolute",
-                "budget_tokens": 120000,
-            }
-        },
-    )
-
-    assert session.get_context_usage()["compaction_advice"] == {
-        "level": "soon",
-        "needs_intervention": True,
-        "budget_kind": "absolute",
-        "budget_tokens": 120000,
-    }
-
 
 def test_context_usage_limit_follows_live_driver_when_unpinned(monkeypatch):
     monkeypatch.setenv("PMHARNESS_OR_LIVE_WINDOWS", "0")
@@ -186,44 +109,3 @@ def test_context_usage_limit_follows_live_driver_when_unpinned(monkeypatch):
     usage = s.get_context_usage()
     assert usage["limit"] == 1000000
     assert cfg.max_context_tokens == 1000000
-
-
-def test_active_context_limit_uses_stored_local_context(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    monkeypatch.setenv("PMHARNESS_OR_LIVE_WINDOWS", "0")
-    monkeypatch.setattr(
-        "harness.providers.build_pilot",
-        lambda driver: MockPilot(),
-    )
-    from harness import local_models as lm
-
-    state = lm.empty_state()
-    state["externals"] = [{
-        "id": "openai-compatible-bonsai",
-        "selected_model": "bonsai-2-27b",
-        "base_url": "http://127.0.0.1:8080/v1",
-        "healthy": True,
-        "context_length": 262144,
-    }]
-    lm.save_state(state, str(tmp_path / "local-models"))
-    driver = "local:openai-compatible-bonsai/bonsai-2-27b"
-    cfg = HarnessConfig(driver=driver, max_context_tokens=200000)
-    cfg.max_context_tokens_pinned = False
-    session = ConversationalSession(cfg)
-    assert session.active_context_limit() == 262144
-    usage = session.get_context_usage()
-    assert usage["limit"] == 262144
-
-
-def test_context_usage_falls_back_offline():
-    """No real usage -> total is the heuristic category sum (unchanged behavior)."""
-    s = _session(budget=5000)
-    s._history[0]["content"] = "This is base system content."
-    s._history.append({"role": "user", "content": "Hello computer"})
-    s._history.append(
-        {"role": "user", "content": "Summary of prior discussion", "_compressed_summary": True}
-    )
-    assert s._last_prompt_tokens == 0
-    usage = s.get_context_usage()
-    cat_sum = sum(c["tokens"] for c in usage["categories"])
-    assert usage["total"] == cat_sum

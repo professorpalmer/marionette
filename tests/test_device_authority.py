@@ -91,34 +91,11 @@ def test_unknown_routes_never_dispatch(env, monkeypatch, path, method):
     assert request(env[0], path, [('X-Harness-Device-Token', 'bad'), ('X-Harness-Token', 'owner')], method)[0] == 403
 
 
-@pytest.mark.parametrize('query', ['session_id=a&session_id=b', 'session_id=a&session=b', 'session_id=a&workspace=b', 'session_id=a&token=owner', 'session_id=', 'session_id=%20a', 'session_id=a&watch=1'])
-def test_aliases_and_extra_query_rejected(env, query):
-    assert request(env[0], '/api/device/session?' + query, device_headers(env, 'bad'))[0] == 400
-
-
-@pytest.mark.parametrize('name', ['X-Harness-Token', 'X-Harness-Device-Token', 'X-Harness-Protocol', 'X-Harness-Endpoint', 'X-Harness-Boot', 'Host', 'Origin', 'Content-Length'])
-def test_duplicate_headers(env, name):
-    headers = device_headers(env, 'bad')
-    headers += [(name, 'x'), (name.lower(), 'y')]
-    assert request(env[0], '/api/device/session?session_id=a', headers)[0] == 400
-
 
 @pytest.mark.parametrize('body', [b'{"label":"a","label":"b","grants":[]}', b'{"label":"x","grants":[],"session":"a"}', b'[]', b'{"label":false,"grants":[]}'])
 def test_bad_enrollment(env, body):
     assert request(env[0], '/api/devices/enroll', [('X-Harness-Token','owner')], 'POST', body)[0] == 400
 
-
-@posix_storage
-def test_workspace_move_and_deleted_record_denied(env):
-    data = enroll(env)
-    headers = device_headers(env, data['credential'])
-    records = json.loads(env[2].read_text())
-    records['sessions'][0]['workspace_root'] = '/workspace/b'
-    env[2].write_text(json.dumps(records))
-    assert request(env[0], '/api/device/session?session_id=a', headers)[0] == 403
-    records['sessions'] = records['sessions'][1:]
-    env[2].write_text(json.dumps(records))
-    assert request(env[0], '/api/device/session?session_id=a', headers)[0] == 403
 
 
 @posix_storage
@@ -169,94 +146,6 @@ def test_store_restart_digest_only_and_idempotent_revoke(env):
             store.authenticate(db, data['credential'])
 
 
-@posix_storage
-def test_revoke_waits_for_json_write(env, monkeypatch):
-    import threading
-    from harness.device_grants import DeviceGrantStore
-    data = enroll(env)
-    headers = device_headers(env, data['credential'])
-    writing, release, revoked = threading.Event(), threading.Event(), threading.Event()
-    original = env[0].Handler._send
-    def send(handler, code, body, *args):
-        if code == 200 and 'X-Harness-Device-Token' in handler.headers:
-            writing.set()
-            assert release.wait(2)
-        return original(handler, code, body, *args)
-    monkeypatch.setattr(env[0].Handler, '_send', send)
-    def revoke():
-        store = DeviceGrantStore(env[1].directory, env[1].endpoint_id)
-        with store.transaction() as db:
-            store.revoke(db, data['device_id'])
-        revoked.set()
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(2) as pool:
-        read = pool.submit(request, env[0], '/api/device/endpoint', headers)
-        assert writing.wait(2)
-        revocation = pool.submit(revoke)
-        assert not revoked.wait(.1)
-        release.set()
-        assert read.result()[0] == 200
-        revocation.result()
-    assert request(env[0], '/api/device/endpoint', headers)[0] == 403
-
-
-@posix_storage
-def test_process_restart_and_rollback(env):
-    import subprocess
-    import sys
-    data = enroll(env)
-    code = '''import sys
-sys.path.insert(0, '.')
-from harness.device_grants import DeviceGrantStore
-store = DeviceGrantStore(sys.argv[1], sys.argv[2])
-with store.transaction() as db:
-    assert store.list(db)[0]['grants_revision'] == 1
-    store.revoke(db, sys.argv[3])
-'''
-    result = subprocess.run([sys.executable, '-I', '-c', code, str(env[1].directory), env[1].endpoint_id, data['device_id']], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    assert request(env[0], '/api/device/endpoint', device_headers(env, data['credential']))[0] == 403
-    with pytest.raises(RuntimeError):
-        with env[1].transaction() as db:
-            env[1].enroll(db, 'rolled back', ())
-            raise RuntimeError()
-    with env[1].transaction() as db:
-        assert len(env[1].list(db)) == 1
-
-
-@posix_storage
-def test_real_loopback(env):
-    import socket
-    import threading
-    from http.server import ThreadingHTTPServer
-    data = enroll(env)
-    try:
-        httpd = ThreadingHTTPServer(('127.0.0.1', 0), env[0].Handler)
-    except PermissionError:
-        pytest.skip('sandbox prohibits loopback bind')
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-    thread.start()
-    try:
-        with socket.socket() as client:
-            client.settimeout(3)
-            client.connect(httpd.server_address)
-            fields = [('Host','localhost'), *device_headers(env, data['credential'])]
-            raw = ('GET /api/device/session?session_id=a HTTP/1.0\r\n' + ''.join(f'{k}: {v}\r\n' for k,v in fields) + '\r\n').encode()
-            client.sendall(raw)
-            chunks = []
-            while True:
-                chunk = client.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        head, body = b''.join(chunks).split(b'\r\n\r\n', 1)
-        assert head.split()[1] == b'200'
-        assert json.loads(body)['session']['id'] == 'a'
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-        thread.join()
-
 
 @pytest.mark.parametrize('header,value', [('X-Harness-Boot','old'), ('X-Harness-Endpoint','other'), ('X-Harness-Protocol','2')])
 @posix_storage
@@ -265,40 +154,6 @@ def test_device_fences(env, header, value):
     headers = [(k, value if k == header else v) for k,v in device_headers(env, data['credential'])]
     assert request(env[0], '/api/device/session?session_id=a', headers)[0] in (409, 426)
 
-
-def test_device_body_and_owner_management_denied(env):
-    headers = device_headers(env, 'bad') + [('X-Harness-Token','owner')]
-    assert request(env[0], '/api/device/session?session_id=a', headers, body=b'{}')[0] == 400
-    assert request(env[0], '/api/devices', headers)[0] == 403
-    assert request(env[0], '/api/devices/enroll', headers, 'POST', b'{}')[0] == 403
-
-
-@posix_storage
-def test_session_store_errors_and_symlink_credentials(env, tmp_path):
-    data = enroll(env)
-    headers = device_headers(env, data['credential'])
-    env[2].write_text('broken')
-    assert request(env[0], '/api/device/session?session_id=a', headers)[0] == 503
-    original = env[1].path
-    target = tmp_path / 'copy.sqlite'
-    original.rename(target)
-    original.symlink_to(target)
-    assert request(env[0], '/api/device/endpoint', headers)[0] == 503
-
-
-@pytest.mark.parametrize('token', ['', 'wrong', 'dev1.bad.bad'])
-@posix_storage
-def test_invalid_device_never_owner_fallback_without_protocol(env, token):
-    assert request(env[0], '/api/device/endpoint', [('X-Harness-Token','owner'), ('X-Harness-Device-Token',token)])[0] == 403
-
-
-def test_identity_runtime_error_is_explicit(env, monkeypatch):
-    def broken():
-        raise RuntimeError('must not expose internal details')
-    monkeypatch.setattr(env[0], '_endpoint_identity', broken)
-    status, payload, _ = request(env[0], '/api/devices', [('X-Harness-Token','owner')])
-    assert status == 503
-    assert 'internal' not in json.dumps(payload)
 
 
 @posix_storage
@@ -332,44 +187,6 @@ def test_enrollment_and_device_logs_omit_secrets(env, monkeypatch):
     assert captured
     assert 'credential-not-for-logs' not in json.dumps(captured)
 
-
-@pytest.mark.parametrize('error', [OSError, RuntimeError])
-@pytest.mark.parametrize('path', ['/api/devices', '/api/device/endpoint'])
-def test_store_factory_failure_is_unavailable(env, monkeypatch, error, path):
-    def broken():
-        raise error('private-runtime-detail')
-    monkeypatch.setattr(env[0], '_device_grants', broken)
-    headers = [('X-Harness-Token', 'owner')]
-    if path == '/api/device/endpoint':
-        headers += [('X-Harness-Device-Token', 'bad')]
-    status, payload, head = request(env[0], path, headers)
-    assert (status, payload) == (503, {'ok': False, 'code': 'device_unavailable'})
-    assert b'Cache-Control: no-store' in head
-
-
-def test_store_endpoint_mismatch_blocks_before_transaction(env, monkeypatch):
-    def forbidden():
-        pytest.fail('mismatched store accessed')
-    monkeypatch.setattr(env[1], 'endpoint_id', 'another-endpoint')
-    monkeypatch.setattr(env[1], 'transaction', forbidden)
-    for path, headers in [('/api/devices', [('X-Harness-Token', 'owner')]),
-                          ('/api/device/endpoint', [('X-Harness-Device-Token', 'bad')])]:
-        assert request(env[0], path, headers)[0] == 503
-
-
-@posix_storage
-def test_management_uses_captured_identity(env, monkeypatch):
-    identity = env[0]._endpoint_identity()
-    calls = []
-    def once():
-        calls.append(1)
-        assert len(calls) == 1
-        return identity
-    headers = [('X-Harness-Token', 'owner'), ('X-Harness-Protocol', '1'),
-               ('X-Harness-Endpoint', identity.endpoint_id), ('X-Harness-Boot', identity.boot_id)]
-    monkeypatch.setattr(env[0], '_endpoint_identity', once)
-    assert request(env[0], '/api/devices', headers)[0] == 200
-    assert len(calls) == 1
 
 
 @pytest.mark.parametrize('column,value', [

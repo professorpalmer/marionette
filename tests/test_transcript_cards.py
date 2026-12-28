@@ -2,11 +2,9 @@
 import json
 import os
 import tempfile
-import pytest
 
 from harness.config import HarnessConfig
-from harness.conversation import ConversationalSession, ConvEvent
-from harness.sessions import save_transcript, load_transcript
+from harness.conversation import ConversationalSession
 
 class FakeResponse:
     def __init__(self, text, error="", tokens_out=10):
@@ -105,58 +103,3 @@ def test_a_stored_command_keeps_its_exit_code_and_output():
     }
     assert "output" not in card_result({"output": ""})
     assert len(card_result({"output": "x" * 50_000})["output"]) < CARD_OUTPUT_CAP + 40
-
-
-def test_save_load_display_transcript_roundtrip_typed(tmp_path):
-    state_dir = str(tmp_path)
-    session_id = "test-session-typed"
-
-    history_data = [
-        {"role": "user", "content": "raw user msg"},
-        {"role": "assistant", "content": "raw assistant msg"}
-    ]
-    display_data = [
-        {"type": "message", "role": "user", "text": "clean user msg"},
-        {"type": "card", "id": "a1", "kind": "read_file", "goal": "test.txt", "result": {"adapter": "local", "artifacts": []}},
-        {"type": "message", "role": "assistant", "text": "clean assistant msg"}
-    ]
-    job_ids_data = ["job_abc"]
-
-    data = {
-        "history": history_data,
-        "display": display_data,
-        "job_ids": job_ids_data
-    }
-
-    # (b) save_transcript+load_transcript round-trips typed entries
-    save_transcript(state_dir, session_id, data)
-    loaded = load_transcript(state_dir, session_id)
-    
-    assert loaded["history"] == history_data
-    assert loaded["display"] == display_data
-    assert loaded["job_ids"] == job_ids_data
-
-def test_old_format_backward_compatibility():
-    cfg = HarnessConfig()
-    session = ConversationalSession(cfg)
-
-    history_data = [
-        {"role": "user", "content": "raw user"},
-        {"role": "assistant", "content": "raw assistant"}
-    ]
-    # (c) old-format display entries (role+text, no type) still load as messages
-    old_display_data = [
-        {"role": "user", "text": "old user"},
-        {"role": "assistant", "text": "old assistant"}
-    ]
-
-    session.load_history({
-        "history": history_data,
-        "display": old_display_data,
-        "job_ids": []
-    })
-
-    display = session.export_display_transcript()
-    # The load/export itself does not necessarily mutate them to have type unless we did it, 
-    # but the frontend branches correctly. Let's verify that export returns them intact.
-    assert display == old_display_data

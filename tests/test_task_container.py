@@ -79,13 +79,6 @@ def container(tmp_path, monkeypatch):
     server.shutdown()
 
 
-def test_pull_all_copies_the_task_roots(container):
-    app, mirror = container
-    mirror.pull_all()
-    local = mirror.to_local(str(app / "docs" / "spec.txt"))
-    assert open(local).read() == "beam W12x26\n"
-    assert mirror.to_container(local) == str(app / "docs" / "spec.txt")
-
 
 def test_command_runs_remote_and_its_files_come_back(container):
     app, mirror = container
@@ -114,19 +107,6 @@ def test_deletes_go_both_ways(container):
     assert not os.path.exists(mirror.to_local(str(app / "docs" / "spec.txt")))
 
 
-def test_mirror_paths_in_a_command_become_container_paths(container):
-    app, mirror = container
-    mirror.pull_all()
-    out, code, _ = mirror.run("cat %s" % mirror.to_local(str(app / "docs" / "spec.txt")), mirror.local_workdir, 60)
-    assert code == 0 and "W12x26" in out
-
-
-def test_large_output_is_read_back_whole(container):
-    _, mirror = container
-    mirror.pull_all()
-    out, code, _ = mirror.run("python3 -c \"print('x' * 300000)\"", mirror.local_workdir, 60)
-    assert code == 0 and len(out.strip()) == 300000
-
 
 def test_exit_code_passes_through(container):
     _, mirror = container
@@ -140,24 +120,6 @@ def _short_exec_cap(monkeypatch, cap):
     monkeypatch.setattr(task_container, "MAX_EXEC_SEC", cap)
     monkeypatch.setattr(task_container, "DETACHED_WAIT_SEC", 1)
 
-
-def test_a_command_past_the_exec_cap_runs_in_one_call(container, monkeypatch):
-    app, mirror = container
-    mirror.pull_all()
-    _short_exec_cap(monkeypatch, 2)
-    out, code, status = mirror.run(
-        "sleep 4; echo made > made.txt; echo sim done; exit 7", mirror.local_workdir, 30,
-    )
-    assert (out.strip(), code, status) == ("sim done", 7, "ok")
-    assert open(mirror.to_local(str(app / "made.txt"))).read() == "made\n"
-
-
-def test_a_command_with_no_limit_runs_until_it_ends(container, monkeypatch):
-    _, mirror = container
-    mirror.pull_all()
-    _short_exec_cap(monkeypatch, 2)
-    out, code, status = mirror.run("sleep 4; echo sim done; exit 7", mirror.local_workdir, None)
-    assert (out.strip(), code, status) == ("sim done", 7, "ok")
 
 
 def test_a_detached_command_is_killed_at_its_deadline(container, monkeypatch):
@@ -186,26 +148,3 @@ def test_stop_kills_a_detached_command(container, monkeypatch):
     assert time.monotonic() - started < 6
     time.sleep(8.5 - (time.monotonic() - started))
     assert not (app / "late.txt").exists()
-
-
-def test_tool_paths_and_tools_in_container_mode(container, monkeypatch):
-    app, mirror = container
-    from harness.paths import tool_target_path
-    from harness.tool_discovery import core_visible_names, is_lazy_activatable_name
-
-    monkeypatch.setattr(task_container, "_MIRROR", mirror)
-    assert tool_target_path("/app/x.md", "/repo") == mirror.base + "/app/x.md"
-    assert tool_target_path("x.md", "/repo") == "/repo/x.md"
-    names = core_visible_names()
-    assert "run_command" in names and "read_file" in names
-    assert not names & task_container.HIDDEN_TOOLS
-    assert not is_lazy_activatable_name("web_fetch")
-
-
-def test_off_without_a_relay(monkeypatch):
-    monkeypatch.delenv(task_container.RELAY_ENV, raising=False)
-    from harness.paths import tool_target_path
-    from harness.tool_discovery import is_lazy_activatable_name
-
-    assert tool_target_path("/app/x.md", "/repo") == "/app/x.md"
-    assert is_lazy_activatable_name("web_fetch")

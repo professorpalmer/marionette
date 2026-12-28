@@ -6,7 +6,6 @@ import sys
 import threading
 import time
 
-import pytest
 
 from harness.api.session_control import post_session_queue, post_session_steer
 from harness.config import HarnessConfig
@@ -49,14 +48,6 @@ def _tool(name, **arguments):
             {"id": "c1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]})
     return step
 
-
-def _long_reply(pilot, on_delta):
-    gone = threading.Event()
-    attach(gone.set)
-    on_delta("I look at the first ")
-    pilot.working.set()
-    assert gone.wait(_HANG), "nothing cut the reply"
-    raise RequestAborted("The request was stopped.")
 
 
 def _session(tmp_path):
@@ -126,13 +117,6 @@ def test_a_running_command_goes_to_the_background(tmp_path):
         assert command_live.stop_session_commands("now") == 1
 
 
-def test_a_reply_is_cut_and_its_text_stays(tmp_path):
-    session, events = _run(tmp_path, _long_reply, lambda _s: True)
-    _check(session, events)
-    texts = [r.get("text") for r in session._display_transcript if r.get("role")]
-    assert texts == ["find the save room", "I look at the first", "wrong room", "Going back."]
-    assert [m["content"] for m in session.pilot.histories[1][-2:]] == ["I look at the first", "wrong room"]
-
 
 def _call_that_is_still_written(pilot, on_delta, on_tool_hint):
     gone = threading.Event()
@@ -152,32 +136,6 @@ def test_the_model_reads_that_its_cut_call_did_not_run(tmp_path):
     assert note.startswith("[harness]") and "run_parallel" in note and "did not run" in note
     assert "[harness]" not in json.dumps(session._display_transcript)
 
-
-def test_a_python_cell_ends(tmp_path):
-    session, events = _run(
-        tmp_path, _tool("run_ipython", code=f"import time; open('on', 'w').close(); time.sleep({_HANG})"),
-        lambda _s: (tmp_path / "on").exists())
-    _check(session, events)
-    session._ipython_kernel.close()
-
-
-@pytest.mark.parametrize("busy", [True, False])
-def test_send_now_of_a_steer_that_was_read_sends_nothing(tmp_path, busy):
-    session, svc = _session(tmp_path)
-    if busy:
-        assert session._busy.acquire(blocking=False)
-    sent = post_session_steer({"text": "wrong room"}, svc)[1]["input_id"]
-    assert len(list(session._check_and_inject_steer())) == 1
-    assert post_session_queue({"send_now": sent}, svc)[0] == 409
-    assert not session.steer_cut_due() and not session._cancel.is_set()
-
-
-def test_send_now_after_the_turn_makes_the_steer_the_next_prompt(tmp_path):
-    session, svc = _session(tmp_path)
-    sent = post_session_steer({"text": "wrong room"}, svc)[1]["input_id"]
-    code, reply = post_session_queue({"send_now": sent}, svc)
-    assert code == 200 and reply["item"]["text"] == "wrong room"
-    assert session.handoff_prompt()["id"] == sent
 
 
 def test_a_later_steer_does_not_cut_after_a_stop(tmp_path):

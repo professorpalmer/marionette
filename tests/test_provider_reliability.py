@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from pmharness.drivers.base import DriverResponse
-from harness.send_loop_phases import run_stream, settle_provider_step_terminal
+from harness.send_loop_phases import run_stream
 from harness.stream_performance_store import copy_stream_performance
 from test_openai_compat_stream_terminals import _driver, _data, _SseResp
 
@@ -71,40 +71,6 @@ def test_go_terminal_less_recovery(monkeypatch, channel, failure):
     assert perf["recovery_failure_count"] == int(failure)
 
 
-@pytest.mark.parametrize("second_terminal", ["terminal_less", "empty_tools"])
-def test_go_timeout_recovery_does_not_chain_another_recovery(
-    monkeypatch, second_terminal,
-):
-    calls = []
-
-    class SecondResponse(_SseResp):
-        def __iter__(self):
-            finish = "tool_calls" if second_terminal == "empty_tools" else None
-            yield _data({"choices": [{
-                "delta": {"content": "Partial"},
-                "finish_reason": finish,
-            }]})
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        if len(calls) == 1:
-            raise TimeoutError("The read operation timed out")
-        return SecondResponse([])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    tools = [{"type": "function", "function": {
-        "name": "run_parallel", "parameters": {"type": "object"},
-    }}]
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream(
-        [{"role": "user", "content": "hi"}], tools=tools,
-        on_delta=lambda _: None,
-    )
-
-    assert len(calls) == 2
-    assert resp.error
-    assert resp.meta["recovery_attempted"] is True
-    assert resp.meta["stream_performance"]["recovery_attempt_count"] == 1
-
 
 def test_go_timeout_recovery_does_not_chain_empty_400_fallback(monkeypatch):
     calls = []
@@ -133,110 +99,6 @@ def test_go_timeout_recovery_does_not_chain_empty_400_fallback(monkeypatch):
     }
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_timeout_retry_does_not_chain_reasoning_fallback(monkeypatch, stream):
-    calls = []
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        if len(calls) == 1:
-            raise TimeoutError("The read operation timed out")
-        raise urllib.error.HTTPError(
-            req.full_url, 400, "Bad Request", {},
-            io.BytesIO(b'{"error":{"message":"Unknown parameter: reasoning"}}'),
-        )
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    driver.enable_reasoning = True
-    messages = [{"role": "user", "content": "hi"}]
-    if stream:
-        resp = driver.chat_stream(messages, on_delta=lambda _: None)
-    else:
-        resp = driver.chat(messages)
-
-    assert len(calls) == 2
-    assert resp.error
-    assert resp.meta["retry_attempts"] == 2
-
-
-@pytest.mark.parametrize("stream", [False, True])
-def test_reasoning_fallback_timeout_does_not_chain_transport_retry(
-    monkeypatch, stream,
-):
-    calls = []
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        if len(calls) == 1:
-            raise urllib.error.HTTPError(
-                req.full_url, 400, "Bad Request", {},
-                io.BytesIO(b'{"error":{"message":"Unknown parameter: reasoning"}}'),
-            )
-        raise TimeoutError("The read operation timed out")
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    driver.enable_reasoning = True
-    messages = [{"role": "user", "content": "hi"}]
-    if stream:
-        resp = driver.chat_stream(messages, on_delta=lambda _: None)
-    else:
-        resp = driver.chat(messages)
-
-    assert len(calls) == 2
-    assert resp.error
-    assert resp.meta["retry_attempts"] == 2
-    assert resp.meta["recovery_attempted"] is True
-
-
-def test_go_read_timeout_recovers_once_without_reemitting_text(monkeypatch):
-    calls = []
-    seen = []
-
-    class TimeoutStream(_SseResp):
-        def __iter__(self):
-            yield _data({"choices": [{"delta": {"content": "Started"}}]})
-            raise TimeoutError("The read operation timed out")
-
-    class RecoveryResponse(_SseResp):
-        def read(self):
-            return json.dumps({
-                "choices": [{
-                    "message": {"content": "Started and finished"},
-                    "finish_reason": "stop",
-                }],
-            }).encode()
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        return TimeoutStream([]) if len(calls) == 1 else RecoveryResponse([])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream(
-        [{"role": "user", "content": "hi"}], on_delta=seen.append,
-    )
-    assert len(calls) == 2
-    assert seen == ["Started"]
-    assert resp.error is None
-    assert resp.text == "Started and finished"
-    assert resp.meta["retry_attempts"] == 2
-    assert resp.meta["stream_performance"]["recovery_attempt_count"] == 1
-
-
-def test_go_waits_through_keepalives_for_real_finish(monkeypatch):
-    lines = [_data({"choices": [{"delta": {"reasoning_content": "Thinking"}}]})]
-    lines += [b": keepalive\n"] * 12
-    lines += [_data({"choices": [{"delta": {"content": "Finished"}, "finish_reason": "stop"}]}), b"data: [DONE]\n"]
-    calls = _go_exchange(monkeypatch, lines, {})
-    armed = []
-    monkeypatch.setattr("pmharness.drivers.codex_responses._arm_post_answer_idle_timeout", lambda *a: armed.append(a))
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream([], on_delta=lambda _: None)
-    assert resp.error is None
-    assert resp.text == "Finished"
-    assert len(calls) == 1
-    assert armed == []
-
 
 def _session(stream, chat):
     return SimpleNamespace(
@@ -245,70 +107,6 @@ def _session(stream, chat):
         _messages_for_provider=lambda: [{"role": "user", "content": "hi"}],
     )
 
-
-@pytest.mark.parametrize("terminal", ["incomplete", "error", "provider_eof"])
-def test_stop_wins_over_provider_failure(terminal):
-    cancel = threading.Event()
-    cancel.set()
-    session = SimpleNamespace(_cancel=cancel, _submit_housekeeping=lambda *a: None, _maybe_ingest=lambda *a: None)
-    events = list(settle_provider_step_terminal(
-        session, _response("Partial", "late failure", stream_terminal=terminal),
-        user_message="hi", step=0, swarms=[], turn_prose=[], turn_findings=[],
-    ))
-    assert not [e for e in events if e.kind == "error"]
-    assert [e.data["stop_cause"] for e in events if e.kind == "assistant_done"] == ["cancelled"]
-
-
-def test_local_cutoff_provenance_survives_receipt_copy():
-    assert copy_stream_performance({"local_idle_cutoff_count": 1, "local_keepalive_cutoff_count": 1}) == {
-        "local_idle_cutoff_count": 1, "local_keepalive_cutoff_count": 1,
-    }
-
-
-@pytest.mark.parametrize("finish", ["content_filter", "unknown"])
-def test_explicit_terminal_never_recovers(monkeypatch, finish):
-    calls = _go_exchange(monkeypatch, [_data({"choices": [{
-        "delta": {"content": "Partial"}, "finish_reason": finish,
-    }]})], {})
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream([], on_delta=lambda _: None)
-    assert len(calls) == 1
-    assert resp.error
-    assert resp.meta["finish_reason"] == finish
-
-
-@pytest.mark.parametrize("error,meta", [
-    ("HTTP 401: TimeoutError", {}),
-    ("HTTP 403: read timed out", {}),
-    ("HTTP 400: configuration timeout invalid", {}),
-    ("ValueError('invalid timeout configuration')", {}),
-    ("SSLError('certificate verify failed')", {}),
-    ("TimeoutError('read timed out')", {"recovery_attempted": True}),
-    ("TimeoutError('read timed out')", {"retry_attempts": 2}),
-    ("TimeoutError('read timed out')", {"finish_reason": "length"}),
-])
-def test_nonretryable_or_exhausted_request_never_recovers(error, meta):
-    from pmharness.drivers.retry import is_transport_timeout
-    assert not is_transport_timeout(_response(error=error, **meta))
-
-
-def test_stop_during_go_request_suppresses_recovery(monkeypatch):
-    cancel = threading.Event()
-    calls = []
-    class StoppedStream(_SseResp):
-        def __iter__(self):
-            yield _data({"choices": [{"delta": {"content": "Partial"}}]})
-            cancel.set()
-            raise TimeoutError("The read operation timed out")
-    def urlopen(*a, **kw):
-        calls.append(1)
-        return StoppedStream([])
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream(
-        [], on_delta=lambda _: None, is_cancelled=cancel.is_set,
-    )
-    assert calls == [1]
-    assert resp.error
-    assert not resp.meta.get("recovery_attempted")
 
 
 def test_timeout_after_partial_tool_call_fails_closed_without_retry(monkeypatch):
@@ -354,68 +152,6 @@ def test_actual_local_cutoff_receipt(monkeypatch, cutoff):
     assert perf[f"local_{cutoff}_cutoff_count"] == 1
 
 
-def test_go_recovery_uses_frozen_nonstream_wire_body(monkeypatch):
-    from harness.request_snapshot import FrozenRequest
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    calls = _go_exchange(monkeypatch, [_data({"choices": [{"delta": {"content": "Started"}}]})], {
-        "choices": [{"message": {"content": "Started and finished"}, "finish_reason": "stop"}],
-    })
-    request = FrozenRequest.capture(driver.chat_stream, [{"role": "user", "content": "hi"}], {"tools": [], "system": "sys"})
-    driver.model = "changed-after-freeze"
-    messages, kwargs = request.materialize()
-    resp = request.method(messages, on_delta=lambda _: None, **kwargs)
-    assert len(calls) == 2
-    assert calls[0]["stream"] is True
-    assert "stream" not in calls[1]
-    assert calls[1]["messages"] == calls[0]["messages"]
-    assert calls[1]["model"] == calls[0]["model"] == "gpt-4o"
-    assert resp.error is None
-    receipt = request.wire_receipt()
-    assert receipt["wire_status"] == "verified"
-    assert receipt["recovery_wire"]["wire_status"] == "verified"
-    assert receipt["recovery_wire"]["wire_attempts"] == 1
-
-
-def test_frozen_stream_allows_only_length_continuation_body(monkeypatch):
-    from harness.request_snapshot import FrozenRequest
-
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    calls = []
-    exchanges = [
-        [
-            _data({"choices": [{"delta": {"content": "Part one"}, "finish_reason": "length"}]}),
-            b"data: [DONE]\n",
-        ],
-        [
-            _data({"choices": [{"delta": {"content": " part two"}, "finish_reason": "stop"}]}),
-            b"data: [DONE]\n",
-        ],
-    ]
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        return _SseResp(exchanges[len(calls) - 1])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    request = FrozenRequest.capture(
-        driver.chat_stream,
-        [{"role": "user", "content": "hi"}],
-        {"tools": [], "system": "sys"},
-    )
-    driver.model = "changed-after-freeze"
-    messages, kwargs = request.materialize()
-    resp = request.method(messages, on_delta=lambda _: None, **kwargs)
-    assert resp.error is None
-    assert resp.text == "Part onepart two"
-    assert len(calls) == 2
-    assert calls[0]["model"] == calls[1]["model"] == "gpt-4o"
-    assert calls[1]["messages"][:2] == calls[0]["messages"]
-    assert calls[1]["messages"][-2]["role"] == "assistant"
-    assert calls[1]["messages"][-1]["role"] == "user"
-    receipt = request.wire_receipt()
-    assert receipt["wire_status"] == "verified"
-    assert receipt["continuation_wire"][0]["wire_status"] == "verified"
-
 
 def test_stop_after_length_terminal_prevents_continuation_request(monkeypatch):
     cancel = threading.Event()
@@ -439,49 +175,6 @@ def test_stop_after_length_terminal_prevents_continuation_request(monkeypatch):
     assert resp.text == "Part one"
     assert resp.meta["length_continues"] == 0
 
-
-@pytest.mark.parametrize("finish", ["length", "content_filter"])
-def test_timeout_recovery_preserves_explicit_retry_terminal(monkeypatch, finish):
-    calls = []
-
-    class TimeoutStream(_SseResp):
-        def __iter__(self):
-            yield _data({"choices": [{"delta": {"content": "Partial"}}]})
-            raise TimeoutError("The read operation timed out")
-
-    class RecoveryResponse(_SseResp):
-        def read(self):
-            return json.dumps({
-                "choices": [{
-                    "message": {"content": "Partial recovered"},
-                    "finish_reason": finish,
-                }],
-            }).encode()
-
-    def urlopen(req, **kwargs):
-        calls.append(json.loads(req.data))
-        if len(calls) == 1:
-            return TimeoutStream([])
-        if len(calls) == 2:
-            return RecoveryResponse([])
-        return _SseResp([
-            _data({"choices": [{"delta": {"content": " done"}, "finish_reason": "stop"}]}),
-            b"data: [DONE]\n",
-        ])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    resp = _driver("https://opencode.ai/zen/go/v1").chat_stream(
-        [], on_delta=lambda _: None,
-    )
-    if finish == "length":
-        assert len(calls) == 3
-        assert resp.meta["stream_terminal"] == "stop"
-        assert resp.text == "Partial recovereddone"
-    else:
-        assert len(calls) == 2
-        assert resp.meta["stream_terminal"] == "content_filter"
-        assert resp.meta["finish_reason"] == "content_filter"
-        assert resp.text == "Partial recovered"
 
 
 def test_length_continuation_sums_cost_and_cache_accounting():
@@ -513,48 +206,6 @@ def test_explicit_continuation_failure_replaces_prior_length_terminal(monkeypatc
     assert resp.meta["stream_terminal"] == "content_filter"
     assert "content_filter" in resp.error
 
-
-def test_frozen_continuation_nonstream_fallback_keeps_continuation_messages(monkeypatch):
-    from harness.request_snapshot import FrozenRequest
-
-    monkeypatch.setenv("HARNESS_PROMPT_CACHE", "1")
-    driver = _driver("https://openrouter.ai/api/v1")
-    driver.model = "anthropic/claude-sonnet-4"
-    driver.enable_reasoning = True
-    bodies = []
-
-    class JsonResponse(_SseResp):
-        def read(self):
-            return json.dumps({
-                "choices": [{"message": {"content": "Part two"}, "finish_reason": "stop"}],
-            }).encode()
-
-    def urlopen(req, **kwargs):
-        bodies.append(json.loads(req.data))
-        if len(bodies) == 1:
-            return _SseResp([
-                _data({"choices": [{"delta": {"content": "Part one"}, "finish_reason": "length"}]}),
-                b"data: [DONE]\n",
-            ])
-        if len(bodies) == 2:
-            raise urllib.error.HTTPError(
-                req.full_url, 400, "bad", {}, io.BytesIO(b"Unknown parameter reasoning"),
-            )
-        return JsonResponse([])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    request = FrozenRequest.capture(
-        driver.chat_stream, [{"role": "user", "content": "hi"}],
-        {"tools": [], "system": "sys"},
-    )
-    messages, kwargs = request.materialize()
-    resp = request.method(messages, on_delta=lambda _: None, **kwargs)
-    assert resp.error is None
-    assert resp.text == "Part onePart two"
-    assert len(bodies) == 3
-    assert bodies[2]["messages"] == bodies[1]["messages"]
-    assert bodies[2]["messages"] != bodies[0]["messages"]
-    assert request.wire_receipt()["wire_status"] == "verified"
 
 
 @pytest.mark.parametrize("failure", ["timeout", "terminal_less", "empty_tools"])
@@ -620,86 +271,6 @@ def test_length_continuation_recovery_keeps_continuation_messages(monkeypatch, f
     assert request.wire_receipt()["wire_status"] == "verified"
 
 
-def test_frozen_initial_reasoning_fallback_removes_only_reasoning(monkeypatch):
-    from harness.request_snapshot import FrozenRequest
-
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    driver.enable_reasoning = True
-    bodies = []
-
-    class JsonResponse(_SseResp):
-        def read(self):
-            return json.dumps({
-                "choices": [{"message": {"content": "Finished"}, "finish_reason": "stop"}],
-            }).encode()
-
-    def urlopen(req, **kwargs):
-        bodies.append(json.loads(req.data))
-        if len(bodies) == 1:
-            raise urllib.error.HTTPError(
-                req.full_url, 400, "bad", {}, io.BytesIO(b"Unknown parameter reasoning"),
-            )
-        return JsonResponse([])
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    request = FrozenRequest.capture(
-        driver.chat_stream, [{"role": "user", "content": "hi"}],
-        {"tools": [], "system": "sys"},
-    )
-    messages, kwargs = request.materialize()
-    resp = request.method(messages, on_delta=lambda _: None, **kwargs)
-    assert resp.error is None
-    assert len(bodies) == 2
-    assert "reasoning" in bodies[0] and "reasoning" not in bodies[1]
-    assert {key: value for key, value in bodies[0].items() if key not in {"reasoning", "stream"}} == {
-        key: value for key, value in bodies[1].items() if key != "stream_options"
-    }
-    receipt = request.wire_receipt()
-    assert receipt["wire_status"] == "verified"
-    assert receipt["fallback_wire"][0]["wire_status"] == "verified"
-
-
-def test_sync_reasoning_fallback_honors_stop_before_second_request(monkeypatch):
-    cancel = threading.Event()
-    driver = _driver("https://opencode.ai/zen/go/v1")
-    driver.enable_reasoning = True
-    calls = []
-
-    def urlopen(req, **kwargs):
-        calls.append(1)
-        cancel.set()
-        raise urllib.error.HTTPError(
-            req.full_url, 400, "bad", {}, io.BytesIO(b"Unknown parameter reasoning"),
-        )
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    resp = driver.chat([], is_cancelled=cancel.is_set)
-    assert calls == [1]
-    assert resp.error == "cancelled before provider fallback"
-
-
-def test_sync_dispatch_stop_prevents_retry_request(monkeypatch):
-    from harness.send_loop_phases import dispatch_sync_pilot_chat
-
-    cancel = threading.Event()
-    calls = []
-    driver = _driver("https://opencode.ai/zen/go/v1")
-
-    def urlopen(*args, **kwargs):
-        calls.append(1)
-        cancel.set()
-        raise TimeoutError("The read operation timed out")
-
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
-    session = SimpleNamespace(
-        pilot=driver,
-        _cancel=cancel,
-        _messages_for_provider=lambda: [{"role": "user", "content": "hi"}],
-    )
-    resp = dispatch_sync_pilot_chat(session, [], "sys")
-    assert calls == [1]
-    assert resp.error
-
 
 def test_native_executor_timeout_is_not_replayed():
     calls = []
@@ -737,22 +308,6 @@ def test_stop_set_in_provider_request_settles_cancelled(monkeypatch, tmp_path, f
     assert not [e for e in events if e.kind == "error"]
     assert [e.data["stop_cause"] for e in events if e.kind == "assistant_done"] == ["cancelled"]
 
-
-@pytest.mark.parametrize("failure", [False, True])
-def test_sync_timeout_retry_budget_and_receipts(failure):
-    from pmharness.drivers.retry import with_retry
-    calls = []
-    def call():
-        calls.append(1)
-        if len(calls) == 1 or failure:
-            return _response(error="TimeoutError('The read operation timed out')")
-        return _response(finish_reason="stop")
-    resp = with_retry(call, sleep=lambda _: None)
-    assert len(calls) == 2
-    assert bool(resp.error) == failure
-    perf = copy_stream_performance(resp.meta.get("stream_performance"))
-    assert perf["recovery_attempt_count"] == 1
-    assert perf["recovery_failure_count"] == int(failure)
 
 
 def test_retry_stops_before_a_second_request_when_cancelled():

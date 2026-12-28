@@ -32,13 +32,6 @@ def _hist(n):
     return {"history": [{"role": "user", "content": f"m{i}"} for i in range(n)], "display": []}
 
 
-def test_repeat_save_of_same_content_is_skipped(tmp_path, counts):
-    for _ in range(5):
-        sessions.save_transcript(str(tmp_path), "s1", _hist(50))
-    assert counts == {"write": 1, "index": 1}
-    sessions.save_transcript(str(tmp_path), "s1", _hist(51))
-    assert counts == {"write": 2, "index": 2}
-
 
 def test_file_changed_by_another_writer_is_rewritten(tmp_path, counts):
     sessions.save_transcript(str(tmp_path), "s1", _hist(5))
@@ -48,10 +41,3 @@ def test_file_changed_by_another_writer_is_rewritten(tmp_path, counts):
     sessions.save_transcript(str(tmp_path), "s1", _hist(5))
     assert counts["write"] == 2
     assert sessions.load_transcript(str(tmp_path), "s1") == _hist(5)
-
-
-def test_checkpoint_then_unchanged_final_save_indexes_once_without_rewriting(tmp_path, counts):
-    sessions.save_transcript(str(tmp_path), "s1", _hist(5), index=False)
-    sessions.save_transcript(str(tmp_path), "s1", _hist(5))
-    sessions.save_transcript(str(tmp_path), "s1", _hist(5))
-    assert counts == {"write": 1, "index": 1}

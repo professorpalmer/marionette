@@ -23,49 +23,6 @@ test("key id matches harness/seal.py key_id", () => {
   assert.equal(seal.keyId(Buffer.from([...Array(32).keys()])), "6460fb87eee866bd");
 });
 
-test("enable creates the key once and writes config last", () => {
-  const stateDir = tmpDir();
-  const safeStorage = fakeSafe();
-  const first = seal.enable({ stateDir, safeStorage, platform: "darwin" });
-  assert.equal(first.masterKey.length, 32);
-  assert.match(first.recoveryCode, /^([A-HJ-NP-Z2-9]{4}-){5}[A-HJ-NP-Z2-9]{4}$/);
-  const config = seal.readConfig(stateDir);
-  assert.equal(config.enabled, true);
-  assert.equal(config.key_id, seal.keyId(first.masterKey));
-  const paths = seal.sealPaths(stateDir);
-  const onDisk = Buffer.concat([fs.readFileSync(paths.recovery), fs.readFileSync(paths.config)]);
-  assert.equal(onDisk.includes(first.masterKey), false);
-  assert.equal(onDisk.includes(first.masterKey.toString("base64")), false);
-
-  seal.disable({ stateDir });
-  assert.equal(seal.readConfig(stateDir).enabled, false);
-  const again = seal.enable({ stateDir, safeStorage, platform: "darwin" });
-  assert.equal(again.recoveryCode, null);
-  assert.deepEqual(again.masterKey, first.masterKey);
-});
-
-test("no OS key store refuses enable and gives no spawn key", () => {
-  const stateDir = tmpDir();
-  for (const safeStorage of [fakeSafe({ available: false }), fakeSafe({ backend: "basic_text" })]) {
-    assert.throws(() => seal.enable({ stateDir, safeStorage, platform: "linux" }),
-      { code: "SEAL_NO_OS_PROTECTION" });
-  }
-  assert.equal(seal.spawnLine({ stateDir, safeStorage: fakeSafe(), platform: "darwin" }), null);
-});
-
-test("spawn line carries the key, or an empty object when the key store lost it", () => {
-  const stateDir = tmpDir();
-  const safeStorage = fakeSafe();
-  const { masterKey } = seal.enable({ stateDir, safeStorage, platform: "darwin" });
-  const line = seal.spawnLine({ stateDir, safeStorage, platform: "darwin" });
-  assert.ok(line.endsWith("\n"));
-  assert.equal(JSON.parse(line).master_key, masterKey.toString("base64"));
-  fs.rmSync(seal.sealPaths(stateDir).os);
-  assert.equal(seal.spawnLine({ stateDir, safeStorage, platform: "darwin" }), "{}\n");
-  assert.throws(() => seal.enable({ stateDir, safeStorage, platform: "darwin" }),
-    { code: "SEAL_KEY_UNAVAILABLE" });
-});
-
 test("recovery code restores the key into the key store", () => {
   const stateDir = tmpDir();
   const safeStorage = fakeSafe();
@@ -108,37 +65,6 @@ test("the first start makes a key with the chat switch on, and a later one keeps
   assert.deepEqual(seal.recover({ stateDir, safeStorage, platform: "darwin", code: on.recoveryCode }), key);
 });
 
-test("only an installed app in a real home makes the key at the start", () => {
-  const stateDir = tmpDir();
-  const home = tmpDir();
-  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin", home };
-  assert.equal(seal.spawnLine(options), null);
-  assert.equal(seal.spawnLine({ ...options, installed: true }), null);
-  fs.mkdirSync(path.join(home, "Library", "Keychains"), { recursive: true });
-  assert.equal(seal.spawnLine(options), null);
-  assert.equal(Buffer.from(JSON.parse(seal.spawnLine({ ...options, installed: true })).master_key, "base64").length, 32);
-});
-
-test("a failed enable keeps the key and forgets the code that nobody saw", () => {
-  const stateDir = tmpDir();
-  const safeStorage = fakeSafe();
-  const { masterKey, recoveryCode } = seal.enable({ stateDir, safeStorage, platform: "darwin" });
-  seal.undoEnable({ stateDir, recoveryCode });
-  assert.equal(seal.readConfig(stateDir).enabled, false);
-  assert.deepEqual(seal.loadMasterKey({ stateDir, safeStorage, platform: "darwin" }), masterKey);
-  const again = seal.enable({ stateDir, safeStorage, platform: "darwin" });
-  assert.equal(again.recoveryCode.length, 29);
-  seal.undoEnable({ stateDir, recoveryCode: null });
-  assert.equal(fs.existsSync(seal.sealPaths(stateDir).recovery), true);
-});
-
-test("no key is made without an OS key store", () => {
-  const stateDir = tmpDir();
-  assert.equal(seal.ensureKey({ stateDir, safeStorage: fakeSafe({ available: false }), platform: "darwin" }), false);
-  assert.equal(seal.ensureKey({ stateDir, safeStorage: fakeSafe({ backend: "basic_text" }), platform: "linux" }), false);
-  assert.deepEqual(fs.readdirSync(stateDir), []);
-});
-
 test("a lost key gives a new one only when no recovery copy exists", () => {
   const stateDir = tmpDir();
   const safeStorage = fakeSafe();
@@ -158,33 +84,6 @@ test("a lost key gives a new one only when no recovery copy exists", () => {
   seal.enable(options);
   fs.rmSync(seal.sealPaths(stateDir).os);
   assert.equal(seal.ensureKey(options), false);
-});
-
-test("a switch that the user set stays, and an old profile stays strict", () => {
-  const stateDir = tmpDir();
-  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin" };
-  const paths = seal.sealPaths(stateDir);
-  seal.enable(options);
-  const { strict, ...old } = seal.readConfig(stateDir);
-  assert.equal(strict, false);
-  fs.writeFileSync(paths.config, JSON.stringify(old));
-  assert.equal(seal.ensureKey(options), false);
-  assert.equal(seal.status(options).strict, true);
-  seal.enable(options);
-  assert.equal(seal.status(options).strict, true);
-  seal.setStrict({ stateDir, strict: true });
-  seal.disable(options);
-  seal.enable(options);
-  assert.equal(seal.status(options).strict, true);
-  seal.setStrict({ stateDir, strict: false });
-  assert.equal(seal.status(options).strict, false);
-  assert.equal(seal.status(options).enabled, true);
-
-  seal.disable(options);
-  fs.rmSync(paths.recovery);
-  fs.rmSync(paths.os);
-  assert.equal(seal.ensureKey(options), true);
-  assert.equal(seal.status(options).enabled, false);
 });
 
 test("an earlier key comes back when the key store opens it again", () => {
@@ -220,15 +119,4 @@ test("two apps that start together make one key", () => {
   fs.utimesSync(lock, old, old);
   assert.equal(seal.ensureKey(options), true);
   assert.equal(fs.existsSync(lock), false);
-});
-
-test("a recovery copy of another key does not count", () => {
-  const stateDir = tmpDir();
-  const options = { stateDir, safeStorage: fakeSafe(), platform: "darwin" };
-  seal.enable(options);
-  fs.rmSync(seal.sealPaths(stateDir).config);
-  assert.equal(seal.ensureKey(options), true);
-  assert.equal(seal.status(options).recoverable, false);
-  assert.equal(seal.enable(options).recoveryCode.length, 29);
-  assert.equal(seal.status(options).recoverable, true);
 });

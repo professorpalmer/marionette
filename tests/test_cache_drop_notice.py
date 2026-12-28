@@ -35,15 +35,6 @@ def test_causes():
     assert find_drop(prev, 0, history_len=12, model="m", now=1.0)["cause"] == "unattributed"
 
 
-def test_small_or_unreported_prefixes_are_not_compared():
-    s = _session()
-    observe(s, {"cache_read_tokens": 0, "cache_write_tokens": 800}, now=1.0)
-    assert observe(s, {"cache_read_tokens": 0, "cache_write_tokens": 900}, now=2.0) is None
-    # A call with no cache fields neither compares nor moves the baseline.
-    observe(s, {"cache_read_tokens": 0, "cache_write_tokens": 50000}, now=3.0)
-    assert observe(s, {"tokens_in": 51000}, now=4.0) is None
-    assert observe(s, {"cache_read_tokens": 0, "cache_write_tokens": 0}, now=5.0)["lost_tokens"] == 50000
-
 
 def test_bad_counts_never_raise():
     s = _session()

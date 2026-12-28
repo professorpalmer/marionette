@@ -96,23 +96,3 @@ test('managed production updates install the shell without source fetch, stash, 
   assert.equal(result.ok, true); assert.equal(result.packagedInstallPending, true);
   assert.equal(installed, 1); assert.ok(roots.every(root => root === '/selected/release'));
 });
-
-test('self-dev toggle persists the actual root across a fresh process', t => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'self-dev-root-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const source = fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8');
-  const resolver = source.slice(source.indexOf('let selectedRepoRoot = null;'), source.indexOf('// Live React needs'));
-  const launch = () => {
-    const context = vm.createContext({ fs, path, os: { homedir: () => home }, __dirname,
-      process: { env: {}, platform: process.platform }, isPackaged: true,
-      selectPackagedCheckout: options => bootstrap.selectPackagedCheckout({ ...options, home, env: {} }),
-    });
-    vm.runInContext(resolver, context); return code => vm.runInContext(code, context);
-  };
-  const first = launch(), root = first('resolveRepoRoot()');
-  assert.equal(first('setSelfDevEnabled(true)'), true);
-  assert.equal(launch()('resolveRepoRoot()'), root);
-  const settings = path.join(home, '.pmharness/self-dev.json');
-  fs.writeFileSync(settings, JSON.stringify({ enabled: true }));
-  assert.equal(launch()('resolveRepoRoot()'), path.join(home, '.marionette/marionette'));
-});

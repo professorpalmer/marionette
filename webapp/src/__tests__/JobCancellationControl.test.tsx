@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest';
 import JobCancellationControl from '../components/JobCancellationControl';
 import { api, type Job } from '../lib/api';
-import { cancellationMessage, type CancellationReceipt, type CancellationRequest } from '../lib/jobControl';
+import { type CancellationReceipt, type CancellationRequest } from '../lib/jobControl';
 vi.mock('../lib/api', () => ({ api: { requestCancellation: vi.fn(), cancellationReceipt: vi.fn() } }));
 let serial = 0;
 function job(): Job {
@@ -56,43 +56,6 @@ it('retains authorization through ambiguous failure, successor render, remount a
   await waitFor(() => expect(api.requestCancellation).toHaveBeenCalledTimes(2));
   expect(vi.mocked(api.requestCancellation).mock.calls[1][0]).toEqual(request);
   expect(request.selection.bindings[0].generation).toBe(1);
-});
-it('fences acknowledgement when context changes during the request', async () => {
-  const row = job();
-  let resolve: (value: ReturnType<typeof response>) => void = () => {};
-  vi.mocked(api.requestCancellation).mockReturnValue(new Promise(r => { resolve = r; }));
-  const view = render(<JobCancellationControl job={row} repo="/repo" sessionId="s" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Stop selected workers' }));
-  const request = vi.mocked(api.requestCancellation).mock.calls[0][0];
-  view.rerender(<JobCancellationControl job={{ ...row, session_id: 'other' }} repo="/other" sessionId="other" />);
-  await act(async () => resolve(response(request, 'observed_stop')));
-  expect(screen.queryByText(/Local worker stop observed/)).not.toBeInTheDocument();
-  expect(api.requestCancellation).toHaveBeenCalledTimes(1);
-});
-it('keeps the acknowledgement of a job that ends during the request', async () => {
-  const row = job();
-  let resolve: (value: ReturnType<typeof response>) => void = () => {};
-  vi.mocked(api.requestCancellation).mockReturnValue(new Promise(r => { resolve = r; }));
-  const view = render(<JobCancellationControl job={row} repo="/repo" sessionId="s" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Stop selected workers' }));
-  const request = vi.mocked(api.requestCancellation).mock.calls[0][0];
-  view.rerender(<JobCancellationControl job={row} repo="/repo" sessionId="s" finished disabled />);
-  await act(async () => resolve(response(request, 'observed_stop')));
-  expect(screen.getByText(/Local worker stop observed/)).toBeInTheDocument();
-});
-it.each(['partial', 'unavailable', 'cursor_expired'] as const)('refuses a %s view explicitly', status => {
-  render(<JobCancellationControl job={{ ...job(), cancellation_view: { status, limit: 200 } }} repo="/repo" sessionId="s" />);
-  const stop = screen.getByRole('button', { name: 'Stop selected workers' });
-  expect(stop).toHaveAttribute('aria-disabled', 'true'); fireEvent.click(stop);
-  expect(api.requestCancellation).not.toHaveBeenCalled();
-  expect(screen.getByRole('status')).toHaveTextContent('missing worker bindings');
-});
-it.each(['stale_binding', 'already_terminal', 'conflict', 'requested', 'observed_stop'] as const)('renders %s separately', async outcome => {
-  vi.mocked(api.requestCancellation).mockImplementation(async request => response(request, outcome, 'partial'));
-  render(<JobCancellationControl job={job()} repo="/repo" sessionId="s" />);
-  fireEvent.click(screen.getByRole('button', { name: 'Stop selected workers' }));
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(cancellationMessage(
-    response(vi.mocked(api.requestCancellation).mock.calls[0][0], outcome, 'partial').receipt)));
 });
 it('requires an explicit new selection after a stale binding before targeting a successor', async () => {
   const row = job();

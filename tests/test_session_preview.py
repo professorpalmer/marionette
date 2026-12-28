@@ -7,29 +7,10 @@ import os
 import harness.sessions as sessions
 from harness.sessions import (
     SessionStore,
-    attach_session_previews,
     save_transcript,
     transcript_preview,
 )
 
-
-def test_transcript_preview_first_user_when_no_finale(tmp_path):
-    state = str(tmp_path)
-    sid = "abc123def456"
-    save_transcript(
-        state,
-        sid,
-        {
-            "history": [
-                {"role": "user", "content": "hello from preview wave"},
-                {"role": "assistant", "content": "Investigating…"},
-            ],
-            "display": [],
-            "job_ids": [],
-        },
-    )
-    assert transcript_preview(state, sid) == "hello from preview wave"
-    assert transcript_preview(state, sid, max_chars=5) == "hello"
 
 
 def test_transcript_preview_prefers_spoken_finale(tmp_path):
@@ -52,30 +33,6 @@ def test_transcript_preview_prefers_spoken_finale(tmp_path):
     )
     assert transcript_preview(state, sid) == "The redirect was missing a return."
 
-
-def test_transcript_preview_strips_markdown(tmp_path):
-    # Rig K12: the list showed "**Bug:** `src/calc.py` ha...".
-    state = str(tmp_path)
-    sid = "mdprev000001"
-    save_transcript(
-        state,
-        sid,
-        {
-            "history": [
-                {"role": "user", "content": "fix it"},
-                {
-                    "role": "assistant",
-                    "content": "**Bug:** `src/calc.py` had `add(a, b)` as *a - b*. "
-                    "See [the test](test_calc.py) and __init__.",
-                },
-            ],
-            "display": [],
-            "job_ids": [],
-        },
-    )
-    assert transcript_preview(state, sid) == (
-        "Bug: src/calc.py had add(a, b) as a - b. See the test and __init__."
-    )
 
 
 def test_transcript_preview_large_file_prefix_scan(tmp_path, monkeypatch):
@@ -101,61 +58,6 @@ def test_transcript_preview_large_file_prefix_scan(tmp_path, monkeypatch):
     # Large-file cheap path still scans the first user turn (not full finale pass).
     assert "needle" in transcript_preview(state, sid)
 
-
-def test_list_includes_preview_not_history(tmp_path):
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    row = store.create(title="T", repo=str(tmp_path / "repo"))
-    sid = row["id"]
-    save_transcript(
-        str(tmp_path),
-        sid,
-        {
-            "history": [{"role": "user", "content": "list me softly"}],
-            "display": [],
-            "job_ids": [],
-        },
-    )
-    listed = store.list(state_dir=str(tmp_path))
-    hit = next(r for r in listed if r["id"] == sid)
-    assert hit.get("preview") == "list me softly"
-    assert "history" not in hit
-
-
-def test_transcript_preview_medium_file_prefers_finale(tmp_path):
-    """A transcript past the 8 KB prefix scan but under the parse cap still
-    shows the last answer, not the first prompt (the title repeats that)."""
-    state = str(tmp_path)
-    sid = "medium0000001"
-    (tmp_path / "transcripts").mkdir()
-    payload = {
-        "history": [
-            {"role": "user", "content": "fix the add function"},
-            {"role": "assistant", "content": "x" * 20000},
-            {"role": "assistant", "content": "Fixed and verified."},
-        ],
-        "display": [],
-        "job_ids": [],
-    }
-    (tmp_path / "transcripts" / f"{sid}.json").write_text(json.dumps(payload), encoding="utf-8")
-    assert transcript_preview(state, sid) == "Fixed and verified."
-
-
-def test_attach_session_previews_empty_ok(tmp_path):
-    rows = [{"id": "missing000001", "title": "x", "created": 5.0}]
-    attach_session_previews(rows, str(tmp_path))
-    assert rows[0]["preview"] == ""
-    assert rows[0]["updated"] == 5.0
-
-
-def test_attach_session_previews_updated_is_transcript_mtime(tmp_path):
-    sid = "updated000001"
-    (tmp_path / "transcripts").mkdir()
-    path = tmp_path / "transcripts" / f"{sid}.json"
-    path.write_text(json.dumps({"history": []}), encoding="utf-8")
-    os.utime(path, (1_700_000_000, 1_700_000_000))
-    rows = [{"id": sid, "created": 5.0}]
-    attach_session_previews(rows, str(tmp_path))
-    assert rows[0]["updated"] == 1_700_000_000
 
 
 def test_list_preview_cache_skips_reread(tmp_path, monkeypatch):

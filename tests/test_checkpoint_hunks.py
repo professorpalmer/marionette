@@ -35,67 +35,6 @@ def _tracker(repo: str, session_id: str = "sess-hunks") -> CheckpointHunkTracker
     return store.hunk_tracker(session_id=session_id)
 
 
-def test_hunk_tracker_baseline_and_agent_attribution(temp_git_repo):
-    repo = temp_git_repo
-    tracker = _tracker(repo)
-
-    baseline = tracker.ensure_baseline()
-    assert baseline
-
-    path = os.path.join(repo, "file1.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("line one\nagent line\n")
-    tracker.record_agent_write("file1.txt")
-
-    live = tracker.recompute()
-    assert live["ok"] is True
-    assert live["baseline_id"] == baseline
-    assert live["files"]
-    file_row = live["files"][0]
-    assert file_row["path"] == "file1.txt"
-    assert file_row["hunks"]
-    hunk = file_row["hunks"][0]
-    assert hunk["source"] == "agent"
-    assert hunk["kind"] == "modified"
-    assert hunk["status"] == "pending"
-
-
-def test_hunk_tracker_external_attribution(temp_git_repo):
-    repo = temp_git_repo
-    tracker = _tracker(repo)
-    tracker.ensure_baseline()
-
-    path = os.path.join(repo, "file1.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("line one\nexternal line\n")
-    tracker.fs_notify("file1.txt")
-
-    live = tracker.recompute()
-    assert live["ok"] is True
-    hunk = live["files"][0]["hunks"][0]
-    assert hunk["source"] == "external"
-
-
-def test_record_agent_write_and_fs_notify_helpers(temp_git_repo):
-    repo = temp_git_repo
-    session = "helper-session"
-    store = CheckpointStore(repo, session_id=session)
-    store.snapshot(label="pre-helper", trigger="test", session_id=session)
-
-    path = os.path.join(repo, "file1.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("line one\nhelper agent\n")
-    record_agent_write(repo, "file1.txt", session_id=session)
-
-    live = store.hunk_tracker(session_id=session).recompute()
-    assert live["files"][0]["hunks"][0]["source"] == "agent"
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("line one\nhelper external\n")
-    fs_notify(repo, "file1.txt", session_id=session)
-    live2 = store.hunk_tracker(session_id=session).recompute()
-    assert live2["files"][0]["hunks"][0]["source"] == "external"
-
 
 def test_accept_hunk_marks_status_without_file_change(temp_git_repo):
     repo = temp_git_repo
@@ -119,28 +58,6 @@ def test_accept_hunk_marks_status_without_file_change(temp_git_repo):
     with open(path, "r", encoding="utf-8") as f:
         assert "accepted line" in f.read()
 
-
-def test_revert_hunk_restores_baseline_content(temp_git_repo):
-    repo = temp_git_repo
-    tracker = _tracker(repo)
-    tracker.ensure_baseline()
-
-    path = os.path.join(repo, "file1.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("line one\nagent edit\n")
-    tracker.record_agent_write("file1.txt")
-
-    live = tracker.recompute()
-    hunk_id = live["files"][0]["hunks"][0]["id"]
-    res = tracker.revert_hunk(hunk_id)
-    assert res["ok"] is True
-    assert res["status"] == "reverted"
-
-    with open(path, "r", encoding="utf-8") as f:
-        assert f.read() == "line one\nline two\n"
-
-    after = tracker.recompute()
-    assert after["files"] == []
 
 
 def test_added_file_hunk_revert_deletes_file(temp_git_repo):

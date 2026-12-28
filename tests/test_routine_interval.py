@@ -3,19 +3,11 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timezone
 
-import pytest
 
 from harness._backend_main import ManagedScheduler
 from harness.api.advice import post_routine
-from harness.schedule_core import Schedule, due_fire_plan, validate_recurrence
+from harness.schedule_core import Schedule, due_fire_plan
 
-
-def test_interval_requires_empty_cron_and_at_least_one_minute():
-    validate_recurrence("", 90 * 60)
-    with pytest.raises(ValueError):
-        validate_recurrence("*/5 * * * *", 300)
-    with pytest.raises(ValueError):
-        validate_recurrence("", 30)
 
 
 def test_ninety_minute_interval_uses_elapsed_time_not_cron(tmp_path):

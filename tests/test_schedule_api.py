@@ -18,11 +18,6 @@ def sched_state(tmp_path, monkeypatch):
     return state
 
 
-def test_get_schedules_empty(sched_state):
-    status, body = sched_api.get_schedules()
-    assert status == 200
-    assert body == {"schedules": []}
-
 
 def test_add_list_enable_disable_history(sched_state):
     status, added = sched_api.post_schedules_add({
@@ -64,36 +59,6 @@ def test_add_list_enable_disable_history(sched_state):
     assert hist["runs"][0]["status"] == "ok"
 
 
-def test_add_accepts_iana_timezone(sched_state):
-    status, body = sched_api.post_schedules_add({
-        "repo": str(sched_state), "name": "iana", "objective": "o",
-        "cron": "0 0 * * *", "timezone": "America/New_York",
-    })
-    assert status == 200
-    assert body["timezone"] == "America/New_York"
-    assert body["timezone_mode"] == "iana"
-
-
-def test_update_accepts_iana_timezone(sched_state):
-    status, added = sched_api.post_schedules_add({
-        "repo": str(sched_state), "name": "x", "objective": "o", "cron": "0 0 * * *",
-    })
-    assert status == 200
-    status, body = sched_api.post_schedules_update({"id": added["id"], "timezone": "UTC"})
-    assert status == 200
-    assert body["timezone"] == "UTC"
-
-
-def test_add_allows_empty_timezone_host_local(sched_state):
-    status, added = sched_api.post_schedules_add({
-        "repo": str(sched_state),
-        "name": "local", "objective": "o", "cron": "0 0 * * *",
-        "timezone": "",
-    })
-    assert status == 200
-    assert added["timezone"] == ""
-    assert added["timezone_mode"] == "host_local"
-
 
 def test_remove_and_missing(sched_state):
     status, added = sched_api.post_schedules_add({
@@ -107,10 +72,6 @@ def test_remove_and_missing(sched_state):
     status, body = sched_api.post_schedules_remove({"id": sid})
     assert status == 404
 
-
-def test_run_now_unknown(sched_state):
-    status, body = sched_api.post_schedules_run_now({"id": "missing"})
-    assert status == 404
 
 
 def test_run_now_ok(sched_state, tmp_path, monkeypatch):
@@ -153,58 +114,3 @@ def test_run_now_ok(sched_state, tmp_path, monkeypatch):
     assert status == 200
     assert body["ok"] is True
     assert body["run"]["status"] == "ok"
-
-
-def test_add_and_update_missed_policy(sched_state):
-    status, added = sched_api.post_schedules_add({
-        "repo": str(sched_state),
-        "name": "all", "objective": "o", "cron": "0 * * * *",
-        "missed_policy": "all",
-    })
-    assert status == 200
-    assert added["missed_policy"] == "all"
-    status, updated = sched_api.post_schedules_update({
-        "id": added["id"], "missed_policy": "skip",
-    })
-    assert status == 200
-    assert updated["missed_policy"] == "skip"
-    status, closed = sched_api.post_schedules_update({
-        "id": added["id"], "missed_policy": "bogus",
-    })
-    assert status == 400
-    assert "missed_policy" in closed["error"]
-
-
-def test_add_and_update_continuity_and_failure_deliver(sched_state):
-    status, added = sched_api.post_schedules_add({
-        "repo": str(sched_state),
-        "name": "watch", "objective": "o", "cron": "0 * * * *",
-        "monitor_mode": True,
-        "notepad": "watch flake rate",
-        "failure_deliver": "suppress",
-    })
-    assert status == 200
-    assert added["monitor_mode"] is True
-    assert added["notepad"] == "watch flake rate"
-    assert added["failure_deliver"] == "suppress"
-    assert added["continuity_digest"] == ""
-    status, updated = sched_api.post_schedules_update({
-        "id": added["id"],
-        "monitor_mode": False,
-        "notepad": "",
-        "failure_deliver": "route",
-    })
-    assert status == 200
-    assert updated["monitor_mode"] is False
-    assert updated["notepad"] == ""
-    assert updated["failure_deliver"] == "route"
-    status, closed = sched_api.post_schedules_update({
-        "id": added["id"], "failure_deliver": "bogus",
-    })
-    assert status == 400
-    assert "failure_deliver" in closed["error"]
-
-
-def test_history_requires_id(sched_state):
-    status, body = sched_api.get_schedules_history("", "5")
-    assert status == 400

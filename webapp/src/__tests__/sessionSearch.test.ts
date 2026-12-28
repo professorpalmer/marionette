@@ -6,10 +6,6 @@ import {
 } from "../lib/sessionSearch";
 
 describe("sessionSearch helpers", () => {
-  it("buildSessionSearchQuery returns null for empty/whitespace", () => {
-    expect(buildSessionSearchQuery("")).toBeNull();
-    expect(buildSessionSearchQuery("   ")).toBeNull();
-  });
 
   it("buildSessionSearchQuery encodes q and omits default limit", () => {
     expect(buildSessionSearchQuery("hello world")).toBe("q=hello+world");

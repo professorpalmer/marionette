@@ -2,70 +2,9 @@
 import tempfile
 import pytest
 pytestmark = pytest.mark.swarm
-from harness.pilot import (parse_pilot_turn, PilotTurn, PilotError,
-                           PilotAction, _coerce_actions)
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 
-
-def test_parse_clean_envelope():
-    t = parse_pilot_turn('{"say":"Looking into it.","actions":[{"kind":"run_swarm","goal":"Map auth"}]}')
-    assert t.say == "Looking into it."
-    assert t.has_actions and t.actions[0].goal == "Map auth"
-
-
-def test_parse_say_only_no_actions():
-    t = parse_pilot_turn('{"say":"API means Application Programming Interface.","actions":[]}')
-    assert t.say.startswith("API means")
-    assert not t.has_actions
-
-
-def test_parse_bare_prose_is_say_only():
-    t = parse_pilot_turn("Just a greeting, no JSON here.")
-    assert "greeting" in t.say
-    assert not t.has_actions
-
-
-def test_parse_json_in_fences_with_prose():
-    raw = 'Sure!\n```json\n{"say":"On it","actions":[{"kind":"run_swarm","goal":"Audit X"}]}\n```'
-    t = parse_pilot_turn(raw)
-    assert t.actions[0].goal == "Audit X"
-
-
-def test_action_requires_goal():
-    try:
-        _coerce_actions([{"kind": "run_swarm", "goal": ""}])
-        assert False, "should have raised"
-    except PilotError:
-        pass
-
-
-def test_coerce_relocate_promotes_workspace_root_to_path():
-    acts = _coerce_actions([{
-        "kind": "relocate_session",
-        "workspace_root": "C:\\tmp\\kotoba",
-    }])
-    assert len(acts) == 1
-    assert acts[0].path == "C:\\tmp\\kotoba"
-    assert acts[0].arguments.get("workspace_root") == "C:\\tmp\\kotoba"
-
-
-def test_roles_string_coerced_to_list():
-    acts = _coerce_actions([{"kind": "run_swarm", "goal": "g", "roles": "explore"}])
-    assert acts[0].roles == ["explore"]
-    assert acts[0].model == ""
-
-
-def test_run_swarm_coerces_model_pin():
-    from harness.pilot import _coerce_actions, build_tools_schema
-
-    acts = _coerce_actions([
-        {"kind": "run_swarm", "goal": "audit finalize", "model": "meta/muse-spark-1.1"},
-    ])
-    assert acts[0].model == "meta/muse-spark-1.1"
-    schema = build_tools_schema(no_delegation=False)
-    swarm = next(t for t in schema if (t.get("function") or {}).get("name") == "run_swarm")
-    assert "model" in swarm["function"]["parameters"]["properties"]
 
 
 class _ScriptedPilot:

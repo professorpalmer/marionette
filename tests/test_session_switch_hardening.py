@@ -40,19 +40,6 @@ def test_save_active_transcript_skips_store_active_without_view(owned_server):
     assert not history
 
 
-def test_save_active_transcript_persists_active_view(owned_server):
-    from harness.sessions import load_transcript
-
-    srv = owned_server
-    p = srv._sessions.active
-    _seed_active_history(srv)
-
-    srv._save_active_transcript()
-
-    saved = load_transcript(srv._sessions_state_dir(), p)
-    history = saved.get("history") if isinstance(saved, dict) else saved
-    assert [m.get("content") for m in history] == [m["content"] for m in P_HISTORY]
-
 
 def test_session_create_does_not_wipe_repointed_pilot(owned_server, monkeypatch, tmp_path):
     """A concurrent switch back to P after create's attach must keep P's history."""

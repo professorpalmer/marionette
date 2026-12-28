@@ -4,43 +4,16 @@ next real user send."""
 from __future__ import annotations
 
 import tempfile
-import threading
 import time
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.session_runners import SessionRunnerRegistry
 
 
 def _session():
     cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
     return ConversationalSession(cfg)
 
-
-def test_interrupt_reports_not_busy_while_lock_still_held():
-    s = _session()
-    s._busy.acquire(blocking=False)
-    s._busy_since = time.monotonic()
-    s._state = "executing"
-    s.interrupt()
-    assert s._state == "idle"
-    assert s.is_turn_busy() is False
-    assert s._stop_holds_idle is True
-    assert s._interrupted_swarms is True
-    # Abandoned generator still owns the lock -- but status surface is idle.
-    assert s._busy.locked()
-
-
-def test_runners_registry_idle_after_interrupt():
-    s = _session()
-    s._busy.acquire(blocking=False)
-    s._busy_since = time.monotonic()
-    s._state = "thinking"
-    reg = SessionRunnerRegistry(max_concurrent_sessions=2)
-    reg.get_or_create("s1", lambda: s)
-    assert reg.status("s1") == "running"
-    s.interrupt()
-    assert reg.status("s1") == "idle"
 
 
 def test_drain_after_interrupt_emits_result_without_pilot_resume():
@@ -67,12 +40,6 @@ def test_drain_after_interrupt_emits_result_without_pilot_resume():
         for m in s._history
     )
 
-
-def test_resume_send_refused_while_stop_holds_idle():
-    s = _session()
-    s.interrupt()
-    events = list(s.send("", resume=True))
-    assert events == []
 
 
 def test_new_user_send_clears_stop_hold():

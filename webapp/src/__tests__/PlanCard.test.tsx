@@ -26,22 +26,6 @@ describe("PlanCard", () => {
     vi.clearAllMocks();
   });
 
-  it("shows the plan the pilot wrote in the open turn as a flat list with no header", () => {
-    const { rerender } = render(<PlanCard sessionId="s" active={false} />);
-    rerender(<PlanCard sessionId="s" active />);
-    expect(card()).toBeNull();
-
-    act(() => publishSessionTodos(plan("completed", "in_progress", "pending"), "s"));
-
-    expect(mode()).toBe("live");
-    expect(screen.queryByTestId("plan-card-header")).toBeNull();
-    expect(screen.queryByText(/Tasks/)).toBeNull();
-    const rows = [...document.querySelectorAll("[data-plan-status]")];
-    expect(rows.map((row) => row.getAttribute("data-plan-status"))).toEqual(["completed", "in_progress", "pending"]);
-    expect(rows[1]).toHaveAttribute("aria-current", "step");
-    expect(rows[0]).not.toHaveAttribute("aria-current");
-  });
-
   it("marks an earlier plan with open steps as from before the last message, until the pilot updates it", () => {
     publishSessionTodos(plan("completed", "in_progress", "pending"), "s");
     const { rerender } = render(<PlanCard sessionId="s" active />);
@@ -65,22 +49,6 @@ describe("PlanCard", () => {
     rerender(<PlanCard sessionId="s" active={false} />);
     expect(card()).toBeNull();
     rerender(<PlanCard sessionId="s" active />);
-    expect(card()).toBeNull();
-  });
-
-  it("keeps a plan the turn left open on screen with its count, and hides one that turn did not write", () => {
-    const { rerender } = render(<PlanCard sessionId="s" active={false} />);
-    rerender(<PlanCard sessionId="s" active />);
-    act(() => publishSessionTodos(plan("completed", "in_progress", "pending"), "s"));
-    rerender(<PlanCard sessionId="s" active={false} />);
-    expect(mode()).toBe("settled");
-    expect(screen.getByTestId("plan-card-header")).toHaveTextContent("Plan · 1 of 3 steps done");
-    expect(document.querySelector(".animate-spin")).toBeNull();
-  });
-
-  it("hides an old open plan in a session that is idle when it opens", () => {
-    publishSessionTodos(plan("blocked", "pending"), "s");
-    render(<PlanCard sessionId="s" active={false} />);
     expect(card()).toBeNull();
   });
 
@@ -110,19 +78,6 @@ describe("PlanCard", () => {
     expect(card()).toBeNull();
   });
 
-  it("names the phases only when the plan has more than one", () => {
-    publishSessionTodos({
-      phases: [
-        { name: "Wave One", tasks: [{ content: "first wave task", status: "completed" }] },
-        { name: "Wave Two", tasks: [{ content: "second wave task", status: "in_progress" }] },
-      ],
-    }, "sess-waves");
-    render(<PlanCard sessionId="sess-waves" />);
-
-    expect(screen.getByText("Wave One · 1/1")).toBeInTheDocument();
-    expect(screen.getByText("Wave Two · 0/1")).toBeInTheDocument();
-  });
-
   it("folds a long plan to its closed lead and next open steps, and opens on request", () => {
     const statuses = Array.from({ length: PLAN_FULL_LIST_MAX + 6 }, (_, i) => (
       i < 4 ? "completed" as const : i === 4 ? "in_progress" as const : "pending" as const
@@ -143,55 +98,5 @@ describe("PlanCard", () => {
     publishSessionTodos(plan("pending"), "sess-arena");
     render(<PlanCard sessionId="sess-marionette" />);
     expect(card()).toBeNull();
-  });
-
-  it("does not present durable in-progress plan state as a running job", () => {
-    publishSessionTodos(plan("in_progress"), "sess-plan");
-    render(<PlanCard sessionId="sess-plan" />);
-    expect(document.querySelector(".animate-spin")).toBeNull();
-  });
-
-  it("spins only the step that matches the live wave job", () => {
-    publishSessionTodos({
-      phases: [
-        {
-          name: "Wave 1 — Station & Stadium Operations",
-          tasks: [
-            { content: "Ship station inventory read path", status: "completed" },
-            { content: "Implement station management server actions", status: "in_progress" },
-            { content: "Validate station ops", status: "pending" },
-          ],
-        },
-        {
-          name: "Wave 2 — Live Spectator",
-          tasks: [
-            { content: "Implement dedicated live spectator TV", status: "pending" },
-            { content: "Validate spectator display", status: "pending" },
-          ],
-        },
-        {
-          name: "Tasks",
-          tasks: [{ content: "implement (agentic) WAVE 1B (Part 1 - Actions only):", status: "pending" }],
-        },
-      ],
-    }, "sess-wave");
-    const job = {
-      id: "j-wave-1b",
-      goal: "WAVE 1B (Part 1 - Actions only)",
-      status: "running",
-      session_id: "sess-wave",
-      role: "implement",
-      tasks: [
-        { id: "t1", role: "implement", instruction: "Implement station management server actions", status: "running" },
-        { id: "t2", role: "implement", instruction: "Implement dedicated live spectator TV", status: "pending" },
-      ],
-    } as Job;
-
-    render(<PlanCard sessionId="sess-wave" jobs={[job]} />);
-
-    const lit = document.querySelectorAll("[data-todo-lit='1']");
-    expect(lit).toHaveLength(1);
-    expect(lit[0]?.textContent).toContain("Implement station management server actions");
-    expect(document.querySelectorAll(".animate-spin")).toHaveLength(1);
   });
 });

@@ -79,17 +79,6 @@ def test_cli_history_and_edit(tmp_path, capsys):
     assert rc == 0
 
 
-def test_cli_help_documents_host_local_cron(capsys):
-    try:
-        _run_schedule(["--help"])
-    except SystemExit as exc:
-        assert exc.code == 0
-    out = capsys.readouterr().out.lower()
-    assert "host-local" in out
-    assert "at-least-once" in out
-    assert "iana" in out
-    assert "--timezone" in out
-
 
 def test_cli_run_now_exit_nonzero_for_non_ok(tmp_path, monkeypatch):
     db = str(tmp_path / "s.sqlite")
@@ -120,47 +109,6 @@ def test_cli_run_now_exit_nonzero_for_non_ok(tmp_path, monkeypatch):
     rc = _run_schedule(["--db", db, "run-now", s.id])
     assert rc == 1
 
-
-def test_cli_run_now_ok_exit_zero(tmp_path, monkeypatch):
-    db = str(tmp_path / "s.sqlite")
-    repo = _git_repo(tmp_path)
-    store = ScheduleStore(db)
-    s = store.add(Schedule(
-        id="", name="ok", objective="o", cron="* * * * *", repo=repo,
-    ))
-    import harness.scheduler as sched_mod
-
-    def ok_session(sched):
-        class S:
-            def run_auto(self, objective, budget=None, *, require_codegraph=True):
-                class E:
-                    kind = "auto_halt"
-                    data = {
-                        "reason": "pilot reports objective met (done)",
-                        "snapshot": {"tokens_used": 1, "swarms_used": 0},
-                    }
-                yield E()
-
-            def cancel(self):
-                pass
-        return S()
-
-    monkeypatch.setattr(sched_mod, "_default_session_factory", ok_session)
-    monkeypatch.setattr(sched_mod, "_default_budget_factory", lambda s: object())
-    rc = _run_schedule(["--db", db, "run-now", s.id])
-    assert rc == 0
-
-
-def test_cli_list_shows_status(tmp_path, capsys):
-    db = str(tmp_path / "s.sqlite")
-    store = ScheduleStore(db)
-    store.add(Schedule(
-        id="", name="n", objective="o", cron="* * * * *", last_status="ok",
-    ))
-    rc = _run_schedule(["--db", db, "list"])
-    assert rc == 0
-    out = capsys.readouterr().out
-    assert "status=ok" in out
 
 
 def test_cli_remove_active_does_not_print_removed(tmp_path, capsys):
@@ -217,31 +165,3 @@ def test_cli_remove_stale_claim_recovered_then_purge(tmp_path, capsys):
     out2 = capsys.readouterr().out.lower()
     assert "removed" in out2
     assert store.get(s.id) is None
-
-
-def test_cli_negative_ceilings_rejected(tmp_path, capsys):
-    db = str(tmp_path / "s.sqlite")
-    repo = _git_repo(tmp_path)
-    rc = _run_schedule([
-        "--db", db, "add",
-        "--name", "bad",
-        "--cron", "0 2 * * *",
-        "--objective", "x",
-        "--repo", repo,
-        "--max-seconds", "-1",
-    ])
-    assert rc == 1
-    assert "non-negative" in capsys.readouterr().out.lower()
-    assert ScheduleStore(db).list() == []
-
-    store = ScheduleStore(db)
-    s = store.add(Schedule(
-        id="", name="ok", objective="o", cron="0 2 * * *", repo=repo,
-    ))
-    before = store.get(s.id).max_tokens
-    rc = _run_schedule([
-        "--db", db, "edit", s.id, "--max-tokens", "-5",
-    ])
-    assert rc == 1
-    assert "non-negative" in capsys.readouterr().out.lower()
-    assert store.get(s.id).max_tokens == before

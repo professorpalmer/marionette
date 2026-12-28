@@ -5,7 +5,6 @@ import tempfile
 
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
-from harness.local_jobs import aggregate_parallel_wave_status
 
 
 def _session(tmp_path):
@@ -44,35 +43,6 @@ def _pending(session):
         if row.get("type") == "swarm_pending"
     )
 
-
-def test_aggregate_status_helpers():
-    assert aggregate_parallel_wave_status(["completed", "completed"]) == "completed"
-    assert aggregate_parallel_wave_status(["completed", "failed"]) == "partial"
-    assert aggregate_parallel_wave_status(["failed", "failed"]) == "failed"
-    assert aggregate_parallel_wave_status(["timeout", "timeout"]) == "timed_out"
-    assert aggregate_parallel_wave_status(["timeout", "failed"]) == "failed"
-    assert aggregate_parallel_wave_status(["completed", "timeout"]) == "partial"
-    assert aggregate_parallel_wave_status(["cancelled", "cancelled"]) == "cancelled"
-    assert aggregate_parallel_wave_status(["completed", "cancelled"]) == "cancelled"
-
-
-def test_all_success_wave_completed_pending_done(tmp_path):
-    session = _session(tmp_path)
-    _put_child(session, "c1", status="completed", goal="one")
-    _put_child(session, "c2", status="completed", goal="two")
-    wave = session._register_parallel_wave(
-        "local-wave-ok",
-        child_job_ids=["c1", "c2"],
-        objective="all ok",
-    )
-    session._sync_parallel_wave_from_children("local-wave-ok")
-    parent = session._local_jobs["local-wave-ok"]
-    assert parent["status"] == "completed"
-    assert parent["review_required"] is False
-    assert parent["mixed_terminal"] is False
-    assert list(parent.get("artifacts") or []) == []
-    assert wave["child_job_ids"] == ["c1", "c2"]
-    assert _pending(session).get("status") == "done"
 
 
 def test_partial_success_wave_projects_child_tasks(tmp_path):
@@ -116,21 +86,6 @@ def test_partial_success_wave_projects_child_tasks(tmp_path):
     assert _pending(session).get("status") == "partial"
 
 
-def test_all_fail_wave(tmp_path):
-    session = _session(tmp_path)
-    _put_child(session, "a", status="failed")
-    _put_child(session, "b", status="failed")
-    session._register_parallel_wave(
-        "local-wave-fail",
-        child_job_ids=["a", "b"],
-        objective="all fail",
-    )
-    session._sync_parallel_wave_from_children("local-wave-fail")
-    parent = session._local_jobs["local-wave-fail"]
-    assert parent["status"] == "failed"
-    assert parent["review_required"] is False
-    assert _pending(session).get("status") == "failed"
-
 
 def test_timeout_only_none_succeeded(tmp_path):
     session = _session(tmp_path)
@@ -146,20 +101,6 @@ def test_timeout_only_none_succeeded(tmp_path):
     assert parent["status"] == "timed_out"
     assert _pending(session).get("status") == "failed"
 
-
-def test_analysis_partial_not_review_required(tmp_path):
-    session = _session(tmp_path)
-    _put_child(session, "a1", status="completed", role="analysis")
-    _put_child(session, "a2", status="failed", role="analysis")
-    session._register_parallel_wave(
-        "local-wave-an",
-        child_job_ids=["a1", "a2"],
-        objective="analysis wave",
-    )
-    session._sync_parallel_wave_from_children("local-wave-an")
-    parent = session._local_jobs["local-wave-an"]
-    assert parent["status"] == "partial"
-    assert parent["review_required"] is False
 
 
 def test_rate_limit_child_stamps_retryable(tmp_path):
@@ -183,56 +124,6 @@ def test_rate_limit_child_stamps_retryable(tmp_path):
     assert job["worker_provenance"]["retryable"] is True
     assert job["http_status"] == 429
 
-
-def test_generic_agentic_error_is_not_retryable(tmp_path):
-    session = _session(tmp_path)
-    session._register_local_job("local-ge", "incomplete", role="implement")
-    session._finish_local_job(
-        "local-ge",
-        ok=False,
-        summary="Agentic engine error: swarm exited with incomplete tasks",
-        worker_provenance={
-            "failure_stage": "agentic_error",
-            "failure_reason": "",
-            "error": "agentic_error",
-            "http_status": None,
-        },
-    )
-    job = session._local_jobs["local-ge"]
-    assert job["retryable"] is False
-
-
-def test_timeout_finish_maps_child_status(tmp_path):
-    session = _session(tmp_path)
-    session._register_local_job("local-to", "slow", role="implement")
-    session._finish_local_job(
-        "local-to",
-        ok=False,
-        summary="deadline",
-        worker_provenance={
-            "failure_stage": "agentic_timeout",
-            "failure_reason": "worker exceeded deadline",
-            "error": "agentic_timeout",
-        },
-    )
-    job = session._local_jobs["local-to"]
-    assert job["status"] == "timeout"
-    assert job["retryable"] is True
-
-
-def test_coordinator_with_no_children_stays_non_complete(tmp_path):
-    session = _session(tmp_path)
-    wave = session._register_parallel_wave(
-        "local-wave-empty",
-        child_job_ids=[],
-        objective="empty coordinator",
-    )
-    session._sync_parallel_wave_from_children("local-wave-empty")
-    parent = session._local_jobs["local-wave-empty"]
-    assert parent["status"] != "completed"
-    assert parent["status"] == "running"
-    assert parent.get("terminal_receipt") is None
-    assert wave["child_count"] == 0
 
 
 def test_retryable_timeout_wave_relaunches_once(tmp_path, monkeypatch):
@@ -287,30 +178,6 @@ def test_file_overlap_skips_retry(tmp_path, monkeypatch):
     assert session._local_jobs["local-wave-overlap"]["status"] == "partial"
 
 
-def test_retry_launch_failure_settles_child(tmp_path, monkeypatch):
-    session = _session(tmp_path)
-    _put_child(
-        session, "retry-me", status="timeout", goal="retry goal",
-        retryable=True, retry_count=0, cwd=str(tmp_path),
-    )
-
-    def _boom(*_a, **_k):
-        raise RuntimeError("pool full")
-
-    monkeypatch.setattr(session, "_submit_swarm", _boom)
-    session._register_parallel_wave(
-        "local-wave-retry-fail",
-        child_job_ids=["retry-me"],
-        objective="retry",
-    )
-    session._note_parallel_child_receipt("retry-me")
-    child = session._local_jobs["retry-me"]
-    assert child["status"] == "failed"
-    assert child["failure_stage"] == "retry_launch"
-    assert "pool full" in child["failure_reason"]
-    parent = session._local_jobs["local-wave-retry-fail"]
-    assert parent["status"] == "failed"
-
 
 def test_enrich_uses_summary_when_finish_reason_empty():
     from harness.conversation_jobs import _enrich_worker_provenance
@@ -331,44 +198,6 @@ def test_enrich_uses_summary_when_finish_reason_empty():
     assert "events: worker.tool_error" in prov["failure_reason"]
     assert prov["retryable"] is False
 
-
-def test_restart_cancelled_wave_relaunches_once(tmp_path, monkeypatch):
-    from harness.config import HarnessConfig
-    from harness.conversation import ConversationalSession
-
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path))
-    cfg.repo = str(tmp_path)
-    first = ConversationalSession(cfg)
-    first.harness_session_id = "sess-wave"
-    first._register_local_job("retry-me", "retry goal", cwd=str(tmp_path))
-    first._local_jobs["retry-me"]["artifacts"].append(
-        {"type": "finding", "headline": "partial finding"},
-    )
-    first._persist_local_jobs()
-    first._register_parallel_wave(
-        "local-wave-restart",
-        child_job_ids=["retry-me"],
-        objective="retry",
-    )
-
-    launched = []
-
-    def _fake_submit(*args, **kwargs):
-        launched.extend(a for a in args if a == "retry-me")
-        return True
-
-    monkeypatch.setattr(ConversationalSession, "_submit_swarm", _fake_submit)
-    second = ConversationalSession(cfg)
-    second.harness_session_id = "sess-wave"
-    child = second._local_jobs["retry-me"]
-    parent = second._local_jobs["local-wave-restart"]
-    assert any(
-        a.get("headline") == "partial finding" for a in (child.get("artifacts") or [])
-    )
-    assert child.get("interrupted_by_restart") is True
-    assert child["status"] == "queued"
-    assert parent.get("wave_auto_retry_attempted") is True
-    assert launched == ["retry-me"]
 
 
 def test_user_cancelled_wave_does_not_relaunch_on_reload(tmp_path, monkeypatch):

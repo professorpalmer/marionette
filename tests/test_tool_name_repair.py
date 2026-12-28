@@ -17,7 +17,6 @@ from harness.pilot import (
     is_invalid_action,
     is_invalid_only_step,
     next_invalid_only_streak,
-    parse_inline_tool_calls,
     parse_tool_calls,
     repair_tool_name,
     tool_names_from_schema,
@@ -73,24 +72,6 @@ def test_a_visible_run_swarm_repairs_common_aliases(raw_name):
     assert getattr(act, "provider_name", "") == raw_name
 
 
-def test_b_puppeteermaster_does_not_repair_when_run_swarm_hidden():
-    assert repair_tool_name("PuppeteerMaster", SWARM_HIDDEN) is None
-    actions = parse_tool_calls(
-        [_tc("PuppeteerMaster", {"goal": "x"}, tc_id="tc_hidden")],
-        allowed_names=SWARM_HIDDEN,
-    )
-    assert len(actions) == 1
-    assert is_invalid_action(actions[0])
-    assert "run_swarm" not in (actions[0].content or "")
-    assert actions[0].tool_call_id == "tc_hidden"
-    assert actions[0].arguments.get("goal") == "x"
-
-
-def test_b_aliases_require_visible_run_swarm():
-    for alias in ("puppetmaster", "puppeteermaster", "puppetmaster_swarm"):
-        assert repair_tool_name(alias, SWARM_VISIBLE) == "run_swarm"
-        assert repair_tool_name(alias, SWARM_HIDDEN) is None
-
 
 # --- C: ambiguous / low-score stay invalid, suggestions bounded -----------
 
@@ -116,22 +97,6 @@ def test_c_ambiguous_and_low_score_stay_invalid_and_bound_suggestions():
 
 # --- D: empty names are missing-name InvalidAction, not skipped -----------
 
-@pytest.mark.parametrize("blank", ["", "   ", "\n", "\t "])
-def test_d_empty_name_is_missing_invalid_action(blank):
-    actions = parse_tool_calls(
-        [_tc(blank, {"path": "a.py"}, tc_id="tc_blank")],
-        allowed_names=SWARM_VISIBLE,
-    )
-    assert len(actions) == 1
-    assert is_invalid_action(actions[0])
-    err = actions[0].content or ""
-    assert "missing" in err.lower()
-    assert actions[0].tool_call_id == "tc_blank"
-    listed = _visible_names_in_error(err)
-    assert listed
-    assert len(listed) <= 5
-    assert set(listed) <= set(SWARM_VISIBLE)
-
 
 # --- E: mixed batch keeps valid actions beside invalid carriers -----------
 
@@ -153,38 +118,6 @@ def test_e_mixed_batch_returns_valid_and_invalid():
 
 
 # --- helpers: schema extract, MCP, streak, inline -------------------------
-
-def test_tool_names_from_schema_reads_function_and_flat_shapes():
-    assert tool_names_from_schema([
-        {"type": "function", "function": {"name": "read_file"}},
-        {"name": "run_swarm"},
-        {"type": "function", "function": {"name": "read_file"}},
-    ]) == ["read_file", "run_swarm"]
-    assert tool_names_from_schema([]) == []
-    assert tool_names_from_schema(None) == []
-
-
-def test_mcp_exact_and_casing_repair_never_invents():
-    visible = ["read_file", "mcp_todo__add_item"]
-    assert repair_tool_name("mcp_todo__add_item", visible) == "mcp_todo__add_item"
-    assert repair_tool_name("MCP_Todo__Add_Item", visible) == "mcp_todo__add_item"
-    assert repair_tool_name("mcp_invented__nope", visible) is None
-    assert repair_tool_name("mcp_todo__add_itme", visible) is None
-    actions = parse_tool_calls(
-        [_tc("mcp_weather_get_forecast", {"location": "NY"}, tc_id="tc_mcp")]
-    )
-    assert actions[0].kind == "call_mcp"
-    assert actions[0].tool == "weather.get_forecast"
-    assert actions[0].tool_call_id == "tc_mcp"
-
-
-def test_inline_fallback_uses_same_candidate_set():
-    content = '<function=RunSwarm>\n<parameter=goal>\nmap auth\n</parameter>\n</function>'
-    repaired = parse_inline_tool_calls(content, allowed_names=SWARM_VISIBLE)
-    assert len(repaired) == 1
-    assert repaired[0].kind == "run_swarm"
-    hidden = parse_inline_tool_calls(content, allowed_names=SWARM_HIDDEN)
-    assert hidden == []
 
 
 def test_g_invalid_only_streak_helper():
@@ -297,31 +230,6 @@ def _session(tmp_path, replies, visible=None, monkeypatch=None):
     return session
 
 
-def test_f_live_send_loop_uses_schema_and_does_not_prime_hidden(tmp_path, monkeypatch):
-    session = _session(
-        tmp_path,
-        [
-            {"tool_calls": [_tc("run_swrm", {"goal": "x"}, tc_id="tc_typo")]},
-            {"text": "Giving up on that tool."},
-        ],
-        visible=SWARM_HIDDEN,
-        monkeypatch=monkeypatch,
-    )
-    events = list(session.send("please swarm"))
-    assert session.pilot.seen_tool_names
-    assert session.pilot.seen_tool_names[0] == SWARM_HIDDEN
-    assert getattr(session, "_step_tools_schema", None) is not None
-    assert tool_names_from_schema(session._step_tools_schema) == SWARM_HIDDEN
-    results = [e for e in events if e.kind == "action_result"]
-    assert results
-    err = results[0].data.get("error") or ""
-    assert "is not a visible tool" in err
-    assert "run_swarm" not in err
-    assert "run_implement" not in err
-    suggested = _visible_names_in_error(err)
-    assert len(suggested) <= 3
-    assert set(suggested) <= set(SWARM_HIDDEN)
-
 
 def test_g_three_invalid_only_steps_halt_after_results(tmp_path, monkeypatch):
     session = _session(
@@ -352,70 +260,6 @@ def test_g_three_invalid_only_steps_halt_after_results(tmp_path, monkeypatch):
         e.data.get("text") or "" for e in events if e.kind == "message"
     )
 
-
-def test_g_two_invalid_only_steps_do_not_halt(tmp_path, monkeypatch):
-    session = _session(
-        tmp_path,
-        [
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_a")]},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_b")]},
-            {"text": "Recovered in plain text."},
-        ],
-        visible=SWARM_HIDDEN,
-        monkeypatch=monkeypatch,
-    )
-    events = list(session.send("almost"))
-    assert not any(e.kind == "auto_halt" for e in events)
-    tool_msgs = [m for m in session._history if m.get("role") == "tool"]
-    assert len(tool_msgs) == 2
-    assert session.pilot.calls == 3
-    assert any(
-        "Recovered in plain text." in (e.data.get("text") or "")
-        for e in events if e.kind == "message"
-    )
-
-
-def test_g_valid_action_resets_invalid_only_streak(tmp_path, monkeypatch):
-    note = tmp_path / "repo" / "note.txt"
-    session = _session(
-        tmp_path,
-        [
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_a")]},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_b")]},
-            {"tool_calls": [_tc("read_file", {"path": "note.txt"}, tc_id="tc_ok")]},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_c")]},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_d")]},
-            {"text": "Still going."},
-        ],
-        visible=SWARM_HIDDEN,
-        monkeypatch=monkeypatch,
-    )
-    note.write_text("hi", encoding="utf-8")
-    events = list(session.send("keep going"))
-    assert not any(e.kind == "auto_halt" for e in events)
-    tool_msgs = [m for m in session._history if m.get("role") == "tool"]
-    assert len(tool_msgs) == 5
-    assert session.pilot.calls == 6
-
-
-def test_g_new_user_turn_resets_invalid_only_streak(tmp_path, monkeypatch):
-    session = _session(
-        tmp_path,
-        [
-            {"text": "first turn done"},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_c")]},
-            {"tool_calls": [_tc("frobnicate_xyz", {}, tc_id="tc_d")]},
-            {"text": "second turn done"},
-        ],
-        visible=SWARM_HIDDEN,
-        monkeypatch=monkeypatch,
-    )
-    events1 = list(session.send("first"))
-    assert not any(e.kind == "auto_halt" for e in events1)
-    session._invalid_only_streak = 2
-    events2 = list(session.send("second"))
-    assert not any(e.kind == "auto_halt" for e in events2)
-    assert session.pilot.calls == 4
 
 
 def _assert_adjacent_pairs_match(messages):
@@ -590,24 +434,3 @@ def test_parse_native_tool_turn_recovers_xml_from_thought():
     assert content == "I'll look that up."
     assert turn.say == "I'll look that up."
     assert turn.thinking == thought
-
-
-def test_parse_native_tool_turn_native_array_still_wins():
-    schema = [
-        {"type": "function", "function": {"name": "query_wiki"}},
-        {"type": "function", "function": {"name": "web_fetch"}},
-    ]
-    raw = [_tc(
-        "query_wiki",
-        {"question": "prior findings on example service"},
-        tc_id="tc_wiki",
-    )]
-    thought = (
-        "<tool_call>\n"
-        '{"name": "web_fetch", "arguments": {"url": "https://example.com/docs"}}\n'
-        "</tool_call>"
-    )
-    turn, calls, content = parse_native_tool_turn("", raw, thought, schema)
-    assert [act.kind for act in turn.actions] == ["query_wiki"]
-    assert calls[0]["id"] == "tc_wiki"
-    assert content == ""

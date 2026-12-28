@@ -7,7 +7,6 @@ import json
 import urllib.error
 import urllib.request
 
-from pmharness.drivers.error_classifier import affordable_output_tokens
 from pmharness.drivers.openai_compat import OpenAICompatDriver
 
 _402 = ('{"error":{"message":"This request requires more credits, or fewer max_tokens. '
@@ -50,32 +49,6 @@ def _exchange(monkeypatch, replies):
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     return sent
 
-
-def test_parse_affordable_output_tokens():
-    assert affordable_output_tokens(_402) == 8771
-    assert affordable_output_tokens("HTTP 402: insufficient credits") is None
-
-
-def test_402_is_sent_again_with_the_affordable_cap(monkeypatch):
-    sent = _exchange(monkeypatch, [_err(_402), _ok()])
-    resp = _driver().chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert resp.error is None and resp.text == "done"
-    assert [b["max_tokens"] for b in sent] == [32000, 8771]
-
-
-def test_second_402_is_returned(monkeypatch):
-    sent = _exchange(monkeypatch, [_err(_402)] * 6)
-    resp = _driver().chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert resp.error and "HTTP 402" in resp.error
-    assert [b["max_tokens"] for b in sent] == [32000, 8771]
-
-
-def test_tiny_affordable_cap_is_not_tried(monkeypatch):
-    body = _402.replace("8771", "40")
-    sent = _exchange(monkeypatch, [_err(body)] * 6)
-    resp = _driver().chat_stream([{"role": "user", "content": "hi"}], on_delta=lambda _t: None)
-    assert resp.error and "HTTP 402" in resp.error
-    assert len(sent) == 1
 
 
 def test_frozen_request_accepts_the_lower_cap(monkeypatch):

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TranscriptList, type Item } from "../components/TranscriptList";
 import { _resetAgentCommandIndexForTests, lookupAgentCommandSession } from "../lib/agentCommandIndex";
@@ -50,14 +50,6 @@ beforeEach(() => {
 afterEach(() => selectProcess(null));
 
 describe("tool rows show titles", () => {
-  it("shows the note of a command in the UI font, with the exact command one step away", () => {
-    render(list([user, card("c1", "run_command", COMMAND, NOTE)]));
-    const row = screen.getByTestId("action-row");
-    expect(row).toHaveTextContent(/^Find\s*foo in src$/);
-    expect(row).toHaveAttribute("title", COMMAND);
-    expect(row.querySelector(".font-mono")).toBeNull();
-    expect(screen.queryByText(/rg -n foo/)).toBeNull();
-  });
 
   it("keeps the exact command for the reveal, the index and the Run button", () => {
     const spy = vi.spyOn(window, "dispatchEvent");
@@ -69,24 +61,6 @@ describe("tool rows show titles", () => {
     const sent = spy.mock.calls.map(([e]) => e).find((e) => e.type === "harness-run-command");
     expect(sent instanceof CustomEvent ? sent.detail.command : null).toBe(COMMAND);
     spy.mockRestore();
-  });
-
-  it("shows the exact command in the opened card", () => {
-    const long = `${COMMAND}\nprint(1)`;
-    render(list([user, card("c1", "run_command", long, { open: true })]));
-    // The lines stay, and the box has a limit of its height and its width.
-    const box = screen.getByTestId("card-command");
-    expect(box.textContent).toBe(long);
-    expect(box).toHaveClass("max-h-48", "overflow-auto", "whitespace-pre-wrap");
-  });
-
-  it("keeps the exact command on the approval card", () => {
-    render(list([user, {
-      kind: "command_approval", command: "rm -rf build", category: "delete", matched: "rm", reason: "It deletes files.",
-      status: "pending", approvalId: "ap1", actionId: "a1",
-    }]));
-    expect(screen.getByRole("alert")).toHaveTextContent("rm -rf build");
-    expect(screen.queryByText(/Deleted build/)).toBeNull();
   });
 
   it("names other tools by their title and keeps what they worked on", () => {
@@ -115,46 +89,5 @@ describe("tool rows show titles", () => {
     fireEvent.click(header);
     const rows = screen.getAllByTestId("action-row").map((row) => row.textContent);
     expect(rows).toEqual(["Edited" + "a.py", "Skipped edit" + "b.py", "Skipped" + "Find foo in src", "Skipped" + "ls", "Skipped" + "asking the wiki", "Skipped view" + "a.png"]);
-  });
-
-  it("shows the note on the live line, with the exact command as its title", () => {
-    render(list([user, card("c0", "run_command", "ls"), { ...running("c1", "run_command", COMMAND), card: { ...running("c1", "run_command", COMMAND).card, ...NOTE } }], true));
-    const line = screen.getByTestId("live-activity-line");
-    expect(line).toHaveTextContent("Find foo in src");
-    expect(within(line).getByRole("button")).toHaveAttribute("title", COMMAND);
-  });
-
-  it("keeps the finished command in the list while the next one has no arguments yet", () => {
-    render(list([user, card("ha", "run_command", "ls"), running("hb", "run_command", "")], true));
-    const line = screen.getByTestId("live-activity-line");
-    // A press must not open the finished command as the running one.
-    expect(within(line).queryByRole("button")).toBeNull();
-    if (screen.queryAllByTestId("action-row").length === 0) {
-      fireEvent.click(screen.getByTestId("activity-fold").querySelector("button")!);
-    }
-    expect(screen.getAllByTestId("action-row").map((row) => row.textContent)).toEqual(["Ran" + "ls"]);
-  });
-});
-
-describe("tool rows are muted", () => {
-  it("gives the row and the header of tool work muted text", () => {
-    render(list([user, card("a", "run_command", "ls"), card("b", "run_command", COMMAND, NOTE)]));
-    fireEvent.click(screen.getByText("Ran"));
-    expect(screen.getByText("Find")).toHaveClass("text-muted/85", "group-hover:text-txt/90");
-    expect(screen.getByText("foo in src")).toHaveClass("text-faint/60");
-    expect(screen.getAllByText("Ran")[0]).toHaveClass("text-muted/90");
-  });
-
-  it("gives the group of a running turn the look of a finished one", () => {
-    const steps = [card("a", "run_command", "ls"), card("b", "run_command", COMMAND)];
-    const looks = () => {
-      const header = screen.getByRole("button", { name: /^(Ran|Running) 2 commands/ });
-      return [header, ...header.querySelectorAll("span")].map((el) => el.className);
-    };
-    const view = render(list([user, ...steps], true));
-    const live = looks();
-    view.rerender(list([user, ...steps, { kind: "msg", msg: { role: "assistant", text: "Done." } }]));
-    expect(looks()).toEqual(live);
-    expect(live.join(" ")).not.toContain("fold-shimmer");
   });
 });

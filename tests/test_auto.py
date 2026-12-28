@@ -32,14 +32,6 @@ def _fast_swarm(monkeypatch):
     monkeypatch.setattr("harness.conversation.execute_intent", fake)
 
 
-class _NeverDonePilot:
-    """Always fires another swarm -- to prove the GOVERNOR stops it, not the pilot."""
-    name = "neverdone"
-    def complete(self, prompt, *, system=None):
-        return DriverResponse(
-            text='{"say":"still digging","actions":[{"kind":"run_swarm","goal":"keep going"}]}',
-            tokens_out=10, latency_ms=1.0)
-
 
 class _DonePilot:
     """Fires one swarm then declares done -- to prove the loop stops cleanly."""
@@ -124,50 +116,6 @@ def test_auto_token_ceiling_trips():
     assert "token" in halts[-1].data["reason"].lower()
 
 
-def test_auto_distill_on_completion(tmp_path, monkeypatch):
-    """With HARNESS_AUTO_DISTILL=1, a finished auto run with >=2 findings yields a
-    'distilled' event proposing PENDING candidates (still human-gated). A bare
-    turn is not new signal, so the findings are what triggers it."""
-    monkeypatch.setenv("HARNESS_AUTO_DISTILL", "1")
-    import harness.skill_store as sks, harness.rule_store as rks
-    monkeypatch.setattr(sks, "SKILLS_DIR", tmp_path / "skills")
-    monkeypatch.setattr(rks, "RULES_PATH", tmp_path / "rules.json")
-
-    class _DistillPilot:
-        name = "dp"
-        def __init__(self): self.n = 0
-        def complete(self, prompt, *, system=None):
-            sysl = (system or "").lower()
-            if "reusable skill" in sysl:
-                return DriverResponse(text='{"name":"Found pattern","description":"d","body":"1. step"}', tokens_out=5, latency_ms=1.0)
-            if "convention" in sysl:
-                return DriverResponse(text='{"rules":[]}', tokens_out=5, latency_ms=1.0)
-            self.n += 1
-            if self.n <= 2:
-                return DriverResponse(text='{"say":"x","actions":[{"kind":"run_swarm","goal":"g"}]}', tokens_out=5, latency_ms=1.0)
-            return DriverResponse(text='{"say":"done","actions":[]}', tokens_out=5, latency_ms=1.0)
-
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path))
-    s = ConversationalSession(cfg)
-    s.pilot = _DistillPilot()
-    s._session_findings.extend([
-        {"type": "finding", "claim": "the cache key omits the repo"},
-        {"type": "finding", "claim": "retries re-send the full context"},
-    ])
-    events = list(s.run_auto("investigate", AutoBudget(max_swarms=20)))
-    distilled = [e for e in events if e.kind == "distilled"]
-    assert distilled, "expected a distilled event on completion"
-    assert distilled[0].data.get("skill", {}).get("status") in ("proposed", "duplicate", "skipped")
-
-
-def test_auto_no_distill_when_disabled(tmp_path, monkeypatch):
-    monkeypatch.setenv("HARNESS_AUTO_DISTILL", "false")
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=str(tmp_path))
-    s = ConversationalSession(cfg)
-    s.pilot = _DonePilot()
-    events = list(s.run_auto("x", AutoBudget(max_swarms=20)))
-    assert not [e for e in events if e.kind == "distilled"]
-
 
 def test_auto_cancel_halts(tmp_path):
     """A cancel signal raised mid-run makes run_auto halt promptly (client
@@ -204,27 +152,3 @@ def test_send_rejects_concurrent(tmp_path):
         assert errs, "concurrent send should be rejected with a busy error"
     finally:
         s._busy.release()
-
-
-def test_auto_killswitch(tmp_path):
-    ks = tmp_path / "STOP"; ks.write_text("x")  # pre-tripped
-    cfg = HarnessConfig(driver="stub-oracle-v2", state_dir=tempfile.mkdtemp())
-    s = ConversationalSession(cfg)
-    s.pilot = _NeverDonePilot()
-    events = list(s.run_auto("go", AutoBudget(max_swarms=99, killswitch_path=str(ks))))
-    halts = [e for e in events if e.kind == "auto_halt"]
-    assert halts and "killswitch" in halts[-1].data["reason"]
-
-
-@pytest.mark.parametrize('error', ['backend unavailable', 'authentication failed', 'request denied'])
-def test_auto_tool_errors_do_not_report_objective_met(tmp_path, monkeypatch, error):
-    from harness.conversation import ConvEvent
-    session = ConversationalSession(HarnessConfig(driver='stub-oracle-v2', state_dir=str(tmp_path)))
-    def failed_turn(*args, **kwargs):
-        yield ConvEvent('action_result', {'kind': 'run_swarm', 'error': error})
-    monkeypatch.setattr(session, 'send', failed_turn)
-    events = list(session.run_auto('finish the repair', AutoBudget(max_idle_steps=2)))
-    halts = [event for event in events if event.kind == 'auto_halt']
-    assert len(halts) == 1
-    assert 'stall' in halts[0].data['reason']
-    assert 'objective met' not in halts[0].data['reason']

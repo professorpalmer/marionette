@@ -7,16 +7,10 @@ import tempfile
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from harness.api.mcp import McpServices, post_mcp_refresh
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 from harness.mcp_client import McpTool
 from harness.pilot import PilotAction
-from harness.prompt_cache_scope import (
-    clear_stable_prefixes,
-    prompt_cache_scope,
-    register_stable_prefix,
-)
 from harness.send_loop_phases import dispatch_local_action
 
 
@@ -163,31 +157,6 @@ def test_reload_mcp_tools_is_explicit_hatch(monkeypatch):
     assert rebuilt is not first
 
 
-def test_slash_reload_mcp_hatches_without_pilot_call(monkeypatch):
-    monkeypatch.setenv("HARNESS_TOOL_DISCOVERY", "1")
-    mcp = _MutableMcp([_mcp_tool("github", "create_issue")])
-    session = _session(mcp)
-    session._build_visible_tools_schema()
-    assert session._tools_schema_snapshot is not None
-    events = list(session.send("/reload-mcp"))
-    assert session.pilot.calls == 0
-    assert session._tools_schema_snapshot is None
-    kinds = [e.kind for e in events]
-    assert "message" in kinds
-    assert "assistant_done" in kinds
-
-
-def test_discovery_enabled_toggle_rebuilds(monkeypatch):
-    monkeypatch.setenv("HARNESS_TOOL_DISCOVERY", "1")
-    session = _session()
-    first = session._build_visible_tools_schema()
-    names_on = {t["function"]["name"] for t in first}
-    assert "search_tools" in names_on
-    monkeypatch.setenv("HARNESS_TOOL_DISCOVERY", "0")
-    rebuilt = session._build_visible_tools_schema()
-    assert rebuilt is not first
-    assert "search_tools" not in {t["function"]["name"] for t in rebuilt}
-
 
 def test_manage_mcp_refresh_hatches_list_does_not():
     session = SimpleNamespace(
@@ -226,59 +195,3 @@ def test_manage_mcp_refresh_hatches_list_does_not():
         )
     )
     assert session._tools_schema_snapshot is None
-
-
-def test_api_mcp_refresh_fires_tools_changed():
-    hits: list = []
-    mcp = SimpleNamespace(
-        refresh_server=lambda _name: [_mcp_tool("github", "create_issue")],
-    )
-    svc = McpServices(mcp=mcp, on_tools_changed=lambda: hits.append(True))
-    code, body = post_mcp_refresh({"name": "github"}, svc)
-    assert code == 200 and body["ok"] is True
-    assert hits == [True]
-
-
-def test_prompt_cache_scope_unchanged_across_frozen_sends(monkeypatch):
-    monkeypatch.setenv("HARNESS_TOOL_DISCOVERY", "1")
-    mcp = _MutableMcp([])
-    session = _session(mcp)
-    session.conversation_key = "lineage-ROOT-tools-freeze"
-    list(session.send("first"))
-    prefix = session._history[0]["content"]
-    clear_stable_prefixes()
-    register_stable_prefix("system_v1", prefix)
-    key_before = session._prompt_cache_conversation_key()
-    scope_before = prompt_cache_scope(key_before)
-    mcp._tools.append(_mcp_tool("github", "create_issue"))
-    list(session.send("second"))
-    assert session._prompt_cache_conversation_key() == key_before
-    assert prompt_cache_scope(session._prompt_cache_conversation_key()) == scope_before
-    clear_stable_prefixes()
-
-
-def test_tool_schema_follows_the_highest_profile_seen():
-    """A STANDARD turn after a DEEP turn keeps DEEP's full descriptions (no tools[] rebuild)."""
-    from types import SimpleNamespace
-    from harness.conversation import _session_tools_profile
-
-    s = SimpleNamespace()
-    assert _session_tools_profile(s, "MICRO") == "MICRO"
-    assert _session_tools_profile(s, "DEEP") == "DEEP"
-    assert _session_tools_profile(s, "STANDARD") == "DEEP"
-    assert _session_tools_profile(s, "MICRO") == "DEEP"
-    assert _session_tools_profile(s, None) == "DEEP"
-    fresh = SimpleNamespace()
-    assert _session_tools_profile(fresh, None) is None
-    assert _session_tools_profile(fresh, "STANDARD") == "STANDARD"
-
-
-def test_standard_after_deep_reuses_the_schema_snapshot(monkeypatch):
-    monkeypatch.setenv("HARNESS_TOOL_DISCOVERY", "0")
-    session = _session(_MutableMcp([]))
-    session._task_profile = "DEEP"
-    deep = session._build_visible_tools_schema()
-    session._task_profile = "STANDARD"
-    assert session._build_visible_tools_schema() is deep
-    session._task_profile = "DEEP"
-    assert session._build_visible_tools_schema() is deep

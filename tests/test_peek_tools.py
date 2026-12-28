@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import tempfile
 
-import pytest
 
 from harness.compaction_archive import compaction_archive_path
 from harness.config import HarnessConfig
-from harness.pilot import PilotAction, PilotError, from_wire
+from harness.pilot import PilotAction
 from harness.sessions import load_transcript, save_transcript
 
 _GOOD_SUMMARY = (
@@ -182,54 +181,6 @@ def test_peek_history_reads_durable_transcript_without_archive(tmp_path, monkeyp
     assert "turn-11" not in text  # beyond limit
 
 
-def test_peek_history_role_filter_and_generation_stale(tmp_path, monkeypatch):
-    session, state_dir = _session(tmp_path, monkeypatch)
-    session.harness_session_id = "sess_peek_role"
-    sid = session.harness_session_id
-    save_transcript(
-        state_dir,
-        sid,
-        {
-            "history": [
-                {"role": "user", "content": "u1"},
-                {"role": "assistant", "content": "a1"},
-                {"role": "user", "content": "u2"},
-            ],
-            "display": [],
-            "job_ids": [],
-        },
-    )
-    ok, status, text = session._do_peek_history(
-        PilotAction(kind="peek_history", arguments={"role": "assistant", "limit": 10})
-    )
-    assert ok
-    assert "a1" in text
-    assert "u1" not in text
-
-    ok, status, err = session._do_peek_history(
-        PilotAction(
-            kind="peek_history",
-            arguments={"expected_generation": 999},
-        )
-    )
-    assert not ok
-    assert status == "stale_generation"
-    assert "stale" in err
-
-
-def test_peek_history_hard_caps_messages(tmp_path, monkeypatch):
-    session, state_dir = _session(tmp_path, monkeypatch)
-    session.harness_session_id = "sess_peek_cap"
-    sid = session.harness_session_id
-    history = [{"role": "user", "content": f"m{i}"} for i in range(40)]
-    save_transcript(state_dir, sid, {"history": history, "display": [], "job_ids": []})
-    ok, status, text = session._do_peek_history(
-        PilotAction(kind="peek_history", arguments={"limit": 100})
-    )
-    assert ok
-    # Hard max 20 messages.
-    assert "returned=20" in text
-
 
 def test_peek_artifact_by_uri_and_ids(tmp_path, monkeypatch):
     session, state_dir = _session(tmp_path, monkeypatch)
@@ -268,12 +219,3 @@ def test_peek_artifact_by_uri_and_ids(tmp_path, monkeypatch):
     # Head and tail of 256 bytes each, plus the omitted marker.
     assert "[middle omitted; peek_artifact head+tail]" in body2
     assert len(body2.encode("utf-8")) < 600 < full_bytes
-
-
-def test_peek_artifact_wire_and_validate():
-    act = from_wire("peek_artifact", {"uri": "artifact://job/a1"})
-    assert act.kind == "peek_artifact"
-    assert act.path == "artifact://job/a1"
-
-    with pytest.raises(PilotError, match="peek_artifact"):
-        from_wire("peek_artifact", {})

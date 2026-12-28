@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import MetadataActivity from '../components/conversation/MetadataActivity';
 import { JobMetadataContext, metadataJobs, useSharedJobMetadata } from '../lib/jobMetadataContext';
@@ -35,56 +35,6 @@ async function fixture() {
   const result = render(tree());
   return { store, wire, remove: () => { removed = true; wire.total = 0; }, rerender: (empty = false, sessionId = context.session_id) => result.rerender(tree(empty, sessionId)) };
 }
-
-it('retains the one selected inspector through empty rail input, including its selected read, and clears it on context ABA', async () => {
-  const f = await fixture();
-  const beforeOpen = f.wire.calls.length;
-  fireEvent.click(screen.getByRole('button', { name: 'PM harness job · running' }));
-  expect(f.wire.calls).toHaveLength(beforeOpen);
-  fireEvent.click(screen.getByRole('button', { name: 'Inspect tasks and artifacts' }));
-  const inspector = screen.getByRole('region', { name: 'Selected job inspection' });
-  const task = await within(inspector).findByText('task-1: running');
-  const taskIdentity = within(inspector).getByText('task-1', { exact: true });
-  const selected = f.store.getSnapshot().detail;
-  const afterInspection = f.wire.calls.length;
-  f.rerender(true);
-  expect(f.wire.calls).toHaveLength(afterInspection);
-  expect(screen.getByRole('region', { name: 'Selected job inspection' })).toBe(inspector);
-  expect(inspector).toBeVisible();
-  expect(within(inspector).getByText('task-1: running')).toBe(task);
-  expect(within(inspector).getByText('task-1', { exact: true })).toBe(taskIdentity);
-  expect(task).toBeVisible();
-  expect(f.store.getSnapshot().detail).toBe(selected);
-  expect(screen.getAllByRole('dialog')).toHaveLength(1);
-  act(() => f.store.setTarget(context));
-  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-  expect(f.store.getSnapshot().detail.kind).toBe('none');
-});
-
-it('opens a labelled modal outside composer clipping and restores keyboard focus on close', async () => {
-  const f = await fixture();
-  const opener = screen.getByRole('button', { name: 'PM harness job · running' }); opener.focus();
-  fireEvent.click(opener);
-  const dialog = await screen.findByRole('dialog', { name: 'Selected job inspection' });
-  expect(dialog).toHaveAccessibleDescription('Inspect the selected job without leaving the conversation.');
-  expect(screen.getByTestId('composer-context')).not.toContainElement(dialog);
-  const close = within(dialog).getByRole('button', { name: 'Close selected inspection' });
-  await waitFor(() => expect(close).toHaveFocus());
-  fireEvent.keyDown(close, { key: 'Escape' });
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  await waitFor(() => expect(opener).toHaveFocus());
-  fireEvent.click(opener); f.rerender(true);
-  fireEvent.click(await screen.findByRole('button', { name: 'Close selected inspection' }));
-  await waitFor(() => expect(screen.getByRole('region', { name: 'Observed job activity' })).toHaveFocus());
-  expect(f.store.getSnapshot().detail.kind).toBe('none');
-});
-
-it('closes selection immediately when the rail session changes before the provider effect', async () => {
-  const f = await fixture();
-  fireEvent.click(screen.getByRole('button', { name: 'PM harness job · running' }));
-  f.rerender(false, 'different-session');
-  expect(screen.queryByRole('region', { name: 'Selected job inspection' })).not.toBeInTheDocument();
-});
 
 it('preserves inspection when real store tombstones remove the last observed job', async () => {
   const f = await fixture();

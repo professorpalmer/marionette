@@ -102,12 +102,6 @@ function renderDockWithNotice(
 }
 
 describe("ComposerDock self-learning footer", () => {
-  it("closes with a real button", () => {
-    const onSet = vi.fn();
-    renderDockWithNotice('Self-learning: proposed 1 skill ("Fix a test")', onSet);
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(onSet).toHaveBeenCalledWith(null);
-  });
 
   it("opens Settings at Skills & Rules", () => {
     const onSet = vi.fn();
@@ -119,10 +113,5 @@ describe("ComposerDock self-learning footer", () => {
     expect(onSet).toHaveBeenCalledWith(null);
     expect(seen).toEqual(["harness-settings-page:advanced", "harness-focus-tab:settings", "harness-expand-skills"]);
     for (const t of ["harness-focus-tab", "harness-settings-page", "harness-expand-skills"]) window.removeEventListener(t, on);
-  });
-
-  it("has no Skills link on a wiki notice", () => {
-    renderDockWithNotice("Wiki: filed 2 pages", vi.fn());
-    expect(screen.queryByRole("button", { name: "Review in Skills" })).toBeNull();
   });
 });

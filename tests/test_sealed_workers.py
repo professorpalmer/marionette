@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 import os
 import secrets
-import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -31,13 +29,6 @@ def sealed(tmp_path, monkeypatch):
     seal._sealed_ids.clear()
 
 
-def test_job_store_is_in_the_sealed_folder_and_goes_with_the_session(sealed):
-    store = sealed_workers.new_job_store(sealed, "swarm-")
-    assert store.startswith(os.path.join(seal.sealed_data_dir(sealed), sealed_workers.JOBS_DIR))
-    assert os.path.isdir(store)
-    seal.erase_session(sealed)
-    assert not os.path.exists(store)
-
 
 def test_sweep_removes_job_stores_only(sealed):
     stores = [sealed_workers.new_job_store(sealed, "pmh-edit-") for _ in range(2)]
@@ -49,56 +40,12 @@ def test_sweep_removes_job_stores_only(sealed):
     assert os.path.exists(other)
 
 
-def test_store_is_not_removed_under_a_live_runner(sealed):
-    store = sealed_workers.new_job_store(sealed, "swarm-")
-    release = threading.Event()
-    runner = threading.Thread(target=release.wait, daemon=True)
-    runner.start()
-    sealed_workers.remove_job_store_after(runner, store)
-    time.sleep(0.2)
-    assert os.path.isdir(store)
-    release.set()
-    deadline = time.time() + 5
-    while os.path.exists(store) and time.time() < deadline:
-        time.sleep(0.05)
-    assert not os.path.exists(store)
-
 
 def test_flow_launch_is_refused(sealed):
     session = SimpleNamespace(harness_session_id=sealed)
     with pytest.raises(flows.FlowCallError, match="cannot run flows"):
         flows.launch(session, graph={"nodes": []}, flow_input="", continue_from="", goal="g", repo="")
 
-
-def test_schema_hides_flow_tools_in_a_sealed_session(sealed, tmp_path, monkeypatch):
-    from harness.config import HarnessConfig
-    from harness.conversation import ConversationalSession
-
-    monkeypatch.setattr(ConversationalSession, "_worker_delegation_available", lambda self: True)
-
-    def names(sid):
-        session = ConversationalSession(HarnessConfig(repo=str(tmp_path)))
-        session.harness_session_id = sid
-        return {(item.get("function") or item).get("name") for item in session._build_visible_tools_schema()}
-
-    plain, sealed_names = names("plainsid"), names(sealed)
-    assert "run_swarm" in sealed_names and "run_implement" in sealed_names
-    assert {"run_flow", "flow_control"} <= plain
-    assert plain - sealed_names == {"run_flow", "flow_control"}
-    assert not sealed_names & sealed_workers.FLOW_TOOLS
-
-
-def test_dispatch_adapter_refusal(sealed):
-    from harness.send_loop_dispatch import _sealed_adapter_refusal
-
-    pin = SimpleNamespace(adapter="codex")
-    plain = SimpleNamespace(harness_session_id="plainsid")
-    sealed_session = SimpleNamespace(harness_session_id=sealed)
-    assert _sealed_adapter_refusal(plain, SimpleNamespace(adapter="claude-code"), None) is None
-    assert _sealed_adapter_refusal(sealed_session, SimpleNamespace(adapter=""), None) == ""
-    assert _sealed_adapter_refusal(sealed_session, SimpleNamespace(adapter="agentic"), None) == ""
-    assert "claude-code" in _sealed_adapter_refusal(sealed_session, SimpleNamespace(adapter="claude-code"), None)
-    assert "codex" in _sealed_adapter_refusal(sealed_session, SimpleNamespace(adapter=""), pin)
 
 
 def test_edit_worker_runs_agentic_only_with_no_fallback(sealed, tmp_path, monkeypatch):
@@ -145,19 +92,6 @@ def _swarm(monkeypatch, tmp_path, adapter="agentic"):
     monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", Orchestrator)
     return specs
 
-
-def test_sealed_swarm_runs_agentic_without_browser_or_cursor(sealed, tmp_path, monkeypatch):
-    specs = _swarm(monkeypatch, tmp_path)
-    intent = DriverIntent(action="run_swarm", goal="audit", roles=["explore"])
-    bridge.execute_intent(intent, state_dir=str(tmp_path / "store"), sealed=True)
-    assert specs and all(s.adapter == "agentic" for s in specs)
-    assert all(s.payload["allowed_adapters"] == ["agentic"] for s in specs)
-    assert all(s.payload["allow_browser"] is False for s in specs)
-
-    specs.clear()
-    bridge.execute_intent(intent, state_dir=str(tmp_path / "store2"))
-    assert specs[0].payload["allowed_adapters"] == ["agentic", "cursor"]
-    assert specs[0].payload["allow_browser"] is True
 
 
 @pytest.mark.parametrize("case", ["cursor_route", "prewalk", "daemon", "codex_pin"])

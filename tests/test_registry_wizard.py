@@ -1,5 +1,4 @@
 """Tests for Registry & Provider wizard backend endpoints."""
-import os
 import json
 import threading
 import urllib.request

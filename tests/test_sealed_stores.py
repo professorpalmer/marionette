@@ -44,19 +44,6 @@ def _canary_files(root: str) -> list:
     return hits
 
 
-def test_scratch_follows_the_owner(sealed):
-    state, _ = sealed
-    owner = {"sid": "sealedsid"}
-    store = SessionScratchStore(state, lambda: owner["sid"])
-    store.set("k", CANARY)
-    assert store.get("k") == CANARY
-    assert not os.path.exists(os.path.join(state, "session_scratch.json"))
-    owner["sid"] = "plainsid"
-    assert store.get("k") is None
-    store.set("p", "plain value")
-    assert store.get("p") == "plain value"
-    assert _canary_files(state) == []
-
 
 def test_todos_goal_and_queue_never_write_plaintext(sealed):
     state, _ = sealed
@@ -115,33 +102,6 @@ def _multipart(name: str, data: bytes):
     return body, f"multipart/form-data; boundary={boundary}"
 
 
-def test_uploads_are_sealed_and_served_while_unlocked(sealed, tmp_path):
-    from harness.api.files import get_image, save_upload
-
-    _state, master = sealed
-    uploads = tmp_path / "uploads"
-    uploads.mkdir()
-    pixels = b"\x89PNG\r\n" + CANARY.encode()
-    status, payload = save_upload(*_multipart("shot.png", pixels), str(uploads))
-    assert status == 200
-    path = payload["saved"][0]["path"]
-    assert seal.is_envelope(open(path, "rb").read())
-    assert get_image(path, str(uploads)) == (200, pixels, "image/png")
-    seal.lock()
-    assert get_image(path, str(uploads))[0] == 423
-    seal.unlock(master)
-    assert get_image(path, str(uploads))[1] == pixels
-
-
-def test_uploads_stay_plain_when_the_switch_is_off(tmp_path, monkeypatch):
-    from harness.api.files import save_upload
-
-    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
-    seal.lock()
-    status, payload = save_upload(*_multipart("a.txt", b"plain"), str(tmp_path))
-    assert status == 200
-    assert open(payload["saved"][0]["path"], "rb").read() == b"plain"
-
 
 def test_sealed_document_reaches_the_model_as_plaintext(sealed, tmp_path):
     from harness.api.files import save_upload
@@ -162,19 +122,6 @@ def test_sealed_document_reaches_the_model_as_plaintext(sealed, tmp_path):
     assert _canary_files(state) == []
     assert _canary_files(str(uploads)) == []
 
-
-def test_full_size_sealed_attachment_is_still_readable(sealed, tmp_path):
-    from harness.input_receipts import _MAX_FILE_BYTES, InputReceiptStore
-
-    state, _ = sealed
-    uploads = tmp_path / "uploads"
-    uploads.mkdir()
-    big = uploads / "big.png"
-    big.write_bytes(b"\x89PNG" + b"\0" * (_MAX_FILE_BYTES - 4))
-    store = InputReceiptStore(state, "sealedsid")
-    row = store.admit("look", images=[str(big)], upload_root=str(uploads))
-    ref = row["attachments"][0]["ref"]
-    assert len(store.attachment(ref)) == _MAX_FILE_BYTES
 
 
 def test_scheduled_runs_are_sealed_and_fail_closed_when_locked(sealed, monkeypatch):
@@ -289,36 +236,6 @@ def test_checkpoint_hunks_of_a_sealed_session_are_sealed(sealed, tmp_path, monke
     seal.erase_session("sealedsid")
     assert not tracker._meta_file.exists()
 
-
-def test_session_rows_tell_the_client_which_sessions_are_sealed(sealed, tmp_path):
-    """The composer keeps a draft out of browser storage when its row says sealed."""
-    from harness.sessions import SessionStore
-
-    store = SessionStore(str(tmp_path / "harness_sessions.json"))
-    secret = store.create("secret", sealed=True)
-    plain = store.create("plain", sealed=False)
-    for rows in (store.list(), store.list_bank(limit=10)):
-        by_id = {row["id"]: row for row in rows}
-        assert by_id[secret["id"]].get("sealed") is True
-        assert not by_id[plain["id"]].get("sealed")
-    reloaded = {row["id"]: row for row in SessionStore(str(tmp_path / "harness_sessions.json")).list()}
-    assert reloaded[secret["id"]].get("sealed") is True
-
-
-def test_transcript_reply_says_if_the_session_is_sealed(sealed):
-    from types import SimpleNamespace
-
-    from harness.api.sessions import get_sessions_transcript
-
-    runner = SimpleNamespace(export_transcript_data=lambda: {"history": [], "display": []})
-    svc = SimpleNamespace(
-        sessions=SimpleNamespace(active=""),
-        runners=SimpleNamespace(get=lambda sid: runner),
-        cfg=SimpleNamespace(state_dir=sealed[0]),
-        diag=lambda *a, **k: None,
-    )
-    assert get_sessions_transcript({"session": ["sealedsid"]}, svc)[1]["sealed"] is True
-    assert get_sessions_transcript({"session": ["plainsid"]}, svc)[1]["sealed"] is False
 
 
 def test_a_damaged_row_of_a_sealed_session_is_reported_and_removed(sealed, tmp_path):

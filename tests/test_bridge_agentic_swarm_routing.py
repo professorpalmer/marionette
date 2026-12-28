@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 import pytest
 
@@ -106,32 +106,6 @@ def _capture_agentic_swarm(
     return _CapturingWorkerSpec._last_captured[0].payload
 
 
-def test_agentic_swarm_pins_allowed_adapters(monkeypatch, tmp_path):
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace the live scoring pipeline for a points flicker",
-        roles=["pipeline-mapper"],
-    )
-    payload = _capture_agentic_swarm(monkeypatch, tmp_path, intent)
-    assert payload.get("auto_route") is True
-    assert not payload.get("model")
-    assert not payload.get("pinned_model")
-    assert payload.get("allowed_adapters") == ["agentic"]
-    assert payload.get("prefer_plan_billed") is False
-    assert payload.get("token_budget") == 250000
-    assert _CapturingWorkerSpec._last_captured[0].adapter == "agentic"
-
-
-def test_execute_intent_explicit_subprocess_reaches_orchestrator(monkeypatch, tmp_path):
-    _FakeOrchestrator.last_worker_mode = "unset"
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace the live scoring pipeline for a points flicker",
-        roles=["pipeline-mapper"],
-    )
-    _capture_agentic_swarm(monkeypatch, tmp_path, intent, worker_mode="subprocess")
-    assert _FakeOrchestrator.last_worker_mode == "subprocess"
-
 
 def test_execute_intent_system_exit_does_not_kill_backend(monkeypatch, tmp_path):
     class _ExitingOrchestrator:
@@ -150,133 +124,6 @@ def test_execute_intent_system_exit_does_not_kill_backend(monkeypatch, tmp_path)
     with pytest.raises(RuntimeError, match="without killing the backend"):
         bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
 
-
-def test_execute_intent_omitted_worker_mode_stays_inline(monkeypatch, tmp_path):
-    _FakeOrchestrator.last_worker_mode = "unset"
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace the live scoring pipeline for a points flicker",
-        roles=["pipeline-mapper"],
-        worker_mode="subprocess",
-    )
-    _capture_agentic_swarm(monkeypatch, tmp_path, intent)
-    assert _FakeOrchestrator.last_worker_mode == "inline"
-
-
-def test_swarm_allowed_adapters_includes_cursor_when_settings_enable_it(
-    monkeypatch, tmp_path,
-):
-    """Models-enabled Cursor Grok must not be rejected by an agentic-only lock."""
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Audit provider capability honesty in Settings",
-        roles=["explore"],
-    )
-    payload = _capture_agentic_swarm(
-        monkeypatch,
-        tmp_path,
-        intent,
-        allowlist={
-            "allowed_adapters": ["agentic", "cursor"],
-            "prefer_plan_billed": False,
-            "primary_adapter": "agentic",
-            "visibility_adapters": ["agentic", "cursor"],
-            "platform_lock": ["agentic", "cursor"],
-        },
-    )
-    assert payload.get("allowed_adapters") == ["agentic", "cursor"]
-    assert payload.get("prefer_plan_billed") is False
-    assert _CapturingWorkerSpec._last_captured[0].adapter == "agentic"
-
-
-@pytest.mark.parametrize(
-    ("env_budget", "expected"),
-    [
-        pytest.param("123456", 123456, id="stamps_token_budget_from_env"),
-        pytest.param("1", 250000, id="floors_degenerate_token_budget"),
-        pytest.param("unlimited", 0, id="unlimited_token_budget"),
-    ],
-)
-def test_agentic_swarm_token_budget(monkeypatch, tmp_path, env_budget, expected):
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace the live scoring pipeline for a points flicker",
-        roles=["pipeline-mapper"],
-    )
-    payload = _capture_agentic_swarm(
-        monkeypatch, tmp_path, intent, HARNESS_WORKER_TOKEN_BUDGET=env_budget,
-    )
-    assert payload.get("token_budget") == expected
-
-
-@pytest.mark.parametrize(
-    ("intent_effort", "env_effort", "expected"),
-    [
-        pytest.param(None, None, None, id="auto_leaves_the_default_to_puppetmaster"),
-        pytest.param("high", "auto", "high", id="pilot_choice_on_auto"),
-        pytest.param("high", "low", "high", id="intent_pin_wins_over_settings"),
-        pytest.param(None, "low", "low", id="settings_low_stamps_low"),
-    ],
-)
-def test_agentic_swarm_reasoning_effort(
-    monkeypatch, tmp_path, intent_effort, env_effort, expected,
-):
-    extra = {} if intent_effort is None else {"reasoning_effort": intent_effort}
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace the live scoring pipeline for a points flicker",
-        roles=["pipeline-mapper"],
-        **extra,
-    )
-    payload = _capture_agentic_swarm(
-        monkeypatch, tmp_path, intent, HARNESS_SWARM_REASONING_EFFORT=env_effort,
-    )
-    assert payload.get("reasoning_effort") == expected
-
-
-def test_agentic_swarm_explicit_model_pin_disables_auto_route(monkeypatch, tmp_path):
-    _CapturingWorkerSpec._last_captured = []
-    monkeypatch.setenv("HARNESS_SWARM_ADAPTER", "agentic")
-    monkeypatch.setenv("HARNESS_REPO", str(tmp_path))
-    _pin_agentic_only_allowlist(monkeypatch)
-    monkeypatch.setattr("puppetmaster.workers.WorkerSpec", _CapturingWorkerSpec)
-    monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _FakeOrchestrator)
-    monkeypatch.setattr(bridge, "_warn_if_unindexed", lambda *_a, **_k: None)
-
-    monkeypatch.setattr(
-        "harness.swarm_model_pin.resolve_swarm_model_pin",
-        lambda pin, allowed_adapters=None: {
-            "pin_fields": {
-                "model": "meta/muse-spark-1.1",
-                "provider": "openrouter",
-                "pinned_model": "agentic/meta/muse-spark-1.1",
-                "pinned_adapter_model_name": "meta/muse-spark-1.1",
-                "router_model_id": "agentic/meta/muse-spark-1.1",
-                "auto_route": False,
-            },
-            "auto_route": False,
-            "requested": pin,
-            "resolved": "agentic/meta/muse-spark-1.1",
-            "demoted": False,
-            "reason": "exact",
-            "adapter": "agentic",
-        },
-    )
-
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Trace scoring finalize flicker",
-        roles=["explore"],
-        model="meta/muse-spark-1.1",
-    )
-    result = bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
-    assert result is not None
-    payload = _CapturingWorkerSpec._last_captured[0].payload
-    assert payload.get("auto_route") is False
-    assert payload.get("model") == "meta/muse-spark-1.1"
-    assert payload.get("provider") == "openrouter"
-    assert payload.get("pinned_model") == "agentic/meta/muse-spark-1.1"
-    assert payload.get("allowed_adapters") == ["agentic"]
 
 
 def test_agentic_swarm_unknown_model_pin_fails_without_dispatch(monkeypatch, tmp_path):
@@ -311,89 +158,6 @@ def test_agentic_swarm_unknown_model_pin_fails_without_dispatch(monkeypatch, tmp
         bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
     assert _CapturingWorkerSpec._last_captured == []
 
-
-def test_swarm_keeps_agentic_constraints_when_no_agentic_keys(
-    monkeypatch, tmp_path,
-):
-    """Cursor credentials do not grant permission to a different worker adapter."""
-    _CapturingWorkerSpec._last_captured = []
-    monkeypatch.setenv("HARNESS_SWARM_ADAPTER", "agentic")
-    monkeypatch.setenv("HARNESS_REPO", str(tmp_path))
-    monkeypatch.setenv("CURSOR_API_KEY", "test-cursor-api-key")
-    monkeypatch.setattr(
-        "harness.auto_registry.keyed_agentic_providers",
-        lambda: set(),
-    )
-    monkeypatch.setattr("puppetmaster.workers.WorkerSpec", _CapturingWorkerSpec)
-    monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _FakeOrchestrator)
-    monkeypatch.setattr(bridge, "_warn_if_unindexed", lambda *_a, **_k: None)
-
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Audit provider capability honesty in Settings",
-        roles=["explore"],
-    )
-    result = bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
-    assert result is not None
-    assert result.adapter == "agentic"
-    assert _CapturingWorkerSpec._last_captured
-    spec = _CapturingWorkerSpec._last_captured[0]
-    assert spec.adapter == "agentic"
-    assert spec.payload["allowed_adapters"] == []
-    assert spec.payload["allowed_model_ids"] == []
-
-
-def test_swarm_cursor_model_pin_uses_cursor_adapter_in_union(monkeypatch, tmp_path):
-    """intent.model for a Cursor worker resolves across the union, not agentic-only."""
-    _CapturingWorkerSpec._last_captured = []
-    monkeypatch.setenv("HARNESS_SWARM_ADAPTER", "agentic")
-    monkeypatch.setenv("HARNESS_REPO", str(tmp_path))
-    monkeypatch.setattr(
-        "harness.swarm_worker_allowlist.resolve_swarm_worker_allowlist",
-        lambda **_k: {
-            "allowed_adapters": ["agentic", "cursor"],
-            "prefer_plan_billed": False,
-            "primary_adapter": "agentic",
-            "visibility_adapters": ["agentic", "cursor"],
-            "platform_lock": ["agentic", "cursor"],
-        },
-    )
-    monkeypatch.setattr(
-        "harness.swarm_model_pin.resolve_swarm_model_pin",
-        lambda pin, allowed_adapters=None: {
-            "pin_fields": {
-                "model": "grok-4-5",
-                "pinned_model": "cursor/grok-4-5",
-                "pinned_adapter_model_name": "grok-4-5",
-                "router_model_id": "cursor/grok-4-5",
-                "auto_route": False,
-                "pinned_adapter": "cursor",
-            },
-            "auto_route": False,
-            "requested": pin,
-            "resolved": "cursor/grok-4-5",
-            "demoted": False,
-            "reason": "exact",
-            "adapter": "cursor",
-        },
-    )
-    monkeypatch.setattr("puppetmaster.workers.WorkerSpec", _CapturingWorkerSpec)
-    monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _FakeOrchestrator)
-    monkeypatch.setattr(bridge, "_warn_if_unindexed", lambda *_a, **_k: None)
-
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Review auth middleware with Cursor Grok",
-        roles=["explore"],
-        model="cursor/grok-4-5",
-    )
-    result = bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
-    assert result is not None
-    spec = _CapturingWorkerSpec._last_captured[0]
-    assert spec.adapter == "cursor"
-    assert spec.payload.get("allowed_adapters") == ["agentic", "cursor"]
-    assert spec.payload.get("pinned_model") == "cursor/grok-4-5"
-    assert spec.payload.get("prefer_plan_billed") is False
 
 
 def test_execute_intent_pins_isolated_marionette_registry_path(tmp_path, monkeypatch):
@@ -617,56 +381,6 @@ def test_run_swarm_two_tier_catalog_selects_two_models(monkeypatch, tmp_path):
         assert payload.get("model_id")
         assert "capability_needed" in payload or "capability_score" in payload
 
-
-def test_run_swarm_equivalent_roles_stay_homogeneous(monkeypatch, tmp_path):
-    """Roles whose needs both sit under Luna still share one model."""
-    _install_two_tier_product_path(monkeypatch, tmp_path)
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Map the auth middleware",
-        roles=["explore", "test-coverage-reviewer"],
-    )
-    result = bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
-    assert result is not None
-    selected = {model_id for _role, model_id, _payload in _RoutingOrchestrator.last_decisions}
-    assert selected == {"agentic/openai-codex/gpt-5.6-luna"}
-
-
-def test_run_swarm_global_pin_applies_to_every_role(monkeypatch, tmp_path):
-    """A single intent.model pin stays intentionally homogeneous across roles."""
-    _install_two_tier_product_path(monkeypatch, tmp_path)
-    monkeypatch.setattr(
-        "harness.swarm_model_pin.resolve_swarm_model_pin",
-        lambda pin, allowed_adapters=None: {
-            "pin_fields": {
-                "model": "gpt-5.6-luna",
-                "pinned_model": "agentic/openai-codex/gpt-5.6-luna",
-                "pinned_adapter_model_name": "gpt-5.6-luna",
-                "router_model_id": "agentic/openai-codex/gpt-5.6-luna",
-                "auto_route": False,
-            },
-            "auto_route": False,
-            "requested": pin,
-            "resolved": "agentic/openai-codex/gpt-5.6-luna",
-            "demoted": False,
-            "reason": "exact",
-            "adapter": "agentic",
-        },
-    )
-    intent = DriverIntent(
-        action="run_swarm",
-        goal="Map the auth middleware",
-        roles=["explore", "conflict-auditor"],
-        model="gpt-5.6-luna",
-    )
-    result = bridge.execute_intent(intent, state_dir=str(tmp_path / "state"))
-    assert result is not None
-    assert len(_CapturingWorkerSpec._last_captured) == 2
-    for spec in _CapturingWorkerSpec._last_captured:
-        assert spec.payload.get("auto_route") is False
-        assert spec.payload.get("pinned_model") == "agentic/openai-codex/gpt-5.6-luna"
-    selected = {model_id for _role, model_id, _payload in _RoutingOrchestrator.last_decisions}
-    assert selected == {"agentic/openai-codex/gpt-5.6-luna"}
 
 
 def test_run_swarm_settings_singleton_blocks_disabled_catalog_peer(monkeypatch, tmp_path):

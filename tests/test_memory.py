@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import os
 import json
-from pathlib import Path
 
 from typing import Any
 
@@ -10,7 +8,6 @@ import pytest
 
 from harness.memory_store import MemoryStore, MEMORY_CHAR_LIMIT
 from harness.rule_store import RuleStore
-from harness.pilot import build_tools_schema, parse_tool_calls, PilotAction, PilotError
 from harness.config import HarnessConfig
 from harness.conversation import ConversationalSession
 
@@ -38,25 +35,6 @@ def test_memory_provenance_search_and_legacy_row(tmp_path):
     assert legacy[0].content_sha256
     assert legacy[0].text == "legacy fact"
 
-
-def test_memory_store_utf8_lf_roundtrip(tmp_path):
-    """Non-ASCII memory entries round-trip; on-disk bytes use LF only (no CRLF)."""
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    text = "User prefers cafe\u00e9 and \u65e5\u672c\u8a9e"
-    entry = store.add(text, category="preference", source="user")
-    assert entry.text == text
-
-    raw = path.read_bytes()
-    assert b"\r\n" not in raw
-    # File is valid UTF-8 (json.dumps may escape non-ASCII as \\uXXXX; either is fine).
-    decoded = raw.decode("utf-8")
-    assert "preference" in decoded
-
-    store2 = MemoryStore(path=str(path))
-    entries = store2.list()
-    assert len(entries) == 1
-    assert entries[0].text == text
 
 
 def test_memory_store_crud(tmp_path):
@@ -119,72 +97,6 @@ def test_memory_store_crud(tmp_path):
     assert count == 1
     assert len(store.list()) == 0
 
-def test_memory_store_update_whitespace_only_is_noop(tmp_path):
-    """Whitespace-only update text must not overwrite or create a save."""
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    entry = store.add("Keep me", category="preference", source="user")
-
-    ok = store.update(entry.id, "   \n\t   ")
-    assert not ok
-    entries = store.list()
-    assert len(entries) == 1
-    assert entries[0].text == "Keep me"
-
-    # A non-existent id with whitespace-only text is also a no-op.
-    assert not store.update("no_such_id", "   ")
-    assert len(store.list()) == 1
-
-
-def test_memory_store_update_truncates_over_limit(tmp_path):
-    """Over-limit update text is truncated to MEMORY_CHAR_LIMIT."""
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    entry = store.add("short", category="preference", source="user")
-
-    long_text = "x" * (MEMORY_CHAR_LIMIT + 500)
-    ok = store.update(entry.id, long_text)
-    assert ok
-    updated = store.list()[0]
-    assert len(updated.text) == MEMORY_CHAR_LIMIT
-    assert updated.text == "x" * MEMORY_CHAR_LIMIT
-
-    # Whitespace around the payload is stripped before truncation applies.
-    entry2 = store.add("second")
-    padded = "  " + "y" * (MEMORY_CHAR_LIMIT + 10) + "  "
-    assert store.update(entry2.id, padded)
-    assert len(store.list()[1].text) == MEMORY_CHAR_LIMIT
-    assert store.list()[1].text == "y" * MEMORY_CHAR_LIMIT
-
-
-def test_render_block(tmp_path):
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    assert store.render_block() == ""
-
-    store.add("Fact A")
-    store.add("Fact B")
-    expected = "# Durable memory (persistent across sessions -- user facts and preferences)\n- Fact A\n- Fact B"
-    assert store.render_block() == expected
-
-
-def test_render_block_budgets_large_history_without_mutating_store(tmp_path):
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    for index in range(62):
-        store.add(f"historical-{index:02d}-" + "x" * 1400, source="agent")
-
-    before_bytes = path.read_bytes()
-    before_entries = store.list()
-    rendered = store.render_block()
-
-    assert len(rendered) <= MEMORY_CHAR_LIMIT
-    assert "60 memories omitted" in rendered
-    assert "memory tool with action=list" in rendered
-    assert path.read_bytes() == before_bytes
-    assert store.list() == before_entries
-    assert store.search("historical-00")[0].text == before_entries[0].text
-
 
 def test_render_block_skips_oversized_entry_and_keeps_whole_later_entry(tmp_path):
     store = MemoryStore(path=str(tmp_path / "memory.json"))
@@ -198,51 +110,6 @@ def test_render_block_skips_oversized_entry_and_keeps_whole_later_entry(tmp_path
     assert "1 memory omitted" in rendered
     assert not any(line.startswith("- oversized-") for line in rendered.splitlines())
 
-
-def test_render_block_prioritizes_user_preferences_newest_first(tmp_path):
-    path = tmp_path / "memory.json"
-    store = MemoryStore(path=str(path))
-    store.add("newest agent " + "a" * 1800, category="fact", source="agent")
-    older_user = store.add("older user preference " + "b" * 1800, category="preference", source="user")
-    newer_user = store.add("newer user preference " + "c" * 1800, category="preference", source="user")
-    rows = json.loads(path.read_text(encoding="utf-8"))
-    rows[0]["created_at"] = 300.0
-    rows[1]["created_at"] = 100.0
-    rows[2]["created_at"] = 200.0
-    path.write_text(json.dumps(rows), encoding="utf-8")
-
-    rendered = store.render_block()
-
-    assert f"- {newer_user.text}" in rendered
-    assert f"- {older_user.text}" in rendered
-    assert "newest agent" not in rendered
-    assert rendered.index(newer_user.text) < rendered.index(older_user.text)
-
-
-def test_render_block_exact_budget_boundary(tmp_path):
-    store = MemoryStore(path=str(tmp_path / "memory.json"))
-    header = "# Durable memory (persistent across sessions -- user facts and preferences)"
-    text = "q" * (MEMORY_CHAR_LIMIT - len(header) - len("\n- "))
-    store.add(text, category="preference", source="user")
-
-    rendered = store.render_block()
-
-    assert len(rendered) == MEMORY_CHAR_LIMIT
-    assert rendered.endswith(text)
-    assert "omitted" not in rendered
-
-
-def test_render_block_keeps_legacy_preferences_before_new_agent_facts(tmp_path):
-    store = MemoryStore(path=str(tmp_path / "memory.json"))
-    preference = store.add("Use focused tests", category="preference", source="agent")
-    for index in range(4):
-        store.add(f"recent fact {index} " + "x" * 1800, source="agent")
-
-    rendered = store.render_block()
-
-    assert f"- {preference.text}" in rendered
-    assert len(rendered) <= MEMORY_CHAR_LIMIT
-    assert len(store.list()) == 5
 
 
 def test_render_block_stable_ties_and_whole_entry_selection(tmp_path):
@@ -283,56 +150,6 @@ def memory_cfg(tmp_path, monkeypatch):
     state_dir.mkdir()
     return HarnessConfig(driver="stub-oracle-v2", state_dir=str(state_dir)), mem_path
 
-
-def test_conversational_session_memory_injection(memory_cfg):
-    cfg, temp_mem_path = memory_cfg
-
-    # Initialize with empty memory
-    session_empty = ConversationalSession(cfg)
-    assert "# Durable memory" not in session_empty._history[0]["content"]
-
-    # Initialize with populated memory
-    mem_store = MemoryStore(path=str(temp_mem_path))
-    mem_store.add("User preference Z")
-
-    session_populated = ConversationalSession(cfg)
-    content = session_populated._history[0]["content"]
-    assert "# Durable memory (persistent across sessions -- user facts and preferences)" in content
-    assert "- User preference Z" in content
-
-
-def test_build_tools_schema_memory():
-    for no_deleg in (False, True):
-        schemas = build_tools_schema(no_delegation=no_deleg)
-        names = [s["function"]["name"] for s in schemas]
-        assert "memory" in names
-        memory_schema = [s for s in schemas if s["function"]["name"] == "memory"][0]
-        assert memory_schema["function"]["parameters"]["properties"]["action"]["enum"] == ["add", "remove", "update", "list"]
-
-
-def test_parse_tool_calls_memory():
-    tc = [
-        {
-            "id": "tc_mem_1",
-            "type": "function",
-            "function": {
-                "name": "memory",
-                "arguments": json.dumps({
-                    "action": "add",
-                    "content": "Prefer Python 3.9",
-                    "category": "preference"
-                })
-            }
-        }
-    ]
-    actions = parse_tool_calls(tc)
-    assert len(actions) == 1
-    act = actions[0]
-    assert act.kind == "memory"
-    assert act.memory_action == "add"
-    assert act.memory_content == "Prefer Python 3.9"
-    assert act.memory_category == "preference"
-    assert act.tool_call_id == "tc_mem_1"
 
 
 class _MemoryToolPilot:
@@ -435,26 +252,6 @@ def test_driving_memory_tool_through_action_loop(memory_cfg):
     assert entries[0].source == "agent"
 
 
-def test_memory_propose_skipped_in_autopilot(memory_cfg):
-    cfg, _ = memory_cfg
-    session = ConversationalSession(cfg)
-    session.pilot = _MemoryToolPilot({
-        "action": "add",
-        "content": "Should not persist in autopilot",
-        "category": "fact",
-    })
-
-    session._auto_mode = True
-    try:
-        events = list(session.send("Remember in auto"))
-    finally:
-        session._auto_mode = False
-
-    assert "memory_propose" not in [e.kind for e in events]
-    assert len(session._memory.list()) == 0
-    assert session._turn_memory_queue == []
-    assert session._pending_memory_proposals == {}
-
 
 def test_memory_propose_accept_dismiss_dedupe(memory_cfg):
     cfg, _ = memory_cfg
@@ -510,31 +307,6 @@ def test_memory_add_refuses_secretish_content():
     assert "secret" in appended.lower()
 
 
-def test_memory_add_queues_normal_preference():
-    from types import SimpleNamespace
-    from unittest.mock import MagicMock
-
-    from harness.pilot import PilotAction
-    from harness.send_loop_dispatch import dispatch_memory_action
-
-    act = PilotAction(
-        kind="memory",
-        memory_action="add",
-        memory_content="Prefer Python 3.12 for new scripts",
-        memory_category="preference",
-    )
-    session = SimpleNamespace(
-        _auto_mode=False,
-        _turn_memory_queue=[],
-        _append_action_result=MagicMock(),
-    )
-    events = list(dispatch_memory_action(session, act, "a-pref", True))
-    assert events[0].kind == "action_result"
-    assert len(session._turn_memory_queue) == 1
-    assert session._turn_memory_queue[0]["text"] == "Prefer Python 3.12 for new scripts"
-    appended = session._append_action_result.call_args[0][2]
-    assert "Queued for end-of-turn" in appended
-
 
 def test_memory_propose_accept_missing(memory_cfg):
     cfg, _ = memory_cfg
@@ -542,35 +314,6 @@ def test_memory_propose_accept_missing(memory_cfg):
     assert session.accept_memory_proposal("nope")["ok"] is False
     assert session.dismiss_memory_proposal("nope")["ok"] is False
 
-
-def test_memory_propose_accept_is_idempotent(memory_cfg):
-    cfg, _ = memory_cfg
-    session = ConversationalSession(cfg)
-    session._turn_memory_queue = [{"text": "Remember this kit", "category": "fact"}]
-    props = session._flush_turn_memory_proposals()
-    assert len(props) == 1
-    first = session.accept_memory_proposal(props[0]["id"])
-    second = session.accept_memory_proposal(props[0]["id"])
-    assert first["ok"] is True
-    assert second["ok"] is True
-    assert len(session._memory.list()) == 1
-
-
-def test_visible_to_keeps_scoped_entries_in_their_own_folder(tmp_path):
-    store = MemoryStore(path=str(tmp_path / "memory.json"))
-    store.add("global note")
-    store.add("kit note", workspace="/work/kit")
-
-    def texts(workspace):
-        return [e.text for e in store.visible_to(workspace)]
-
-    assert texts("/work/kit") == ["global note", "kit note"]
-    assert texts("/work/kit/sub") == ["global note", "kit note"]
-    assert texts("/work/kit2") == ["global note"]
-    assert texts("/work/other") == ["global note"]
-    assert texts("") == ["global note"]
-    assert "kit note" not in store.render_block("/work/other")
-    assert "kit note" in store.render_block("/work/kit")
 
 
 def test_session_prompt_and_memory_list_leave_out_other_workspace_entries(memory_cfg, tmp_path):

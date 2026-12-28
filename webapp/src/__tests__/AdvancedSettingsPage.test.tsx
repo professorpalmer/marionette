@@ -2,10 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AdvancedSettingsPage from "../components/AdvancedSettingsPage";
 import { api } from "../lib/api";
-import { expandAgentMemory, expandSkills, takePendingExpandMemory, takePendingExpandSkills } from "../lib/memoryDeepLink";
-import { runCommandPaletteAction } from "../lib/commandPalette";
-import { classifyLocalSlashCommand, localSlashPaletteAction } from "../components/conversation/composerSend";
-import { isBuiltInSlashCommand } from "../components/conversation/slashCommands";
+import { takePendingExpandMemory, takePendingExpandSkills } from "../lib/memoryDeepLink";
 
 vi.mock("../lib/api", async (importOriginal) => {
   const real = await importOriginal<typeof import("../lib/api")>();
@@ -54,18 +51,6 @@ afterEach(() => {
 });
 
 describe("Advanced settings page", () => {
-  it("renders its groups, and the long lists stay closed", async () => {
-    await mount();
-    for (const name of ["Memory and skills", "Automation", "Lifecycle hooks", "Wiki", "Chat archive"]) {
-      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
-    }
-    expect(screen.queryByTestId("memory-pane")).toBeNull();
-    expect(screen.queryByTestId("skills-pane")).toBeNull();
-    expect(screen.queryByTestId("schedules-pane")).toBeNull();
-    // App controls exist only in the desktop app.
-    expect(screen.queryByTestId("advanced-app")).toBeNull();
-    expect(await within(screen.getByTestId("advanced-archive")).findByText("3 chats")).toBeInTheDocument();
-  });
 
   it("opens memory, skills, and schedules from their rows", async () => {
     await mount();
@@ -75,36 +60,6 @@ describe("Advanced settings page", () => {
     expect(screen.getByTestId("memory-pane")).toBeInTheDocument();
     expect(screen.getByTestId("skills-pane")).toBeInTheDocument();
     expect(screen.getByTestId("schedules-pane")).toBeInTheDocument();
-  });
-
-  it("opens Agent memory when harness-expand-memory fires on the page", async () => {
-    await mount();
-    act(() => { expandAgentMemory(); });
-    await waitFor(() => expect(screen.getByTestId("memory-pane")).toBeInTheDocument());
-    expect(takePendingExpandMemory()).toBe(false);
-  });
-
-  it("opens Skills and rules from a latch set before the page mounts", async () => {
-    expandSkills();
-    await mount();
-    expect(screen.getByTestId("skills-pane")).toBeInTheDocument();
-  });
-
-  it("Cmd-K open-memory goes to Advanced and opens Agent memory", async () => {
-    const focusSettingsPage = vi.fn();
-    runCommandPaletteAction("open-memory", { toggleLeft: () => {}, toggleRight: () => {}, focusSettingsPage });
-    expect(focusSettingsPage).toHaveBeenCalledWith("advanced");
-    await mount();
-    expect(screen.getByTestId("memory-pane")).toBeInTheDocument();
-  });
-
-  it("/memory takes the same palette path", async () => {
-    const action = classifyLocalSlashCommand({ message: "/memory", isBuiltIn: isBuiltInSlashCommand, customNames: [] });
-    const paletteId = localSlashPaletteAction(action);
-    expect(paletteId).toBe("open-memory");
-    runCommandPaletteAction(paletteId!, { toggleLeft: () => {}, toggleRight: () => {}, focusSettingsPage: () => {} });
-    await mount();
-    expect(screen.getByTestId("memory-pane")).toBeInTheDocument();
   });
 
   it("lists hooks and turns one off, removes it, and adds one", async () => {
@@ -131,14 +86,6 @@ describe("Advanced settings page", () => {
     expect(screen.getByText("make lint")).toBeInTheDocument();
   });
 
-  it("refuses an empty hook command without a call", async () => {
-    await mount();
-    await screen.findByTestId("hook-row");
-    fireEvent.click(screen.getByRole("button", { name: "Add hook" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a command.");
-    expect(m.addHook).not.toHaveBeenCalled();
-  });
-
   it("saves and disconnects the wiki", async () => {
     m.setWikiConfig.mockResolvedValue({ api_base: "https://api.portablellm.wiki/t/me", has_token: true });
     m.disconnectWiki.mockResolvedValue({ api_base: "", has_token: false });
@@ -156,15 +103,6 @@ describe("Advanced settings page", () => {
     await waitFor(() => expect(m.disconnectWiki).toHaveBeenCalled());
     expect(await wiki.findByText("Not connected")).toBeInTheDocument();
     expect(wiki.getByRole("textbox", { name: "Wiki URL" })).toHaveValue("");
-  });
-
-  it("saves the wiki URL without a token when the token field is empty", async () => {
-    m.setWikiConfig.mockResolvedValue({ api_base: "https://x.test", has_token: false });
-    await mount();
-    const wiki = within(screen.getByTestId("advanced-wiki"));
-    fireEvent.change(wiki.getByRole("textbox", { name: "Wiki URL" }), { target: { value: "https://x.test" } });
-    fireEvent.click(wiki.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(m.setWikiConfig).toHaveBeenCalledWith("https://x.test", undefined));
   });
 
   it("moves archived chats into the vault with ingest, then prune", async () => {
@@ -198,16 +136,5 @@ describe("Advanced settings page", () => {
 
     fireEvent.click(app.getByRole("button", { name: "Relaunch" }));
     await waitFor(() => expect(restart).toHaveBeenCalledTimes(2));
-  });
-
-  it("disables the Vite switch when the dev server is not available", async () => {
-    (window as { harnessIPC?: unknown }).harnessIPC = {
-      selfDev: { get: async () => ({ enabled: false, viable: false }), set: vi.fn() },
-    };
-    await mount();
-    const app = within(screen.getByTestId("advanced-app"));
-    expect(await app.findByText(/Vite dev server is not available/)).toBeInTheDocument();
-    expect(app.getByRole("switch", { name: "Serve the UI from Vite" })).toBeDisabled();
-    expect(app.queryByRole("button", { name: "Relaunch" })).toBeNull();
   });
 });

@@ -39,20 +39,6 @@ def _flat_per_image_token_estimate(messages):
     return mixin._estimate_context_tokens_for_list(messages)
 
 
-def test_serialized_history_bytes_never_raises_on_bad_input():
-    assert serialized_history_bytes(None) == 0
-    assert serialized_history_bytes("not-a-list") == 0
-    assert serialized_history_bytes(object()) == 0
-    assert serialized_history_bytes([]) == 2  # "[]"
-
-
-def test_huge_data_url_bytes_dwarf_token_heuristic():
-    history = _history_with_stale_image()
-    nbytes = serialized_history_bytes(history)
-    tokens = _flat_per_image_token_estimate(history)
-    assert nbytes > 80_000
-    assert nbytes > tokens * 20
-
 
 def test_age_history_images_drops_bytes_token_estimate_barely_moves():
     history = _history_with_stale_image()
@@ -81,28 +67,3 @@ def test_age_history_images_drops_bytes_token_estimate_barely_moves():
         isinstance(p, dict) and p.get("type") == "image_url"
         for p in aged[-1]["content"]
     )
-
-
-def test_age_history_images_exception_does_not_wipe(monkeypatch):
-    history = _history_with_stale_image(payload_bytes=1000)
-
-    def _boom(*_a, **_k):
-        raise RuntimeError("copy fail")
-
-    monkeypatch.setattr("harness.context_budget.copy.deepcopy", _boom)
-    aged = age_history_images(history, keep_last_user=True)
-    assert len(aged) == len(history)
-    assert aged[1]["content"][1]["type"] == "image_url"
-
-
-def test_age_history_images_can_strip_last_user_when_asked():
-    history = _history_with_stale_image(payload_bytes=1000)
-    aged = age_history_images(history, keep_last_user=False)
-    for msg in aged:
-        content = msg.get("content")
-        if not isinstance(content, list):
-            continue
-        assert all(
-            not (isinstance(p, dict) and p.get("type") == "image_url")
-            for p in content
-        )

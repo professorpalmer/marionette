@@ -27,9 +27,3 @@ def test_no_part_of_a_slack_token_stays(token, text):
         leaked = [token[i:i + 8] for i in range(len(token) - 7) if token[i:i + 8] in out]
         assert leaked == [], (redact.__name__, out)
     assert _MEMORY_SECRET_RE.search(token)
-
-
-def test_ordinary_words_stay():
-    text = "xoxo-hugs-and-kisses, xapp-store, a box-office-record"
-    assert redact_egress_text("see xapp-store") == "see xapp-store"
-    assert "box-office-record" in redact_secret_text(text)

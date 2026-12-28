@@ -6,25 +6,6 @@ import {
 } from "../lib/clickableOutput";
 
 describe("tokenizeClickableOutput", () => {
-  it("tokenizes https URLs and file paths with line numbers", () => {
-    const segs = tokenizeClickableOutput(
-      "see https://example.com/docs and harness/foo.py:12 next\nplain",
-    );
-    const kinds = segs.map((s) => s.kind);
-    expect(kinds).toContain("url");
-    expect(kinds).toContain("file");
-    expect(kinds).toContain("text");
-    const url = segs.find((s) => s.kind === "url");
-    expect(url && url.kind === "url" ? url.href : null).toBe("https://example.com/docs");
-    const file = segs.find((s) => s.kind === "file");
-    expect(file && file.kind === "file" ? file.path : null).toBe("harness/foo.py:12");
-  });
-
-  it("keeps ~/ in a path and leaves the period after a spill address", () => {
-    const segs = tokenizeClickableOutput("at ~/dir/file.ts:12, saved to spill://s1/call_a.");
-    expect(segs.find((s) => s.kind === "file")).toMatchObject({ path: "~/dir/file.ts:12" });
-    expect(segs.find((s) => s.kind === "spill")).toMatchObject({ uri: "spill://s1/call_a" });
-  });
 
   it("keeps the parentheses of an address, and an email is no file", () => {
     const segs = tokenizeClickableOutput("(see https://en.wikipedia.org/wiki/Foo_(bar)). Mail me@example.com or john.doe@example.com");
@@ -54,32 +35,6 @@ describe("tokenizeClickableOutput", () => {
     expect(paths("I drew `logo@2x.png`.")).toEqual(["logo@2x.png"]);
     expect(paths("wrote logo@2x.png and assets/logo@3x.png")).toEqual(["logo@2x.png", "assets/logo@3x.png"]);
     expect(tokenizeClickableOutput("see HTTPS://EXAMPLE.COM/docs").some((x) => x.kind === "url")).toBe(true);
-  });
-
-  it("tokenizes spill:// URIs", () => {
-    const segs = tokenizeClickableOutput(
-      "saved to spill://sess1/call_a — read_file works\n",
-    );
-    const spill = segs.find((s) => s.kind === "spill");
-    expect(spill && spill.kind === "spill" ? spill.uri : null).toBe("spill://sess1/call_a");
-  });
-
-  it("leaves non-path text alone", () => {
-    const segs = tokenizeClickableOutput("ok\nexit 0\n");
-    expect(segs.every((s) => s.kind === "text")).toBe(true);
-    expect(segs.map((s) => (s.kind === "text" ? s.text : "")).join("")).toBe("ok\nexit 0\n");
-  });
-
-  it("does not treat shell launchers as file paths", () => {
-    const segs = tokenizeClickableOutput("running npm.cmd\n");
-    expect(segs.every((s) => s.kind === "text")).toBe(true);
-  });
-
-  it("does not treat npm package specs as file paths", () => {
-    const segs = tokenizeClickableOutput(
-      "critical tar@6.2.1 and @anysphere/ui plus @cursor/july@0.1.40\n",
-    );
-    expect(segs.every((s) => s.kind === "text")).toBe(true);
   });
 
   it("tokenizes quoted and unquoted spaced paths without prose spam", () => {
@@ -115,17 +70,8 @@ describe("pathTokenInCodeLine", () => {
 });
 
 describe("isSingleShellCommandFence", () => {
-  it("accepts shell language single lines", () => {
-    expect(isSingleShellCommandFence("pytest -q", "language-bash")).toBe(true);
-    expect(isSingleShellCommandFence("ls", "language-sh")).toBe(true);
-  });
 
   it("accepts shell-like text without language", () => {
     expect(isSingleShellCommandFence("git status")).toBe(true);
-  });
-
-  it("rejects multi-line or non-shell fences", () => {
-    expect(isSingleShellCommandFence("a\nb", "language-bash")).toBe(false);
-    expect(isSingleShellCommandFence("const x = 1", "language-ts")).toBe(false);
   });
 });

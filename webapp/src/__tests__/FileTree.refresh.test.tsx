@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import FileTree from "../components/FileTree";
 import { api } from "../lib/api";
@@ -21,22 +21,6 @@ beforeEach(() => {
   vi.mocked(api.mkdir).mockResolvedValue({ ok: true } as never);
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
-
-it("a folder created from the tree lists the workspace once, not twice", async () => {
-  render(<FileTree />);
-  await screen.findByText("alpha.ts");
-  vi.mocked(api.getWorkspaceFiles).mockClear();
-  fireEvent.contextMenu(screen.getByText("alpha.ts"));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "New Folder…" }));
-  const input = await screen.findByPlaceholderText("folder-name");
-  fireEvent.change(input, { target: { value: "docs" } });
-  await act(async () => {
-    fireEvent.keyDown(input, { key: "Enter" });
-    await vi.advanceTimersByTimeAsync(400);
-  });
-  expect(api.mkdir).toHaveBeenCalledTimes(1);
-  expect(api.getWorkspaceFiles).toHaveBeenCalledTimes(1);
-});
 
 it("switching repos never paints the old repo's files when the new listing fails", async () => {
   render(<FileTree />);

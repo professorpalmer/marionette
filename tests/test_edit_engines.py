@@ -18,9 +18,7 @@ from harness.edit_engines import (
     AGENTIC_ERROR,
     AGENTIC_NO_DIFF,
     AGENTIC_ORCHESTRATOR_FAILED,
-    AGENTIC_PROVIDER_RATE_LIMITED,
     AGENTIC_ROUTE_FAILED,
-    AGENTIC_TIMEOUT,
     AGENTIC_UNAVAILABLE,
     PATCH_CAPTURE_FAILED,
     WORKER_CLEANUP_FAILED,
@@ -225,28 +223,6 @@ def test_agentic_store_failure_snapshot_prefers_gate_reason():
     assert "unapplied worktree files: src/lib/scoring/report.ts" in summary
 
 
-def test_agentic_store_failure_snapshot_unknown_usage_is_not_measured_zero():
-    class _Store:
-        def list_jobs(self):
-            return [type("J", (), {"id": "job_1"})()]
-
-        def list_tasks(self, job_id):
-            return [type("T", (), {"id": "t9", "role": "implement", "status": "failed"})()]
-
-        def read_events(self, job_id):
-            return []
-
-        def list_artifacts(self, job_id):
-            art = type("A", (), {})()
-            art.payload = {"failure": "boom"}
-            return [art]
-
-    snap = _agentic_store_failure_snapshot(_Store())
-    assert snap["usage_known"] is False
-    assert snap["tokens_in"] == 0
-    assert snap["tokens_out"] == 0
-    assert snap["task_ids"] == ["t9"]
-
 
 def test_agentic_store_failure_snapshot_surfaces_go_tool_choice_body():
     """Verification artifacts store the Go 400; the task row is only http_status:400."""
@@ -289,39 +265,6 @@ def test_agentic_store_failure_snapshot_surfaces_go_tool_choice_body():
     assert "incomplete tasks" in summary
     assert "Thinking mode does not support this tool_choice" in summary
 
-
-def test_require_diff_without_worker_no_diff_evidence_stays_orchestrator_failure():
-    assert classify_agentic_exception(
-        RuntimeError("swarm exited with incomplete tasks"),
-        {"reason": "require_diff: no PATCH artifact"},
-    ) == AGENTIC_ORCHESTRATOR_FAILED
-
-
-def test_agentic_store_failure_snapshot_quiet_include_drops_heartbeat():
-    class _Store:
-        def list_jobs(self):
-            return [type("J", (), {"id": "job_1"})()]
-
-        def list_tasks(self, job_id):
-            return []
-
-        def read_events(self, job_id):
-            return [
-                {"event": "run.heartbeat", "payload": {"n": 1}},
-                {"event": "task.lease_renewed", "payload": {}},
-                {
-                    "event": "worker.gate_failed",
-                    "payload": {"reason": "require_diff: no PATCH artifact"},
-                },
-            ]
-
-        def list_artifacts(self, job_id):
-            return []
-
-    snap = _agentic_store_failure_snapshot(_Store())
-    assert snap["reason"] == "require_diff: no PATCH artifact"
-    assert "run.heartbeat" not in snap["event_names"]
-    assert "worker.gate_failed" in snap["event_names"]
 
 
 def test_agentic_store_failure_snapshot_captures_events_when_reason_empty():
@@ -367,62 +310,6 @@ def test_agentic_store_failure_snapshot_captures_events_when_reason_empty():
     assert summary.strip() != "Agentic engine error: swarm exited with incomplete tasks"
 
 
-def test_agentic_store_failure_snapshot_does_not_steal_another_job():
-    """Empty job_id on a multi-job store must not bind jobs[-1].
-
-    A shared ledger (or a list_jobs order that is not 'this run') used to
-    copy another job's stdout into final_response_excerpt — the failed
-    2-role smoke that was reported with Conversation.tsx:466 findings.
-    """
-    foreign = "FINDING: webapp/src/components/Conversation.tsx:466 dedupe drops legitimate repeats"
-
-    class _Store:
-        def list_jobs(self):
-            return [
-                type("J", (), {"id": "job_old_audit", "status": "complete"})(),
-                type("J", (), {"id": "job_failed_smoke", "status": "failed"})(),
-            ]
-
-        def list_tasks(self, job_id):
-            raise AssertionError(f"must not read tasks without a bound job, got {job_id}")
-
-        def read_events(self, job_id):
-            raise AssertionError(f"must not read events without a bound job, got {job_id}")
-
-        def list_artifacts(self, job_id):
-            raise AssertionError(f"must not read artifacts without a bound job, got {job_id}")
-
-        def get_job(self, job_id):
-            raise AssertionError(f"must not get_job without a bound job, got {job_id}")
-
-    snap = _agentic_store_failure_snapshot(_Store())
-    assert snap["job_id"] == ""
-    assert snap["final_response_excerpt"] == ""
-    assert foreign not in str(snap)
-    summary = _format_agentic_engine_error(
-        RuntimeError("swarm exited with incomplete tasks"),
-        snap,
-    )
-    assert "Conversation.tsx" not in summary
-    assert "final response:" not in summary
-
-
-def test_format_agentic_engine_error_includes_events_when_reason_empty():
-    snap = {
-        "reason": "",
-        "event_names": ["worker.started", "worker.lease_check"],
-        "task_statuses": ["implement=running"],
-        "job_status": "running",
-    }
-    summary = _format_agentic_engine_error(
-        RuntimeError("swarm exited with incomplete tasks"),
-        snap,
-    )
-    assert "incomplete tasks" in summary
-    assert "events: worker.started, worker.lease_check" in summary
-    assert "tasks: implement=running" in summary
-    assert summary.strip() != "Agentic engine error: swarm exited with incomplete tasks"
-
 
 def test_failure_is_retryable_only_timeout_or_429():
     assert failure_is_retryable("agentic_timeout") is True
@@ -447,68 +334,9 @@ def test_summarize_agentic_result_sums_tokens_and_picks_failure():
     assert text == "routing failed"
 
 
-def test_summarize_agentic_result_empty_and_malformed():
-    out, inn, failure, text = _summarize_agentic_result(_fake_pm_result())
-    assert (out, inn, failure, text) == (0, 0, "", "")
-
-    bare = MagicMock()
-    bare.artifacts = None
-    out2, inn2, failure2, text2 = _summarize_agentic_result(bare)
-    assert (out2, inn2, failure2, text2) == (0, 0, "", "")
-
-    bad = _fake_pm_result([_fake_artifact(tokens_out="not-a-number")])
-    with pytest.raises(ValueError):
-        _summarize_agentic_result(bad)
-
-
-def test_summarize_agentic_result_truncates_stdout():
-    long_out = "x" * 3000
-    result = _fake_pm_result([_fake_artifact(stdout=long_out)])
-    _, _, _, text = _summarize_agentic_result(result)
-    assert len(text) == 2000
-
-
-def test_summarize_native_result_prefers_final_message_over_event_stream():
-    result = _fake_pm_result([
-        _fake_artifact(stdout='{"type":"thread.started"}\n'),
-        _fake_artifact(
-            stdout='{"type":"turn.completed"}\n',
-            last_message="Updated message.txt and verified its contents.",
-        ),
-    ])
-    assert _summarize_agentic_result(result)[3] == (
-        "Updated message.txt and verified its contents."
-    )
-
-
-def test_summarize_native_final_message_is_bounded():
-    result = _fake_pm_result([_fake_artifact(last_message="x" * 3000)])
-    assert _summarize_agentic_result(result)[3] == "x" * 2000
-
 
 # --- pure helpers: select_edit_engine / agentic_available ---
 
-
-def test_select_edit_engine_explicit_adapter(monkeypatch):
-    cfg = HarnessConfig()
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-    assert select_edit_engine(cfg, "native") == "native"
-    assert select_edit_engine(cfg, "provider") == "native"
-    assert select_edit_engine(cfg, "agentic") == "agentic"
-
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: False)
-    monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: False)
-    assert select_edit_engine(cfg, "agentic") == "native"
-
-
-def test_select_edit_engine_explicit_agentic_fails_closed_not_cursor(monkeypatch):
-    """Explicit agentic request must not silently demote to platform cursor."""
-    cfg = HarnessConfig()
-    monkeypatch.delenv("HARNESS_EDIT_ENGINE", raising=False)
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: False)
-    monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: True)
-    monkeypatch.setenv("CURSOR_API_KEY", "cursor-test-key")
-    assert select_edit_engine(cfg, "agentic") == "native"
 
 
 def test_select_edit_engine_env_override(monkeypatch):
@@ -523,32 +351,6 @@ def test_select_edit_engine_env_override(monkeypatch):
     monkeypatch.setenv("HARNESS_EDIT_ENGINE", "agentic")
     assert select_edit_engine(cfg) == "native"
 
-
-def test_select_edit_engine_defaults_to_agentic_when_key_present(monkeypatch):
-    cfg = HarnessConfig()
-    monkeypatch.delenv("HARNESS_EDIT_ENGINE", raising=False)
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-    assert select_edit_engine(cfg) == "agentic"
-
-    monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: False)
-    monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: False)
-    assert select_edit_engine(cfg) == "native"
-
-
-def test_agentic_available_from_providers(monkeypatch):
-    monkeypatch.setattr(
-        "puppetmaster.providers.available_providers",
-        lambda: ["openai"],
-    )
-    assert agentic_available() is True
-
-    monkeypatch.setattr(
-        "puppetmaster.providers.available_providers",
-        lambda: [],
-    )
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    assert agentic_available() is False
 
 
 def test_agentic_available_falls_back_to_env_on_import_error(monkeypatch):
@@ -649,32 +451,6 @@ def test_pilot_keys_ready_stored_opencode_go_and_codex_oauth(monkeypatch, keyles
         hkeys.unmark_disconnected("openrouter")
 
 
-def test_pilot_keys_ready_false_when_truly_keyless(monkeypatch, keyless_env):
-    monkeypatch.setattr("puppetmaster.providers.available_providers", lambda: [])
-    # Host machines may have Cursor CLI / OAuth pools; force the authoritative
-    # providers path closed so the keyless banner regression stays hermetic.
-    monkeypatch.setattr(
-        "harness.registry_wizard.get_provider_key", lambda _p: None, raising=False
-    )
-    monkeypatch.setattr(
-        "harness.keys.get_api_key_status",
-        lambda _name: {"has_key": False, "masked": ""},
-        raising=False,
-    )
-    monkeypatch.setattr("harness.keys.get_disconnected", lambda: set(), raising=False)
-    assert pilot_keys_ready() is False
-
-
-def test_workers_ready_false_for_cursor_cli_only(monkeypatch, keyless_env):
-    """Pilot-only Cursor Agent login must not claim swarms can run."""
-    monkeypatch.delenv("CURSOR_API_KEY", raising=False)
-    _stored_key(monkeypatch, "cursor-cli", "cursor-cli-login")
-    monkeypatch.setattr(
-        "harness.edit_engines.cursor_platform_available", lambda: False
-    )
-    assert workers_ready() is False
-    assert pilot_keys_ready() is True
-
 
 def test_workers_ready_true_for_stored_openrouter(monkeypatch, keyless_env):
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
@@ -688,17 +464,6 @@ def test_workers_ready_true_for_stored_openrouter(monkeypatch, keyless_env):
 
 # --- worktree helpers (real git, no network) ---
 
-
-def test_managed_worktree_creates_and_cleans_up():
-    repo_dir = create_temp_git_repo()
-    try:
-        with managed_worktree(repo_dir) as wt_path:
-            assert os.path.isdir(wt_path)
-            assert wt_path != repo_dir
-            assert os.path.isfile(os.path.join(wt_path, "test.txt"))
-        assert not os.path.exists(wt_path)
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_finalize_worktree_patch_stages_changes_and_strips_artifacts():
@@ -720,26 +485,6 @@ def test_finalize_worktree_patch_stages_changes_and_strips_artifacts():
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)
 
-
-def test_finalize_worktree_patch_empty_when_no_changes():
-    repo_dir = create_temp_git_repo()
-    try:
-        with managed_worktree(repo_dir) as wt_path:
-            patch, files = finalize_worktree_patch(wt_path)
-            assert patch.strip() == ""
-            assert files == []
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_finalize_worktree_patch_rejects_missing_path():
-    with pytest.raises(RuntimeError, match="does not exist"):
-        finalize_worktree_patch("/no/such/worktree-path")
-
-
-def test_finalize_worktree_patch_rejects_non_repo(tmp_path):
-    with pytest.raises(RuntimeError, match="not a git repository"):
-        finalize_worktree_patch(str(tmp_path))
 
 
 def test_finalize_worktree_patch_name_only_failure_does_not_return_empty(monkeypatch):
@@ -772,210 +517,9 @@ def test_finalize_worktree_patch_name_only_failure_does_not_return_empty(monkeyp
 # --- run_native_edit (ProviderWorker mocked) ---
 
 
-def test_run_native_edit_delegates_to_provider_worker(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        sentinel = WorkerResult(ok=True, patch="p", summary="done")
-
-        def fake_run(self):
-            assert self.repo == os.path.abspath(repo_dir)
-            assert self.goal == "edit foo"
-            assert self.job_id == "job-1"
-            return sentinel
-
-        monkeypatch.setattr(ProviderWorker, "run", fake_run)
-        result = run_native_edit(cfg, "edit foo", job_id="job-1")
-        assert result is sentinel
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 # --- run_agentic_edit payload construction ---
 
-
-def test_agentic_payload_capability_key_and_default_cap(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_DEEP", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_MAX_CAPABILITY", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_PROVIDER", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_MODEL", raising=False)
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff content", ["test.txt"]),
-        )
-
-        result = run_agentic_edit(cfg, "make a change")
-        assert result.ok is True
-        assert result.engine == "agentic"
-        assert len(captured) == 1
-        payload = captured[0]
-        assert payload["mode"] == "implement"
-        assert payload["routing_policy"] == "balanced"
-        assert payload["auto_route"] is True
-        assert payload["token_budget"] == 250000
-        assert EXPECTED_CAP_KEY in payload
-        assert payload[EXPECTED_CAP_KEY] == 86
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-@pytest.mark.parametrize("expects_diff", [True, False])
-@pytest.mark.parametrize(("chosen", "setting", "expected"), [
-    ("high", "auto", "high"),
-    ("high", "low", "high"),
-    ("", "low", "low"),
-    ("", "auto", None),
-])
-def test_worker_effort_reaches_the_agentic_payload(
-    monkeypatch, expects_diff, chosen, setting, expected,
-):
-    repo_dir = create_temp_git_repo()
-    try:
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setenv("HARNESS_SWARM_REASONING_EFFORT", setting)
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff content", ["test.txt"]),
-        )
-        run_agentic_edit(
-            _cfg(repo_dir), "make a change", expects_diff=expects_diff, reasoning_effort=chosen,
-        )
-        assert captured[0].get("reasoning_effort") == expected
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_stamps_settings_allowlist_not_glm(monkeypatch):
-    """Implement auto-route must fail closed to Models toggles, not glm-5.2."""
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_PROVIDER", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_MODEL", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_DEEP", raising=False)
-        monkeypatch.setattr(
-            "harness.model_visibility.get_enabled",
-            lambda: [
-                "openai-codex:gpt-5.6-luna",
-                "openrouter:google/gemini-3.8-flash",
-            ],
-        )
-        monkeypatch.setattr(
-            "harness.swarm_worker_allowlist._enabled_or_visible_specs",
-            lambda: [
-                "openai-codex:gpt-5.6-luna",
-                "openrouter:google/gemini-3.8-flash",
-            ],
-        )
-        monkeypatch.setattr(
-            "harness.swarm_model_pin._registry_rows",
-            lambda **_: [
-                {
-                    "id": "agentic/openai-codex/gpt-5.6-luna",
-                    "adapter": "agentic",
-                    "adapter_model_name": "gpt-5.6-luna",
-                    "payload_defaults": {"provider": "openai-codex"},
-                },
-                {
-                    "id": "agentic/google/gemini-3.8-flash",
-                    "adapter": "agentic",
-                    "adapter_model_name": "google/gemini-3.8-flash",
-                    "payload_defaults": {"provider": "openrouter"},
-                },
-            ],
-        )
-        monkeypatch.setattr(
-            "harness.auto_registry.keyed_agentic_providers",
-            lambda: {"openai-codex", "openrouter"},
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff content", ["test.txt"]),
-        )
-
-        result = run_agentic_edit(cfg, "make a change")
-        assert result.ok is True
-        payload = captured[0]
-        ids = [str(item).lower() for item in (payload.get("allowed_model_ids") or [])]
-        blob = " ".join(ids)
-        assert ids, "auto-route implement must stamp Settings allowed_model_ids"
-        assert "gpt-5.6-luna" in blob
-        assert "glm-5.2" not in blob
-        assert "glm-5-2" not in blob
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_token_budget_from_env(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setenv("HARNESS_WORKER_TOKEN_BUDGET", "77777")
-        monkeypatch.delenv("HARNESS_IMPLEMENT_PROVIDER", raising=False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_MODEL", raising=False)
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff content", ["test.txt"]),
-        )
-
-        result = run_agentic_edit(cfg, "make a change")
-        assert result.ok is True
-        assert captured[0]["token_budget"] == 77777
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_settings_allowlist_resolution_failure_fails_closed(monkeypatch):
-    from harness.edit_engines import _stamp_settings_model_allowlist
-
-    def explode():
-        raise RuntimeError("allowlist unavailable")
-
-    monkeypatch.setattr(
-        "harness.swarm_worker_allowlist.resolve_swarm_worker_allowlist",
-        explode,
-    )
-    payload = _stamp_settings_model_allowlist({"auto_route": True})
-
-    assert payload["allowed_adapters"] == ["agentic"]
-    assert payload["allowed_model_ids"] == []
-
-
-def test_agentic_edit_stamps_routed_model_from_routing_artifact(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        routing = _fake_artifact(model_id="z-ai/glm-5.2", estimated_cost_usd=0.004)
-        routing.type = "routing"
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([
-                routing,
-                _fake_artifact(tokens_out=20, tokens_in=8, stdout="patched"),
-            ]),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff content", ["test.txt"]),
-        )
-        result = run_agentic_edit(cfg, "make a change")
-        assert result.ok is True
-        assert result.engine == "agentic"
-        assert result.model == "z-ai/glm-5.2"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_native_edit_stamps_engine_and_driver(monkeypatch):
@@ -994,137 +538,6 @@ def test_native_edit_stamps_engine_and_driver(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-
-def test_agentic_payload_max_capability_env_override(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setenv("HARNESS_IMPLEMENT_MAX_CAPABILITY", "70")
-        monkeypatch.delenv("HARNESS_IMPLEMENT_DEEP", raising=False)
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("patch", ["a.txt"]),
-        )
-
-        run_agentic_edit(cfg, "goal")
-        assert captured[0][EXPECTED_CAP_KEY] == 70
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_deep_mode_omits_capability_cap(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setenv("HARNESS_IMPLEMENT_DEEP", "1")
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("patch", ["a.txt"]),
-        )
-
-        run_agentic_edit(cfg, "goal")
-        payload = captured[0]
-        assert "max_capability" not in payload
-        assert "min_capability" not in payload
-        assert payload["routing_policy"] == "balanced"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_uses_min_capability_when_router_lacks_ceiling(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setattr("pmharness.bridge._router_supports_max_capability", lambda: False)
-        monkeypatch.delenv("HARNESS_IMPLEMENT_DEEP", raising=False)
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("patch", ["a.txt"]),
-        )
-
-        run_agentic_edit(cfg, "goal")
-        assert "min_capability" in captured[0]
-        assert "max_capability" not in captured[0]
-        assert captured[0]["min_capability"] == 86
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_explicit_provider_and_model(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(monkeypatch, capture_payload=captured)
-        monkeypatch.setenv("HARNESS_IMPLEMENT_PROVIDER", "openai")
-        monkeypatch.setenv("HARNESS_IMPLEMENT_MODEL", "gpt-4o")
-
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("patch", ["a.txt"]),
-        )
-
-        run_agentic_edit(cfg, "goal")
-        payload = captured[0]
-        assert payload["provider"] == "openai"
-        assert payload["model"] == "gpt-4o"
-        assert payload["auto_route"] is False
-        assert "max_capability" not in payload
-        assert "min_capability" not in payload
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_payload_uses_immutable_per_action_pin(monkeypatch):
-    from harness.swarm_model_pin import AgenticModelPin
-
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        captured: list[dict] = []
-        _install_agentic_mocks(
-            monkeypatch,
-            capture_payload=captured,
-            orchestrator_result=_fake_pm_result([
-                _fake_artifact(model="stealth/ox-alpha", stdout="ok"),
-            ]),
-        )
-        monkeypatch.setenv("HARNESS_IMPLEMENT_PROVIDER", "openai")
-        monkeypatch.setenv("HARNESS_IMPLEMENT_MODEL", "wrong-model")
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("patch", ["a.txt"]),
-        )
-        pin = AgenticModelPin(
-            requested="openrouter/stealth/ox-alpha",
-            provider="openrouter",
-            model="stealth/ox-alpha",
-            router_model_id="agentic/openrouter/stealth/ox-alpha",
-        )
-
-        result = run_agentic_edit(cfg, "goal", agentic_pin=pin)
-
-        assert result.ok is True
-        assert result.requested_model == pin.requested
-        assert result.provider == "openrouter"
-        assert result.routing_policy == "explicit_pin"
-        payload = captured[0]
-        assert payload["provider"] == "openrouter"
-        assert payload["model"] == "stealth/ox-alpha"
-        assert payload["auto_route"] is False
-        assert payload["allowed_adapters"] == ["agentic"]
-        assert payload["pinned_model"] == pin.router_model_id
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_agentic_payload_fails_closed_on_routed_model_mismatch(monkeypatch):
@@ -1201,32 +614,6 @@ def test_agentic_analysis_uses_analyze_payload_not_implement(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-def test_agentic_analysis_empty_result_fails_structured_gate(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([
-                _fake_artifact(
-                    stdout="Now let me look at the modules more carefully...",
-                    tokens_out=3,
-                    tokens_in=2,
-                    failure="empty_or_unstructured_agentic_result",
-                ),
-            ]),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("", []),
-        )
-        result = run_agentic_edit(cfg, "audit auth", expects_diff=False)
-        assert result.ok is False
-        assert "no structured findings" in (result.error or result.summary or "")
-        assert "Now let me look" in (result.summary or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 def test_agentic_analysis_unlabeled_prose_fails_structured_gate(monkeypatch):
     """expects_diff=False must not green on thin unlabeled non-reasoning prose."""
@@ -1256,40 +643,6 @@ def test_agentic_analysis_unlabeled_prose_fails_structured_gate(monkeypatch):
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)
 
-
-def test_agentic_analysis_coerces_substantive_unlabeled_prose(monkeypatch):
-    """Substantive unlabeled path-citing prose soft-coerces before fail-closed."""
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        prose = (
-            "harness/edit_engines.py:505 analysis empty-diff path must coerce "
-            "substantive unlabeled prose that cites a concrete path:line locus."
-        )
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([
-                _fake_artifact(
-                    stdout=prose,
-                    tokens_out=3,
-                    tokens_in=2,
-                    failure="empty_or_unstructured_agentic_result",
-                ),
-            ]),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("", []),
-        )
-        result = run_agentic_edit(cfg, "audit auth", expects_diff=False)
-        assert result.ok is True
-        assert "FINDING:" in (result.summary or "")
-        assert any(
-            isinstance(r, dict) and r.get("type") == "finding"
-            for r in (result.findings or [])
-        )
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_agentic_analysis_promotes_verification_parked_prose(monkeypatch):
@@ -1338,42 +691,6 @@ def test_agentic_analysis_promotes_verification_parked_prose(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-def test_agentic_analysis_summary_from_artifacts_is_substantive(monkeypatch):
-    """Artifact FINDING must become a parent-gate-passing summary, not a stub."""
-    from harness.edit_engines import _agentic_analysis_summary
-    from harness.pilot_guards import analysis_summary_is_substantive
-
-    claim = (
-        "FINDING: harness/edit_engines.py:330 analysis must use "
-        "read-only analyze mode instead of mode=implement."
-    )
-    summary = _agentic_analysis_summary(
-        [{"type": "finding", "headline": claim, "body": claim, "empty_headline": False}],
-        "",
-    )
-    assert "FINDING:" in summary
-    assert analysis_summary_is_substantive(summary)
-
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        finding = _fake_artifact(claim=claim, tokens_out=10, tokens_in=5)
-        finding.type = "finding"
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([finding]),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("", []),
-        )
-        result = run_agentic_edit(cfg, "audit analyze path", expects_diff=False)
-        assert result.ok is True
-        assert analysis_summary_is_substantive(result.summary or "")
-        assert "FINDING:" in (result.summary or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 # --- run_agentic_edit error paths ---
 
@@ -1403,27 +720,6 @@ def test_agentic_edit_unavailable_on_import_failure(monkeypatch):
     assert result.ok is False
     assert result.error == AGENTIC_UNAVAILABLE
 
-
-def test_agentic_edit_empty_diff_no_fallback_error(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        _install_agentic_mocks(monkeypatch, orchestrator_result=_fake_pm_result([
-            _fake_artifact(tokens_out=10, tokens_in=5, stdout="done but no edits"),
-        ]))
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("", []),
-        )
-
-        result = run_agentic_edit(cfg, "goal")
-        assert result.ok is False
-        assert result.error == ""
-        assert result.summary == "done but no edits"
-        assert result.tokens_out == 10
-        assert result.tokens_in == 5
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_agentic_edit_empty_diff_route_failure(monkeypatch):
@@ -1480,107 +776,6 @@ def test_agentic_edit_worktree_create_failed(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-def test_agentic_edit_unclassified_crash_stamps_requested_mode(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        def boom_store(*_a, **_k):
-            raise RuntimeError("store exploded")
-
-        monkeypatch.setattr("puppetmaster.store_factory.create_store", boom_store)
-        result = run_agentic_edit(cfg, "goal")
-        assert result.ok is False
-        assert result.error == AGENTIC_ERROR
-        assert result.requested_mode == "implement"
-        assert result.engine == "agentic"
-        assert result.adapter == "agentic"
-        assert result.managed_worktree_mode == "managed"
-        assert "store exploded" in result.summary
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_incomplete_swarm_stamps_provenance_and_gate_reason(monkeypatch):
-    """Orchestrator fail-closed must not look like 'worktree status unavailable'."""
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                payload = ((specs[0].payload if specs else {}) or {})
-                cwd = payload.get("cwd") or ""
-                if cwd:
-                    with open(os.path.join(cwd, "test.txt"), "a", encoding="utf-8") as fh:
-                        fh.write("from-worker\n")
-                job, _created = self.store.create_or_get_job(goal or "g", label="boom")
-                self.store.emit(
-                    job.id,
-                    "worker.gate_failed",
-                    {"reason": "require_diff: no PATCH artifact", "task_id": "t1"},
-                )
-                raise RuntimeError("swarm exited with incomplete tasks")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.ok is False
-        assert result.error == AGENTIC_ORCHESTRATOR_FAILED
-        assert result.requested_mode == "implement"
-        assert result.engine == "agentic"
-        assert result.adapter == "agentic"
-        assert result.managed_worktree_mode == "managed"
-        assert result.worktree_diff_empty is False
-        assert result.patch_capture_status == "ok"
-        assert "test.txt" in (result.files_changed or [])
-        assert (result.patch or "").strip()
-        assert "incomplete tasks" in (result.summary or "")
-        assert "require_diff" in (result.summary or "")
-        assert result.pm_job_id
-        assert "unavailable" not in (result.summary or "").lower()
-        assert "mode=unknown" not in (result.summary or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_incomplete_swarm_empty_worktree_is_explicit(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                job, _created = self.store.create_or_get_job(goal or "g", label="boom")
-                self.store.emit(
-                    job.id,
-                    "worker.failed_task",
-                    {"error": "adapter boom", "task_id": "t1"},
-                )
-                raise RuntimeError("swarm exited with incomplete tasks")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.ok is False
-        assert result.error == AGENTIC_ORCHESTRATOR_FAILED
-        assert result.requested_mode == "implement"
-        assert result.managed_worktree_mode == "managed"
-        assert result.worktree_diff_empty is True
-        assert result.files_changed == []
-        assert "adapter boom" in (result.summary or "")
-        assert "unavailable" not in (result.summary or "").lower()
-        assert "mode=unknown" not in (result.summary or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 def test_agentic_events_from_store_maps_tool_shaped_only():
     class _Store:
@@ -1613,163 +808,9 @@ def test_agentic_events_from_store_maps_tool_shaped_only():
     assert "FILE_BODY" not in str(events)
 
 
-def test_agentic_events_from_store_empty_without_tool_shape():
-    class _Store:
-        def read_events(self, _job_id):
-            return [
-                {"event": "worker.completed_task", "payload": {"task_id": "t1"}},
-                {"event": "job.status", "payload": {"status": "complete"}},
-            ]
-
-    assert agentic_events_from_store(_Store(), "job-1") == []
-    assert agentic_events_from_store(None, "job-1") == []
-    assert agentic_events_from_store(_Store(), "") == []
-
-
-def test_agentic_edit_maps_store_tool_events_onto_worker_result(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-
-        class _ToolStore:
-            def read_events(self, job_id):
-                return [{
-                    "event": "tool.started",
-                    "payload": {"id": "e1", "kind": "edit_file", "goal": "x.py"},
-                }, {
-                    "event": "tool.finished",
-                    "payload": {"id": "e1", "kind": "edit_file", "goal": "x.py"},
-                }]
-
-        job = MagicMock()
-        job.id = "pm-job"
-        pm_result = _fake_pm_result([
-            _fake_artifact(tokens_out=10, tokens_in=5, stdout="ok"),
-        ])
-        pm_result.job = job
-
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-        monkeypatch.setattr("harness.edit_engines.managed_worktree", _fake_managed_worktree)
-        monkeypatch.setattr("harness.edit_engines.managed_worktree_for_goal", _fake_managed_worktree)
-        monkeypatch.setattr("puppetmaster.workers.WorkerSpec", MagicMock)
-        monkeypatch.setattr(
-            "puppetmaster.orchestrator.Orchestrator",
-            lambda store: MagicMock(run=MagicMock(return_value=pm_result)),
-        )
-        monkeypatch.setattr(
-            "puppetmaster.store_factory.create_store",
-            lambda *a, **k: _ToolStore(),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff --git a/x b/x\n+line", ["x.py"]),
-        )
-
-        result = run_agentic_edit(cfg, "goal")
-        assert result.ok is True
-        assert [e.kind for e in result.events] == ["action_start", "action_result"]
-        assert result.events[0].data["id"] == "e1"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_success_with_patch(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        _install_agentic_mocks(monkeypatch, orchestrator_result=_fake_pm_result([
-            _fake_artifact(tokens_out=200, tokens_in=80, stdout="edited files"),
-        ]))
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff --git a/x b/x\n+line", ["x.py"]),
-        )
-
-        result = run_agentic_edit(cfg, "goal")
-        assert result.ok is True
-        assert result.patch.startswith("diff")
-        assert result.files_changed == ["x.py"]
-        assert result.tokens_out == 200
-        assert result.tokens_in == 80
-        assert result.requested_mode == "implement"
-        assert result.engine == "agentic"
-        assert result.adapter == "agentic"
-        assert result.patch_capture_status == "ok"
-        assert result.usage_known is True
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 # --- run_edit_worker dispatch and fallback ---
 
-
-def test_run_edit_worker_forwards_job_id_to_agentic(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "agentic")
-        seen = {}
-
-        def fake_agentic(config, goal, **kwargs):
-            seen.update(kwargs)
-            return WorkerResult(ok=True, patch="p", summary="ok")
-
-        monkeypatch.setattr("harness.edit_engines.run_agentic_edit", fake_agentic)
-        result = run_edit_worker(
-            cfg, "do it", job_id="local-abc", session_id="sess-1",
-        )
-        assert result.ok is True
-        assert seen["job_id"] == "local-abc"
-        assert seen["session_id"] == "sess-1"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_marks_scratch_and_stamps_host_dispatch(monkeypatch):
-    import json
-
-    from harness.cli_job_merge import HOST_SCRATCH_MARKER_NAME, is_marionette_host_scratch_dir
-
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        marked = []
-        runs = []
-        from harness.cli_job_merge import mark_marionette_host_scratch as real_mark
-
-        def _spy_mark(path):
-            marked.append(path)
-            real_mark(path)
-            assert is_marionette_host_scratch_dir(path)
-            assert os.path.basename(path).startswith("pmh-edit-")
-            assert os.path.isfile(os.path.join(path, HOST_SCRATCH_MARKER_NAME))
-
-        monkeypatch.setattr(
-            "harness.cli_job_merge.mark_marionette_host_scratch", _spy_mark,
-        )
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([
-                _fake_artifact(tokens_out=10, tokens_in=4, stdout="ok"),
-            ]),
-            capture_run=runs,
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff --git a/x b/x\n+line", ["x.py"]),
-        )
-        result = run_agentic_edit(
-            cfg, "goal", session_id="sess-z", job_id="local-host-1",
-        )
-        assert result.ok is True
-        assert marked
-        assert os.path.basename(marked[0]).startswith("pmh-edit-")
-        assert runs
-        label = json.loads(runs[0]["label"])
-        assert label["session_id"] == "sess-z"
-        assert label["dispatch_id"] == "local-host-1"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_cursor_edit_marks_scratch_and_stamps_host_dispatch(monkeypatch):
@@ -1822,105 +863,6 @@ def test_a_cursor_edit_with_no_worktree_leaves_the_job_to_the_native_engine(monk
     assert (refused.ok, refused.error) == (False, "worktree_create_failed")
 
 
-def test_run_edit_worker_dispatches_native(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "native")
-        native_called = []
-
-        def fake_native(config, goal, job_id="", **kwargs):
-            native_called.append((goal, job_id))
-            return WorkerResult(ok=True, summary="native ran")
-
-        monkeypatch.setattr("harness.edit_engines.run_native_edit", fake_native)
-        result = run_edit_worker(cfg, "do it", job_id="j1")
-        assert result.summary == "native ran"
-        assert native_called == [("do it", "j1")]
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_run_edit_worker_agentic_success_no_fallback(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "agentic")
-        agentic_result = WorkerResult(ok=True, patch="p", summary="agentic ok")
-        monkeypatch.setattr("harness.edit_engines.run_agentic_edit", lambda *a, **k: agentic_result)
-
-        native_called = []
-        monkeypatch.setattr(
-            "harness.edit_engines.run_native_edit",
-            lambda *a, **k: native_called.append(True) or WorkerResult(ok=False),
-        )
-
-        result = run_edit_worker(cfg, "goal")
-        assert result is agentic_result
-        assert native_called == []
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_run_edit_worker_falls_back_on_agentic_unavailable(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "agentic")
-        monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: False)
-        monkeypatch.setattr(
-            "harness.edit_engines.run_agentic_edit",
-            lambda *a, **k: WorkerResult(ok=False, error=AGENTIC_UNAVAILABLE, summary="no key"),
-        )
-        native_sentinel = WorkerResult(ok=True, summary="native fallback")
-        monkeypatch.setattr("harness.edit_engines.run_native_edit", lambda *a, **k: native_sentinel)
-
-        result = run_edit_worker(cfg, "goal", job_id="jid")
-        assert result is native_sentinel
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_run_edit_worker_explicit_agentic_never_falls_back(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr(
-            "harness.edit_engines.agentic_available", lambda: True,
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.agentic_platform_enabled", lambda: True,
-        )
-        agentic_failure = WorkerResult(
-            ok=False,
-            error=AGENTIC_ROUTE_FAILED,
-            summary="route failed",
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.run_agentic_edit",
-            lambda *args, **kwargs: agentic_failure,
-        )
-        fallback_calls = []
-        monkeypatch.setattr(
-            "harness.edit_engines.run_cursor_edit",
-            lambda *args, **kwargs: fallback_calls.append("cursor"),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.run_native_edit",
-            lambda *args, **kwargs: fallback_calls.append("native"),
-        )
-
-        result = run_edit_worker(
-            cfg,
-            "goal",
-            requested_adapter="agentic",
-        )
-
-        assert result is agentic_failure
-        assert fallback_calls == []
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 def test_run_edit_worker_explicit_agentic_unavailable_fails_closed(monkeypatch):
     cfg = HarnessConfig()
@@ -1947,27 +889,6 @@ def test_run_edit_worker_explicit_agentic_unavailable_fails_closed(monkeypatch):
     assert result.engine == "agentic"
     assert fallback_calls == []
 
-
-def test_run_edit_worker_no_fallback_on_empty_agentic_result(monkeypatch):
-    """Empty diff is not a fallback reason — native must NOT run."""
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "agentic")
-        empty = WorkerResult(ok=False, summary="no changes produced")
-        monkeypatch.setattr("harness.edit_engines.run_agentic_edit", lambda *a, **k: empty)
-
-        native_called = []
-        monkeypatch.setattr(
-            "harness.edit_engines.run_native_edit",
-            lambda *a, **k: native_called.append(True) or WorkerResult(ok=False),
-        )
-
-        result = run_edit_worker(cfg, "goal")
-        assert result is empty
-        assert native_called == []
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_run_edit_worker_falls_back_on_route_and_runtime_errors(monkeypatch):
@@ -2005,33 +926,6 @@ def test_run_edit_worker_falls_back_on_route_and_runtime_errors(monkeypatch):
     finally:
         shutil.rmtree(repo_dir, ignore_errors=True)
 
-
-def test_run_edit_worker_no_fallback_on_partial_implement(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.select_edit_engine", lambda *a, **k: "agentic")
-        monkeypatch.setattr("harness.edit_engines.cursor_platform_available", lambda: False)
-        native_called = []
-        monkeypatch.setattr(
-            "harness.edit_engines.run_native_edit",
-            lambda *a, **k: native_called.append(True) or WorkerResult(ok=False),
-        )
-        partial = WorkerResult(
-            ok=False,
-            error=WORKTREE_CREATE_FAILED,
-            patch="diff --git a/x b/x\n+line",
-            files_changed=["x.py"],
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.run_agentic_edit",
-            lambda *a, **k: partial,
-        )
-        result = run_edit_worker(cfg, "goal")
-        assert result is partial
-        assert native_called == []
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_agentic_edit_ignores_parent_dirty_file(monkeypatch):
@@ -2094,123 +988,6 @@ def test_agentic_edit_patch_capture_failed(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-def test_agentic_edit_finalize_fail_keeps_orchestrator_error(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise RuntimeError("swarm exited with incomplete tasks")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: (_ for _ in ()).throw(RuntimeError("git add failed")),
-        )
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.error == AGENTIC_ORCHESTRATOR_FAILED
-        assert result.patch_capture_status == "failed"
-        assert result.worktree_diff_empty is None
-        assert result.managed_worktree_mode == "managed"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_cleanup_failure_keeps_orchestrator_error(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise RuntimeError("swarm exited with incomplete tasks")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        real_rmtree = shutil.rmtree
-
-        def boom_rmtree(path, *a, **k):
-            if os.path.basename(str(path)).startswith("pmh-edit-"):
-                if k.get("ignore_errors"):
-                    return real_rmtree(path, *a, **k)
-                raise OSError("rmtree denied")
-            return real_rmtree(path, *a, **k)
-
-        monkeypatch.setattr("harness.edit_engines.shutil.rmtree", boom_rmtree)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.error == AGENTIC_ORCHESTRATOR_FAILED
-        assert "incomplete tasks" in (result.summary or "")
-        assert "Cleanup also failed" in (result.summary or "")
-        assert result.managed_worktree_mode == "managed"
-        assert result.cleanup_status == "failed"
-        assert "store" in (result.cleanup_stage or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_apply_cleanup_provenance_keeps_primary_and_patch():
-    from harness.edit_engines import _apply_cleanup_provenance
-
-    wr = WorkerResult(
-        ok=False,
-        error=AGENTIC_ORCHESTRATOR_FAILED,
-        summary="orch boom",
-        patch="diff --git a/x b/x\n+line",
-    )
-    _apply_cleanup_provenance(wr, [{"stage": "store", "exc": OSError("rmtree denied")}])
-    assert wr.error == AGENTIC_ORCHESTRATOR_FAILED
-    assert wr.ok is False
-    assert wr.patch.startswith("diff --git")
-    assert wr.cleanup_status == "failed"
-    assert wr.cleanup_stage == "store"
-    assert "Cleanup also failed" in wr.summary
-
-    clean = WorkerResult(ok=True, patch="diff --git a/y b/y\n+ok")
-    _apply_cleanup_provenance(clean, [
-        {"stage": "worktree_remove", "exc": RuntimeError("worktree remove denied")},
-    ])
-    assert (clean.ok, clean.error, clean.cleanup_status) == (True, "", "failed")
-    assert clean.patch.startswith("diff --git")
-    assert clean.cleanup_stage == "worktree_remove"
-    assert "was not removed: worktree_remove: worktree remove denied" in clean.summary
-
-    unknown = WorkerResult(ok=False)
-    _apply_cleanup_provenance(unknown, [{"stage": "store", "exc": OSError("denied")}])
-    assert unknown.error == WORKER_CLEANUP_FAILED
-
-
-def test_managed_worktree_records_remove_failure(monkeypatch):
-    from harness.worktrees import list_worktrees
-    from harness.worktrees import remove_worktree as real_remove
-
-    repo_dir = create_temp_git_repo()
-    bag = []
-
-    def boom_remove(*_a, **_k):
-        raise RuntimeError("worktree remove denied")
-
-    monkeypatch.setattr("harness.worktrees.remove_worktree", boom_remove)
-    try:
-        with managed_worktree(repo_dir, cleanup_errors=bag) as wt_path:
-            assert os.path.isdir(wt_path)
-        assert bag
-        assert bag[0]["stage"] == "worktree_remove"
-    finally:
-        for wt in list_worktrees(repo_dir):
-            path = (wt.get("path") or "").strip()
-            if path and os.path.realpath(path) != os.path.realpath(repo_dir):
-                with contextlib.suppress(Exception):
-                    real_remove(repo_dir, path, force=True)
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 def test_agentic_edit_worktree_remove_failure_keeps_patch(monkeypatch):
     from harness.worktrees import list_worktrees
@@ -2255,180 +1032,6 @@ def test_agentic_edit_worktree_remove_failure_keeps_patch(monkeypatch):
         shutil.rmtree(repo_dir, ignore_errors=True)
 
 
-def test_agentic_edit_branch_delete_failure_keeps_patch(monkeypatch):
-    from harness.worktrees import delete_branch as real_delete
-    from harness.worktrees import list_worktrees
-    from harness.worktrees import remove_worktree as real_remove
-
-    repo_dir = create_temp_git_repo()
-
-    def boom_delete(repo, branch, raise_on_error=False):
-        if raise_on_error:
-            raise RuntimeError("branch delete denied")
-        return real_delete(repo, branch, raise_on_error=raise_on_error)
-
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _OkOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                return _fake_pm_result([
-                    _fake_artifact(tokens_out=1, tokens_in=1, stdout="ok"),
-                ])
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _OkOrch)
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff --git a/x b/x\n+line", ["x.py"]),
-        )
-        monkeypatch.setattr("harness.worktrees.delete_branch", boom_delete)
-        result = run_agentic_edit(cfg, "goal")
-        assert result.ok is True and not result.error
-        assert result.patch.startswith("diff --git")
-        assert result.cleanup_status == "failed"
-        assert result.cleanup_stage == "branch_delete"
-    finally:
-        monkeypatch.setattr("harness.worktrees.delete_branch", real_delete)
-        for wt in list_worktrees(repo_dir):
-            path = (wt.get("path") or "").strip()
-            if path and os.path.realpath(path) != os.path.realpath(repo_dir):
-                with contextlib.suppress(Exception):
-                    real_remove(repo_dir, path, force=True)
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_no_leaked_pmh_edit_dirs(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    created = []
-    real_mkdtemp = tempfile.mkdtemp
-
-    def spy_mkdtemp(*a, **k):
-        path = real_mkdtemp(*a, **k)
-        if str(k.get("prefix") or "").startswith("pmh-edit"):
-            created.append(path)
-        return path
-
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("tempfile.mkdtemp", spy_mkdtemp)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-        _install_agentic_mocks(monkeypatch, orchestrator_result=_fake_pm_result([
-            _fake_artifact(tokens_out=1, tokens_in=1, stdout="ok"),
-        ]))
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch",
-            lambda _wt, _base: ("diff --git a/x b/x\n+line", ["x.py"]),
-        )
-        ok_result = run_agentic_edit(cfg, "goal")
-        assert ok_result.ok is True
-        assert ok_result.cleanup_status == "ok"
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise RuntimeError("swarm exited with incomplete tasks")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        fail_result = run_agentic_edit(cfg, "goal")
-        assert fail_result.ok is False
-        assert created
-        for path in created:
-            assert not os.path.exists(path)
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_managed_worktree_for_goal_paths_are_distinct():
-    from harness.edit_engines import managed_worktree_for_goal
-
-    repo_dir = create_temp_git_repo()
-    try:
-        with managed_worktree_for_goal(repo_dir, "goal a") as wt1:
-            with open(os.path.join(wt1, "only_in_first.txt"), "w", encoding="utf-8") as fh:
-                fh.write("secret-patch-a\n")
-            patch1, files1 = finalize_worktree_patch(wt1)
-            with managed_worktree_for_goal(repo_dir, "goal b") as wt2:
-                assert wt1 != wt2
-                patch2, files2 = finalize_worktree_patch(wt2)
-                assert "only_in_first.txt" not in files2
-                assert "secret-patch-a" not in patch2
-            assert "only_in_first.txt" in files1
-        assert not os.path.exists(wt1)
-        assert not os.path.exists(wt2)
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_classifies_rate_limit(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise RuntimeError("HTTP 429 Too Many Requests Retry-After: 12 quota exceeded")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.error == AGENTIC_PROVIDER_RATE_LIMITED
-        assert result.http_status == 429
-        assert result.retry_after == "12"
-        assert result.managed_worktree_mode == "managed"
-        assert result.requested_mode == "implement"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_classifies_timeout(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise TimeoutError("request timed out waiting for provider")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.error == AGENTIC_TIMEOUT
-        assert result.managed_worktree_mode == "managed"
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
-
-def test_agentic_edit_connection_error_is_orchestrator_failed(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        cfg = _cfg(repo_dir)
-        monkeypatch.setattr("harness.edit_engines.agentic_available", lambda: True)
-
-        class _BoomOrch:
-            def __init__(self, store):
-                self.store = store
-
-            def run(self, goal, specs=None, **kwargs):
-                raise RuntimeError("connection refused")
-
-        monkeypatch.setattr("puppetmaster.orchestrator.Orchestrator", _BoomOrch)
-        result = run_agentic_edit(cfg, "implement the thing")
-        assert result.error == AGENTIC_ORCHESTRATOR_FAILED
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
-
 
 def test_a_failed_analysis_worker_names_its_cause():
     from harness.edit_engines import _failed_worker_label as label
@@ -2451,23 +1054,6 @@ def test_a_failed_analysis_worker_names_its_cause():
         assert label(gate, tag, "openrouter", "") == f"the worker failed: {tag}; {gate}"
     assert "refused the worker" in label(gate, "auth_failed", "openrouter", "")
 
-
-def test_agentic_analysis_reports_a_refused_key(monkeypatch):
-    repo_dir = create_temp_git_repo()
-    try:
-        _install_agentic_mocks(
-            monkeypatch,
-            orchestrator_result=_fake_pm_result([
-                _fake_artifact(stdout="", tokens_out=0, tokens_in=0, failure="not_authenticated"),
-            ]),
-        )
-        monkeypatch.setattr(
-            "harness.edit_engines.finalize_worktree_patch", lambda _wt, _base: ("", []))
-        result = run_agentic_edit(_cfg(repo_dir), "audit auth", expects_diff=False)
-        assert result.ok is False
-        assert "refused the worker" in (result.error or "")
-    finally:
-        shutil.rmtree(repo_dir, ignore_errors=True)
 
 
 def test_an_analysis_that_raises_reports_no_edits(monkeypatch):

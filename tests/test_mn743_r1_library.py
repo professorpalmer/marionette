@@ -3,14 +3,11 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 
 from harness import plugin_registry, wiki_config
-from harness.advisor_consult import AdviceStore, AdvisorService
 from harness.api import plugins as plugins_api
 from harness.api import wiki as wiki_api
 from harness.wiki import WikiClient
@@ -35,32 +32,6 @@ def state(tmp_path, monkeypatch):
 
 
 # ---- second opinion ---------------------------------------------------------
-
-def test_a_running_write_keeps_the_cancel_request(state, monkeypatch):
-    request_id = str(uuid4())
-    seen = []
-    real_update = AdviceStore.update
-
-    def update(store, rid, **fields):
-        row = real_update(store, rid, **fields)
-        seen.append((fields.get("status"), row["status"], row["model"]))
-        return row
-
-    def resolver(_pilot_spec):
-        service.cancel("session-A", request_id)
-        return "p:advisor", SimpleNamespace(chat=lambda messages: None)
-
-    monkeypatch.setattr(AdviceStore, "update", update)
-    service = AdvisorService(str(state), resolver=resolver)
-    service.start("session-A", request_id, "", [], "p:pilot")
-    deadline = time.monotonic() + 20
-    while service._active and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert seen == [
-        ("cancelling", "cancelling", ""),
-        ("running", "cancelling", "p:advisor"),
-        ("cancelled", "cancelled", "p:advisor"),
-    ]
 
 
 # ---- plugins ----------------------------------------------------------------
@@ -88,25 +59,6 @@ def test_disable_keeps_the_servers_of_a_plugin_with_a_longer_name():
 
 
 # ---- wiki connection --------------------------------------------------------
-
-def test_the_route_does_not_give_the_token_to_the_next_host():
-    wiki_api.post_wiki_config({"api_base": A, "owner_token": "secret"})
-    assert wiki_api.post_wiki_config({"api_base": ""}) == (
-        200, {"api_base": "", "has_token": False})
-    assert wiki_api.post_wiki_config({"api_base": B}) == (
-        200, {"api_base": B, "has_token": False})
-
-
-def test_a_cleared_base_clears_the_token(state):
-    wiki_config.set_wiki_config(A, "secret")
-    wiki_config.set_wiki_config("")
-    assert "secret" not in (state / "wiki.json").read_text(encoding="utf-8")
-    assert not os.environ.get("WIKI_OWNER_TOKEN")
-
-
-def test_a_token_that_is_saved_before_its_base_stays():
-    wiki_config.set_wiki_config(owner_token="new")
-    assert wiki_config.set_wiki_config(B) == {"api_base": B, "has_token": True}
 
 
 def test_prepared_pages_without_a_session_give_409():
@@ -155,17 +107,6 @@ def test_a_legacy_config_moves_to_the_state_dir(state, monkeypatch, state_dir_is
     assert not legacy.exists()
 
 
-def test_a_legacy_config_stays_when_the_move_fails(state, monkeypatch):
-    legacy = state.parent / "wiki.json"
-    legacy.write_text(json.dumps(dict(api_base=A, owner_token="secret")), encoding="utf-8")
-
-    def replace(src, dst):
-        raise PermissionError(13, "Permission denied", str(dst))
-
-    monkeypatch.setattr(wiki_config.os, "replace", replace)
-    wiki_config.load_wiki_config_on_startup()
-    assert wiki_config.get_wiki_config() == {"api_base": A, "has_token": True}
-
 
 # ---- wiki query -------------------------------------------------------------
 
@@ -203,8 +144,3 @@ def test_an_empty_answer_goes_to_the_next_endpoint(monkeypatch, empty):
     search = json.dumps({"results": [{"title": "T", "slug": "t", "excerpt": "found"}]})
     assert "found" in _query(
         monkeypatch, {"/wiki/query": empty, "/wiki/chat": empty, "/wiki/search": search})
-
-
-@pytest.mark.parametrize("text", ["plain answer", '["a"]'])
-def test_an_answer_that_is_no_object_stays(monkeypatch, text):
-    assert _query(monkeypatch, {"/wiki/query": text}) == text

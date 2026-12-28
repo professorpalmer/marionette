@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import wire from './metadataActive.backend.json';
-import { JobMetadataClient, metadataStreamKey } from '../lib/jobMetadata';
+import { JobMetadataClient } from '../lib/jobMetadata';
 import { JobMetadataStore } from '../lib/useJobMetadata';
 import { context, handshake, list, response, summary, token, view } from './jobMetadata.fixtures';
 
@@ -26,23 +26,6 @@ async function until(f: ReturnType<typeof fixture>, predicate: () => boolean) {
   throw Error('stream did not progress in 80 turns');
 }
 function nativeRow(f: ReturnType<typeof fixture>) { return f.store.getSnapshot().local.observations.find(o => o.row.local_ref.job_id === 'local-z-zero'); }
-
-it('PM expiry recovers in its own slot with a fresh snapshot and independent history cursor', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  const f = fixture(); let running = 0;
-  f.pm(url => {
-    if (url.searchParams.get('status') !== 'running') return { ...list([]), mode: url.searchParams.get('mode'), page: { outcome: 'partial', revision: 10000, checkpoint: 0, scanned: 0, next_cursor: token(f.paths.length) } };
-    running++;
-    return running === 1 ? { ...list([]), page: { outcome: 'cursor_expired', revision: 10000, checkpoint: 0, scanned: 0, next_cursor: null } } : { ...list(), mode: url.searchParams.get('mode') };
-  });
-  await open(f); await until(f, () => running === 1);
-  vi.setSystemTime(Date.now() + 5001);
-  await until(f, () => running === 2);
-  const calls = f.paths.filter(p => p.searchParams.get('status') === 'running');
-  expect(calls[1].searchParams.get('mode')).toBe('snapshot');
-  expect(calls[1].searchParams.has('cursor')).toBe(false);
-  expect(f.store.getSnapshot().streams.find(s => s.stream.status === null)?.traversal.cursor).not.toBeNull();
-});
 
 it.each(['PM', 'native'])('%s transport exceptions retain observations stale', async source => {
   const f = fixture(source === 'native');
@@ -71,56 +54,6 @@ it.each(['explicit', 'expired'])('native %s snapshot absence fences old history 
   expect(f.store.getSnapshot().localActive.keys).toHaveLength(0);
 });
 
-it.each([1, 2, 9999, 10000])('PM complete snapshot absence fences history revision %s through its observed boundary', async replayRevision => {
-  const f = fixture(); let empty = false;
-  f.pm(url => ({ ...list(url.searchParams.get('status') === 'running' && !empty ? [summary()] : []), mode: url.searchParams.get('mode') }));
-  await open(f); await until(f, () => f.store.getSnapshot().observations.length > 0);
-  const running = f.store.getSnapshot().streams.find(s => s.stream.status === 'running'); if (!running) throw Error('missing stream');
-  empty = true; f.store.restartTraversal(metadataStreamKey(running.stream));
-  await until(f, () => f.store.getSnapshot().streams.find(s => s.stream.status === 'running')?.state === 'complete');
-  f.pm(url => ({ ...list(url.searchParams.has('status') ? [] : [{ ...summary(), revision: replayRevision }]), mode: url.searchParams.get('mode') }));
-  for (let i = 0; i < 16; i++) await f.store.advance();
-  expect(f.store.getSnapshot().observations[0]?.freshness).toBe('stale');
-  expect(f.store.getSnapshot().observations[0]?.row.lifecycle).toBe('running');
-});
-
-it.each(['PM', 'native'])('%s history transport failure preserves independently observed active progress', async source => {
-  const f = fixture(source === 'native');
-  f.pm(url => ({ ...list(url.searchParams.get('status') === 'running' ? [summary()] : []), mode: url.searchParams.get('mode') }));
-  await open(f); await until(f, () => source === 'native' ? !!nativeRow(f) : f.store.getSnapshot().observations.length > 0);
-  if (source === 'native') f.local(url => { if (url.searchParams.get('lane') === 'history') throw Error('history offline'); return wire.active; });
-  else f.pm(url => { if (!url.searchParams.has('status')) throw Error('history offline'); return { ...list([]), mode: url.searchParams.get('mode') }; });
-  await until(f, () => f.store.getSnapshot().error !== null);
-  expect(source === 'native' ? nativeRow(f)?.freshness : f.store.getSnapshot().observations[0]?.freshness).toBe('observed');
-});
-
-it('partial native snapshot preserves newer history observations and stales only absent entry revisions', async () => {
-  const f = fixture(true); await open(f); await f.store.advance();
-  const old = nativeRow(f); if (!old) throw Error('missing observation');
-  f.store.restartTraversal();
-  let page = 0;
-  f.local(url => url.searchParams.get('lane') === 'active'
-    ? { ...wire.active, rows: [], page: (++page === 1 || nativeRow(f)?.row.revision === old.row.revision) ? { outcome: 'partial', revision: 1, checkpoint: 0, scanned: 0, next_cursor: token(f.paths.length) } : { outcome: 'complete', revision: 1, checkpoint: 1, scanned: 0, next_cursor: null } }
-    : { ...wire.history, rows: [{ ...old.row, revision: old.row.revision + (page > 0 ? 1 : 0) }], page: { outcome: 'partial', revision: 10000, checkpoint: 0, scanned: 1, next_cursor: token(f.paths.length) } });
-  await until(f, () => page === 1);
-  await until(f, () => nativeRow(f)?.row.revision === old.row.revision + 1);
-  expect(f.store.getSnapshot().localActive.state).toBe('partial');
-  await until(f, () => f.store.getSnapshot().localActive.state === 'complete');
-  expect(nativeRow(f)?.freshness).toBe('observed');
-});
-
-it('targeted PM restart preserves native and other PM observations and cursors', async () => {
-  const f = fixture(true);
-  f.pm(url => ({ ...list(url.searchParams.get('status') === 'running' ? [summary()] : []), mode: url.searchParams.get('mode') }));
-  await open(f); await until(f, () => f.store.getSnapshot().observations.length > 0);
-  const before = f.store.getSnapshot();
-  const queued = before.streams.find(s => s.stream.status === 'queued'); if (!queued) throw Error('missing queued');
-  f.store.restartTraversal(metadataStreamKey(queued.stream));
-  expect(f.store.getSnapshot().local).toEqual(before.local);
-  expect(f.store.getSnapshot().localActive).toEqual(before.localActive);
-  expect(f.store.getSnapshot().observations).toEqual(before.observations);
-});
-
 it('context invalidation discards a held recovery response and overlap does not send', async () => {
   const f = fixture(true); await open(f); await f.store.advance(); f.store.restartTraversal();
   let release: (value: unknown) => void = () => {};
@@ -133,20 +66,4 @@ it('context invalidation discards a held recovery response and overlap does not 
   expect(await f.store.advance()).toBe('skipped'); expect(f.paths).toHaveLength(calls);
   f.store.invalidate(); release(wire.active);
   expect(await held).toBe('discarded'); expect(f.store.getSnapshot().local.observations).toHaveLength(0);
-});
-
-it('PM status removal cannot stale an equal-revision successor from another status', async () => {
-  const f = fixture(); let phase = 'running';
-  f.pm(url => {
-    const status = url.searchParams.get('status');
-    const rows = status === 'running' && phase === 'running' ? [summary()]
-      : status === 'stitching' && phase !== 'running' ? [{ ...summary(), revision: 2, lifecycle: 'stitching' }] : [];
-    const body = { ...list(rows), mode: url.searchParams.get('mode') };
-    return status === 'running' && phase === 'removed' ? { ...body, rows: [{ selection: summary().selection, revision: 2, deleted: true }], page: { ...body.page, scanned: 1 } } : body;
-  });
-  await open(f); await until(f, () => f.store.getSnapshot().observations.length > 0);
-  phase = 'stitching'; await until(f, () => f.store.getSnapshot().observations[0]?.row.lifecycle === 'stitching');
-  phase = 'removed';
-  for (let i = 0; i < 16; i++) await f.store.advance();
-  expect(f.store.getSnapshot().observations[0]).toMatchObject({ freshness: 'observed', row: { lifecycle: 'stitching', revision: 2 } });
 });

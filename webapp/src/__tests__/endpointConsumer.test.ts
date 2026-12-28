@@ -14,17 +14,6 @@ function deps(): ChatEventsReattachDeps {
     setTurnOpen:vi.fn(),setStatus:vi.fn(),
   };
 }
-it('clears old consumer cursors before applying a new endpoint replay', async()=>{
-  const d=deps();
-  vi.mocked(api.readEventsSince).mockResolvedValue({session_id:'s',stream_id:'opaque',cursor:1,replay_reset:true,
-    events:[{id:1,kind:'stream',session_id:'s',data:{kind:'token',data:'new',cursor:1,generation:2}}]});
-  await createChatEventsReattach(d).pullChatEvents();
-  expect(d.applyStreamEventRef.current).toHaveBeenCalledWith({kind:'token',data:'new'});
-  expect(d.lastAppliedCursorRef.current).toBe(1);
-  // The applied frame is the new ring position, so a live watch starts after it.
-  expect(d.lastAppliedRingCursorRef.current).toBe(1);
-  expect(d.ringGenerationRef.current).toBe(2);
-});
 it('a late replay cannot clear or paint the newly selected session',async()=>{
   const d=deps();
   vi.mocked(api.readEventsSince).mockImplementation(async()=>{

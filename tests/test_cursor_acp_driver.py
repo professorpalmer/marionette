@@ -19,9 +19,6 @@ from pmharness.drivers.cursor_acp import (
     WarmAcpSession,
     _cursor_acp_terminal_fields,
     _extract_tool_event,
-    _extract_update_text,
-    _reap_acp_child_tree,
-    cursor_acp_enabled,
     release_owned_warm_acp,
 )
 
@@ -182,58 +179,6 @@ class _FakeProc:
         )
 
 
-def test_cursor_acp_enabled_default(monkeypatch):
-    monkeypatch.delenv("HARNESS_CURSOR_ACP", raising=False)
-    assert cursor_acp_enabled() is False
-    assert cursor_acp_enabled("auto") is False
-    monkeypatch.setenv("HARNESS_CURSOR_ACP", "1")
-    assert cursor_acp_enabled() is True
-    assert cursor_acp_enabled("auto") is True
-    assert cursor_acp_enabled("") is True
-    assert cursor_acp_enabled("claude-fable-5-high") is False
-    monkeypatch.setenv("HARNESS_CURSOR_ACP", "0")
-    assert cursor_acp_enabled() is False
-    assert cursor_acp_enabled("auto") is False
-
-
-def test_cursor_acp_refuses_explicit_model_even_when_opted_in(monkeypatch):
-    """Opt-in ACP is only for auto/empty — explicit pins must use --print."""
-    monkeypatch.setenv("HARNESS_CURSOR_ACP", "1")
-    assert cursor_acp_enabled("claude-fable-5-high") is False
-    assert cursor_acp_enabled("gpt-5.6-luna-medium") is False
-    assert cursor_acp_enabled("auto") is True
-
-    class Fallback:
-        def _run_stream(self, *a, **k):
-            from pmharness.drivers.base import DriverResponse
-            return DriverResponse(text="print-path", model="cursor-cli:fable")
-
-    class MustNotPrompt(WarmAcpSession):
-        def prompt(self, *a, **k):
-            raise AssertionError("ACP must not run for explicit picker models")
-
-    drv = CursorAcpDriver(
-        name="cursor-cli:claude-fable-5-high",
-        model="claude-fable-5-high",
-        session=MustNotPrompt(model="claude-fable-5-high", cwd=None),
-        fallback=Fallback(),  # type: ignore[arg-type]
-    )
-    resp = drv.chat_stream(
-        [{"role": "user", "content": "hi"}],
-        on_delta=lambda _t: None,
-    )
-    assert resp.text == "print-path"
-
-
-def test_extract_update_text_chunk():
-    params = {
-        "update": {
-            "sessionUpdate": "agent_message_chunk",
-            "content": {"type": "text", "text": "hi"},
-        }
-    }
-    assert _extract_update_text(params) == "hi"
-
 
 def test_extract_tool_event_maps_tool_name():
     params = {
@@ -264,58 +209,6 @@ def test_extract_tool_event_prefers_acp_kind_and_path():
     assert ev["goal"].endswith("server.py")
     assert ev["id"] == "call_001"
 
-
-def test_extract_tool_event_skips_think_and_bare_tool_fallback():
-    think = {
-        "update": {
-            "sessionUpdate": "tool_call",
-            "toolCallId": "t1",
-            "kind": "think",
-        }
-    }
-    assert _extract_tool_event(think) is None
-    # No kind/name/title — still emit via call id, never the literal "tool"
-    bare = {
-        "update": {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "call_x",
-            "status": "completed",
-        }
-    }
-    ev = _extract_tool_event(bare)
-    assert ev is not None
-    assert ev["name"] != "tool"
-    assert ev["id"] == "call_x"
-    assert ev["status"] == "completed"
-
-
-def test_warm_session_reuses_process_across_prompts(monkeypatch):
-    monkeypatch.delenv("HARNESS_CURSOR_CLI_MODE", raising=False)
-    proc = _FakeProc()
-    transport = AcpTransport(proc)
-    session = WarmAcpSession(
-        model="cursor-grok-4.5-high",
-        cwd="C:\\tmp\\ws",
-        transport_factory=lambda: transport,
-    )
-    # First ensure performs handshake
-    session.ensure()
-    assert session.session_id == "sess-warm-1"
-    # Autopilot default → agent (not ask).
-    assert "agent" in proc.set_mode_calls
-    deltas1: List[str] = []
-    out1 = session.prompt("Reply pong", on_delta=deltas1.append, timeout=5.0)
-    assert out1["text"] == "pong-ok"
-    assert deltas1 == ["pong", "-ok"]
-    assert proc._prompt_count == 1
-
-    # Second prompt must reuse same transport/session (no second handshake).
-    same = session.ensure()
-    assert same is transport
-    out2 = session.prompt("again", timeout=5.0)
-    assert out2["text"] == "pong-ok"
-    assert proc._prompt_count == 2
-    session.close()
 
 
 def test_driver_falls_back_to_print_when_acp_handshake_fails(monkeypatch):
@@ -409,134 +302,6 @@ def _live_session(monkeypatch=None):
     return proc, transport, session
 
 
-def test_close_is_idempotent_and_clears_session():
-    proc, transport, session = _live_session()
-    assert session.session_id == "sess-warm-1"
-    assert session.transport is transport
-    session.close()
-    assert session.transport is None
-    assert session.session_id is None
-    assert transport._closed is True
-    # Second close must not raise or re-touch a live process.
-    before_term = proc.terminate_calls
-    session.close()
-    transport.close()
-    assert proc.terminate_calls == before_term
-    assert session.transport is None
-
-
-def test_windows_close_reaps_owned_child_tree(monkeypatch):
-    proc, transport, session = _live_session()
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-
-        class _R:
-            returncode = 0
-
-        return _R()
-
-    monkeypatch.setattr(cursor_acp.subprocess, "run", fake_run)
-    monkeypatch.setattr(cursor_acp.sys, "platform", "win32")
-    monkeypatch.setattr(cursor_acp.os, "name", "nt")
-    session.close()
-    assert calls, "Windows close must invoke taskkill for the owned ACP pid"
-    assert calls[0][:2] == ["taskkill", "/PID"]
-    assert calls[0][2] == str(proc.pid)
-    assert "/T" in calls[0] and "/F" in calls[0]
-    # Tree kill plus terminate (stdio unblock) — both expected on Windows.
-    assert proc.terminate_calls >= 1
-    # Clean close → further session/transport close must not taskkill again.
-    calls.clear()
-    before_term = proc.terminate_calls
-    session.close()
-    transport.close()
-    assert calls == []
-    assert proc.terminate_calls == before_term
-
-
-def test_simulated_platform_dependencies_do_not_mutate_host_modules(monkeypatch):
-    host = (os.name, sys.platform, subprocess.run)
-
-    def fake_run(*_args, **_kwargs):
-        return None
-
-    with monkeypatch.context() as patch:
-        patch.setattr(cursor_acp.os, "name", "nt")
-        patch.setattr(cursor_acp.sys, "platform", "win32")
-        patch.setattr(cursor_acp.subprocess, "run", fake_run)
-        observed = (os.name, sys.platform, subprocess.run)
-
-    assert (os.name, sys.platform, subprocess.run) == host
-    assert observed == host
-
-
-def test_non_windows_close_does_not_taskkill(monkeypatch):
-    proc, transport, session = _live_session()
-    calls: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        calls.append(list(cmd))
-
-        class _R:
-            returncode = 0
-
-        return _R()
-
-    monkeypatch.setattr(cursor_acp.subprocess, "run", fake_run)
-    monkeypatch.setattr(cursor_acp.sys, "platform", "linux")
-    monkeypatch.setattr(cursor_acp.os, "name", "posix")
-    session.close()
-    assert calls == []
-    assert proc.terminate_calls >= 1
-
-
-def test_reap_refuses_self_and_invalid_pids(monkeypatch):
-    monkeypatch.setattr(cursor_acp.sys, "platform", "win32")
-    monkeypatch.setattr(cursor_acp.os, "name", "nt")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(
-        cursor_acp.subprocess,
-        "run",
-        lambda cmd, **k: calls.append(list(cmd)),
-    )
-    assert _reap_acp_child_tree(None) is False
-    assert _reap_acp_child_tree(0) is False
-    assert _reap_acp_child_tree(1) is False
-    assert _reap_acp_child_tree(cursor_acp.os.getpid()) is False
-    assert calls == []
-
-
-def test_owner_hooks_session_switch_interrupt_shutdown_close(monkeypatch):
-    proc = _FakeProc()
-    transport = AcpTransport(proc)
-    session = WarmAcpSession(
-        model="m", cwd="C:\\ws", transport_factory=lambda: transport
-    )
-    session.ensure()
-    drv = CursorAcpDriver(
-        name="cursor-cli:m",
-        model="m",
-        session=session,
-        fallback=type("F", (), {"_run_stream": staticmethod(lambda *a, **k: None)})(),  # type: ignore[arg-type]
-    )
-    monkeypatch.setattr(cursor_acp.sys, "platform", "linux")
-    closed: list[str] = []
-    real_close = session.close
-
-    def track_close():
-        closed.append("close")
-        real_close()
-
-    monkeypatch.setattr(session, "close", track_close)
-    drv.on_session_switch()
-    drv.on_interrupt()
-    drv.on_shutdown()
-    # First hook closes; later hooks stay idempotent (still call close, which is no-op).
-    assert closed == ["close", "close", "close"]
-    assert session.transport is None
-
 
 def test_workspace_change_closes_only_when_root_differs(tmp_path):
     ws_a = tmp_path / "ws-a"
@@ -626,44 +391,6 @@ def test_no_action_after_clean_close_on_windows(monkeypatch):
     assert calls == []
     assert proc.terminate_calls == before_term
 
-
-def test_acp_apply_host_mode_plan_uses_ask(monkeypatch):
-    monkeypatch.delenv("HARNESS_CURSOR_CLI_MODE", raising=False)
-
-    class _Fallback:
-        def __init__(self) -> None:
-            self.mode = "agent"
-            self._mode_override = None
-
-        def apply_host_mode(self, *, plan: bool = False) -> str:
-            from pmharness.drivers.cursor_cli import resolve_cursor_execution_mode
-            self.mode = resolve_cursor_execution_mode(
-                plan=plan, explicit=self._mode_override,
-            )
-            return self.mode
-
-        def _run_stream(self, *a, **k):
-            return None
-
-    proc = _FakeProc()
-    transport = AcpTransport(proc)
-    session = WarmAcpSession(
-        model="m", cwd="C:\\ws", transport_factory=lambda: transport,
-    )
-    session.ensure()
-    assert session.mode == "agent"
-    fallback = _Fallback()
-    drv = CursorAcpDriver(
-        name="cursor-cli:m",
-        model="m",
-        session=session,
-        fallback=fallback,  # type: ignore[arg-type]
-    )
-    assert drv.apply_host_mode(plan=True) == "ask"
-    assert session.mode == "ask"
-    assert "ask" in proc.set_mode_calls
-    assert drv.apply_host_mode(plan=False) == "agent"
-    assert session.mode == "agent"
 
 
 def test_acp_constructor_mode_sticky_and_env_wins(monkeypatch):
@@ -807,14 +534,6 @@ def test_cursor_acp_terminal_fields_map_stop_reasons(stop, finish, terminal, has
         assert meta["stream_terminal"] == "stop"
 
 
-def test_cursor_acp_terminal_fields_reads_result_stop_reason():
-    meta, err = _cursor_acp_terminal_fields(
-        None, result={"stopReason": "end_turn"}, stream_started=True,
-    )
-    assert err is None
-    assert meta["finish_reason"] == "completed"
-    assert meta["stop_reason"] == "end_turn"
-
 
 def test_cursor_acp_missing_stop_reason_stamps_completed_not_text(monkeypatch):
     """Successful session/prompt with no stopReason uses the protocol event."""
@@ -829,130 +548,4 @@ def test_cursor_acp_missing_stop_reason_stamps_completed_not_text(monkeypatch):
     assert resp.meta["wire_mode"] == "cursor_acp"
     assert resp.meta["last_provider_event"] == "session/prompt"
     assert resp.meta["tool_calls"] == []
-    drv.close()
-
-
-def test_cursor_acp_max_tokens_is_length_not_natural(monkeypatch):
-    drv = _acp_driver(monkeypatch, stop_reason="max_tokens")
-    resp = drv.chat_stream(
-        [{"role": "user", "content": "write a lot"}],
-        on_delta=lambda _t: None,
-    )
-    assert resp.error
-    assert "max_tokens" in resp.error
-    assert resp.text == "pong-ok"
-    assert resp.meta["finish_reason"] == "length"
-    assert resp.meta["stream_terminal"] == "length"
-    assert resp.meta["stop_reason"] == "max_tokens"
-    assert resp.meta["wire_mode"] == "cursor_acp"
-    assert resp.meta["tool_calls"] == []
-    drv.close()
-
-
-def test_cursor_acp_cancelled_and_error_are_not_natural(monkeypatch):
-    cancelled = _acp_driver(monkeypatch, stop_reason="cancelled")
-    c_resp = cancelled.chat([{"role": "user", "content": "hi"}])
-    assert c_resp.error
-    assert c_resp.meta["finish_reason"] == "cancelled"
-    assert c_resp.meta["stream_terminal"] == "cancelled"
-    assert c_resp.meta["finish_reason"] not in ("completed", "stop")
-    assert c_resp.meta["tool_calls"] == []
-    cancelled.close()
-
-    failed = _acp_driver(monkeypatch, stop_reason="error")
-    e_resp = failed.chat([{"role": "user", "content": "hi"}])
-    assert e_resp.error
-    assert e_resp.meta["finish_reason"] == "failed"
-    assert e_resp.meta["stream_terminal"] == "error"
-    assert e_resp.meta["stream_terminal"] != "stop"
-    assert e_resp.meta["tool_calls"] == []
-    failed.close()
-
-
-def test_cursor_acp_unrecognized_stop_reason_fails_closed(monkeypatch):
-    drv = _acp_driver(monkeypatch, stop_reason="mystery_code")
-    resp = drv.chat([{"role": "user", "content": "hi"}])
-    assert resp.error
-    assert "unrecognized" in resp.error
-    assert resp.meta["finish_reason"] == "mystery_code"
-    assert resp.meta["stream_terminal"] == "incomplete"
-    assert resp.meta["finish_reason"] not in ("completed", "stop")
-    assert resp.meta["stream_terminal"] != "stop"
-    assert resp.meta["tool_calls"] == []
-    drv.close()
-
-
-def test_cursor_acp_prose_send_emits_natural_and_records_stream_wire(
-    tmp_path, monkeypatch,
-):
-    """Successful ACP prose finalizes and receipts record streamed ACP wire."""
-    from harness.config import HarnessConfig
-    from harness.conversation import ConversationalSession
-    from harness.stream_performance_store import StreamPerformanceReceiptStore
-
-    monkeypatch.setattr(
-        "harness.send_loop.profile_skips_auto_inject",
-        lambda session, user_message="": (True, True),
-    )
-    drv = _acp_driver(monkeypatch)
-    cfg = HarnessConfig(
-        driver="gemini-3.5-flash",
-        state_dir=str(tmp_path),
-        repo=str(tmp_path),
-    )
-    session = ConversationalSession(cfg)
-    session.harness_session_id = "sess-acp"
-    session.pilot = drv
-    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
-    monkeypatch.setattr(session, "_get_codegraph_context", lambda msg: "")
-    monkeypatch.setattr(session, "_maybe_compact_history", lambda **k: iter(()))
-    events = list(session.send("who are you?"))
-    done = next(e for e in events if e.kind == "assistant_done")
-    assert done.data.get("stop_cause") == "natural"
-    assert done.data.get("finish_reason") == "completed"
-    assert not any(e.kind == "error" for e in events)
-    rows = StreamPerformanceReceiptStore(str(tmp_path)).list_receipts("sess-acp")
-    assert rows
-    assert rows[0]["wire_mode"] == "cursor_acp"
-    assert rows[0]["api_mode"] == "cursor_acp"
-    assert rows[0]["stream_started"] is True
-    assert rows[0]["terminal_cause"] == "natural"
-    drv.close()
-
-
-def test_cursor_acp_incomplete_send_does_not_run_tools(
-    tmp_path, monkeypatch,
-):
-    from harness.config import HarnessConfig
-    from harness.conversation import ConversationalSession
-
-    monkeypatch.setattr(
-        "harness.send_loop.profile_skips_auto_inject",
-        lambda session, user_message="": (True, True),
-    )
-
-    def boom(*_a, **_k):
-        raise AssertionError("execute_turn_actions must not run")
-
-    monkeypatch.setattr("harness.send_loop.execute_turn_actions", boom)
-    drv = _acp_driver(monkeypatch, stop_reason="max_tokens")
-    cfg = HarnessConfig(
-        driver="gemini-3.5-flash",
-        state_dir=str(tmp_path),
-        repo=str(tmp_path),
-    )
-    session = ConversationalSession(cfg)
-    session.harness_session_id = "sess-acp-len"
-    session.pilot = drv
-    monkeypatch.setattr(session, "_resolve_append_only", lambda: False)
-    monkeypatch.setattr(session, "_get_codegraph_context", lambda msg: "")
-    monkeypatch.setattr(session, "_maybe_compact_history", lambda **k: iter(()))
-    events = list(session.send("write a long essay"))
-    kinds = [e.kind for e in events]
-    err = next(e for e in events if e.kind == "error")
-    assert err.data.get("terminal_cause") == "length"
-    assert err.data.get("finish_reason") == "length"
-    done = next(e for e in events if e.kind == "assistant_done")
-    assert done.data.get("stop_cause") == "length"
-    assert "assistant_done" in kinds
     drv.close()

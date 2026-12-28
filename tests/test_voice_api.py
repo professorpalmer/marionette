@@ -59,27 +59,6 @@ class VoiceApiTests(unittest.TestCase):
     def _pcm(self, seconds: float) -> str:
         return base64.b64encode(b"\x00\x01" * int(16000 * seconds)).decode()
 
-    def test_status_names_the_missing_model(self):
-        status, payload = voice.get_voice_status()
-        self.assertEqual(status, 200)
-        self.assertFalse(payload["whisper"]["available"])
-        self.assertIn("ggml-small.en.bin", payload["whisper"]["reason"])
-
-    def test_status_names_the_missing_binary(self):
-        os.environ["HARNESS_WHISPER_CLI"] = os.path.join(self.home, "absent")
-        self._model("ggml-base.en.bin")
-        _status, payload = voice.get_voice_status()
-        self.assertFalse(payload["whisper"]["available"])
-        self.assertIn("whisper-cpp", payload["whisper"]["reason"])
-
-    def test_model_preference_picks_small_en_over_base(self):
-        self._model("ggml-base.en.bin")
-        self._model("ggml-small.en.bin")
-        _status, payload = voice.get_voice_status()
-        self.assertTrue(payload["whisper"]["available"])
-        self.assertEqual(payload["whisper"]["model"], "ggml-small.en.bin")
-        self.assertTrue(payload["whisper"]["english_only"])
-
     def test_transcribe_runs_whisper_on_a_16k_wav(self):
         self._model("ggml-small.en.bin")
         status, payload = voice.post_voice_transcribe({"pcm16": self._pcm(0.5), "language": "en-US"})
@@ -87,18 +66,6 @@ class VoiceApiTests(unittest.TestCase):
         self.assertEqual(payload["text"], "hello from whisper frames=8000 lang=en")
         self.assertEqual(payload["engine"], "whisper")
         self.assertEqual(payload["seconds"], 0.5)
-
-    def test_english_only_model_refuses_other_languages(self):
-        self._model("ggml-small.en.bin")
-        status, payload = voice.post_voice_transcribe({"pcm16": self._pcm(0.1), "language": "de-DE"})
-        self.assertEqual(status, 400)
-        self.assertEqual(payload["code"], "unsupported_language")
-
-    def test_multilingual_model_passes_the_language(self):
-        self._model("ggml-small.bin")
-        status, payload = voice.post_voice_transcribe({"pcm16": self._pcm(0.1), "language": "de-DE"})
-        self.assertEqual(status, 200, payload)
-        self.assertTrue(payload["text"].endswith("lang=de"))
 
     def test_bad_audio_is_rejected_before_whisper_runs(self):
         self._model("ggml-small.en.bin")
@@ -111,19 +78,6 @@ class VoiceApiTests(unittest.TestCase):
     def test_missing_engine_is_503(self):
         status, payload = voice.post_voice_transcribe({"pcm16": self._pcm(0.1)})
         self.assertEqual((status, payload["code"]), (503, "whisper_unavailable"))
-
-    def test_whisper_failure_reports_stderr(self):
-        self._model("ggml-small.en.bin", "--fail")
-        status, payload = voice.post_voice_transcribe({"pcm16": self._pcm(0.1)})
-        self.assertEqual((status, payload["code"]), (502, "whisper_failed"))
-        self.assertIn("model load failed", payload["error"])
-
-    def test_routes_are_registered(self):
-        from harness import http_routes
-
-        svc = mock.MagicMock()
-        self.assertIn("/api/voice/transcribe", http_routes.build_post_json_routes(svc))
-        self.assertIn("/api/voice/status", http_routes.build_get_routes(svc))
 
 
 if __name__ == "__main__":

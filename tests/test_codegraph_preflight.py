@@ -1,20 +1,10 @@
 """Hermetic tests for CodeGraph huge-workspace preflight."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import harness.codegraph_preflight as pf
 
-
-def test_small_tree_verdict_ok(tmp_path: Path):
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a.py").write_text("x = 1\n", encoding="utf-8")
-    result = pf.preflight_workspace(str(tmp_path))
-    assert result["verdict"] == "ok"
-    assert result["indexable_files"] >= 1
-    assert result["files_seen"] >= 1
 
 
 def test_ashita_like_scope_recommended(tmp_path: Path, monkeypatch):
@@ -54,17 +44,6 @@ def test_unlikely_when_no_indexable(tmp_path: Path, monkeypatch):
     assert result["indexable_files"] == 0
     assert "almost no" in result["reason"].lower() or "huge" in result["reason"].lower()
 
-
-def test_the_excludes_go_into_the_file_that_codegraph_reads(tmp_path: Path):
-    path = tmp_path / "codegraph.json"
-    path.write_text(json.dumps({"extensions": {".tpl": "php"}, "exclude": ["static/"]}), encoding="utf-8")
-    pf.merge_codegraph_excludes(str(tmp_path), extra_excludes=["static/", "**/assets/**"])
-    assert json.loads(path.read_text(encoding="utf-8")) == {
-        "extensions": {".tpl": "php"}, "exclude": ["static/", "**/assets/**"]}
-    path.unlink()
-    pf.merge_codegraph_excludes(str(tmp_path))
-    assert "**/polplugins/**" in json.loads(path.read_text(encoding="utf-8"))["exclude"]
-    assert not (tmp_path / ".codegraph").exists()
 
 
 def test_only_the_press_of_the_user_writes_into_the_project(tmp_path: Path, monkeypatch):

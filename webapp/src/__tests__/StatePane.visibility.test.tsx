@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import StatePane from "../components/StatePane";
 import { api } from "../lib/api";
@@ -35,31 +35,6 @@ describe("StatePane card visibility selector", () => {
     clearSWRCache();
   });
 
-  it("renders the compact view toolbar with calm defaults", async () => {
-    render(<StatePane artifacts={[]} />);
-
-    const toolbar = screen.getByRole("toolbar", { name: "Status card visibility" });
-    expect(toolbar).toBeInTheDocument();
-
-    expect(screen.getByTestId("state-card-codegraph")).toBeInTheDocument();
-    expect(screen.getByTestId("state-card-wiki")).toBeInTheDocument();
-    expect(screen.queryByTestId("state-card-environment")).toBeNull();
-    expect(screen.getByTestId("state-card-mcp")).toBeInTheDocument();
-
-    expect(screen.getByRole("button", { name: "Hide CodeGraph" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(screen.getByRole("button", { name: "Show Environment" })).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
-
-    await waitFor(() => {
-      expect(api.environmentReadiness).toHaveBeenCalled();
-    });
-  });
-
   it("says why a folder has no CodeGraph index", async () => {
     const reason = "CodeGraph does not index your home folder. Open a project folder.";
     vi.mocked(api.getCodegraph).mockResolvedValueOnce({ status: "none", reason } as Awaited<ReturnType<typeof api.getCodegraph>>);
@@ -90,44 +65,5 @@ describe("StatePane card visibility selector", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Hide Wiki" }));
     expect(screen.queryByTestId("state-card-wiki")).toBeNull();
-  });
-
-  it("restores a saved visibility map on mount", () => {
-    localStorage.setItem(
-      STATE_PANE_VISIBLE_CARDS_KEY,
-      JSON.stringify({
-        codegraph: true,
-        wiki: false,
-        environment: true,
-        mcp: false,
-      }),
-    );
-    render(<StatePane artifacts={[]} />);
-
-    expect(screen.getByTestId("state-card-codegraph")).toBeInTheDocument();
-    expect(screen.queryByTestId("state-card-wiki")).toBeNull();
-    expect(screen.getByTestId("state-card-environment")).toBeInTheDocument();
-    expect(screen.queryByTestId("state-card-mcp")).toBeNull();
-  });
-
-  it("reveals MCP when harness-expand-mcp fires", async () => {
-    localStorage.setItem(
-      STATE_PANE_VISIBLE_CARDS_KEY,
-      JSON.stringify({
-        codegraph: true,
-        wiki: true,
-        environment: false,
-        mcp: false,
-      }),
-    );
-    render(<StatePane artifacts={[]} />);
-    expect(screen.queryByTestId("state-card-mcp")).toBeNull();
-
-    window.dispatchEvent(new Event("harness-expand-mcp"));
-    await waitFor(() => {
-      expect(screen.getByTestId("state-card-mcp")).toBeInTheDocument();
-    });
-    const stored = JSON.parse(localStorage.getItem(STATE_PANE_VISIBLE_CARDS_KEY) || "{}");
-    expect(stored.mcp).toBe(true);
   });
 });

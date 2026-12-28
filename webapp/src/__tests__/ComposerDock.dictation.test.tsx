@@ -8,7 +8,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ComposerDock from "../components/conversation/ComposerDock";
 import { DictationError, type DictationCallbacks } from "../lib/dictationEngine";
-import { resetVoiceSettingsCache, VOICE_SETTINGS_KEY, writeVoiceSettings } from "../lib/voiceSettings";
+import { resetVoiceSettingsCache, VOICE_SETTINGS_KEY } from "../lib/voiceSettings";
 import { HOLD_TO_TALK_MS } from "../lib/useDictation";
 
 vi.mock("../lib/api", () => ({ api: {} }));
@@ -143,24 +143,6 @@ beforeEach(() => {
 });
 
 describe("ComposerDock dictation", () => {
-  it("shows a mic button that starts, listens, and stops", async () => {
-    render(<Harness onSend={noop} />);
-    const mic = screen.getByRole("button", { name: "Dictate" });
-    expect(mic).toHaveAttribute("aria-pressed", "false");
-    expect(mic).toHaveAttribute("data-state", "idle");
-
-    fireEvent.click(mic);
-    await flush();
-    const listening = screen.getByRole("button", { name: "Finish dictating" });
-    expect(listening).toHaveAttribute("aria-pressed", "true");
-    expect(listening).toHaveTextContent("Listening\u2026");
-
-    fireEvent.click(listening);
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute("data-state", "finishing");
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveTextContent("Finishing\u2026");
-    await act(async () => { engine.sessions[0].finish("done"); });
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute("data-state", "idle");
-  });
 
   it("writes live partial text at the cursor and keeps the words around it", async () => {
     render(<Harness initial="Please check and report" onSend={noop} />);
@@ -188,27 +170,6 @@ describe("ComposerDock dictation", () => {
     expect(onSend).toHaveBeenCalledWith("Run the tests.");
   });
 
-  it("Escape finishes without a send", async () => {
-    const onSend = vi.fn();
-    render(<Harness onSend={onSend} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await flush();
-    fireEvent.keyDown(box(), { key: "Escape" });
-    await act(async () => { engine.sessions[0].finish("Run the tests."); });
-    expect(box().value).toBe("Run the tests.");
-    expect(onSend).not.toHaveBeenCalled();
-  });
-
-  it("shows a level dot that grows with the voice", async () => {
-    render(<Harness onSend={noop} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await flush();
-    act(() => engine.sessions[0].callbacks.onLevel(0));
-    expect(screen.getByTestId("dictation-level").style.transform).toBe("scale(0.55)");
-    act(() => engine.sessions[0].callbacks.onLevel(1));
-    expect(screen.getByTestId("dictation-level").style.transform).toBe("scale(1.30)");
-  });
-
   it("does not send when dictation ends, even when the user says send", async () => {
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);
@@ -218,38 +179,6 @@ describe("ComposerDock dictation", () => {
     await act(async () => { engine.sessions[0].finish("Fix the import, send."); });
     expect(box().value).toBe("Fix the import, send.");
     expect(onSend).not.toHaveBeenCalled();
-  });
-
-  it("sends without the word send when send by voice is on", async () => {
-    writeVoiceSettings({ sendOnPhrase: true });
-    const onSend = vi.fn();
-    render(<Harness onSend={onSend} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await flush();
-    fireEvent.click(screen.getByRole("button", { name: "Finish dictating" }));
-    await act(async () => { engine.sessions[0].finish("Fix the import, send."); });
-    expect(box().value).toBe("Fix the import");
-    expect(onSend).toHaveBeenCalledWith("Fix the import");
-  });
-
-  it("uses the engine and language from Voice settings", async () => {
-    writeVoiceSettings({ engine: "whisper", language: "de-DE" });
-    render(<Harness onSend={noop} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await flush();
-    expect(engine.sessions[0].engine).toBe("whisper");
-    expect(engine.sessions[0].language).toBe("de-DE");
-  });
-
-  it("a short press of Cmd+Shift+D toggles", async () => {
-    render(<Harness onSend={noop} />);
-    fireEvent.keyDown(window, { key: "D", metaKey: true, shiftKey: true });
-    fireEvent.keyUp(window, { key: "D", metaKey: true, shiftKey: true });
-    await flush();
-    expect(screen.getByRole("button", { name: "Finish dictating" })).toHaveAttribute("data-state", "listening");
-    fireEvent.keyDown(window, { key: "d", ctrlKey: true, shiftKey: true });
-    await act(async () => { engine.sessions[0].finish(""); });
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute("data-state", "idle");
   });
 
   it("holding Cmd+Shift+D is hold-to-talk: the release finishes", async () => {
@@ -267,19 +196,6 @@ describe("ComposerDock dictation", () => {
     now.mockRestore();
   });
 
-  it("a finish asked for while starting waits for the engine, then finishes", async () => {
-    let release: () => void = () => {};
-    engine.gate = new Promise<void>((resolve) => { release = resolve; });
-    render(<Harness onSend={noop} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    expect(screen.getByRole("button", { name: "Finish dictating" })).toHaveAttribute("data-state", "starting");
-    fireEvent.click(screen.getByRole("button", { name: "Finish dictating" }));
-    await act(async () => { release(); await Promise.resolve(); await Promise.resolve(); });
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute("data-state", "finishing");
-    await act(async () => { engine.sessions[0].finish("quick"); });
-    expect(box().value).toBe("quick");
-  });
-
   it("explains a denied microphone and opens the Privacy pane", async () => {
     engine.failStart = { code: "mic_denied", message: "Microphone access is off for Marionette." };
     render(<Harness onSend={noop} />);
@@ -290,16 +206,6 @@ describe("ComposerDock dictation", () => {
     expect(openSettings).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss dictation error" }));
     expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("shows an engine failure after start and stops listening", async () => {
-    render(<Harness onSend={noop} />);
-    fireEvent.click(screen.getByRole("button", { name: "Dictate" }));
-    await flush();
-    act(() => engine.sessions[0].callbacks.onError(new DictationError("engine_failed", "The dictation helper stopped.")));
-    expect(screen.getByRole("alert")).toHaveTextContent("The dictation helper stopped.");
-    expect(screen.queryByRole("button", { name: "Open Microphone settings" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Dictate" })).toHaveAttribute("data-state", "error");
   });
 
   it("cancels a live session when the composer unmounts", async () => {

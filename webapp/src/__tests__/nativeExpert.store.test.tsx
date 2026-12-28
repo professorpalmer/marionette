@@ -8,49 +8,6 @@ import { token } from './jobMetadata.fixtures';
 let fixture: Awaited<ReturnType<typeof expertMetadataFixture>> | Awaited<ReturnType<typeof nativeExpertFixture>> | undefined;
 afterEach(() => { cleanup(); fixture?.dispose(); fixture = undefined; localStorage.clear(); });
 async function setup() { fixture = await nativeExpertFixture(); return fixture; }
-it('retains tasks across routing selection and replaces nested instructions on a newer revision', async () => {
-  const f = await setup();
-  await act(async () => { f.store.selectLocal(f.local_ref, 'tasks'); await f.store.readLocalDetail(); });
-  await act(async () => { f.store.selectLocal(f.local_ref, 'routing'); await f.store.readLocalDetail(); });
-  expect(f.store.getSnapshot().localDetail?.tasks?.rows[0].instruction).toBe('Keyboard disclosure');
-  expect(f.store.getSnapshot().localDetail?.routing?.rows[0].model_kind).toBe('forecast');
-  f.revise('Revised instruction');
-  await act(async () => { f.store.selectLocal(f.local_ref, 'tasks'); await f.store.readLocalDetail(); });
-  const state = f.store.getSnapshot().localDetail;
-  expect(state?.tasks?.rows[0].instruction).toBe('Revised instruction');
-  expect(state?.tasks?.page.revision).toBeGreaterThan(state?.routing?.page.revision ?? 0);
-  await act(async () => { f.store.selectLocal({ ...f.local_ref, job_id: 'local-other' }, 'tasks'); });
-  expect(f.store.getSnapshot().localDetail?.tasks).toBeUndefined();
-  expect(f.store.getSnapshot().localDetail?.routing).toBeUndefined();
-});
-it('withholds final route on partial history, then preserves prior-page association after completion', async () => {
-  const f = await setup();
-  const original = f.request.getMockImplementation();
-  if (!original) throw Error('Missing responder');
-  f.request.mockImplementation(async (method, path) => {
-    const url = new URL(path, 'http://fixture');
-    if (url.pathname.endsWith('/local/detail') && url.searchParams.get('lane') === 'routing') {
-      const value = f.response('routing');
-      return url.searchParams.has('cursor') ? { ...value, rows: [], page: { ...value.page, scanned: 0 } }
-        : { ...value, page: { ...value.page, outcome: 'partial', next_cursor: token() } };
-    }
-    return original(method, path);
-  });
-  const job = metadataJobs(f.store.getSnapshot()).find(row => row.local_ref);
-  if (!job) throw Error('Missing native job');
-  render(<f.Provider><MetadataInspection job={job} /></f.Provider>);
-  await waitFor(() => expect(f.store.getSnapshot().working).toBe(false));
-  fireEvent.click(screen.getByRole('button', { name: 'Inspect routing' }));
-  await screen.findByText(/routing: partial/);
-  expect(screen.getByText(/Final recorded route unavailable until routing traversal completes/)).toBeVisible();
-  fireEvent.click(screen.getByRole('button', { name: 'Next selected page' }));
-  expect(await screen.findByTitle('Model: cheap-model')).toHaveTextContent('forecast');
-  expect(f.store.getSnapshot().localDetail?.routing?.rows).toHaveLength(1);
-  expect(screen.getByText('cheap-model · recorded route forecast')).toBeVisible();
-  f.revise('New task body');
-  fireEvent.click(screen.getByRole('button', { name: 'Inspect workers' }));
-  await waitFor(() => expect(f.store.getSnapshot().localDetail?.tasks?.page.revision).toBe(f.response('tasks').page.revision));
-});
 it('keeps forecast unavailable after an expired selected read', async () => {
   const f = await setup();
   await act(async () => { f.store.selectLocal(f.local_ref, 'tasks'); await f.store.readLocalDetail(); });

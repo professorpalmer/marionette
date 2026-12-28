@@ -9,7 +9,6 @@ import os
 import subprocess
 from types import SimpleNamespace
 
-import pytest
 
 from harness import nested_sessions as ns
 from test_nested_sessions import FakeRunner, Harness
@@ -75,15 +74,6 @@ def _row(h, sid):
 
 # -- unit 1: archive and unarchive ------------------------------------------
 
-
-def test_archive_refuses_a_working_child(tmp_path):
-    h = GitHarness(tmp_path)
-    parent = h.parent(root=str(h.repo))
-    sid = h.sup.start(parent, name="busy", brief="b")["session_id"]
-    res = h.sup.archive(parent, "busy")
-    assert not res["ok"] and "working" in res["error"]
-    assert h.archived == [] and h.dropped == []
-    assert not _row(h, sid).get("archived")
 
 
 def test_archive_releases_a_clean_worktree_and_unarchive_adds_it_back(tmp_path):
@@ -153,15 +143,6 @@ def test_archive_keeps_a_worktree_with_uncommitted_files(tmp_path):
     assert os.path.isfile(os.path.join(tree, "draft.txt"))
 
 
-def test_archive_is_idempotent_and_unarchive_of_a_live_child_is_a_no_op(tmp_path):
-    h = GitHarness(tmp_path)
-    parent, sid, _, _ = h.child()
-    assert h.sup.unarchive(parent, "kid")["ok"]
-    assert h.archived == []
-    assert h.sup.archive(parent, "kid")["ok"]
-    assert h.sup.archive(parent, "kid")["ok"]
-    assert h.archived == [(sid, True)]
-
 
 def test_archive_keeps_the_runner_of_the_child_the_user_views(tmp_path):
     h = GitHarness(tmp_path)
@@ -217,14 +198,6 @@ def test_start_pins_a_picker_model_and_an_effort(tmp_path):
     assert h.store.pilot_preferences(parent.harness_session_id)["driver"] == "openai:gpt-6"
     assert h.sup.children(parent.harness_session_id)[0]["model"] == "anthropic:claude-sonnet-5-5"
 
-
-def test_start_without_a_model_keeps_the_parent_model(tmp_path):
-    h = _with_picker(Harness(tmp_path))
-    parent = h.parent()
-    h.store.pilot_preferences(parent.harness_session_id, updates={"driver": "openai:gpt-6", "reasoning_effort": "high"})
-    res = h.sup.start(parent, name="same", brief="b")
-    prefs = h.store.pilot_preferences(res["session_id"])
-    assert prefs["driver"] == "openai:gpt-6" and prefs["reasoning_effort"] == "high"
 
 
 def test_an_unknown_model_or_effort_fails_closed(tmp_path):

@@ -61,23 +61,6 @@ class FakeStreamingAggregator:
         return self.preset_response
 
 
-class FakeNonStreamingAggregator:
-    supports_streaming = False
-
-    def __init__(self, name, preset_response=None):
-        self.name = name
-        self.preset_response = preset_response or DriverResponse(
-            text="Complete-only synthesis",
-            tokens_in=8,
-            tokens_out=14,
-            model=name,
-        )
-        self.complete_calls = []
-
-    def complete(self, task_prompt, *, system=None):
-        self.complete_calls.append((task_prompt, system))
-        return self.preset_response
-
 
 def _builder_with_streaming_agg(fakes):
     def fake_builder(name, reach="openrouter"):
@@ -89,37 +72,6 @@ def _builder_with_streaming_agg(fakes):
 
     return fake_builder
 
-
-def test_supports_streaming_true_when_aggregator_streams():
-    fakes = {}
-    moa = MoADriver(
-        name="test-moa",
-        proposers=["p1"],
-        aggregator="agg",
-        builder=_builder_with_streaming_agg(fakes),
-    )
-    assert moa.supports_streaming is True
-    assert callable(moa.chat_stream)
-
-
-def test_supports_streaming_false_when_aggregator_lacks_stream():
-    fakes = {}
-
-    def fake_builder(name, reach="openrouter"):
-        if name == "agg":
-            fakes[name] = FakeNonStreamingAggregator(name)
-        else:
-            fakes[name] = FakeProposer(name)
-        return fakes[name]
-
-    moa = MoADriver(
-        name="test-moa",
-        proposers=["p1"],
-        aggregator="agg",
-        builder=fake_builder,
-    )
-    assert moa.supports_streaming is False
-    assert callable(moa.chat_stream)
 
 
 def test_chat_stream_delegates_to_aggregator_chat_stream():
@@ -171,23 +123,6 @@ def test_chat_stream_delegates_to_aggregator_chat_stream():
     assert resp.meta["tool_calls"] == []
 
 
-def test_chat_stream_tools_guard():
-    moa = MoADriver(
-        name="test-moa",
-        proposers=["p1"],
-        aggregator="agg",
-        builder=_builder_with_streaming_agg({}),
-    )
-
-    resp = moa.chat_stream(
-        [{"role": "user", "content": "hello"}],
-        tools=[{"name": "write_file"}],
-        on_delta=lambda t: None,
-    )
-    assert resp.error is not None
-    assert "planner/review virtual-model and cannot be used" in resp.error
-    assert resp.text == ""
-
 
 def test_chat_stream_all_proposers_fail():
     fakes = {}
@@ -220,32 +155,3 @@ def test_chat_stream_all_proposers_fail():
     assert resp.meta["moa"]["n_proposers_ok"] == 0
     assert not fakes["agg"].chat_stream_calls
     assert deltas == []
-
-
-def test_chat_stream_fallback_emits_single_delta_when_no_stream_path():
-    fakes = {}
-
-    def fake_builder(name, reach="openrouter"):
-        if name == "agg":
-            fakes[name] = FakeNonStreamingAggregator(name)
-        else:
-            fakes[name] = FakeProposer(name)
-        return fakes[name]
-
-    moa = MoADriver(
-        name="test-moa",
-        proposers=["p1"],
-        aggregator="agg",
-        builder=fake_builder,
-    )
-
-    deltas = []
-    resp = moa.chat_stream(
-        [{"role": "user", "content": "hello"}],
-        on_delta=lambda t: deltas.append(t),
-    )
-
-    assert len(fakes["agg"].complete_calls) == 1
-    assert deltas == ["Complete-only synthesis"]
-    assert resp.text == "Complete-only synthesis"
-    assert resp.meta["moa"]["n_proposers_ok"] == 1

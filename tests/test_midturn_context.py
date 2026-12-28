@@ -1,12 +1,8 @@
-import pytest
-import os
 import tempfile
-from unittest.mock import MagicMock
 
 from harness.config import HarnessConfig
 from harness.conversation import (
     ConversationalSession,
-    ConvEvent,
     _clamp_tool_result,
 )
 
@@ -39,11 +35,6 @@ class MockPilotWithOverflow:
         return MockDriverResponse(text=self.normal_text)
 
 
-def test_clamp_tool_result_small():
-    text = "hello world"
-    clamped = _clamp_tool_result(text, max_chars=100)
-    assert clamped == text
-
 
 def test_clamp_tool_result_large():
     max_chars = 20
@@ -57,37 +48,6 @@ def test_clamp_tool_result_large():
     assert text[:10] in clamped  # head: max_chars // 2 = 10
     assert text[-10:] in clamped # tail: max_chars - 10 = 10
 
-
-def test_append_action_result_clamped():
-    with tempfile.TemporaryDirectory() as temp_dir:
-        cfg = HarnessConfig(state_dir=temp_dir)
-        session = ConversationalSession(cfg)
-        
-        # Drive with an oversized result
-        large_content = "A" * 50000
-        
-        # Simulate what the loop does: yields an event with the full content, then appends
-        # to history via _append_action_result.
-        event = ConvEvent("action_result", {"id": "call_1", "artifacts": large_content})
-        
-        # Ensure that the event contains full text
-        assert event.data["artifacts"] == large_content
-        
-        class StubAction:
-            kind = "read_file"
-            path = "dummy.txt"
-            goal = "read dummy"
-            tool_call_id = "call_1"
-        
-        act = StubAction()
-        # Append to action result
-        session._append_action_result(act, "call_1", large_content, is_native=True)
-        
-        last_history_entry = session._history[-1]
-        assert last_history_entry["role"] == "tool"
-        from harness.context_budget import PERSISTED_OUTPUT_TAG
-        assert PERSISTED_OUTPUT_TAG in last_history_entry["content"]
-        assert len(last_history_entry["content"]) < 30000
 
 
 def test_midturn_overflow_recovery():

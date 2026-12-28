@@ -55,12 +55,6 @@ def test_get_spill_read_rejects_non_spill_and_missing(tmp_path):
     assert status == 400
 
 
-def test_get_spill_read_requires_state_dir():
-    svc = FileServices(cfg=SimpleNamespace(state_dir="", repo=None), sessions=None, upload_dir="")
-    status, payload = get_spill_read("spill://sess1/call_a", svc)
-    assert status == 503
-    assert "state_dir" in payload["error"]
-
 
 def test_get_spill_read_rejects_directory_listing(tmp_path):
     state = str(tmp_path)

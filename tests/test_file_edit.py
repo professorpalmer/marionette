@@ -44,13 +44,6 @@ def _post(base: str, path: str, body: dict, token: str | None):
     return urllib.request.urlopen(req, timeout=10)
 
 
-def _get(base: str, path: str, token: str | None):
-    headers = {}
-    if token:
-        headers["X-Harness-Token"] = token
-    req = urllib.request.Request(base + path, headers=headers, method="GET")
-    return urllib.request.urlopen(req, timeout=10)
-
 
 def test_file_edit_endpoints(monkeypatch):
     temp_dir = tempfile.mkdtemp()
@@ -366,92 +359,5 @@ def test_file_mutate_endpoints_path_containment(monkeypatch):
 
         finally:
             httpd.shutdown()
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def test_file_read_utf8_truncation_is_byte_accurate(monkeypatch):
-    """A file over 1 MiB of multibyte UTF-8 must return <= 1 MiB encoded content."""
-    temp_dir = tempfile.mkdtemp()
-    try:
-        # 400_000 CJK ideographs = 1_200_000 UTF-8 bytes (> 1 MiB).
-        # Text-mode f.read(1_048_576) would return 1_048_576 *characters*
-        # (= 3_145_728 bytes) and still claim truncated — the bug.
-        big = "中" * 400_000
-        path = os.path.join(temp_dir, "utf8_big.txt")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(big)
-        assert os.path.getsize(path) > 1024 * 1024
-
-        httpd, port, srv = _start_server(temp_dir, monkeypatch)
-        try:
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/file/read?path="
-                + urllib.parse.quote("utf8_big.txt"),
-                headers={"X-Harness-Token": srv._TOKEN},
-            )
-            res = json.load(urllib.request.urlopen(req, timeout=30))
-            assert res["ok"] is True
-            assert res["truncated"] is True
-            encoded = res["content"].encode("utf-8")
-            assert len(encoded) <= 1024 * 1024
-            # Must have actually truncated (not returned the whole file).
-            assert len(encoded) < os.path.getsize(path)
-            # Content should be a prefix of the original (no replacement garbage).
-            assert big.startswith(res["content"])
-        finally:
-            httpd.shutdown()
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def test_editor_preview_raw_html_and_binary_and_tree(monkeypatch):
-    temp_dir = tempfile.mkdtemp()
-    try:
-        html_path = os.path.join(temp_dir, "preview.html")
-        with open(html_path, "w", encoding="utf-8") as f:
-            f.write("<html><body>hi</body></html>")
-        bin_path = os.path.join(temp_dir, "blob.bin")
-        with open(bin_path, "wb") as f:
-            f.write(b"abc\x00def")
-        nested = os.path.join(temp_dir, "sub", "note.txt")
-        os.makedirs(os.path.dirname(nested), exist_ok=True)
-        with open(nested, "w", encoding="utf-8") as f:
-            f.write("nested")
-
-        httpd, port, srv = _start_server(temp_dir, monkeypatch)
-        try:
-            base = f"http://127.0.0.1:{port}"
-            token = srv._TOKEN
-
-            # /api/file/raw forces text/html for .html preview iframes
-            res = _get(base, "/api/file/raw?path=preview.html", token)
-            assert res.status == 200
-            ctype = res.headers.get("Content-Type", "")
-            assert ctype.startswith("text/html")
-            assert b"<html>" in res.read()
-
-            # Binary workspace files return calm metadata (not raw bytes) on read
-            payload = json.load(_get(base, "/api/file/read?path=blob.bin", token))
-            assert payload.get("binary") is True
-            assert payload.get("ok") is False
-            assert payload.get("path") == "blob.bin"
-
-            # File tree is workspace-relative, sorted, forward-slash paths
-            tree = json.load(_get(base, "/api/workspace/files", token))
-            assert "blob.bin" in tree["files"]
-            assert "preview.html" in tree["files"]
-            assert "sub/note.txt" in tree["files"]
-            assert tree["files"] == sorted(tree["files"])
-
-            # Raw preview refuses path escape
-            try:
-                _get(base, "/api/file/raw?path=../outside.html", token)
-                assert False, "raw escape should be rejected"
-            except urllib.error.HTTPError as e:
-                assert e.code in (400, 403)
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

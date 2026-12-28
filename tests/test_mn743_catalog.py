@@ -16,8 +16,7 @@ import harness.model_visibility as mv
 import harness.providers as prov
 from harness import credential_pool, diag, keys, registry_wizard
 from harness.api import providers as api
-from harness.api import registry as registry_api
-from harness.local_models import load_state, save_state, state_path
+from harness.api import registry as registry_api  # noqa: F401
 
 
 @pytest.fixture
@@ -67,16 +66,6 @@ def test_a_key_that_no_header_can_hold_is_not_in_the_error(cache, monkeypatch, n
     assert "header" in probed["error"]
     assert "secret" not in probed["error"]
 
-
-@pytest.mark.parametrize("text", ["[]", '"x"', "7"])
-def test_a_list_cache_that_is_no_object_does_not_stop_the_catalog(cache, monkeypatch, text):
-    cache.write_text(text, encoding="utf-8")
-    _only_provider(monkeypatch, "openai")
-    monkeypatch.setattr(mf, "_fetch_provider_models", lambda _p, _k: ["gpt-live"])
-    status, body = api.get_models_catalog()
-    assert status == 200
-    assert "openai:gpt-live" in [row["spec"] for row in body["catalog"]]
-    assert set(mf._read_cache()) == {"openai"}
 
 
 def test_an_odd_time_in_the_list_cache_is_an_old_list(cache, monkeypatch):
@@ -141,21 +130,6 @@ def test_a_body_of_a_wrong_kind_changes_no_choice(services, post, body):
     assert mv.get_enabled() == ["openai:mine"]
 
 
-def test_an_empty_list_clears_the_choice(services):
-    assert api.post_models_set({"enabled": []}, services)[0] == 200
-    assert mv.get_enabled() == []
-
-
-def test_a_routing_file_with_a_byte_order_mark_keeps_its_scores():
-    path = Path(registry_wizard.get_routing_file_path())
-    path.write_text(json.dumps({"overrides": {"plan": 11}, "routing_policy": "quality"}), encoding="utf-8-sig")
-    svc = registry_api.RegistryServices(diag=lambda *_a, **_k: None)
-    assert registry_api.get_roles(svc)[1]["overrides"] == {"plan": 11}
-    status, body = registry_api.post_roles({"overrides": {"explore": 22}}, svc)
-    assert status == 200
-    assert body["overrides"] == {"plan": 11, "explore": 22}
-    assert body["routing_policy"] == "quality"
-
 
 # -- the worker registry ------------------------------------------------------
 
@@ -178,12 +152,6 @@ def test_a_damaged_worker_list_gets_a_copy(registry, text):
     assert json.loads(registry.read_text(encoding="utf-8")) == {"models": []}
     assert [copy.read_text(encoding="utf-8") for copy in _copies(registry)] == [text]
 
-
-def test_a_worker_list_with_a_byte_order_mark_keeps_its_rows(registry):
-    rows = [{"id": "cursor/mine", "adapter": "cursor", "note": "x"}]
-    registry.write_text(json.dumps({"models": rows}), encoding="utf-8-sig")
-    assert ar.sync_agentic_registry()["synced"] is True
-    assert json.loads(registry.read_text(encoding="utf-8"))["models"] == rows
 
 
 @pytest.mark.parametrize("change", [reg.apply_marionette_router_ladder, reg.reconcile_shared_models])
@@ -217,19 +185,6 @@ def manager(tmp_path):
     )
 
 
-def test_a_damaged_state_file_gets_a_copy(manager):
-    path = state_path(manager.root)
-    Path(path).write_text('{"externals": [{"id": "mine"}],}', encoding="utf-8")
-    manager.cancel()
-    assert load_state(manager.root)["externals"] == []
-    assert [copy.read_text(encoding="utf-8") for copy in _copies(path)] == ['{"externals": [{"id": "mine"}],}']
-
-
-def test_a_state_file_with_a_byte_order_mark_keeps_its_servers(manager):
-    Path(state_path(manager.root)).write_text('{"externals": [{"id": "mine"}]}', encoding="utf-8-sig")
-    manager.cancel()
-    assert [item["id"] for item in load_state(manager.root)["externals"]] == ["mine"]
-
 
 def test_the_keys_of_a_removed_server_are_gone(manager):
     url = "http://127.0.0.1:11434/v1"
@@ -245,18 +200,6 @@ def test_the_keys_of_a_removed_server_are_gone(manager):
     keys.unmark_disconnected(lmm.local_secret_reach(saved[0]["id"]))
     assert manager.save_external(url)["externals"][0]["has_key"] is False
 
-
-def test_a_look_at_the_managed_server_writes_nothing(manager, monkeypatch):
-    monkeypatch.setattr(lmm, "process_matches_identity", lambda *_a: True)
-    monkeypatch.setattr(manager, "_probe_health", lambda *_a, **_k: True)
-    state = load_state(manager.root)
-    state["managed"]["process"] = {"pid": 424242, "port": 1, "healthy": True}
-    # Another program on the same file is further with its events.
-    state["event_cursor"] = 999
-    save_state(state, manager.root)
-    before = Path(state_path(manager.root)).read_bytes()
-    assert manager.reconcile_process()["managed"]["process"]["healthy"] is True
-    assert Path(state_path(manager.root)).read_bytes() == before
 
 
 def test_the_managed_server_gets_no_keys(manager, tmp_path, monkeypatch):

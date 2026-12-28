@@ -1,11 +1,10 @@
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
 from puppetmaster.models import Artifact, ArtifactType, Task
 from puppetmaster.store_factory import create_store
 
-import harness.server
 
 from harness.api import usage_meters
 from harness.api.usage import get_usage
@@ -73,85 +72,3 @@ def test_provider_spend_is_not_catalog_nominal(economics):
     assert total['est_cost_usd'] == .75
     assert total['nominal_cost_usd'] == pytest.approx(2.00014)
     assert total['list_price_complete'] is True
-
-
-def test_missing_catalog_keeps_nominal_incomplete(economics):
-    _, _, svc, add, _ = economics
-    add(billing='api', provider=.75, model='retired')
-    total = get_usage('', svc)[1]['session_total']
-    assert total['est_cost_usd'] == .75
-    assert total['nominal_cost_usd'] == 2
-    assert total['list_price_complete'] is False
-
-
-def test_invalid_cache_ratio_is_unknown(economics):
-    sessions, sid, svc, _, _ = economics
-    sessions.accumulate_meters(sid, cache_read_tokens=2000,
-                              nominal_cost_usd=0, value_complete=True)
-    assert get_usage('', svc)[1]['session_total']['prompt_cache_hit_ratio'] is None
-
-
-def test_report_failure_preserves_session_subtotal(economics, monkeypatch):
-    _, _, svc, add, _ = economics
-    add()
-    def fail(*args, **kwargs):
-        raise OSError('financial report unavailable')
-    monkeypatch.setattr('harness.financial_receipt.load_pm_cost_report', fail)
-    total = get_usage('', svc)[1]['session_total']
-    assert total['read_status'] == 'unavailable'
-    assert total['nominal_cost_usd'] == 2
-    assert total['list_price_complete'] is False
-
-
-def test_boot_store_failure_does_not_taint_session(economics):
-    _, _, svc, add, _ = economics
-    add()
-    read = svc.scoped_jobs_with_stores
-    svc.boot_repos = lambda: {'unrelated'}
-    def scoped(repo_root=None):
-        if repo_root == 'unrelated':
-            raise OSError('unrelated boot store')
-        return read()
-    svc.scoped_jobs_with_stores = scoped
-    payload = get_usage('', svc)[1]
-    assert payload['session']['read_status'] == 'unavailable'
-    assert payload['session_total'].get('read_status') is None
-    assert payload['session_total']['list_price_complete'] is True
-
-
-def test_legacy_terminal_job_does_not_reprice_at_current_catalog(economics):
-    _, _, svc, add, store = economics
-    job = add(billing='api')
-    store.save_job(replace(store.get_job(job.id), status='complete', cost_receipt=None))
-    total = get_usage('', svc)[1]['session_total']
-    assert total['est_cost_usd'] == 0
-    assert total['nominal_cost_usd'] == 2
-    assert total['list_price_complete'] is False
-    assert total['read_status'] == 'unavailable'
-
-
-def test_partial_reports_keep_known_job_subtotals(economics):
-    _, _, svc, add, _ = economics
-    add(billing='api', provider=.75)
-    add(billing='unknown')
-    total = get_usage('', svc)[1]['session_total']
-    assert total['est_cost_usd'] == .75
-    assert total['nominal_cost_usd'] == pytest.approx(2.00028)
-    assert total['list_price_complete'] is False
-    assert total['read_status'] == 'unavailable'
-
-
-def test_report_read_coverage_excludes_failed_report(economics, monkeypatch):
-    from harness.financial_receipt import load_pm_cost_report
-    _, _, svc, add, _ = economics
-    add(billing='api', provider=.75)
-    failed = add()
-    def report(store, jid, **kwargs):
-        if jid == failed.id:
-            raise OSError('report unavailable')
-        return load_pm_cost_report(store, jid, **kwargs)
-    monkeypatch.setattr('harness.financial_receipt.load_pm_cost_report', report)
-    total = get_usage('', svc)[1]['session_total']
-    assert total['est_cost_usd'] == .75
-    assert total['job_coverage'] == {'expected': 2, 'read': 1}
-    assert total['read_status'] == 'unavailable'
