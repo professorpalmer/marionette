@@ -185,12 +185,15 @@ def is_informational_exit(command: str, exit_code: int) -> bool:
 def _hint_command_not_found(command: str, output: str) -> Optional[str]:
     match = re.search(
         # "NAME: not found" with no shell before it is a text of the program that ran.
-        r"command not found: ([\w.+-]+)|([\w.+-]+): command not found(?!:)|(?<![\w.-])-?(?:ba|da|a|mk|k|z|fi)?sh: (?:(?:line )?\d+: )?([\w.+-]+): not found",
-        output,
+        r"command not found: (\S.*)|(?:^|: )([^:\n]+): command not found(?!:)"
+        r"|(?<![\w.-])-?(?:ba|da|a|mk|k|z|fi)?sh: (?:(?:line )?\d+: )?([^:\n]+): not found",
+        output, re.M,
     )
     if not match:
         return None
-    missing = next(filter(None, match.groups()))
+    missing = next(filter(None, match.groups())).strip()
+    if "/" in missing:
+        return None  # A path that does not exist: PATH has no part in it.
     if missing == "python":
         return (
             "No bare `python` on PATH — use `python3`, or the project venv's "

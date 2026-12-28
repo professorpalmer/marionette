@@ -80,7 +80,7 @@ function registerGitBridge(ipcMain, opts = {}) {
     let branch = "";
     const files = [];
     for (const line of lines) {
-      if (line.startsWith("## ")) { branch = line.slice(3).split("...")[0]; continue; }
+      if (line.startsWith("## ")) { branch = line.slice(3).split("...")[0].replace("No commits yet on ", ""); continue; }
       files.push({ status: line.slice(0, 2), path: line.slice(3) });
     }
     return { ok: true, branch, files };

@@ -149,6 +149,10 @@ def test_names_that_differ_by_a_symbol_are_different_skills(tmp_path):
     ("sh: foo: not found", "foo"),
     ("zsh: command not found: foo", "foo"),
     ("zsh:1: command not found: foo", "foo"),
+    ("zsh: command not found: ./foo", ""),
+    ("zsh: command not found: /opt/x/pip", ""),
+    ("sh: 1: ./python: not found", ""),
+    ("zsh: command not found: my foo\r\nmore", "`my foo`"),
     ("/bin/sh: 1: foo: not found", "foo"),
     ("bash: line 3: foo: command not found", "foo"),
     ("-bash: foo: command not found", "foo"),
@@ -177,7 +181,8 @@ def test_the_status_gives_each_name_as_it_is(tmp_path):
         done = run_git(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=str(tmp_path), capture_output=True)
         assert done.returncode == 0, done.stderr
 
-    git("init", "-q")
+    git("init", "-q", "-b", "first")
+    assert workspace_status(str(tmp_path), str(tmp_path))["branch"] == "first"
     (tmp_path / "old name.txt").write_bytes(b"one\n")
     git("add", ".")
     git("commit", "-q", "-m", "first")

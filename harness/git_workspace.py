@@ -53,7 +53,7 @@ def workspace_status(open_repo: str, repo_arg: str) -> dict[str, Any]:
     files: list[dict[str, str]] = []
     for line in lines:
         if line.startswith("## "):
-            branch = line[3:].split("...")[0]
+            branch = line[3:].split("...")[0].replace("No commits yet on ", "", 1)
             continue
         files.append({"status": line[:2], "path": line[3:]})
     return {"ok": True, "branch": branch, "files": files}

@@ -35,10 +35,11 @@ describe("git-bridge", () => {
   it("a new repository with no commit can unstage, and a file name is no pattern", async () => {
     const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pmh-git-bridge-")));
     const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
-    git("init", "-q");
+    git("init", "-q", "-b", "first");
     for (const name of ["a[b].txt", "ab.txt"]) fs.writeFileSync(path.join(repo, name), "one\n");
     git("add", ".");
-    const { files } = await bridge(repo)["git:status"](null, repo);
+    const { branch, files } = await bridge(repo)["git:status"](null, repo);
+    assert.equal(branch, "first");
     assert.deepEqual(files.map((f) => [f.status, f.path]), [["A ", "a[b].txt"], ["A ", "ab.txt"]]);
     const staged = await bridge(repo)["git:diffStaged"](null, repo, "a[b].txt");
     assert.equal(staged.out.split("diff --git").length, 2, staged.out);
