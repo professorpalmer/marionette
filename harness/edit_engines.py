@@ -1295,11 +1295,15 @@ def run_cursor_edit(
                     managed_worktree_path=wt_path,
                     managed_worktree_mode="managed",
                 ), result)
+            # An edit job that changed nothing is no success, as in run_agentic_edit.
+            ok = not expects_diff or bool(patch.strip())
             return cursor_finish(WorkerResult(
-                ok=True,
+                ok=ok,
                 patch=patch,
                 files_changed=files_changed,
-                summary=final_text or ("ok" if expects_diff else "analysis complete"),
+                summary=final_text or (
+                    "analysis complete" if not expects_diff else "ok" if ok else "no changes produced"
+                ),
                 model=routed_model,
                 tokens_out=tokens_out,
                 tokens_in=tokens_in,
