@@ -600,7 +600,7 @@ def _upstream_gone_names(repo: str) -> set:
     rc, out, _ = _git(
         repo,
         "for-each-ref",
-        "--format=%(refname:short)%09%(upstream:track)",
+        "--format=%(refname:lstrip=2)%09%(upstream:track)",
         "refs/heads",
     )
     if rc != 0:
@@ -708,7 +708,7 @@ def prune_orphan_edit_branches(repo: str) -> dict:
 
     _prune_stale_origin_refs(repo)
 
-    rc, out, _ = _git(repo, "branch", "--format=%(refname:short)")
+    rc, out, _ = _git(repo, "branch", "--format=%(refname:lstrip=2)")
     if rc != 0:
         return {"deleted": [], "count": 0, "skipped": []}
 

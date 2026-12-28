@@ -152,6 +152,8 @@ def test_the_title_of_a_task_is_its_first_sentence():
     assert task_title("Add plan B. Then more") == "Add plan B"
     assert task_title("Use a queue, e.g. a list, for it. Then more") == "Use a queue, e.g. a list, for it"
     assert task_title("1. Fix the parser. 2. Test it") == "Fix the parser"
+    assert task_title("Fix the\nparser of the shop. Then test") == "Fix the parser of the shop"
+    assert task_title("Redesign the shop\nTouch only shop.py") == "Redesign the shop"
     assert task_title("10. Fix the parser") == "Fix the parser" and task_title("3.") == "3"
 
 

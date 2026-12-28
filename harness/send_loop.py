@@ -392,6 +392,7 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
     return PROVIDER_ATTEMPT_SETTLE
 
 
+_NOTHING_IS_WRONG_RE = re.compile(r"(?i)\b(?:nothing|not)\s+(?:(?:is|was|looks|seems|went)\s+)?wrong\b")
 # Whole words: a stopwatch and a stop-loss are no "stop". "That is correct" and "no changes
 # needed" correct nothing.
 _CORRECTION_RE = re.compile(
@@ -421,6 +422,7 @@ class SendLoopMixin:
     """
 
     def _is_correction(self, text: str) -> bool:
+        text = _NOTHING_IS_WRONG_RE.sub("", text)
         if _CORRECTION_RE.search(text):
             return True
         text = _NOTHING_WRONG_RE.sub("", text)

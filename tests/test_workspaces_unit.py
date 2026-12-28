@@ -351,6 +351,16 @@ def test_list_workspaces_hides_gone_upstream_absorb_and_dest(tmp_path):
     assert "feat/pm-pin-1.22.37" not in names
 
 
+def test_a_branch_with_the_name_of_a_tag_keeps_its_name(tmp_path):
+    from harness.git_workspace import workspace_branches
+
+    repo = _init_repo(tmp_path)
+    for ref in (("branch", "v1"), ("tag", "v1"), ("branch", "pmedit-1a2b3c4d")):
+        _git(repo, *ref)
+    assert [row["name"] for row in list_workspaces(str(repo))] == ["main", "v1"]
+    assert [row["name"] for row in workspace_branches(str(repo), str(repo))["branches"]] == ["main", "v1"]
+
+
 def test_a_detached_checkout_shows_only_real_branches(tmp_path):
     repo = _init_repo(tmp_path)
     _git(repo, "checkout", "-q", "--detach")

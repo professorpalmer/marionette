@@ -182,7 +182,9 @@ def task_title(goal):
     """The first sentence of a task, at most 120 characters. The rest of a prompt stays out."""
     if not isinstance(goal, str):
         return ''
-    title = ' '.join((goal[:2000].strip().splitlines() or [''])[0].split())
+    # The first line. A line that goes on in lower case is one wrapped sentence.
+    head = re.sub(r'(?<![.!?])[ \t]*\r?\n[ \t]*(?=[a-z])', ' ', goal[:2000].strip())
+    title = ' '.join((head.splitlines() or [''])[0].split())
     title = re.sub(r'^\d+[.)]\s+(?=\S)', '', title)  # "1. Fix it": the number of a list.
     # "e.g. x" and "i.e. x" end no sentence.
     title = re.split(r'(?i)(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)\s', title, maxsplit=1)[0].rstrip('.')
