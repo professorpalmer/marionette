@@ -323,8 +323,16 @@ _WORKER_NOUN_END = (
     r"runs?|jobs?|ids?|cards?|panel|tab|code|config))"
 )
 
+# "never use 5 workers" is no order for 5 workers.
+_NEGATED_COUNT_RE = re.compile(
+    r"\b" + _REFUSAL_NEGATION + r"\s+" + _LAUNCH_VERB
+    + r"\s+(?:(?:up\s+to|about|more\s+than|over|exactly|just)\s+)?"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:\S+\s+){0,2}?(?:workers?|agents?|swarms?)\b",
+    re.IGNORECASE,
+)
 _DELEGATION_OPT_OUT_RE = re.compile(
     r"(?:"
+    r"\b" + _REFUSAL_NEGATION + r"\s+(?:(?:use|call|launch|start)\s+)?run_(?:swarm|parallel|implement|flow)\b|"
     r"\bno\s+(?:(?:additional|more|external|remote|parallel)\s+)?(?:workers?|swarms?|delegation)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+(?:delegate|swarm)\b|"
     r"\b" + _REFUSAL_NEGATION + r"\s+" + _LAUNCH_VERB + r"\s+"
@@ -890,7 +898,9 @@ def _delegation_signals(text: str) -> tuple:
     for clause in _INTENT_CLAUSE_SPLIT_RE.split(text):
         if _DELEGATION_OPT_OUT_RE.search(clause):
             refusal = True
-        elif not _EXPLICIT_SWARM_NEG_RE.search(clause) and (
+            continue
+        clause = _NEGATED_COUNT_RE.sub(" ", clause)
+        if not _EXPLICIT_SWARM_NEG_RE.search(clause) and (
             _SWARM_LAUNCH_RE.search(clause)
             or (
                 _EXPLICIT_SWARM_RE.search(clause)

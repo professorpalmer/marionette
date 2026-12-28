@@ -127,7 +127,7 @@ def list_workspaces(repo: str) -> list[dict]:
     except Exception:
         held_by_branch = {}
     rows = []
-    for line in out.splitlines():
+    for line in out.split("\n"):  # A branch name can hold U+2028, a line end for splitlines().
         if not line.strip():
             continue
         parts = line.split("\t")

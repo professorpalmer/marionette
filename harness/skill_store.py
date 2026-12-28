@@ -416,9 +416,13 @@ class SkillStore:
                         or prior.name != saved.name
                         or prior.description != saved.description
                     )
-                    if body_changed and prior.state == "active" and skill.state == "active":
-                        self.snapshot_version(prior)
-                        skill.version = max(int(getattr(prior, "version", 1) or 1), 1) + 1
+                    if prior.state == "active" and skill.state == "active":
+                        version = max(int(getattr(prior, "version", 1) or 1), 1)
+                        if body_changed:
+                            self.snapshot_version(prior)
+                            skill.version = version + 1
+                        else:
+                            skill.version = max(int(skill.version or 1), version)
                 except Exception:
                     pass
             p = self._path(skill.state, skill.slug)

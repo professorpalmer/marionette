@@ -392,7 +392,7 @@ def iter_provider_attempt_recovery(session, resp, attempt, timing):
     return PROVIDER_ATTEMPT_SETTLE
 
 
-_NOTHING_IS_WRONG_RE = re.compile(r"(?i)\b(?:nothing|not)\s+(?:(?:is|was|looks|seems|went)\s+)?wrong\b")
+_NOTHING_IS_WRONG_RE = re.compile(r"(?i)\b(?:nothing(?:['\u2019]s)?|not)\s+(?:(?:is|was|looks|seems|went)\s+)?wrong\b")
 # Whole words: a stopwatch and a stop-loss are no "stop". "That is correct" and "no changes
 # needed" correct nothing.
 _CORRECTION_RE = re.compile(
@@ -1181,13 +1181,14 @@ class SendLoopMixin:
     def _dispatch_reload_mcp(self) -> Iterator[Any]:
         """User hatch: reconnect MCP and drop the frozen tools[] snapshot."""
         from .conversation import ConvEvent
+        from .mcp_manager import _sanitize_lifecycle_error
 
         try:
             payload = self.reload_mcp_tools()
             text = "Reloaded MCP tools schema."
             servers = payload.get("servers") or {}
             if servers:
-                bits = ["%s=%s" % (name, servers[name]) for name in servers]
+                bits = ["%s=%s" % (name, _sanitize_lifecycle_error(str(servers[name]))) for name in servers]
                 text += " " + ", ".join(bits)
         except Exception as exc:
             inv = getattr(self, "_invalidate_tools_schema", None)
@@ -1196,7 +1197,7 @@ class SendLoopMixin:
                     inv()
                 except Exception:
                     pass
-            text = "Reloaded MCP tools schema (refresh failed: %s)." % exc
+            text = "Reloaded MCP tools schema (refresh failed: %s)." % _sanitize_lifecycle_error(str(exc))
         yield ConvEvent("message", {"role": "assistant", "text": text})
         yield ConvEvent("assistant_done", {"turns": 0, "swarms": 0, "stop_cause": "natural"})
 

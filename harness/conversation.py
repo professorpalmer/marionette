@@ -4920,7 +4920,7 @@ class ConversationalSession(
 
     def _run_swarm_background(
         self, job_id: str, objective: str, state_dir: Optional[str] = None,
-        target_repo: str = "",
+        target_repo: str = "", claimed_objective: str = "",
     ) -> None:
         try:
             # CORRECTNESS: Do NOT touch self._history here to maintain single-writer invariant.
@@ -4962,7 +4962,7 @@ class ConversationalSession(
             })
         finally:
             # Free the objective claimed at run_implement dispatch (external path).
-            self._release_objective(objective)
+            self._release_objective(claimed_objective or objective)
             # Ephemeral PM child state. The queued result already carries the
             # complete artifact snapshot from _await_and_apply_job, so late
             # drain / reload can reconcile without this directory.

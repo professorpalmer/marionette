@@ -67,10 +67,10 @@ def workspace_branches(open_repo: str, repo_arg: str) -> dict[str, Any]:
     if rc != 0:
         return {"ok": False, "error": err or "git branch failed"}
     branches = []
-    for line in out.splitlines():
-        if not line.strip():
+    for line in out.split("\n"):  # A branch name can hold U+2028, a line end for splitlines().
+        name, tab, head = line.rstrip("\r").partition("\t")
+        if not tab:
             continue
-        name, head = line.split("\t", 1)
         if not name or " " in name:
             continue  # A detached checkout: "(HEAD detached at 1a2b3c)".
         if head != "*" and name.startswith(("pmedit-", "pmworker-")):

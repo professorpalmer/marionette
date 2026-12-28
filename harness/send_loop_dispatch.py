@@ -12,6 +12,7 @@ Public orchestration stays on ``SendLoopMixin``; helpers take an explicit
 """
 
 import dataclasses
+import os
 import re
 import subprocess
 from typing import Any, Iterator, Optional
@@ -104,6 +105,14 @@ def _stamp_local_job_agentic_pin(session, job_id: str, pin) -> None:
             session._persist_local_jobs_locked()
     except Exception:
         return
+
+
+def _objective_claim(session, goal: str, target_repo: str) -> str:
+    """The text that stands for a running objective. One goal for two repos is two jobs."""
+    home = resolve_effective_repo(session.config.repo) if session.config.repo else ""
+    if not target_repo or os.path.realpath(resolve_effective_repo(target_repo)) == os.path.realpath(home):
+        return goal
+    return f"{goal} in {target_repo}"
 
 
 def _submit_local_worker(session, job_id: str, goal: str, requested_adapter: str, repo: str,
@@ -1634,7 +1643,8 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         yield ConvEvent('action_result', {'id': aid, 'error': fanout_msg})
         session._append_action_result(act, aid, f'(run_implement {aid} refused by fan-out guard: {fanout_msg})', is_native)
         return None
-    if not session._claim_objective(act.goal):
+    claim = _objective_claim(session, act.goal, _target_repo_override)
+    if not session._claim_objective(claim):
         dedup_msg = "An identical objective is already running in a background worker -- not dispatching a duplicate. Wait for the in-flight worker's patch instead of re-issuing the same edit; duplicate workers race the same files and cause PATCH-DID-NOT-APPLY."
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         yield ConvEvent('action_result', {'id': aid, 'status': 'skipped', 'message': dedup_msg})
@@ -1644,7 +1654,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
     dispatched = False
     agentic_pin, strict_adapter, pin_error = _strict_agentic_dispatch(act)
     if pin_error:
-        session._release_objective(act.goal)
+        session._release_objective(claim)
         yield ConvEvent('action_start', {
             'id': aid, 'kind': 'run_implement', 'goal': act.goal,
             'cwd': effective_repo,
@@ -1661,7 +1671,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
         adapter_remap_note = ''
     sealed_refusal = _sealed_adapter_refusal(session, act, agentic_pin)
     if sealed_refusal:
-        session._release_objective(act.goal)
+        session._release_objective(claim)
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         yield ConvEvent('action_result', {'id': aid, 'error': sealed_refusal})
         session._append_action_result(act, aid, f'(run_implement {aid} refused: {sealed_refusal})', is_native)
@@ -1711,7 +1721,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
             session._append_action_result(
                 act, aid, f'(run_implement {aid} refused: {refuse_msg})', is_native,
             )
-            session._release_objective(act.goal)
+            session._release_objective(claim)
             return None
         yield ConvEvent('action_start', {'id': aid, 'kind': 'run_implement', 'goal': act.goal, 'cwd': effective_repo})
         try:
@@ -1747,9 +1757,10 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                     act.goal,
                     None,
                     effective_repo,
+                    claim,
                 ):
                     cap_msg = session._swarm_submit_reject_message()
-                    session._release_objective(act.goal)
+                    session._release_objective(claim)
                     yield ConvEvent('action_result', {'id': aid, 'error': cap_msg})
                     session._append_action_result(act, aid, f'(run_implement {aid} deferred: {cap_msg})', is_native)
                     return None
@@ -1761,13 +1772,13 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 yield ConvEvent('assistant_done', {'turns': step + 1, 'swarms': swarms + 1, 'stop_cause': 'natural'})
                 return 'return'
             else:
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 output = ''.join(all_output_lines)[:5000]
                 yield ConvEvent('action_result', {'id': aid, 'error': f'Failed to detect job_id. CLI output:\n{output}'})
                 session._append_action_result(act, aid, f'(run_implement {aid} failed: no job_id detected. Output:\n{output})', is_native)
         except Exception as e:
             if claimed and (not dispatched):
-                session._release_objective(act.goal)
+                session._release_objective(claim)
             yield ConvEvent('action_result', {'id': aid, 'error': str(e)})
             session._append_action_result(act, aid, f'(run_implement {aid} failed: {e})', is_native)
         return None
@@ -1807,7 +1818,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 )
                 _stamp_local_job_agentic_pin(session, job_id, agentic_pin)
             except Exception as e:
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 err = f'tracker register failed: {e}'
                 yield ConvEvent('action_result', {'id': aid, 'error': err})
                 session._append_action_result(act, aid, f'(run_implement {aid} failed: {err})', is_native)
@@ -1823,9 +1834,10 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 agentic_pin,
                 strict_adapter,
                 _worker_effort(act, agentic_pin),
+                claim,
             ):
                 cap_msg = session._swarm_submit_reject_message()
-                session._release_objective(act.goal)
+                session._release_objective(claim)
                 yield ConvEvent('action_result', {'id': aid, 'status': 'deferred', 'message': cap_msg})
                 session._append_action_result(act, aid, f'(run_implement {aid} deferred: {cap_msg})', is_native)
                 return None
@@ -1847,7 +1859,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
             return 'return'
         except Exception as e:
             if claimed and (not dispatched):
-                session._release_objective(act.goal)
+                session._release_objective(claim)
             yield ConvEvent('action_result', {'id': aid, 'error': str(e)})
             session._append_action_result(act, aid, f'(run_implement {aid} failed: {e})', is_native)
         return None
@@ -2158,12 +2170,13 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                 except Exception:
                     _parallel_criteria = []
             for sub_goal in goals:
-                if not session._claim_objective(sub_goal):
+                asked_goal = sub_goal
+                claimed_goal = _objective_claim(session, sub_goal, _target_repo_override)
+                if not session._claim_objective(claimed_goal):
                     skipped_goals.append(sub_goal)
                     continue
                 # The worker text can grow below (narrowed scope, criteria).
                 # Every release must name the text that was claimed.
-                claimed_goal = sub_goal
                 # Analysis/review: skip adapter dispatch when a matching green
                 # prior job is still valid for this objective.
                 if _reuse_mod is not None and _mode in ('analysis', 'review'):
@@ -2365,7 +2378,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                             raise
                         if not submitted:
                             session._release_objective(claimed_goal)
-                            deferred_goals.append(claimed_goal)
+                            deferred_goals.append(asked_goal)
                             if session._last_swarm_submit_reason == "resource_pressure":
                                 break
                             continue
@@ -2465,7 +2478,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                             raise
                         if not submitted:
                             session._release_objective(claimed_goal)
-                            deferred_goals.append(claimed_goal)
+                            deferred_goals.append(asked_goal)
                             if session._last_swarm_submit_reason == "resource_pressure":
                                 break
                             continue
@@ -2535,7 +2548,7 @@ Yields the same ConvEvent stream. Generator return value is ``None``
                     raise
                 if not submitted:
                     session._release_objective(claimed_goal)
-                    deferred_goals.append(claimed_goal)
+                    deferred_goals.append(asked_goal)
                     if session._last_swarm_submit_reason == "resource_pressure":
                         break
                     continue
