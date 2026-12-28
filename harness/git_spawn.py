@@ -54,7 +54,7 @@ _GIT_EXTRA_ARGS = (
 # fixed: with diff.noprefix in the user config, git apply looks for src/a.py
 # at a.py (idea from OpenCode 870f71a94d, MIT).
 GIT_DIFF_CONTENT_ARGS = (
-    "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+    "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def git_spawn_env(base: Optional[Mapping[str, str]] = None) -> dict:

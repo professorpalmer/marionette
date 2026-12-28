@@ -3423,7 +3423,7 @@ def dispatch_readonly_action(
             pdf_target = act.path or act.url
             display_pdf = (
                 sanitize_url_for_display(str(pdf_target))
-                if pdf_target and str(pdf_target).startswith(("http://", "https://"))
+                if pdf_target and str(pdf_target).lower().startswith(("http://", "https://"))
                 else pdf_target
             )
             yield ConvEvent("action_result", {
@@ -3443,7 +3443,7 @@ def dispatch_readonly_action(
                 pdf_target = act.path or act.url
                 display_pdf = (
                     sanitize_url_for_display(str(pdf_target))
-                    if pdf_target and str(pdf_target).startswith(("http://", "https://"))
+                    if pdf_target and str(pdf_target).lower().startswith(("http://", "https://"))
                     else pdf_target
                 )
                 session._append_action_result(act, aid, f"(read_pdf '{display_pdf}' failed: {val})", is_native, ok=ok)

@@ -473,7 +473,7 @@ def web_fetch(url: str, timeout: int = 12) -> str:
 
 
 def read_pdf(path_or_url: str, workspace_repo: Optional[str] = None) -> str:
-    if path_or_url.startswith(("http://", "https://")):
+    if path_or_url.lower().startswith(("http://", "https://")):
         ok, reason, pinned_ip = is_safe_url_pinned(path_or_url)
         if not ok:
             return f"Refused to fetch PDF: unsafe URL ({reason})."

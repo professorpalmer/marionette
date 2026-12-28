@@ -84,11 +84,14 @@ def open_context(query: str, repo: str, state_dir: Optional[str] = None) -> str:
     Each way into a prompt uses this one. The index has every file, so its
     text names closed files and shows their source.
     """
-    from puppetmaster.codegraph import codegraph_context
+    from puppetmaster.codegraph import MAX_CONTEXT_CHARS, codegraph_context
 
     from .privacy_paths import closed_check, drop_closed_codegraph
 
     text = codegraph_context(task=query, cwd=repo) or ""
+    if len(text) >= MAX_CONTEXT_CHARS:
+        # The cut can go through a path, and half of a path matches no closed file.
+        text = text.rpartition("\n")[0]
     return drop_closed_codegraph(text, closed_check(repo, state_dir))
 
 

@@ -893,7 +893,9 @@ def _command_failure_hint(command: str, exit_code: int, output: str) -> str:
     try:
         from .command_hints import command_failure_hint
 
-        return command_failure_hint(command, int(exit_code), output) or ""
+        from .api.redaction import redact_key_shapes
+
+        return redact_key_shapes(command_failure_hint(command, int(exit_code), output) or "")
     except Exception:
         return ""
 
@@ -1229,7 +1231,7 @@ class ToolDispatchMixin:
     def _do_read_pdf(self, act: PilotAction) -> tuple[bool, str, str]:
         from .web_tools import read_pdf
         target = act.path or act.url
-        is_remote = target.startswith(("http://", "https://"))
+        is_remote = target.lower().startswith(("http://", "https://"))
         
         if not is_remote:
             if not self.config.repo:
@@ -1826,6 +1828,7 @@ class ToolDispatchMixin:
                 symbol=symbol or None,
                 state_dir=getattr(self, "state_dir", None),
                 repo=self.config.repo,
+                cancel_event=getattr(self, "_cancel", None),
             )
             return True, "success", text
         except Exception as e:

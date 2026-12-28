@@ -267,7 +267,8 @@ class SessionStore:
             try:
                 # The next save writes the whole file. A damaged one stays beside it as a copy.
                 keep_unreadable(self.path)
-                with open(self.path, encoding="utf-8-sig") as f:
+                # One wrong byte in a title must not hide each session.
+                with open(self.path, encoding="utf-8-sig", errors="replace") as f:
                     data = without_non_finite(json.load(f))
                 self._sessions = [
                     row for row in data.get("sessions") or []

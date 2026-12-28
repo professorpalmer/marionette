@@ -158,6 +158,14 @@ def _parse_evidence(raw: str) -> List[str]:
     return [str(v) for v in val if str(v).strip()]
 
 
+def _read_skill(path: Path) -> Skill:
+    """The skill in *path*. Its folder is its state when the file names an unknown one."""
+    skill = _parse(path.read_text(encoding="utf-8", errors="replace"))
+    if skill.state not in STATES:
+        skill.state = path.parent.name
+    return skill
+
+
 def _parse(text: str) -> Skill:
     meta: Dict[str, str] = {}
     body = text
@@ -383,12 +391,12 @@ class SkillStore:
             restored.state = current.state if current else restored.state
             existing = self._find(restored.slug)
             p = self._path(restored.state, restored.slug)
-            if existing and existing != p:
-                existing.unlink()
             tmp = p.with_suffix(".md.tmp")
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(restored.to_markdown())
             os.replace(tmp, p)
+            if existing and existing != p:
+                existing.unlink()
             return restored
 
     def save(self, skill: Skill) -> Path:
@@ -413,8 +421,6 @@ class SkillStore:
                 except Exception:
                     pass
             p = self._path(skill.state, skill.slug)
-            if existing and existing != p:
-                existing.unlink()
             # atomic: write temp in the same dir, then os.replace (no torn reads)
             tmp = p.with_suffix(".md.tmp")
             # open() rather than Path.write_text: newline= lands there in
@@ -422,11 +428,13 @@ class SkillStore:
             with open(tmp, "w", encoding="utf-8", newline="\n") as f:
                 f.write(skill.to_markdown())
             os.replace(tmp, p)
+            if existing and existing != p:  # Only after the new file is there.
+                existing.unlink()
             return p
 
     def get(self, slug: str) -> Optional[Skill]:
         p = self._find(slug)
-        return _parse(p.read_text(encoding="utf-8", errors="replace")) if p else None
+        return _read_skill(p) if p else None
 
     def list(self, state: Optional[str] = None) -> List[Skill]:
         out = []
@@ -436,7 +444,7 @@ class SkillStore:
             if not d.exists():
                 continue
             for f in sorted(d.glob("*.md")):
-                out.append(_parse(f.read_text(encoding="utf-8", errors="replace")))
+                out.append(_read_skill(f))
         return out
 
     def set_state(self, slug: str, state: str) -> Optional[Skill]:

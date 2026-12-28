@@ -620,7 +620,7 @@ def post_session_loop(body: dict, svc: SessionControlServices) -> tuple[int, Jso
             else:
                 try:
                     interval_seconds = float(interval)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     return 400, {
                         "ok": False,
                         "error": "interval_seconds must be a number",

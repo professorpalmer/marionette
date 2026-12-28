@@ -1021,6 +1021,8 @@ class ConversationalSession(
         self._loop_state = SessionLoop()
         self._steer_lock = threading.Lock()
         self._steer_pending = False
+        # The limit of Autopilot that ends the running step after its action.
+        self._auto_limit = ""
         self._steer_now_id = ""  # "Send now": the running step ends for this steer.
         # Set by drop_queued_steers / interrupt; flushed as ConvEvent("notice")
         # by the abandoned stream or the next inject/drain boundary check.
@@ -5168,6 +5170,7 @@ class ConversationalSession(
                     yield ev
         finally:
             self._auto_mode = False
+            self._auto_limit = ""
             # Drop the governing budget so the next interactive/supervised
             # command is never wrongly threaded onto a stale tree ceiling.
             self._auto_budget = None
@@ -5256,7 +5259,15 @@ class ConversationalSession(
             turn_images = pending_images
             pending_images = None
             receipt_args = {"input_id": input_id, "handoff_token": handoff_token} if cycle == 1 and input_id else {}
+            self._auto_limit = ""
             for ev in self.send(loop_msg, images=turn_images, **receipt_args):
+                if self._auto_limit:
+                    # The result is saved now, and the run ends with auto_halt.
+                    if ev.kind in ("action_start", "action_result", "step_meter", "message"):
+                        break
+                    if ev.kind not in ("interrupted", "assistant_done"):
+                        yield ev
+                    continue
                 # meter the governor off the stream
                 if ev.kind == "message":
                     _msg = (ev.data.get("text") or "").strip()
@@ -5292,6 +5303,9 @@ class ConversationalSession(
                 # between cycles and burns the whole inner budget first.
                 if self._cancel.is_set():
                     tripped = "cancelled"
+                    if ev.kind == "action_result":
+                        self._auto_limit = tripped
+                        continue
                     break
                 # Feed token delta to the governor mid-stream so a token ceiling
                 # trips inside a single send() call (not just between cycles).
@@ -5305,8 +5319,14 @@ class ConversationalSession(
                     budget.add_tokens(_mid_delta)
                     tokens_at_cycle_start = self._tokens_used
                 tripped = budget.check()
-                if tripped:
+                if tripped and ev.kind == "action_result":
+                    # The history gets the result after this event. The step
+                    # ends by itself then, so the result is not lost.
+                    self._auto_limit = tripped
+                elif tripped:
                     break
+            tripped = self._auto_limit or tripped
+            self._auto_limit = ""
             if tripped:
                 yield from self._auto_halt_close(objective, budget, tripped)
                 return

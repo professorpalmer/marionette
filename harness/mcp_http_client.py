@@ -161,6 +161,26 @@ def _sse_rpc_message(raw: str) -> Optional[dict]:
     return None
 
 
+def _read_to_reply(r: Any, request_id: int) -> bytes:
+    """The events up to the reply to *request_id*. A server can keep the stream open after it."""
+    lines: List[bytes] = []
+    event: List[bytes] = []
+    size = 0
+    while size <= MCP_MAX_RESPONSE_BYTES:
+        line = r.readline(MCP_MAX_RESPONSE_BYTES + 1 - size)
+        if not line:
+            break
+        size += len(line)
+        lines.append(line)
+        event.append(line)
+        if not line.strip(b"\r\n"):
+            reply = _sse_rpc_message(b"".join(event).decode("utf-8", "replace"))
+            if reply is not None and reply.get("id") == request_id:
+                break
+            event = []
+    return b"".join(lines)
+
+
 def mcp_allow_private_urls() -> bool:
     """Whether HTTP MCP may target loopback/LAN (Docker, local gateways).
 
@@ -382,7 +402,11 @@ class HttpMcpClient:
                 if sid:
                     self._session_id = sid
                 # Cap body size so a malicious MCP server cannot OOM the harness.
-                raw_bytes = r.read(MCP_MAX_RESPONSE_BYTES + 1)
+                ctype = r.headers.get("Content-Type", "")
+                # Media types are case-insensitive.
+                events = "text/event-stream" in ctype.lower()
+                raw_bytes = (_read_to_reply(r, payload["id"]) if events and "id" in payload
+                             else r.read(MCP_MAX_RESPONSE_BYTES + 1))
                 if len(raw_bytes) > MCP_MAX_RESPONSE_BYTES:
                     raise reply_lost(method, McpError(
                         f"MCP server '{self.name}': response exceeded "
@@ -392,7 +416,6 @@ class HttpMcpClient:
                     raw = raw_bytes.decode()
                 except UnicodeDecodeError:
                     raise reply_lost(method, McpError(f"MCP server '{self.name}': non-UTF-8 response"))
-                ctype = r.headers.get("Content-Type", "")
         except McpError:
             raise
         except RequestAborted as exc:
@@ -450,8 +473,7 @@ class HttpMcpClient:
             ) from None
         if not raw.strip():
             return None  # notification -> empty 202
-        # Media types are case-insensitive.
-        if "text/event-stream" in ctype.lower():
+        if events:
             # Streamable HTTP sends server notifications as SSE frames before
             # the response frame. This is the only place we see them.
             for obj in _sse_json_objects(raw):

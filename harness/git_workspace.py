@@ -84,7 +84,7 @@ def workspace_diff(
     repo = resolve_open_repo(open_repo, repo_arg)
     if not repo:
         return {"ok": False, "error": "No open workspace"}
-    args = ["diff", *GIT_DIFF_CONTENT_ARGS, "--no-color"]
+    args = ["diff", *GIT_DIFF_CONTENT_ARGS]
     if staged:
         args.insert(1, "--cached")
     if file:

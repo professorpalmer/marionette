@@ -2,16 +2,17 @@ from __future__ import annotations
 
 """Cooperative per-tool deadline.
 
-A tool may declare ``timeoutMs``. This wrapper arms ``session._cancel`` for
-that budget, restores cancellation only while it still owns the generation,
-and only *this* wrapper's expiry
-becomes structured ``TOOL_TIMEOUT``. Inner command/ipython/worker timeouts
-are not remapped — those kinds declare no budget here.
+A tool may declare ``timeoutMs``. This wrapper gives the call a request scope of
+its own and closes it at the limit. The Stop flag of the turn stays as it is.
+Only *this* wrapper's expiry becomes structured ``TOOL_TIMEOUT``. Inner
+command/ipython/worker timeouts are not remapped: those kinds declare no budget here.
 """
 
 import os
 import threading
 from typing import Any, Callable, Optional, Tuple
+
+from pmharness.drivers.abort import RequestAbort, RequestAborted, attach, request_scope
 
 TOOL_TIMEOUT = "TOOL_TIMEOUT"
 
@@ -74,73 +75,50 @@ def run_with_tool_deadline(
     fn: Callable[[], Any],
     timeout_ms: Optional[int] = None,
 ) -> Tuple[Any, Optional[int]]:
-    """Run ``fn`` under a scoped cancel.
+    """Run ``fn`` with a time limit of its own.
 
     Returns ``(result, None)`` on a normal finish (including inner timeout or
-    user Stop). Returns ``(result, timeout_ms)`` only when *this* timer fired.
-    Never remaps an inner status. Cancellation is cooperative: this waits for
-    ``fn`` to return, even after expiry, and cannot undo its side effects.
-    Restores cancellation only in the captured generation and absent user Stop.
+    user Stop). Returns ``(result, timeout_ms)`` only when *this* limit ended.
+    The limit closes the requests that ``fn`` waits for, and no others: reads
+    of one step run at the same time. Work that is no request ends by itself,
+    so this waits for ``fn`` to return.
     """
     if timeout_ms is None:
         timeout_ms = declared_timeout_ms(kind)
     if not timeout_ms:
         return fn(), None
 
-    lock = getattr(session, "_busy_meta", None)
-    if lock is None:
-        lock = threading.Lock()
-    with lock:
-        cancel = getattr(session, "_cancel", None)
-        generation = getattr(session, "_busy_gen", None)
-    if cancel is None or not hasattr(cancel, "is_set"):
+    call = RequestAbort()
+    try:
+        leave_turn = attach(call.abort)  # A Stop of the turn ends the call too.
+    except RequestAborted:
         return fn(), None
-
-    owned = False
-    active = True
+    lock = threading.Lock()
+    state = {"over": False, "expired": False}
 
     def _expire() -> None:
-        nonlocal owned
         with lock:
-            if (
-                not active
-                or getattr(session, "_busy_gen", None) != generation
-                or getattr(session, "_cancel", None) is not cancel
-            ):
+            if state["over"] or call.aborted:
                 return
-            try:
-                if cancel.is_set():
-                    return
-                cancel.set()
-                owned = True
-            except Exception:
-                pass
+            state["expired"] = True
+        call.abort()
 
     timer = threading.Timer(float(timeout_ms) / 1000.0, _expire)
     timer.daemon = True
     timer.start()
+    result = None
     try:
-        result = fn()
+        with request_scope(call):
+            result = fn()
+    except Exception:
+        if not state["expired"]:
+            raise
     finally:
-        try:
-            timer.cancel()
-        except Exception:
-            pass
         with lock:
-            active = False
-            if (
-                owned
-                and getattr(session, "_busy_gen", None) == generation
-                and getattr(session, "_cancel", None) is cancel
-                and not getattr(session, "_interrupt_requested", False)
-            ):
-                try:
-                    cancel.clear()
-                except Exception:
-                    pass
-    if owned:
-        return result, int(timeout_ms)
-    return result, None
+            state["over"] = True
+        timer.cancel()
+        leave_turn()
+    return result, int(timeout_ms) if state["expired"] else None
 
 
 def invoke_do(session: Any, act: Any, fn: Callable[[], Any]) -> Any:

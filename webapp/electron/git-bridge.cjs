@@ -38,7 +38,7 @@ const GIT_EXTRA_ARGS = [
 // Content diffs ignore a configured external diff and textconv drivers: both
 // run programs named in repo config. The prefixes are fixed, whatever
 // diff.noprefix says (see harness/git_spawn.py).
-const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+const GIT_DIFF_CONTENT_ARGS = ["--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"];
 
 function git(repo, args) {
   return new Promise((resolve) => {
@@ -85,7 +85,7 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:diff", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const args = ["diff", ...GIT_DIFF_CONTENT_ARGS, "--no-color"];
+    const args = ["diff", ...GIT_DIFF_CONTENT_ARGS];
     if (file) args.push("--", file);
     return git(repo, args);
   });
@@ -138,7 +138,7 @@ function registerGitBridge(ipcMain, opts = {}) {
   ipcMain.handle("git:diffStaged", async (_e, repo, file) => {
     const denied = guardRepo(repo);
     if (denied) return { ok: false, error: denied };
-    const args = ["diff", "--cached", ...GIT_DIFF_CONTENT_ARGS, "--no-color"];
+    const args = ["diff", "--cached", ...GIT_DIFF_CONTENT_ARGS];
     if (file) args.push("--", file);
     return git(repo, args);
   });

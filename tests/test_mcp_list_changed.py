@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """MCP notifications/tools/list_changed: refresh once at the next step."""
 
+import io
 import json
 import sys
 import textwrap
@@ -131,19 +132,10 @@ def test_http_sse_notification_bumps_revision():
         'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n'
     )
 
-    class _Resp:
+    class _Resp(io.BytesIO):
         headers = {"Content-Type": "text/event-stream"}
 
-        def read(self, n):
-            return raw.encode()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    client._opener = type("O", (), {"open": lambda self, req, timeout: _Resp()})()
+    client._opener = type("O", (), {"open": lambda self, req, timeout: _Resp(raw.encode())})()
     msg = client._post({"jsonrpc": "2.0", "id": 1, "method": "tools/call"}, 1.0)
     assert msg == {"jsonrpc": "2.0", "id": 1, "result": {}}
     assert client.tools_revision.value == 1

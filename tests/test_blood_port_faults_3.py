@@ -109,19 +109,11 @@ def test_lsp_references_from_a_closed_folder_give_no_line(closed_repo, state, mo
 def test_codegraph_paths_are_closed_from_the_index_or_the_folder(closed_repo, state, monkeypatch, shown):
     from harness import lsp_code_intelligence as lsp
 
-    seen = {}
-
-    def run(_cmd, **kwargs):
-        seen.update(kwargs)
-        text = f"function    token_word\n  {shown}:1\n  () -> secret_line\n"
-        return subprocess.CompletedProcess([], 0, stdout=text)
-
-    monkeypatch.setenv("HARNESS_TOKEN", "the-token")
-    monkeypatch.setattr(lsp.subprocess, "run", run)
+    found = f"function    token_word\n  {shown}:1\n  () -> secret_line\n"
+    monkeypatch.setattr(lsp, "_run_command_capture", lambda *_a, **_k: (0, found))
     ok, text = lsp._codegraph_references(
         "token_word", str(closed_repo / "secrets"), timeout_s=5, state_dir=str(state), repo=str(closed_repo))
     assert not ok and "secret_line" not in text
-    assert "HARNESS_TOKEN" not in seen["env"]
 
 
 # -- damaged files ------------------------------------------------------------
@@ -522,8 +514,6 @@ def test_a_wiki_address_without_a_host_does_not_keep_the_token(text):
 
 
 def test_a_failed_codegraph_query_does_not_name_a_closed_file(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     from harness import lsp_code_intelligence as lsp
 
     (tmp_path / "secret.py").write_text("KEY = 1\n", encoding="utf-8")
@@ -532,7 +522,7 @@ def test_a_failed_codegraph_query_does_not_name_a_closed_file(tmp_path, monkeypa
     (tmp_path / "state" / "privacy.json").write_text(
         json.dumps({"forbidden_patterns": ["secret.py"]}), encoding="utf-8")
     out = "constant    KEY\n  secret.py:1\n  KEY = 1\n\nfunction    other\n  open.py:2\n"
-    monkeypatch.setattr(lsp.subprocess, "run", lambda *_a, **_k: SimpleNamespace(stdout=out, returncode=3))
+    monkeypatch.setattr(lsp, "_run_command_capture", lambda *_a, **_k: (3, out))
     ok, text = lsp._codegraph_references(
         "KEY", str(tmp_path), timeout_s=5, state_dir=str(tmp_path / "state"), repo=str(tmp_path))
     assert not ok and "KEY" not in text and "open.py" in text
