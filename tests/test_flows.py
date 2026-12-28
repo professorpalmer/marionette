@@ -296,6 +296,14 @@ def test_active_flow_cap(tmp_path, routing, calls, monkeypatch):
     _launch(session)
 
 
+def test_flows_have_no_limit_unless_the_user_sets_one(tmp_path, routing, calls, monkeypatch):
+    monkeypatch.delenv("HARNESS_MAX_ACTIVE_FLOWS", raising=False)
+    session = _Session(tmp_path)
+    for n in range(40):
+        session._flow_runs[f"flow_0000000000{n:02d}"] = {"status": "running"}
+    _launch(session)
+
+
 def test_control_maps_to_flow_actions(tmp_path, calls):
     session = _Session(tmp_path)
     with pytest.raises(flows.FlowCallError, match="not a flow run"):

@@ -25,7 +25,7 @@ TERMINAL_STATUSES = ("done", "failed", "stuck", "stopped")
 PAUSED_STATUSES = ("waiting", "interrupted")
 WAKE_STATUSES = TERMINAL_STATUSES + PAUSED_STATUSES
 CONTROLS = ("answer", "resume", "restart", "cut", "stop")
-DEFAULT_MAX_ACTIVE_FLOWS = 3
+DEFAULT_MAX_ACTIVE_FLOWS = 0
 # run_parallel's cap; a map nested in an item graph runs its items one at a time.
 MAX_MAP_CONCURRENCY = 8
 DEFAULT_RESTART_STEPS = 20
@@ -89,8 +89,9 @@ def claim_pilot_write(repo: Optional[str], path: str) -> None:
 
 
 def max_active_flows() -> int:
+    """0, the default, is no limit."""
     try:
-        return max(1, int(os.environ.get("HARNESS_MAX_ACTIVE_FLOWS", DEFAULT_MAX_ACTIVE_FLOWS)))
+        return max(0, int(os.environ.get("HARNESS_MAX_ACTIVE_FLOWS", DEFAULT_MAX_ACTIVE_FLOWS)))
     except (TypeError, ValueError):
         return DEFAULT_MAX_ACTIVE_FLOWS
 
@@ -416,7 +417,7 @@ def launch(
         raise FlowCallError(sealed_workers.FLOW_REFUSED)
     runs = _runs(session)
     cap = max_active_flows()
-    if len(active_flow_ids(session)) >= cap:
+    if 0 < cap <= len(active_flow_ids(session)):
         raise FlowCallError(
             f"this session already has {cap} active flows; wait for one to finish "
             "or stop one with flow_control"

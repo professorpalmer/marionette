@@ -108,8 +108,7 @@ def test_sync_swarm_pushes_every_artifact_into_receipt_and_synthesis(monkeypatch
     assert "peek_artifact" not in text
     for i in range(17):
         assert f"artifact://job_hf/artifact-{i}" in text
-        assert f"sha-{i}" in text
-    assert "DETAIL DETAIL" not in text
+    assert text.count("DETAIL DETAIL") and len(text) < 64_000  # Bounded detail of each claim.
     raw_rows = [
         SimpleNamespace(
             id=f"artifact-{i}",

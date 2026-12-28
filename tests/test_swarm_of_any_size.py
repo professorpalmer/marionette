@@ -1,0 +1,112 @@
+"""A swarm has as many workers as the pilot asks for, and it can research with no project open."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from harness.pilot import parse_pilot_turn
+from harness.pilot_guards import swarm_objective
+from harness.send_loop_dispatch import _render_swarm_delivery_manifest
+from pmharness import bridge
+from pmharness.intent import DriverIntent
+
+sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+import fake_openai_model  # noqa: E402
+
+from test_bridge_agentic_swarm_routing import _CapturingWorkerSpec, _capture_agentic_swarm  # noqa: E402
+from test_sealed_canary import Backend  # noqa: E402
+
+
+def _swarm(**args):
+    return parse_pilot_turn(json.dumps({"say": "", "actions": [{"kind": "run_swarm", **args}]})).actions[0]
+
+
+def test_the_pilot_can_ask_for_one_worker_for_each_task():
+    act = _swarm(tasks=[f"part {n}" for n in range(200)], web=True)
+    assert len(act.tasks) == 200 and act.web is True
+    assert act.goal == "200 tasks, the first: part 0"
+    assert _swarm(goal="g").tasks == [] and _swarm(goal="g").web is False
+    assert _swarm(goal="g", tasks='["a", "b"]').tasks == ["a", "b"]
+
+
+def test_another_task_list_is_another_swarm():
+    first, same, other = (_swarm(goal="g", tasks=t) for t in (["a", "b"], ["b", "a"], ["a", "c"]))
+    assert swarm_objective(first) == swarm_objective(same) != swarm_objective(other)
+    assert swarm_objective(_swarm(goal="g", web=True)) != swarm_objective(_swarm(goal="g")) == "g"
+
+
+@pytest.mark.parametrize("web", [False, True])
+def test_each_task_has_its_own_worker_and_brief(monkeypatch, tmp_path, web):
+    tasks = [f"look at part {n}" for n in range(1, 51)]
+    _capture_agentic_swarm(monkeypatch, tmp_path, DriverIntent(
+        action="run_swarm", goal="Compare the parts", tasks=tasks, web=web))
+    specs = _CapturingWorkerSpec._last_captured
+    assert len({s.role for s in specs}) == 50
+    for n, (spec, task) in enumerate(zip(specs, tasks), 1):
+        assert "Compare the parts" in spec.instruction and f"YOUR TASK, {n} of 50" in spec.instruction
+        assert sum(f"{t}\n" in spec.instruction for t in tasks) == 1 and f"{task}\n" in spec.instruction
+        assert spec.payload["allow_web"] is web
+        assert ("web_search(query)" in spec.instruction) is web
+
+
+def test_fifty_research_workers_with_no_project_all_report(tmp_path):
+    """Real backend, real Puppetmaster workers, a local stand-in for the model."""
+    for sub in ("home", "proj", "tmp"):
+        (tmp_path / sub).mkdir()
+    server = fake_openai_model.serve(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def task(n):
+        finding = {"type": "finding", "claim": f"CNRYclaim-{n:02d}-end of part {n}", "evidence": [f"https://example.org/{n}"]}
+        return f"CNRY part {n}\nTOOL submit_findings " + json.dumps({"artifacts": [finding]})
+
+    backend = Backend(tmp_path, server.server_address[1], window="200000")
+    try:
+        sid = json.loads(backend.post("/api/sessions/create", {}))["id"]
+        out = backend.chat("TOOL run_swarm " + json.dumps(
+            {"goal": "CNRY research", "tasks": [task(n) for n in range(50)], "web": True}))
+        history = json.loads((backend.state / "transcripts" / f"{sid}.json").read_text())["history"]
+    finally:
+        backend.stop()
+        server.shutdown()
+    # The pilot gets the finding of each worker, not a part of them.
+    result = next((str(m["content"]) for m in history if m["role"] == "tool"), out[-3000:])
+    assert "evidence: https://example.org/7\n" in result
+    assert "THIN SWARM" not in result and "DEGRADED" not in result
+    assert "Workers with no finding" not in result
+    assert [n for n in range(50) if f"CNRYclaim-{n:02d}-end" not in result] == [], result[:3000]
+
+
+def _row(task, kind, headline, **more):
+    return {"id": f"{task}-{kind}", "type": kind, "task_id": task, "headline": headline,
+            "execution_ref": {"job_id": "job"}, **more}
+
+
+def test_the_result_names_claims_sources_and_silent_workers_first():
+    rows = [_row(f"t{n}", "routing", "", role=f"task-{n}") for n in range(1, 4)]
+    rows += [_row(f"t{n}", "verification", "a long brief " * 30) for n in (1, 2)]
+    rows += [
+        _row("t3", "verification", "worker failed", failure="rate_limited", detail="HTTP 429 from the provider"),
+        _row("t2", "finding", "B is slower", body="B is slower than A by 12 percent.",
+             evidence=["https://b.example", "https://b2.example"]),
+        _row("t1", "finding", "A is fast", evidence=["https://a.example"]),
+        _row("t1", "gist", "A is fast"),
+    ]
+    text = _render_swarm_delivery_manifest("job", rows, {"pm_artifacts": 9, "available_to_inspect": 9})
+    order = ["1 gist, 3 routing, 2 verification", "Workers with no finding: task-3", "A is fast (", "evidence: https://a.example",
+             "task-1 artifact://job/t1-finding", "B is slower (", "evidence: https://b.example; https://b2.example",
+             "B is slower than A by 12 percent.", "worker failed",
+             "rate_limited: HTTP 429 from the provider"]
+    places = [text.find(part) for part in order]
+    assert -1 not in places and places == sorted(places), text
+    assert "a long brief" not in text
+
+
+def test_the_details_of_many_findings_share_the_room():
+    rows = [_row(f"t{n}", "finding", f"claim {n}", body=f"claim {n} " + "detail " * 400) for n in range(300)]
+    text = _render_swarm_delivery_manifest("job", rows, {})
+    assert all(f"claim {n} (" in text for n in range(300)) and len(text) < 64_000

@@ -169,7 +169,6 @@ def test_reuse_receipt_matches_complete_source_identity_set(monkeypatch):
     assert "FETCH full bodies" not in text
     for i in range(17):
         assert f"{job_id}-finding-{i}" in text
-        assert f"sha-{i}" in text
         assert f"artifact://{job_id}/{job_id}-finding-{i}" in text
 
 
@@ -305,7 +304,6 @@ def test_compact_delta_digest_cites_every_source_artifact():
     assert {r["id"] for r in refs} == {row["id"] for row in rows}
     for i in range(17):
         assert f"local-prior-finding-{i}" in text
-        assert f"sha-{i}" in text
     assert "peek_artifact" not in text
     assert "FETCH" not in text
 

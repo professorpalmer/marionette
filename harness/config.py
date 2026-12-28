@@ -69,10 +69,10 @@ class HarnessConfig:
     # Native browser / computer-use tools (raw CDP over local Chrome). Enabled
     # by default; set HARNESS_BROWSER_ENABLED=0 to hide the browser_* tools.
     browser_enabled: bool = True
-    # Swarm ThreadPoolExecutor worker count. Env HARNESS_MAX_WORKERS and
-    # ~/.harness.json "max_workers" override; default 4 matches historical
-    # getattr(config, "max_workers", 4) behavior in ConversationalSession.
-    max_workers: int = 4
+    # Background workers of one session that run at once. 0: no limit, because the
+    # pilot sizes a swarm to the work. Env HARNESS_MAX_WORKERS and ~/.harness.json
+    # "max_workers" set a limit.
+    max_workers: int = 0
     # Optional resource-pressure admission (defaults off — see resource_pressure.py).
     resource_pressure_enabled: bool = False
     resource_pressure_rss_advisory_mb: int | None = None
@@ -194,11 +194,11 @@ class HarnessConfig:
         def _bool(env_key: str, file_key: str, default: str = "") -> bool:
             return parse_truthy(pick(env_key, file_key, default))
 
-        max_workers_raw = pick("HARNESS_MAX_WORKERS", "max_workers", 4)
+        max_workers_raw = pick("HARNESS_MAX_WORKERS", "max_workers", 0)
         try:
-            max_workers_val = max(1, int(max_workers_raw))
+            max_workers_val = max(0, int(max_workers_raw))
         except (TypeError, ValueError):
-            max_workers_val = 4
+            max_workers_val = 0
 
         try:
             budget_val = max(1, int(pick("HARNESS_BUDGET", "budget", 3)))

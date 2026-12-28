@@ -38,7 +38,8 @@ def _free_port() -> int:
 
 
 class Backend:
-    def __init__(self, root: Path, model_port: int, master: bytes = b"", seal_line: bool = False):
+    def __init__(self, root: Path, model_port: int, master: bytes = b"", seal_line: bool = False,
+                 window: str = "8000"):
         self.root = root
         self.port = _free_port()
         home = root / "home"
@@ -50,7 +51,7 @@ class Backend:
             HARNESS_REPO=str(root / "proj"), HARNESS_DRIVER="zai:glm-4.7-flash", ZAI_API_KEY="fake-key",
             ZAI_BASE_URL=f"http://127.0.0.1:{model_port}", PYTHONUNBUFFERED="1",
             TMPDIR=str(root / "tmp"), TEMP=str(root / "tmp"), TMP=str(root / "tmp"),
-            HARNESS_MAX_CONTEXT_TOKENS="8000",
+            HARNESS_MAX_CONTEXT_TOKENS=window,
         )
         if seal_line:
             env["HARNESS_SEAL_STDIN"] = "1"

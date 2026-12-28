@@ -1256,6 +1256,8 @@ def normalize_action_args(kind: str, act: Any) -> str:
         payload["goal"] = normalize_objective_key(getattr(act, "goal", "") or "")
         roles = getattr(act, "roles", None) or []
         payload["roles"] = sorted(roles) if isinstance(roles, list) else []
+        if kind == "run_swarm" and (getattr(act, "tasks", None) or getattr(act, "web", False)):
+            payload["objective"] = swarm_objective(act)
         payload["repo"] = _norm_path(getattr(act, "repo", "") or "")
         payload["model"] = _swarm_model_key(act)
         if getattr(act, "worker_mode", ""):  # After a failure, the other mode is another try.
@@ -2598,6 +2600,13 @@ def check_iteration_budget(state: TurnGuardState, kind: str, act: Any) -> GuardV
     )
 
 
+def swarm_objective(act: Any) -> str:
+    """The goal of a run_swarm with its tasks: other tasks are another swarm."""
+    tasks = getattr(act, "tasks", None) or []
+    kind = "research" if getattr(act, "web", False) else ""
+    return "\n".join([kind, getattr(act, "goal", "") or "", *sorted(str(t) for t in tasks)]).strip()
+
+
 def plumbing_swarm_fingerprint(goal: str, model: str = "") -> tuple[str, str]:
     """Fingerprint for plumbing-only swarm thrash soft-refuse."""
     return (normalize_objective_key(goal or ""), _norm_whitespace(model or "").lower())
@@ -2644,9 +2653,8 @@ def check_plumbing_swarm_thrash(
     """
     if kind != "run_swarm":
         return GuardVerdict(False)
-    goal = getattr(act, "goal", "") or ""
     model = _swarm_model_key(act)
-    key = plumbing_swarm_fingerprint(goal, model)
+    key = plumbing_swarm_fingerprint(swarm_objective(act), model)
     if not key[0] or key not in state.plumbing_degraded_swarms:
         return GuardVerdict(False)
     return GuardVerdict(

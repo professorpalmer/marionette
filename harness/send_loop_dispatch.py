@@ -319,6 +319,38 @@ def _swarm_artifact_delivery(
     }
 
 
+_RESULT_TYPES = ("finding", "risk", "decision")
+# A routing choice, a passed check of a run, and the short copy of a finding.
+_BOOKKEEPING_TYPES = ("routing", "verification", "gist")
+_MANIFEST_CHARS = 60_000
+_MANIFEST_DETAIL_CHARS = 1_200
+
+
+def _row_kind(row: dict) -> str:
+    return str(row.get("type") or "unknown").strip().lower()
+
+
+def _row_failed(row: dict) -> bool:
+    return _row_kind(row) == "verification" and bool(
+        row.get("failure") or str(row.get("result") or "").strip().lower() in ("failed", "blocked", "error")
+    )
+
+
+def _manifest_row(row: dict, job_id: str, workers: dict) -> str:
+    """The claim, its sources, the worker, and the address of the full record."""
+    parts = [digest_line(row, job_id)]
+    evidence = row.get("evidence")
+    sources = [str(entry)[:200] for entry in evidence[:4]] if isinstance(evidence, (list, tuple)) else []
+    if any(source not in parts[0] for source in sources):
+        parts.append(f"evidence: {'; '.join(sources)}")
+    notes = [workers.get(str(row.get("task_id")), "")]
+    if str(row.get("id") or "").strip():
+        notes.append(f"artifact://{job_id}/{str(row['id']).strip()}")
+    if any(notes):
+        parts.append(" ".join(note for note in notes if note))
+    return "\n    ".join(parts)
+
+
 def _render_swarm_delivery_manifest(
     job_id: str,
     rows: list[dict],
@@ -353,18 +385,34 @@ def _render_swarm_delivery_manifest(
             lines.append(
                 f"  - missing {row.get('id') or 'unknown'} task={row.get('task_id') or 'unknown'}"
             )
-    for row in rows:
-        artifact_id = str(row.get("id") or "").strip()
-        lines.append(digest_line(row, job_id))
-        if not artifact_id:
-            continue
-        lines.append(
-            "    "
-            f"id={artifact_id} "
-            f"task={row.get('task_id') or 'unknown'} "
-            f"sha256={row.get('sha256') or 'unknown'} "
-            f"artifact://{job_id}/{artifact_id}"
-        )
+    shown, counted = [], {}
+    for row in rows or []:
+        kind = _row_kind(row)
+        if kind in _BOOKKEEPING_TYPES and not _row_failed(row):
+            counted[kind] = counted.get(kind, 0) + 1
+        else:
+            shown.append(row)
+    if counted:
+        lines.append("- Records with no result of their own: "
+                     + ", ".join(f"{count} {kind}" for kind, count in sorted(counted.items())))
+    workers = {str(row.get("task_id")): str(row["role"]) for row in rows or [] if row.get("task_id") and row.get("role")}
+    reported = {str(row.get("task_id")) for row in shown if _row_kind(row) in _RESULT_TYPES}
+    silent = sorted(role for task, role in workers.items() if task not in reported)
+    if silent and reported:
+        lines.append("- Workers with no finding: " + ", ".join(silent))
+    shown.sort(key=lambda row: (_row_kind(row) not in _RESULT_TYPES, workers.get(str(row.get("task_id")), "")))
+    heads = [_manifest_row(row, job_id, workers) for row in shown]
+    # The detail of a row takes an equal part of the room that the rows leave.
+    room = (_MANIFEST_CHARS - sum(map(len, heads))) // max(1, len(heads))
+    for row, head in zip(shown, heads):
+        lines.append(head)
+        headline = " ".join(str(row.get("headline") or "").split())
+        # The body of a failed run is its brief, so the reason stands there.
+        text = f"{row.get('failure') or 'failed'}: {row.get('detail') or ''}" if _row_failed(row) else row.get("body")
+        body = " ".join(str(text or "").split())
+        if room >= 80 and (_row_failed(row) or len(body) > len(headline)):
+            detail = body[:min(room, _MANIFEST_DETAIL_CHARS)]
+            lines.append(f"    {detail}{'...' if len(detail) < len(body) else ''}")
     return "\n".join(lines)
 
 
@@ -496,7 +544,7 @@ _MEMORY_SECRET_RE = re.compile(
 
 _PATH_REF_RE = re.compile(
     r"[\w./\\-]+\.(py|ts|tsx|js|jsx|cjs|mjs|json|md|toml|yml|yaml|css|html|rs|go|java|c|h|cpp|sh|ps1|bat)\b"
-    r"|line\s+\d+|:\d+\b",
+    r"|line\s+\d+|:\d+\b|https?://\S+",
     re.IGNORECASE,
 )
 
@@ -589,7 +637,22 @@ def _intent_worker_kwargs(act) -> dict:
     effort = _worker_effort(act)
     if effort:
         out["reasoning_effort"] = effort
+    if getattr(act, "tasks", None):
+        out["tasks"] = list(act.tasks)
+    if getattr(act, "web", False):
+        out["web"] = True
     return out
+
+
+def _research_folder(session) -> str:
+    """An empty folder for workers that need the internet and no project."""
+    import os
+
+    from .config import default_state_dir
+
+    path = os.path.join(getattr(session, "state_dir", "") or str(default_state_dir()), "research")
+    os.makedirs(path, exist_ok=True)
+    return path
 
 
 def _no_tool_calls_degrade_note(arts) -> str:
@@ -647,6 +710,10 @@ def _is_substantive_artifact(a: dict) -> bool:
         except Exception:
             text = str(a.get('body') or a.get('headline') or '').strip()
         if len(text) >= 200:
+            return True
+        if len(text) >= 20 and any(
+            str(entry).startswith(("https://", "http://")) for entry in a.get('evidence') or ()
+        ):
             return True
         return len(text) >= 40 and bool(_PATH_REF_RE.search(text))
     except Exception:
@@ -763,6 +830,8 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
             _acceptance_criteria = _acceptance_criteria or []
             _prior_findings = []
     _sync_local_id = local_swarm_id(aid)
+    _web = bool(getattr(act, 'web', False))
+    _tasks = list(getattr(act, 'tasks', None) or [])
     # An explicit subject repo audits a DIFFERENT checkout read-only. It fails
     # closed on a non-git/missing path (same contract as run_implement) and
     # never becomes the pilot's own write surface — session.config.repo, and
@@ -776,6 +845,9 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
             session._append_action_result(act, aid, f'(swarm {aid} failed: {error_msg})', is_native)
             return None
         _swarm_repo = resolve_effective_repo(_subject_abs)
+    elif _web and _non_git_workspace_error(resolve_effective_repo(session.config.repo or '') or '/'):
+        # Research needs no project: with none open, the workers start in an empty folder.
+        _swarm_repo = _research_folder(session)
     else:
         _session_repo = (session.config.repo or '').strip()
         # Fail closed on bare Home before resolve can quietly no-op.
@@ -807,7 +879,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         repo=_swarm_repo or None,
         **_intent_worker_kwargs(act),
     )
-    _non_git = _non_git_workspace_error(_swarm_repo)
+    _non_git = None if _web else _non_git_workspace_error(_swarm_repo)
     if _non_git:
         # action_start already emitted by execute_turn_actions for run_swarm
         yield ConvEvent('action_result', {'id': aid, 'error': _non_git})
@@ -821,7 +893,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         _force_fresh = bool(
             (getattr(act, 'arguments', None) or {}).get('force_fresh')
             if isinstance(getattr(act, 'arguments', None), dict) else False
-        )
+        ) or bool(_tasks) or _web
         _reuse_decision = evaluate_reuse_gate(
             session,
             objective=act.goal or '',
@@ -936,7 +1008,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
             force_inline=True,
         )
         return None
-    _sync_register_role = 'explore'
+    _sync_register_role = 'tasks' if _tasks else 'research' if _web else 'explore'
     if _reuse_decision is not None and getattr(
         _reuse_decision, 'acceptance_criteria', None,
     ):
@@ -1382,12 +1454,12 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         (not _has_signal) or (not _substantive)
     ):
         try:
-            from .pilot_guards import record_plumbing_degraded_swarm
+            from .pilot_guards import record_plumbing_degraded_swarm, swarm_objective
             gs = getattr(session, '_turn_guard_state', None)
             if gs is not None:
                 record_plumbing_degraded_swarm(
                     gs,
-                    act.goal or '',
+                    swarm_objective(act),
                     (getattr(act, 'model', None) or ''),
                 )
         except Exception:

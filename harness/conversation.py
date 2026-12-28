@@ -1210,17 +1210,14 @@ class ConversationalSession(
         import queue
         import concurrent.futures
         self._apply_lock = threading.Lock()
-        _max_workers = max(1, int(getattr(config, "max_workers", 4)))
-        self._swarm_pool = concurrent.futures.ThreadPoolExecutor(max_workers=_max_workers)
+        # 0: no limit. The pool starts a thread only when a worker needs one.
+        _max_workers = max(0, int(getattr(config, "max_workers", 0) or 0))
+        self._swarm_pool = concurrent.futures.ThreadPoolExecutor(max_workers=_max_workers or 10_000)
         self._swarm_results: queue.Queue = queue.Queue()
         self._swarm_futures: set[concurrent.futures.Future] = set()
         self._swarm_futures_lock = threading.Lock()
-        # Bounded-inflight ceiling for _swarm_pool submissions. The executor's
-        # own work queue is unbounded, so a burst of run_parallel/run_swarm
-        # dispatches faster than max_workers can drain would silently balloon
-        # memory. 4x the worker count is a generous ceiling that leaves
-        # everyday bursts untouched but rejects pathological floods with a
-        # notice to the pilot (see _submit_swarm).
+        # With a limit set, at most 4x that count waits or runs: the queue of the
+        # pool has no end of its own. The pilot gets a notice (see _submit_swarm).
         self._swarm_capacity = _max_workers * 4
         # Resource-pressure admission: one probe per logical batch (see
         # admission_group on _submit_swarm). Existing swarm capacity and pool
@@ -1982,8 +1979,8 @@ class ConversationalSession(
             return len(self._swarm_futures)
 
     def _swarm_at_capacity(self) -> bool:
-        """True iff inflight count is at or above ``_swarm_capacity``."""
-        return self._swarm_inflight() >= self._swarm_capacity
+        """True iff a limit is set and the inflight count is at or above it."""
+        return 0 < self._swarm_capacity <= self._swarm_inflight()
 
     def _resource_pressure_capacity_message(self) -> str:
         """Pilot-visible reason for the most recent resource-pressure reject."""
@@ -2046,14 +2043,11 @@ class ConversationalSession(
         admission_group: str | None = None,
         admission_size: int = 1,
     ) -> bool:
-        """Bounded-inflight choke point for ``_swarm_pool.submit``.
+        """Choke point for ``_swarm_pool.submit``.
 
-        The executor's work queue is unbounded, so if the pilot fires more
-        dispatches than ``max_workers`` can drain the queue can grow without
-        limit. This gate rejects new submissions once ``_swarm_capacity``
-        futures are already in flight; callers surface a short "swarm
-        capacity reached" notice instead of silently piling work onto the
-        executor. Optional resource-pressure admission runs once per
+        With ``max_workers`` set, this gate rejects new submissions once
+        ``_swarm_capacity`` futures are in flight; callers surface a short
+        "swarm capacity reached" notice. Optional resource-pressure admission runs once per
         ``admission_group`` (for run_parallel batches) and either waits
         within a bounded timeout or rejects the entire requested count.
         Returns True on submit, False on reject. Never blocks indefinitely

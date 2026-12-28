@@ -350,22 +350,19 @@ def artifact_type_counts(artifacts: Sequence[Mapping[str, Any]]) -> dict[str, in
 
 
 def digest_line(artifact: Mapping[str, Any], job_id: str) -> str:
-    """One digest row that names the run, the locus, and the attribution."""
+    """One digest row with the locus. A row that is not of ``job_id`` says so."""
     kind = str(artifact.get("type") or "unknown").strip() or "unknown"
     headline = str(artifact.get("headline") or "").strip() or "(no headline)"
     locus = first_evidence_locus(artifact) or "none"
     ref_job = _parent_job_id(artifact)
     current = str(job_id or "").strip()
     if ref_job and ref_job == current:
-        provenance = "direct"
+        provenance = ""
     elif ref_job:
-        provenance = f"foreign:{ref_job}"
+        provenance = f", provenance=foreign:{ref_job}"
     else:
-        provenance = "unstamped"
-    return (
-        f"  - [{kind}] {headline} "
-        f"(job={current or 'unknown'}, locus={locus}, provenance={provenance})"
-    )
+        provenance = ", provenance=unstamped"
+    return f"  - [{kind}] {headline} (locus={locus}{provenance})"
 
 
 def _normalized_text(value: Any) -> str:
