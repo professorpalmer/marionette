@@ -36,7 +36,7 @@ const TURN_LIMITS: Limit[] = [
     key: "maxPilotSteps",
     label: "Model steps per message",
     help: "The pilot stops after this number of model rounds. Enter 0 for no limit.",
-    fallback: "40",
+    fallback: "0",
   },
   {
     key: "pilotToolBudget",

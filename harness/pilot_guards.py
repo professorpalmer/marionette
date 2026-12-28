@@ -72,8 +72,8 @@ SWARM_GATE_FULL_REDIRECT_CAP = 1
 # Ambient Marionette Settings (budget=0) would otherwise poison pytest hermeticity
 # after conftest delenv; read the env only inside _explicit_or_default_tool_budget.
 # 0: no limit. A count of calls does not tell a stuck turn from a long one, and 25
-# stopped normal work. The loop guard, the stagnation streak and the step ceiling
-# (HARNESS_MAX_PILOT_STEPS) end a turn that does not advance.
+# stopped normal work. The loop guard and the stagnation streak end a turn that does
+# not advance.
 TURN_TOOL_BUDGET_DEFAULT = 0
 
 # A plan step is a note about the work, not work. A budget that counted it cut
