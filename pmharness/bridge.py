@@ -1594,8 +1594,8 @@ def _finished_part(store: Any, job_id: str) -> Any:
     if "analysis_worker_diff" in failures.values():
         return None  # A worker that only reads changed files.
     finished = {str(t.id) for t in tasks if str(t.status) == "complete"}
-    if not any(str(a.type) == "finding" or (str(a.type) in _SIGNAL_TYPES and str(a.task_id) in finished)
-               for a in artifacts):
+    results = [a for a in artifacts if str(a.type) in _SIGNAL_TYPES and not (a.payload or {}).get("failure")]
+    if not any(str(a.type) == "finding" or str(a.task_id) in finished for a in results):
         return None
     stopped = sum(str(t.id) not in finished and failures.get(str(t.id)) == "cancelled" for t in tasks)
     failed = len(tasks) - len(finished) - stopped

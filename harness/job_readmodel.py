@@ -645,7 +645,7 @@ class MetadataReader:
                 and len(selected_pages['tasks'].items) == row.task_count):
             from .job_lifecycle import terminal_task_lifecycle
 
-            terminal = terminal_task_lifecycle(item.status for item in selected_pages['tasks'].items)
+            terminal = terminal_task_lifecycle(task['status'] for task in result['tasks']['rows'])
             if terminal:
                 result['lifecycle'] = terminal
         if not reason and current.revision != row.revision:

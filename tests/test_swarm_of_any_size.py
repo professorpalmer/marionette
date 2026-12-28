@@ -230,7 +230,9 @@ def _broken_swarm(monkeypatch, tmp_path, ends, *, extra=()):
         for n, end in enumerate(ends):
             task = Task(job.id, f"task-{n}", "x", status=TaskStatus.COMPLETE if end == "ok" else TaskStatus.FAILED)
             self.store.save_task(task)
-            if end == "ok":
+            if end == "marker":
+                save(task, ArtifactType.FINDING, {"claim": "no structured findings", "failure": "no_structure"})
+            elif end == "ok":
                 save(task, ArtifactType.FINDING, {"claim": f"claim {n} in a.py:1"})
             else:
                 save(task, ArtifactType.VERIFICATION, {"check": "run", "result": "failed", "failure": end})
@@ -255,6 +257,11 @@ def test_a_swarm_with_no_finding_is_still_an_error_and_names_a_few_workers(monke
     with pytest.raises(RuntimeError) as error:
         _broken_swarm(monkeypatch, tmp_path, ["http_status:400"] * 300)
     assert "and 292 more" in str(error.value) and len(str(error.value)) < 1500
+
+
+def test_a_mark_of_a_failed_worker_is_no_finding(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError):
+        _broken_swarm(monkeypatch, tmp_path, ["marker", "marker"])
 
 
 def test_a_worker_that_changed_files_is_still_an_error(monkeypatch, tmp_path):

@@ -28,7 +28,7 @@ type WorkerFact = {
 function statusIcon(status: string) {
   if (/^(running|in_progress|started|stitching)$/i.test(status)) return <Loader2 size={12} className="semantic-activity-spinner swarm-worker-icon swarm-worker-icon-active" aria-hidden />;
   if (/^(complete|completed|done)$/i.test(status)) return <CheckCircle2 size={12} className="swarm-worker-icon swarm-worker-icon-good" aria-hidden />;
-  if (/^(failed|timeout|timed_out|truncated|interrupted|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
+  if (/^(failed|stalled|timeout|timed_out|truncated|interrupted|partial)$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon swarm-worker-icon-risk" aria-hidden />;
   if (/^cancelled$/i.test(status)) return <XCircle size={12} className="swarm-worker-icon" aria-hidden />;
   return <Circle size={12} className="swarm-worker-icon" aria-hidden />;
 }

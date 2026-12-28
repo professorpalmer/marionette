@@ -185,3 +185,9 @@ it('names a worker that the user stopped, and does not count it as a fault', () 
   expect(screen.getByText(/1 stopped/)).toBeVisible();
   expect(screen.queryByText(/with issues/)).toBeNull();
 });
+
+it('marks a stalled worker with the sign of a fault', () => {
+  const { container } = render(<CompactSwarmDashboard title="Stalled" lifecycle="running" workerStatuses={new Map()}
+    nativeTasks={[{ ...producerTask(), status: 'stalled' }]} />);
+  expect(container.querySelector('.swarm-worker-icon-risk')).not.toBeNull();
+});
