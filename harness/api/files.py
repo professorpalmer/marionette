@@ -848,7 +848,8 @@ def get_file_raw(
     # ``view_image``, which reads these forms too.
     if not os.path.lexists(os.path.join(repo, rel_path)):
         rel_path = expand_home(rel_path)
-        rel_path = existing_respelling(rel_path, repo) or rel_path
+        if not os.path.lexists(os.path.join(repo, rel_path)):
+            rel_path = existing_respelling(rel_path, repo) or rel_path
     try:
         full_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:

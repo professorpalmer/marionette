@@ -25,7 +25,7 @@
 use marionette_ui::shell::BROWSER_URL;
 use marionette_ui::tokens::{self, colors, rem};
 use marionette_ui::{Action, ShellHost};
-use marionette_web::WebHost;
+use marionette_web::{Web, WebHost};
 use rune::{Anim, Color, Curve, Easing, El, Icon, LoopSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
@@ -120,11 +120,12 @@ struct Live {
 }
 
 fn live<S: BrowserHost>(s: &S, t: &Tab) -> Live {
+    let own = Web::shown_url(&t.url);
     let Some(e) = t.engine.and_then(|id| s.web().tab(id)) else {
         // React gives a tab from `harness-open-url` `loading: true` until its page stops.
-        return Live { url: t.url.clone(), title: t.title.clone(), loading: false, can_back: false, can_fwd: false };
+        return Live { url: own.to_owned(), title: t.title.clone(), loading: false, can_back: false, can_fwd: false };
     };
-    let url = if e.url.is_empty() { t.url.clone() } else { e.url.clone() };
+    let url = if e.url.is_empty() { own } else { Web::shown_url(&e.url) }.to_owned();
     // A failed load ends the load: the engine keeps `loading` and sets `load_error`, where
     // Electron sends `did-stop-loading`.
     let loading = e.loading && e.load_error.is_none();
@@ -928,7 +929,6 @@ mod tests {
         }
     }
     use marionette_ui::{BoardOp, Shell};
-    use marionette_web::Web;
 
     /// A host with no engine that applies `Local` and records the other actions.
     #[derive(Default)]

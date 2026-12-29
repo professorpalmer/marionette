@@ -218,6 +218,12 @@ impl Web {
         self.host.as_mut()
     }
 
+    /// The address to show for `url`. The engine names a blank pop-up with an address of its own
+    /// (`BLANK` in `tools/parts/engine-popup.patch`).
+    pub fn shown_url(url: &str) -> &str {
+        if url.starts_with("https://blank-popup.invalid/") { "about:blank" } else { url }
+    }
+
     /// Opens a tab at `url`. None when there is no engine.
     pub fn open_tab(&mut self, url: &str) -> Option<u64> {
         self.host.as_mut().map(|h| h.open_tab(url))

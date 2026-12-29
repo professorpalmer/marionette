@@ -87,9 +87,7 @@ impl Page {
     pub fn step(&mut self, web: &mut Web, content: &Content, panel: &str, size: Option<[u32; 2]>) -> bool {
         let mut changed = false;
         if self.tab.is_none() {
-            // The engine gives a waiting pop-up to the next tab with the same address, and the page
-            // that opened it could then read this file. No page opens this address.
-            self.tab = web.open_tab("about:blank#marionette-preview");
+            self.tab = web.open_tab("about:blank");
             changed |= self.tab.is_some();
         }
         let Some(tab) = self.tab else { return changed };

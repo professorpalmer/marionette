@@ -424,7 +424,9 @@ pub fn hooks<S: ComposerHost>(s: &S, query: &str) -> Vec<El> {
     })];
     let q = query.to_owned();
     // A new query selects the first row, and a query that comes back keeps its row.
-    out.push(el().key(format!("mention-top-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| {
+    // The number of rows is a part of the key: the rows of the query before it can show first.
+    let n = rows(s, query).total();
+    out.push(el().key(format!("mention-top-{query}-{n}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| {
         let r = rows(s, &q);
         show_row(tx, &r, selected(s, &q, r.total()));
     }));

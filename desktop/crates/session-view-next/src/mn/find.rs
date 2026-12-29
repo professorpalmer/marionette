@@ -131,10 +131,10 @@ pub fn status(query: &str, active: i64, total: usize) -> String {
 /// The chars of Markdown `src` that show, each with its source byte range: a mark goes, a link
 /// keeps its text, and code keeps each character. A block and a line end with a newline.
 fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
-    use pulldown_cmark::{Event, Options, Parser, TagEnd};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    // The newline of a block shows only before more text.
-    let mut end = None;
+    // The newline of a block shows only between two texts.
+    let (mut end, mut some) = (None, false);
     for (event, at) in Parser::new_ext(src, options).into_offset_iter() {
         let shown = match event {
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) | Event::FootnoteReference(t) => t,
@@ -143,11 +143,17 @@ fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
                 end = Some(at.end);
                 continue;
             }
+            // The text of a list item has no end of its own before a block in the item.
+            Event::Start(Tag::List(_) | Tag::CodeBlock(_) | Tag::BlockQuote(_) | Tag::Table(_) | Tag::Heading { .. } | Tag::HtmlBlock) | Event::Rule => {
+                end = Some(at.start);
+                continue;
+            }
             _ => continue,
         };
-        if let Some(n) = end.take().filter(|_| at.start > 0) {
+        if let Some(n) = end.take().filter(|_| some) {
             f('\n', n, n);
         }
+        some = true;
         // Code has its ticks in the range. Text that the source writes in another way (`&amp;`) maps
         // to the whole range.
         let from = src[at.clone()].find(&*shown).map(|n| at.start + n);
@@ -609,6 +615,7 @@ mod tests {
         }
         assert_eq!(strip_markdown("*.rs in **bold *and*** `a*`"), "*.rs in bold and a*");
         assert_eq!(strip_markdown("> ## A **b _c_ d**"), "A b c d");
+        assert_eq!(strip_markdown("- Files\n  - src/main.rs\n- a\n  ***\n  b"), "Files\nsrc/main.rs\na\nb");
     }
 
     #[test]

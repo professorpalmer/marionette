@@ -131,8 +131,13 @@ def main():
             e.request("POST /post order=42")
             print("ok: the form arrived with its data")
 
-            e.popup(250, "about:blank")
-            e.open(4, "about:blank")
+            blank = "https://blank-popup.invalid/1"
+            e.popup(250, blank)
+            e.open(6, "about:blank")
+            time.sleep(1)
+            if "GET /late" in seen:
+                e.fail("a blank tab of the app took the pop-up")
+            e.open(4, blank)
             e.request("GET /late")
             e.wait("the blank window kept its address", lambda m: m["type"] == "tab_update" and m["tab"]["tab_id"] == 4 and m["tab"]["url"] == base + "/late")
             print("ok: the blank window took its address")

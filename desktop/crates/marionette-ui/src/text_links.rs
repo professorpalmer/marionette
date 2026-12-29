@@ -212,6 +212,8 @@ fn sep(c: char) -> bool {
 /// no link. A path from the root, with a space around it and its period at the end, is clear.
 fn no_ends(line: &[char], a: usize, b: usize) -> bool {
     let part = |c: &char| word_plus(*c) || matches!(c, '.' | '@' | '~') || sep(*c);
+    // A `file:` address has more of these before its path.
+    let start = a - line[..a].iter().rev().take_while(|c| **c == '/').count();
     let from = a - line[..a].iter().rev().take_while(|c| part(c)).count();
     let mut to = b + line[b..].iter().take_while(|c| part(c)).count();
     while to > b && line[to - 1] == '.' {
@@ -222,7 +224,10 @@ fn no_ends(line: &[char], a: usize, b: usize) -> bool {
     // The end of a name comes after its period: `/a/b.rs和c.rs`.
     let ended = line[a.min(last)..last].split(|&c| sep(c)).any(|name| name.iter().position(|&c| c == '.').is_some_and(|p| name[p..].iter().any(|&c| unspaced(c))))
         || line[a.min(last)..last].iter().rposition(|&c| sep(c) || c == '.').is_some_and(|p| line[a.min(last) + p] == '.');
-    !root || (from, to) != (a, b) || ended
+    // `/a/b에서 c.rs`: a word of the sentence on a name, or a folder with a space. Nobody can tell.
+    let part = &line[a..b];
+    let mixed = (1..part.len()).any(|i| part[i] == ' ' && unspaced(part[i - 1]) && part[..i].iter().rev().find(|c| !unspaced(**c)).is_some_and(|c| c.is_ascii_alphanumeric()));
+    !root || (from, to) != (start, b) || ended || mixed
 }
 
 /// Removes `(?::\d+){1,2}$`.
@@ -420,6 +425,9 @@ mod tests {
             ("/tmp/a.rs和/tmp/b.rs", &[]),
             ("report.v2最终.docx", &[]),
             ("ดูไฟล์src/a.rs", &[]),
+            ("/home/u/app에서 src/a.rs", &[]),
+            ("/home/u/我的 文档/a.rs", &["/home/u/我的 文档/a.rs"]),
+            ("file:///tmp/项目/a.rs", &["file:///tmp/项目/a.rs"]),
             ("/home/项目/iOS开发2024/a.rs.", &["/home/项目/iOS开发2024/a.rs"]),
             ("C:\\项目\\报告.xlsx", &["C:\\项目\\报告.xlsx"]),
             ("/home/u/ข้อมูล/a.rs", &["/home/u/ข้อมูล/a.rs"]),
