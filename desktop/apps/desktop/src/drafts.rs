@@ -171,9 +171,18 @@ impl Drafts {
         if text.is_empty() || self.peek(storage, id).is_some_and(|t| !t.is_empty()) {
             return false;
         }
-        self.mem.insert(id.to_owned(), text.to_owned());
+        self.append(storage, plain, id, text)
+    }
+
+    /// `text` goes after the draft of chat `id`, which is not open. True when `storage` changed.
+    pub fn append(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, id: &str, text: &str) -> bool {
+        let next = match self.peek(storage, id).filter(|t| !t.is_empty()) {
+            Some(draft) => format!("{draft}\n\n{text}"),
+            None => text.to_owned(),
+        };
+        self.mem.insert(id.to_owned(), next.clone());
         let quotes = self.quotes(storage, id);
-        store(storage, id, text, &quotes, plain(id))
+        store(storage, id, &next, &quotes, plain(id))
     }
 
     /// The backend took an input of chat `id`, which is not open: its text goes when the draft is
@@ -524,6 +533,33 @@ mod tests {
         d.tick(&mut st, &|_| false, "typed first", 0);
         d.tick(&mut st, &|_| false, "typed first", 400);
         assert_eq!(d.sealed_changes(&|_| true), vec![("s".into(), json!({"text": "typed first", "quotes": []}))]);
+    }
+
+    #[test]
+    fn words_of_a_new_chat_that_the_user_left_go_to_its_session() {
+        use marionette_ui::{Action, ShellHost};
+        use rune::TextEdit;
+        let mut h = crate::host::Host::new();
+        h.open("b");
+        h.edit = TextEdit::new("draft of b");
+        h.sync_drafts();
+        h.open("a");
+        h.act(Action::NewSession);
+        h.edit = TextEdit::new("new words");
+        h.sync_drafts();
+        h.open("b");
+        assert_eq!(h.edit.text, "draft of b");
+        crate::on_created(&mut h, &json!({"id": "n"}));
+        h.sync_drafts();
+        assert_eq!((h.shell.active.as_deref(), h.edit.text.as_str()), (Some("b"), "draft of b"));
+        assert_eq!(h.drafts.peek(&h.storage, "n").as_deref(), Some("new words"));
+        // No session comes: the words go after the draft of the chat from before.
+        h.shell.creating = None;
+        h.act(Action::NewSession);
+        h.edit = TextEdit::new("more words");
+        h.open("a");
+        h.new_chat_failed();
+        assert_eq!(h.drafts.peek(&h.storage, "b").as_deref(), Some("draft of b\n\nmore words"));
     }
 
     #[test]

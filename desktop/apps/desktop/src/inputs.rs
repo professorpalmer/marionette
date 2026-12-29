@@ -30,7 +30,7 @@ enum Pending {
     /// (The text stops a second press on the same words.)
     Steer { session: String, draft: String, text: String, interrupt: bool, quotes: Vec<QuoteItem>, typed: String, files: Vec<Pasted>, key: String },
     /// `api.queueAdd`.
-    QueueAdd { session: String, draft: String, quotes: Vec<QuoteItem>, typed: String, files: Vec<Pasted>, key: String },
+    QueueAdd { session: String, draft: String, quotes: Vec<QuoteItem>, files: Vec<Pasted>, key: String },
     /// A post of a timeline card (`crate::cards`).
     #[cfg(feature = "timeline")]
     Card(crate::cards::CardPost),
@@ -198,7 +198,7 @@ impl Host {
         let sent = self.take_images();
         let key = self.retry_key(&session, &sub, &sent);
         let body = json!({"text": sub.text, "images": sent.images, "documents": sent.documents, "session_id": session, "original_text": sub.literal, "retry_key": key});
-        self.post_input("/api/session/queue", body, Pending::QueueAdd { session, draft, quotes: sub.quotes, typed: sub.typed, files, key });
+        self.post_input("/api/session/queue", body, Pending::QueueAdd { session, draft, quotes: sub.quotes, files, key });
     }
 
     /// `copied`: the text of the item is in the draft.
@@ -292,7 +292,12 @@ impl Host {
     /// nothing. An item that does not fit stays in the queue.
     pub fn queue_edit(&mut self, item: &mn_composer::queue::Item, tx: &mut Tx) {
         let Some(session) = self.shell.active.clone() else { return };
-        let images = self.pasted.iter().filter(|p| p.is_image()).count();
+        // The end of an open edit puts the older draft back over the composer text.
+        if self.edits.state.busy() || self.edits.state.can_revert() {
+            self.inputs.errors.insert(session, "Finish or cancel the open edit first.".into());
+            return;
+        }
+        let images =self.pasted.iter().filter(|p| p.is_image()).count();
         let original = match mn_composer::queue::edit_original(item, &session, images) {
             Ok(o) => o,
             Err(e) => {
@@ -349,7 +354,10 @@ impl Host {
                     return;
                 }
                 self.retry_keys.accepted(&session, &key);
-                self.input_left(&session, &draft, &quotes, &typed);
+                self.input_left(&session, &draft, &quotes);
+                if self.shell.active.as_deref() == Some(session.as_str()) {
+                    self.sent_mentions(&typed);
+                }
                 self.refresh_queue();
             }
             Pending::SendNow { session } => {
@@ -368,10 +376,11 @@ impl Host {
                 // The turn ended before this reply, or the chat was idle.
                 self.maybe_drain(&session, false);
             }
-            Pending::QueueAdd { session, draft, quotes, typed, files, key } => {
+            Pending::QueueAdd { session, draft, quotes, files, key } => {
                 if ok {
                     self.retry_keys.accepted(&session, &key);
-                    self.input_left(&session, &draft, &quotes, &typed);
+                    // The terminal texts stay: `queue_edit` can bring the prompt back.
+                    self.input_left(&session, &draft, &quotes);
                     self.inputs.errors.remove(&session);
                 } else {
                     self.give_back(&session, files);
@@ -410,7 +419,7 @@ impl Host {
 
     /// The backend took the input of `session`: the text, when the draft of that chat is still the
     /// text that went out, and its quote items leave the composer. The chat can be closed now.
-    fn input_left(&mut self, session: &str, draft: &str, quotes: &[QuoteItem], typed: &str) {
+    fn input_left(&mut self, session: &str, draft: &str, quotes: &[QuoteItem]) {
         if self.shell.active.as_deref() == Some(session) {
             if self.edit.text == draft {
                 let focused = self.edit.focused;
@@ -418,7 +427,6 @@ impl Host {
                 self.edit.focused = focused;
             }
             self.drop_quotes(session, quotes);
-            self.sent_mentions(typed);
             return;
         }
         let sessions = &self.shell.sessions;
@@ -479,6 +487,7 @@ impl Host {
     /// The result of `Cmd::Drain`.
     pub fn on_drained(&mut self, session: &str, res: Option<Result<Value, (Option<String>, String)>>) {
         self.inputs.draining.remove(session);
+        let runs = matches!(res, Some(Ok(_)));
         match res {
             None => {}
             Some(Ok(item)) => {
@@ -500,6 +509,10 @@ impl Host {
                 }
                 self.inputs.errors.insert(session.to_owned(), e);
             }
+        }
+        // No turn runs, so no stream end starts a resume that came during the drain.
+        if !runs {
+            self.resume_follows(session);
         }
         if self.shell.active.as_deref() == Some(session) {
             self.refresh_queue();
@@ -570,5 +583,45 @@ mod tests {
         assert_eq!(failure(&Ok(json!({"ok": false})), "Queue was not cleared."), "Queue was not cleared.");
         assert_eq!(failure(&Err("/api/session/queue: HTTP 409: queue is busy".into()), "x"), "queue is busy");
         assert_eq!(failure(&Err("/api/session/queue: connection refused".into()), "x"), "x");
+    }
+
+    fn host() -> Host {
+        let mut h = Host::new();
+        h.shell.active = Some("a".into());
+        h
+    }
+
+    #[test]
+    fn a_resume_that_came_in_a_drain_starts_when_no_prompt_ran() {
+        let mut h = host();
+        h.maybe_drain("a", true);
+        h.pilot_resume("a");
+        h.on_drained("a", None);
+        assert!(!h.resume_follows("a"), "it does not wait for the end of a turn");
+        assert!(h.resume_waits("a"));
+    }
+
+    #[test]
+    fn a_queued_prompt_stays_in_the_queue_while_an_edit_is_open() {
+        let mut h = host();
+        h.edits.state = mn_composer::edit_flow::EditState::SetAside { notice: None };
+        let item = mn_composer::queue::parse_items(&json!({"ok": true, "items": [{"id": "q1", "text": "queued"}]})).remove(0);
+        h.queue_edit(&item, &mut Tx::default());
+        assert_eq!(h.edit.text, "");
+        assert_eq!(h.inputs_in_flight(), 0);
+        assert!(h.inputs.errors.contains_key("a"));
+    }
+
+    #[test]
+    fn a_queued_prompt_keeps_its_terminal_text_for_an_edit() {
+        let mut h = host();
+        let bodies = json!({"a": {"shell": "ls"}});
+        h.shell.local.insert(mn_composer::mention::TERMINAL_BODIES.into(), bodies.clone());
+        h.edit = TextEdit::new("see @terminal:shell ");
+        assert!(h.submission().text.contains("ls"), "{}", h.submission().text);
+        h.queue_input();
+        h.on_input(h.inputs.tag, Ok(json!({"ok": true})));
+        assert_eq!(h.edit.text, "");
+        assert_eq!(h.shell.local.get(mn_composer::mention::TERMINAL_BODIES), Some(&bodies));
     }
 }

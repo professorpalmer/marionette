@@ -21,7 +21,7 @@ const TODO: &str = "/api/session/todo";
 struct Plan {
     /// The `todos` text of the last state reply.
     raw: String,
-    /// What the card shows: `raw`, or nothing after a dismiss.
+    /// What the card shows: `raw`, a newer plan of a plan call, or nothing after a dismiss.
     shown: String,
     version: u64,
     /// The open turn, or the last turn of an idle chat, wrote it.
@@ -56,8 +56,12 @@ impl Host {
         if plan.raw == raw {
             return false;
         }
-        plan.shown.clone_from(&raw);
-        plan.raw = raw;
+        plan.raw.clone_from(&raw);
+        // The reply that follows a plan call holds the plan of `publish_plan`.
+        if plan.shown == raw {
+            return false;
+        }
+        plan.shown = raw;
         plan.version += 1;
         plan.written |= active;
         true
@@ -70,10 +74,10 @@ impl Host {
         if !data["todos"]["phases"].is_array() {
             return;
         }
-        let raw = data["todos"].to_string();
+        // `raw` stays: the cached state reply is from before this call and must not bring the old
+        // plan back.
         let plan = self.cards.plans.entry(id.to_owned()).or_default();
-        plan.shown.clone_from(&raw);
-        plan.raw = raw;
+        plan.shown = data["todos"].to_string();
         plan.version += 1;
         plan.written = true;
         // A state reply from before this call must not bring the old plan back.
@@ -243,6 +247,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use session_view_next::TimelineHost;
 
     fn host(todos: Value) -> Host {
         let mut h = Host::new();
@@ -273,6 +278,13 @@ mod tests {
         state(&mut h, plan("completed"));
         assert!(h.sync_plan());
         assert!(h.plan_data("a").is_some());
+        // The state reply from before a plan call does not replace the plan of the call.
+        h.publish_plan(&json!({"session_id": "a", "todos": plan("pending")}));
+        assert!(!h.sync_plan());
+        assert_eq!(h.plan_data("a").map(|p| p.snapshot), Some(plan("pending").to_string()));
+        // The next reply holds that plan: nothing changes.
+        state(&mut h, plan("pending"));
+        assert!(!h.sync_plan());
     }
 
     /// The plan of a turn after a dismiss is the plan of that turn, live and settled.
@@ -335,11 +347,13 @@ mod tests {
     #[test]
     fn a_saved_secret_resumes_the_pilot() {
         let mut h = host(json!({}));
-        let req = SecretRequest { session_id: String::new(), connector: "github".into(), field: "token".into(), key: "k1".into() };
+        let key = session_view_next::mn::secret_card::request_key("a", "k1");
+        let req = SecretRequest { session_id: String::new(), connector: "github".into(), field: "token".into(), key: key.clone() };
         h.answer_secret(req, Some("value".into()));
-        assert_eq!(h.secret_state("k1").map(|s| s.status), Some("saving".into()));
-        h.on_card(CardPost::Secret { session: "a".into(), key: "k1".into(), save: true }, Ok(json!({"ok": true, "resume": true})));
-        assert_eq!(h.secret_state("k1").map(|s| s.status), Some("saved".into()));
+        assert_eq!(h.secret_request_state("a", "k1").map(|s| s.status), Some("saving".into()));
+        h.on_card(CardPost::Secret { session: "a".into(), key, save: true }, Ok(json!({"ok": true, "resume": true})));
+        assert_eq!(h.secret_request_state("a", "k1").map(|s| s.status), Some("saved".into()));
+        assert_eq!(h.secret_request_state("b", "k1"), None, "another chat can have the same part id");
         assert!(h.resume_waits("a"));
         h.on_card(CardPost::Secret { session: "a".into(), key: "k2".into(), save: true }, Err("/api/secrets/submit: HTTP 400: empty value".into()));
         assert_eq!(h.secret_state("k2").and_then(|s| s.error), Some("empty value".into()));

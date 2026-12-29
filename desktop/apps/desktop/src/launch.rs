@@ -32,8 +32,37 @@ use std::time::{Duration, Instant};
 /// on this Mac; Electron waits 20 s.
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// The newest backend process of this app, and the end of all starts when the app quits. A quit
+/// can come before the app has the [`Owned`] of a start.
+struct Gate(Mutex<(bool, Option<Arc<Mutex<Child>>>)>);
+
+static GATE: Gate = Gate::new();
+
+impl Gate {
+    const fn new() -> Gate {
+        Gate(Mutex::new((false, None)))
+    }
+
+    fn quit(&self) {
+        let child = {
+            let mut gate = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            gate.0 = true;
+            gate.1.take()
+        };
+        if let Some(child) = child {
+            stop_child(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+}
+
+/// The app quits: stops a backend that still starts, and no new one starts.
+pub fn quit() {
+    GATE.quit();
+}
+
 /// How the app starts the backend: the same command, port and token each time.
 struct Spawn {
+    gate: &'static Gate,
     python: PathBuf,
     root: PathBuf,
     env: HashMap<String, String>,
@@ -44,7 +73,8 @@ struct Spawn {
 }
 
 impl Spawn {
-    fn spawn(&self) -> Result<Child, String> {
+    /// The new process goes into `slot`, or into a new one.
+    fn spawn(&self, slot: Option<&Arc<Mutex<Child>>>) -> Result<Arc<Mutex<Child>>, String> {
         clear_dead_marker(&self.state);
         let out = std::fs::OpenOptions::new()
             .create(true)
@@ -70,12 +100,26 @@ impl Spawn {
         // Its own process group, so a stop reaches the workers too (Electron `detached`).
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut gate = self.gate.0.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.0 {
+            return Err("the app quits".into());
+        }
         let mut child = marionette_client::no_window(&mut cmd).spawn().map_err(|e| format!("could not start the backend ({}): {e}", self.python.display()))?;
-        if let (Some(mut stdin), Some(line)) = (child.stdin.take(), seal_line) {
+        let stdin = child.stdin.take();
+        let slot = match slot {
+            Some(slot) => {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = child;
+                slot.clone()
+            }
+            None => Arc::new(Mutex::new(child)),
+        };
+        gate.1 = Some(slot.clone());
+        drop(gate);
+        if let (Some(mut stdin), Some(line)) = (stdin, seal_line) {
             use std::io::Write;
             let _ = stdin.write_all(line.as_bytes());
         }
-        Ok(child)
+        Ok(slot)
     }
 }
 
@@ -194,7 +238,7 @@ fn too_many(crashes: &mut Vec<Instant>, now: Instant) -> bool {
 }
 
 fn watch_loop(
-    child: &Mutex<Child>,
+    child: &Arc<Mutex<Child>>,
     stopping: &AtomicBool,
     spawn: &Spawn,
     backend: &Backend,
@@ -228,14 +272,10 @@ fn watch_loop(
             send(Watch::Down(format!("the backend stopped {} times in {} s ({status})", crashes.len(), CRASH_WINDOW.as_secs())));
             return;
         }
-        let new = match spawn.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                send(Watch::Down(e));
-                return;
-            }
-        };
-        *child.lock().unwrap_or_else(|e| e.into_inner()) = new;
+        if let Err(e) = spawn.spawn(Some(child)) {
+            send(Watch::Down(e));
+            return;
+        }
         // The app can quit while the new backend starts: its stop then reaches the new child.
         if stopping.load(Ordering::SeqCst) {
             stop_child(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
@@ -454,7 +494,7 @@ fn login_shell_env(without: &[String]) -> HashMap<String, String> {
     let mut out = HashMap::new();
     #[cfg(windows)]
     {
-        let env: HashMap<String, String> = std::env::vars().collect();
+        let env = own_vars();
         let path = windows_path(&env, &|hive| {
             let mut cmd = Command::new("reg");
             cmd.args(["query", hive, "/v", "PATH"]).stdin(Stdio::null()).stderr(Stdio::null());
@@ -478,19 +518,9 @@ fn login_shell_env(without: &[String]) -> HashMap<String, String> {
         return out;
     };
     // A shell start file that waits for input must not hold the app: 5 s at most.
-    let end = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < end && matches!(child.try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if matches!(child.try_wait(), Ok(None)) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return out;
-    }
-    let mut text = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut text);
-    }
+    let text = child.stdout.take().map(|o| read_marked(o, &mark, Duration::from_secs(5))).unwrap_or_default();
+    let _ = child.kill();
+    let _ = child.wait();
     let parts: Vec<&str> = text.split(mark.as_str()).collect();
     if parts.len() >= 3 {
         for line in parts[1].lines() {
@@ -500,6 +530,34 @@ fn login_shell_env(without: &[String]) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// The output of a shell up to the second `mark`, or what came in `limit`. It does not wait for
+/// the end of the output: a program that a start file left behind can hold it open.
+fn read_marked(mut out: impl Read + Send + 'static, mark: &str, limit: Duration) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = vec![0; 65_536];
+        while let Ok(n @ 1..) = out.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    let end = Instant::now() + limit;
+    let (mut got, mut text) = (Vec::new(), String::new());
+    while text.matches(mark).count() < 2
+        && let Ok(part) = rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        got.extend(part);
+        text = String::from_utf8_lossy(&got).into_owned();
+    }
+    text
+}
+
+/// The variables of this process. One that is not UTF-8 is left out (`std::env::vars` panics).
+fn own_vars() -> HashMap<String, String> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
 /// 32 hex characters from the random keys of the standard library (`RandomState` seeds from
@@ -581,7 +639,7 @@ pub fn attach_or_start(log: &Path, progress: &dyn Fn(&str, u8), start_one: bool)
 /// Starts a backend and waits until it answers. `log` gets its output. With no checkout that
 /// can start one, the first-run setup makes it, and `progress` gets each step.
 pub fn start(log: &Path, progress: &dyn Fn(&str, u8)) -> Result<(Backend, Owned), String> {
-    let mut own: HashMap<String, String> = std::env::vars().collect();
+    let mut own = own_vars();
     let session = session_vars(&own);
     own.retain(|k, _| !session.contains(k));
     let own = own;
@@ -615,9 +673,9 @@ pub fn start(log: &Path, progress: &dyn Fn(&str, u8)) -> Result<(Backend, Owned)
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let spawn = Spawn { python, root, env, port, log: log.to_owned(), state };
-    let child = spawn.spawn()?;
-    let mut owned = Owned { child: Arc::new(Mutex::new(child)), stopping: Arc::new(AtomicBool::new(false)), spawn: Some(spawn) };
+    let spawn = Spawn { gate: &GATE, python, root, env, port, log: log.to_owned(), state };
+    let child = spawn.spawn(None)?;
+    let mut owned = Owned { child, stopping: Arc::new(AtomicBool::new(false)), spawn: Some(spawn) };
     let backend = Backend::new(format!("http://127.0.0.1:{port}"), token);
     let end = Instant::now() + READY_TIMEOUT;
     while Instant::now() < end {
@@ -829,8 +887,9 @@ mod tests {
         let env: HashMap<String, String> = std::env::vars().filter(|(k, _)| k == "PATH" || k == "HOME").collect();
         let port = free_port().unwrap();
         let python = crate::setup::full_path(env.get("PATH").map_or("", String::as_str), "python3");
-        let spawn = Spawn { python, root: dir.clone(), env, port, log: dir.join("backend.log"), state: dir.clone() };
-        let mut owned = Owned { child: Arc::new(Mutex::new(spawn.spawn().unwrap())), stopping: Arc::new(AtomicBool::new(false)), spawn: Some(spawn) };
+        static GATE: Gate = Gate::new();
+        let spawn = Spawn { gate: &GATE, python, root: dir.clone(), env, port, log: dir.join("backend.log"), state: dir.clone() };
+        let mut owned = Owned { child: spawn.spawn(None).unwrap(), stopping: Arc::new(AtomicBool::new(false)), spawn: Some(spawn) };
         let backend = Backend::new(format!("http://127.0.0.1:{port}"), "t");
         let ready = |b: &Backend| (0..100).any(|_| b.answers(Duration::from_secs(1)) || { std::thread::sleep(Duration::from_millis(100)); false });
         assert!(ready(&backend));
@@ -861,4 +920,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A quit in a cold start: the app has no `Owned` yet.
+    #[cfg(unix)]
+    #[test]
+    fn a_quit_stops_a_backend_that_starts_and_no_new_one_starts() {
+        let dir = std::env::temp_dir().join(format!("mn-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("harness")).unwrap();
+        std::fs::write(dir.join("harness/__init__.py"), "").unwrap();
+        std::fs::write(dir.join("harness/cli.py"), "import time\ntime.sleep(60)\n").unwrap();
+        static GATE: Gate = Gate::new();
+        let python = crate::setup::full_path(&std::env::var("PATH").unwrap(), "python3");
+        let spawn = Spawn { gate: &GATE, python, root: dir.clone(), env: HashMap::new(), port: 1, log: dir.join("backend.log"), state: dir.clone() };
+        let child = spawn.spawn(None).unwrap();
+        assert!(matches!(child.lock().unwrap().try_wait(), Ok(None)));
+        GATE.quit();
+        assert!(matches!(child.lock().unwrap().try_wait(), Ok(Some(_))));
+        assert!(spawn.spawn(None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start file left a program that holds the output, the output is larger than a pipe, and
+    /// one value is not UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_output_ends_at_the_second_mark() {
+        let script = r"sleep 20 & echo MARK; printf 'BAD=\377\n'; head -c 200000 /dev/zero | tr '\0' x; echo; echo MARK";
+        let mut cmd = Command::new("/bin/sh");
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        let mut child = cmd.args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
+        let start = Instant::now();
+        let text = read_marked(child.stdout.take().unwrap(), "MARK", Duration::from_secs(10));
+        let took = start.elapsed();
+        let _ = Command::new("/bin/kill").args(["-KILL", "--", &format!("-{}", child.id())]).status();
+        let _ = child.wait();
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert_eq!(text.matches("MARK").count(), 2);
+        assert!(text.contains("BAD=\u{fffd}\n") && text.len() > 200_000);
+    }
 }

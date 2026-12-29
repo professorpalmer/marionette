@@ -5,8 +5,8 @@
 //! [`Controller`]:
 //!
 //! - One request at a time ("Another computer request is in progress.").
-//! - The request belongs to one session. A request of another session takes the control, and that
-//!   revokes each grant (Electron `setSession`).
+//! - The request belongs to one session. The bridge refuses a session that is not on screen. A
+//!   change of session revokes each grant (Electron `setSession`).
 //! - Each app needs the approval of the user, once for each session and app instance: a native
 //!   dialog with the Electron texts. Until the user answers, the request gives `approval:
 //!   "pending"`. A denial gives `approval: "denied"` and asks again only after a revoke.
@@ -41,7 +41,7 @@ pub const REVOKE: &str = "/bridge/desktop/revokeComputerAccess";
 const OPERATIONS: [&str; 7] = ["status", "apps", "snapshot", "click", "type", "keypress", "scroll"];
 const INPUTS: [&str; 4] = ["click", "type", "keypress", "scroll"];
 
-const ACTIVE_ONLY: &str = "Computer control belongs to the active conversation. Switch back before continuing.";
+pub const ACTIVE_ONLY: &str = "Computer control belongs to the active conversation. Switch back before continuing.";
 const CHANGED: &str = "Computer context changed. Take a fresh snapshot.";
 
 /// The bundle ids that the pilot must never control: the Electron app and this app.

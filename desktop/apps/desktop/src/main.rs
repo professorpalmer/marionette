@@ -1063,7 +1063,7 @@ pub(crate) fn on_created(s: &mut Host, v: &serde_json::Value) {
     // waits for this session follows the bind (`crate::edit`).
     // The user went to another chat in the meantime: the new one stays in the rail.
     if s.left_new_chat() {
-        s.new_chat = None;
+        s.end_left_new_chat(Some(&id));
         s.fetch_rows();
         return;
     }
@@ -1090,6 +1090,8 @@ fn window_closed(s: &mut Host) {
 /// The app quits.
 fn on_quit(s: &mut Host, _tx: &mut Tx) {
     window_closed(s);
+    #[cfg(feature = "browser")]
+    agent_browser::quit(&mut s.agent);
 }
 
 /// A backend that this app started stops with the app, then the browsers that a backend left open
@@ -1097,10 +1099,20 @@ fn on_quit(s: &mut Host, _tx: &mut Tx) {
 /// (`HARNESS_PARENT_PID`).
 fn on_quit_cleanup(s: &mut Host, cleanup: rune::QuitCleanup, _tx: &mut Tx) {
     let owned = s.owned.take();
+    // The worker thread does not end its posts at a quit: the last drafts go here.
+    let (drafts, backend) = (s.sealed_posts(), s.backend.clone());
     std::thread::spawn(move || {
+        if let Some(b) = backend {
+            for body in &drafts {
+                if let Err(e) = b.post(host::SEALED_DRAFT, body) {
+                    eprintln!("marionette: {e}");
+                }
+            }
+        }
         if let Some(mut owned) = owned {
             owned.stop();
         }
+        launch::quit();
         reap::run();
         cleanup.finish();
     });

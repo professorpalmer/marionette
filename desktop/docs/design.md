@@ -313,7 +313,7 @@ Differences from Electron:
   when a bridge is registered, as with Electron.
 - A request for a session that is not the active session opens the Browser card and waits until
   the user shows that session, as Electron does (`browser:openForSession`). A switch to a third
-  session ends it with "Browser opening cancelled.". The 15 s limit of the server still applies.
+  session, or away from a session that was on screen, ends it with "Browser opening cancelled.". The 15 s limit of the server still applies.
 - A job past its 15 s limit ends before the next request comes in. Before, a request that came
   directly after a 408 got "Another browser action is in progress".
 - Test runs: a headless run starts the bridge only with `MARIONETTE_AGENT_BRIDGE=<file>`. The app
@@ -380,8 +380,10 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 - The action `computer` of the agent browser bridge goes to the controller on a thread of its
   own. One request runs at a time. The operations are `status`, `apps`, `snapshot`, `click`,
   `type`, `keypress` and `scroll`, with the payload checks and error texts of Electron.
-- The control belongs to one session. The active session takes it, and a browser action or a
-  computer request of another session takes it too. A change of session revokes each grant.
+- The control belongs to one session. The active session takes it, and a browser action of
+  another session takes it too. A computer request of a session that is not active is refused,
+  because the dialog and the strip are for the chat on screen (Electron lets it take the
+  control). A change of session revokes each grant.
 - Each app needs an approval for each session and app instance. The dialog is
   `rune::MessageDialog` with the Electron texts ("Allow computer control?"). Deny is the default
   and the cancel answer. A headless run shows no dialog and denies.

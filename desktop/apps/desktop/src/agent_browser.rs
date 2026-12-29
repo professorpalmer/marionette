@@ -15,7 +15,7 @@
 //!   (`field_value::readable_field`) passes, else `<hidden>`. Electron prints no field value.
 //!
 //! The action `computer` does not go to the engine. [`poll`] gives it to the computer controller
-//! (`computer.rs`) at once, and a browser action of a session binds the computer control to that
+//! (`computer.rs`) at once when the session is on screen, and a browser action of a session binds the computer control to that
 //! session, as in Electron.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -50,6 +50,8 @@ const KEEP_SHOTS: usize = 8;
 const BUSY: &str = "Another browser action is in progress; wait for its result.";
 const LOADING: &str = "Browser page is still loading; retry the observation shortly.";
 const STALE_REF: &str = "Stale or invalid browser ref; take a new snapshot.";
+const STALE_SNAPSHOT: &str = "Stale browser snapshot; take a new snapshot or screenshot.";
+const CHANGED: &str = "Browser target changed or request expired; take a new snapshot.";
 const TIMED_OUT: &str = "Browser request timed out; inspect the page before retrying an action.";
 
 // The server thread.
@@ -279,6 +281,8 @@ struct Observation {
     id: String,
     /// The page of the picture. Input for another page is refused.
     url: String,
+    /// The document of the page: a reload at the same URL makes a new one.
+    document: Option<i64>,
     /// The image size and the viewport (CSS px) of a screenshot. None for a snapshot.
     image: Option<((f64, f64), (f64, f64))>,
 }
@@ -290,11 +294,23 @@ pub fn start(agent: &mut Agent, waker: Waker, dir: PathBuf) {
     }
     match listen(waker) {
         Ok(b) => {
+            // The screenshots that a crash or a kill left.
+            for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = file.file_name();
+                if name.to_str().is_some_and(|n| n.starts_with("browser-") && n.ends_with(".png")) {
+                    let _ = std::fs::remove_file(file.path());
+                }
+            }
             agent.bridge = Some(b);
             agent.dir = dir;
         }
         Err(e) => eprintln!("[browser] the agent browser bridge did not start: {e}"),
     }
+}
+
+/// The app quits: the screenshots go.
+pub fn quit(agent: &mut Agent) {
+    prune(&mut agent.shots, 0);
 }
 
 /// Writes `{port, token}` of the server to `file` (owner only), for a test run.
@@ -331,6 +347,12 @@ struct Job {
     wait: Option<u64>,
     /// The Browser card was asked to open.
     opened: bool,
+    /// The session of the job was on screen. A later switch of the user ends the job.
+    shown: bool,
+    /// The engine tab of the job. The job does not go on in another tab.
+    engine: Option<u64>,
+    /// The document of the observation ([`document_id`]).
+    document: Option<i64>,
     started: Instant,
     seen_loading: bool,
     start_url: String,
@@ -367,6 +389,9 @@ impl Job {
             step: 0,
             wait: None,
             opened: false,
+            shown: false,
+            engine: None,
+            document: None,
             started: Instant::now(),
             seen_loading: false,
             start_url: String::new(),
@@ -404,6 +429,12 @@ pub fn poll(s: &mut Host) -> bool {
             // `computer` goes to its controller and does not wait for a browser action, as in
             // Electron (`browserBridge` calls `computerController.dispatch` first).
             if req.action == "computer" {
+                // The approval dialog says "this conversation", and the strip with Stop shows
+                // only for the chat on screen.
+                if s.shell.active.as_deref() != Some(req.session.as_str()) {
+                    req.answer(Err(crate::computer::ACTIVE_ONLY.into()));
+                    continue;
+                }
                 let waker = s.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
                 crate::computer::dispatch_request(req.session, req.args, req.deadline, req.reply, waker);
                 continue;
@@ -444,9 +475,9 @@ fn run(s: &mut Host, job: &mut Job) -> Option<Result<Value, String>> {
     // ends the wait.
     if active.as_deref() != Some(job.req.session.as_str()) {
         match &job.away_from {
-            None => job.away_from = Some(active),
-            Some(from) if *from != active => return Some(Err("Browser opening cancelled.".into())),
-            Some(_) => {}
+            None if !job.shown => job.away_from = Some(active),
+            Some(from) if !job.shown && *from == active => {}
+            _ => return Some(Err("Browser opening cancelled.".into())),
         }
         if !job.opened {
             job.opened = true;
@@ -457,6 +488,7 @@ fn run(s: &mut Host, job: &mut Job) -> Option<Result<Value, String>> {
         }
         return None;
     }
+    job.shown = true;
     let session = job.req.session.clone();
     if !s.web.ready() {
         return Some(Err("The browser engine is not available in this build.".into()));
@@ -487,9 +519,16 @@ fn run(s: &mut Host, job: &mut Job) -> Option<Result<Value, String>> {
     }
     let tab = tabs.into_iter().find(|t| t.active)?;
     let host = s.web.host_mut()?;
-    let engine = tab.engine.filter(|e| host.tab_open_in_engine(*e))?;
+    // The queued calls end on the tab of the job: a click can open a popup that becomes active.
+    let engine = match job.engine {
+        Some(e) if job.step == DRAIN && host.tab_open_in_engine(e) => e,
+        _ => tab.engine.filter(|e| host.tab_open_in_engine(*e))?,
+    };
     if job.req.action == "tab_activate" {
         return Some(Ok(Value::String(format!("Activated {}", tab.id))));
+    }
+    if *job.engine.get_or_insert(engine) != engine {
+        return Some(Err(CHANGED.into()));
     }
     // A new session or tab starts with no refs (`setContext`).
     let ctx = (session, engine);
@@ -610,7 +649,7 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
         }
         ("navigate", _) => {
             job.step = 2;
-            let Some(t) = cx.host.tab(cx.engine) else { return Next::Done(Err("Browser target changed or request expired; take a new snapshot.".into())) };
+            let Some(t) = cx.host.tab(cx.engine) else { return Next::Done(Err(CHANGED.into())) };
             if t.rejected > job.rejected {
                 return Next::Done(Err(t.refusal.clone().unwrap_or_else(|| "Browser navigation was refused.".into())));
             }
@@ -641,8 +680,12 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
             cx.host.back(cx.engine);
             Next::Done(Ok(Value::String("Back navigation started. Take a new browser_snapshot after loading.".into())))
         }
-        ("snapshot", 1) => Next::Call("Accessibility.getFullAXTree", json!({})),
+        ("snapshot", 1) => document(),
         ("snapshot", 2) => {
+            job.document = document_id(&tryr!(reply(input)));
+            Next::Call("Accessibility.getFullAXTree", json!({}))
+        }
+        ("snapshot", 3) => {
             let v = tryr!(reply(input));
             let nodes = v.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
             let none = HashMap::new();
@@ -652,7 +695,7 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
             job.snap = Some(Snap { prepared, targets, next: 0, readable: HashMap::new() });
             next_field(job, cx)
         }
-        ("snapshot", 3) => {
+        ("snapshot", 4) => {
             // A field whose node is gone stays hidden.
             match reply(input).ok().and_then(|v| v.pointer("/object/objectId").and_then(Value::as_str).map(str::to_owned)) {
                 Some(object) => Next::Call(
@@ -735,7 +778,11 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
             job.bytes = tryr!(v.get("data").and_then(Value::as_str).and_then(base64).ok_or("The browser gave no screenshot."));
             document()
         }
-        ("screenshot", 3) => resolve_document(input),
+        ("screenshot", 3) => {
+            let v = tryr!(reply(input));
+            job.document = document_id(&v);
+            resolve_document(Some(Ok(v)))
+        }
         ("screenshot", 4) => on_document(input, VIEWPORT_FN),
         ("screenshot", _) => {
             let v = tryr!(reply(input));
@@ -746,7 +793,7 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
             cx.shots.push_back(path.clone());
             prune(cx.shots, KEEP_SHOTS);
             let id = random_id();
-            cx.page.observation = Some(Observation { id: id.clone(), url: cx.tab.url.clone(), image: Some(((w as f64, h as f64), viewport)) });
+            cx.page.observation = Some(Observation { id: id.clone(), url: cx.tab.url.clone(), document: job.document, image: Some(((w as f64, h as f64), viewport)) });
             Next::Done(Ok(json!({
                 "screenshot_path": path.to_string_lossy(),
                 "snapshot_id": id,
@@ -757,7 +804,7 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
         }
         ("input", 1) => {
             let current = cx.page.observation.as_ref().filter(|o| Some(o.id.as_str()) == job.str_arg("snapshot_id") && o.url == cx.tab.url);
-            let Some(obs) = current else { return Next::Done(Err("Stale browser snapshot; take a new snapshot or screenshot.".into())) };
+            let Some(obs) = current else { return Next::Done(Err(STALE_SNAPSHOT.into())) };
             match job.str_arg("operation") {
                 Some("keypress") => {
                     let keys: Vec<String> = job.arg("keys").and_then(Value::as_array).map(|a| a.iter().map(|k| k.as_str().unwrap_or("").to_owned()).collect()).unwrap_or_default();
@@ -768,8 +815,7 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
                     }
                     job.queue.push_back(("Input.dispatchKeyEvent", down));
                     job.queue.push_back(("Input.dispatchKeyEvent", json!({ "type": "keyUp", "key": spec.key, "code": spec.code, "modifiers": spec.modifiers, "windowsVirtualKeyCode": spec.windows_virtual_key_code })));
-                    input_sent(job, cx);
-                    step(job, cx, None)
+                    document()
                 }
                 Some(op @ ("click" | "drag")) => {
                     let Some((size, _)) = obs.image else { return Next::Done(Err("Coordinate input requires a fresh screenshot.".into())) };
@@ -786,13 +832,24 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
                 _ => Next::Done(Err("Unknown browser input operation.".into())),
             }
         }
-        ("input", 2) => resolve_document(input),
+        ("input", 2) => {
+            let v = tryr!(reply(input));
+            if cx.page.observation.as_ref().is_none_or(|o| o.document != document_id(&v)) {
+                return Next::Done(Err(STALE_SNAPSHOT.into()));
+            }
+            // A key press needs no viewport: its calls are in the queue.
+            if !job.queue.is_empty() {
+                input_sent(job, cx);
+                return step(job, cx, None);
+            }
+            resolve_document(Some(Ok(v)))
+        }
         ("input", 3) => on_document(input, VIEWPORT_FN),
         ("input", _) => {
             let v = tryr!(reply(input));
             let now = tryr!(viewport(&v));
             let Some(((size, seen), points)) = cx.page.observation.as_ref().and_then(|o| o.image).zip(serde_json::from_slice::<Vec<(f64, f64)>>(&job.bytes).ok()) else {
-                return Next::Done(Err("Stale browser snapshot; take a new snapshot or screenshot.".into()));
+                return Next::Done(Err(STALE_SNAPSHOT.into()));
             };
             if now != seen {
                 return Next::Done(Err("Browser viewport changed; take a new screenshot.".into()));
@@ -820,8 +877,8 @@ fn next_field(job: &mut Job, cx: &mut Cx) -> Next {
     let Some(snap) = job.snap.as_mut() else { return Next::Done(Err("Browser step lost its snapshot.".into())) };
     if let Some(&(id, _)) = snap.targets.get(snap.next) {
         snap.next += 1;
-        // The reply goes to step 3.
-        job.step = 2;
+        // The reply goes to step 4.
+        job.step = 3;
         return Next::Call("DOM.resolveNode", json!({ "backendNodeId": id, "objectGroup": FIELD_GROUP }));
     }
     let checked = !snap.targets.is_empty();
@@ -837,7 +894,7 @@ fn next_field(job: &mut Job, cx: &mut Cx) -> Next {
     let id = random_id();
     cx.page.refs = out.refs;
     cx.page.url = cx.tab.url.clone();
-    cx.page.observation = Some(Observation { id: id.clone(), url: cx.tab.url.clone(), image: None });
+    cx.page.observation = Some(Observation { id: id.clone(), url: cx.tab.url.clone(), document: job.document, image: None });
     let text = format!(
         "Snapshot: {id}\nTab: {}\nPage: {}\nURL: {}\n{}\n(Main document only; use screenshot for embedded frames or canvas.)",
         cx.tab.id, cx.tab.title, cx.tab.url, out.content
@@ -852,6 +909,11 @@ fn next_field(job: &mut Job, cx: &mut Cx) -> Next {
 
 fn document() -> Next {
     Next::Call("DOM.getDocument", json!({ "depth": 0 }))
+}
+
+/// The id of the document in a `DOM.getDocument` reply.
+fn document_id(v: &Value) -> Option<i64> {
+    v.pointer("/root/backendNodeId").and_then(Value::as_i64)
 }
 
 fn resolve_document(input: Option<Result<Value, Value>>) -> Next {
@@ -937,23 +999,25 @@ const LOCATE_JS: &str = r#"function(typing) {
   element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = element.getBoundingClientRect();
   const x = Math.floor(rect.left + rect.width / 2), y = Math.floor(rect.top + rect.height / 2);
-  const hit = document.elementFromPoint(x, y);
-  if (!rect.width || !rect.height || !hit || !(hit === element || element.contains(hit))) throw new Error("Element is hidden or covered.");
+  let hit = element.getRootNode().elementFromPoint(x, y);
+  while (hit && hit !== element) hit = hit.assignedSlot || hit.parentNode || hit.host;
+  if (!rect.width || !rect.height || !hit) throw new Error("Element is hidden or covered.");
   return { x, y };
 }"#;
 /// `focusTextField` of `browser-controller.cjs`.
 const FOCUS_JS: &str = r#"function() {
   const element = this.nodeType === 1 ? this : this.parentElement;
   element.focus();
-  if (document.activeElement !== element) throw new Error("Browser field did not accept focus.");
+  if (element.getRootNode().activeElement !== element) throw new Error("Browser field did not accept focus.");
 }"#;
 
 // Small helpers.
 
-/// `bytes` random bytes as hex: the system random source, else the hasher seeds of std.
+/// `bytes` random bytes as hex: the system random source, else the hasher seeds of std. On
+/// Windows `/dev/urandom` is a normal path that another user can create.
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    let from_os = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
+    let from_os = cfg!(unix) && std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
     if !from_os {
         use std::hash::{BuildHasher, Hasher};
         for (i, chunk) in buf.chunks_mut(8).enumerate() {
@@ -1148,5 +1212,45 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 413"), "{out}");
         // No request reached the UI side.
         assert!(bridge.rx.try_recv().is_err());
+    }
+
+    fn request(session: &str, action: &str) -> (Request, Receiver<Result<Value, String>>) {
+        let (reply, wait) = mpsc::channel();
+        (Request { session: session.into(), action: action.into(), args: json!({}), deadline: Instant::now() + TIMEOUT, reply }, wait)
+    }
+
+    #[test]
+    fn a_job_does_not_undo_a_chat_switch_of_the_user() {
+        let mut h = Host::new();
+        h.shell.active = Some("a".into());
+        let mut job = Job::new(request("a", "snapshot").0);
+        assert!(run(&mut h, &mut job).is_some_and(|r| r.is_err()), "a test has no engine");
+        h.shell.active = Some("b".into());
+        assert_eq!(run(&mut h, &mut job), Some(Err("Browser opening cancelled.".into())));
+        assert_eq!(h.shell.active.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_chat_that_is_not_on_screen_gets_no_computer_control() {
+        let mut h = Host::new();
+        h.shell.active = Some("a".into());
+        let (tx, rx) = mpsc::channel();
+        h.agent.bridge = Some(Bridge { port: 0, token: String::new(), rx });
+        let (req, wait) = request("b", "computer");
+        tx.send(req).expect("send");
+        poll(&mut h);
+        assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(Err(crate::computer::ACTIVE_ONLY.into())));
+    }
+
+    #[test]
+    fn a_start_deletes_the_screenshots_of_earlier_runs() {
+        let dir = std::env::temp_dir().join(format!("marionette-shots-{}", random_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("browser-1.png"), "x").expect("shot");
+        std::fs::write(dir.join("other.png"), "x").expect("other");
+        start(&mut Agent::default(), std::sync::Arc::new(|| {}), dir.clone());
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("list").flatten().map(|e| e.file_name()).collect();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, ["other.png"]);
     }
 }

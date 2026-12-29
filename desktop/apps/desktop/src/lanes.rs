@@ -131,10 +131,11 @@ pub fn of_post(path: &str) -> String {
 }
 
 /// Does the post lane `lane` change what a read of `path` gives? The posts to the resource and
-/// those below it (`/api/worktrees/remove` for `/api/worktrees`).
+/// those below it (`/api/worktrees/remove` for `/api/worktrees`). Not the two that wait for a
+/// model run: a change made during the run must show before it ends.
 pub fn writes(lane: &str, path: &str) -> bool {
     let read = path.split('?').next().unwrap_or(path);
-    lane.strip_prefix(read).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    !matches!(lane, "/api/schedules/run-now" | "/api/skills/distill") && lane.strip_prefix(read).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The lane of a Stop, and that of the steers and queue changes of a session. A Stop waits for
@@ -208,5 +209,6 @@ mod tests {
         assert_eq!(of_post("/api/workspace/open"), SESSION);
         assert!(writes("/api/worktrees/remove", "/api/worktrees?repo=a") && writes("/api/privacy", "/api/privacy"));
         assert!(!writes("/api/session/compact", "/api/session/state") && !writes("/api/worktrees2", "/api/worktrees"));
+        assert!(!writes("/api/schedules/run-now", "/api/schedules") && writes("/api/schedules/disable", "/api/schedules"));
     }
 }

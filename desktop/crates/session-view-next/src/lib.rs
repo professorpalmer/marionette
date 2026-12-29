@@ -365,17 +365,16 @@ pub trait TimelineHost: Sized + 'static {
     fn wait_hint(&self, _session: &str) -> Option<String> {
         None
     }
-    /// The state of the secret request `key` ([`mn::secret_card::SecretRequest::key`])
-    /// after a Save or Dismiss of this client, over the status of its row (React
+    /// The state of the secret request with part id `_id` in `_session`, after a Save or Dismiss of this client, over the status of its row (React
     /// `updateSecretRequest`). Each request has its own key, so an old answer does not hide a
     /// later request for the same pair.
-    fn secret_request_state(&self, _session: &str, _key: &str) -> Option<mn::secret_card::SecretState> {
+    fn secret_request_state(&self, _session: &str, _id: &str) -> Option<mn::secret_card::SecretState> {
         None
     }
     /// Save (`value` is `Some`, React `api.submitSecret`) or Dismiss (`None`, `api.dismissSecret`)
     /// of secret request `req`. The host posts it and keeps the state for
     /// [`Self::secret_request_state`]. The value goes nowhere else: no log, no transcript.
-    /// The host keeps the state under `req.key` (the part id). It has nothing to tell the
+    /// The host keeps the state under `req.key` ([`mn::secret_card::request_key`]). It has nothing to tell the
     /// stream: a later request for the same pair is a new card in a later turn.
     fn answer_secret_request(&mut self, _req: mn::secret_card::SecretRequest, _value: Option<String>, _tx: &mut Tx) {}
     /// The Run button of a command row (React `openAgentCommand(cmd, {run: true})`): open the

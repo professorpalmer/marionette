@@ -714,8 +714,8 @@ pub fn model_text(shell: &marionette_ui::Shell, raw: &str) -> String {
     }
 }
 
-/// `dropTerminalLabels(sid, terminalLabelsFromDraft(raw))`: after a send, a steer or a queue add
-/// of `raw` went through, its terminal bodies go.
+/// `dropTerminalLabels(sid, terminalLabelsFromDraft(raw))`: after a send or a steer of `raw` went
+/// through, its terminal bodies go.
 pub fn forget_sent<S: ShellHost>(s: &mut S, raw: &str) {
     let key = bodies_key(s.shell());
     let labels = terminal_labels(raw);

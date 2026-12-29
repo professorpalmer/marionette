@@ -44,12 +44,17 @@ pub enum Link {
     Down(String),
 }
 
+/// The route that keeps the draft of an encrypted chat.
+pub const SEALED_DRAFT: &str = "/api/session/draft";
+
 /// A new chat before its session is there.
 pub struct NewChat {
     /// The chat on screen before it.
     from: String,
     /// The text that the user sent already.
     pub send: Option<String>,
+    /// The composer text of the new chat, after the user went to another chat.
+    typed: String,
 }
 
 pub struct Host {
@@ -480,12 +485,17 @@ impl Host {
                 self.edit.focused = focused;
             }
         }
+        for body in self.sealed_posts() {
+            let _ = self.cmds.send(Cmd::PostOnly { path: SEALED_DRAFT.into(), body });
+        }
+    }
+
+    /// The posts to [`SEALED_DRAFT`] for the drafts of encrypted chats that changed.
+    pub fn sealed_posts(&mut self) -> Vec<Value> {
         let sessions = &self.shell.sessions;
         let sealed = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) == Some(true));
-        for (id, draft) in self.drafts.sealed_changes(&sealed) {
-            let body = serde_json::json!({"session": id, "draft": draft});
-            let _ = self.cmds.send(Cmd::PostOnly { path: "/api/session/draft".into(), body });
-        }
+        let changes = self.drafts.sealed_changes(&sealed);
+        changes.into_iter().map(|(id, draft)| serde_json::json!({"session": id, "draft": draft})).collect()
     }
 
     /// `resolveComposerAttachmentsOnSwitch`: each chat keeps its own images and files.
@@ -550,6 +560,13 @@ impl Host {
         // `handleSessionChange`: a switch drops the pilot setup that waits for a session.
         self.shell.local.remove(PENDING_MODEL);
         self.shell.local.remove(PENDING_REASONING);
+        // The words typed in a new chat wait for its session. They are no draft of this chat.
+        if self.shell.active.is_none()
+            && let Some(new) = &mut self.new_chat
+        {
+            new.typed = std::mem::take(&mut self.edit.text);
+            self.set_composer("");
+        }
         self.opened_from = self.shell.active.replace(id.to_owned());
         self.seed_row(id);
         self.cleared.remove(id);
@@ -587,12 +604,34 @@ impl Host {
             self.usage_for = None;
         }
         self.sync_drafts();
-        let focused = self.edit.focused;
-        self.edit = TextEdit::new("");
-        self.edit.focused = focused;
+        let typed = self.new_chat.take().map(|new| new.typed).unwrap_or_default();
+        self.set_composer(&typed);
         self.edit_session_changed(None);
         self.panel_fetched.clear();
-        self.new_chat = Some(NewChat { from, send: None });
+        self.new_chat = Some(NewChat { from, send: None, typed: String::new() });
+    }
+
+    fn set_composer(&mut self, text: &str) {
+        let focused = self.edit.focused;
+        self.edit = TextEdit::new(text);
+        self.edit.focused = focused;
+    }
+
+    /// Ends the new chat that the user left. The words typed in it go to chat `id`: its own
+    /// session, else the chat from before.
+    pub fn end_left_new_chat(&mut self, id: Option<&str>) {
+        let Some(new) = self.new_chat.take().filter(|n| !n.typed.trim().is_empty()) else { return };
+        let id = id.unwrap_or(&new.from);
+        if self.shell.active.as_deref() == Some(id) {
+            let text = if self.edit.text.is_empty() { new.typed } else { format!("{}\n\n{}", self.edit.text, new.typed) };
+            return self.set_composer(&text);
+        }
+        let sessions = &self.shell.sessions;
+        let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
+        if self.drafts.append(&mut self.storage, &plain, id, &new.typed) {
+            self.shell.board.dirty = true;
+            self.save_storage();
+        }
     }
 
     /// Did the user open another chat while the new one was not there yet?
@@ -603,7 +642,10 @@ impl Host {
     /// The backend made no session: the chat from before shows again. A text that the user typed
     /// in the meantime goes after the draft of that chat.
     pub fn new_chat_failed(&mut self) {
-        let Some(new) = self.new_chat.take().filter(|_| self.shell.active.is_none()) else { return };
+        if self.left_new_chat() {
+            return self.end_left_new_chat(None);
+        }
+        let Some(new) = self.new_chat.take() else { return };
         let typed = self.edit.text.trim().to_owned();
         let draft = self.drafts.peek(&self.storage, &new.from).unwrap_or_default();
         if !typed.is_empty() && !draft.is_empty() {
@@ -1416,8 +1458,8 @@ impl TimelineHost for Host {
         self.wait_line(session)
     }
     #[cfg(feature = "timeline")]
-    fn secret_request_state(&self, _session: &str, key: &str) -> Option<crate::sv::mn::secret_card::SecretState> {
-        self.secret_state(key)
+    fn secret_request_state(&self, session: &str, id: &str) -> Option<crate::sv::mn::secret_card::SecretState> {
+        self.secret_state(&crate::sv::mn::secret_card::request_key(session, id))
     }
     #[cfg(feature = "timeline")]
     fn answer_secret_request(&mut self, req: crate::sv::mn::secret_card::SecretRequest, value: Option<String>, tx: &mut Tx) {
@@ -2273,7 +2315,7 @@ impl Host {
                 let created = v["created_session"].as_bool() == Some(true);
                 // A rail `+`: the open made a session (a folder with none), else make one now.
                 if left {
-                    self.new_chat = None;
+                    self.end_left_new_chat(None);
                 } else if new_session && !(created && active.is_some()) {
                     let _ = self.cmds.send(Cmd::Create);
                     still_creating = true;

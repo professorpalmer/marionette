@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// The name of the browser engine app inside `Contents/Frameworks/`.
 pub const ENGINE_APP: &str = "OpenCode Browser Engine.app";
-/// The env var that `browser-pane` reads for the engine app. A value that is set always wins.
+/// The env var that `browser-pane` reads for the engine app ([`use_bundled_engine`]).
 pub const ENGINE_ENV: &str = "OPENCODE_BROWSER_ENGINE_APP";
 
 /// The bundle that holds this binary.
@@ -98,8 +98,9 @@ pub fn version() -> String {
     Bundle::current().and_then(|b| b.version()).or_else(|| Install::current().map(|i| i.version)).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
-/// Points `browser-pane` at the engine of the bundle, unless `OPENCODE_BROWSER_ENGINE_APP` is set.
-/// Call it first in `main`, before any thread starts.
+/// Points `browser-pane` at the engine of this app. Call it first in `main`, before any thread
+/// starts. The engine of an [`Install`] replaces a value that is set: a restarted AppImage
+/// inherits the path in the old mount. Elsewhere a set `OPENCODE_BROWSER_ENGINE_APP` wins.
 ///
 /// The engine does not run from inside the bundle: CEF stops with SIGTRAP in `cef_initialize`
 /// when its app is in a folder of another app (`X.app/Contents/<any>/`). A copy in a plain
@@ -113,12 +114,12 @@ pub fn version() -> String {
 /// overrides through (`installer.rs` `dev_override`, `source.rs` `runtime_override`). Its
 /// `debug_assert!` checks run in this process, not in the engine process.
 pub fn use_bundled_engine() {
-    if std::env::var_os(ENGINE_ENV).is_some() {
-        return;
-    }
     if let Some(engine) = Install::current().and_then(|i| i.engine) {
         // SAFETY: `main` calls this before it starts a thread, so no other thread reads the env.
         unsafe { std::env::set_var(ENGINE_ENV, engine) };
+        return;
+    }
+    if std::env::var_os(ENGINE_ENV).is_some() {
         return;
     }
     let Some(engine) = Bundle::current().and_then(|b| b.engine_app()) else { return };
