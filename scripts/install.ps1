@@ -3,10 +3,11 @@
 #   irm https://professorpalmer.github.io/marionette/install.ps1 | iex
 #   irm https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/install.ps1 | iex
 #
-# Marionette runs from source (the Hermes model): this clones the repo, builds a
-# per-machine Python venv with `uv`, installs node deps, builds the renderer, and
-# drops `marionette` launchers on your PATH. Re-running is safe: it fast-forwards
-# an existing checkout and refreshes the venv + renderer build in place.
+# On Windows x64 it installs the desktop app of the newest release.
+#
+# On ARM64, or with MARIONETTE_FROM_SOURCE=1, it installs from source: it clones the repo, builds a
+# per-machine Python venv with `uv`, installs node deps, builds the renderer, and drops `marionette`
+# launchers on your PATH.
 $ErrorActionPreference = "Stop"
 
 function Say([string]$Msg) { Write-Host ""; Write-Host "== $Msg ==" }
@@ -56,6 +57,49 @@ function Verify-Sha256([string]$File, [string]$Expected) {
         Die "checksum mismatch for $(Split-Path -Leaf $File) (expected $Expected, got $hash)"
     }
     Step "checksum verified ($(Split-Path -Leaf $File))"
+}
+
+# --- the desktop app ----------------------------------------------------------
+# Puts the newest desktop app on this computer and returns its path. The app installs its own backend
+# and updates itself. It returns nothing on ARM64 or when there is no release: the caller then installs
+# from source. A wrong checksum stops all.
+function Install-App {
+    if ($env:MARIONETTE_FROM_SOURCE -eq "1" -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") { return }
+    $releases = if ($env:MARIONETTE_RELEASES) { $env:MARIONETTE_RELEASES } else { "https://github.com/professorpalmer/marionette/releases/latest/download" }
+    $dir = Join-Path $env:LOCALAPPDATA "Programs\Marionette"
+    $app = Join-Path $dir "marionette.exe"
+    # Only this app has version.txt. The Electron app has the same name and place.
+    if (Test-Path (Join-Path $dir "version.txt")) { return $app }
+    $setup = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $web = New-Object Net.WebClient
+        $feed = $web.DownloadString("$releases/feed-windows-x64.json") | ConvertFrom-Json
+        if ($feed.url -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $feed.sha256 -notmatch '^[0-9a-f]{64}$') { return }
+        $setup = Join-Path ([IO.Path]::GetTempPath()) $feed.url
+        Say "Downloading $($feed.url)"
+        $web.DownloadFile("$releases/$($feed.url)", $setup)
+    } catch { Warn "no desktop app to download: $($_.Exception.Message)"; return }
+    Verify-Sha256 $setup $feed.sha256
+    $p = Start-Process $setup -ArgumentList "/S" -PassThru -Wait
+    Remove-Item $setup -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dir "version.txt"))) { Warn "the app installer ended with $($p.ExitCode)"; return }
+    Step "installed $app"
+    return $app
+}
+
+$App = Install-App
+# scripts/start.ps1 asks for the app alone.
+if ($env:MARIONETTE_APP_ONLY -eq "1") {
+    if (-not $App) { exit 1 }
+    Start-Process $App
+    exit 0
+}
+if ($App) {
+    Write-Host ""
+    Write-Host "Marionette is installed: $App"
+    Write-Host "Start it from the Start menu. On its first start it sets up its backend. Then add an API key in Settings."
+    return
 }
 
 function Ensure-Dir([string]$Path) {

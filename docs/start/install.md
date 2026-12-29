@@ -1,9 +1,7 @@
 # Install and update
 
-Marionette runs from source, the way Hermes does. One installer works on
-macOS, Linux, and Windows. It clones the repo, builds a per-machine Python
-venv with `uv`, installs the node deps, builds the renderer, and puts a
-`marionette` launcher on your PATH. Native modules compile on your machine.
+One command installs the desktop app on macOS (Apple silicon), Windows x64 and Linux x64. It checks the
+download first. On an Intel Mac or on ARM Linux and ARM Windows, the same command installs from source.
 
 ## Install
 
@@ -29,42 +27,31 @@ curl -fsSL https://raw.githubusercontent.com/professorpalmer/marionette/main/scr
 irm https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/install.ps1 | iex
 ```
 
-## Launcher commands
+Or get an installer from [Releases](https://github.com/professorpalmer/marionette/releases/latest):
+`arm64.dmg` for Apple silicon, `universal.dmg` for Intel Macs, `.exe` for Windows, `.AppImage` for Linux.
+
+On its first start the app sets up its backend in `~/.marionette/release`. Updates are the `update`
+button in the app.
+
+## Install from source
+
+Set `MARIONETTE_FROM_SOURCE=1` before the command. The installer clones the repo, builds a Python venv
+with `uv`, builds the Electron window, and puts a `marionette` launcher on your PATH:
 
 ```bash
-marionette            # daily use (built renderer, in-app updates)
-marionette dev        # contributor hot-reload (Vite HMR)
-marionette doctor     # re-check the environment
-marionette update     # git pull + rebuild
+marionette            # the desktop app, or the Electron window with MARIONETTE_FROM_SOURCE=1
+marionette dev        # contributor hot reload (Vite HMR)
+marionette doctor     # check the environment
+marionette update     # git pull and rebuild
 ```
 
-## Requirements
+It needs:
 
 - `git`
 - A C/C++ toolchain for the CodeGraph native module: Xcode Command Line
   Tools on macOS, `build-essential` on Linux, Visual Studio Build Tools on
   Windows.
 - Node >= 20 (`scripts/doctor.sh` fails on an older major).
-- `uv` provides Python. `marionette doctor` checks the whole environment.
-
-## Two distribution paths, one app
-
-**Path 1: source installer.** Recommended for contributors and power users.
-The curl / irm installers above clone the repo, build a per-machine venv,
-and put a `marionette` launcher on your PATH. Updates happen in the app:
-the status-bar `update` pill runs `git pull` + rebuild + relaunch. A merge
-to `main` reaches every source checkout on the next click. Marionette can
-edit its own source, so the updater stashes and reapplies local self-edits.
-It flags a diverged fork. It does not fail silently.
-
-**Path 2: thin Electron shell.** Optional. GitHub Releases also ship
-installers: DMG and zip on macOS, `.exe` on Windows, AppImage on Linux. The
-packaged app is a thin shell. On first launch it clones and bootstraps the
-same source tree and venv, then runs the same backend and renderer. You get
-a normal desktop installer without a bundled Python runtime.
-
-Both paths run from the same checkout after bootstrap. A version tag labels
-what you are on. See [Releasing](../develop/releasing.md).
 
 ## Run from a checkout (contributors)
 

@@ -150,6 +150,54 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: installer-linux, path: linux/*, compression-level: 0, retention-days: 7, if-no-files-found: error }
 
+  # The one-line installers, against these packages on this machine. A pull request with a failure
+  # here gives the tag no installers.
+  one-line-install:
+    needs: bundle
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: mac }
+          - { os: windows-latest, platform: win }
+          - { os: ubuntu-latest, platform: linux }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      MARIONETTE_RELEASES: http://127.0.0.1:8906
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: "installer-${{ matrix.platform }}", path: feed }
+      - name: Install with install.sh
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8906 --bind 127.0.0.1 -d feed > /dev/null 2>&1 &
+          sleep 2
+          export MARIONETTE_APPS_DIR="$RUNNER_TEMP/apps"
+          bash < scripts/install.sh
+          ls -l "$MARIONETTE_APPS_DIR" ~/.local/bin/marionette
+          [ "$(ls -A "$MARIONETTE_APPS_DIR")" = "$(basename "$MARIONETTE_APPS_DIR"/Marionette.*)" ] # no work folder is left
+          grep -qF "$MARIONETTE_APPS_DIR/Marionette." ~/.local/bin/marionette
+          bash scripts/install.sh | grep -q 'Marionette is installed'
+          rm -r "$MARIONETTE_APPS_DIR"
+          for file in feed/*-arm64-mac.zip feed/*.AppImage; do [ ! -f "$file" ] || printf x >> "$file"; done
+          if bash scripts/install.sh --app; then echo 'a package with another checksum was installed' >&2; exit 1; fi
+          [ -z "$(ls "$MARIONETTE_APPS_DIR")" ]
+      - name: Install with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $server = Start-Process python -ArgumentList '-m http.server 8906 --bind 127.0.0.1 -d feed' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          Get-Content -Raw scripts\install.ps1 | Invoke-Expression
+          $dir = "$env:LOCALAPPDATA\Programs\Marionette"
+          Get-Content "$dir\version.txt"
+          if (-not (Test-Path "$dir\marionette.exe")) { throw 'no app' }
+          Stop-Process $server
+
   publish:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && (needs.reuse.outputs.adopted == 'true' || needs.bundle.result == 'success') }}
     needs: [tests-already-green, reuse, bundle]

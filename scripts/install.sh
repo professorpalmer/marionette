@@ -4,13 +4,14 @@
 #   curl -fsSL https://professorpalmer.github.io/marionette/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/install.sh | bash
 #
-# Marionette runs from source (the Hermes model): this clones the repo, builds a
-# per-machine Python venv with `uv` (which brings its own pinned Python), installs
-# node deps, builds the renderer, and drops a `marionette` launcher on your PATH.
-# There is no DMG and nothing arch-specific to download -- native modules compile
-# locally, so the same script works on Intel Macs, Apple Silicon, and Linux.
+# On Apple silicon and Linux x64 it installs the desktop app of the newest release.
 #
-# Updates after this are in-app: the status-bar "Update" pill pulls + rebuilds.
+# On other computers, or with MARIONETTE_FROM_SOURCE=1, it installs from source: it
+# clones the repo, builds a per-machine Python venv with `uv` (which brings its own
+# pinned Python), installs node deps, builds the renderer, and drops a `marionette`
+# launcher on your PATH.
+#
+# Updates after this are in-app: the status-bar "Update" pill.
 # Re-running this script is safe: it fast-forwards an existing checkout and
 # refreshes the venv + renderer build in place.
 set -euo pipefail
@@ -60,6 +61,70 @@ case "$OS" in
   Darwin|Linux) : ;;
   *) die "unsupported OS '$OS'. Marionette installs on macOS and Linux via this script; use install.ps1 on Windows." ;;
 esac
+# --- the desktop app ----------------------------------------------------------
+# Puts the newest desktop app on this computer and sets APP to its path. The app installs its own
+# backend and updates itself. It fails when there is no app for this computer (an Intel Mac, Linux
+# on ARM) or no release: the caller then installs from source. A wrong checksum or signature stops all.
+RELEASES="${MARIONETTE_RELEASES:-https://github.com/professorpalmer/marionette/releases/latest/download}"
+install_app() {
+  local system dir="${MARIONETTE_APPS_DIR:-}" feed file sha work
+  [ "${MARIONETTE_FROM_SOURCE:-}" != 1 ] || return 1
+  if [ "$(uname -s)" = Darwin ]; then
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
+    system=macos-arm64
+    [ -n "$dir" ] || dir=/Applications
+    [ -w "$dir" ] || dir="$HOME/Applications"
+    APP="$dir/Marionette.app"
+    # Only this app has the browser engine. The Electron app has the same name and place.
+    [ ! -d "$APP/Contents/Frameworks/OpenCode Browser Engine.app" ] || return 0
+    if pgrep -f "^$APP/Contents/MacOS/" >/dev/null; then warn "quit the old Marionette, then run this again"; return 1; fi
+  elif [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
+    system=linux-x64 dir="${dir:-$HOME/Applications}"
+    APP="$dir/Marionette.AppImage"
+    [ ! -x "$APP" ] || return 0
+  else
+    return 1
+  fi
+  feed="$(curl -fsSL --retry 2 "$RELEASES/feed-$system.json")" || return 1
+  file="$(printf '%s' "$feed" | sed -n 's/.*"url": *"\([A-Za-z0-9._-]*\)".*/\1/p')"
+  sha="$(printf '%s' "$feed" | sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p')"
+  [ -n "$file" ] && [ -n "$sha" ] || return 1
+  mkdir -p "$dir" && work="$(mktemp -d "$dir/.marionette.XXXXXX")" || return 1
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'" EXIT
+  say "Downloading $file"
+  curl -fL --retry 3 --progress-bar -o "$work/$file" "$RELEASES/$file" || return 1
+  verify_sha256 "$work/$file" "$sha"
+  if [ "$system" = linux-x64 ]; then
+    chmod +x "$work/$file" && mv "$work/$file" "$APP" || return 1
+  else
+    ditto -x -k "$work/$file" "$work/new" || return 1
+    codesign --verify --deep --strict -R='identifier "com.marionette.app" and anchor apple generic and certificate leaf[subject.OU] = ZDSDN9VC8M' \
+      "$work/new/Marionette.app" || die "the downloaded app does not have the signature of Marionette"
+    [ ! -e "$APP" ] || mv "$APP" "$work/old.app" || return 1
+    if ! mv "$work/new/Marionette.app" "$APP"; then
+      [ ! -e "$work/old.app" ] || mv "$work/old.app" "$APP"
+      return 1
+    fi
+  fi
+  rm -rf "$work"
+  step "installed $APP"
+}
+
+start_app() { if [ -d "$APP" ]; then open "$APP"; else exec "$APP"; fi; }
+
+# scripts/start.sh asks for the app alone.
+if [ "${1:-}" = --app ]; then install_app && start_app; exit; fi
+if install_app; then
+  if [ ! -d "$DEST/.git" ]; then
+    mkdir -p "$BIN_DIR"
+    if [ -d "$APP" ]; then run="open"; else run="exec"; fi
+    printf '#!/usr/bin/env bash\n# Marionette launcher (installed by scripts/install.sh).\n%s "%s"\n' "$run" "$APP" > "$BIN_DIR/marionette"
+    chmod +x "$BIN_DIR/marionette"
+  fi
+  printf '\nMarionette is installed: %s\nStart it there, or with: marionette\nOn its first start it sets up its backend. Then add an API key in Settings.\n' "$APP"
+  exit 0
+fi
 say "Installing Marionette for $OS/$ARCH"
 
 # --- 1. git (hard requirement) ----------------------------------------------

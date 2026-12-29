@@ -10,6 +10,10 @@ set -euo pipefail
 
 REPO_ROOT="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
 
+# The desktop app takes the place of this Electron window where there is one for the computer.
+# MARIONETTE_FROM_SOURCE=1 keeps the window of this checkout.
+if bash "$REPO_ROOT/scripts/install.sh" --app; then exit 0; fi
+
 if [ ! -x "$REPO_ROOT/.venv/bin/python" ]; then
   echo "No .venv found at $REPO_ROOT/.venv. Run scripts/install.sh (or 'marionette' via the installer) first." >&2
   exit 1

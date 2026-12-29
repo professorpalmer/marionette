@@ -25,8 +25,7 @@ No user gets this app before a public release has these files.
 
 ## A public release
 
-1. Bump Marionette to the version. Its release pull request builds the Electron app (Intel Macs).
-2. Run `desktop-package` with that version and the flavor `ship`. That app finds its next version in
-   the releases (`feed-*.json`).
-3. `bash tools/switch/assemble.sh VERSION DIR INTEL_ZIP` checks the files and writes the update files.
-4. The owner says yes. Then the files go into the release, and the download links of the website change.
+`.github/workflows/release.yml` makes the packages of the release pull request: this app with the
+flavor `ship`, and the Electron app for Intel Macs. `tools/switch/assemble.sh` checks them and writes
+the update files, and the one-line installers run against them. The tag publishes the same files
+(`docs/develop/releasing.md`).

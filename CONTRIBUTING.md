@@ -77,15 +77,11 @@ runs from source.
 5. Keep commits scoped: don't fold unrelated work into one commit. A release
    commit is its own commit.
 
-## How updates reach users (contributing IS the release)
+## How updates reach users
 
-Marionette self-updates from git, Hermes-style: every source checkout tracks
-`main` and shows an `update (N)` pill when it's behind, then pulls + rebuilds +
-relaunches in place. So **merging `dev` into `main` (green `tests` CI on that
-tree) ships your change to every source install** on their next relaunch. Tagged
-releases also rebuild the thin Electron installers (macOS, Windows, Linux) via
-CI; those users pick up changes after bootstrap + update or by installing a
-newer Release.
+The desktop app updates from the newest GitHub Release. Its backend is the source of this repo, at the
+commit of the app. A source install follows `main`, so **a merge of `dev` into `main` reaches every
+source install** at its next update.
 
 Keep `main` releasable: it must build (`npm run build`) and pass CI, because a
 red `main` is what everyone's checkout tries to pull. The updater fast-forwards
@@ -93,9 +89,8 @@ only, so never force-push `main`. Never push `pmedit-*` worker branches to origi
 
 ## Releases
 
-See [docs/develop/releasing.md](docs/develop/releasing.md). Distribution is primarily the git self-update above; cutting
-a version tag (`scripts/release.sh X.Y.Z`) also triggers CI to build and attach
-the platform Electron installers to the GitHub Release.
+See [docs/develop/releasing.md](docs/develop/releasing.md). A version
+tag publishes the installers.
 
 Toolchain note: CodeGraph's native module needs a C/C++ compiler -- Xcode Command
 Line Tools on macOS, `build-essential` on Linux, Visual Studio Build Tools on

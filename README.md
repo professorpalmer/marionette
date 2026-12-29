@@ -26,19 +26,14 @@ Windows (PowerShell):
 irm https://professorpalmer.github.io/marionette/install.ps1 | iex
 ```
 
-Then:
-
-```bash
-marionette
-```
+Then open Marionette:
 
 1. Settings > API keys. Paste any full stack key: OpenRouter, Anthropic, OpenAI, Gemini, Bedrock, Codex OAuth, OpenCode Go, etc.
 2. Open a project folder.
 3. Ask it something real. Pilot and workers both run on that one key.
 
-Something off? `marionette doctor` checks the whole environment.
-Updates are the `update` pill in the status bar.
-Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too, same app underneath.
+Updates are the `update` button in the app.
+Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too. Intel Macs use the `universal` DMG.
 
 ## Index
 
@@ -46,7 +41,7 @@ Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professo
 
 | Doc | What it covers |
 |---|---|
-| [Install and update](docs/start/install.md) | Installers, launcher commands, requirements, the two distribution paths, run from a checkout |
+| [Install and update](docs/start/install.md) | Installers, install from source, launcher commands, run from a checkout |
 | [Configuration](docs/start/configuration.md) | Every env var, compact residual, Jev opt-in, how job costs get priced |
 | [Demo](docs/start/demo.md) | 10-minute live walkthrough |
 
