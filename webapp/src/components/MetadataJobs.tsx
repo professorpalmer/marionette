@@ -507,10 +507,6 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     });
   }, [jobs]);
   useEffect(() => {
-    if (!enabled || !visible || state.view.kind !== 'view' || state.working) return;
-    void store.hydrateListedDetails();
-  }, [enabled, visible, jobs, state.working, state.view.kind, state.detailCache, state.advanceNumber, store]);
-  useEffect(() => {
     const onOpen = (event: Event) => {
       if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail.jobId !== 'string') return;
       const jobId = event.detail.jobId.trim();

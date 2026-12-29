@@ -13,6 +13,8 @@ import type {
 } from './jobMetadata';
 
 /** Minimum gap between re-reads of one job detail (live or stale). */
+/** The job details that stay in memory. */
+const DETAIL_CACHE_MAX = 16;
 const DETAIL_REFRESH_MS = 4000;
 
 type ViewState =
@@ -187,7 +189,7 @@ export class JobMetadataStore {
     const selected = state.detail;
     if (selected.kind === 'selected' && (selected.observation || selected.error)) {
       const key = metadataSelectionKey(selected.selection);
-      const retained = Object.entries(state.detailCache).filter(([cached]) => cached !== key).slice(-7);
+      const retained = Object.entries(state.detailCache).filter(([cached]) => cached !== key).slice(1 - DETAIL_CACHE_MAX);
       state = { ...state, detailCache: Object.fromEntries([...retained, [key, selected]]) };
     }
     state = { ...state, canonicalTerminal: metadataTerminalProjection(state) };
@@ -440,7 +442,7 @@ export class JobMetadataStore {
       : liveOnly
         ? (pmReconciliation && slot === 5 ? eligibleIndex('history') : null) ?? eligibleIndex('active')
         : eligibleIndex(preferred) ?? eligibleIndex('active') ?? eligibleIndex('history') ?? eligibleIndex('sibling');
-    if (index === null && initial) return this.localHistoryUnread() ? this.advanceLocal('history') : Promise.resolve('skipped');
+    if (index === null && initial) return this.localHistoryUnread() ? this.advanceLocal('history') : this.refreshHeaders(false, this.unreadHeaders());
     if (index === null) {
       if (activeAvailable) return this.advanceLocal('active');
       if (!liveOnly && nativeEligible) return this.advanceLocal('history');
@@ -546,7 +548,15 @@ export class JobMetadataStore {
     if (view.view.refreshing || view.refresh !== 'idle') return false;
     if (view.view.missing.includes('sources_not_refreshed') && this.sourceCapture?.key !== this.captureKey(view.view)) return true;
     const primary = new Set(view.view.sources.filter(s => !s.cross_project).map(s => s.state_id));
-    return this.state.streams.some(s => primary.has(s.stream.store.state_id) && !s.initialized) || this.localHistoryUnread();
+    return this.state.streams.some(s => primary.has(s.stream.store.state_id) && !s.initialized) || this.localHistoryUnread()
+      || this.unreadHeaders().length > 0;
+  }
+  /** Jobs whose numbers were never asked for: the tracker opens with them, it does not wait for a header turn. */
+  private unreadHeaders(): MetadataSelection[] {
+    return this.state.observations.filter(o => {
+      const key = metadataSelectionKey(o.row.selection);
+      return o.freshness === 'observed' && !this.state.headers[key] && !this.state.headerReads[key];
+    }).slice(0, 8).map(o => o.row.selection);
   }
   /** Native jobs reach history once they finish and the idle cadence never pages it,
    * so startup reads its first page or a rebuilt tracker drops finished local work. */
@@ -567,7 +577,12 @@ export class JobMetadataStore {
       const result = await this.tick(startup, { liveOnly: !startup });
       if (generation !== this.scheduleGeneration || epoch !== this.state.epoch || this.disposed) return;
       if (result === 'failed') return;
-      if (result !== 'applied' || !this.hasInitialWork()) return;
+      if (result !== 'applied' || !this.hasInitialWork()) break;
+    }
+    // The details that the tracker shows are here before it opens. An open tracker does not start them.
+    for (let remaining = 8; remaining > 0; remaining--) {
+      if (this.disposed || document.hidden || generation !== this.scheduleGeneration || epoch !== this.state.epoch) return;
+      if (await this.hydrateListedDetails() !== 'applied') return;
     }
   }
   tick(initial = false, opts?: { liveOnly?: boolean }): Promise<MetadataActionResult> {
@@ -781,9 +796,9 @@ export class JobMetadataStore {
     }).slice(0, 8).map(o => o.row.selection);
   }
   /** Bounded header lane; discovery and native history keep independent reserved slots. */
-  refreshHeaders(scheduled = false): Promise<MetadataActionResult> {
+  refreshHeaders(scheduled = false, unread: MetadataSelection[] = []): Promise<MetadataActionResult> {
     const view = this.state.view;
-    let selected = this.headerBatch();
+    let selected = unread.length ? unread : this.headerBatch();
     if (!scheduled && !selected.length) selected = this.headerBatch(true);
     if (view.kind !== 'view' || view.refresh !== 'idle' || !selected.length) return Promise.resolve('skipped');
     return this.run(async epoch => {
@@ -808,7 +823,7 @@ export class JobMetadataStore {
           headers[key] = { observation: { row: result.row.header || !previous ? result.row : { ...result.row, header: previous }, freshness: 'observed' }, refreshedAt: Date.now() };
         else if (headers[key]) headers[key] = { ...headers[key], observation: { ...headers[key].observation, freshness: 'stale' } };
       }
-      this.publish({ ...this.state, headers, headerReads: { ...this.state.headerReads, ...Object.fromEntries(response.results.map(({ selection, result }) => {
+      this.publish({ ...this.state, headers, headerReads: { ...this.headerReadResults(selected, true), ...Object.fromEntries(response.results.map(({ selection, result }) => {
         const key = metadataSelectionKey(selection);
         return [key, this.headerReadResults([selection], result.kind !== 'present' || !result.row.header?.workers_complete)[key]];
       })) }, headerError: response.results.some(r => r.result.kind !== 'present') ? 'unavailable' : null, nextHeader: this.state.nextHeader + selected.length, advanceNumber: this.state.advanceNumber + Number(scheduled) });
@@ -857,7 +872,11 @@ export class JobMetadataStore {
         && Date.now() - (cached.refreshedAt ?? 0) >= DETAIL_REFRESH_MS)) out.push(selection);
     };
     for (const { selection, live } of this.wanted.values()) consider(selection, 0, live);
-    for (const observation of this.state.local.observations) {
+    // The newest swarms only: more than the cache holds would push each other out and read again without end.
+    const live = (row: { lifecycle: string }) => Number(nativeActiveStatuses.includes(row.lifecycle));
+    const aliases = this.state.local.observations.filter(o => o.row.canonical)
+      .sort((a, b) => live(b.row) - live(a.row) || (b.row.created_at ?? 0) - (a.row.created_at ?? 0)).slice(0, DETAIL_CACHE_MAX / 2);
+    for (const observation of aliases) {
       const canonical = observation.row.canonical;
       if (!canonical) continue;
       const selection = canonicalExpertSelection(canonical, repo);
@@ -928,7 +947,7 @@ export class JobMetadataStore {
         : { kind: 'selected', selection: captured, refreshedAt: Date.now(), observation: carryExpert(response, previous), cursors,
           freshness: incomplete ? 'stale' : 'observed', error: incomplete ? 'unavailable' : null };
       const current = this.state.detail;
-      const retained = Object.entries(this.state.detailCache).filter(([cached]) => cached !== key).slice(-7);
+      const retained = Object.entries(this.state.detailCache).filter(([cached]) => cached !== key).slice(1 - DETAIL_CACHE_MAX);
       this.publish({ ...this.state,
         selectedRefreshedAt: prefetch ? this.state.selectedRefreshedAt : Date.now(),
         detail: current.kind === 'selected' && metadataSelectionKey(current.selection) === key ? entry : current,

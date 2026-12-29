@@ -522,3 +522,24 @@ it('settles the backend terminal projection and never reopens the alias on a wea
   expect(metadataJobs(fixture.store.getSnapshot())[0].status).toBe('complete');
   fixture.unmount();
 });
+
+it('a shut tracker reads the newest swarms once, also when there are more than the cache holds', async () => {
+  const c = context();
+  const detail = vi.fn(async (_c: MetadataContext, s: MetadataSelection) => fourTaskDetail(s, c, { lifecycle: 'complete' }));
+  const store = new JobMetadataStore({ detail, close: () => {} } as unknown as JobMetadataClient);
+  stores.push(store);
+  const observations = Array.from({ length: 24 }, (_, i) => ({
+    freshness: 'observed' as const, observedAt: 1,
+    row: localSummary({ lifecycle: 'complete', created_at: i, local_ref: { job_id: `local-swarm-${i}`, incarnation },
+      canonical: { ...canonical, job_ref: { ...canonical.job_ref, job_id: `job_${String(i).padStart(12, '0')}` } } }),
+  }));
+  const state = store.getSnapshot();
+  Reflect.set(store, 'state', {
+    ...state,
+    view: { kind: 'view', refresh: 'idle', context: c, target: c, view: { ...view(c.view_generation), sources: [{ source: 'harness', state_id: canonical.job_ref.state_id, cross_project: false, available: true }] } },
+    local: { ...state.local, observations },
+  });
+  for (let turn = 0; turn < 40; turn++) await store.hydrateListedDetails();
+  expect(detail.mock.calls.map(([, s]) => s.job_ref.job_id)).toEqual(
+    Array.from({ length: 8 }, (_, i) => `job_${String(23 - i).padStart(12, '0')}`));
+});
