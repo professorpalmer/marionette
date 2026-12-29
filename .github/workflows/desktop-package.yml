@@ -49,7 +49,8 @@ env:
   CARGO_INCREMENTAL: "0"
   MARIONETTE_FLAVOR: ${{ inputs.flavor || 'rune' }}
   # The app installs the backend of its own commit (desktop/apps/desktop/build.rs).
-  MARIONETTE_BACKEND_REVISION: ${{ github.sha }}
+  # In a pull request that is the head commit: GitHub's merge commit goes away.
+  MARIONETTE_BACKEND_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
   # The package that the update test installs over this version.
   NEXT: 999.0.0
   REUSE_BIN_RUN: ${{ inputs.reuse_bin_run || '' }}

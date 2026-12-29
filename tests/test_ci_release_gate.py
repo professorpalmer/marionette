@@ -31,13 +31,17 @@ def test_only_a_commit_in_main_with_a_tested_tree_skips_the_suite():
     assert not skip(dict(green, headSha="this-push", databaseId=22))
 
 
-def test_the_tag_takes_the_linux_installer_of_the_pull_request(tmp_path):
+def test_the_tag_takes_the_installers_and_feeds_of_the_pull_request(tmp_path):
     built, out = tmp_path / "built", tmp_path / "out"
     built.mkdir()
     out.mkdir()
     (built / "Marionette-1.0.0.AppImage").write_bytes(b"app")
+    for feed in ("feed-linux-x64.json", "latest-linux.yml"):
+        (built / feed).write_text("{}")
     _flatten_installer_files(str(built), str(out))
     assert linux_release_has_appimage(str(out))
+    # The desktop app updates from the first file, an installed Electron app from the second.
+    assert (out / "feed-linux-x64.json").exists() and (out / "latest-linux.yml").exists()
 
 
 def test_parse_mac_codesign_dump_rejects_adhoc_electron_identity():

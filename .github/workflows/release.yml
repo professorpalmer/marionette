@@ -1,7 +1,9 @@
 name: release
 
-# Thin Electron shell installers. The packaged app bootstraps a source checkout
-# on first launch; it does NOT bundle Python or a PyInstaller backend.
+# The installers of the desktop app (desktop/), and one Electron build for Intel Macs, which the
+# desktop app does not support. Both apps install the backend from a source checkout on their first
+# start. The update files are for both: latest*.yml for an installed Electron app, feed-*.json for the
+# desktop app (desktop/docs/switch.md).
 #
 # Dev->main PRs start installer builds in parallel with tests.yml. A v* tag
 # publishes only after a successful `tests` workflow exists for this git tree
@@ -42,137 +44,115 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci_release_gate.py require-green
 
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # GitHub retired macos-14 ('macos-14-arm64-us-default' is not supported).
-          - os: macos-15
-            platform: mac
-          - os: windows-latest
-            platform: win
-          - os: ubuntu-latest
-            platform: linux
-    runs-on: ${{ matrix.os }}
+  # A tag takes the installers that its release pull request built from the same tree. codesign checks the
+  # Mac app, so this is a Mac.
+  reuse:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    outputs:
+      adopted: ${{ steps.adopt.outputs.adopted }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Python (tag adopt)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/setup-python@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-
-      - name: Reuse same-tree installers from dev PR
-        id: reuse
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
+      - id: adopt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if python scripts/ci_release_gate.py adopt-installers \
-               --platform "${{ matrix.platform }}" \
-               --out webapp/release; then
-            echo "adopted=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "adopted=false" >> "$GITHUB_OUTPUT"
-          fi
+          adopted=true
+          for platform in mac win linux; do
+            python scripts/ci_release_gate.py adopt-installers --platform "$platform" --out "dist/$platform" || adopted=false
+          done
+          echo "adopted=$adopted" >> "$GITHUB_OUTPUT"
+      - if: steps.adopt.outputs.adopted == 'true'
+        uses: actions/upload-artifact@v4
+        with: { name: installer-mac, path: dist/mac/*, compression-level: 0, if-no-files-found: error }
+      - if: steps.adopt.outputs.adopted == 'true'
+        uses: actions/upload-artifact@v4
+        with: { name: installer-win, path: dist/win/*, compression-level: 0, if-no-files-found: error }
+      - if: steps.adopt.outputs.adopted == 'true'
+        uses: actions/upload-artifact@v4
+        with: { name: installer-linux, path: dist/linux/*, compression-level: 0, if-no-files-found: error }
 
-      - name: Set up Node
-        if: steps.reuse.outputs.adopted != 'true'
-        uses: actions/setup-node@v6
+  desktop:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.adopted != 'true' }}
+    uses: ./.github/workflows/desktop-package.yml
+    with:
+      flavor: ship
+    secrets: inherit
+
+  intel-mac:
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.adopted != 'true' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: webapp/package-lock.json
-
-      - name: Install uv (Unix)
-        if: steps.reuse.outputs.adopted != 'true' && runner.os != 'Windows'
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
-
-      - name: Install uv (Windows)
-        if: steps.reuse.outputs.adopted != 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: irm https://astral.sh/uv/install.ps1 | iex
-
+      - run: curl -LsSf https://astral.sh/uv/install.sh | sh
       - name: Build renderer + package Electron shell
-        if: steps.reuse.outputs.adopted != 'true'
         working-directory: webapp
-        shell: bash
         env:
-          CSC_LINK: ${{ matrix.platform == 'mac' && secrets.CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.platform == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
-          # Dev->main PRs build the installers the tag later adopts. electron-builder
-          # skips signing on pull_request unless this is set; unsigned mac zips then
-          # fail ShipIt ("code failed to satisfy specified code requirement(s)") on
-          # every existing Developer ID install. Fork PRs still cannot sign: GitHub
-          # does not expose CSC_* secrets to them.
-          CSC_FOR_PULL_REQUEST: ${{ matrix.platform == 'mac' && 'true' || '' }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # electron-builder skips signing on pull_request unless this is set. An unsigned zip then
+          # fails ShipIt on every installed app. GitHub gives a fork no CSC_* secrets.
+          CSC_FOR_PULL_REQUEST: "true"
           # The mac installer must carry the dictation helper (macOS 26 SDK).
-          MARIONETTE_REQUIRE_SPEECH_HELPER: ${{ matrix.platform == 'mac' && '1' || '' }}
-          APPLE_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.platform == 'mac' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ matrix.platform == 'mac' && secrets.APPLE_TEAM_ID || '' }}
+          MARIONETTE_REQUIRE_SPEECH_HELPER: "1"
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           npm ci
-          # --publish never: emit installers + latest*.yml / blockmap locally.
-          # Artifact upload to GitHub Releases is the dedicated `publish` job
-          # (avoids matrix races). publish: in electron-builder.yml is still
-          # required so the updater feed files are generated.
-          npm run dist -- --${{ matrix.platform }} --publish never
-
-      - name: Require Developer ID signature on mac zip
-        if: matrix.platform == 'mac'
-        shell: bash
-        run: python3 scripts/ci_release_gate.py require-mac-signature --dir webapp/release
-
-      - name: Require electron-updater feed metadata
-        shell: bash
-        run: |
-          shopt -s nullglob
-          feeds=(webapp/release/latest*.yml)
-          if [ ${#feeds[@]} -eq 0 ]; then
-            echo "electron-builder did not emit latest*.yml (required by packaged updater)" >&2
-            ls -la webapp/release || true
-            exit 1
-          fi
-          printf 'updater feeds:\n'
-          printf '  %s\n' "${feeds[@]}"
-
-      - name: The first start of the app on a clean machine
-        if: steps.reuse.outputs.adopted != 'true' && matrix.platform != 'mac'
-        working-directory: webapp
-        shell: bash
-        run: |
-          rm -f ~/.local/bin/uv* # The app gets its own on a machine without it.
-          if [ "$RUNNER_OS" = Windows ]; then
-            node scripts/first-start-smoke.mjs release/win-unpacked/Marionette.exe
-          else
-            exe=$(find release/linux-unpacked -maxdepth 1 -type f -perm -u+x ! -name 'chrome*' ! -name '*.so*' | head -1)
-            xvfb-run -a node scripts/first-start-smoke.mjs "$exe"
-          fi
-
-      # Stage installers as Actions artifacts. Do NOT call the Releases API from
-      # the matrix -- three parallel softprops uploads race and flake hard when
-      # GitHub returns HTML 503/unicorn pages for /releases.
-      - name: Stage installer artifacts
-        uses: actions/upload-artifact@v4
+          npm run dist -- --mac --publish never
+      - run: python3 scripts/ci_release_gate.py require-mac-signature --dir webapp/release
+      - uses: actions/upload-artifact@v4
         with:
-          name: installer-${{ matrix.platform }}
+          name: intel-mac
           path: |
-            webapp/release/*.dmg
-            webapp/release/*.zip
-            webapp/release/*.exe
-            webapp/release/*.AppImage
-            webapp/release/*.blockmap
-            webapp/release/latest*.yml
+            webapp/release/*-universal-mac.zip
+            webapp/release/*-universal.dmg
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+
+  # Checks the signatures and the feeds of all packages, and writes latest*.yml. It needs codesign.
+  bundle:
+    needs: [desktop, intel-mac]
+    if: ${{ !cancelled() && needs.desktop.result == 'success' && needs.intel-mac.result == 'success' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { pattern: "marionette-*", path: all, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { name: intel-mac, path: intel }
+      - run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)
+          bash desktop/tools/switch/assemble.sh "$version" all "intel/Marionette-$version-universal-mac.zip"
+          mkdir mac win linux
+          mv intel/*.dmg all/*-mac.zip all/*-arm64.dmg all/latest-mac.yml all/feed-macos-arm64.json mac/
+          mv all/*-Setup.exe all/latest.yml all/feed-windows-x64.json win/
+          mv all/*.AppImage all/latest-linux.yml all/feed-linux-x64.json linux/
+          ls -l mac win linux
+      - uses: actions/upload-artifact@v4
+        with: { name: installer-mac, path: mac/*, compression-level: 0, retention-days: 7, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: installer-win, path: win/*, compression-level: 0, retention-days: 7, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: installer-linux, path: linux/*, compression-level: 0, retention-days: 7, if-no-files-found: error }
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [tests-already-green, build]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && (needs.reuse.outputs.adopted == 'true' || needs.bundle.result == 'success') }}
+    needs: [tests-already-green, reuse, bundle]
     runs-on: ubuntu-latest
     steps:
       # Checkout so `gh release create --generate-notes` can read git history.
@@ -201,7 +181,7 @@ jobs:
           FILTERED=()
           for f in "${ALL[@]}"; do
             case "$f" in
-              *.dmg|*.zip|*.exe|*.AppImage|*.blockmap|*latest*.yml)
+              *.dmg|*.zip|*.exe|*.AppImage|*latest*.yml|*feed-*.json)
                 FILTERED+=("$f")
                 ;;
             esac
