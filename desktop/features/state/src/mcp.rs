@@ -541,14 +541,10 @@ fn input<S: ShellHost>(s: &S, key: &'static str, hint: &'static str, mono: bool,
         .focus_border(c.accent2)
         .no_focus_ring();
     if lines > 1 {
-        // Enter adds a line, except while an input method composes.
-        i = i.py(rem(0.25) + 1.0).h(lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0)).on_input_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
-            if ev.key != Key::Enter || ev.mods != Default::default() || s.field(key).is_some_and(|f| f.is_composing()) {
-                return false;
-            }
-            s.field_mut(key).insert("\n");
-            true
-        });
+        i = i
+            .py(rem(0.25) + 1.0)
+            .h(lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0))
+            .on_input_key(move |s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(key), ev));
     } else {
         i = i.single_line().py((rem(1.5) - 16.5) / 2.0).on_submit(|_s: &mut S, _tx: &mut Tx| {});
     }
