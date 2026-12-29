@@ -1,0 +1,171 @@
+# Builds the two parts of the desktop app that take long and change only with its OpenCode pin:
+# libghostty-vt for the terminal, and the Chromium (CEF) browser engine. The app builds take them
+# from the newest green run (desktop/tools/package/ci_parts.sh), so one run holds all of them.
+# GitHub deletes an artifact after 90 days: the schedule makes them again.
+#
+# OPENCODE_REV is the OpenCode commit of desktop/Cargo.toml. Change both together.
+# The build script of the terminal checks the SHA-256 of Zig and of the Ghostty source.
+name: desktop-parts
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 7 1 * *"
+  push:
+    branches: [dev]
+    paths: [.github/workflows/desktop-parts.yml]
+
+permissions:
+  contents: read
+
+env:
+  OPENCODE_REV: b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e
+
+jobs:
+  terminal:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Get opencode at the pinned rev
+        run: |
+          git init -q opencode
+          cd opencode
+          git remote add origin https://github.com/anomalyco/opencode
+          git fetch -q --depth 1 origin "$OPENCODE_REV"
+          git checkout -q FETCH_HEAD
+      - name: Build the terminal crate
+        working-directory: opencode/packages/desktop
+        env:
+          GHOSTTY_VT_CACHE_DIR: ${{ github.workspace }}/ghostty-vt
+        run: cargo build -p terminal --release --target ${{ matrix.target }}
+      - name: List the library
+        run: |
+          find ghostty-vt \( -name 'libghostty-vt.a' -o -name 'ghostty-vt-static.lib' \) -print |
+            while read -r f; do ls -la "$f"; shasum -a 256 "$f" 2>/dev/null || sha256sum "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libghostty-vt-${{ matrix.target }}
+          path: |
+            ghostty-vt/**/libghostty-vt.a
+            ghostty-vt/**/ghostty-vt-static.lib
+          if-no-files-found: error
+
+  engine-macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Get opencode at the pinned rev
+        run: |
+          git init -q opencode
+          cd opencode
+          git remote add origin https://github.com/anomalyco/opencode
+          git fetch -q --depth 1 origin "$OPENCODE_REV"
+          git checkout -q FETCH_HEAD
+      - name: Build and assemble the engine app
+        working-directory: opencode/packages/desktop
+        env:
+          CEF_PATH: ${{ github.workspace }}/cef
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: bash apps/browser-engine/scripts/install-local.sh "${{ github.workspace }}/engine"
+      # The Linux and Windows scripts of OpenCode put these texts beside the engine. This one does not.
+      - name: Add the license texts of Chromium and CEF
+        run: |
+          set -euo pipefail
+          to="engine/OpenCode Browser Engine.app/Contents/Resources"
+          for name in CREDITS.html LICENSE.txt; do
+            file=$(find cef target -name "$name" -size +1k -path '*cef*' | head -1)
+            if [ -n "$file" ]; then
+              cp "$file" "$to/$name"
+            else
+              archive=$(find cef target -name 'cef_binary_*.tar.bz2' | head -1)
+              [ -n "$archive" ] || { echo "::error::no $name and no CEF archive"; exit 1; }
+              tar -xOjf "$archive" "$(basename "$archive" .tar.bz2)/$name" > "$to/$name"
+            fi
+            [ -s "$to/$name" ]
+          done
+          ls -l "$to"
+      - name: Pack the app
+        run: |
+          cd engine
+          ditto -c -k --sequesterRsrc --keepParent "OpenCode Browser Engine.app" ../browser-engine-macos-arm64.zip
+          cd ..
+          ls -la browser-engine-macos-arm64.zip
+          shasum -a 256 browser-engine-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-engine-macos-arm64
+          path: browser-engine-macos-arm64.zip
+          if-no-files-found: error
+
+  engine-linux:
+    # The oldest runner: the engine then also starts on a system with glibc 2.35.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Linux packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang cmake pkg-config zstd \
+            libx11-dev libxcb1-dev libnss3-dev libgbm-dev
+      - name: Get opencode at the pinned rev
+        run: |
+          git init -q opencode
+          cd opencode
+          git remote add origin https://github.com/anomalyco/opencode
+          git fetch -q --depth 1 origin "$OPENCODE_REV"
+          git checkout -q FETCH_HEAD
+          cd packages/desktop
+          rustup toolchain install
+      - name: Build and package the engine
+        working-directory: opencode/packages/desktop
+        run: |
+          bash apps/browser-engine/scripts/package-linux.sh --arch x64 "$GITHUB_WORKSPACE/dist"
+          ls -l "$GITHUB_WORKSPACE/dist"
+          sha256sum "$GITHUB_WORKSPACE"/dist/*.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-engine-linux-x64
+          path: dist/*.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+
+  engine-windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - name: Get opencode at the pinned rev
+        shell: bash
+        run: |
+          git init -q "$RUNNER_TEMP/opencode"
+          cd "$RUNNER_TEMP/opencode"
+          git remote add origin https://github.com/anomalyco/opencode
+          git fetch -q --depth 1 origin "$OPENCODE_REV"
+          git checkout -q FETCH_HEAD
+          cd packages/desktop
+          rustup toolchain install
+      - name: Build and package the engine
+        shell: pwsh
+        working-directory: ${{ runner.temp }}/opencode/packages/desktop
+        run: |
+          apps/browser-engine/scripts/package-windows.ps1 -Arch x64 -TargetDir 'C:\t' -Out "$env:GITHUB_WORKSPACE\dist"
+          Get-ChildItem "$env:GITHUB_WORKSPACE\dist"
+          Get-ChildItem "$env:GITHUB_WORKSPACE\dist\*.tar.zst" | Get-FileHash -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-engine-windows-x64
+          path: dist/*.tar.zst
+          compression-level: 0
+          if-no-files-found: error

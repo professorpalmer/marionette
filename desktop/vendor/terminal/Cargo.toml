@@ -1,0 +1,41 @@
+# terminal from anomalyco/opencode (packages/desktop/crates/terminal) at rev b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e, with the Marionette
+# change listed in VENDORED.md. The root Cargo.toml patches the git crate with this copy, so
+# opencode-feature-terminal-surface and mn-terminal use one terminal crate.
+[package]
+name = "terminal"
+version = "0.0.1"
+description = "Embeddable Ghostty-VT terminal pane for Rune apps over OpenCode PTY WebSockets"
+edition = "2024"
+license = "MIT"
+build = "build_support/entry.rs"
+autotests = false
+autoexamples = false
+
+[dependencies]
+memchr = "2"
+opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+net-trust = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
+polling = "3.11"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+ureq-web = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "BinaryType", "CloseEvent", "Document", "Element", "Event", "Headers", "MessageEvent", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "RequestMode", "Response", "Url", "WebSocket", "Window"] }
+
+[build-dependencies]
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false }
+
+# Cargo caps the lints of a git crate but not of a path crate. These are the upstream lints;
+# the unused items are for targets that this app does not build.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unsafe_code = "allow"
+unused = { level = "allow", priority = -1 }

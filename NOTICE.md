@@ -19,3 +19,26 @@ agent core are NOT used -- pm-harness keeps its own thin drivers
 The MIT License permits use, copy, modification, and distribution provided the
 copyright notice and permission notice are retained. This NOTICE preserves that
 attribution.
+
+## Rune and OpenCode (desktop app)
+
+The desktop app in `desktop/` draws with Rune and uses crates of the OpenCode desktop client
+(`session-view`, `opencode-kit`) as pinned dependencies. `desktop/crates/session-view-next` and
+`desktop/vendor/terminal` are changed copies of OpenCode crates. Parts of `desktop/features/updater` and
+`desktop/tools/package` are ports of OpenCode scripts and code.
+
+  Rune, OpenCode
+  Copyright (c) Anomaly
+  Licensed under the MIT License (`desktop/crates/session-view-next/LICENSE`).
+  https://github.com/anomalyco/rune
+  https://github.com/anomalyco/opencode
+
+The terminal links libghostty-vt of Ghostty.
+
+  Ghostty
+  Copyright (c) Mitchell Hashimoto, Ghostty contributors
+  Licensed under the MIT License.
+  https://github.com/ghostty-org/ghostty
+
+The installers of the desktop app carry the Chromium Embedded Framework (BSD license) and Chromium. Their
+license texts are in the browser engine folder of the installed app.

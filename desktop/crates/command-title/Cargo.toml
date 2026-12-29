@@ -1,0 +1,10 @@
+[package]
+name = "command-title"
+version = "0.0.1"
+description = "A short human title for a shell command"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+unicode-segmentation = "1"

@@ -1,0 +1,854 @@
+//! Causal Adaptive Drip for streaming assistant replies.
+//!
+//! Smooths 32 ms or 100 ms server delta batches into steady per-frame byte flow, strictly causal
+//! (`cursor <= arrived`), Markdown-safe (never flashes unclosed `*`, `` ` ``, `[label](url`, or
+//! dangling block markers), strictly monotonic. When a text ends, the rest of it runs out in a short
+//! time by its length ([`drain_secs`]).
+//!
+//! Marionette: a model that sends large pieces with long stops (Kimi: about 170 letters, stops up
+//! to 0.7 s) gets one even rate for each piece over the time of its recent stops ([`COARSE_GAP`]).
+
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, VecDeque}};
+
+use rune::Tx;
+
+use crate::TimelineHost;
+
+/// Eviction FIFO entry for `(session_id, message_id, part_index)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PartKey {
+    session: String,
+    message: String,
+    part: usize,
+}
+
+type DripMap = HashMap<String, HashMap<String, HashMap<usize, Drip>>>;
+type SeenMap = HashMap<String, HashMap<String, HashSet<usize>>>;
+
+/// Explicit timer-arm state on the app clock (deduplicates sub-frame polls).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum WakeState {
+    #[default]
+    Disarmed,
+    Armed { due: f64 },
+}
+
+/// How much of each live streaming text part shows while Adaptive Drip paces batches.
+#[derive(Clone, Default, PartialEq)]
+pub struct Hold {
+    /// Interior-mutable so sub-word cursor ticks and non-text transcript updates never bump
+    /// `Tracked<Hold>`; [`poll`] touches `line_hold_mut()` only when visible output changes.
+    drip: RefCell<DripMap>,
+    poll: RefCell<Poll>,
+    pending: RefCell<Vec<(usize, usize)>>,
+    wake: Cell<WakeState>,
+    /// Nested `session -> message -> part` set for zero-allocation `O(1)` `&str` lookups so
+    /// switching tabs, closing Settings, or starting a follow-up turn never replays settled text.
+    seen: RefCell<SeenMap>,
+    seen_order: RefCell<VecDeque<PartKey>>,
+}
+
+/// Explicit watch state of the window's single visible timeline slot.
+#[derive(Clone, Default, PartialEq)]
+enum Poll {
+    #[default]
+    Unwatched,
+    Watching {
+        session: String,
+        version: Option<u64>,
+        live: bool,
+        instant: bool,
+        len: usize,
+    },
+}
+
+/// Explicit lifecycle phase for one dripping text part.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum DripPhase {
+    #[default]
+    Streaming,
+    /// The turn ended, or a call came after the text, with bytes still unreleased: they run out
+    /// evenly over `secs`.
+    Draining { started_at: f64, from: usize, secs: f64 },
+    /// Fully caught up after the text ended.
+    Done,
+}
+
+struct DripEvent<'a> {
+    text: &'a str,
+    live: bool,
+    instant: bool,
+    now: f64,
+    step_dt: f64,
+}
+
+struct DripEffects {
+    shown_changed: bool,
+    next_wake: Option<f64>,
+}
+
+/// Continuous leaky-bucket Adaptive Drip state for one streaming text part.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Drip {
+    phase: DripPhase,
+    message: usize,
+    cursor: f64,
+    rate: f64,
+    arr_rate: f64,
+    last_len: usize,
+    last_arrival: f64,
+    ema_batch_dt: f64,
+    /// The longest recent stop between two pieces, with a slow decay.
+    stop: f64,
+    /// The even rate of the piece on screen, for a model with long stops.
+    even: f64,
+    last_tick: f64,
+    shown: usize,
+}
+
+/// The shortest and the longest time that the rest of an ended text takes, and its rate (bytes a
+/// second) between them.
+const DRAIN: (f64, f64) = (0.09, 0.6);
+const DRAIN_RATE: f64 = 900.0;
+
+/// How long `bytes` take to run out when their text ended.
+fn drain_secs(bytes: usize) -> f64 {
+    (bytes as f64 / DRAIN_RATE).clamp(DRAIN.0, DRAIN.1)
+}
+
+/// Stops longer than this between pieces make a model coarse: each piece then shows at one even
+/// rate over the time to the next one. A model with small, quick pieces keeps the adaptive rate.
+const COARSE_GAP: f64 = 0.25;
+/// The longest stop that a piece fills. A longer wait is a real wait.
+const STOP_MAX: f64 = 0.75;
+/// A first piece of this many bytes comes from a coarse model, with this stop as the first guess.
+const FIRST_COARSE: (usize, f64) = (64, 0.45);
+/// A piece runs a little longer than the stop, so the next piece comes before it ends.
+const EVEN_SLACK: f64 = 1.15;
+/// No coarse piece runs slower than this (bytes a second).
+const EVEN_MIN: f64 = 90.0;
+
+/// Main-thread freeze threshold above which unreleased bytes snap instead of burst-catching up.
+const STALL_SNAP_SECS: f64 = 0.25;
+
+/// Target drip cadence: 120 Hz on ProMotion displays, 60 Hz otherwise.
+fn drip_step(hz: Option<f64>) -> f64 {
+    let hz = hz.filter(|h| h.is_finite() && *h >= 30.0).unwrap_or(60.0).clamp(60.0, 120.0);
+    1.0 / hz
+}
+
+/// Seeds the first displayable word of a freshly mounted live stream so `TurnText` never opens
+/// as a `0`-byte empty top-padding box before glyphs appear.
+fn initial_stream_seed(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    while i < bytes.len() && matches!(bytes[i], b'#' | b'-' | b'*' | b'+' | b'>' | b'0'..=b'9' | b'.' | b')') {
+        i += 1;
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let cap = (i + 18).min(bytes.len());
+    while i < cap && !bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    while i < bytes.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    snap_stream_slice(text, i)
+}
+
+impl Drip {
+    fn new(text: &str, live: bool, already_seen: bool, reduced: bool, now: f64) -> Self {
+        let len = text.len();
+        let start = if live && !already_seen && !reduced && len <= 256 {
+            initial_stream_seed(text)
+        } else {
+            len
+        };
+        let init_rate = ((len as f64) / 0.08).clamp(90.0, 420.0);
+        Self {
+            phase: if live { DripPhase::Streaming } else { DripPhase::Done },
+            message: 0,
+            cursor: start as f64,
+            rate: init_rate,
+            arr_rate: init_rate,
+            last_len: len,
+            last_arrival: now,
+            ema_batch_dt: 0.065,
+            stop: if start < len && len >= FIRST_COARSE.0 { FIRST_COARSE.1 } else { 0.0 },
+            even: ((len - start) as f64 / FIRST_COARSE.1).max(EVEN_MIN),
+            last_tick: now,
+            shown: start,
+        }
+    }
+
+    /// Advances the drip state machine against `ev.text` at `ev.now`.
+    fn step(&mut self, ev: DripEvent<'_>) -> DripEffects {
+        let DripEvent { text, live, instant, now, step_dt } = ev;
+        let len = text.len();
+        let was_behind = self.cursor < self.last_len as f64
+            || (matches!(self.phase, DripPhase::Draining { .. }) && self.shown < self.last_len);
+        let stalled = was_behind && (now - self.last_tick) > STALL_SNAP_SECS;
+        if instant || len < self.last_len || stalled {
+            let shown_changed = self.shown != len;
+            self.cursor = len as f64;
+            self.shown = len;
+            self.last_len = len;
+            self.last_arrival = now;
+            self.last_tick = now;
+            self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
+            return DripEffects { shown_changed, next_wake: None };
+        }
+        if len > self.last_len {
+            let added = (len - self.last_len) as f64;
+            let gap = (now - self.last_arrival).clamp(0.016, 0.35);
+            let inst_rate = (added / gap).clamp(24.0, 2400.0);
+            let w = 1.0 - (-gap / 0.28).exp();
+            self.arr_rate += (inst_rate - self.arr_rate) * w;
+            self.ema_batch_dt = self.ema_batch_dt * 0.65 + gap * 0.35;
+            self.stop = (self.stop * 0.95).max((now - self.last_arrival).min(STOP_MAX));
+            self.even = ((len as f64 - self.cursor) / (self.stop * EVEN_SLACK).max(0.016)).max(EVEN_MIN);
+            self.last_arrival = now;
+            self.last_len = len;
+        }
+        self.phase = match (self.phase, live) {
+            (_, true) => DripPhase::Streaming,
+            (DripPhase::Streaming, false) if self.shown < len => DripPhase::Draining { started_at: now, from: self.shown, secs: drain_secs(len - self.shown) },
+            (drain @ DripPhase::Draining { .. }, false) if self.shown < len => drain,
+            _ => DripPhase::Done,
+        };
+        // A caught-up drip arms zero wakes while idle; pace its next arrival by one display frame
+        // (`step_dt`) rather than the idle pause since `last_tick`.
+        let dt = if was_behind { (now - self.last_tick).clamp(0.0, 0.1) } else { step_dt };
+        self.last_tick = now;
+        let target = match self.phase {
+            DripPhase::Streaming => {
+                if now - self.last_arrival > self.ema_batch_dt * 1.25 && dt > 0.0 {
+                    self.arr_rate = (self.arr_rate * (-dt / 0.45).exp()).max(24.0);
+                }
+                let backlog = (len as f64 - self.cursor).max(0.0);
+                if backlog > 0.0 && self.stop > COARSE_GAP {
+                    self.rate = self.even;
+                    self.cursor = (self.cursor + self.rate * dt).min(len as f64);
+                } else if backlog > 0.0 {
+                    let tau = (self.ema_batch_dt * 1.45).clamp(0.075, 0.260);
+                    let c_des = self.arr_rate * (self.ema_batch_dt * 0.65).clamp(0.025, 0.140);
+                    let v_target = if backlog >= c_des {
+                        self.arr_rate + (backlog - c_des) / tau
+                    } else {
+                        (self.arr_rate * (backlog / c_des.max(8.0))).max(backlog / tau).max(18.0)
+                    };
+                    let smooth_tau = if v_target > self.rate { 0.065 } else { 0.140 };
+                    let alpha = if dt > 0.0 { 1.0 - (-dt / smooth_tau).exp() } else { 0.0 };
+                    self.rate += (v_target - self.rate) * alpha;
+                    if dt > 0.0 {
+                        self.cursor = (self.cursor + self.rate * dt).min(len as f64);
+                    }
+                }
+                self.cursor.floor() as usize
+            }
+            DripPhase::Draining { started_at, from, secs } => {
+                let done = ((now - started_at) / secs).clamp(0.0, 1.0);
+                let c = from as f64 + (len.saturating_sub(from) as f64) * done;
+                self.cursor = c.max(self.cursor).min(len as f64);
+                if done >= 1.0 { len } else { self.cursor.floor() as usize }
+            }
+            DripPhase::Done => {
+                self.cursor = len as f64;
+                len
+            }
+        };
+        let snapped = if target >= len && matches!(self.phase, DripPhase::Draining { .. } | DripPhase::Done) {
+            self.phase = DripPhase::Done;
+            len
+        } else {
+            snap_stream_slice(text, target).max(self.shown.min(len))
+        };
+        let shown_changed = snapped != self.shown;
+        self.shown = snapped;
+        if self.shown >= len && !live {
+            self.phase = DripPhase::Done;
+        }
+        let next_wake = match self.phase {
+            DripPhase::Streaming if self.cursor < len as f64 => Some(step_dt),
+            DripPhase::Draining { started_at, secs, .. } if self.shown < len => {
+                Some(step_dt.min((started_at + secs - now).max(0.0)))
+            }
+            _ => None,
+        };
+        DripEffects { shown_changed, next_wake }
+    }
+}
+
+const SEEN_CAP: usize = 1024;
+
+impl Hold {
+    #[inline]
+    fn has_seen(seen: &SeenMap, session: &str, message: &str, part: usize) -> bool {
+        seen.get(session).and_then(|m| m.get(message)).is_some_and(|p| p.contains(&part))
+    }
+
+    fn mark_seen(seen: &mut SeenMap, order: &mut VecDeque<PartKey>, session: &str, message: &str, part: usize) {
+        if Self::has_seen(seen, session, message, part) {
+            return;
+        }
+        if order.len() >= SEEN_CAP
+            && let Some(oldest) = order.pop_front()
+            && let Some(msgs) = seen.get_mut(&oldest.session)
+        {
+            if let Some(parts) = msgs.get_mut(&oldest.message) {
+                parts.remove(&oldest.part);
+                if parts.is_empty() {
+                    msgs.remove(&oldest.message);
+                }
+            }
+            if msgs.is_empty() {
+                seen.remove(&oldest.session);
+            }
+        }
+        seen.entry(session.to_owned())
+            .or_default()
+            .entry(message.to_owned())
+            .or_default()
+            .insert(part);
+        order.push_back(PartKey { session: session.to_owned(), message: message.to_owned(), part });
+    }
+
+    fn unmark_seen(seen: &mut SeenMap, session: &str, message: &str, part: usize) {
+        if let Some(msgs) = seen.get_mut(session) {
+            if let Some(parts) = msgs.get_mut(message) {
+                parts.remove(&part);
+                if parts.is_empty() {
+                    msgs.remove(message);
+                }
+            }
+            if msgs.is_empty() {
+                seen.remove(session);
+            }
+        }
+    }
+
+    /// Retires all active drips, marking them seen so unwatched text snaps cleanly on return
+    /// instead of burst-draining stale backlog.
+    fn retire_drips(&self) -> bool {
+        let mut drip = self.drip.borrow_mut();
+        if drip.is_empty() {
+            return false;
+        }
+        let mut seen = self.seen.borrow_mut();
+        let mut seen_order = self.seen_order.borrow_mut();
+        let mut had_unreleased = false;
+        for (session, messages) in drip.drain() {
+            for (message, parts) in messages {
+                for (part, d) in parts {
+                    had_unreleased |= d.shown < d.last_len;
+                    if d.last_len > 0 {
+                        Self::mark_seen(&mut seen, &mut seen_order, &session, &message, part);
+                    }
+                }
+            }
+        }
+        had_unreleased
+    }
+
+    /// Bytes of part `part` of `message` in `session` revealed so far while Adaptive Drip runs.
+    pub fn paced(&self, session: &str, message: &str, part: usize) -> Option<usize> {
+        let drip = self.drip.borrow();
+        if drip.is_empty() {
+            return None;
+        }
+        drip.get(session)?.get(message)?.get(&part).map(|d| d.shown)
+    }
+
+    /// True while Adaptive Drip is still releasing buffered bytes for `message` in `session`, so
+    /// the turn's `Working` status waits until the final word lands before handing off to `Copy`.
+    pub fn is_draining(&self, session: &str, message: &str) -> bool {
+        let drip = self.drip.borrow();
+        if drip.is_empty() {
+            return false;
+        }
+        drip.get(session).and_then(|s| s.get(message))
+            .is_some_and(|parts| parts.values().any(|d| d.shown < d.last_len))
+    }
+
+    /// True when no streaming text parts are currently tracked by Adaptive Drip.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.drip.borrow().is_empty()
+    }
+}
+
+/// Per-frame outcome of [`poll_outcome`], separating background drip retirement from watched tail motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PollOutcome {
+    /// Unwatched or disabled drips were retired, dirtying `Tracked<Hold>`.
+    pub retired: bool,
+    /// The currently watched session's own drips advanced or drained.
+    pub tail_stepped: bool,
+}
+
+impl PollOutcome {
+    /// Whether `Tracked<Hold>` changed this frame (`retired || tail_stepped`).
+    #[inline]
+    pub fn changed(self) -> bool {
+        self.retired || self.tail_stepped
+    }
+}
+
+/// Advances Adaptive Drip for the watched session's live turn with zero allocations on seen parts.
+pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    poll_outcome(s, now, tx).changed()
+}
+
+/// Advances Adaptive Drip and reports whether unwatched drips retired or the watched tail stepped.
+pub fn poll_outcome<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> PollOutcome {
+    if !crate::experiments::drip(s.knobs()) {
+        let retired = {
+            let hold = s.line_hold();
+            hold.wake.set(WakeState::Disarmed);
+            let had_drip = !hold.drip.borrow().is_empty();
+            *hold.poll.borrow_mut() = Poll::Unwatched;
+            hold.pending.borrow_mut().clear();
+            if had_drip {
+                hold.drip.borrow_mut().clear();
+            }
+            had_drip
+        };
+        if retired {
+            let _ = s.line_hold_mut();
+        }
+        return PollOutcome { retired, tail_stepped: false };
+    }
+    let watched = tx.window_visible() && s.is_timeline_visible();
+    let watched_sid = watched
+        .then(|| s.active_session_id())
+        .flatten()
+        .filter(|sid| !s.ends().is_far_untracked(sid))
+        .map(str::to_owned);
+    let Some(sid_owned) = watched_sid else {
+        let retired = {
+            let hold = s.line_hold();
+            hold.wake.set(WakeState::Disarmed);
+            *hold.poll.borrow_mut() = Poll::Unwatched;
+            hold.pending.borrow_mut().clear();
+            hold.retire_drips()
+        };
+        if retired {
+            let _ = s.line_hold_mut();
+        }
+        return PollOutcome { retired, tail_stepped: false };
+    };
+    let sid = sid_owned.as_str();
+    let live = s.is_session_live(sid);
+    let reduced = s.reduced_motion();
+    let stopped = s.is_session_stopped(sid);
+    let instant = reduced || (!live && stopped);
+    let version = s.transcript_version(sid);
+    let (prior_len, prior, steady_skip) = {
+        let hold = s.line_hold();
+        let poll_ref = hold.poll.borrow();
+        let prior_len = match &*poll_ref {
+            Poll::Watching { session, len, .. } if session == sid => Some(*len),
+            _ => None,
+        };
+        let prior = match &*poll_ref {
+            Poll::Watching { session, version: Some(v), live: l, instant: i, len }
+                if session == sid && *l == live && *i == instant =>
+            {
+                Some((*v, *len))
+            }
+            _ => None,
+        };
+        let steady = prior.is_some_and(|(v, _)| Some(v) == version) && hold.pending.borrow().is_empty();
+        (prior_len, prior, steady)
+    };
+    if steady_skip {
+        s.line_hold().wake.set(WakeState::Disarmed);
+        return PollOutcome::default();
+    }
+    let retired = if prior_len.is_none() {
+        s.line_hold().retire_drips()
+    } else {
+        false
+    };
+    let turn_boundary = |m: &opencode_kit::model::Message| {
+        matches!(m, opencode_kit::model::Message::User { .. })
+            || matches!(m, opencode_kit::model::Message::Notice(n) if n.kind.is_idle())
+    };
+    if !live && s.line_hold().is_empty() {
+        {
+            let hold = s.line_hold();
+            hold.wake.set(WakeState::Disarmed);
+            let same_poll = |len: usize, p: &Poll| {
+                matches!(p, Poll::Watching { session, version: v, live: l, instant: i, len: n }
+                    if session == sid && *v == version && *l == live && *i == instant && *n == len)
+            };
+            if let Some(len) = s.with_transcript(sid, |t| t.messages.len()) {
+                if !same_poll(len, &hold.poll.borrow()) || !hold.pending.borrow().is_empty() {
+                    let mut seen = hold.seen.borrow_mut();
+                    let mut seen_order = hold.seen_order.borrow_mut();
+                    s.with_transcript(sid, |t| {
+                        for m in t.messages.iter().rev().take_while(|m| !turn_boundary(m)) {
+                            let opencode_kit::model::Message::Assistant(a) = m else { continue };
+                            for (pi, p) in a.parts.iter().enumerate() {
+                                if let opencode_kit::model::Part::Text { text } = p
+                                    && !text.is_blank()
+                                {
+                                    Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, pi);
+                                }
+                            }
+                        }
+                    });
+                    *hold.poll.borrow_mut() = Poll::Watching { session: sid.to_owned(), version, live, instant, len };
+                    hold.pending.borrow_mut().clear();
+                }
+            } else {
+                *hold.poll.borrow_mut() = Poll::Unwatched;
+                hold.pending.borrow_mut().clear();
+            }
+        }
+        if retired {
+            let _ = s.line_hold_mut();
+        }
+        return PollOutcome { retired, tail_stepped: false };
+    }
+    let from = prior.map_or(0, |(v, _)| {
+        if Some(v) == version { usize::MAX } else { s.transcript_changed_from(sid, v).unwrap_or(0) }
+    });
+    let step_dt = drip_step(s.display_hz());
+    let mut next = f64::INFINITY;
+    let mut checked = None;
+    let mut tail_stepped = false;
+    {
+        let sr: &S = s;
+        let hold = sr.line_hold();
+        sr.with_transcript(sid, |t| {
+            let from = if prior.is_none_or(|(_, len)| t.messages.len() < len)
+                || t.messages.iter().skip(from).any(|m| matches!(m, opencode_kit::model::Message::User { .. }))
+            { 0 } else { from };
+            let mut pending = hold.pending.borrow_mut();
+            if from == 0 { pending.clear(); }
+            let mut drip = hold.drip.borrow_mut();
+            // Keep already-active drips in the current turn alive across an appended `Idle` notice or
+            // `live` flip so buffered text drains smoothly instead of snapping at turn end.
+            let part_has_content = |p: &opencode_kit::model::Part| match p {
+                opencode_kit::model::Part::Tool(_) => true,
+                opencode_kit::model::Part::Text { text } => !text.is_blank(),
+                opencode_kit::model::Part::Reasoning { text, .. } => !text.is_blank(),
+            };
+            let mut last_idle = None;
+            let mut last_content_mi = None;
+            let sess_has_drip = drip.get(sid).is_some_and(|m| !m.is_empty());
+            for (mi, m) in t.messages.iter().enumerate().rev() {
+                match m {
+                    opencode_kit::model::Message::User { .. } => break,
+                    opencode_kit::model::Message::Notice(n) if n.kind.is_idle() => {
+                        if last_idle.is_none() {
+                            last_idle = Some(mi);
+                            if !sess_has_drip {
+                                break;
+                            }
+                        }
+                    }
+                    opencode_kit::model::Message::Assistant(a) => {
+                        if last_content_mi.is_none() && a.parts.iter().any(part_has_content) {
+                            last_content_mi = Some(mi);
+                        }
+                        if sess_has_drip && let Some(parts) = drip.get(sid).and_then(|sm| sm.get(&a.id)) {
+                            pending.extend(parts.keys().copied().map(|pi| (mi, pi)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Only edited/new messages need discovery. Stop at any user prompt or `Idle` notice so a
+            // previous run's reply is never re-dripped while a follow-up prompt sits in `inboxes`.
+            for (mi, m) in t.messages.iter().enumerate().skip(from).rev().take_while(|(_, m)| !turn_boundary(m)) {
+                let opencode_kit::model::Message::Assistant(a) = m else { continue };
+                pending.extend(a.parts.iter().enumerate().filter_map(|(pi, p)| matches!(p, opencode_kit::model::Part::Text { .. }).then_some((mi, pi))));
+            }
+            pending.sort_unstable();
+            pending.dedup();
+            let mut seen = hold.seen.borrow_mut();
+            let mut seen_order = hold.seen_order.borrow_mut();
+            let mut keep_len = 0usize;
+            let mut live_keys = Vec::with_capacity(pending.len());
+            for idx in 0..pending.len() {
+                let (mi, i) = pending[idx];
+                let Some(opencode_kit::model::Message::Assistant(a)) = t.messages.get(mi) else { continue };
+                let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
+                if text.is_blank() {
+                    if let Some(d) = drip.get_mut(sid).and_then(|sm| sm.get_mut(&a.id)).and_then(|p| p.get_mut(&i))
+                        && d.last_len > 0
+                    {
+                        Hold::unmark_seen(&mut seen, sid, &a.id, i);
+                        let _ = d.step(DripEvent { text: "", live: false, instant: true, now, step_dt });
+                        tail_stepped = true;
+                    }
+                    continue;
+                }
+                let superseded = a.parts[i + 1..].iter().any(part_has_content)
+                    || last_content_mi.is_some_and(|last_mi| mi < last_mi);
+                let existing = drip.get(sid).and_then(|sm| sm.get(&a.id)).is_some_and(|p| p.contains_key(&i));
+                let part_live = live && !superseded && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
+                if !part_live && !existing {
+                    Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
+                    continue;
+                }
+                // Live text borrows here; only a compressed settled part decompresses.
+                let text_cow = text.as_cow();
+                let (d, created_behind) = if let Some(d) = drip.get_mut(sid).and_then(|sm| sm.get_mut(&a.id)).and_then(|p| p.get_mut(&i)) {
+                    (d, false)
+                } else {
+                    // Entering a session, completed assistant steps, and non-trailing parts start
+                    // at full length so only bytes arriving while viewing this session animate.
+                    let already_seen = prior_len.is_none()
+                        || a.completed.is_some()
+                        || superseded
+                        || Hold::has_seen(&seen, sid, &a.id, i);
+                    let sess_map = match drip.get_mut(sid) {
+                        Some(m) => m,
+                        None => drip.entry(sid.to_owned()).or_default(),
+                    };
+                    let msg_map = match sess_map.get_mut(&a.id) {
+                        Some(m) => m,
+                        None => sess_map.entry(a.id.clone()).or_default(),
+                    };
+                    let d = msg_map.entry(i).or_insert_with(|| Drip::new(&text_cow, part_live, already_seen, instant, now));
+                    let behind = d.shown < text.len();
+                    (d, behind)
+                };
+                let was_draining = d.shown < d.last_len;
+                d.message = mi;
+                let effects = d.step(DripEvent { text: &text_cow, live: part_live, instant, now, step_dt });
+                tail_stepped |= created_behind || effects.shown_changed || (d.shown < d.last_len) != was_draining;
+                if let Some(w) = effects.next_wake {
+                    next = next.min(w);
+                    pending[keep_len] = (mi, i);
+                    keep_len += 1;
+                }
+                if d.shown >= d.last_len && d.last_len > 0 {
+                    Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
+                }
+                live_keys.push((mi, i));
+            }
+            pending.truncate(keep_len);
+            drip.retain(|session, messages| {
+                messages.retain(|_, parts| {
+                    let before = parts.len();
+                    parts.retain(|&part, d| {
+                        session == sid
+                            && (d.message < from || live_keys.binary_search(&(d.message, part)).is_ok())
+                            && !matches!(d.phase, DripPhase::Done)
+                    });
+                    let removed = parts.len() != before;
+                    if session == sid && prior_len.is_some() {
+                        tail_stepped |= removed;
+                    }
+                    !parts.is_empty()
+                });
+                !messages.is_empty()
+            });
+            checked = Some(t.messages.len());
+        });
+        let mut poll = hold.poll.borrow_mut();
+        match checked {
+            Some(len) => match &mut *poll {
+                Poll::Watching { session, version: v, live: l, instant: i, len: plen } if session == sid => {
+                    *v = version;
+                    *l = live;
+                    *i = instant;
+                    *plen = len;
+                }
+                slot => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, len },
+            },
+            None => {
+                *poll = Poll::Unwatched;
+                hold.pending.borrow_mut().clear();
+            }
+        }
+        if next.is_finite() {
+            let wait = next.max(0.0);
+            let due = now + wait;
+            let already = matches!(hold.wake.get(), WakeState::Armed { due: armed }
+                if armed > now + 1e-6 && armed <= due + 1e-6 && armed - now <= wait + 0.5);
+            if !already {
+                hold.wake.set(WakeState::Armed { due });
+                tx.wake_after(std::time::Duration::from_secs_f64(wait));
+            }
+        } else {
+            hold.wake.set(WakeState::Disarmed);
+        }
+    }
+    let outcome = PollOutcome { retired, tail_stepped };
+    if outcome.changed() {
+        let _ = s.line_hold_mut();
+    }
+    outcome
+}
+
+/// Snaps `n` back to a clean word boundary and strips any dangling bare block marker (`1. `,
+/// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
+/// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
+/// `rune-kit::markdown::stream`.
+fn snap_stream_slice(text: &str, n: usize) -> usize {
+    let mut n = n.min(text.len());
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    let bytes = text.as_bytes();
+    if n < text.len() && !bytes.get(n).is_some_and(u8::is_ascii_whitespace) {
+        let mut w = n;
+        for _ in 0..16 {
+            if w == 0 {
+                break;
+            }
+            let c = bytes[w - 1];
+            if c == b' ' || b"\n\t.,!?;:)]".contains(&c) {
+                break;
+            }
+            w -= 1;
+        }
+        if w > 0 && text.is_char_boundary(w) && (n - w) < 16 {
+            n = w;
+        }
+    }
+    // Hold back an incomplete trailing Markdown table row (`| ...` without its closing `\n`)
+    // so columns never snap mid-row before the cells finish.
+    let cur_ls = text[..n].rfind('\n').map_or(0, |i| i + 1);
+    let cur_line = text[cur_ls..n].trim_start();
+    if cur_line.starts_with('|') && (n - cur_ls) < 280 {
+        n = cur_ls.saturating_sub(1);
+    }
+    loop {
+        let trimmed = text[..n].trim_end_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let ls = trimmed.rfind('\n').map_or(0, |i| i + 1);
+        let last = trimmed[ls..].trim();
+        if is_bare_block_prefix(last) {
+            if ls == 0 {
+                return 0;
+            }
+            n = ls.saturating_sub(1);
+            continue;
+        }
+        if last.starts_with('|') && last.len() < 280 {
+            if ls == 0 {
+                return 0;
+            }
+            let before = trimmed[..ls.saturating_sub(1)].trim_end_matches([' ', '\t']);
+            let prev_ls = before.rfind('\n').map_or(0, |i| i + 1);
+            let prev = before[prev_ls..].trim();
+            if !prev.starts_with('|') {
+                n = ls.saturating_sub(1);
+                continue;
+            }
+        }
+        break;
+    }
+    n
+}
+
+fn is_bare_block_prefix(line: &str) -> bool {
+    if line.is_empty() {
+        return true;
+    }
+    if line.bytes().all(|b| b == b'#')
+        || line.bytes().all(|b| b == b'`')
+        || line.bytes().all(|b| b == b'~')
+    {
+        return true;
+    }
+    if matches!(line, "-" | "*" | "+" | ">" | "|" | "---" | "***" | "___") {
+        return true;
+    }
+    let stem = line.strip_suffix('.').or_else(|| line.strip_suffix(')')).unwrap_or(line);
+    if !stem.is_empty() && stem.len() <= 4 && stem.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if line.starts_with('|') && line.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ')) {
+        return true;
+    }
+    if (line.starts_with("```") || line.starts_with("~~~")) && !line.contains(' ') {
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays `pieces` (time, letters) at 60 frames a second. The text ends at `end`. Gives the
+    /// longest time with no new letter while the text runs, the most letters of one frame, and
+    /// the time from `end` to the last letter.
+    fn play(pieces: &[(f64, usize)], end: f64) -> (f64, usize, f64) {
+        let all: String = "word ".repeat(2000);
+        let (mut have, mut next, mut drip) = (0, 0, None::<Drip>);
+        let (mut still, mut since, mut most, mut before) = (0.0f64, 0.0, 0, 0);
+        for f in 0..2000 {
+            let now = f as f64 / 60.0;
+            while next < pieces.len() && pieces[next].0 <= now {
+                have += pieces[next].1;
+                next += 1;
+            }
+            if have == 0 {
+                since = now;
+                continue;
+            }
+            let (text, live) = (&all[..have], now < end);
+            let d = drip.get_or_insert_with(|| Drip::new(text, live, false, false, now));
+            d.step(DripEvent { text, live, instant: false, now, step_dt: 1.0 / 60.0 });
+            assert!(d.shown >= before && d.shown <= have);
+            if d.shown > before {
+                still = still.max(now - since);
+                most = most.max(d.shown - before);
+                since = now;
+            }
+            before = d.shown;
+            if !live && d.shown == have {
+                return (still, most, now - end);
+            }
+        }
+        panic!("the text did not end");
+    }
+
+    /// Kimi K3.2 Flash: about 170 letters at once, short gaps and stops up to 0.7 s.
+    #[test]
+    fn large_pieces_with_long_stops_run_evenly() {
+        let mut pieces = Vec::new();
+        let mut t = 0.1;
+        for gap in [0.075, 0.6, 0.08, 0.69, 0.075, 0.5, 0.3, 0.65, 0.075, 0.7, 0.4, 0.62] {
+            pieces.push((t, 170));
+            t += gap;
+        }
+        let (still, most, _) = play(&pieces, t);
+        assert!(still < 0.13, "stood still for {still} s");
+        assert!(most <= 24, "{most} letters in one frame");
+    }
+
+    #[test]
+    fn a_text_with_a_call_right_after_it_runs_out() {
+        let (_, most, rest) = play(&[(0.1, 90), (0.18, 80)], 0.2);
+        assert!(most <= 24, "{most} letters in one frame");
+        assert!((0.1..0.25).contains(&rest), "{rest} s");
+        // A long rest does not hold the turn.
+        let (_, _, rest) = play(&[(0.1, 4000)], 0.12);
+        assert!(rest < 0.65, "{rest} s");
+    }
+
+    #[test]
+    fn small_quick_pieces_keep_the_adaptive_rate() {
+        let pieces: Vec<(f64, usize)> = (0..200).map(|i| (0.1 + i as f64 * 0.016, 8)).collect();
+        let (still, most, rest) = play(&pieces, 3.4);
+        assert!(still < 0.09 && most <= 24 && rest < 0.12, "{still} {most} {rest}");
+    }
+}

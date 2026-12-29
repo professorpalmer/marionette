@@ -1,0 +1,124 @@
+[package]
+name = "marionette-desktop"
+version = "0.0.1"
+description = "Marionette desktop client on Rune"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "marionette"
+path = "src/main.rs"
+
+[dependencies]
+marionette-client.workspace = true
+marionette-wire.workspace = true
+opencode-kit.workspace = true
+session-view.workspace = true
+marionette-ui.workspace = true
+session-view-next = { workspace = true, optional = true }
+mn-board = { workspace = true, optional = true }
+# Always linked: the attachment types of the app are in it. The feature draws the composer.
+mn-composer = { workspace = true }
+mn-header = { workspace = true, optional = true }
+mn-panelbar = { workspace = true, optional = true }
+mn-rail = { workspace = true, optional = true }
+mn-statusbar = { workspace = true, optional = true }
+mn-state = { workspace = true, optional = true }
+mn-jobs = { workspace = true, optional = true }
+mn-economics = { workspace = true, optional = true }
+mn-history = { workspace = true, optional = true }
+mn-files = { workspace = true, optional = true }
+mn-git = { workspace = true, optional = true }
+mn-worktrees = { workspace = true, optional = true }
+mn-review = { workspace = true, optional = true }
+mn-editor = { workspace = true, optional = true }
+mn-terminal = { workspace = true, optional = true }
+mn-processes = { workspace = true, optional = true }
+mn-browser = { workspace = true, optional = true }
+marionette-web = { workspace = true, optional = true }
+mn-settings = { workspace = true, optional = true }
+mn-settings-providers = { workspace = true, optional = true }
+mn-settings-models = { workspace = true, optional = true }
+mn-settings-local-models = { workspace = true, optional = true }
+mn-settings-general = { workspace = true, optional = true }
+mn-settings-safety = { workspace = true, optional = true }
+mn-settings-notifications = { workspace = true, optional = true }
+mn-settings-plugins = { workspace = true, optional = true }
+mn-settings-archived = { workspace = true, optional = true }
+mn-settings-advanced = { workspace = true, optional = true }
+mn-settings-about = { workspace = true, optional = true }
+mn-banners = { workspace = true, optional = true }
+mn-onboarding = { workspace = true, optional = true }
+mn-wizard = { workspace = true, optional = true }
+mn-palette = { workspace = true, optional = true }
+mn-access = { workspace = true, optional = true }
+mn-updater.workspace = true
+# `media`: the audio output of the turn-end tone (`notify.rs`).
+rune = { workspace = true, features = ["media"] }
+rune-knobs.workspace = true
+# The system notification and its permission (`notify.rs`).
+rune-notify.workspace = true
+rune-theme-opencode.workspace = true
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+serde_json.workspace = true
+# The SHA-256 of the uv download in the first-run setup (`setup.rs`), on each system.
+sha2 = "0.10"
+
+# `ShellExecuteW`, which opens a link (`host::open_url`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# One feature per UI area. A worker builds the app with only its own area on, so a half-done
+# area cannot break another worker's build. `timeline` swaps in the reshaped session-view copy.
+[features]
+default = ["rail", "header", "statusbar", "panelbar", "board", "composer", "timeline", "state", "jobs", "economics", "history", "worktrees", "review", "files", "git", "editor", "editor-full", "terminal", "processes", "browser", "settings", "settings-providers", "settings-models", "settings-local-models", "settings-general", "settings-safety", "settings-notifications", "settings-plugins", "settings-archived", "settings-advanced", "settings-about", "banners", "onboarding", "wizard", "palette", "access"]
+rail = ["dep:mn-rail"]
+header = ["dep:mn-header"]
+statusbar = ["dep:mn-statusbar"]
+panelbar = ["dep:mn-panelbar"]
+board = ["dep:mn-board"]
+composer = []
+timeline = ["dep:session-view-next"]
+# The board panels. Each one draws inside the board, so a panel build also turns on `board`.
+state = ["board", "dep:mn-state"]
+jobs = ["board", "dep:mn-jobs"]
+economics = ["board", "dep:mn-economics"]
+history = ["board", "dep:mn-history"]
+files = ["board", "dep:mn-files"]
+git = ["board", "dep:mn-git"]
+worktrees = ["board", "dep:mn-worktrees"]
+review = ["board", "dep:mn-review"]
+# The file editor: the tab strip and the file pane in the center (`features/editor`).
+editor = ["dep:mn-editor"]
+# The editor with the previews (`views`), the inline edit and review (`inline`), and the HTML
+# and PDF previews in the web engine (`web`).
+editor-full = ["editor", "mn-editor/views", "mn-editor/inline", "web", "mn-editor/web"]
+# The Terminal card (`features/terminal`) and the Browser card (`features/browser`).
+terminal = ["board", "dep:mn-terminal"]
+processes = ["board", "dep:mn-processes"]
+browser = ["board", "dep:mn-browser", "web"]
+# The one web engine (`crates/marionette-web`), for the Browser card and the editor previews.
+web = ["dep:marionette-web"]
+# The Settings overlay (`features/settings`) and one feature per Settings page
+# (`features/settings-<id>`). A page draws inside the overlay, so a page build also turns on
+# `settings`. A page with its feature off draws an empty content box.
+settings = ["dep:mn-settings"]
+settings-providers = ["settings", "dep:mn-settings-providers"]
+settings-models = ["settings", "dep:mn-settings-models"]
+settings-local-models = ["settings", "dep:mn-settings-local-models"]
+settings-general = ["settings", "dep:mn-settings-general"]
+settings-safety = ["settings", "dep:mn-settings-safety"]
+settings-notifications = ["settings", "dep:mn-settings-notifications"]
+settings-plugins = ["settings", "dep:mn-settings-plugins"]
+settings-archived = ["settings", "dep:mn-settings-archived"]
+settings-advanced = ["settings", "dep:mn-settings-advanced"]
+settings-about = ["settings", "dep:mn-settings-about"]
+# The overlay slots, in the order the app draws them over the window (React): the banners strip
+# at the top of the chat surface, then the onboarding overlay, the registry wizard, the command
+# palette and the computer-use access prompt. A slot with its feature off draws nothing.
+banners = ["dep:mn-banners"]
+onboarding = ["dep:mn-onboarding"]
+wizard = ["dep:mn-wizard"]
+palette = ["dep:mn-palette"]
+access = ["dep:mn-access"]

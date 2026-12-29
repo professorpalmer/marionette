@@ -1,0 +1,20 @@
+[package]
+name = "mn-terminal"
+version = "0.0.1"
+description = "The Terminal card of the Marionette Rune client: the Ghostty surface over the backend PTY"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+marionette-ui.workspace = true
+marionette-client.workspace = true
+rune.workspace = true
+rune-knobs.workspace = true
+serde_json.workspace = true
+opencode-kit.workspace = true
+base64 = "0.22"
+terminal = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-feature-terminal-surface = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-kernel = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }

@@ -1,0 +1,125 @@
+//! The reply of a Plan turn (React `isPlan`, `handleTranscriptExecutePlan`): it gets the button
+//! "Execute this plan". The backend does not store that a turn was a Plan turn, so the app keeps
+//! the text of the plan, and the row that shows this text has the button, also after a read.
+
+use std::collections::{HashMap, HashSet};
+
+use marionette_client::TurnMode;
+use marionette_ui::shell::{MODE_AUTO, TURN_MODE};
+use opencode_kit::model::{Message, Part};
+
+use crate::host::{Host, Sent};
+
+/// The text of the turn that carries the plan out.
+const EXECUTE: &str = "Execute the following approved plan. Implement it fully, using run_implement/run_parallel as needed:\n\n";
+
+#[derive(Default)]
+pub struct Plans {
+    /// The sessions whose open turn is a Plan turn.
+    turns: HashSet<String>,
+    /// The plan of each session that can still run.
+    text: HashMap<String, String>,
+    version: u64,
+}
+
+impl Host {
+    /// A turn of `session` starts. A new turn takes the button of an older plan away.
+    pub fn plan_turn(&mut self, session: &str, mode: TurnMode) {
+        if mode == TurnMode::Plan {
+            self.plans.turns.insert(session.to_owned());
+        } else {
+            self.plans.turns.remove(session);
+        }
+    }
+
+    /// The turn of `session` ended well: the last words of a Plan turn are the plan.
+    pub fn plan_ready(&mut self, session: &str) {
+        if !self.plans.turns.remove(session) {
+            return;
+        }
+        let text = self.talks.borrow().get(session).and_then(|t| {
+            let Some(Message::Assistant(a)) = t.messages.iter().rev().find(|m| !m.id().contains(crate::host::LOCAL_ROW)) else { return None };
+            a.parts.iter().rev().find_map(|p| match p {
+                Part::Text { text } if !text.is_blank() => Some(text.with_str(|s| s.trim().to_owned())),
+                _ => None,
+            })
+        });
+        if let Some(text) = text {
+            self.plans.text.insert(session.to_owned(), text);
+            self.plans.version += 1;
+        }
+    }
+
+    pub fn plan_text(&self, session: &str) -> Option<&str> {
+        self.plans.text.get(session).map(String::as_str)
+    }
+
+    pub fn plans_version(&self) -> u64 {
+        self.plans.version
+    }
+
+    /// The press on the button: Autopilot goes on, and its turn carries the plan out.
+    pub fn run_plan(&mut self, session: &str) {
+        if self.busy(session) || self.draining(session) {
+            return;
+        }
+        let Some(plan) = self.plans.text.remove(session) else { return };
+        self.plans.version += 1;
+        self.shell.local.insert(TURN_MODE.into(), MODE_AUTO.into());
+        self.input_released(session);
+        self.start_turn_images(session, TurnMode::Auto, &format!("{EXECUTE}{plan}"), None, Sent::default(), String::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use marionette_ui::{Action, ShellHost};
+    use serde_json::json;
+
+    fn host() -> (Host, std::sync::mpsc::Receiver<crate::net::Cmd>) {
+        let mut h = Host::new();
+        h.shell.active = Some("s".into());
+        h.parked = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.cmds = tx;
+        (h, rx)
+    }
+
+    fn mode_of(rx: &std::sync::mpsc::Receiver<crate::net::Cmd>) -> Option<TurnMode> {
+        rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { mode, .. } = c { Some(mode) } else { None })
+    }
+
+    /// `onSetAuto` and `onSetPlan`: one mode at a time, and a second press ends the mode.
+    #[test]
+    fn the_mode_buttons_exclude_each_other() {
+        let (mut h, _rx) = host();
+        h.act(Action::Command("toggle-autopilot".into()));
+        assert_eq!(h.turn_mode(), TurnMode::Auto);
+        h.act(Action::Command("toggle-plan-mode".into()));
+        assert_eq!(h.turn_mode(), TurnMode::Plan);
+        h.act(Action::Command("toggle-plan-mode".into()));
+        assert_eq!(h.turn_mode(), TurnMode::Chat);
+        assert!(h.notice.is_none());
+    }
+
+    /// The plan of a Plan turn gets the button. A usual turn gives none, and the run of the plan
+    /// is an autopilot turn.
+    #[test]
+    fn the_reply_of_a_plan_turn_can_run() {
+        let (mut h, rx) = host();
+        for (mode, plan) in [(TurnMode::Chat, None), (TurnMode::Plan, Some("1. Do it"))] {
+            h.start_turn_images("s", mode, "make a plan", None, Sent::default(), String::new());
+            assert_eq!(mode_of(&rx), Some(mode));
+            h.frame("s", &json!({"kind": "message_delta", "data": {"text": "1. Do it"}}));
+            h.frame("s", &json!({"kind": "assistant_done", "data": {"text": "1. Do it"}}));
+            assert_eq!(h.plan_text("s"), plan);
+            h.stream_end("s", None);
+            // The queue read after the turn found nothing.
+            h.loaded("s");
+            h.on_drained("s", None);
+        }
+        h.run_plan("s");
+        assert_eq!((mode_of(&rx), h.turn_mode(), h.plan_text("s")), (Some(TurnMode::Auto), TurnMode::Auto, None));
+    }
+}

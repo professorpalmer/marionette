@@ -1,0 +1,13 @@
+[package]
+name = "marionette-ui"
+version = "0.0.1"
+description = "Marionette design tokens, theme, fonts, shell data model and story harness for the Rune client"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+marionette-client.workspace = true
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+rune.workspace = true
+serde_json.workspace = true

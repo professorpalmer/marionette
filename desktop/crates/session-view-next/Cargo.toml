@@ -1,0 +1,36 @@
+[package]
+name = "session-view-next"
+version = "0.0.1"
+description = "OpenCode session timeline view, vendored from anomalyco/opencode-rune at 11c2b78b, reshaped for Marionette by the timeline work"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+command-title = { path = "../command-title" }
+browser-policy = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+harness-log = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+pulldown-cmark = { version = "0.13", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
+opencode-i18n = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+marionette-wire.workspace = true
+memchr = "2"
+opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-runtime = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-search = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+rune.workspace = true
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune-knobs.workspace = true
+rune-parts = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e", features = ["view"] }
+rune-theme-opencode.workspace = true
+serde_json.workspace = true
+serde = { version = "1", features = ["derive"] }
+rustc-hash = "2"
+sha2 = "0.10"
+unicode-segmentation = "1"
+tempfile = "3"
+
+[lib]
+name = "session_view_next"
+path = "src/lib.rs"

@@ -1,0 +1,990 @@
+//! The code view: the CodeMirror of `FileEditorPane.tsx` with the `okaidia` theme
+//! (`@uiw/codemirror-theme-okaidia`), 13 px mono, line numbers, the active line and bracket match.
+//!
+//! The rune-kit `CodeEditor` draws the text. The gutter, the active line band and the vertical
+//! scroll are this module's, so they have the CodeMirror metrics: the content starts 4 px below
+//! the top (`.cm-content` padding), a line is 1.4 x 13 px, a line starts 6 px after the gutter
+//! (`.cm-line` padding), and a line number has 5 px on its left and 3 px on its right
+//! (`.cm-lineNumbers .cm-gutterElement`).
+
+use std::cell::RefCell;
+
+use marionette_ui::tokens::{colors, hex};
+use rune::{Color, El, KeyEvent, Live, ScrollPos, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::syntax::{Highlight, Highlighter, Paint, Syntax, SyntaxTheme};
+use rune_kit::{CodeEditor, Kit};
+
+use crate::{Doc, EditorHost, ext, inline, text_key};
+
+/// `defaultSettingsOkaidia`.
+pub fn background() -> Color {
+    hex("#272822")
+}
+fn foreground() -> Color {
+    hex("#ffffff")
+}
+fn gutter_foreground() -> Color {
+    hex("#ffffff70")
+}
+fn line_highlight() -> Color {
+    hex("#0000003b")
+}
+fn selection() -> Color {
+    hex("#49483e")
+}
+
+/// `fontSize: 13px`.
+const FONT: f32 = 13.0;
+/// `.cm-scroller { line-height: 1.4 }`.
+pub const LINE: f32 = FONT * 1.4;
+/// `.cm-content { padding: 4px 0 }`.
+const PAD_TOP: f32 = 4.0;
+/// rune-kit pads the code pane by 8 px (top) and 10 px (left); CodeMirror by 4 and 6.
+const KIT_PAD_Y: f32 = 8.0;
+const KIT_PAD_X: f32 = 10.0;
+const LINE_PAD_X: f32 = 6.0;
+/// `.cm-lineNumbers .cm-gutterElement { padding: 0 3px 0 5px; min-width: 20px }`.
+const NUM_PAD_L: f32 = 5.0;
+const NUM_PAD_R: f32 = 3.0;
+const NUM_MIN_W: f32 = 20.0;
+/// The code font. `MONO_STACK` starts with `ui-monospace` and `SFMono-Regular`; Chromium
+/// skips the first and finds no face for the second, so CodeMirror draws Menlo (probed on the
+/// references: 15.6 device px a character at 2x, against 15.9 for the system SF Mono).
+pub(crate) const CODE_FAMILY: rune::Family = rune::Family::Named("Menlo");
+/// The advance of Menlo (1233 / 2048 em) plus the body letter spacing that CodeMirror inherits.
+fn char_w() -> f32 {
+    FONT * 1233.0 / 2048.0 + crate::tracking()
+}
+
+/// The React scroll bar (`index.css` `::-webkit-scrollbar`): 7 px, a `#2c3036` thumb, radius 4.
+const BAR_W: f32 = 7.0;
+const BAR_RADIUS: f32 = 4.0;
+const BAR_MIN: f32 = 18.0;
+
+/// The okaidia token colors (`okaidiaDarkStyle`), on the kinds of the Rune highlighter.
+pub fn okaidia() -> SyntaxTheme {
+    let pink = hex("#f92672");
+    let yellow = hex("#e6db74");
+    let purple = hex("#ae81ff");
+    let blue = hex("#66d9ef");
+    let orange = hex("#fd971f");
+    let green = hex("#a6e22e");
+    let cyan = hex("#9effff");
+    let white = foreground();
+    SyntaxTheme::neutral(true)
+        .with(Syntax::Keyword, pink)
+        .with(Syntax::String, yellow)
+        .with(Syntax::Number, purple)
+        .with(Syntax::Comment, hex("#8292a2"))
+        .with(Syntax::Type, blue)
+        .with(Syntax::Function, orange)
+        .with(Syntax::Property, green)
+        .with(Syntax::Punctuation, white)
+        .with(Syntax::Inserted, white)
+        .with(Syntax::Deleted, white)
+        .with(Syntax::Parameter, orange)
+        .with(Syntax::Heading, white)
+        .with(Syntax::Link, white)
+        .with(Syntax::Operator, white)
+        .with(Syntax::Regex, blue)
+        .with(Syntax::Attribute, green)
+        .with(Syntax::Variable, cyan)
+}
+
+/// `getLanguageExtension`: React highlights only these files. Others are plain text.
+pub fn language(path: &str) -> Option<&'static str> {
+    match ext(path).as_str() {
+        "ts" | "mts" | "cts" => Some("typescript"),
+        "tsx" => Some("tsx"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "py" => Some("python"),
+        "json" => Some("json"),
+        "css" | "scss" => Some("css"),
+        "html" | "htm" => Some("html"),
+        "md" | "markdown" => Some("markdown"),
+        _ => None,
+    }
+}
+
+thread_local! {
+    static BUILTIN: Highlighter = Highlighter::builtin();
+    static KIT: Kit = kit();
+    /// The scroll bars of the open code view: vertical, horizontal.
+    static BAR: (Bar, Bar) = (Bar::new(true), Bar::new(false));
+    /// The height of the visible code, for the jump to a line.
+    static PORT_H: RefCell<f32> = const { RefCell::new(0.0) };
+    /// The last scroll offset of the code view.
+    static OFFSET: RefCell<[f32; 2]> = const { RefCell::new([0.0, 0.0]) };
+}
+
+/// The rune-kit tokens of the code view: okaidia ink.
+fn kit() -> Kit {
+    let mut k = Kit::neutral(true);
+    k.c.text_base = foreground();
+    k.c.text_faint = gutter_foreground();
+    k
+}
+
+/// The built-in highlight, plus the Lezer `variableName` color on each identifier that no
+/// other kind colors: CodeMirror colors every name in a script, the Rune lexers only some.
+pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
+    if lang == Some("markdown") {
+        return markdown_marks(code);
+    }
+    let mut out: Vec<Highlight> = BUILTIN.with(|b| b.highlight(lang, code).to_vec());
+    if matches!(lang, Some("html" | "css")) {
+        return markup_marks(lang == Some("html"), code, out);
+    }
+    if !matches!(lang, Some("typescript" | "tsx" | "javascript" | "python")) {
+        return out;
+    }
+    let python = lang == Some("python");
+    lezer_fixes(python, code, &mut out);
+    if !python {
+        for (r, kind) in script_marks(code) {
+            force(&mut out, r, kind);
+        }
+        // Lezer tags the name after `const`, `let` or `var` a definition, whatever its case.
+        // The lexer marks a name with a capital first letter as a type (`DEFAULT_PxORT`).
+        for r in declared_names(code) {
+            force(&mut out, r, Syntax::Function);
+        }
+    }
+    let mut covered: Vec<(usize, usize)> = out.iter().map(|(r, _)| (r.start, r.end)).collect();
+    covered.sort_unstable();
+    let inside = |i: usize| {
+        let k = covered.partition_point(|(s, _)| *s <= i);
+        k > 0 && covered[k - 1].1 > i
+    };
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (b.is_ascii_alphabetic() || b == b'_' || b == b'$') && (i == 0 || !ident(bytes[i - 1])) {
+            let start = i;
+            while i < bytes.len() && ident(bytes[i]) {
+                i += 1;
+            }
+            if !inside(start) {
+                let kind = if python && PY_WORD_OPS.contains(&&code[start..i]) {
+                    Syntax::Keyword
+                } else if !python && declared(code, start) {
+                    Syntax::Function
+                } else {
+                    Syntax::Variable
+                };
+                out.push((start..i, Paint::Kind(kind)));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// The Markdown highlight of React: `markdown()` with no code languages, under okaidia. Of the
+/// Lezer Markdown tags, okaidia colors only `labelName` (a `name`, `#e6db74`): the info string
+/// of a code fence (`CodeInfo`). Headings, emphasis, links, inline code and the fenced code
+/// stay plain text. Not done: the label of a link reference definition (`[x]: url`), also a
+/// `labelName`.
+fn markdown_marks(code: &str) -> Vec<Highlight> {
+    let mut out = Vec::new();
+    // The fence that is open: its character and its length.
+    let mut open: Option<(u8, usize)> = None;
+    let mut start = 0;
+    for line in code.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let indent = body.len() - body.trim_start_matches(' ').len();
+        let rest = &body[indent..];
+        let ch = rest.as_bytes().first().copied().unwrap_or(0);
+        let run = rest.bytes().take_while(|b| *b == ch).count();
+        let fence = indent <= 3 && (ch == b'`' || ch == b'~') && run >= 3;
+        match open {
+            Some((c, n)) => {
+                if fence && ch == c && run >= n && rest[run..].trim().is_empty() {
+                    open = None;
+                }
+            }
+            None if fence => {
+                let info = &rest[run..];
+                // A backtick fence cannot have a backtick in its info string.
+                if !(ch == b'`' && info.contains('`')) {
+                    open = Some((ch, run));
+                    let trimmed = info.trim();
+                    if !trimmed.is_empty() {
+                        let at = start + indent + run + (info.len() - info.trim_start().len());
+                        out.push((at..at + trimmed.len(), Paint::Kind(Syntax::String)));
+                    }
+                }
+            }
+            None => {}
+        }
+        start += line.len();
+    }
+    out
+}
+
+/// Python operators that are words: Lezer tags them `keyword`.
+const PY_WORD_OPS: [&str; 5] = ["in", "not", "and", "or", "is"];
+
+/// The Lezer HTML and CSS tags under okaidia, where the Rune lexer differs:
+///
+/// - `<!doctype ...>` is `documentMeta`: the comment gray.
+/// - `<`, `</`, `>` and `/>` of a tag are `angleBracket`: the keyword pink, as the tag name.
+/// - In CSS (a `.css` file or a `<style>` block), a number keeps the number color but its
+///   unit (`px`, `em`, `%`) is the keyword pink, a keyword value (`solid`) is `atom` (the
+///   number color), and a color literal (`#2f5d50`) has no okaidia rule: plain text. The lexer
+///   paints `1px solid #9aa5b1` as one number.
+/// - A class selector `.box`: the name is `className`, blue; an id selector is plain.
+/// - In a `<script>`, a method name after `.` is `propertyName`, not a function.
+fn markup_marks(html: bool, code: &str, out: Vec<Highlight>) -> Vec<Highlight> {
+    let style = if html { style_blocks(code) } else { Vec::new() };
+    let raw = if html { raw_blocks(code) } else { Vec::new() };
+    let in_css = |at: usize| !html || style.iter().any(|r| r.contains(&at));
+    let in_raw = |at: usize| raw.iter().any(|r| r.contains(&at));
+    let mut fixed = Vec::with_capacity(out.len());
+    for (r, paint) in out {
+        let kind = match paint {
+            Paint::Kind(k) => Some(k),
+            _ => None,
+        };
+        let t = &code[r.clone()];
+        if html && kind == Some(Syntax::Keyword) && t.starts_with("<!") && !t.starts_with("<!--") {
+            fixed.push((r, Paint::Kind(Syntax::Comment)));
+        } else if html && kind == Some(Syntax::Punctuation) && !in_raw(r.start) && t.trim_end().chars().all(|c| matches!(c, '<' | '/' | '>')) {
+            fixed.push((r, Paint::Kind(Syntax::Keyword)));
+        } else if let Some(end) = raw.iter().map(|b| b.end).find(|&e| html && kind == Some(Syntax::Punctuation) && r.start < e && e < r.end) {
+            // The lexer joins the last mark of a block with its close tag (`;</`): the part in
+            // the block keeps its mark, the `</` is a tag bracket.
+            fixed.push((r.start..end, paint));
+            fixed.push((end..r.end, Paint::Kind(Syntax::Keyword)));
+        } else if html && kind == Some(Syntax::Function) && in_raw(r.start) && r.start > 0 && code.as_bytes()[r.start - 1] == b'.' {
+            // In a `<script>`, a method after `.` is `propertyName` in Lezer: okaidia green.
+            fixed.push((r, Paint::Kind(Syntax::Property)));
+        } else if kind == Some(Syntax::Number) && in_css(r.start) {
+            fixed.extend(css_value_marks(code, r));
+        } else if kind == Some(Syntax::Attribute) && in_css(r.start) && t.starts_with('.') {
+            // A class selector: `.` has no tag, the name is `className` (okaidia's later rule).
+            let name = t.trim_end().len();
+            fixed.push((r.start + 1..r.start + name, Paint::Kind(Syntax::Type)));
+        } else if kind == Some(Syntax::Attribute) && in_css(r.start) && t.starts_with('#') {
+            // An id selector is `labelName`: no okaidia rule.
+        } else {
+            fixed.push((r, paint));
+        }
+    }
+    fixed
+}
+
+/// The spans of one CSS value that the lexer painted as a number: each number, then its unit.
+fn css_value_marks(code: &str, r: std::ops::Range<usize>) -> Vec<Highlight> {
+    let b = code.as_bytes();
+    let mut marks = Vec::new();
+    let mut i = r.start;
+    while i < r.end {
+        let c = b[i];
+        if c == b'#' {
+            // A color literal: no okaidia rule.
+            i += 1;
+            while i < r.end && b[i].is_ascii_alphanumeric() {
+                i += 1;
+            }
+        } else if c.is_ascii_digit() || ((c == b'.' || c == b'-' || c == b'+') && b.get(i + 1).is_some_and(|n| n.is_ascii_digit() || *n == b'.')) {
+            let start = i;
+            i += 1;
+            while i < r.end && (b[i].is_ascii_digit() || b[i] == b'.') {
+                i += 1;
+            }
+            marks.push((start..i, Paint::Kind(Syntax::Number)));
+            let unit = i;
+            while i < r.end && (b[i].is_ascii_alphabetic() || b[i] == b'%') {
+                i += 1;
+            }
+            if i > unit {
+                marks.push((unit..i, Paint::Kind(Syntax::Keyword)));
+            }
+        } else if c.is_ascii_alphabetic() {
+            // A keyword value (`solid`, `sans-serif`) is `atom`: the number color.
+            let start = i;
+            while i < r.end && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
+                i += 1;
+            }
+            marks.push((start..i, Paint::Kind(Syntax::Number)));
+        } else {
+            i += 1;
+        }
+    }
+    marks
+}
+
+/// The contents of each `<tag ...>...</tag>` of `name` in an HTML text.
+fn blocks(code: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+    let lower = code.to_ascii_lowercase();
+    let (open, close) = (format!("<{name}"), format!("</{name}"));
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(o) = lower[at..].find(&open).map(|o| o + at) {
+        let Some(gt) = lower[o..].find('>').map(|g| g + o + 1) else { break };
+        let end = lower[gt..].find(&close).map_or(code.len(), |c| c + gt);
+        out.push(gt..end);
+        at = end;
+    }
+    out
+}
+
+fn style_blocks(code: &str) -> Vec<std::ops::Range<usize>> {
+    blocks(code, "style")
+}
+
+/// The contents of `<style>` and `<script>`: their `<` and `>` are not tag brackets.
+fn raw_blocks(code: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = blocks(code, "style");
+    out.extend(blocks(code, "script"));
+    out
+}
+
+/// Places where the Rune lexers and the Lezer tags differ in a script:
+/// - The Rune lexers paint the `:` after a parameter or a property name. Lezer gives it no tag
+///   (text color).
+/// - The Rune lexers paint an all-caps name as a constant. Lezer has no such tag: the name is a
+///   `variableName`, or `definition(variableName)` after `const`, `let` or `var`.
+/// - A Rune lexer can paint a keyword inside a longer name (`ximport`). Lezer reads the name.
+/// - Python: Lezer tags a class or a parameter name as `variableName`, a call as
+///   `function(variableName)`, and only a class definition as `definition(className)`.
+fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    for (r, paint) in out.iter_mut() {
+        let kind = match paint {
+            Paint::Kind(k) => *k,
+            _ => continue,
+        };
+        if matches!(kind, Syntax::String | Syntax::Comment | Syntax::Regex) {
+            continue;
+        }
+        // A span holds its trailing blanks: read the word without them.
+        let t = code[r.clone()].trim_end();
+        if t.len() > 1 && t.ends_with(':') {
+            r.end = r.start + t.len() - 1;
+            continue;
+        }
+        // The `:` of a type annotation: no tag in Lezer.
+        if t == ":" {
+            *paint = Paint::Kind(Syntax::Punctuation);
+            continue;
+        }
+        // A property name before `:` or `?:` declares it: `definition(propertyName)`.
+        if !python && kind == Syntax::Property {
+            let rest = code[r.end..].trim_start();
+            if rest.starts_with(':') || rest.starts_with("?:") {
+                *paint = Paint::Kind(Syntax::Function);
+            }
+            continue;
+        }
+        let end = r.start + t.len();
+        let word = &code[r.start..end];
+        let name = word.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$');
+        if !name {
+            continue;
+        }
+        let glued = (r.start > 0 && ident(code.as_bytes()[r.start - 1])) || code.as_bytes().get(end).is_some_and(|b| ident(*b));
+        if glued {
+            *paint = Paint::Kind(Syntax::Variable);
+            continue;
+        }
+        // `from` is a keyword only in an import or export statement. Elsewhere Lezer reads it as
+        // a name, as on a line that starts `ximport`.
+        if !python && word == "from" && !matches!(statement(code, r.start).1, "import" | "export") {
+            *paint = Paint::Kind(Syntax::Variable);
+            continue;
+        }
+        // A name that an import statement brings in, before its `from`: Lezer tags it
+        // `definition(variableName)`.
+        if !python && matches!(kind, Syntax::Variable | Syntax::Type) {
+            let (start, head) = statement(code, r.start);
+            let clause = &code[start..r.start];
+            if head == "import" && !clause.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).any(|w| w == "from") {
+                *paint = Paint::Kind(Syntax::Function);
+                continue;
+            }
+        }
+        if python && PY_WORD_OPS.contains(&word) {
+            *paint = Paint::Kind(Syntax::Keyword);
+            continue;
+        }
+        let constant = matches!(word, "true" | "false" | "null" | "True" | "False" | "None");
+        if matches!(kind, Syntax::Number | Syntax::Variable) && !constant && !python {
+            *paint = Paint::Kind(if declared(code, r.start) { Syntax::Function } else { Syntax::Variable });
+            continue;
+        }
+        if python && !constant && matches!(kind, Syntax::Type | Syntax::Parameter | Syntax::Number) {
+            let call = code[end..].starts_with('(');
+            let class = code[..r.start].trim_end().strip_suffix("class").is_some();
+            *paint = Paint::Kind(if class {
+                Syntax::Type
+            } else if call {
+                Syntax::Function
+            } else {
+                Syntax::Variable
+            });
+        }
+    }
+}
+
+/// The start of the statement that holds `at`, and its first word. The statement starts on the
+/// nearest line above (or at) `at` that has no indent and does not start with `}`, `)` or `,`
+/// (the end of a list that wraps).
+fn statement(code: &str, at: usize) -> (usize, &str) {
+    let mut end = at;
+    loop {
+        let start = code[..end].rfind('\n').map_or(0, |p| p + 1);
+        let line = &code[start..];
+        let cont = matches!(line.bytes().next(), Some(b' ' | b'\t' | b'}' | b')' | b','));
+        if !cont || start == 0 {
+            let n = line.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).unwrap_or(line.len());
+            return (start, &line[..n]);
+        }
+        end = start - 1;
+    }
+}
+
+/// The Lezer tags that a token span of the Rune lexer cannot give, in a script with JSX (React
+/// opens each `.ts`, `.tsx`, `.js` and `.jsx` file with `javascript({ jsx: true, typescript: true })`):
+/// - the `<`, `</`, `>` and `/>` of a JSX tag: `angleBracket` inside a tag, pink in okaidia;
+/// - the `${` and `}` of a template interpolation: no tag of their own, so the string color.
+fn script_marks(code: &str) -> Vec<(std::ops::Range<usize>, Syntax)> {
+    let b = code.as_bytes();
+    let mut marks = Vec::new();
+    // One entry for each open `{`: true when `${` opened it.
+    let mut braces: Vec<bool> = Vec::new();
+    let mut template = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if template {
+            match c {
+                b'\\' => i += 1,
+                b'`' => template = false,
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    marks.push((i..i + 2, Syntax::String));
+                    braces.push(true);
+                    template = false;
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            b'/' if b.get(i + 1) == Some(&b'/') => i = code[i..].find('\n').map_or(b.len(), |n| i + n),
+            b'/' if b.get(i + 1) == Some(&b'*') => i = code[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 1),
+            b'"' | b'\'' => i = string_end(b, i),
+            b'`' => template = true,
+            b'{' => braces.push(false),
+            b'}' => {
+                if braces.pop() == Some(true) {
+                    marks.push((i..i + 1, Syntax::String));
+                    template = true;
+                }
+            }
+            b'<' if jsx_tag_start(code, i) => {
+                let open = if b.get(i + 1) == Some(&b'/') { 2 } else { 1 };
+                marks.push((i..i + open, Syntax::Keyword));
+                let mut j = i + open;
+                while j < b.len() {
+                    match b[j] {
+                        b'"' | b'\'' => j = string_end(b, j),
+                        b'{' => {
+                            let mut depth = 0usize;
+                            while j < b.len() {
+                                match b[j] {
+                                    b'{' => depth += 1,
+                                    b'}' => {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            break;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                j += 1;
+                            }
+                        }
+                        b'>' => {
+                            let from = if b[j - 1] == b'/' { j - 1 } else { j };
+                            marks.push((from..j + 1, Syntax::Keyword));
+                            break;
+                        }
+                        b'<' => break,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                i = j;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    marks
+}
+
+/// The index of the closing quote of the string that starts at `i` (or the end of its line).
+fn string_end(b: &[u8], i: usize) -> usize {
+    let q = b[i];
+    let mut j = i + 1;
+    while j < b.len() && b[j] != q && b[j] != b'\n' {
+        if b[j] == b'\\' {
+            j += 1;
+        }
+        j += 1;
+    }
+    j.min(b.len().saturating_sub(1))
+}
+
+/// True when the `<` at `i` starts a JSX tag: a name, `>` or `/` follows it, and no value comes
+/// before it (a name, `)` or `]` before it makes it a comparison or a type argument).
+fn jsx_tag_start(code: &str, i: usize) -> bool {
+    let b = code.as_bytes();
+    let next = b.get(i + 1).copied();
+    if !next.is_some_and(|n| n.is_ascii_alphabetic() || n == b'>' || n == b'/') {
+        return false;
+    }
+    let before = code[..i].trim_end();
+    if let Some(head) = before.strip_suffix("return")
+        && !head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    {
+        return true;
+    }
+    match before.bytes().last() {
+        None => true,
+        Some(p) => b"(=,?:{[&|;>}".contains(&p),
+    }
+}
+
+/// Paints `r` with `kind` over the spans there: a span inside `r` goes, a span across an edge
+/// keeps its part outside `r`.
+fn force(out: &mut Vec<Highlight>, r: std::ops::Range<usize>, kind: Syntax) {
+    let mut kept = Vec::with_capacity(out.len() + 2);
+    for (s, p) in out.drain(..) {
+        if s.end <= r.start || s.start >= r.end {
+            kept.push((s, p));
+            continue;
+        }
+        if s.start < r.start {
+            kept.push((s.start..r.start, p));
+        }
+        if s.end > r.end {
+            kept.push((r.end..s.end, p));
+        }
+    }
+    kept.push((r, Paint::Kind(kind)));
+    *out = kept;
+}
+
+/// True when the name at `at` follows `const`, `let` or `var`: Lezer tags it
+/// `definition(variableName)`, which okaidia paints orange.
+/// The ranges of the names that `const`, `let` or `var` declare (see `declared`).
+fn declared_names(code: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = code.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' || bytes[i] == b'$') && (i == 0 || !ident(bytes[i - 1])) {
+            let start = i;
+            while i < bytes.len() && ident(bytes[i]) {
+                i += 1;
+            }
+            if declared(code, start) {
+                out.push(start..i);
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn declared(code: &str, at: usize) -> bool {
+    let before = code[..at].trim_end();
+    ["const", "let", "var"].iter().any(|k| {
+        before.strip_suffix(k).is_some_and(|rest| {
+            rest.bytes().last().is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))
+        })
+    })
+}
+
+/// The number of lines of `text`, as CodeMirror counts them (a trailing newline starts one).
+fn line_count(text: &str) -> usize {
+    text.bytes().filter(|b| *b == b'\n').count() + 1
+}
+
+/// The 1-based line of a byte offset.
+fn line_of(text: &str, at: usize) -> usize {
+    text.as_bytes()[..at.min(text.len())].iter().filter(|b| **b == b'\n').count() + 1
+}
+
+/// The width of the line-number gutter: the digits of `maxLineNumber` (9, 99, 999, ...).
+fn gutter_width(lines: usize) -> f32 {
+    let mut last = 9usize;
+    let mut digits = 1;
+    while last < lines {
+        last = last * 10 + 9;
+        digits += 1;
+    }
+    (NUM_PAD_L + NUM_PAD_R + digits as f32 * char_w()).max(NUM_MIN_W)
+}
+
+/// The scroll view key of the code of `path`: each file keeps its own scroll.
+fn scroll_key(path: &str) -> String {
+    format!("editor-code-scroll:{path}")
+}
+
+/// The code view of a text file: fills the pane body.
+pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
+    let path = doc.path.clone();
+    let key = text_key(&path);
+    let empty = rune::TextEdit::default();
+    let edit = s.field(&key).unwrap_or(&empty);
+    let lines = line_count(&edit.text);
+    let active = line_of(&edit.text, edit.focus);
+    let gutter_w = gutter_width(lines);
+    let style = rune::TextStyle::new(FONT, 400.0).family(CODE_FAMILY).lh(LINE).tracking(crate::tracking());
+    let content_h = lines as f32 * LINE + 2.0 * PAD_TOP;
+    let band_y = PAD_TOP + (active - 1) as f32 * LINE;
+
+    let numbers = col().key("editor-gutter-numbers").w(gutter_w).pt(PAD_TOP).children((1..=lines).map(|n| {
+        row()
+            .key(format!("n{n}"))
+            .w_full()
+            .h(LINE)
+            .pl(NUM_PAD_L)
+            .pr(NUM_PAD_R)
+            .justify_end()
+            .child(text(n.to_string()).font(style).color(gutter_foreground()))
+    }));
+    let gutter = el()
+        .key("editor-gutter")
+        .w(gutter_w)
+        .shrink_by(0.0)
+        .h(content_h)
+        .fill(background())
+        .a11y_hidden()
+        .child(el().key("editor-gutter-active").pin(Some(0.0), Some(band_y), Some(0.0), None).h(LINE).fill(line_highlight()))
+        .child(numbers);
+
+    let read_only = doc.read_only || doc.loading;
+    let k2 = key.clone();
+    let p_change = path.clone();
+    let p_key = path.clone();
+    let mut editor = CodeEditor::new(edit)
+        .label(path.clone())
+        .plain()
+        .style(style)
+        .line_numbers(false)
+        .highlight_active_line(false)
+        // React shows the match only while CodeMirror has focus (an unfocused view draws
+        // no selection head).
+        .highlight_matching_brackets(edit.focused)
+        .syntax_theme(okaidia())
+        .highlight_with(highlight)
+        .language_opt(language(&path).map(str::to_owned))
+        .read_only(read_only)
+        .caret_color(foreground())
+        // The selection is painted under the active line band (`selection_rects`), as
+        // CodeMirror's selection layer is. The field paints none of its own.
+        .selection_color(Color::TRANSPARENT)
+        .rows(1)
+        .on_edit(move |s: &mut S| s.field_mut(&k2))
+        .on_change(move |s: &mut S, _tx: &mut Tx| crate::edited(s, &p_change))
+        .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+            if inline::on_key(s, &p_key, ev, tx) {
+                return true;
+            }
+            if crate::is_save(ev) {
+                crate::save(s, &p_key);
+                tx.instant();
+                return true;
+            }
+            false
+        });
+    editor = inline::decorate(s, &path, editor);
+    let code = KIT.with(|k| editor.build(k));
+
+    // `.cm-content`: as wide as the longest line plus the line padding, at least the view.
+    let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&edit.text) as f32 * char_w();
+    let content = el()
+        .key("editor-code-content")
+        .w(text_w)
+        .min_w(text_w)
+        .grow(1.0)
+        .h(content_h)
+        .children(selection_rects(&edit.text, edit.anchor, edit.focus))
+        .child(el().key("editor-active-line").pin(Some(0.0), Some(band_y), Some(0.0), None).h(LINE).fill(line_highlight()))
+        .child(el().key("editor-code").pin(Some(LINE_PAD_X - KIT_PAD_X), Some(PAD_TOP - KIT_PAD_Y), Some(0.0), None).child(code))
+        .children(head_caret(&edit.text, edit.anchor, edit.focus, edit.focused && !read_only));
+    // The gutter stays at the left edge when the code scrolls sideways (`.cm-gutters` is sticky).
+    let body = row().key("editor-code-body").w_full().h(content_h).child(gutter.sticky_left(0.0)).child(content);
+    scroller(&scroll_key(&path), body, [gutter_w + text_w, content_h])
+}
+
+/// The x of byte offset `at` in its line: the line padding plus one advance a character (a tab
+/// counts as 4, as in `longest_line`).
+fn col_x(text: &str, at: usize) -> f32 {
+    let at = at.min(text.len());
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let cols: usize = text[start..at].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+    LINE_PAD_X + cols as f32 * char_w()
+}
+
+/// The selection rectangles of CodeMirror's `drawSelection` (`rectanglesForRange`): a range on
+/// one line runs from its start to its end. A range over more lines runs from its start to the
+/// right edge of the content on its first line, fills the inner lines from the line padding to
+/// the right edge, and runs from the line padding to its end on its last line.
+fn selection_rects(text: &str, anchor: usize, focus: usize) -> Vec<El> {
+    let (a, b) = (anchor.min(focus).min(text.len()), anchor.max(focus).min(text.len()));
+    if a == b {
+        return Vec::new();
+    }
+    let (first, last) = (line_of(text, a), line_of(text, b));
+    let y = |line: usize| PAD_TOP + (line - 1) as f32 * LINE;
+    let rect = |line: usize| el().key(format!("editor-selection-{line}")).h(LINE).fill(selection());
+    let (xa, xb) = (col_x(text, a), col_x(text, b));
+    if first == last {
+        return vec![rect(first).pin(Some(xa), Some(y(first)), None, None).w(xb - xa)];
+    }
+    let mut out = vec![rect(first).pin(Some(xa), Some(y(first)), Some(LINE_PAD_R), None)];
+    out.extend((first + 1..last).map(|l| rect(l).pin(Some(LINE_PAD_X), Some(y(l)), Some(LINE_PAD_R), None)));
+    out.push(rect(last).pin(Some(LINE_PAD_X), Some(y(last)), None, None).w(xb - LINE_PAD_X));
+    out
+}
+
+/// `.cm-cursor`: CodeMirror keeps the caret at the head of a selection (`border-left: 1.2px`,
+/// `margin-left: -0.6px`). The field draws its caret only for an empty selection, so a
+/// selection gets this one.
+fn head_caret(text: &str, anchor: usize, focus: usize, shown: bool) -> Option<El> {
+    if !shown || anchor == focus {
+        return None;
+    }
+    let x = col_x(text, focus) - 0.6;
+    let y = PAD_TOP + (line_of(text, focus) - 1) as f32 * LINE;
+    Some(el().key("editor-head-caret").pin(Some(x), Some(y), None, None).w(1.2).h(LINE).fill(foreground()))
+}
+
+/// `.cm-line { padding: 0 2px 0 6px }`: the right padding.
+const LINE_PAD_R: f32 = 2.0;
+
+/// The characters of the longest line (a tab counts as 4, `tabSize`).
+fn longest_line(text: &str) -> usize {
+    text.split('\n').map(|l| l.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>()).max().unwrap_or(0)
+}
+
+/// `.cm-scroller`: the vertical scroll with the React scroll bar.
+fn scroller(key: &str, body: El, content: [f32; 2]) -> El {
+    let (v, h) = BAR.with(|b| b.clone());
+    let (v2, h2) = (v.clone(), h.clone());
+    // The bars of the last laid-out view size. A scroll report comes only when the view moves,
+    // and a headless snapshot gets none.
+    if let Some([w, h_port]) = rune::memo::layout_size(key) {
+        PORT_H.with(|p| *p.borrow_mut() = h_port);
+        let at = OFFSET.with(|o| *o.borrow());
+        v.set(at[1], (content[1] - h_port).max(0.0), h_port);
+        h.set(at[0], (content[0] - w).max(0.0), w);
+    }
+    let port = col()
+        .key(key.to_owned())
+        .w(0.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .scroll_xy()
+        .on_scroll_offset(move |at: ScrollPos| {
+            PORT_H.with(|p| *p.borrow_mut() = at.viewport[1]);
+            OFFSET.with(|o| *o.borrow_mut() = at.offset);
+            v2.set(at.offset[1], at.max[1], at.viewport[1]);
+            h2.set(at.offset[0], at.max[0], at.viewport[0]);
+        })
+        .child(body);
+    let v_thumb = el()
+        .key("editor-code-thumb")
+        .pin(Some(0.0), Some(0.0), Some(0.0), None)
+        .radius(BAR_RADIUS)
+        .fill(colors().edge)
+        .live_height(&v.thumb)
+        .live_offset(&v.at);
+    let v_rail = el().key("editor-code-bar").h_full().shrink_by(0.0).clip_y().live_width(&v.size).child(v_thumb);
+    let h_thumb = el()
+        .key("editor-code-hthumb")
+        .pin(Some(0.0), Some(0.0), None, Some(0.0))
+        .radius(BAR_RADIUS)
+        .fill(colors().edge)
+        .live_width(&h.thumb)
+        .live_offset(&h.at);
+    let h_rail = el().key("editor-code-hbar").w_full().shrink_by(0.0).clip_x().live_height(&h.size).child(h_thumb);
+    let top = row().key("editor-code-row").w_full().h(0.0).grow(1.0).min_h(0.0).child(port).child(v_rail);
+    col().key("editor-code-frame").w_full().h_full().min_h(0.0).fill(background()).child(top).child(h_rail)
+}
+
+/// One scroll bar of the code view: its breadth (0 when the code fits), the thumb length and the
+/// thumb offset.
+#[derive(Clone)]
+struct Bar {
+    size: Live<f32>,
+    thumb: Live<f32>,
+    at: Live<[f32; 2]>,
+    vertical: bool,
+}
+
+impl Bar {
+    fn new(vertical: bool) -> Self {
+        Bar { size: Live::new(0.0), thumb: Live::new(0.0), at: Live::new([0.0, 0.0]), vertical }
+    }
+
+    /// `::-webkit-scrollbar`: a thumb of `port / (port + max)` of the track, at the scroll ratio.
+    fn set(&self, offset: f32, max: f32, port: f32) {
+        if max <= 0.5 || port <= 0.0 {
+            self.size.set(0.0);
+            self.thumb.set(0.0);
+            return;
+        }
+        let thumb = (port * port / (port + max)).max(BAR_MIN).min(port);
+        let at = (offset / max).clamp(0.0, 1.0) * (port - thumb);
+        self.size.set(BAR_W);
+        self.thumb.set(thumb);
+        self.at.set(if self.vertical { [0.0, at] } else { [at, 0.0] });
+    }
+}
+
+/// `scrollEditorToLine`: puts line `line` (1-based) in the middle of the view.
+pub fn scroll_to_line(tx: &mut Tx, path: &str, line: usize) {
+    let port = PORT_H.with(|p| *p.borrow());
+    let y = PAD_TOP + (line.max(1) - 1) as f32 * LINE;
+    let at = (y - (port - LINE) / 2.0).max(0.0);
+    tx.scroll_to_instant(scroll_key(path), 0.0, at);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gutter_fits_the_digits_of_max_line_number() {
+        assert_eq!(gutter_width(1), 20.0);
+        assert_eq!(gutter_width(9), 20.0);
+        assert_eq!(gutter_width(10), NUM_PAD_L + NUM_PAD_R + 2.0 * char_w());
+        assert_eq!(gutter_width(100), NUM_PAD_L + NUM_PAD_R + 3.0 * char_w());
+    }
+
+    #[test]
+    fn lines_count_as_codemirror_counts_them() {
+        assert_eq!(line_count(""), 1);
+        assert_eq!(line_count("a\n"), 2);
+        assert_eq!(line_of("a\nb\nc", 2), 2);
+        assert_eq!(line_of("a\nb\nc", 99), 3);
+    }
+
+    #[test]
+    fn spans_follow_the_lezer_tags() {
+        let kind = |lang: &str, code: &str, word: &str| {
+            let at = code.find(word).expect("word");
+            highlight(Some(lang), code).into_iter().find(|(r, _)| r.contains(&at)).map(|(_, p)| p)
+        };
+        let py = "from x import y\ndef f(self, a: int) -> None:\n    return a in Path(b)\n";
+        assert_eq!(kind("python", py, "from"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("python", py, "self"), Some(Paint::Kind(Syntax::Variable)));
+        assert_eq!(kind("python", py, "int"), Some(Paint::Kind(Syntax::Variable)));
+        assert_eq!(kind("python", py, "None"), Some(Paint::Kind(Syntax::Number)));
+        assert_eq!(kind("python", py, " in ").map(|_| ()), Some(()));
+        assert_eq!(kind("python", py, "in P"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("python", py, "Path"), Some(Paint::Kind(Syntax::Function)));
+        let ts = "const MAX = 1;\nlet y = MAX;\nfunction f(a: string) {}\n";
+        assert_eq!(kind("typescript", ts, "MAX"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("typescript", ts, "MAX;"), Some(Paint::Kind(Syntax::Variable)));
+        assert_eq!(kind("typescript", ts, "y ="), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("typescript", ts, ": string"), Some(Paint::Kind(Syntax::Punctuation)));
+        let jsx = "function S() {\n  return <div className=\"s\" />;\n}\nlet p: Promise<string>;\n";
+        assert_eq!(kind("tsx", jsx, "<div"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("tsx", jsx, "/>"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_ne!(kind("tsx", jsx, "<string"), Some(Paint::Kind(Syntax::Keyword)));
+        let tpl = "log(`on ${port}`);\n";
+        assert_eq!(kind("typescript", tpl, "${"), Some(Paint::Kind(Syntax::String)));
+        assert_eq!(kind("typescript", tpl, "}`"), Some(Paint::Kind(Syntax::String)));
+        let from = "ximport { a } from \"b\";\nimport {\n  c,\n} from \"d\";\n";
+        assert_eq!(kind("typescript", from, "from \"b"), Some(Paint::Kind(Syntax::Variable)));
+        assert_eq!(kind("typescript", from, "a }"), Some(Paint::Kind(Syntax::Variable)));
+        assert_eq!(kind("typescript", from, "c,"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("typescript", "import { x, type T } from \"y\";\n", "T }"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("typescript", from, "from \"d"), Some(Paint::Kind(Syntax::Keyword)));
+    }
+
+    #[test]
+    fn plain_names_get_the_variable_color() {
+        let hs = highlight(Some("typescript"), "const a = foo(bar);");
+        let at = |i: usize| hs.iter().find(|(r, _)| r.contains(&i)).map(|(_, p)| *p);
+        assert_eq!(at(14), Some(Paint::Kind(Syntax::Variable)));
+        assert!(highlight(None, "foo = bar").is_empty());
+    }
+
+    #[test]
+    fn a_declared_name_is_a_definition_whatever_its_case() {
+        let code = "const DEFAULT_PxORT = 8080;\nlet Foo = DEFAULT_PxORT;\n";
+        let hs = highlight(Some("typescript"), code);
+        let kind = |w: &str| {
+            let at = code.find(w).unwrap();
+            hs.iter().find(|(r, _)| r.start == at).map(|(_, p)| *p)
+        };
+        assert_eq!(kind("DEFAULT_PxORT"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("Foo"), Some(Paint::Kind(Syntax::Function)));
+    }
+
+    #[test]
+    fn html_and_css_follow_the_okaidia_tags() {
+        let code = "<!doctype html>\n<p class=\"a\">x</p><br/>\n<style>\n h1 { margin: 26px 0; color: #2f5d50; width: 1.5em; }\n</style>\n";
+        let marks = highlight(Some("html"), code);
+        let kind = |text: &str| {
+            let at = code.find(text).unwrap();
+            marks.iter().find(|(r, _)| r.start == at && r.end == at + text.len()).map(|(_, p)| *p)
+        };
+        assert_eq!(kind("<!doctype html>"), Some(Paint::Kind(Syntax::Comment)));
+        assert_eq!(kind("/>"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("26"), Some(Paint::Kind(Syntax::Number)));
+        assert_eq!(kind("px"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("em"), Some(Paint::Kind(Syntax::Keyword)));
+        assert_eq!(kind("1.5"), Some(Paint::Kind(Syntax::Number)));
+        let js = "<script>document.getElementById(\"a\");</script>";
+        let jm = highlight(Some("html"), js);
+        let at = js.find("getElementById").unwrap();
+        assert!(jm.iter().any(|(r, p)| r.start == at && *p == Paint::Kind(Syntax::Property)), "{jm:?}");
+        let close = js.find("</").unwrap();
+        assert!(jm.iter().any(|(r, p)| *r == (close..close + 2) && *p == Paint::Kind(Syntax::Keyword)), "the `</` of `;</script>` is a tag bracket: {jm:?}");
+        let hex = code.find('#').unwrap();
+        assert!(!marks.iter().any(|(r, _)| r.contains(&hex)), "a color literal stays plain");
+        let css = ".box { border: 1px solid #9aa5b1; font-family: Helvetica, sans-serif; }";
+        let marks = highlight(Some("css"), css);
+        let kind = |text: &str| {
+            let at = css.find(text).unwrap();
+            marks.iter().find(|(r, _)| r.start == at && r.end == at + text.len()).map(|(_, p)| *p)
+        };
+        assert_eq!(kind("box"), Some(Paint::Kind(Syntax::Type)));
+        assert_eq!(kind("solid"), Some(Paint::Kind(Syntax::Number)));
+        assert_eq!(kind("sans-serif"), Some(Paint::Kind(Syntax::Number)));
+        assert_eq!(kind("px"), Some(Paint::Kind(Syntax::Keyword)));
+        let hex = css.find('#').unwrap();
+        assert!(!marks.iter().any(|(r, _)| r.contains(&hex)), "a color literal stays plain");
+    }
+
+    #[test]
+    fn markdown_colors_only_the_fence_info() {
+        let md = "# Title\n\nSee [x](https://a.b) and `code`.\n\n```ts\nconst a = 1;\n```\n\n  ~~~~ py run\nx\n~~~~\n";
+        let hs = highlight(Some("markdown"), md);
+        let words: Vec<&str> = hs.iter().map(|(r, _)| &md[r.clone()]).collect();
+        assert_eq!(words, ["ts", "py run"]);
+        assert!(hs.iter().all(|(_, p)| *p == Paint::Kind(Syntax::String)));
+        // A closing fence has no info, and text inside a fence is not a new fence.
+        assert!(highlight(Some("markdown"), "```\n```js\n```\n").is_empty());
+    }
+}
