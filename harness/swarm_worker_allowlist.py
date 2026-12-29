@@ -32,7 +32,7 @@ def _enabled_or_visible_specs() -> list[str]:
 
         curated = [
             str(spec or "").strip()
-            for spec in (_mv.get_enabled() or [])
+            for spec in (_mv.get_offered() or [])
             if str(spec or "").strip()
         ]
         # Empty is meaningful when the user explicitly saved an empty
