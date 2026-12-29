@@ -424,7 +424,7 @@ fn refuse_prompts(host: &mut BrowserHost) -> bool {
 
 impl Web {
     /// Takes the pop-ups whose opener `mine` names, oldest first. The others wait. An empty URL
-    /// asks for the front: the opener itself is a pop-up tab, and its page wants the focus.
+    /// asks for the front: the opener itself is a pop-up tab, and a click in another tab loaded a page in it.
     pub fn take_popups(&mut self, mine: impl Fn(u64) -> bool) -> Vec<Popup> {
         let (taken, rest) = std::mem::take(&mut self.popups).into_iter().partition(|p| mine(p.opener));
         self.popups = rest;

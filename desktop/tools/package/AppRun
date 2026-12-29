@@ -20,12 +20,13 @@ good() { echo "$sum  $1" | sha256sum --check --status 2> /dev/null; }
 if ! good "$file"; then
   say "This version needs glibc $need, and this system has $have. Getting Marionette $last, the last version for it."
   mkdir -p "$folder"
-  part=$(mktemp "$folder/download.XXXXXX") || exit 1
+  failed="The download did not work. Start Marionette again, or get $url"
+  part=$(mktemp "$folder/download.XXXXXX") || { say "$failed"; exit 1; }
   trap 'rm -f "$part"' EXIT
   trap 'exit 1' HUP INT TERM
   curl -fsSL --retry 3 -o "$part" "$url" || wget -qO "$part" "$url"
   if ! good "$part"; then
-    say "The download did not work. Start Marionette again, or get $url"
+    say "$failed"
     exit 1
   fi
   chmod 755 "$part"

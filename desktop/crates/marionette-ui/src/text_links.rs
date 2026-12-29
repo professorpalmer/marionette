@@ -213,7 +213,8 @@ fn sep(c: char) -> bool {
 fn no_ends(line: &[char], a: usize, b: usize) -> bool {
     let part = |c: &char| word_plus(*c) || matches!(c, '.' | '@' | '~') || sep(*c);
     // A `file:` address has more of these before its path.
-    let start = a - line[..a].iter().rev().take_while(|c| **c == '/').count();
+    let slash = a - line[..a].iter().rev().take_while(|c| **c == '/').count();
+    let start = if line[..slash].ends_with(&['f', 'i', 'l', 'e', ':']) { slash } else { a };
     let from = a - line[..a].iter().rev().take_while(|c| part(c)).count();
     let mut to = b + line[b..].iter().take_while(|c| part(c)).count();
     while to > b && line[to - 1] == '.' {
@@ -425,6 +426,7 @@ mod tests {
             ("/tmp/a.rs和/tmp/b.rs", &[]),
             ("report.v2最终.docx", &[]),
             ("ดูไฟล์src/a.rs", &[]),
+            ("//修改了src/a.rs", &[]),
             ("/home/u/app에서 src/a.rs", &[]),
             ("/home/u/我的 文档/a.rs", &["/home/u/我的 文档/a.rs"]),
             ("file:///tmp/项目/a.rs", &["file:///tmp/项目/a.rs"]),
