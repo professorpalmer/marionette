@@ -1867,7 +1867,11 @@ fn main() {
     };
     // React sets `-webkit-font-smoothing: antialiased` on the body (webapp/src/index.css), so
     // Chromium draws text without CoreText's smoothing dilation. `Off` draws the same.
-    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).window_options(window_state::options(saved)).maximized(saved.is_some_and(|s| s.maximized)).on_panic(on_panic).recover_panics_with(panic_view).on_close(on_close).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
+    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).on_panic(on_panic).recover_panics_with(panic_view).on_close(on_close).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
+    let app = match window_state::placement(saved) {
+        Some(p) => app.window_placement(p),
+        None => app,
+    };
     // macOS keeps the app and its backend when the window closes.
     #[cfg(target_os = "macos")]
     let app = app.keep_running();

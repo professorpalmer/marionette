@@ -35,6 +35,11 @@ impl Host {
         }
     }
 
+    /// A turn with no message of the user starts: its reply is no plan, and the last plan stays.
+    pub fn plan_resume(&mut self, session: &str) {
+        self.plans.turns.remove(session);
+    }
+
     /// The turn of `session` ended well: the last words of a Plan turn are the plan.
     pub fn plan_ready(&mut self, session: &str) {
         if !self.plans.turns.remove(session) {

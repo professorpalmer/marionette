@@ -11,7 +11,10 @@
  */
 export type CommandRisk = "read" | "write";
 
-/** Programs with no option that writes a file or starts a program. */
+/**
+ * Programs with no option that writes a file or starts a program. `printf` is not one: bash and zsh
+ * run the code in `name[$(...)]`.
+ */
 const READERS = new Set([
   "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "cd", "pwd", "echo", "which", "whoami",
   "uname", "df", "du", "ps", "stat", "cut", "tr", "jq",
@@ -58,8 +61,6 @@ function onlyReads(words: readonly string[]): boolean {
   const [program, ...args] = words;
   if (READERS.has(program)) return true;
   switch (program) {
-    // `-v name[...]`: bash runs the code in the brackets.
-    case "printf": return !args[0]?.startsWith("-v");
     // `-o file`, and a program that packs the parts.
     case "sort": return !args.some((w) => /^-([a-zA-Z]*[oT]|-[oc])/.test(w));
     case "rg": return !args.some((w) => /^--(pre|hostname)/.test(w));

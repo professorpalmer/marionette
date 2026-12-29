@@ -67,21 +67,21 @@ fn on_screen(s: &Saved, displays: &[((i32, i32), (u32, u32))]) -> bool {
 }
 
 /// The place `before` that the maximized window `now` returns to. When the window went to another
-/// display in the meantime, the place is on that display, so the next start opens there.
-fn on_display_of(before: Saved, now: &Saved, displays: &[((i32, i32), (u32, u32))]) -> Saved {
-    let shows = |s: &Saved, d| on_screen(s, std::slice::from_ref(d));
-    match displays.iter().find(|d| shows(now, d)) {
-        Some(d) if !shows(&before, d) => Saved { at: now.at, scale: now.scale, ..before },
-        _ => before,
-    }
+/// display (`display`) in the meantime, the place is on that display, so the next start opens there.
+fn on_display_of(before: Saved, now: &Saved, display: Option<((i32, i32), (u32, u32))>) -> Saved {
+    let Some(((x, y), (w, h))) = display else { return before };
+    // The middle of its title bar. The displays of a Mac with two scales overlap in pixels.
+    let mid = f64::from(before.at.0) + f64::from(before.size.0) * before.scale / 2.0;
+    let there = mid >= f64::from(x) && mid < f64::from(x) + f64::from(w) && before.at.1 >= y - 8 && i64::from(before.at.1) < i64::from(y) + i64::from(h);
+    if there && before.scale == now.scale { before } else { Saved { at: now.at, scale: now.scale, ..before } }
 }
 
-/// The options of the new window. A maximized window fills the display that it is on, so it gets
-/// its place before it opens.
-pub fn options(saved: Option<Saved>) -> rune::WindowOptions {
-    let mut options = rune::WindowOptions::default();
-    options.position = saved.filter(|s| s.maximized).map(|s| s.at);
-    options
+/// The place of a new window that opens maximized. It fills the display that it is on, so it gets
+/// its place before it opens. Rune drops a place on a display that is gone.
+pub fn placement(saved: Option<Saved>) -> Option<rune::WindowPlacement> {
+    let s = saved.filter(|s| s.maximized)?;
+    let px = |n: f32| (f64::from(n) * s.scale).round() as u32;
+    Some(rune::WindowPlacement { position: s.at, content_size: (px(s.size.0), px(s.size.1)), scale: s.scale, maximized: true, ..Default::default() })
 }
 
 fn displays() -> Vec<((i32, i32), (u32, u32))> {
@@ -122,7 +122,7 @@ pub fn save() {
         let kept = p.restore.map(|(at, size)| (at, size, p.scale)).map(|(at, (w, h), scale)| Saved { at, size: points((w, h), scale), scale, maximized: true });
         let now = Saved { at: p.position, size: points(p.content_size, p.scale), scale: p.scale, maximized: true };
         // Only Windows gives `restore`.
-        kept.or_else(|| before.map(|b| on_display_of(b, &now, &displays()))).unwrap_or(Saved { size: DEFAULT, ..now })
+        kept.or_else(|| before.map(|b| on_display_of(b, &now, p.display))).unwrap_or(Saved { size: DEFAULT, ..now })
     } else if p.minimized {
         return;
     } else {
@@ -172,8 +172,9 @@ mod tests {
     #[test]
     fn a_maximized_window_opens_at_its_place() {
         let s = |maximized| Some(Saved { at: (3000, 60), size: (900.0, 600.0), scale: 2.0, maximized });
-        assert_eq!(options(s(true)).position, Some((3000, 60)));
-        assert_eq!(options(s(false)).position, None, "`ready` puts it back after a check of the displays");
+        let p = placement(s(true)).unwrap();
+        assert_eq!((p.position, p.content_size, p.maximized), ((3000, 60), (1800, 1200), true));
+        assert_eq!(placement(s(false)), None, "`ready` puts it back after a check of the displays");
     }
 
     /// Super+Shift+Right on X11 moves a maximized window to the next display.
@@ -182,8 +183,15 @@ mod tests {
         let displays = [((0, 0), (1920u32, 1080u32)), ((1920, 0), (1920, 1080))];
         let s = |at, size| Saved { at, size, scale: 1.0, maximized: true };
         let before = s((100, 60), (900.0, 600.0));
-        assert_eq!(on_display_of(before, &s((0, 0), (1920.0, 1040.0)), &displays), before);
-        assert_eq!(on_display_of(before, &s((1920, 0), (1920.0, 1040.0)), &displays), s((1920, 0), (900.0, 600.0)));
+        assert_eq!(on_display_of(before, &s((0, 0), (1920.0, 1040.0)), Some(displays[0])), before);
+        let now = s((1920, 0), (1920.0, 1040.0));
+        // The second place starts on the first display and ends on the second one.
+        for before in [before, s((1200, 60), (900.0, 600.0))] {
+            assert_eq!(on_display_of(before, &now, Some(displays[1])), s((1920, 0), (900.0, 600.0)));
+        }
+        // A Mac: the display at the right starts at 1512 points, and the first one ends at pixel 3024.
+        let before = Saved { scale: 2.0, ..before };
+        assert_eq!(on_display_of(before, &s((1512, 25), (1920.0, 1000.0)), Some(((1512, 0), (1920, 1080)))).at, (1512, 25));
     }
 
     #[test]

@@ -813,6 +813,7 @@ def get_sessions_search(qs: dict, svc: SessionServices) -> tuple[int, Any]:
         row for row in known.values()
         if row["id"] not in found and query.lower() in str(row.get("title") or "").lower()
     ]
+    attach_session_previews(titled, state_dir)  # sets the time of the last use
     titled.sort(key=lambda s: float(s.get("updated") or s.get("created") or 0), reverse=True)
     hits += [
         {"session_id": row["id"], "snippet": "", "rank": 0.0, "match_kind": "title"}

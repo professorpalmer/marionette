@@ -846,8 +846,8 @@ def get_file_raw(
 
     # The chat shows an image under the name that the model gave to
     # ``view_image``, which reads these forms too.
-    rel_path = expand_home(rel_path)
     if not os.path.lexists(os.path.join(repo, rel_path)):
+        rel_path = expand_home(rel_path)
         rel_path = existing_respelling(rel_path, repo) or rel_path
     try:
         full_path, rel_posix = resolve_editor_path(repo, rel_path)
@@ -953,6 +953,12 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     files_list = []
     folders_set: set[str] = set()
     empty_folders = []
+    # Folders with files that the listing does not have.
+    hidden: set[str] = set()
+
+    def parents(path: str) -> set[str]:
+        return {path[:i] for i, ch in enumerate(path) if ch == "/"}
+
     try:
         path_cap = int(os.environ.get("HARNESS_WORKSPACE_FILES_CAP", "2000") or "2000")
     except ValueError:
@@ -975,7 +981,10 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     for root, dirs, files in os.walk(repo_abs):
         if not dirs and not files and root != repo_abs:
             empty_folders.append(os.path.relpath(root, repo_abs).replace(os.sep, "/"))
-        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        kept = [d for d in dirs if d not in skip_dirs]
+        if len(kept) < len(dirs):
+            hidden |= parents(os.path.relpath(root, repo_abs).replace(os.sep, "/") + "/")
+        dirs[:] = kept
         for d in dirs:
             full_dir = os.path.join(root, d)
             rel_dir = os.path.relpath(full_dir, repo_abs)
@@ -997,17 +1006,14 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     total = len(files_list)
     truncated = total > path_cap
     if truncated:
-        # An empty folder must not bring back a parent whose files are cut.
-        cut = {
-            path[:i]
-            for path in files_list[path_cap:]
-            for i, ch in enumerate(path) if ch == "/"
-        }
-        empty_folders = [
-            path for path in empty_folders
-            if not any(path[:i] in cut for i, ch in enumerate(path) if ch == "/")
-        ]
+        for path in files_list[path_cap:]:
+            hidden |= parents(path)
         files_list = files_list[:path_cap]
+    # An empty folder must not bring back a parent that looks empty and is not.
+    if hidden:
+        for path in files_list:
+            hidden -= parents(path)
+        empty_folders = [path for path in empty_folders if hidden.isdisjoint(parents(path))]
     folders_truncated = len(folders_list) > folder_cap
     if folders_truncated:
         folders_list = folders_list[:folder_cap]

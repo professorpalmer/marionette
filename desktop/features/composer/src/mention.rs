@@ -423,8 +423,11 @@ pub fn hooks<S: ComposerHost>(s: &S, query: &str) -> Vec<El> {
         }
     })];
     let q = query.to_owned();
-    // A new query selects the first row.
-    out.push(el().key(format!("mention-top-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| show_row(tx, &rows(s, &q), 0)));
+    // A new query selects the first row, and a query that comes back keeps its row.
+    out.push(el().key(format!("mention-top-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| {
+        let r = rows(s, &q);
+        show_row(tx, &r, selected(s, &q, r.total()));
+    }));
     if !names_symbol(query) {
         return out;
     }
@@ -545,11 +548,7 @@ fn item<S: ComposerHost>(key: String, glyph: &'static Icon, label: &str, tagged:
                 .grow(1.0),
         )
         .children(tagged.map(tag))
-        .on_hover_change(move |s: &mut S, inside: bool, _: &mut Tx| {
-            if inside {
-                select(s, &q, i);
-            }
-        })
+        .on_pointer_move(move |s: &mut S, _| select(s, &q, i))
         .on_press(move |s: &mut S, tx: &mut Tx| apply(s, at, &pick, tx))
 }
 
@@ -613,11 +612,7 @@ pub fn view<S: ComposerHost>(s: &S, query: &str, at: usize) -> El {
                             .child(tag(&sym.kind)),
                     )
                     .child(text(format!("{}:{}", sym.path, sym.line)).font(body(PATH_TYPE)).color(c.muted).nowrap().truncate().pl(tokens::rem(1.25)))
-                    .on_hover_change(move |s: &mut S, inside: bool, _: &mut Tx| {
-                        if inside {
-                            select(s, &q, idx);
-                        }
-                    })
+                    .on_pointer_move(move |s: &mut S, _| select(s, &q, idx))
                     .on_press(move |s: &mut S, tx: &mut Tx| apply(s, at, &pick, tx)),
             );
             i += 1;

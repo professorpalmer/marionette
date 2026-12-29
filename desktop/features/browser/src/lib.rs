@@ -176,15 +176,16 @@ fn current<S: BrowserHost>(s: &S) -> (Tab, Live) {
 
 /// `openInNewTab(url)`: a new tab after the others, active.
 fn open_in_new_tab<S: BrowserHost>(s: &mut S, url: &str) {
-    add_tab(s, url, true, None);
+    add_tab(s, Tab::new(0, url), true);
 }
 
-/// A new tab after the others. `active`: it becomes the active tab, else the active tab stays.
-fn add_tab<S: BrowserHost>(s: &mut S, url: &str, active: bool, opener: Option<u64>) {
+/// `tab` after the others, with an id of its own. `active`: it becomes the active tab, else the
+/// active tab stays.
+fn add_tab<S: BrowserHost>(s: &mut S, tab: Tab, active: bool) {
     let mut list = tabs(s);
     let keep = active_id(s, &list);
     let id = next_id(s, &list);
-    list.push(Tab { opener, ..Tab::new(id, url) });
+    list.push(Tab { id, ..tab });
     store(s, &list, if active { id } else { keep });
 }
 
@@ -196,7 +197,13 @@ fn take_popups<S: BrowserHost>(s: &mut S) -> bool {
     let popups = s.web_mut().take_popups(|opener| list.iter().any(|t| t.engine == Some(opener)));
     for p in &popups {
         let opener = list.iter().find(|t| t.engine == Some(p.opener)).map(|t| t.id);
-        add_tab(s, &p.url, !p.background, opener);
+        if p.url.is_empty() {
+            opener.into_iter().for_each(|id| activate(s, id));
+            continue;
+        }
+        // The pop-up waits in the engine for its tab, also when another tab comes to the front now.
+        let engine = if p.background { None } else { s.web_mut().open_tab(&p.url) };
+        add_tab(s, Tab { opener, engine, ..Tab::new(0, &p.url) }, !p.background);
     }
     !popups.is_empty()
 }
@@ -1004,7 +1011,7 @@ mod tests {
     #[test]
     fn a_page_that_closes_itself_shows_its_opener() {
         let mut s = two_tabs();
-        add_tab(&mut s, "https://login.example/", true, Some(0));
+        add_tab(&mut s, Tab { opener: Some(0), ..Tab::new(0, "https://login.example/") }, true);
         let popup = tabs(&s).pop().unwrap();
         assert_eq!(active_id(&s, &tabs(&s)), popup.id);
         page_closed(&mut s, &popup);
@@ -1052,11 +1059,11 @@ mod tests {
     #[test]
     fn a_popup_tab_is_active_unless_it_opens_behind() {
         let mut s = two_tabs();
-        add_tab(&mut s, "https://a.example/", false, None);
+        add_tab(&mut s, Tab::new(0, "https://a.example/"), false);
         let list = tabs(&s);
         assert_eq!(list.iter().map(|t| t.id).collect::<Vec<_>>(), vec![0, 1, 2]);
         assert_eq!(active_id(&s, &list), 1);
-        add_tab(&mut s, "https://b.example/", true, None);
+        add_tab(&mut s, Tab::new(0, "https://b.example/"), true);
         let list = tabs(&s);
         assert_eq!(active_id(&s, &list), 3);
         assert_eq!(list[3].url, "https://b.example/");

@@ -285,7 +285,7 @@ impl Host {
 
     /// `executeSend("", false, false, true)`: a turn with no prompt row.
     fn start_resume(&mut self, id: &str) {
-        self.plan_turn(id, TurnMode::Chat);
+        self.plan_resume(id);
         self.begin_bare_turn(id);
         if let Some(turn) = self.turns.get(id) {
             self.notify.turn_began(turn.reply());
@@ -647,7 +647,7 @@ mod tests {
         assert!(h.live.resume_at.is_empty() || !h.live.resume.contains("a"));
         h.set_plan("a", "old plan".into());
         h.start_resume("a");
-        assert_eq!(h.plan_text("a"), None, "a new turn takes the button of an old plan away");
+        assert_eq!(h.plan_text("a"), Some("old plan"), "only a message of the user takes the button away");
     }
 
     /// The result of a worker comes after the end of the turn and before its stream closes: the

@@ -156,7 +156,8 @@ impl Shell {
             for (p, list) in &mut next.lists {
                 let was = old.lists.iter_mut().find(|(q, _)| q == p).and_then(|(_, l)| rows_of(l));
                 if let (Some(rows), Some(was)) = (rows_of(list), was) {
-                    put_back(rows, was, |r| r["id"] == old.id.as_str());
+                    let key = if is_search(p) { "session_id" } else { "id" };
+                    put_back(rows, was, |r| r[key] == old.id.as_str());
                 }
             }
             put_back(&mut next.sessions, &old.sessions, |r| r.id == old.id);

@@ -33,10 +33,10 @@ index 3b6f7f8b..77653d6c 100644
              u64::MAX,
              prompt_shared.clone(),
 diff --git a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
-index 61fd51f8..f23a8173 100644
+index 61fd51f8..18635ae8 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
-@@ -530,6 +530,13 @@ impl EngineManager {
+@@ -530,6 +530,19 @@ impl EngineManager {
          }
      }
  
@@ -47,11 +47,17 @@ index 61fd51f8..f23a8173 100644
 +        }
 +    }
 +
++    pub fn on_popup_focus(&mut self, tab_id: u64) {
++        if self.tabs.contains_key(&tab_id) && !self.visible_tabs.contains(&tab_id) {
++            let _ = self.out_tx.send(EngineMsg::PopupOpen { tab_id, url: String::new(), background: false });
++        }
++    }
++
      pub(super) fn close_managed_tab(&mut self, tab_id: u64) {
          self.on_tab_closed_lifecycle(tab_id);
          self.permissions.on_tab_closed(tab_id);
 diff --git a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
-index 20077936..a94f6397 100644
+index 20077936..42a33873 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
 @@ -4,7 +4,7 @@ use std::collections::HashMap;
@@ -63,7 +69,7 @@ index 20077936..a94f6397 100644
  
  use super::{BASE_COLOR, EngineManager, ManagedTab, lifecycle};
  use crate::handlers::{
-@@ -284,8 +284,25 @@ impl EngineManager {
+@@ -284,8 +284,26 @@ impl EngineManager {
              effective_context.is_isolated(), context_ready.clone(), prompts.clone(),
              self.downloads.clone(), self.out_tx.clone(),
          );
@@ -84,12 +90,13 @@ index 20077936..a94f6397 100644
 +                shared_texture,
 +                host_clipboard,
 +                background_color: BASE_COLOR,
++                events: self.events.clone(),
 +            }),
 +            self.events.clone(),
          );
          let jsdialog = crate::prompts::TabDialogHandler::new(
              tab_id, self.prompt_shared.clone(), prompts.clone(), preview_grant.clone(), self.out_tx.clone(),
-@@ -306,10 +323,6 @@ impl EngineManager {
+@@ -306,10 +324,6 @@ impl EngineManager {
          );
          let passkeys = Arc::new(crate::passkeys::TabPasskeyGate::new(tab_id, agent_driven));
          let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
@@ -100,7 +107,7 @@ index 20077936..a94f6397 100644
          let native_host_clipboard = host_clipboard && !is_preview && !agent_driven;
          let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
              is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
-@@ -367,17 +380,31 @@ impl EngineManager {
+@@ -367,17 +381,31 @@ impl EngineManager {
              return;
          }
  
@@ -125,7 +132,7 @@ index 20077936..a94f6397 100644
 -            req_ctx.as_mut(),
 -        ) else {
 +        let browser = if let Some(parked) = parked {
-+            held_requests = parked.take_over(client);
++            held_requests = parked.take_over(client, tab_id);
 +            Some(parked.browser)
 +        } else {
 +            cef::browser_host_create_browser_sync(
@@ -141,7 +148,7 @@ index 20077936..a94f6397 100644
              if let Some(req_id) = ext_open_request_id
                  && let Some((sid, rpc_id, _)) = self.pending_ext_opens.remove(&req_id)
                  && let Some(ext) = &mut self.extensions
-@@ -434,6 +461,9 @@ impl EngineManager {
+@@ -434,6 +462,9 @@ impl EngineManager {
              self.send_color_scheme(&t.host, dark);
          }
          self.on_tab_opened(tab_id, focused, is_popup);
@@ -151,7 +158,7 @@ index 20077936..a94f6397 100644
          if !had_awake && self.has_awake_tabs() {
              self.cookies.flush_on_wake(&self.contexts);
          }
-@@ -448,6 +478,35 @@ impl EngineManager {
+@@ -448,6 +479,35 @@ impl EngineManager {
          }
      }
  
@@ -213,7 +220,7 @@ index e16b0395..2b293f2d 100644
  }
  
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9a..15ea0657 100644
+index 5aee4d9a..5a08d3c7 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -63,6 +63,7 @@ mod prompts;
@@ -224,21 +231,27 @@ index 5aee4d9a..15ea0657 100644
  mod wire;
  
  #[cfg(not(unix))]
-@@ -134,6 +135,8 @@ pub enum Event {
+@@ -134,6 +135,10 @@ pub enum Event {
          loading: Option<bool>,
          audible: Option<bool>,
      },
 +    /// A tab's browser is gone (`window.close()` of a pop-up).
 +    BrowserClosed { tab_id: u64, browser_id: i32 },
++    /// A page asked for the focus of its pop-up tab.
++    PopupFocus { tab_id: u64 },
      /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
      WebNav(extensions::web_nav::WebNavSignal),
      /// Linux: a tab's frames can't come the way they do.
-@@ -679,6 +682,10 @@ fn run_browser_inner(
+@@ -679,6 +684,14 @@ fn run_browser_inner(
                      manager.on_tab_meta(tab_id, url, title, loading, audible);
                      true
                  }
 +                Event::BrowserClosed { tab_id, browser_id } => {
 +                    manager.on_browser_closed(tab_id, browser_id);
++                    true
++                }
++                Event::PopupFocus { tab_id } => {
++                    manager.on_popup_focus(tab_id);
 +                    true
 +                }
                  Event::WebNav(sig) => {
@@ -324,10 +337,10 @@ index 30a86347..97ea8384 100644
              _browser: Option<&mut Browser>,
 diff --git a/packages/desktop/apps/browser-engine/src/window_open.rs b/packages/desktop/apps/browser-engine/src/window_open.rs
 new file mode 100644
-index 00000000..cfe7402b
+index 00000000..c0e1d9b2
 --- /dev/null
 +++ b/packages/desktop/apps/browser-engine/src/window_open.rs
-@@ -0,0 +1,425 @@
+@@ -0,0 +1,452 @@
 +//! A page's pop-up (`window.open`, a form with `target="_blank"`) as a managed tab that keeps its
 +//! opener and its first request.
 +//!
@@ -336,21 +349,24 @@ index 00000000..cfe7402b
 +//! held, while the app hears `PopupOpen` as before. The app's `OpenTab` with that URL takes the
 +//! waiting browser: from then on [`PopupClient`] answers with the handlers of that tab, and the
 +//! held requests run. A browser that no tab takes in [`WAIT`] closes without a request sent.
++//!
++//! `PopupOpen` with an empty URL asks the app to show the pop-up tab `tab_id` that is there already.
 +
++use std::sync::mpsc::Sender;
 +use std::sync::{Arc, Mutex};
 +use std::time::{Duration, Instant};
 +
 +use cef::rc::Rc as _;
 +use cef::{
 +    AudioHandler, Browser, Callback, CefString, Client, CommandHandler, ContextMenuHandler,
-+    DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame, FrameHandler, ImplBrowser,
-+    ImplBrowserHost, ImplCallback, ImplClient, ImplFrame, ImplFrameHandler, ImplLifeSpanHandler,
++    DialogHandler, DisplayHandler, DownloadHandler, FindHandler, FocusHandler, FocusSource, Frame, FrameHandler, ImplBrowser,
++    ImplBrowserHost, ImplCallback, ImplClient, ImplFocusHandler, ImplFrame, ImplFrameHandler, ImplLifeSpanHandler,
 +    ImplRenderHandler, ImplRequest, ImplRequestHandler, ImplResourceRequestHandler,
 +    JsdialogHandler, LifeSpanHandler, LoadHandler, PermissionHandler, PopupFeatures, ProcessId,
 +    ProcessMessage, Rect, RenderHandler, Request, RequestHandler, ResourceRequestHandler, Response,
-+    ReturnValue, WindowInfo, WindowOpenDisposition, WrapClient, WrapFrameHandler,
++    ReturnValue, WindowInfo, WindowOpenDisposition, WrapClient, WrapFocusHandler, WrapFrameHandler,
 +    WrapLifeSpanHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler,
-+    BrowserSettings, DictionaryValue, wrap_client, wrap_frame_handler, wrap_life_span_handler,
++    BrowserSettings, DictionaryValue, wrap_client, wrap_focus_handler, wrap_frame_handler, wrap_life_span_handler,
 +    wrap_render_handler, wrap_request_handler, wrap_resource_request_handler,
 +};
 +
@@ -365,8 +381,8 @@ index 00000000..cfe7402b
 +enum State {
 +    /// No tab yet: the requests that wait for one.
 +    Waiting(Vec<Callback>),
-+    /// The client of the tab that took the pop-up.
-+    Taken(Client),
++    /// The client and the id of the tab that took the pop-up.
++    Taken(Client, u64),
 +    Closed,
 +}
 +
@@ -376,14 +392,14 @@ index 00000000..cfe7402b
 +impl Slot {
 +    fn client(&self) -> Option<Client> {
 +        match &*self.0.lock().unwrap() {
-+            State::Taken(client) => Some(client.clone()),
++            State::Taken(client, _) => Some(client.clone()),
 +            State::Waiting(_) | State::Closed => None,
 +        }
 +    }
 +
 +    fn hold(&self, callback: Option<&mut Callback>) -> ReturnValue {
 +        match (&mut *self.0.lock().unwrap(), callback) {
-+            (State::Taken(_), _) => ReturnValue::CONTINUE,
++            (State::Taken(..), _) => ReturnValue::CONTINUE,
 +            (State::Waiting(held), Some(callback)) => {
 +                held.push(callback.clone());
 +                ReturnValue::CONTINUE_ASYNC
@@ -410,11 +426,11 @@ index 00000000..cfe7402b
 +}
 +
 +impl Parked {
-+    /// The tab's `client` answers from now on. Returns the requests to run.
-+    pub fn take_over(&self, client: Client) -> Vec<Callback> {
-+        match std::mem::replace(&mut *self.slot.0.lock().unwrap(), State::Taken(client)) {
++    /// The `client` of tab `tab_id` answers from now on. Returns the requests to run.
++    pub fn take_over(&self, client: Client, tab_id: u64) -> Vec<Callback> {
++        match std::mem::replace(&mut *self.slot.0.lock().unwrap(), State::Taken(client, tab_id)) {
 +            State::Waiting(held) => held,
-+            State::Taken(_) | State::Closed => Vec::new(),
++            State::Taken(..) | State::Closed => Vec::new(),
 +        }
 +    }
 +
@@ -460,6 +476,7 @@ index 00000000..cfe7402b
 +    pub shared_texture: bool,
 +    pub host_clipboard: bool,
 +    pub background_color: u32,
++    pub events: Sender<crate::Event>,
 +}
 +
 +impl Popups {
@@ -483,7 +500,8 @@ index 00000000..cfe7402b
 +        let slot = Slot(Arc::new(Mutex::new(State::Waiting(Vec::new()))));
 +        *client = Some(PopupClient::new(
 +            slot.clone(),
-+            WaitingLifeSpan::new(tab_id, url, self.shared_texture, slot, self.parked.clone(), out_tx.clone()),
++            WaitingLifeSpan::new(tab_id, url, self.shared_texture, slot.clone(), self.parked.clone(), out_tx.clone()),
++            PopupFocus::new(slot, self.events.clone()),
 +        ));
 +    }
 +}
@@ -693,10 +711,29 @@ index 00000000..cfe7402b
 +    }
 +}
 +
++// A page asks for the focus of its pop-up when it uses the window's name again (`window.open('/b',
++// 'help')`) or calls `focus()`. The app must show that tab.
++wrap_focus_handler! {
++    struct PopupFocus {
++        slot: Slot,
++        events: Sender<crate::Event>,
++    }
++
++    impl FocusHandler {
++        fn on_set_focus(&self, _browser: Option<&mut Browser>, _source: FocusSource) -> ::std::os::raw::c_int {
++            if let State::Taken(_, tab_id) = &*self.slot.0.lock().unwrap() {
++                let _ = self.events.send(crate::Event::PopupFocus { tab_id: *tab_id });
++            }
++            0
++        }
++    }
++}
++
 +wrap_client! {
 +    struct PopupClient {
 +        slot: Slot,
 +        waiting: LifeSpanHandler,
++        focus: FocusHandler,
 +    }
 +
 +    impl Client {
@@ -711,6 +748,9 @@ index 00000000..cfe7402b
 +        }
 +        fn command_handler(&self) -> Option<CommandHandler> {
 +            Some(crate::tab_client::TabCommandHandler::new())
++        }
++        fn focus_handler(&self) -> Option<FocusHandler> {
++            Some(self.focus.clone())
 +        }
 +        fn frame_handler(&self) -> Option<FrameHandler> {
 +            Some(PopupFrames::new(self.slot.clone()))

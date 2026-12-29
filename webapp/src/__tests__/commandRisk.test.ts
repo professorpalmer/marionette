@@ -49,7 +49,7 @@ describe("commandRisk", () => {
     "echo 'open",
     "node build.js",
     "FOO=1 ls",
-    "printf -v 'a[$(rm -rf build)]' x",
+    "printf '%d' 'a[$(rm -rf build)]'",
     "echo 'a’; rm x; echo ‘b'",
   ])("needs a confirm for %s", (cmd) => {
     expect(commandRisk(cmd)).toBe("write");

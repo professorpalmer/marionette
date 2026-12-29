@@ -150,16 +150,10 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         None => line,
     };
     let forms = path_in_text();
-    let names = without_sentences(line);
-    let run = Run { s: &names, steps: Cell::new(0) };
+    let run = Run { s: line, steps: Cell::new(0) };
     let mut out: Vec<PathMatch> = Vec::new();
     let mut i = 0;
     while i < line.len() && run.steps.get() <= STEP_LIMIT {
-        // Chinese or Japanese text can stand directly before a path. It is not the start of one.
-        if cjk(line[i]) {
-            i += 1;
-            continue;
-        }
         let mut found = None;
         let hit = forms.m(&run, i, &mut |end| {
             found = Some(end);
@@ -171,13 +165,6 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         };
         let (mut a, mut b) = (i, end);
         i = end;
-        // A folder name before the match, or the end of the file name after it: the match is only
-        // a part of the path.
-        let head = line[..a].iter().rposition(|&c| !sep(c)).filter(|&p| cjk(line[p]) && (p + 1 < a || sep(line[a]) || line[a] == '-'));
-        let tail = line[b..].iter().position(|&c| !cjk(c)).filter(|&n| n > 0 && line[b + n] == '.' && line.get(b + n + 1).is_some_and(|&c| word(c)));
-        if head.is_some() || tail.is_some() {
-            continue;
-        }
         let quoted = matches!(line[a], '"' | '\'');
         if quoted && line[a] == line[b - 1] {
             // The link is the path between the quotes.
@@ -185,6 +172,8 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
             b -= 1;
         } else if quoted {
             // Two different quotes: no path starts with a quote.
+            continue;
+        } else if no_ends(line, a, b) {
             continue;
         }
         let token: String = line[a..b].iter().collect();
@@ -207,35 +196,33 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
     out
 }
 
-/// Chinese, Japanese and Korean letters. Their sentences have no space before a path.
-fn cjk(c: char) -> bool {
-    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{9fff}'
-        | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+/// The letters of the scripts with no space between the words: Chinese, Japanese and Korean, Thai,
+/// Lao, Burmese and Khmer.
+fn unspaced(c: char) -> bool {
+    matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1100}'..='\u{11ff}' | '\u{1780}'..='\u{17ff}' | '\u{3005}'..='\u{3007}'
+        | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
 }
 
 fn sep(c: char) -> bool {
     matches!(c, '/' | '\\')
 }
 
-/// The row with a NUL for each CJK letter that goes on after an ASCII word (`a.rs和b.rs`), so no
-/// match reads across it. It stays a part of the name in `src/Q3报告/a.rs` and `Q3报告.xlsx`.
-fn without_sentences(line: &[char]) -> Vec<char> {
-    let mut out = line.to_vec();
-    let mut i = 0;
-    while i < line.len() {
-        let end = i + line[i..].iter().take_while(|&&c| cjk(c)).count();
-        if end > i && i > 0 && word(line[i - 1]) {
-            let from = out[..i].iter().rposition(|&c| !word_plus(c) && !matches!(c, '.' | '@' | ':')).map_or(0, |p| p + 1);
-            let next_word = line.get(end + 1).is_some_and(|&c| word_dash(c));
-            let folder = from > 0 && sep(line[from - 1]) && line.get(end).is_some_and(|&c| sep(c));
-            let file = line.get(end) == Some(&'.') && next_word;
-            if line[from..i].contains(&'.') || !(folder || file) {
-                out[i..end].fill('\0');
-            }
-        }
-        i = end.max(i + 1);
+/// In `修改了a.rs和b.rs` nothing tells where a name starts or ends, so text with such letters gives
+/// no link. A path from the root, with a space around it and its period at the end, is clear.
+fn no_ends(line: &[char], a: usize, b: usize) -> bool {
+    let part = |c: &char| word_plus(*c) || matches!(c, '.' | '@' | '~') || sep(*c);
+    let from = a - line[..a].iter().rev().take_while(|c| part(c)).count();
+    let mut to = b + line[b..].iter().take_while(|c| part(c)).count();
+    while to > b && line[to - 1] == '.' {
+        to -= 1;
     }
-    out
+    let Some(last) = line[from..to].iter().rposition(|&c| unspaced(c)).map(|p| p + from) else { return false };
+    let root = sep(line[a]) || line[a..].starts_with(&['~', '/']) || line.get(a + 1) == Some(&':');
+    // The end of a name comes after its period: `/a/b.rs和c.rs`.
+    let ended = line[a.min(last)..last].split(|&c| sep(c)).any(|name| name.iter().position(|&c| c == '.').is_some_and(|p| name[p..].iter().any(|&c| unspaced(c))))
+        || line[a.min(last)..last].iter().rposition(|&c| sep(c) || c == '.').is_some_and(|p| line[a.min(last) + p] == '.');
+    !root || (from, to) != (a, b) || ended
 }
 
 /// Removes `(?::\d+){1,2}$`.
@@ -422,20 +409,21 @@ mod tests {
         for path in ["/home/jos\u{e9}/project/src/a.rs", "C:\\Users\\Jose\u{301}\\proj\\a.rs"] {
             assert_eq!(links(&format!("at {path}")), [path]);
         }
-        assert_eq!(links("\u{5728}src/a.rs"), ["src/a.rs"], "Chinese text can touch a path");
-        // A sentence with no spaces is not a part of a path, and no link has only a part of a name.
+        // No link has only a part of a name, or the words around it.
         for (text, want) in [
-            ("修改了src/a.rs和src/b.rs", &["src/a.rs", "src/b.rs"][..]),
-            ("请修改README.md和src/main.rs", &["README.md", "src/main.rs"]),
-            ("API在src/a.rs", &["src/a.rs"]),
-            ("项目/src/a.rs", &[]),
-            ("项目\\src\\a.rs", &[]),
-            ("/home/项目/a.rs", &["/home/项目/a.rs"]),
-            ("src/Q3报告/a.rs", &["src/Q3报告/a.rs"]),
-            ("Q3报告.xlsx", &["Q3报告.xlsx"]),
+            ("在 src/a.rs 和 /tmp/b.py:3", &["src/a.rs", "/tmp/b.py:3"][..]),
+            ("修改了src/a.rs和src/b.rs", &[]),
+            ("项目_v2/src/a.rs", &[]),
+            ("Q3报告_v2.xlsx", &[]),
+            ("/home/u/v1.2版本/a.rs", &[]),
+            ("已写入/tmp/out.png", &[]),
+            ("/tmp/a.rs和/tmp/b.rs", &[]),
             ("report.v2最终.docx", &[]),
-            ("ảnh/a.png", &["ảnh/a.png"]),
+            ("ดูไฟล์src/a.rs", &[]),
+            ("/home/项目/iOS开发2024/a.rs.", &["/home/项目/iOS开发2024/a.rs"]),
+            ("C:\\项目\\报告.xlsx", &["C:\\项目\\报告.xlsx"]),
             ("/home/u/ข้อมูล/a.rs", &["/home/u/ข้อมูล/a.rs"]),
+            ("ảnh/a.png", &["ảnh/a.png"]),
         ] {
             assert_eq!(links(text), want, "{text}");
         }

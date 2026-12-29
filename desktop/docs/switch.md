@@ -12,7 +12,7 @@ names that the Electron updater knows.
 | Mac, Apple chip | `latest-mac.yml`, `Marionette-X.Y.Z-arm64-mac.zip` | Squirrel.Mac replaces the app. It must have the same id and the same Apple team. It then opens the app through `Squirrel.framework/Resources/ShipIt` of the new app (`mac_relaunch.c`). |
 | Mac, Intel | `latest-mac.yml`, `Marionette-X.Y.Z-universal-mac.zip` | There is no Intel build of this app. The file is a last Electron build. |
 | Windows | `latest.yml`, `Marionette-X.Y.Z-Setup.exe` | It starts the installer with `--updated --force-run`. The installer removes the old app, keeps its data, and starts the new one. |
-| Linux | `latest-linux.yml`, `Marionette-X.Y.Z.AppImage` | It replaces the AppImage file and starts it. The new app needs glibc 2.35. The old app can only compare the kernel, so the file asks for Linux 5.16. |
+| Linux | `latest-linux.yml`, `Marionette-X.Y.Z.AppImage` | It replaces the AppImage file and starts it. The new app needs glibc 2.35. On an older system `tools/package/AppRun` gets the last Electron version one time and starts that, with its updater off. |
 
 - The version must be higher than the last Electron version.
 - Chats, keys and settings are in `~/.pmharness`. Both apps use that folder, so nothing moves.

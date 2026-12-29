@@ -605,7 +605,6 @@ impl CodeLines {
         {
             (text, quotes) = (rest.strip_prefix(' ').unwrap_or(rest), quotes + 1);
         }
-        let run = |t: &str, c: char| t.chars().take_while(|x| *x == c).count();
         if let Some((c, n, _)) = self.fence.filter(|f| quotes == f.2) {
             let t = text.trim_start();
             if run(t, c) >= n && t.chars().all(|x| x == c) {
@@ -628,7 +627,7 @@ impl CodeLines {
             return false;
         }
         let item = list_item(t);
-        if self.indent || item.is_some() {
+        if self.indent || item.is_some() || heading(t) {
             while self.list.last().is_some_and(|&c| inset < c) {
                 self.list.pop();
             }
@@ -644,7 +643,7 @@ impl CodeLines {
             t = rest;
         }
         // A heading does not stay open, so code can follow it at once.
-        self.indent = matches!(run(t, '#'), n @ 1..=6 if t[n..].is_empty() || t[n..].starts_with([' ', '\t']));
+        self.indent = heading(t);
         let c = if t.starts_with('~') { '~' } else { '`' };
         let n = run(t, c);
         if n < 3 || (c == '`' && t[n..].contains('`')) {
@@ -653,6 +652,16 @@ impl CodeLines {
         self.fence = Some((c, n, quotes));
         true
     }
+}
+
+/// How many `c` are at the start of `t`?
+fn run(t: &str, c: char) -> usize {
+    t.chars().take_while(|x| *x == c).count()
+}
+
+/// Is `t` a heading (`# Title`)?
+fn heading(t: &str) -> bool {
+    matches!(run(t, '#'), n @ 1..=6 if t[n..].is_empty() || t[n..].starts_with([' ', '\t']))
 }
 
 /// The width of `t`, where a tab goes to the next multiple of four.

@@ -43,10 +43,10 @@ def main() -> None:
         ap.error('only the file of --mac has "arm64" in its name')
     out = Path(a.out)
     # The updater compares the version of the kernel. Darwin 22 is macOS 13, the oldest macOS of the new app.
-    # On Linux the app needs glibc 2.35. Ubuntu 20.04 (Linux 5.15 at most) and Debian 11 (5.10) have an older one.
+    # Linux needs no limit here: `AppRun` starts the last Electron version on a system that is too old.
     for name, files, more in (("latest-mac.yml", [a.mac, a.intel], {"minimumSystemVersion": "22.0.0"}),
                               ("latest.yml", [a.windows], {}),
-                              ("latest-linux.yml", [a.linux], {"minimumSystemVersion": "5.16.0"})):
+                              ("latest-linux.yml", [a.linux], {})):
         found = [entry(f) for f in files if f]
         if found:
             (out / name).write_text(feed(a.version, found, more), encoding="utf-8")

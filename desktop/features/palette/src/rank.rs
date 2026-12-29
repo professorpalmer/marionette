@@ -382,7 +382,9 @@ fn rank_sessions(q: &str, src: &Sources) -> Ranked {
                 *detail = if r.archived { format!("Archived \u{00b7} {snippet}") } else { snippet.into() };
             }
         }
-        out.push((item, 90.0));
+        // A match in the title goes before a match in the messages.
+        let score = score_text(&r.title, q).map_or(90.0, |s| if r.archived { s - 0.5 } else { s });
+        out.push((item, score));
     }
     out
 }

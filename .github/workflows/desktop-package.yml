@@ -330,6 +330,16 @@ jobs:
           cp dist/*.AppImage "$app"
           chmod +x "$app"
           python3 tools/package/check_package.py --exe "$app" --backend .. --out out --feed next
+      # Debian 11 has glibc 2.31: the start script must get the last Electron version and start it.
+      - name: Start on a system that is too old
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/tools/package/AppRun:/AppRun:ro" buildpack-deps:bullseye-curl sh -c \
+            '/AppRun --appimage-version; /AppRun --appimage-version' > out/old.txt 2>&1 || { cat out/old.txt; exit 1; }
+          cat out/old.txt
+          [ "$(grep -c 'Getting Marionette' out/old.txt)" = 1 ]
+          [ "$(grep -ci 'version: ' out/old.txt)" = 2 ]
       - name: Install, run, update and uninstall on Windows
         if: runner.os == 'Windows'
         shell: pwsh

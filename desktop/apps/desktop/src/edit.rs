@@ -84,8 +84,9 @@ impl Host {
         for (i, r) in display.iter().enumerate().filter(|(_, r)| r["type"] == "message" && r["role"] == "user") {
             let mid = marionette_wire::user_id(id, i);
             // A live row can still show the literal text after the read.
-            if r["literal"].is_string() || self.edits.model_texts.contains_key(&mid) {
-                self.edits.model_texts.insert(mid, r["text"].as_str().unwrap_or_default().to_owned());
+            let text = r["text"].as_str().filter(|t| !t.trim().is_empty());
+            if let Some(text) = text.filter(|_| r["literal"].is_string() || self.edits.model_texts.contains_key(&mid)) {
+                self.edits.model_texts.insert(mid, text.to_owned());
             }
         }
     }

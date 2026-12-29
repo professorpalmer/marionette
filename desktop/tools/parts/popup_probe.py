@@ -13,6 +13,7 @@ PAGE = """<!doctype html><title>shop</title><body style="margin:0">
 <form action="/post" method="post" target="_blank"><input type="hidden" name="order" value="42">
 <button style="position:absolute;left:0;top:100px;width:200px;height:100px">post</button></form>
 <button style="position:absolute;left:0;top:200px;width:200px;height:100px" onclick="const w=window.open('');setTimeout(()=>{w.location='/late'},300)">late</button>
+<button style="position:absolute;left:0;top:300px;width:200px;height:100px" onclick="window.open('/help','help')">help</button>
 <script>onmessage = e => fetch('/got?' + e.data)</script>"""
 LOGIN = "<!doctype html><title>login</title><script>opener.postMessage('token-7', '*'); setTimeout(() => window.close(), 300)</script>"
 seen = []
@@ -135,6 +136,14 @@ def main():
             e.request("GET /late")
             e.wait("the blank window kept its address", lambda m: m["type"] == "tab_update" and m["tab"]["tab_id"] == 4 and m["tab"]["url"] == base + "/late")
             print("ok: the blank window took its address")
+
+            e.popup(350, base + "/help")
+            e.open(5, base + "/help")
+            with e.lock:
+                e.log.clear()
+            e.click(1, 350)
+            e.wait("a second click did not show the named window", lambda m: m["type"] == "popup_open" and m["tab_id"] == 5 and not m["url"])
+            print("ok: a second click shows the named window")
         finally:
             e.proc.kill()
 

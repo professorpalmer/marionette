@@ -1,0 +1,32 @@
+#!/bin/sh
+# The start of the AppImage. The app needs glibc 2.35. The update button of the Electron app does not
+# check that, so an older system gets the last Electron version from here, and keeps it.
+need=2.35
+here=$(dirname "$(readlink -f "$0")")
+have=$(getconf GNU_LIBC_VERSION 2> /dev/null | sed 's/.* //')
+if [ -z "$have" ] || [ "$(printf '%s\n' "$have" $need | sort -V | head -n 1)" = $need ]; then
+  exec "$here/usr/bin/marionette" "$@"
+fi
+last=0.9.780
+sum=00f9822150a939a015703a66ab99a535eaf18a08961d9fa703907f0567b49100
+folder=${XDG_DATA_HOME:-$HOME/.local/share}/marionette
+file=$folder/Marionette-$last.AppImage
+url=https://github.com/professorpalmer/marionette/releases/download/v$last/Marionette-$last.AppImage
+say() {
+  echo "Marionette: $1" >&2
+  notify-send Marionette "$1" 2> /dev/null
+}
+good() { echo "$sum  $1" | sha256sum --check --status 2> /dev/null; }
+if ! good "$file"; then
+  say "This version needs glibc $need, and this system has $have. Getting Marionette $last, the last version for it."
+  mkdir -p "$folder"
+  curl -fsSL --retry 3 -o "$file.part" "$url" || wget -qO "$file.part" "$url"
+  if ! good "$file.part"; then
+    rm -f "$file.part"
+    say "The download did not work. Start Marionette again, or get $url"
+    exit 1
+  fi
+  chmod 755 "$file.part"
+  mv "$file.part" "$file"
+fi
+MARIONETTE_PACKAGED_UPDATER=0 exec "$file" "$@"

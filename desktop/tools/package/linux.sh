@@ -88,7 +88,7 @@ Categories=Development;
 Terminal=false
 X-AppImage-Version=$version
 DESKTOP
-ln -s usr/bin/marionette "$app/AppRun"
+install -m755 "$HERE/AppRun" "$app/AppRun"
 ln -s "usr/share/applications/$ID.desktop" "$app/$ID.desktop"
 ln -s "usr/share/icons/hicolor/256x256/apps/$ID.png" "$app/$ID.png"
 ln -s "$ID.png" "$app/.DirIcon"

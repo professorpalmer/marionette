@@ -394,13 +394,16 @@ fn changed<S: EditorHost>(s: &mut S, path: &str, i: usize) {
             let place = if typed { old.is_empty() && off + f == r.caret + put.len() } else { off + f == r.caret || off + f + old.len() == r.caret };
             single && place && r.path == path && r.seg == i && r.typed == typed && r.len == main.text.len() && r.undos == main.history_len().0
         };
+        let (mut head, mut tail) = (head, tail);
         if run.as_ref().is_some_and(joins) {
-            main.amend_text(new);
-        } else {
-            let put = put.to_owned();
-            main.set_selection(head, main.text.len() - tail);
-            main.insert(&put);
+            // One step for the whole run, with the caret at its end.
+            main.undo();
+            head = same(&mut main.text.chars().zip(new.chars()));
+            tail = same(&mut main.text[head..].chars().rev().zip(new[head..].chars().rev()));
         }
+        let put = new[head..new.len() - tail].to_owned();
+        main.set_selection(head, main.text.len() - tail);
+        main.insert(&put);
         next = single.then(|| Run { path: path.to_owned(), seg: i, typed, caret: off + f, len: main.text.len(), undos: main.history_len().0 });
     }
     main.set_selection(off + a, off + f);
@@ -960,6 +963,10 @@ mod tests {
         };
         assert_eq!(undo(&mut h), ("aaaa\nb".into(), 4, 4));
         assert_eq!(undo(&mut h), ("a\nb".into(), 1, 1));
+        let mut redo = key.clone();
+        redo.mods.shift = true;
+        assert!(seg_key_press(&mut h, "a.rs", 0, &redo, &mut Tx::default()));
+        assert_eq!((h.field(&seg).unwrap().text.as_str(), h.field(&seg).unwrap().focus), ("aaaa\nb", 4));
     }
 
     fn hunk(header: &str, lines: &[&str]) -> Value {

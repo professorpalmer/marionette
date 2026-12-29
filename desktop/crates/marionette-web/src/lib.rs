@@ -417,7 +417,8 @@ fn refuse_prompts(host: &mut BrowserHost) -> bool {
 }
 
 impl Web {
-    /// Takes the pop-ups whose opener `mine` names, oldest first. The others wait.
+    /// Takes the pop-ups whose opener `mine` names, oldest first. The others wait. An empty URL
+    /// asks for the front: the opener itself is a pop-up tab, and its page wants the focus.
     pub fn take_popups(&mut self, mine: impl Fn(u64) -> bool) -> Vec<Popup> {
         let (taken, rest) = std::mem::take(&mut self.popups).into_iter().partition(|p| mine(p.opener));
         self.popups = rest;
@@ -427,7 +428,7 @@ impl Web {
     /// Did the page of engine tab `tab` close itself? True once.
     pub fn take_closed(&mut self, tab: u64) -> bool {
         let at = self.closed.iter().position(|c| *c == tab);
-        at.inspect(|at| drop(self.closed.swap_remove(*at))).is_some()
+        at.map(|at| self.closed.swap_remove(at)).is_some()
     }
 
     /// The open context menu of engine tab `tab`.

@@ -898,11 +898,7 @@ pub fn view<S: ComposerHost>(s: &S, query: &str) -> El {
                 .cursor(rune::Cursor::Pointer)
                 .child(text(item.cmd.clone()).font(body(CMD_TYPE)).color(if on { c.accent } else { c.txt.alpha(0.9) }).nowrap())
                 .child(text(item.desc.clone()).font(body(DESC_TYPE)).color(c.muted).nowrap().truncate().min_w(0.0).shrink().help(item.desc.clone()))
-                .on_hover_change(move |s: &mut S, inside: bool, _: &mut Tx| {
-                    if inside {
-                        select(s, &q, i);
-                    }
-                })
+                .on_pointer_move(move |s: &mut S, _| select(s, &q, i))
                 .on_press(move |s: &mut S, tx: &mut Tx| insert(s, &cmd, tx)),
         );
     }
@@ -959,9 +955,16 @@ pub fn view<S: ComposerHost>(s: &S, query: &str) -> El {
 }
 
 /// While the menu is open, `GET /api/commands` runs again for each new query (the React effect
-/// on `slashSearch`).
+/// on `slashSearch`), and the list shows its selected row.
 pub fn refresh_hook<S: ShellHost>(query: &str) -> El {
-    el().key(format!("slash-commands-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(|s: &mut S, _: &mut Tx| s.act(Action::Refresh(COMMANDS.into())))
+    let q = query.to_owned();
+    el().key(format!("slash-commands-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| {
+        s.act(Action::Refresh(COMMANDS.into()));
+        let menu = menu_of(s, &q);
+        if let Some(item) = menu.items.get(selected(s, &q, menu.items.len())) {
+            tx.scroll_into_view_in("composer-slash-scroll", format!("slash-{}", item.cmd));
+        }
+    })
 }
 
 #[cfg(test)]

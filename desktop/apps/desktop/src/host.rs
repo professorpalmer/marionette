@@ -497,7 +497,8 @@ impl Host {
         for id in std::mem::take(&mut self.unlisted) {
             match self.listed_row(&id) {
                 None => self.unlisted.push(id),
-                Some(row) if row.raw["sealed"] == true => {}
+                // `send_sealed_drafts` reads the list of the app.
+                Some(row) if row.raw["sealed"] == true => self.seed_row(&id),
                 Some(_) => stored |= self.drafts.listed(&mut self.storage, &id),
             }
         }
@@ -709,8 +710,12 @@ impl Host {
     /// `publishActiveSession`, `seededEmpty`).
     pub fn open_created(&mut self, id: &str) {
         let Some(new) = self.new_chat.take() else {
+            // With no chat before, the user was in this one: the line about a file stays.
+            let line = self.upload_error.take().filter(|_| self.shell.active.is_none());
             self.load(id, &[]);
-            return self.open(id);
+            self.open(id);
+            self.upload_error = self.upload_error.take().or(line);
+            return;
         };
         self.shell.local.remove(PENDING_MODEL);
         self.shell.local.remove(PENDING_REASONING);

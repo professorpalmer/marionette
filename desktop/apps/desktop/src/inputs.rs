@@ -98,6 +98,10 @@ impl Host {
 
     /// Reads the queue each 3 s, and at once after a chat switch.
     pub fn poll_queue(&mut self, now: f64, tx: &mut Tx) {
+        // So a later edit does not show the old line again.
+        if !self.edit_waits() {
+            self.inputs.errors.retain(|_, e| e != EDIT_OPEN);
+        }
         let Some(sid) = self.shell.active.clone() else {
             self.inputs.queue_at = None;
             return;
@@ -114,11 +118,15 @@ impl Host {
         tx.wake_at(self.inputs.queue_at.as_ref().map_or(now, |q| q.1) + QUEUE_POLL);
     }
 
+    /// The open edit that `EDIT_OPEN` names.
+    fn edit_waits(&self) -> bool {
+        self.edits.state.busy() || self.edits.state.can_revert()
+    }
+
     /// `queueWriteError || queueLoadError` of the active session.
     pub fn queue_error(&self) -> Option<String> {
         let sid = self.shell.active.as_deref().unwrap_or_default();
-        let editing = self.edits.state.busy() || self.edits.state.can_revert();
-        if let Some(e) = self.inputs.errors.get(sid).filter(|e| editing || *e != EDIT_OPEN) {
+        if let Some(e) = self.inputs.errors.get(sid).filter(|e| self.edit_waits() || *e != EDIT_OPEN) {
             return Some(e.clone());
         }
         if sid.is_empty() {
@@ -630,6 +638,9 @@ mod tests {
         assert_eq!(h.queue_error().as_deref(), Some(EDIT_OPEN));
         h.edits.state = Default::default();
         assert_eq!(h.queue_error(), None, "the line goes with the edit");
+        h.poll_queue(0.0, &mut Tx::default());
+        h.edits.state = mn_composer::edit_flow::EditState::SetAside { notice: None };
+        assert_eq!(h.queue_error(), None, "and does not come back with the next one");
     }
 
     #[test]

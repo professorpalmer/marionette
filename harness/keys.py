@@ -396,6 +396,8 @@ def set_bedrock_credentials(fields: dict) -> dict:
     for field, val in fields.items():
         if val is not None:
             _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
+            if field == "BEDROCK_MODEL_ID":
+                _ENV_KEY_CACHE.get("bedrock", {}).pop("ANTHROPIC_MODEL", None)
             if field in BEDROCK_SECRET_FIELDS and not str(val).strip():
                 os.environ.pop(field, None)
     unmark_disconnected("bedrock")
@@ -568,6 +570,10 @@ def snapshot_env_keys() -> None:
                 val = os.environ.get(ev)
                 if val:
                     _ENV_KEY_CACHE.setdefault(p.name, {})[ev] = val
+            # The scrub removes this one with the model id.
+            model = os.environ.get("ANTHROPIC_MODEL")
+            if model and model == os.environ.get("BEDROCK_MODEL_ID"):
+                _ENV_KEY_CACHE.setdefault(p.name, {})["ANTHROPIC_MODEL"] = model
             continue
         for ev in (p.env_vars or []):
             val = os.environ.get(ev)

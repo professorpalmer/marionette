@@ -41,6 +41,10 @@ that check. Dev-PR mac builds must Developer ID-sign
 and must not be adopted. Users wait `max(tests, builds)`, not tests + builds
 + a second pytest gate.
 
+When a release needs its own notes, make its draft before you push the tag:
+`gh release create vX.Y.Z --draft --title vX.Y.Z --notes-file FILE`. The workflow keeps those notes.
+With no draft it makes a list of the changes.
+
 To test the whole release build with no release, start it on `dev`:
 `gh workflow run release.yml --ref dev`. It publishes only on a tag.
 

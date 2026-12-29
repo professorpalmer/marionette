@@ -138,7 +138,15 @@ fn poll(s: &mut Popout, _now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.web.poll(tx);
     if let Some(tab) = s.tab {
         for p in s.web.take_popups(|opener| opener == tab) {
-            open_or_log(&p.url);
+            match &s.handle {
+                Some(window) if p.url.is_empty() => window.focus(),
+                _ => open_or_log(&p.url),
+            }
+        }
+        if s.web.take_closed(tab) {
+            s.tab = None;
+            tx.close_window();
+            return true;
         }
         changed |= mn_browser::over_page_sync(s, tab, tx);
     }

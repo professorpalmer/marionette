@@ -88,11 +88,12 @@ def test_only_a_folder_with_nothing_on_disk_is_empty(monkeypatch, tmp_path):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("x")
-    for name in ("new", "src/void"):
+    # `pkg` looks empty in the tree, but it has a skipped folder.
+    for name in ("aaa/void", "new", "pkg/void", "src/void"):
         (tmp_path / name).mkdir()
     svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(tmp_path)))
-    assert get_workspace_files(svc)[1]["empty_folders"] == ["new", "src/void"]
+    assert get_workspace_files(svc)[1]["empty_folders"] == ["aaa/void", "new", "src/void"]
     monkeypatch.setenv("HARNESS_WORKSPACE_FILES_CAP", "2")
     data = get_workspace_files(svc)[1]
-    assert data["empty_folders"] == ["new"]
+    assert data["empty_folders"] == ["aaa/void", "new"]
     assert "src" in data["folders"]

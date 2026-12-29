@@ -10,9 +10,10 @@ use crate::TimelineHost;
 /// `RUN_CONFIRM_MS`.
 pub const RUN_CONFIRM_SECS: f64 = 4.0;
 
-/// Programs with no option that writes a file or starts a program.
+/// Programs with no option that writes a file or starts a program. `printf` is not one: bash and zsh
+/// run the code in `name[$(...)]`.
 const READERS: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "cd", "pwd", "echo", "printf", "which", "whoami", "uname", "df",
+    "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "cd", "pwd", "echo", "which", "whoami", "uname", "df",
     "du", "ps", "stat", "cut", "tr", "jq",
 ];
 const GIT_READS: &[&str] = &["status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "describe", "shortlog"];
@@ -78,8 +79,6 @@ fn only_reads(words: &[String]) -> bool {
     let from = |n: usize| args.get(n..).unwrap_or(&[]);
     let any = |starts: &[&str]| args.iter().any(|w| starts.iter().any(|s| w.starts_with(s)));
     match program {
-        // `-v name[...]`: bash runs the code in the brackets.
-        "printf" => !first.starts_with("-v"),
         p if READERS.contains(&p) => true,
         // `-o file`, and a program that packs the parts.
         "sort" => {
@@ -256,7 +255,7 @@ mod tests {
             "echo 'open",
             "node build.js",
             "FOO=1 ls",
-            "printf -v 'a[$(rm -rf build)]' x",
+            "printf '%d' 'a[$(rm -rf build)]'",
             "echo 'a\u{2019}; rm x; echo \u{2018}b'",
         ] {
             assert!(writes(c), "{c} must ask");
