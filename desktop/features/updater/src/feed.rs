@@ -145,7 +145,12 @@ impl Source {
             return Err(format!("the update URL {url:?} is plain http to a host that is not 127.0.0.1"));
         }
         if let Some(rest) = url.strip_prefix("file://") {
-            let path = PathBuf::from(percent_decode(rest)?);
+            let mut path = percent_decode(rest)?;
+            // `file:///C:/feed.json`: a Windows path starts at its drive.
+            if cfg!(windows) && path.starts_with('/') && path.as_bytes().get(2) == Some(&b':') {
+                path.remove(0);
+            }
+            let path = PathBuf::from(path);
             if !path.is_absolute() {
                 return Err(format!("the update URL {url:?} is not an absolute file URL"));
             }

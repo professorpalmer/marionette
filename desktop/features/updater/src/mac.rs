@@ -88,7 +88,8 @@ pub fn verify_signature(app: &Path, trust: &Trust) -> Result<(), String> {
     let mut cs = Command::new("/usr/bin/codesign");
     cs.args(["--verify", "--deep", "--strict"]);
     if let Trust::Team(team) = trust {
-        cs.arg("-R").arg(format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\""));
+        // With no `=` at the start, codesign takes the text as the name of a file.
+        cs.arg("-R").arg(format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\""));
     }
     let out = cs.arg(app).output().map_err(|e| format!("could not run codesign: {e}"))?;
     if !out.status.success() {

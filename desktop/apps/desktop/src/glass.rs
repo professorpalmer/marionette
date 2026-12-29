@@ -268,8 +268,7 @@ pub fn config_path() -> PathBuf {
     if let Some(dir) = std::env::var_os("HARNESS_STATE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join("translucency.json");
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    home.join(".pmharness").join("translucency.json")
+    crate::launch::home().join(".pmharness").join("translucency.json")
 }
 
 /// `writePersistedTranslucency`: pretty JSON with two spaces, as `JSON.stringify(state, null, 2)`.

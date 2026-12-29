@@ -269,8 +269,9 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${NAME}.lnk"
   Delete "$DESKTOP\${NAME}.lnk"
-  RMDir /r "$LOCALAPPDATA\${ID}\updates"
-  RMDir "$LOCALAPPDATA\${ID}"
+  ; The folder of the updater (features/updater/src/windows.rs): one name for both flavors.
+  RMDir /r "$LOCALAPPDATA\gg.puppetmaster.marionette-rune\updates"
+  RMDir "$LOCALAPPDATA\gg.puppetmaster.marionette-rune"
   DeleteRegKey HKCU "${UNINST}"
   DeleteRegKey HKCU "Software\${ID}"
 SectionEnd

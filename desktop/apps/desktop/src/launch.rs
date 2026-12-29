@@ -270,7 +270,7 @@ impl Drop for Owned {
 }
 
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default())
+    marionette_client::home().unwrap_or_default()
 }
 
 /// The state folder of the backend (Electron `resolveHarnessStateDir`).
@@ -333,17 +333,7 @@ pub fn backend_env(
     parent: u32,
     home: &Path,
 ) -> HashMap<String, String> {
-    let mut env = shell.clone();
-    env.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
-    // A Finder launch has a short PATH: the folders of the login shell that it lacks come first.
-    if let (Some((_, more)), Some((key, base))) = (crate::setup::path_var(shell), crate::setup::path_var(own)) {
-        let sep = if cfg!(windows) { ';' } else { ':' };
-        let have: Vec<&str> = base.split(sep).collect();
-        let mut path: Vec<&str> = more.split(sep).filter(|p| !p.is_empty() && !have.contains(p)).collect();
-        path.extend(have.iter().filter(|p| !p.is_empty()));
-        env.retain(|k, _| !k.eq_ignore_ascii_case("PATH"));
-        env.insert(key.to_owned(), path.join(&sep.to_string()));
-    }
+    let mut env = tools_env(shell, own, home);
     for k in ["HARNESS_REPO", "PUPPETMASTER_ONLY_ADAPTERS", "PUPPETMASTER_DISABLED_PROVIDERS", "PUPPETMASTER_STATE_DIR", "MARIONETTE_URL", "MARIONETTE_TOKEN"] {
         env.remove(k);
     }
@@ -357,6 +347,22 @@ pub fn backend_env(
     env.entry("HARNESS_APP_RUN_ID".into()).or_insert_with(|| RUN_ID.clone());
     env.insert("PUPPETMASTER_MODELS_PATH".into(), path(&home.join(".pmharness").join("marionette-models.json")));
     env.entry("PMHARNESS_PYTHON".into()).or_insert_with(|| path(python));
+    env
+}
+
+/// The login shell variables under this process's, with a `PATH` that has the tools of both.
+fn tools_env(shell: &HashMap<String, String>, own: &HashMap<String, String>, home: &Path) -> HashMap<String, String> {
+    let mut env = shell.clone();
+    env.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    // A Finder launch has a short PATH: the folders of the login shell that it lacks come first.
+    if let (Some((_, more)), Some((key, base))) = (crate::setup::path_var(shell), crate::setup::path_var(own)) {
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        let have: Vec<&str> = base.split(sep).collect();
+        let mut path: Vec<&str> = more.split(sep).filter(|p| !p.is_empty() && !have.contains(p)).collect();
+        path.extend(have.iter().filter(|p| !p.is_empty()));
+        env.retain(|k, _| !k.eq_ignore_ascii_case("PATH"));
+        env.insert(key.to_owned(), path.join(&sep.to_string()));
+    }
     // The portable tools of the setup (Electron `reinjectPortableTools`): the backend runs git.
     let portable = crate::setup::portable_dirs(&env, home);
     if !portable.is_empty() {
@@ -364,6 +370,21 @@ pub fn backend_env(
         env.insert(key, crate::setup::join_path(&value, &portable));
     }
     env
+}
+
+/// The git calls of the app get the `PATH` of `env`, as the backend does.
+fn share_git_tools(env: &HashMap<String, String>) {
+    if let Some((_, path)) = crate::setup::path_var(env) {
+        marionette_client::set_git_tools(crate::setup::full_path(path, "git"), path.to_owned());
+    }
+}
+
+/// The same for a backend that ran already. The login shell can take seconds: it has its own thread.
+pub fn find_git_tools() {
+    std::thread::spawn(|| {
+        let own: HashMap<String, String> = std::env::vars().collect();
+        share_git_tools(&tools_env(&login_shell_env(&session_vars(&own)), &own, &home()));
+    });
 }
 
 /// `windowsShellEnv`: a Windows app start has a short PATH. The user and the machine PATH of the
@@ -540,7 +561,12 @@ pub fn attach_or_start(log: &Path, progress: &dyn Fn(&str, u8), start_one: bool)
     let end = Instant::now() + LEASE_TIMEOUT;
     loop {
         match Backend::discover() {
-            Ok(b) if b.answers(Duration::from_secs(3)) => return Launch::Found(b),
+            Ok(b) if b.answers(Duration::from_secs(3)) => {
+                if start_one {
+                    find_git_tools();
+                }
+                return Launch::Found(b);
+            }
             Ok(_) if explicit => return Launch::Done(Err("the Marionette backend does not answer".into())),
             Err(e) if explicit => return Launch::Done(Err(e)),
             _ => {}
@@ -584,6 +610,7 @@ pub fn start(log: &Path, progress: &dyn Fn(&str, u8)) -> Result<(Backend, Owned)
     let token = token();
     let port = free_port()?;
     let mut env = backend_env(&shell, &own, &token, &state, &root, &python, std::process::id(), &home);
+    share_git_tools(&env);
     marionette_client::vault::inject_env(&state, &mut env);
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);

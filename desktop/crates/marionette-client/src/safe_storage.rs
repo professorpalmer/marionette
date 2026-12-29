@@ -7,8 +7,9 @@
 //!   "saltysalt", 1003 rounds, 16 bytes) and an IV of 16 spaces.
 //! - Windows: a 32-byte key in `%APPDATA%\Marionette\Local State` (`os_crypt.encrypted_key`,
 //!   `DPAPI` + a DPAPI blob of the user). A value is `v10` + a 12-byte nonce + AES-256-GCM.
-//! - Linux: only the `basic_text` form (`v10` with the fixed password "peanuts", 1 round).
-//!   Electron calls that protection "none". A `v11` value (libsecret) does not open here.
+//! - Linux: `v11` with the password that the Electron app keeps in the Secret Service or in KWallet
+//!   (AES-128-CBC as on macOS, 1 round). This app only reads that password. Without it Electron
+//!   uses the `basic_text` form (`v10`, the fixed password "peanuts") and calls the protection "none".
 //!
 //! The key is read one time, at the first value that needs it, and kept for the life of the
 //! process. The first value that is written makes the key when this system has none, as Chromium
@@ -18,7 +19,6 @@
 use std::sync::Mutex;
 
 /// The Electron app name (`productName` of the Marionette `webapp/package.json`).
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 const APP: &str = "Marionette";
 
 /// The key of this system, or the reason it is not available.
@@ -26,8 +26,7 @@ static KEY: Mutex<Option<Result<Key, NoKey>>> = Mutex::new(None);
 
 #[derive(Clone)]
 enum NoKey {
-    /// This system has no key yet. A write makes one.
-    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+    /// This system has no key yet. A write makes one (not on Linux).
     Missing(String),
     /// The key store did not give the key: the user refused, or a fault.
     Refused(String),
@@ -46,21 +45,32 @@ enum Key {
     /// The 16-byte AES-128 key of a `v10` value (macOS, Linux `basic_text`).
     #[cfg_attr(windows, allow(dead_code))]
     Cbc([u8; 16]),
+    /// The 16-byte AES-128 key of a `v11` value (Linux keyring).
+    #[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+    Keyring([u8; 16]),
     /// The 32-byte AES-256-GCM key of a `v10` value (Windows).
     #[cfg_attr(not(windows), allow(dead_code))]
     Gcm([u8; 32]),
 }
 
+impl Key {
+    /// The start of each value under this key.
+    fn tag(&self) -> &'static [u8] {
+        if matches!(self, Key::Keyring(_)) { b"v11" } else { b"v10" }
+    }
+}
+
 /// The `protection` of a value that Electron writes on this system (`protectionOf`): "os" when
-/// an OS key store holds the key, "none" when it does not.
+/// an OS key store holds the key, "none" when it does not. On Linux this reads the keyring.
 pub fn protection() -> &'static str {
-    if cfg!(any(target_os = "macos", windows)) { "os" } else { "none" }
+    if cfg!(any(target_os = "macos", windows)) || key().is_ok() { "os" } else { "none" }
 }
 
 /// Tests use a fixed key, so no test reads a real key store.
 #[cfg(test)]
 pub(crate) fn use_test_key() {
-    *KEY.lock().unwrap() = Some(Ok(Key::Cbc(cbc_key(b"test-password", 1003))));
+    let key = cbc_key(b"test-password", 1003);
+    *KEY.lock().unwrap() = Some(Ok(if cfg!(target_os = "linux") { Key::Keyring(key) } else { Key::Cbc(key) }));
 }
 
 /// The key, read at the first call.
@@ -96,7 +106,8 @@ fn load(create: bool) -> Result<Key, NoKey> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn load(_create: bool) -> Result<Key, NoKey> {
-    Ok(Key::Cbc(cbc_key(b"peanuts", 1)))
+    let password = keyring::password().ok_or_else(|| NoKey::Missing("no keyring has a Marionette safe storage key".into()))?;
+    Ok(Key::Keyring(cbc_key(&password, 1)))
 }
 
 /// PBKDF2-HMAC-SHA1(password, "saltysalt", rounds), 16 bytes.
@@ -110,6 +121,10 @@ fn cbc_key(password: &[u8], rounds: u32) -> [u8; 16] {
 /// `safeStorage.decryptString`: the plain bytes of an Electron value, or the reason it does not
 /// open.
 pub fn decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
+    // The `basic_text` form has no key in a keyring.
+    if cfg!(not(any(target_os = "macos", windows))) && blob.starts_with(b"v10") {
+        return open(&Key::Cbc(cbc_key(b"peanuts", 1)), blob);
+    }
     open(&key().map_err(NoKey::reason)?, blob)
 }
 
@@ -128,9 +143,9 @@ pub fn encrypt(plain: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn open(key: &Key, blob: &[u8]) -> Result<Vec<u8>, String> {
-    let body = blob.strip_prefix(b"v10").ok_or("the value is not in the v10 form")?;
+    let body = blob.strip_prefix(key.tag()).ok_or("the value is not in the form of this key")?;
     match key {
-        Key::Cbc(k) => cbc_decrypt(k, body),
+        Key::Cbc(k) | Key::Keyring(k) => cbc_decrypt(k, body),
         Key::Gcm(k) => {
             use aes_gcm::aead::{Aead, KeyInit};
             if body.len() < 12 + 16 {
@@ -144,9 +159,9 @@ fn open(key: &Key, blob: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn seal(key: &Key, plain: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = b"v10".to_vec();
+    let mut out = key.tag().to_vec();
     match key {
-        Key::Cbc(k) => out.extend(cbc_encrypt(k, plain)),
+        Key::Cbc(k) | Key::Keyring(k) => out.extend(cbc_encrypt(k, plain)),
         Key::Gcm(k) => {
             use aes_gcm::aead::{Aead, KeyInit};
             let mut nonce = [0u8; 12];
@@ -332,6 +347,105 @@ mod win {
     }
 }
 
+/// The password that Chromium keeps for the Electron app (`KeyStorageLibsecret`, `KeyStorageKWallet`).
+#[cfg(not(any(target_os = "macos", windows)))]
+mod keyring {
+    use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    use super::APP;
+
+    /// None when the Electron app never ran for this user: then no keyring opens a prompt.
+    pub fn password() -> Option<Vec<u8>> {
+        let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let config = config.or_else(|| Some(crate::home()?.join(".config")))?;
+        if !config.join(APP).is_dir() {
+            return None;
+        }
+        let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d == "KDE"));
+        kde.then(|| kwallet(&config)).flatten().or_else(secret_service)
+    }
+
+    fn kwallet(config: &Path) -> Option<Vec<u8>> {
+        use base64::Engine;
+        let rc = std::fs::read_to_string(config.join("kwalletrc")).unwrap_or_default();
+        let wallet = rc.lines().find_map(|l| l.strip_prefix("Default Wallet=")).filter(|w| !w.is_empty()).unwrap_or("kdewallet");
+        let (entry, folder) = (format!("{APP} Safe Storage"), format!("{APP} Keys"));
+        let out = Command::new("kwallet-query").args(["-r", &entry, "-f", &folder, wallet]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let password = out.stdout.trim_ascii().to_vec();
+        // The tool writes its errors to stdout. Chromium makes the password in base64.
+        let whole = base64::engine::general_purpose::STANDARD.decode(&password).is_ok_and(|p| !p.is_empty());
+        (out.status.success() && whole).then_some(password)
+    }
+
+    /// `SecretSchema` of libsecret.
+    #[repr(C)]
+    struct Schema {
+        name: *const c_char,
+        flags: c_int,
+        attributes: [Attribute; 32],
+        reserved: c_int,
+        reserved_pointers: [*const c_void; 7],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Attribute {
+        name: *const c_char,
+        kind: c_int,
+    }
+
+    /// `SECRET_SCHEMA_DONT_MATCH_NAME`.
+    const DONT_MATCH_NAME: c_int = 2;
+    const RTLD_NOW: c_int = 2;
+
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// `secret_password_lookup_sync(schema, cancellable, error, attributes..., NULL)`.
+    type Lookup = unsafe extern "C" fn(*const Schema, *mut c_void, *mut *mut c_void, ...) -> *mut c_char;
+    type Free = unsafe extern "C" fn(*mut c_char);
+
+    fn secret_service() -> Option<Vec<u8>> {
+        let app = std::ffi::CString::new(APP).ok()?;
+        let none = Attribute { name: std::ptr::null(), kind: 0 };
+        let mut schema = Schema {
+            name: c"chrome_libsecret_os_crypt_password_v2".as_ptr(),
+            flags: DONT_MATCH_NAME,
+            attributes: [none; 32],
+            reserved: 0,
+            reserved_pointers: [std::ptr::null(); 7],
+        };
+        // Kind 0 is a string.
+        schema.attributes[0].name = c"application".as_ptr();
+        // SAFETY: the two types are those of the libsecret functions, whose library stays loaded.
+        // The pointers live for the length of the call, and a null pointer ends the attributes. The
+        // reply is null or a C string, which is copied, then freed with the function of libsecret.
+        unsafe {
+            let library = dlopen(c"libsecret-1.so.0".as_ptr(), RTLD_NOW);
+            if library.is_null() {
+                return None;
+            }
+            let (lookup, free) = (dlsym(library, c"secret_password_lookup_sync".as_ptr()), dlsym(library, c"secret_password_free".as_ptr()));
+            if lookup.is_null() || free.is_null() {
+                return None;
+            }
+            let (lookup, free) = (std::mem::transmute::<*mut c_void, Lookup>(lookup), std::mem::transmute::<*mut c_void, Free>(free));
+            let found = lookup(&schema, std::ptr::null_mut(), std::ptr::null_mut(), c"application".as_ptr(), app.as_ptr(), std::ptr::null::<c_char>());
+            if found.is_null() {
+                return None;
+            }
+            let password = CStr::from_ptr(found).to_bytes().to_vec();
+            free(found);
+            Some(password)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +463,11 @@ mod tests {
         assert_eq!(open(&key, &blob).unwrap(), b"hello marionette");
         assert_eq!(seal(&key, b"hello marionette").unwrap(), blob);
         assert!(open(&Key::Cbc(cbc_key(b"other", 1003)), &blob).is_err());
+        // The value of a Linux keyring differs only in its start.
+        let v11 = [b"v11", &blob[3..]].concat();
+        let keyring = Key::Keyring(cbc_key(b"test-password", 1003));
+        assert_eq!(open(&keyring, &v11).unwrap(), b"hello marionette");
+        assert_eq!(seal(&keyring, b"hello marionette").unwrap(), v11);
     }
 
     #[test]

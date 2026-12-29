@@ -65,7 +65,7 @@ These are the rules on macOS.
 
 - A bare `cargo` binary (not in an `.app`) never updates.
 - A running app that a team signed accepts only an update that the same team signed. The check is
-  `codesign --verify --deep --strict -R 'anchor apple generic and certificate leaf[subject.OU] = "<team>"'`,
+  `codesign --verify --deep --strict -R '=anchor apple generic and certificate leaf[subject.OU] = "<team>"'`,
   then the `TeamIdentifier` of the update must be the team of the running app.
 - An ad-hoc signed running app updates only in test mode (a loopback or `file://` feed). Test
   mode accepts a valid ad-hoc signature and writes `updater: test mode: accepting a valid ad-hoc

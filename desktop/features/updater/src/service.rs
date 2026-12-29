@@ -414,7 +414,8 @@ mod tests {
         let app = testkit::make_app(&root.join("u"), "0.0.2", testkit::BUNDLE_ID, true);
         let running = BundleInfo { path: root.join("inst/Marionette Rune.app"), id: testkit::BUNDLE_ID.into(), version: "0.0.1".into(), team: Some("ABCDE12345".into()) };
         let err = mac::verify_bundle(&app, &running, "0.0.2", &Trust::Team("ABCDE12345".into())).unwrap_err();
-        assert!(err.contains("code signature") || err.contains("team"), "{err}");
+        // codesign can read the requirement, and the app does not meet it.
+        assert!(err.contains("failed to satisfy"), "{err}");
         // The same app passes in test mode.
         let running = BundleInfo { team: None, ..running };
         mac::verify_bundle(&app, &running, "0.0.2", &Trust::TestAdHoc).unwrap();

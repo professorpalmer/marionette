@@ -246,8 +246,9 @@ The backend encrypts new sessions with a master key that the desktop app gives i
 - The key goes on stdin to a backend that this app starts, and with `POST /api/seal/unlock` to
   each backend that it connects to (Electron `unlockAdoptedBackend`). That read runs off the UI
   thread, because the Keychain can show a prompt.
-- On Linux the protection is `"none"` (see below), so the page shows "Not available" and no
-  switch. A recovery code unlocks the key for the life of the process only.
+- On Linux with no key of the Electron app in a keyring the protection is `"none"` (see below), so
+  the page shows "Not available", and a switch only when encryption is on, to turn it off. A
+  recovery code unlocks the key for the life of the process only.
 - A switch or a select that is disabled while it saves keeps the focus on its park
   (`features/settings-general` `parking`): no ring, no Tab stop, as React leaves no element
   focused. Space on the park pages the content (Shift+Space back), as Chromium sends Space to the
@@ -265,8 +266,10 @@ The vault and `master.os` are Electron `safeStorage` values (Chromium `os_crypt`
 - Windows: the 32-byte key in `%APPDATA%\Marionette\Local State` (`os_crypt.encrypted_key`,
   DPAPI of the user). A value is `v10` + a 12-byte nonce + AES-256-GCM. This app does not make a
   `Local State`.
-- Linux: only the `basic_text` form (fixed password, Electron protection `"none"`). A `v11`
-  value (libsecret) does not open.
+- Linux: a `v11` value has the password that the Electron app keeps in the Secret Service (read with
+  `libsecret-1.so.0`) or in KWallet (read with `kwallet-query`), AES-128-CBC as on macOS with 1 round.
+  This app never makes that password. Without it the protection is `"none"`, and only a `v10` value
+  (`basic_text`, a fixed password) opens.
 - The key is read one time, at the first value that needs it. Nothing reads it when the state
   has no vault value of agent "default" and no seal setup, so a user who has neither sees no
   Keychain prompt. A parity run (`MARIONETTE_FIXTURES`) never reads it.

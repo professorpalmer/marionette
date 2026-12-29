@@ -48,8 +48,7 @@ pub fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("HARNESS_STATE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-    pick_state(home.join(".pmharness"))
+    pick_state(crate::home().unwrap_or_default().join(".pmharness"))
 }
 
 fn pick_state(root: PathBuf) -> PathBuf {
@@ -394,8 +393,9 @@ fn recover(state: &Path, code: &str) -> Result<[u8; KEY_BYTES], Value> {
         return Err(error("SEAL_RECOVERY_REJECTED"));
     }
     *KEY.lock().unwrap() = Some(key);
+    // The code is for a key store that refuses its key: a copy that it does not take is no error.
     if crate::safe_storage::protection() == "os" {
-        store_with_os(state, &key).map_err(|e| json!({"ok": false, "code": "SEAL_FAILED", "error": e}))?;
+        let _ = store_with_os(state, &key);
     }
     Ok(key)
 }
@@ -520,6 +520,10 @@ mod tests {
         assert_eq!(disable(&dir), json!({"ok": true}));
         assert_eq!(status(&dir)["enabled"], false);
         assert_eq!(recover(&dir, "NOPE").unwrap_err()["code"], "SEAL_RECOVERY_REJECTED");
+        // The copy for the OS key store cannot be stored: the code opens the key all the same.
+        fs::create_dir(dir.join("seal/master.os")).unwrap();
+        assert_eq!(recover(&dir, code), Ok(key));
+        fs::remove_dir(dir.join("seal/master.os")).unwrap();
         assert_eq!(recover(&dir, code), Ok(key));
         assert_eq!(unlock_body(), Some(json!({"master_key": B64.encode(key)})));
         assert!(spawn_line(&dir).unwrap().starts_with("{\"master_key\":"));

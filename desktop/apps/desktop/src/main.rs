@@ -321,6 +321,9 @@ fn setup(s: &mut Host, waker: Waker) {
             return;
         }
     };
+    if !headless {
+        launch::find_git_tools();
+    }
     connect(s, backend, waker, headless);
 }
 
@@ -622,8 +625,7 @@ fn resume_session(rows: &[SessionInfo]) -> Option<String> {
 
 /// The app state folder: `~/.marionette-rune`.
 fn state_dir() -> std::path::PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
-    std::path::Path::new(&home).join(".marionette-rune")
+    launch::home().join(".marionette-rune")
 }
 
 /// `$MARIONETTE_RUNE_STORAGE`, else `~/.marionette-rune/storage.json`.
@@ -631,8 +633,7 @@ fn storage_file() -> Option<std::path::PathBuf> {
     if let Some(p) = std::env::var_os("MARIONETTE_RUNE_STORAGE") {
         return Some(p.into());
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(std::path::Path::new(&home).join(".marionette-rune").join("storage.json"))
+    Some(marionette_client::home()?.join(".marionette-rune").join("storage.json"))
 }
 
 fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {

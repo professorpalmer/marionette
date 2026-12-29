@@ -268,7 +268,8 @@ pub fn group<S: ShellHost>(s: &S) -> El {
             "The model still gets the full conversation."
         })
         .state(state);
-    if !no_store {
+    // A switch that is on with no key stops each new chat, so the user can always turn it off.
+    if !no_store || enabled {
         row_el = row_el.control(settings::switch::<S>(SWITCH_KEY, enabled, "Encrypt new sessions", busy || (locked && !enabled), |s: &mut S, on: bool| {
             run(s, if on { "enable" } else { "disable" }, json!([]));
         }).on_focus_change(focus_reveal::<S>(SWITCH_KEY)));

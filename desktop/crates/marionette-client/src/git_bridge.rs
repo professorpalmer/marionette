@@ -12,6 +12,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -19,6 +20,15 @@ use crate::Backend;
 
 /// The path prefix of a git bridge call.
 pub const GIT_BRIDGE: &str = "/bridge/git/";
+
+/// The git program and the `PATH` that it gets. None: those of this process.
+static TOOLS: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+
+/// Sets them to those of the backend. An app that starts from the desktop has a short `PATH`: it
+/// can miss git itself, `git-lfs` and `gpg`.
+pub fn set_git_tools(git: PathBuf, path: String) {
+    *TOOLS.lock().unwrap_or_else(|e| e.into_inner()) = Some((git, path));
+}
 
 /// The hook events that git 2.54+ also runs from repo config (`hook.<name>.command`), whatever
 /// `core.hooksPath` says. The list is `_HOOK_EVENTS` of `harness/git_spawn.py` and `HOOK_EVENTS`
@@ -63,14 +73,15 @@ pub(crate) fn call(backend: &Backend, op: &str, body: &Value) -> Value {
 }
 
 fn run(repo: &str, op: &str, body: &Value) -> Value {
-    // "a*.txt" is the name of one file here, not a pattern.
-    let file = &format!(":(literal){}", body["file"].as_str().unwrap_or(""));
+    // "a*.txt" is the name of one file here, not a pattern. The name starts at the root of the
+    // repository, also when `repo` is a folder in it.
+    let file = &format!(":(top,literal){}", body["file"].as_str().unwrap_or(""));
     match op {
         "stageFile" => git(repo, &["add", "--", file], None),
         "unstageFile" => git(repo, &["reset", "-q", "--", file], None),
         "stageAll" => git(repo, &["add", "-A"], None),
-        // Without HEAD: a new repository has no commit.
-        "unstageAll" => git(repo, &["reset", "-q"], None),
+        // Without HEAD: a new repository has no commit. With no path, a reset ends an open merge.
+        "unstageAll" => git(repo, &["reset", "-q", "--", ":/"], None),
         "commit" => match body["message"].as_str().filter(|m| !m.trim().is_empty()) {
             Some(message) => git(repo, &["commit", "-m", message], None),
             None => json!({"ok": false, "error": "empty commit message"}),
@@ -82,7 +93,10 @@ fn run(repo: &str, op: &str, body: &Value) -> Value {
                 args.push("--reverse");
             }
             args.extend(["--unidiff-zero", "-"]);
-            git(repo, &args, Some(body["patch"].as_str().unwrap_or("")))
+            // From a subfolder, `git apply` skips a file outside it and still reports success.
+            let top = git(repo, &["rev-parse", "--show-toplevel"], None);
+            let Some(root) = top["out"].as_str() else { return top };
+            git(root.trim_end_matches(['\r', '\n']), &args, Some(body["patch"].as_str().unwrap_or("")))
         }
         _ => json!({"ok": false, "error": format!("unknown git bridge call {op}")}),
     }
@@ -113,7 +127,11 @@ fn within(target: &Path, root: &Path) -> bool {
 }
 
 fn git(repo: &str, args: &[&str], stdin: Option<&str>) -> Value {
-    let mut cmd = Command::new("git");
+    let tools = TOOLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut cmd = Command::new(tools.as_ref().map_or(Path::new("git"), |(git, _)| git));
+    if let Some((_, path)) = &tools {
+        cmd.env("PATH", path);
+    }
     cmd.arg("-C").arg(repo).args(git_extra_args()).args(args);
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match crate::no_window(&mut cmd).spawn() {
@@ -187,6 +205,55 @@ mod tests {
         assert_eq!(staged(), "ab.txt\n");
         assert_eq!(run(r, "unstageAll", &json!({}))["ok"], true);
         assert_eq!(staged(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The status names files from the root of the repository. The workspace can be a folder in it.
+    #[test]
+    fn a_workspace_in_a_subfolder_uses_the_names_from_the_root() {
+        let dir = std::env::temp_dir().join(format!("mn-git-bridge-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let sub = dir.join("sub");
+        let (r, sub) = (dir.to_str().unwrap(), sub.to_str().unwrap());
+        assert_eq!(git(r, &["init", "-q"], None)["ok"], true);
+        for name in ["a.txt", "sub/a.txt"] {
+            std::fs::write(dir.join(name), "one\n").unwrap();
+        }
+        let staged = || git(r, &["diff", "--cached", "--name-only"], None)["out"].as_str().unwrap().to_owned();
+        for name in ["a.txt", "sub/a.txt"] {
+            assert_eq!(run(sub, "stageFile", &json!({"file": name}))["ok"], true);
+            assert_eq!(staged(), format!("{name}\n"));
+            assert_eq!(run(sub, "unstageFile", &json!({"file": name}))["ok"], true);
+            assert_eq!(staged(), "");
+        }
+        let patch = "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+one\n";
+        assert_eq!(run(sub, "applyHunk", &json!({"patch": patch}))["ok"], true);
+        assert_eq!(staged(), "a.txt\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unstage_all_keeps_a_merge() {
+        let dir = std::env::temp_dir().join(format!("mn-git-bridge-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = dir.to_str().unwrap();
+        let all = |calls: &[&[&str]]| calls.iter().for_each(|a| assert_eq!(git(r, a, None)["ok"], true, "{a:?}"));
+        all(&[
+            &["init", "-q"],
+            &["config", "user.email", "dev@example.com"],
+            &["config", "user.name", "dev"],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+            &["branch", "side"],
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+            &["checkout", "-q", "side"],
+        ]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        all(&[&["add", "a.txt"], &["commit", "-q", "-m", "three"], &["checkout", "-q", "-"], &["merge", "-q", "--no-commit", "side"]]);
+        assert_eq!(run(r, "unstageAll", &json!({}))["ok"], true);
+        assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "");
+        assert!(dir.join(".git/MERGE_HEAD").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

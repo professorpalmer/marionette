@@ -17,7 +17,14 @@ pub mod vault;
 pub mod endpoint_fence;
 mod git_bridge;
 pub use desktop_bridge::{CALLS as DESKTOP_CALLS, DESKTOP_BRIDGE};
-pub use git_bridge::GIT_BRIDGE;
+pub use git_bridge::{GIT_BRIDGE, set_git_tools};
+
+/// The home folder. On Windows it is the profile folder, as in Electron and Python: another
+/// program can set `HOME` there.
+pub fn home() -> Option<PathBuf> {
+    let names = if cfg!(windows) { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
+    names.iter().find_map(std::env::var_os).map(PathBuf::from)
+}
 
 /// Where the backend is and how to authenticate to it.
 #[derive(Clone, Debug)]
@@ -100,8 +107,10 @@ impl Backend {
             .is_ok_and(|r| r.status().is_success())
     }
 
+    /// No agent takes the proxy of the environment: the backend is on loopback.
     fn agent(timeout: Option<Duration>) -> ureq::Agent {
         ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_global(timeout)
             .http_status_as_error(false)
             .build()
@@ -113,6 +122,7 @@ impl Backend {
     /// has only a limit to connect. Each read of the app runs on its own thread.
     fn read_agent() -> ureq::Agent {
         ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_connect(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
             .build()
@@ -123,6 +133,7 @@ impl Backend {
     /// or a clone takes longer than the usual request.
     fn write_agent() -> ureq::Agent {
         ureq::Agent::config_builder()
+            .proxy(None)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(120)))
             .http_status_as_error(false)
@@ -269,7 +280,11 @@ impl Backend {
         let status = res.status().as_u16();
         if status != 200 {
             let body = res.into_body().read_to_string().unwrap_or_default();
-            return Err(format!("stream {path}: HTTP {status}: {}", body.chars().take(300).collect::<String>()));
+            let text = format!("stream {path}: HTTP {status}: {}", body.chars().take(300).collect::<String>());
+            if let Ok(v) = serde_json::from_str(&body) {
+                keep_error_body(&text, v);
+            }
+            return Err(text);
         }
         let reader = BufReader::new(res.into_body().into_reader());
         for line in reader.lines() {
@@ -585,6 +600,34 @@ mod tests {
     fn a_read_tries_again_and_a_write_does_not() {
         assert_eq!(server(2, "{\"a\":1}".into()).get("/api/x"), Ok(serde_json::json!({"a": 1})));
         assert!(server(1, "{\"a\":1}".into()).post("/api/x", &serde_json::json!({})).is_err());
+    }
+
+    /// Runs one loopback test again in a process whose environment names a proxy that is not there.
+    #[test]
+    fn a_proxy_in_the_environment_gets_no_request() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "tests::a_switch_that_the_backend_refused_is_an_error"]);
+        cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+        for name in ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"] {
+            cmd.env(name, "http://127.0.0.1:1");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+
+    #[test]
+    fn a_refused_stream_keeps_its_code() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0u8; 8192]);
+            let body = r#"{"error": "held", "code": "input_held"}"#;
+            let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        let err = super::Backend::new(base, "t").stream("/api/chat", |_| true).unwrap_err();
+        assert_eq!(super::error_code(&err), "input_held");
     }
 
     #[test]
