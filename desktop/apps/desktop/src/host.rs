@@ -1341,8 +1341,10 @@ impl TimelineHost for Host {
     }
     /// `onRegenerate`: sends the last prompt again. It rewinds nothing, and the draft stays.
     #[cfg(feature = "timeline")]
-    fn regenerate_reply(&mut self, session: &str, _prompt_id: &str, prompt: &str, tx: &mut Tx) {
-        if self.shell.active.as_deref() != Some(session) || self.send_gate(tx) || self.busy(session) || self.draining(session) {
+    fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {
+        use opencode_kit::model::Message;
+        let last = self.talks.borrow().get(session).is_some_and(|t| t.messages.iter().rev().find(|m| matches!(m, Message::User { .. })).is_some_and(|m| m.id() == prompt_id));
+        if !last || self.shell.active.as_deref() != Some(session) || self.send_gate(tx) || self.busy(session) || self.draining(session) {
             return;
         }
         self.input_released(session);
@@ -1385,19 +1387,6 @@ impl TimelineHost for Host {
         let row = self.shell.sessions.iter().find(|r| r.id == session)?;
         let root = row.raw.get("workspace_root").and_then(Value::as_str).unwrap_or("");
         [root, &row.repo].into_iter().map(str::trim).find(|r| !r.is_empty())
-    }
-    #[cfg(feature = "timeline")]
-    fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {
-        use marionette_wire::quoted::{has_layout_marks, without_layout_marks};
-        use opencode_kit::model::Message;
-        let last = self.talks.borrow().get(session).and_then(|t| t.messages.iter().rev().find(|m| matches!(m, Message::User { .. })).map(|m| m.id() == prompt_id));
-        if self.shell.active.as_deref() != Some(session) || self.busy(session) || self.draining(session) || self.edits.state.busy() || last != Some(true) {
-            return;
-        }
-        self.input_released(session);
-        let literal = has_layout_marks(prompt).then_some(prompt);
-        let mid = self.start_turn_images(session, self.turn_mode(), &without_layout_marks(prompt), literal, Sent::default(), String::new());
-        land(self, session, &mid, "prompt", tx);
     }
     #[cfg(feature = "timeline")]
     fn plan(&self, session: &str) -> Option<crate::sv::mn::plan::PlanData> {

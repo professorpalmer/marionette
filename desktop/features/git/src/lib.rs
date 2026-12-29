@@ -642,7 +642,7 @@ fn lists<S: ShellHost>(s: &S, m: &Model) -> El {
 fn group<S: ShellHost>(m: &Model, staged: bool, busy: bool, focus: Option<&str>) -> El {
     let files = if staged { &m.staged } else { &m.unstaged };
     let (name, all, empty) = if staged { ("Staged", "Unstage all", "No staged changes") } else { ("Changes", "Stage all", "No unstaged changes") };
-    let head = row()
+    let mut head = row()
         .key("head")
         .w_full()
         .center_y()
