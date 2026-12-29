@@ -20,10 +20,11 @@ use serde_json::{Value, json};
 pub(crate) const STATE: &str = "composer.dictation";
 const STOP: &str = "composer.dictation.stop";
 /// The text before and after the caret when dictation started (`DictationAnchor`), and the chat it
-/// is from (`session`).
+/// is from (`session`). A send button adds `submit`: the draft goes out also with no spoken text.
 const ANCHOR: &str = "composer.dictation.anchor";
-/// The last text count that the message box took (`n`), that text (`text`), and whether dictation
-/// wrote into the box (`wrote`, `written.current !== null`).
+/// The last text count that the message box took (`n`), the text of the box at the start or after
+/// the last write (`shown`), and whether dictation wrote into the box (`wrote`,
+/// `written.current !== null`).
 const APPLIED: &str = "composer.dictation.applied";
 /// When a Cmd+Shift+D press that started dictation went down (`heldFrom`), in seconds.
 const HELD: &str = "composer.dictation.held";
@@ -85,10 +86,11 @@ fn toggle<S: ComposerHost>(s: &mut S) {
         let e = s.edit();
         let (start, end) = e.range();
         let anchor = json!({"before": e.text[..start], "after": e.text[end..], "session": s.shell().active});
+        let shown = e.text.clone();
         s.act(Action::Local(ANCHOR.into(), anchor));
         // A dictation that failed after a partial text left `wrote` set.
         let n = s.shell().local(APPLIED).and_then(|v| v.get("n")).and_then(Value::as_u64).unwrap_or(0);
-        s.act(Action::Local(APPLIED.into(), json!({"n": n, "wrote": false})));
+        s.act(Action::Local(APPLIED.into(), json!({"n": n, "wrote": false, "shown": shown})));
     }
     s.act(Action::Command("dictate".into()));
 }
@@ -97,6 +99,14 @@ fn toggle<S: ComposerHost>(s: &mut S) {
 pub(crate) fn stop<S: ShellHost>(s: &mut S, send: bool) {
     let n = s.shell().local(STOP).and_then(|v| v.get("n")).and_then(Value::as_u64).unwrap_or(0) + 1;
     s.act(Action::Local(STOP.into(), json!({"n": n, "send": send})));
+}
+
+/// A press on Send, Steer or Resubmit while dictation runs: it finishes, then the draft goes out.
+pub(crate) fn stop_and_submit<S: ShellHost>(s: &mut S) {
+    let mut anchor = s.shell().local(ANCHOR).cloned().unwrap_or_else(|| json!({}));
+    anchor["submit"] = json!(true);
+    s.act(Action::Local(ANCHOR.into(), anchor));
+    stop(s, true);
 }
 
 /// The key of a chord, lower case: `Key::Command` (Cmd held) or a one-character `Key::Text`.
@@ -315,14 +325,16 @@ fn apply<S: ComposerHost>(s: &mut S, new: &Spoken, tx: &mut Tx) {
         s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": false})));
         return;
     }
+    let pressed = anchor.get("submit").and_then(Value::as_bool) == Some(true);
+    let mut shown = applied.get("shown").and_then(Value::as_str).map(str::to_owned);
     let mut wrote = applied.get("wrote").and_then(Value::as_bool) == Some(true) && applied.get("n").is_some();
     if new.write {
         let before = anchor.get("before").and_then(Value::as_str).unwrap_or("").to_owned();
         let mut after = anchor.get("after").and_then(Value::as_str).unwrap_or("").to_owned();
         // Text that came in at the end since the last write (a dropped file, a terminal selection)
         // stays there.
-        let (shown, _) = splice(&before, &after, applied.get("text").and_then(Value::as_str).unwrap_or(""));
-        let added = s.edit().text.strip_prefix(shown.trim_end()).filter(|_| s.edit().text != shown).map(str::to_owned);
+        let now = &s.edit().text;
+        let added = shown.as_ref().filter(|t| *t != now).and_then(|t| now.strip_prefix(t.trim_end())).map(str::to_owned);
         if let Some(added) = added {
             after = format!("{}{added}", after.trim_end());
             anchor["after"] = json!(after);
@@ -330,15 +342,16 @@ fn apply<S: ComposerHost>(s: &mut S, new: &Spoken, tx: &mut Tx) {
         }
         let (value, caret) = splice(&before, &after, &new.text);
         let e = s.edit_mut();
-        e.replace_text(value);
+        e.replace_text(value.clone());
         e.set_caret(caret);
+        shown = Some(value);
         wrote = true;
     }
     // A new dictation starts with nothing written (`written.current = null`).
-    s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": wrote && !new.last, "text": new.text})));
+    s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": wrote && !new.last, "shown": shown})));
     if new.last {
         tx.focus(FIELD_KEY, false);
-        if new.send && wrote {
+        if new.send && (wrote || pressed) {
             submit(s, tx);
         }
     }
@@ -469,6 +482,20 @@ mod tests {
         toggle(&mut s);
         apply(&mut s, &Spoken { n: 2, text: String::new(), write: false, last: true, send: true }, &mut Tx::default());
         assert_eq!((s.edit.text.as_str(), s.sends), ("fix the", 0));
+        // A press on Send asks for the draft itself.
+        toggle(&mut s);
+        stop_and_submit(&mut s);
+        apply(&mut s, &Spoken { n: 3, text: String::new(), write: false, last: true, send: true }, &mut Tx::default());
+        assert_eq!((s.edit.text.as_str(), s.sends), ("fix the", 1));
+    }
+
+    #[test]
+    fn a_dictation_replaces_the_selected_end_of_the_draft() {
+        let mut s = Rec { edit: rune::TextEdit::new("fix the typo"), ..Rec::default() };
+        s.edit.set_selection(8, 12);
+        toggle(&mut s);
+        apply(&mut s, &Spoken { n: 1, text: "bug".into(), write: true, last: false, send: false }, &mut Tx::default());
+        assert_eq!(s.edit.text, "fix the bug");
     }
 
     #[test]

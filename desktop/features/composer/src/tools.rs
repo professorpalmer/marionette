@@ -241,8 +241,10 @@ fn advice_pane<S: ComposerHost>(s: &S, session: &str) -> El {
 /// Escape with an open option list of the Routines editor closes that list and not the panel. The
 /// app calls it before `modal::on_key_capture`, which closes the panel.
 pub fn on_key_capture<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let list = s.shell().local(settings::POPOVER).is_some_and(|v| !v.is_null());
-    if !list || !modal::is_open_id(s.shell(), MODAL) || ev.key != Key::Escape || ev.mods != Default::default() {
+    // A list that was open when the panel closed stays recorded, so the panel must show Routines.
+    let list = s.shell().local(VIEW).is_some_and(|v| v["kind"] == "routines")
+        && s.shell().local(settings::POPOVER).and_then(Value::as_str).is_some_and(|k| k.starts_with("sched-"));
+    if !list ||!modal::is_open_id(s.shell(), MODAL) || ev.key != Key::Escape || ev.mods != Default::default() {
         return false;
     }
     s.act(Action::Local(settings::POPOVER.into(), Value::Null));
@@ -313,8 +315,12 @@ mod tests {
     fn escape_closes_an_open_list_before_the_panel() {
         let mut s = crate::tests::fit_layout::Fake::default();
         modal::open(&mut s, MODAL, None);
-        s.act(Action::Local(settings::POPOVER.into(), json!("cadence")));
+        s.act(Action::Local(settings::POPOVER.into(), json!("sched-timing")));
         let esc = KeyEvent { key: Key::Escape, mods: Default::default() };
+        // The list of a closed Routines panel does not take the Escape of the Advice panel.
+        s.act(Action::Local(VIEW.into(), json!({"kind": "advice"})));
+        assert!(!on_key_capture(&mut s, &esc, &mut Tx::default()));
+        s.act(Action::Local(VIEW.into(), json!({"kind": "routines"})));
         assert!(on_key_capture(&mut s, &esc, &mut Tx::default()));
         assert!(modal::is_open_id(&s.shell, MODAL));
         // The next one goes on to the panel.

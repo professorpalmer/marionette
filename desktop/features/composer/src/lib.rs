@@ -1154,7 +1154,7 @@ fn steer<S: ComposerHost>(s: &S, words: bool) -> El {
         .on_press(|s: &mut S, tx: &mut Tx| {
             // The end of the dictation steers with the last text, as Enter does.
             if dictation::active(s) {
-                dictation::stop(s, true);
+                dictation::stop_and_submit(s);
             } else if !slash::run(s, tx) {
                 s.steer(false, tx);
             }
@@ -1201,7 +1201,7 @@ fn send<S: ComposerHost>(s: &S, d: &Data, words: bool) -> El {
             if s.busy() || compact::compacting(s.shell()) {
                 s.stop(tx);
             } else if dictation::active(s) {
-                dictation::stop(s, true);
+                dictation::stop_and_submit(s);
             } else if !slash::run(s, tx) {
                 send_or_pick(s, tx);
             }

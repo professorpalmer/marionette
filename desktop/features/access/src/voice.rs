@@ -640,8 +640,16 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
         let mut seen = now.clone();
         seen["stops"] = json!(count(&stop, "n"));
         s.act(Action::Local(STATE.into(), seen));
-        if matches!(phase(&now), "starting" | "listening") {
-            finish(s, stop.get("send").and_then(Value::as_bool) == Some(true));
+        let send = stop.get("send").and_then(Value::as_bool) == Some(true);
+        match phase(&now) {
+            "starting" | "listening" => finish(s, send),
+            // The last text is on its way: the send goes out with it.
+            "finishing" if send => {
+                if let Some(sess) = session().as_mut() {
+                    sess.stopping = Some(true);
+                }
+            }
+            _ => {}
         }
         return true;
     }
@@ -1145,6 +1153,24 @@ mod tests {
         run(&mut s, 4);
         assert_eq!(state(&s)["message"], "Unknown language x.");
         assert!(session().is_none());
+    }
+
+    #[test]
+    fn a_send_while_it_finishes_goes_out_with_the_last_text() {
+        let _one = one();
+        // SAFETY: as above (the silent capture of a parity run).
+        unsafe { std::env::set_var("MARIONETTE_FIXTURES", "{}") };
+        let mut s = helper_fake();
+        press(&mut s);
+        run(&mut s, 4);
+        press(&mut s);
+        run(&mut s, 1);
+        assert_eq!(phase(&state(&s)), "finishing");
+        s.shell.local.insert(STOP.into(), json!({"n": 1, "send": true}));
+        run(&mut s, 1);
+        events(&mut s, json!([{"id": "voice-a-1", "type": "done", "text": "hello"}]));
+        run(&mut s, 1);
+        assert_eq!((phase(&state(&s)), state(&s)["send"].clone()), ("idle", json!(true)));
     }
 
     /// A window that closes during a Whisper dictation frees the microphone.

@@ -120,9 +120,9 @@ pub fn document_mime(name: &str) -> &'static str {
     }
 }
 
-/// `formatMentionToken`: `@path`, `@folder:path`, quoted when the path has a space.
+/// `formatMentionToken`: `@path`, `@folder:path`, quoted when the backend would cut the bare path.
 pub fn mention(rel: &str, folder: bool) -> String {
-    let body = if rel.chars().any(char::is_whitespace) { format!("\"{}\"", rel.replace('"', "")) } else { rel.to_owned() };
+    let body = crate::mention::quote_path(rel);
     if folder { format!("@folder:{body}") } else { format!("@{body}") }
 }
 
@@ -582,6 +582,7 @@ mod tests {
     fn mentions_quote_a_path_with_a_space() {
         assert_eq!(mention("src/a.rs", false), "@src/a.rs");
         assert_eq!(mention("my dir", true), "@folder:\"my dir\"");
+        assert_eq!(mention("app/(tabs)/index.tsx", false), "@\"app/(tabs)/index.tsx\"");
         assert_eq!(in_workspace(Path::new("/w/repo/src/a.rs"), "/w/repo/"), Some("src/a.rs".into()));
         assert_eq!(in_workspace(Path::new("/w/repo2/a.rs"), "/w/repo"), None);
         assert_eq!(in_workspace(Path::new("/w/repo"), "/w/repo"), None);

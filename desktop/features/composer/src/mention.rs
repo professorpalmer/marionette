@@ -287,6 +287,29 @@ impl Rows {
         i -= self.folders.len();
         self.symbols.get(i).map(|s| Pick::Symbol(s.name.clone()))
     }
+
+    /// The element key of row `i`.
+    fn key(&self, i: usize) -> String {
+        match self.pick(i, "") {
+            Some(Pick::File(f)) => format!("mention-file-{f}"),
+            Some(Pick::Folder(f)) => format!("mention-folder-{f}"),
+            Some(Pick::Symbol(_)) => {
+                let s = &self.symbols[i + self.symbols.len() - self.total()];
+                format!("mention-symbol-{}:{}:{}", s.path, s.line, s.name)
+            }
+            Some(Pick::Codebase(_)) | None => "mention-codebase".into(),
+        }
+    }
+}
+
+/// Scrolls the list to row `i`.
+fn show_row(tx: &mut Tx, r: &Rows, i: usize) {
+    tx.scroll_into_view_in("composer-mention-scroll", r.key(i));
+}
+
+/// A query that can name a symbol: some text with no space.
+fn names_symbol(query: &str) -> bool {
+    !query.is_empty() && !query.contains(char::is_whitespace)
 }
 
 fn symbols_path(query: &str) -> String {
@@ -300,7 +323,7 @@ pub fn rows<S: ShellHost>(s: &S, query: &str) -> Rows {
     let list = |k: &str| -> Vec<String> {
         listing.and_then(|v| v[k].as_array()).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
     };
-    let shown = shell.local(SYMBOL_SHOWN).and_then(Value::as_str).filter(|_| !query.trim().is_empty());
+    let shown = shell.local(SYMBOL_SHOWN).and_then(Value::as_str).filter(|_| names_symbol(query));
     let reply = shown.filter(|p| shell.get_error(p).is_none()).and_then(|p| shell.get(p));
     let symbols = reply
         .and_then(|v| v["symbols"].as_array())
@@ -359,21 +382,24 @@ fn apply<S: ComposerHost>(s: &mut S, at: usize, pick: &Pick, tx: &mut Tx) {
 /// The keys of an open mention list with rows: the arrows move, Enter inserts. With no row the
 /// keys go on.
 pub fn on_key<S: ComposerHost>(s: &mut S, query: &str, at: usize, key: &KeyEvent, tx: &mut Tx) -> bool {
-    let mut r = rows(s, query);
-    // Hits of an older text show until the new search starts. The keys do not take them.
-    if s.shell().local(SYMBOL_SHOWN).and_then(Value::as_str) != Some(symbols_path(query).as_str()) {
-        r.symbols.clear();
-    }
+    let r = rows(s, query);
     let n = r.total();
     if n == 0 {
         return false;
     }
     let i = selected(s, query, n);
+    let mut go = |s: &mut S, i: usize| {
+        select(s, query, i);
+        show_row(tx, &r, i);
+    };
     match key.key {
-        Key::Down => select(s, query, (i + 1) % n),
-        Key::Up => select(s, query, (i + n - 1) % n),
+        Key::Down => go(s, (i + 1) % n),
+        Key::Up => go(s, (i + n - 1) % n),
         Key::Enter => {
-            if !tx.key_repeat()
+            // Hits of an older text show until the new search starts. Enter does not take them.
+            let old = i >= n - r.symbols.len() && s.shell().local(SYMBOL_SHOWN).and_then(Value::as_str) != Some(symbols_path(query).as_str());
+            if !old
+                && !tx.key_repeat()
                 && let Some(p) = r.pick(i, query)
             {
                 apply(s, at, &p, tx);
@@ -396,7 +422,10 @@ pub fn hooks<S: ComposerHost>(s: &S, query: &str) -> Vec<El> {
             s.act(Action::Refresh(FILES.into()));
         }
     })];
-    if query.trim().is_empty() {
+    let q = query.to_owned();
+    // A new query selects the first row.
+    out.push(el().key(format!("mention-top-{query}")).size(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, tx: &mut Tx| show_row(tx, &rows(s, &q), 0)));
+    if !names_symbol(query) {
         return out;
     }
     let wait = shell.local(SYMBOL_WAIT);
@@ -536,20 +565,20 @@ pub fn view<S: ComposerHost>(s: &S, query: &str, at: usize) -> El {
     let mut i = 0;
     if r.codebase {
         list = list.child(header("mention-head-scope", "Scope", false, None));
-        list = list.child(item::<S>("mention-codebase".into(), &LIBRARY, "Codebase", Some("codebase"), sel == 0, 0, query, at, Pick::Codebase(codebase_filter(query))));
+        list = list.child(item::<S>(r.key(0), &LIBRARY, "Codebase", Some("codebase"), sel == 0, 0, query, at, Pick::Codebase(codebase_filter(query))));
         i += 1;
     }
     if !r.files.is_empty() {
         list = list.child(header("mention-head-files", "Files", r.codebase, None));
         for f in &r.files {
-            list = list.child(item::<S>(format!("mention-file-{f}"), &FILE_TEXT, f, None, sel == i, i, query, at, Pick::File(f.clone())));
+            list = list.child(item::<S>(r.key(i), &FILE_TEXT, f, None, sel == i, i, query, at, Pick::File(f.clone())));
             i += 1;
         }
     }
     if !r.folders.is_empty() {
         list = list.child(header("mention-head-folders", "Folders", true, None));
         for f in &r.folders {
-            list = list.child(item::<S>(format!("mention-folder-{f}"), &FOLDER, f, Some("folder"), sel == i, i, query, at, Pick::Folder(f.clone())));
+            list = list.child(item::<S>(r.key(i), &FOLDER, f, Some("folder"), sel == i, i, query, at, Pick::Folder(f.clone())));
             i += 1;
         }
     }
@@ -563,7 +592,7 @@ pub fn view<S: ComposerHost>(s: &S, query: &str, at: usize) -> El {
             let pick = Pick::Symbol(sym.name.clone());
             list = list.child(
                 col()
-                    .key(format!("mention-symbol-{}:{}:{}", sym.path, sym.line, sym.name))
+                    .key(r.key(i))
                     .role("option")
                     .label(sym.name.clone())
                     .w_full()
@@ -874,8 +903,47 @@ mod tests {
         s.shell.store_get(old.clone(), Ok(json!({"symbols": [{"name": "old_fn", "kind": "fn", "path": "a.rs", "line": 1}]})));
         s.act(Action::Local(SYMBOL_SHOWN.into(), json!(old)));
         let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
-        assert!(!on_key(&mut s, "new", 0, &enter, &mut Tx::default()));
+        // The row still shows, so Enter does not send the half-typed mention.
+        assert!(on_key(&mut s, "new", 0, &enter, &mut Tx::default()));
         assert_eq!(s.edit.text, "@new");
+        // A symbol name has no space: Enter sends the sentence after a picked name.
+        let sentence = "Makefile fix it";
+        s.act(Action::Local(SYMBOL_SHOWN.into(), json!(symbols_path(sentence))));
+        s.shell.store_get(symbols_path(sentence), Ok(json!({"symbols": [{"name": "fix_it"}]})));
+        assert!(!on_key(&mut s, sentence, 0, &enter, &mut Tx::default()));
+    }
+
+    #[test]
+    fn the_list_scrolls_to_the_selected_row() {
+        let mut s = crate::tests::fit_layout::Fake { edit: rune::TextEdit::new("@"), ..Default::default() };
+        let names = |lead: &str, n: usize| (0..n).map(|i| format!("{lead}{i}")).collect::<Vec<_>>();
+        s.shell.store_get(FILES.into(), Ok(json!({"files": names("xf", 10), "folders": names("xd", 8)})));
+        let root = |s: &crate::tests::fit_layout::Fake, _: &mut rune::Cx<crate::tests::fit_layout::Fake>| {
+            let keys = |s: &mut crate::tests::fit_layout::Fake, ev: &KeyEvent, tx: &mut Tx| on_key(s, "", 0, ev, tx);
+            let q = s.edit.text[1..].to_owned();
+            col()
+                .key("root")
+                .size(700.0, 700.0)
+                .justify_end()
+                .child(el().key("composer-card").w(400.0).h(20.0))
+                .children(hooks(s, &q))
+                .child(view(s, &q, 0).key_layer(keys))
+        };
+        let mut rt = rune::Runtime::new(s, root, (700.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.5);
+        rt.key(KeyEvent { key: Key::Up, mods: Default::default() });
+        for t in 2..8 {
+            rt.frame(t as f64 * 0.5);
+        }
+        let (list, _) = rt.presented("composer-mention-scroll").expect("list");
+        let shows = |row: [f32; 4]| row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.5;
+        assert!(shows(rt.presented("mention-folder-xd7").expect("last row").0));
+        // A new text selects the first row again.
+        rt.update(|s, _| s.edit = rune::TextEdit::new("@x"));
+        for t in 8..14 {
+            rt.frame(t as f64 * 0.5);
+        }
+        assert!(shows(rt.presented("mention-file-xf0").expect("first row").0));
     }
 
     #[test]

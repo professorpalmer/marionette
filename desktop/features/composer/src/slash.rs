@@ -821,9 +821,13 @@ pub fn on_key<S: ComposerHost>(s: &mut S, query: &str, key: &KeyEvent, tx: &mut 
         return false;
     }
     let i = selected(s, query, n);
+    let mut go = |s: &mut S, i: usize| {
+        select(s, query, i);
+        tx.scroll_into_view_in("composer-slash-scroll", format!("slash-{}", menu.items[i].cmd));
+    };
     match key.key {
-        Key::Down => select(s, query, (i + 1) % n),
-        Key::Up => select(s, query, (i + n - 1) % n),
+        Key::Down => go(s, (i + 1) % n),
+        Key::Up => go(s, (i + n - 1) % n),
         Key::Enter => {
             if !tx.key_repeat() {
                 insert(s, &menu.items[i].cmd, tx);
