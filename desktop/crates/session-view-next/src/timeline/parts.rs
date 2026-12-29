@@ -647,6 +647,30 @@ fn table_room_for(body: &str, col_w: f32) -> f32 {
     (need * 1.07).clamp(base, TABLE_MAX_W.max(base))
 }
 
+/// The room between a small table and the text on its side, in rem.
+const BESIDE_GAP: f32 = 1.5;
+
+/// The parts of a reply with text beside a small table, with the sizes of the fonts that draw it.
+fn beside_parts(body: &str, col_w: f32) -> Option<Vec<super::beside::Part>> {
+    let plain = |t: &str| t.replace(['`', '*'], "");
+    let (font, words) = (crate::style::table_font(), crate::style::mn_prose());
+    let pad = 2.0 * crate::style::table_pad_x();
+    let sizes = super::beside::Sizes {
+        column: col_w,
+        gap: crate::style::mn_rem(BESIDE_GAP),
+        block_gap: crate::style::mn_block_gap(),
+        line: words.line_px(),
+        table: &|rows| {
+            let of = |t: &str| rune::text::measure_with(&plain(t), &[], TextStyle { weight: 600.0, ..font }, None, rune::text::RichLayoutOptions::new()).0 + if t.contains('`') { pad } else { 0.0 };
+            let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+            let width = (0..columns).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|t| of(t)).fold(0.0, f32::max) + pad + 4.0).sum::<f32>();
+            (width.ceil(), rows.len() as f32 * (font.line_px() + 2.0 * crate::style::table_pad_y()))
+        },
+        text: &|t, w| rune::text::measure_with(plain(t).trim_end(), &[], words, Some(w.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere()).1,
+    };
+    super::beside::plan(body, &sizes)
+}
+
 pub fn markdown_view<S: TimelineHost>(p: &Pal, src: &str, fade: f32, streaming: bool) -> El {
     markdown_tinted::<S>(p, src, fade, streaming, p.text, crate::style::content_w())
 }
@@ -722,6 +746,38 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
             return (view, col_w, false);
         }
         let (style, bool_code_ov, row_max_w, wide) = reply_style(s, p, body, allow_bleed, scan);
+        if let Some(parts) = (allow_bleed && scan.is_none_or(|sc| sc.has(FLAG_PIPE))).then(|| beside_parts(body, col_w)).flatten() {
+            let last = parts.len() - 1;
+            // Only the text that still grows streams. The parts before it stay as they are.
+            let part = |range: std::ops::Range<usize>, style: rune_kit::MarkdownStyle, live: bool| {
+                let marks = crate::genui::hits_in(section_hits, &range);
+                let highlights = marks.iter().map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark(p, *i, *on))).collect();
+                let wrap = crate::style::CodeWrap::of(s, &format!("{row_key}-b-{}", range.start));
+                crate::style::markdown_styled_wrap::<S, _>(
+                    p, &body[range], if live { fade } else { 0.0 }, live && streaming, style, highlights,
+                    crate::copied::current(s), make_media(), &tips, prompt, links.clone(), wrap,
+                )
+            };
+            let mut all = col().key("beside").w_full().min_w(0.0).gap(crate::style::mn_rem(1.0));
+            for (i, piece) in parts.into_iter().enumerate() {
+                let live = i == last;
+                all = all.child(match piece {
+                    super::beside::Part::Text(range) => part(range, style.clone(), live),
+                    super::beside::Part::Side { table, width, text } => {
+                        let gap = crate::style::mn_rem(BESIDE_GAP);
+                        let side = (col_w - width - gap + crate::style::table_pad_x()).max(0.0);
+                        row().key(format!("beside-{}", table.start)).w_full().justify_center().child(
+                            row().key("beside-row").w(col_w).items_start().gap(gap)
+                                
+                                // As each other table, its words start where the words of the reply start.
+                                .child(col().key("beside-table").w(width).min_w(width).ml(-crate::style::table_pad_x()).child(part(table, markdown_style(p, p.text, width), false)))
+                                .child(col().key("beside-text").w(side).min_w(0.0).child(part(text, markdown_style(p, p.text, side), live))),
+                        )
+                    }
+                });
+            }
+            return (all, row_max_w, wide);
+        }
         let wrap = crate::style::CodeWrap::of(s, row_key)
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
         let el = crate::style::markdown_styled_wrap_scanned::<S, _>(

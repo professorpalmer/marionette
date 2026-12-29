@@ -733,6 +733,17 @@ pub fn wide_style(p: &Pal, color: Color, room: f32) -> MarkdownStyle {
         .prose_text_width(mn_prose_w())
 }
 
+pub(crate) fn table_font() -> TextStyle {
+    let size = mn_rem(0.67);
+    TextStyle::new(size, 400.0).lh(size * 1.5).tracking(size * 0.005).family(MN_SANS)
+}
+
+/// The space above and below the words of a table cell. React's row lines take 1 px and rune-kit's
+/// 0.5 px, so the padding takes the rest.
+pub(crate) fn table_pad_y() -> f32 {
+    mn_rem(0.25) + 0.25
+}
+
 /// The space beside the words of a table cell.
 pub(crate) fn table_pad_x() -> f32 {
     mn_rem(0.375)
@@ -747,8 +758,7 @@ pub(crate) fn table_pad_x() -> f32 {
 /// table is as wide as its words.
 fn mn_table(style: MarkdownStyle) -> MarkdownStyle {
     use opencode_ui::readability::{self, TableColumns, TableWidth};
-    let size = mn_rem(0.67);
-    let font = TextStyle::new(size, 400.0).lh(size * 1.5).tracking(size * 0.005).family(MN_SANS);
+    let font = table_font();
     let shrink = match readability::table_columns() {
         TableColumns::Proportional => rune_kit::TableShrink::Proportional,
         TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
@@ -768,9 +778,8 @@ fn mn_table(style: MarkdownStyle) -> MarkdownStyle {
         .table_header_text(mn_color("#9aa1ab"))
         .table_header_weight(600.0)
         .table_font(font)
-        // React's row lines take 1 px and rune-kit's 0.5 px, so the padding takes the rest.
-        .table_cell_padding(table_pad_x(), mn_rem(0.25) + 0.25)
-        .table_header_pad(table_pad_x(), mn_rem(0.25) + 0.25)
+        .table_cell_padding(table_pad_x(), table_pad_y())
+        .table_header_pad(table_pad_x(), table_pad_y())
         .table_shrink(shrink)
         // The words of a short table start where the words of the reply start.
         .table_hang_text(true)

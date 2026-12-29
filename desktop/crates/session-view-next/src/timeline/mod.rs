@@ -10,6 +10,7 @@ use crate::palette::Pal;
 use crate::style::UI;
 use crate::turns::{self, Block, Entry, Step};
 
+mod beside;
 pub mod attachments;
 mod delivery;
 mod dividers;
