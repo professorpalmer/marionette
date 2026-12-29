@@ -289,7 +289,7 @@ pub fn view<S: ShellHost>(s: &S, data: &Value, hero: bool) -> El {
         out = out.child(el().w_full().px(rem(0.75)).pb(rem(0.75)).child(forecast_hero(data, reference)));
     } else if !issue.is_empty() {
         out = out.child(el().w_full().px(rem(0.75)).pb(rem(0.75)).child(para(issue, snug(10.0), c.warn)));
-    } else if str_of(data, "scope") == "conversation" && !unavailable {
+    } else if str_of(data, "scope") == "conversation" && !unavailable && !receipt_hero_available(data) {
         let words = if jobs.is_empty() { "No owned jobs for this session." } else { "A full comparison is not available for this session yet." };
         out = out.child(el().w_full().px(rem(0.75)).pb(rem(0.75)).child(para(words, snug(10.0), c.muted)));
     }

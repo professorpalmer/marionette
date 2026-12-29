@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,13 +84,21 @@ pub(crate) fn run(is_guest: bool, src_prefix: &str) {
 
     if let Some(raw) = std::env::var_os("GHOSTTY_VT_LIB").filter(|s| !s.is_empty()) {
         let lib = resolve_lib_override(Path::new(&raw)).unwrap_or_else(|e| fail(&e));
+        // Marionette: a new library at the same path is linked again.
+        println!("cargo:rerun-if-changed={}", lib.display());
         emit_link(&lib, &target);
         return;
     }
 
-    let cache_root = default_cache_root();
+    let cache_root = absolute(default_cache_root());
     let archive_name = static_lib_filename(&target);
     if let Some(src_dir) = std::env::var_os("GHOSTTY_SOURCE_DIR").filter(|s| !s.is_empty()) {
+        // Marionette: an edit in the source tree builds the library again.
+        for entry in fs::read_dir(&src_dir).into_iter().flatten().flatten() {
+            if !is_build_output(&entry.file_name()) {
+                println!("cargo:rerun-if-changed={}", entry.path().display());
+            }
+        }
         let out_dir = cargo_out_dir();
         let dest = out_dir.join("override-build").join(archive_name);
         let _lock = CacheLock::acquire(&cache_root.join(".build.lock"))
@@ -116,6 +124,11 @@ pub(crate) fn run(is_guest: bool, src_prefix: &str) {
     .unwrap_or_else(|e| fail(&e));
 
     emit_link(&archive, &target);
+}
+
+/// Marionette: Zig and rustc run in other folders than this script, so they get no relative path.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn default_cache_root() -> PathBuf {
@@ -183,8 +196,8 @@ fn emit_link(archive: &Path, target: &str) {
     }
 }
 
-fn zig_system_dir() -> Option<OsString> {
-    std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").filter(|s| !s.is_empty())
+fn zig_system_dir() -> Option<PathBuf> {
+    std::env::var_os("GHOSTTY_ZIG_SYSTEM_DIR").filter(|s| !s.is_empty()).map(|s| absolute(s.into()))
 }
 
 fn ensure_global_cache(cache_root: &Path) -> Result<PathBuf, String> {
@@ -582,7 +595,11 @@ fn publish_atomic(built: &Path, dest: &Path) -> Result<(), String> {
 
 fn resolve_or_bootstrap_zig(cache_root: &Path, host: &str) -> Result<PathBuf, String> {
     if let Some(raw) = std::env::var_os("ZIG").filter(|s| !s.is_empty()) {
-        let path = PathBuf::from(raw);
+        let mut path = PathBuf::from(raw);
+        // A bare name is a command on `PATH`.
+        if path.components().count() > 1 {
+            path = absolute(path);
+        }
         let ver = zig_version_of(&path)?;
         if !ver.starts_with("0.17.") {
             return Err(format!(
@@ -712,6 +729,11 @@ fn stage_source_tree(source_dir: &Path, scratch: &Path, build_src: &Path, owned:
     copy_source_tree(source_dir, build_src)
 }
 
+/// The entries of a Ghostty checkout that are not source.
+fn is_build_output(name: &OsStr) -> bool {
+    matches!(name.to_str(), Some(".git" | ".zig-cache" | "zig-cache" | "zig-out" | "zig-pkg"))
+}
+
 fn copy_source_tree(from: &Path, to: &Path) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| {
         format!(
@@ -728,10 +750,7 @@ fn copy_source_tree(from: &Path, to: &Path) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("terminal build: dir entry error ({e})"))?;
         let name = entry.file_name();
-        if matches!(
-            name.to_str(),
-            Some(".git" | ".zig-cache" | "zig-cache" | "zig-out" | "zig-pkg")
-        ) {
+        if is_build_output(&name) {
             continue;
         }
         let src = entry.path();

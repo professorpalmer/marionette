@@ -80,7 +80,7 @@ impl VtCore {
         }
         let button = (input.button != MouseBtn::None).then_some(input.button);
         let cb_size = self.cb().size;
-        self.mouse.encode(
+        let bytes = self.mouse.encode(
             &self.term,
             MouseEncodeParams {
                 columns: cb_size.columns,
@@ -93,7 +93,10 @@ impl VtCore {
                 x_px: input.x_px,
                 y_px: input.y_px,
             },
-        )
+        );
+        // Marionette: the input goes to the backend as text. An old X10 report past column or row 95
+        // is no UTF-8, and a changed byte would name a different cell.
+        if std::str::from_utf8(&bytes).is_ok() { bytes } else { Vec::new() }
     }
 
     /// Encodes `text` for pasting into the PTY using `libghostty-vt` (applying bracketed-paste

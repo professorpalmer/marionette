@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use terminal::{StreamHandle, TerminalConfig, TerminalSession};
+use terminal::{MouseBtn, MouseInput, MouseKind, ScrollOp, StreamHandle, TerminalConfig, TerminalSession};
 
 /// Reads the handle until `done` holds for what it gave, or two seconds pass.
 fn collect(h: &StreamHandle, done: impl Fn(&[u8], &[(u16, u16)]) -> bool) -> (Vec<u8>, Vec<(u16, u16)>) {
@@ -69,6 +69,63 @@ fn a_paste_reaches_the_pty_once_as_xterm_sends_it() {
     assert_eq!(written, b"\x1b[200~x\x1b[201~");
 }
 
+/// Waits up to two seconds until the last row of the screen is `text`, and gives that row.
+fn last_row(session: &TerminalSession, text: &str) -> String {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snap = session.snapshot();
+        let row = snap.screen_rows.last().map(|r| r.cells.iter().map(|c| r.cell_string(c)).collect::<String>().trim_end().to_owned()).unwrap_or_default();
+        if row == text || Instant::now() > end {
+            return row;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_row_that_changed_below_the_view_shows_its_new_text() {
+    let waker: rune::Waker = Arc::new(|| {});
+    let (session, h) = TerminalSession::spawn_stream(TerminalConfig::default(), None, waker).expect("stream terminal");
+    h.feed("line\r\n".repeat(60) + "progress one");
+    assert_eq!(last_row(&session, "progress one"), "progress one");
+    session.scroll(ScrollOp::Delta(-5));
+    assert_eq!(last_row(&session, "line"), "line");
+    h.feed("\rprogress two");
+    // The worker draws a screen of the output before the scroll.
+    for _ in 0..20 {
+        session.snapshot();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.scroll(ScrollOp::Delta(5));
+    assert_eq!(last_row(&session, "progress two"), "progress two");
+}
+
+#[test]
+fn a_mouse_report_that_is_no_text_is_dropped() {
+    let waker: rune::Waker = Arc::new(|| {});
+    let (session, h) = TerminalSession::spawn_stream(TerminalConfig::default(), None, waker).expect("stream terminal");
+    session.resize(200, 30, 8, 16);
+    h.feed(b"\x1b[?1000h");
+    let press = |col: u16| MouseInput { x_px: f32::from(col) * 8.0 + 4.0, y_px: 8.0, kind: MouseKind::Press, button: MouseBtn::Left, shift: false, ctrl: false, alt: false, cmd: false };
+    // Column 151 is the byte 183, which is no UTF-8. The backend takes text only.
+    session.send_mouse(press(150));
+    session.send_mouse(press(0));
+    let (written, _) = collect(&h, |w, _| w.ends_with(b"!!"));
+    assert_eq!(written, b"\x1b[M !!");
+}
+
+#[test]
+fn a_resize_sends_the_size_report_that_the_program_asked_for() {
+    let waker: rune::Waker = Arc::new(|| {});
+    let (session, h) = TerminalSession::spawn_stream(TerminalConfig::default(), None, waker).expect("stream terminal");
+    h.feed(b"\x1b[?2048h");
+    session.resize(100, 30, 8, 16);
+    let report = b"\x1b[48;30;100;";
+    let has = |w: &[u8]| w.windows(report.len()).any(|x| x == report);
+    let (written, _) = collect(&h, |w, _| has(w));
+    assert!(has(&written), "{written:?}");
+}
+
 /// The app expands `surface_host!`: this host expands it here, so a change of the OpenCode
 /// trait fails this crate's build, not only the app's.
 #[allow(dead_code)]
@@ -80,13 +137,16 @@ mod host_macro {
         shell: Shell,
         term: crate::Terminal,
         field: rune::TextEdit,
+        acts: Vec<Action>,
     }
 
     impl ShellHost for Host {
         fn shell(&self) -> &Shell {
             &self.shell
         }
-        fn act(&mut self, _action: Action) {}
+        fn act(&mut self, action: Action) {
+            self.acts.push(action);
+        }
         fn field(&self, _key: &str) -> Option<&rune::TextEdit> {
             None
         }
@@ -108,6 +168,24 @@ mod host_macro {
     }
 
     crate::surface_host!(Host);
+
+    #[test]
+    fn a_size_that_comes_before_the_shell_reaches_it() {
+        use std::time::{Duration, Instant};
+        let mut h = Host::default();
+        assert!(crate::mount(&mut h, 0.0));
+        let session = &h.term.pane.workspaces.get(&h.term.ws).unwrap().tabs.first().unwrap().session;
+        session.resize(100, 30, 8, 16);
+        let end = Instant::now() + Duration::from_secs(2);
+        while session.snapshot().cols != 100 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        crate::send_input(&mut h, 0.1);
+        h.term.pty = Some("p".into());
+        crate::send_input(&mut h, 0.2);
+        let sizes: Vec<_> = h.acts.iter().filter_map(|a| if let Action::PostOnly { path, body } = a { (path == crate::RESIZE).then_some(body) } else { None }).collect();
+        assert_eq!(sizes, [&serde_json::json!({"id": "p", "cols": 100, "rows": 30})]);
+    }
 
     #[test]
     fn cmd_w_skips_the_terminal_and_other_keys_pass() {

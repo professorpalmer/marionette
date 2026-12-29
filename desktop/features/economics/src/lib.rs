@@ -118,13 +118,19 @@ fn same_repo(a: &str, b: &str) -> bool {
 
 /// Sets a select and asks for the report of the new selection.
 fn choose<S: ShellHost>(s: &mut S, which: &str, value: &str) {
+    let before = economics_path(scope(s), period(s));
     let (scope, period) = if which == "scope" { (value.to_owned(), period(s).to_owned()) } else { (scope(s).to_owned(), value.to_owned()) };
     s.act(Action::Local(if which == "scope" { SCOPE } else { PERIOD }.into(), json!(value)));
     // The app fetches a changed `wants` list at once, with `WANTS`. The first report is in
     // `WANTS`, so the list is empty for it.
     let path = economics_path(&scope, &period);
-    let wants = if path == FIRST_REPORT { json!([]) } else { json!([path]) };
+    let wants = if path == FIRST_REPORT { json!([]) } else { json!([&path]) };
     s.act(Action::Local(wants_key(TAB), wants));
+    // `setLoadFailed(false)`: a stored report of the old project is no failure of the new read.
+    let root = s.shell().get(WORKSPACE).and_then(|w| w.get("repo")).and_then(Value::as_str).unwrap_or("").to_owned();
+    if !root.is_empty() && path != before {
+        set_asked(s, &root, &path);
+    }
 }
 
 /// Opens or closes the option menu of a select.
@@ -418,10 +424,6 @@ fn manual_usage_retry<S: ShellHost>(s: &mut S) {
     s.act(Action::Refresh(USAGE.into()));
 }
 
-/// `{seq, session}`: the reply count of the session report and the session that was active
-/// when that reply came.
-const SESSION_SEEN: &str = "economics.session_seen";
-
 /// `{root, path, seq}`: the project of the panel when it changed, or the Retry press, with the
 /// reply count of `path` at that time.
 const ASKED: &str = "economics.asked";
@@ -442,15 +444,10 @@ fn set_asked<S: ShellHost>(s: &mut S, root: &str, path: &str) {
     s.act(Action::Local(ASKED.into(), json!({"root": root, "path": path, "seq": seq})));
 }
 
-/// `sessionStale`: the shown session report came while another session was active. A new good
-/// reply (`seq` past the stored one, no error) is not stale: the view stores its session at
-/// once. A failed read counts in `seq` too, so it keeps the stored session.
-fn session_stale(stored: Option<&Value>, seq: u64, failed: bool, active: &str) -> bool {
-    let Some(v) = stored else { return false };
-    if v.get("seq").and_then(Value::as_u64) != Some(seq) && !failed {
-        return false;
-    }
-    v.get("session").and_then(Value::as_str) != Some(active)
+/// `sessionStale`: the report is of another session than the active one. Only a session report
+/// names a session.
+fn session_stale(report: &Value, active: &str) -> bool {
+    report.get("session_id").and_then(Value::as_str).is_some_and(|id| id != active)
 }
 
 /// The panel body. It fills the card below the card header.
@@ -473,12 +470,8 @@ pub fn view<S: ShellHost>(s: &S) -> El {
     let asked = s.shell().local(ASKED);
     let load_failed = load_failed(asked, root, &path, s.shell().get_seq(&path), s.shell().get_error(&path).is_some() || (report.is_some() && !matches));
     let session_all = scope_v == "conversation" && period_v == "all";
-    // `reportCurrent`: a session report is current only for the session it came in.
-    let active = s.shell().active.clone().unwrap_or_default();
-    let seq = s.shell().get_seq(&path);
-    let stored = s.shell().local(SESSION_SEEN);
-    let failed = s.shell().get_error(&path).is_some();
-    let stale = scope_v == "conversation" && report.is_some() && session_stale(stored, seq, failed, &active);
+    // `reportCurrent`: a session report is current only for its own session.
+    let stale = report.is_some_and(|r| session_stale(r, s.shell().active.as_deref().unwrap_or_default()));
     let current = matches && !stale;
 
     let selects = row()
@@ -492,13 +485,6 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         .child(select(s, "period", "Economics period", PERIODS, period_v).w(PERIOD_W));
 
     let mut body = col().key("economics-body").w_full();
-    if scope_v == "conversation" && report.is_some() && !failed && stored.and_then(|v| v.get("seq")).and_then(Value::as_u64) != Some(seq) {
-        let mark = format!("economics-session-seen:{path}:{seq}");
-        body = body.child(el().key(mark).size(0.0, 0.0).on_mount(move |s: &mut S, _tx: &mut Tx| {
-            let active = s.shell().active.clone().unwrap_or_default();
-            s.act(Action::Local(SESSION_SEEN.into(), json!({"seq": seq, "session": active})));
-        }));
-    }
     if !root.is_empty() && asked.and_then(|a| a.get("root")).and_then(Value::as_str) != Some(root) {
         // The first project of the panel has no older reply, so each of its replies counts.
         let (root, path, first) = (root.to_owned(), path.clone(), asked.is_none());
@@ -656,13 +642,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_report_is_stale_after_a_switch_until_a_new_reply() {
-        let seen = json!({"seq": 4, "session": "s1"});
-        assert!(!session_stale(Some(&seen), 4, false, "s1"));
-        assert!(session_stale(Some(&seen), 4, false, "s2"));
-        assert!(!session_stale(Some(&seen), 5, false, "s2"), "a new reply belongs to the active session");
-        assert!(session_stale(Some(&seen), 5, true, "s2"), "a failed read does not");
-        assert!(!session_stale(None, 4, false, "s2"));
+    fn a_session_report_is_current_only_for_its_session() {
+        let report = json!({"scope": "conversation", "session_id": "s1"});
+        assert!(!session_stale(&report, "s1"));
+        assert!(session_stale(&report, "s2"));
+        assert!(!session_stale(&json!({"scope": "repo", "session_id": null}), "s2"));
     }
 
     #[test]

@@ -396,6 +396,10 @@ const STATE_KEYS: [&str; 7] = [TABS, ACTIVE, NEXT, DRAFT, EDITING, FOCUS, MENU_F
 /// React unmounts `BrowserPane` when the card closes (`RightPane.tsx`): each `<webview>` ends and
 /// the next mount starts with one tab. This closes each engine tab and clears the card state.
 fn teardown<S: BrowserHost>(s: &mut S) -> bool {
+    // Hidden panels keep their cards, and React keeps the pane mounted.
+    if s.shell().board.columns.iter().flatten().any(|t| t == TAB) {
+        return false;
+    }
     // `Action::Local(key, Null)` stores `Null`: a cleared card has `Null` here.
     if s.shell().local(TABS).is_none_or(Value::is_null) {
         return false;
@@ -899,11 +903,11 @@ mod tests {
 
     /// A host with no engine that applies `Local` and records the other actions.
     #[derive(Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         shell: Shell,
         web: Web,
         field: TextEdit,
-        acts: Vec<Action>,
+        pub(crate) acts: Vec<Action>,
     }
 
     impl ShellHost for Fake {
@@ -962,6 +966,12 @@ mod tests {
     #[test]
     fn a_closed_card_clears_its_tabs_once() {
         let mut s = two_tabs();
+        // A hidden board keeps the card and its tabs.
+        s.shell.board.columns = vec![vec![TAB.into()]];
+        s.shell.board.open = false;
+        assert!(!teardown(&mut s));
+        assert_eq!(tabs(&s).len(), 2);
+        s.shell.board.columns.clear();
         assert!(teardown(&mut s));
         assert_eq!(tabs(&s), vec![Tab::new(0, DEFAULT_URL)]);
         assert!(STATE_KEYS.iter().all(|k| s.shell.local.get(*k).is_none_or(Value::is_null)));

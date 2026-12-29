@@ -160,6 +160,14 @@ impl VtCore {
         let mut rows = frame.rows_iter();
         let mut row_idx = 0usize;
         let mut lru_dirty = false;
+        // Marionette: output can change a row that is not in the view, and only a row in the view
+        // has a dirty mark, so no cached row is valid after output.
+        if !scroll_only && !self.row_cache.is_empty() {
+            self.row_cache.clear();
+            self.row_lru.clear();
+            self.row_cache_bytes = 0;
+            self.cache_bytes_dirty = true;
+        }
         while let Some(mut row) = rows.next_row() {
             let (id, row_dirty) = row.id_and_dirty();
             let prev_hit = find_prev_viewport_row(&self.last_viewport_rows, row_idx, id, &mut scroll_delta);
@@ -321,7 +329,7 @@ impl VtCore {
         };
         // Only promote displaced `last_viewport_rows` on pure scroll frames (`scroll_only`): when VT
         // output mutated the screen in the same batch (`!scroll_only`), a displaced row may have been
-        // modified before scrolling off-screen, so skip promotion and drop any older cached copy.
+        // modified before scrolling off-screen, so skip promotion.
         if scroll_only && !self.has_selection {
             for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
                 if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
@@ -330,16 +338,6 @@ impl VtCore {
                     let id = prev.id;
                     cache_row(&mut self.row_cache, &mut self.row_lru, &mut self.row_cache_bytes, id, prev, cache_cap);
                     self.cache_bytes_dirty = true;
-                }
-            }
-        } else if !scroll_only && !self.row_cache.is_empty() {
-            for (prev_idx, prev) in self.last_viewport_rows.drain(..).enumerate() {
-                if !row_still_visible(&screen_rows, prev_idx, prev.id, scroll_delta)
-                    && let Some(removed) = self.row_cache.remove(&prev.id)
-                {
-                    self.row_cache_bytes =
-                        self.row_cache_bytes.saturating_sub(removed.estimated_bytes());
-                    lru_dirty = true;
                 }
             }
         }

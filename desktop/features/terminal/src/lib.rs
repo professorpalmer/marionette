@@ -693,14 +693,14 @@ fn frame<S: TerminalHost>(s: &mut S, raw: &Value, now: f64) {
 /// Sends the grid sizes that Ghostty fitted and the keys that it encoded.
 fn send_input<S: TerminalHost>(s: &mut S, now: f64) {
     let Some(h) = s.term().handle.clone() else { return };
-    let resizes = h.take_resizes();
     collect_keys(s);
     let Some(id) = s.term().pty.clone() else {
         // `term.onData`: keys typed before the PTY exists go nowhere, as in React.
         s.term_mut().outbox.reset();
         return;
     };
-    if let Some(&(cols, rows)) = resizes.last() {
+    // A size from before the PTY waits in the handle until the PTY is there.
+    if let Some(&(cols, rows)) = h.take_resizes().last() {
         let (cols, rows) = policy::safe_dims(f32::from(cols), f32::from(rows));
         s.act(Action::PostOnly { path: RESIZE.into(), body: json!({"id": id, "cols": cols, "rows": rows}) });
     }

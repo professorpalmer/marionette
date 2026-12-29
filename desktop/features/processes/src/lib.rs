@@ -90,7 +90,8 @@ impl Process {
         Some(Self {
             job_id: v.get("job_id")?.as_str()?.to_owned(),
             action_id: s("action_id"),
-            command: s("command"),
+            // The list has a cut preview only. The output reply also has the whole command.
+            command: v.get("full_command").and_then(Value::as_str).map_or_else(|| s("command"), str::to_owned),
             note: s("note"),
             cwd: s("cwd"),
             background: s("mode") == "background",
@@ -193,14 +194,11 @@ fn strip_ansi(s: &str) -> String {
             }
             Some(']') => {
                 it.next();
-                while let Some(n) = it.next() {
-                    if n == '\x07' {
-                        break;
-                    }
-                    if n == '\x1b' && it.peek() == Some(&'\\') {
-                        it.next();
-                        break;
-                    }
+                // With no end mark only the two start bytes go: the text after them is output.
+                let mut end = it.clone();
+                let mark = end.find(|n| matches!(n, '\x07' | '\x1b'));
+                if mark == Some('\x07') || (mark.is_some() && end.next() == Some('\\')) {
+                    it = end;
                 }
             }
             Some(n) if ('@'..='Z').contains(&n) || ('\\'..='_').contains(&n) => {
@@ -656,6 +654,12 @@ mod tests {
     }
 
     #[test]
+    fn the_detail_shows_the_whole_command() {
+        let reply = json!({"job_id": "j1", "command": "make a...", "full_command": "make a\nmake b", "text": ""});
+        assert_eq!(output_reply(Some(&reply), None).unwrap().unwrap().0.command, "make a\nmake b");
+    }
+
+    #[test]
     fn a_refusal_shows_only_on_its_command() {
         let acted = json!("j1");
         assert!(acted_on(Some(&acted), Some("j1")));
@@ -701,5 +705,7 @@ mod tests {
         assert_eq!(plain_output("10%\r50%\r100%\ndone"), "100%\ndone");
         assert_eq!(plain_output("a\r\x1b]0;title\x07b"), "b");
         assert_eq!(plain_output("x\ry\r"), "y");
+        // A title that never ends hides no text.
+        assert_eq!(plain_output("a\x1b]b\nc\x1b[0md"), "ab\ncd");
     }
 }

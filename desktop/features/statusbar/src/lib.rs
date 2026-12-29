@@ -367,8 +367,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         .gap(strip_gap())
         .center_y()
         .clip_x()
-        // The rail shows by default. The panel toggle follows the board.
-        .child(toggle::<S>("toggle-rail", "Toggle sessions panel (Ctrl/Cmd+B)", &PANEL_LEFT, local_flag(s, "statusbar.rail", true)))
+        .child(toggle::<S>("toggle-rail", "Toggle sessions panel (Ctrl/Cmd+B)", &PANEL_LEFT, s.shell().board.left_open))
         .child(toggle::<S>("toggle-panel", "Toggle floating panels (Ctrl/Cmd+J)", &PANEL_RIGHT, s.shell().board.open))
         .child(divider("divider-1", colors().edge))
         .child(dot(s));
@@ -526,6 +525,8 @@ fn usage_retry_watch<S: ShellHost>(s: &S, r: &UsageRetry) -> Option<El> {
     let watch = |name: &str| el().key(format!("usage-{name}-{session}-{seq}")).size(0.0, 0.0);
     match retry_step(r, s.shell().now) {
         RetryStep::None => None,
+        // After a chat switch the stored reply can be none, or of the chat before.
+        RetryStep::Settle if !s.shell().get(USAGE).is_some_and(|v| usage_is_for(v, Some(session.as_str()))) => None,
         RetryStep::Settle => Some(watch("settle").on_mount(move |s: &mut S, _tx: &mut Tx| {
             s.act(Action::Local(USAGE_RETRY.into(), json!({"session": session, "attempts": STARTUP_RETRIES})));
         })),
@@ -792,11 +793,6 @@ fn goal_chip<S: ShellHost>(s: &S, goal: &Goal) -> El {
         chip = chip.child(control("goal-complete", "Complete session GOAL", &CHECK, c.good, "complete"));
     }
     chip.child(control("goal-clear", "Clear session GOAL", &X, c.risk, "clear"))
-}
-
-/// A bool in `shell.local`, or `default`.
-fn local_flag<S: ShellHost>(s: &S, key: &str, default: bool) -> bool {
-    s.shell().local(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
 /// A panel toggle: `txt` icon while its panel shows, `muted` while it is shut. A hover gives a
@@ -1462,6 +1458,17 @@ mod tests {
         let r = usage_retry_state(&h.0);
         assert_eq!((r.phase, r.attempts), (UsagePhase::Loading, 0));
         assert_eq!(retry_step(&r, 1e9), RetryStep::None, "the retry waits for its reply");
+    }
+
+    #[test]
+    fn a_reply_of_another_chat_spends_no_retries() {
+        let mut h = Host(marionette_ui::Shell::default(), Vec::new());
+        h.0.get.insert(USAGE.into(), json!({"session": {"tokens_used": 1}, "session_total": {"session_id": "s1"}}));
+        h.0.get_seq.insert(USAGE.into(), 1);
+        h.0.active = Some("s1".into());
+        assert!(usage_retry_watch(&h, &usage_retry_state(&h.0)).is_some());
+        h.0.active = Some("s2".into());
+        assert!(usage_retry_watch(&h, &usage_retry_state(&h.0)).is_none());
     }
 
     #[test]

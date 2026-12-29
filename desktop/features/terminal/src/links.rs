@@ -31,6 +31,11 @@ impl ScreenRow {
         out
     }
 
+    /// The text for a joined line: a row that wraps is full, so its last spaces are text.
+    fn part(&self) -> Vec<char> {
+        if self.wraps { self.cells.iter().flat_map(|c| c.chars()).collect() } else { self.text() }
+    }
+
     /// The index in `text` of the char at column `col`.
     fn index(&self, col: usize) -> Option<usize> {
         let first = self.cells.get(..=col)?.iter().rposition(|c| !c.is_empty())?;
@@ -57,13 +62,13 @@ pub fn link_at(rows: &[ScreenRow], row: usize, col: usize) -> Option<Link> {
 /// `_getWindowedLineStrings`: the text of `rows[row]` with its wrapped neighbours, and the length
 /// of the text before that row. Each side ends after a row with a space in it.
 fn joined(rows: &[ScreenRow], row: usize) -> (Vec<char>, usize) {
-    let mut line = rows[row].text();
+    let mut line = rows[row].part();
     let mut before = 0;
     let mut top = row;
     if line.first() != Some(&' ') {
         while top > 0 && rows[top - 1].wraps && before < WINDOW {
             top -= 1;
-            let mut text = rows[top].text();
+            let mut text = rows[top].part();
             let end = text.contains(&' ');
             before += text.len();
             text.append(&mut line);
@@ -77,7 +82,7 @@ fn joined(rows: &[ScreenRow], row: usize) -> (Vec<char>, usize) {
     let mut last = row;
     while rows[last].wraps && last + 1 < rows.len() && after < WINDOW {
         last += 1;
-        let mut text = rows[last].text();
+        let mut text = rows[last].part();
         let end = text.contains(&' ');
         after += text.len();
         line.append(&mut text);
@@ -157,6 +162,10 @@ mod tests {
         assert_eq!(link_at(&rows, 2, 9), url);
         assert_eq!(link_at(&rows, 2, 11), None);
         assert_eq!(link_at(&rows, 0, 1), None);
+        // A space in the last column ends the URL.
+        let rows = [row("https://a.example/b ", true), row("and more", false)];
+        assert_eq!(link_at(&rows, 0, 3), Some(Link::Url("https://a.example/b".into())));
+        assert_eq!(link_at(&rows, 1, 0), None);
         // The program ended the first line itself: two lines, no join.
         let rows = [row("https://a.example/b", false), row("c/d", false)];
         assert_eq!(link_at(&rows, 0, 3), Some(Link::Url("https://a.example/b".into())));

@@ -621,6 +621,7 @@ def test_real_pm_builder_drives_fresh_scope_headline_and_row(tmp_path, monkeypat
     assert first_code == 200
     assert isinstance(first_payload, dict)
     assert first_payload["counterfactual_status"] == "incomplete"
+    assert first_payload["session_id"] == "sess-1"
 
     store.save_artifact(Artifact(
         job_id=created.id,

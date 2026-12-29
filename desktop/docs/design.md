@@ -118,7 +118,7 @@ path, so a state fixture `POST /bridge/desktop/<call>` gives one reply to both s
 
 | Name | Route |
 | --- | --- |
-| `toggle-rail` | `BoardOp::ToggleRail`, and `statusbar.rail` gets the new value |
+| `toggle-rail` | `BoardOp::ToggleRail` |
 | `toggle-panel` | `BoardOp::Toggle` |
 | `search` | `modal::open(PALETTE)` when the palette is built, else the notice "not built yet" |
 | `plugins` | `settings::focus_page("plugins")` |

@@ -171,6 +171,7 @@ pub(crate) fn menu<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
             .role("menuitem")
             .label(label.clone())
             .focusable(true)
+            .press_on_return()
             .cursor(rune::Cursor::Pointer)
             .w_full()
             .px(rem(0.75))
@@ -208,7 +209,7 @@ pub(crate) fn menu<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
 
 /// The dialog button: OK in the accent (`bg-accent/20 border-accent text-accent`), Cancel with
 /// the edge. A button waits until the dialog takes a press (`InputGuard`).
-fn button<S: BrowserHost>(key: &'static str, label: &'static str, primary: bool, armed: bool, f: impl Fn(&mut S) + 'static) -> El {
+fn button<S: BrowserHost>(key: &'static str, label: &'static str, primary: bool, armed: bool, f: impl Fn(&mut S) + Copy + 'static) -> El {
     let c = colors();
     let (ink, edge, fill, hover) = if primary {
         (c.accent, c.accent, c.accent.alpha(0.2), c.accent.alpha(0.3))
@@ -230,17 +231,61 @@ fn button<S: BrowserHost>(key: &'static str, label: &'static str, primary: bool,
     if !armed {
         return b.disabled(true).opacity(0.4);
     }
-    b.focusable(true).cursor(rune::Cursor::Pointer).hover_fill(hover).hover_motion(fade(), fade()).on_press(move |s: &mut S, tx: &mut Tx| {
-        f(s);
-        tx.instant();
-    })
+    b.focusable(true)
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(hover)
+        .hover_motion(fade(), fade())
+        // Not `press_on_return`: the card takes Return as OK ([`on_key`]) before that acts.
+        .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
+            let press = ev.key == Key::Enter && !tx.key_repeat();
+            if press {
+                f(s);
+                tx.instant();
+            }
+            press
+        })
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            f(s);
+            tx.instant();
+        })
+}
+
+/// The card of a dialog or a permission request. It stays in the page box: a long text scrolls,
+/// and the buttons always show.
+fn card<S: BrowserHost>(key: &str, origin: &str, message: String, buttons: El) -> El {
+    let c = colors();
+    let gap = 2.0 * rem(0.5);
+    let (w, h) = rune::memo::window_layout_with("browser-body", move |r| (r[2] - gap, r[3] - gap)).unwrap_or((DIALOG_W, f32::INFINITY));
+    let words = col()
+        .key(format!("{key}-words"))
+        .w_full()
+        .min_h(0.0)
+        .shrink()
+        .gap(rem(0.75))
+        .scroll(rune::ScrollSpec::default())
+        .children((!origin.is_empty()).then(|| text(origin.to_owned()).key(format!("{key}-origin")).font(ui(500.0)).color(c.txt).wrap_anywhere().w_full()))
+        .children((!message.is_empty()).then(|| text(message).key(format!("{key}-text")).font(ui(400.0)).color(c.muted).wrap_anywhere().w_full()));
+    col()
+        .key(key.to_owned())
+        .role("alertdialog")
+        .label(origin.to_owned())
+        .w(DIALOG_W.min(w.max(0.0)))
+        .max_h(h.max(0.0))
+        .gap(rem(0.75))
+        .padding(rem(1.0))
+        .radius(rem(0.5))
+        .fill(c.panel)
+        .border(1.0, c.edge)
+        .border_layout()
+        .on_press(|_s: &mut S, _tx: &mut Tx| {})
+        .child(words)
+        .child(buttons.shrink_by(0.0))
 }
 
 /// The open `alert` or `confirm` of engine tab `tab`: a dim layer over the page that takes every
 /// press, and a card with the page origin, the message, and OK (and Cancel for `confirm`).
 pub(crate) fn dialog<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
     let (d, armed) = s.web().dialog(tab)?;
-    let c = colors();
     let id = d.id;
     let confirm = d.kind == DialogKind::Confirm;
     let mut buttons = row().key("browser-dialog-buttons").w_full().justify_end().gap(rem(0.5));
@@ -252,22 +297,6 @@ pub(crate) fn dialog<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
     buttons = buttons.child(button::<S>("browser-dialog-ok", "OK", true, armed, move |s| {
         s.web_mut().answer_dialog(tab, id, true);
     }));
-    let card = col()
-        .key("browser-dialog")
-        .role("alertdialog")
-        .label(d.origin.clone())
-        .w(DIALOG_W)
-        .max_w(DIALOG_W)
-        .gap(rem(0.75))
-        .padding(rem(1.0))
-        .radius(rem(0.5))
-        .fill(c.panel)
-        .border(1.0, c.edge)
-        .border_layout()
-        .on_press(|_s: &mut S, _tx: &mut Tx| {})
-        .children((!d.origin.is_empty()).then(|| text(d.origin.clone()).key("browser-dialog-origin").font(ui(500.0)).color(c.txt).wrap()))
-        .children((!d.message.is_empty()).then(|| text(d.message.clone()).key("browser-dialog-message").font(ui(400.0)).color(c.muted).wrap()))
-        .child(buttons);
     Some(
         col()
             .key("browser-dialog-layer")
@@ -275,7 +304,7 @@ pub(crate) fn dialog<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
             .center()
             .fill(rune::Color::BLACK.alpha(0.4))
             .on_press(|_s: &mut S, _tx: &mut Tx| {})
-            .child(card),
+            .child(card::<S>("browser-dialog", &d.origin, d.message.clone(), buttons)),
     )
 }
 
@@ -298,7 +327,6 @@ fn permission_text(kinds: &[PermissionKind]) -> String {
 /// page origin, the request, and Block and Allow. The page stays usable around it.
 pub(crate) fn permission<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
     let (p, armed) = s.web().permission(tab)?;
-    let c = colors();
     let id = p.id;
     let buttons = row()
         .key("browser-permission-buttons")
@@ -311,24 +339,7 @@ pub(crate) fn permission<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
         .child(button::<S>("browser-permission-allow", "Allow", true, armed, move |s| {
             s.web_mut().answer_permission(tab, id, true);
         }));
-    Some(
-        col()
-            .key("browser-permission")
-            .role("alertdialog")
-            .label(p.origin.clone())
-            .absolute(rem(0.5), rem(0.5))
-            .w(DIALOG_W)
-            .gap(rem(0.75))
-            .padding(rem(1.0))
-            .radius(rem(0.5))
-            .fill(c.panel)
-            .border(1.0, c.edge)
-            .border_layout()
-            .on_press(|_s: &mut S, _tx: &mut Tx| {})
-            .child(text(p.origin.clone()).key("browser-permission-origin").font(ui(500.0)).color(c.txt).wrap())
-            .child(text(permission_text(&p.kinds)).key("browser-permission-text").font(ui(400.0)).color(c.muted).wrap())
-            .child(buttons),
-    )
+    Some(card::<S>("browser-permission", &p.origin, permission_text(&p.kinds), buttons).absolute(rem(0.5), rem(0.5)))
 }
 
 /// Escape and Enter in the card while a menu or a dialog of the shown engine tab is open:
@@ -349,6 +360,10 @@ pub(crate) fn on_key<S: BrowserHost>(s: &mut S, tab: u64, ev: &KeyEvent, tx: &mu
         return false;
     }
     let Some((d, _)) = s.web().dialog(tab) else { return false };
+    // A key that the user still holds from the page is no answer.
+    if tx.key_repeat() {
+        return true;
+    }
     let (id, accept) = (d.id, enter || d.kind == DialogKind::Alert);
     s.web_mut().answer_dialog(tab, id, accept);
     true
@@ -357,6 +372,40 @@ pub(crate) fn on_key<S: BrowserHost>(s: &mut S, tab: u64, ev: &KeyEvent, tx: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Fake;
+    use marionette_ui::ShellHost;
+
+    fn prompt_view(_: &Fake, _: &mut rune::Cx<Fake>) -> El {
+        let cancel = button::<Fake>("cancel", "Cancel", false, true, |s| s.act(Action::Notice("cancel".into())));
+        let buttons = row().key("buttons").w_full().justify_end().gap(rem(0.5)).child(cancel);
+        let body = el()
+            .key("browser-body")
+            .size(200.0, 160.0)
+            .on_key(|s: &mut Fake, _: &KeyEvent, _: &mut Tx| {
+                s.act(Action::Notice("ok".into()));
+                true
+            })
+            .child(card::<Fake>("card", "https://a.example", "word ".repeat(300), buttons));
+        el().key("root").w_full().h_full().child(body)
+    }
+
+    #[test]
+    fn return_presses_the_focused_button_of_a_card_that_fits_a_small_page() {
+        let mut rt = rune::Runtime::new(Fake::default(), prompt_view, (400.0, 300.0), rune::Env::new(true, 1.0));
+        rt.frame(0.1);
+        rt.update(|_, tx| tx.focus("cancel", true));
+        rt.frame(0.2);
+        rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        for i in 0..30 {
+            rt.frame(0.3 + f64::from(i) / 60.0);
+        }
+        assert!(matches!(rt.state.acts.as_slice(), [Action::Notice(n)] if n == "cancel"), "{:?}", rt.state.acts);
+        let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect("element").rect;
+        for key in ["card", "cancel"] {
+            let [x, y, w, h] = rect(key);
+            assert!(w > 0.0 && h > 0.0 && x + w <= 200.0 && y + h <= 160.0, "{key}: {:?}", [x, y, w, h]);
+        }
+    }
 
     fn menu(json: serde_json::Value) -> PageContextMenu {
         serde_json::from_value(json).expect("menu")

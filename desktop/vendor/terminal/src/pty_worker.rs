@@ -205,6 +205,8 @@ pub(crate) fn run_stream_worker(
                         }
                     }
                     screen.core.resize(cols, rows, cell_w_px, cell_h_px);
+                    // Marionette: the size report (mode 2048) that the resize makes.
+                    sink.extend_from_slice(&screen.core.take_pty_writes());
                     // The terminal keeps each side at 1 or more (`VtCore::resize`).
                     resized = Some((cols.max(1), rows.max(1)));
                     dirty.mark_immediate();

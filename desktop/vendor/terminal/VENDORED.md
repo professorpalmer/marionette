@@ -26,6 +26,14 @@ The change is in `src/pty.rs` (`StreamHandle`, `spawn_stream`) and `src/pty_work
 (`run_stream_worker`). The two queues use the crate's own `Lock` (upstream dropped `parking_lot`).
 Each changed place has a comment that starts with "Marionette".
 
+These changes correct faults of upstream:
+
+- `src/pty_worker.rs`: a resize also sends the size report that the program asked for (mode 2048).
+- `src/input.rs` (`encode_mouse`): a mouse report that is not UTF-8 is dropped.
+- `src/render_extract.rs` (`snapshot`): output empties the row cache. A row below the view had its old text.
+- `build.rs`: relative folders in the environment become full paths. A changed library or source
+  tree of an override starts the build script again.
+
 ## Update
 
 1. Copy `packages/desktop/crates/terminal` of the new rev over this folder. Keep `Cargo.toml` and this file.

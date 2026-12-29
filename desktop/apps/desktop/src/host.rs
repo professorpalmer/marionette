@@ -571,6 +571,11 @@ impl Host {
     fn show_new_chat(&mut self) {
         let Some(from) = self.shell.active.clone().filter(|_| self.sync_backend().is_none()) else { return };
         self.shell.active = None;
+        #[cfg(feature = "statusbar")]
+        {
+            self.forget_usage();
+            self.usage_for = None;
+        }
         self.sync_drafts();
         let focused = self.edit.focused;
         self.edit = TextEdit::new("");
@@ -1928,12 +1933,8 @@ impl Host {
             return;
         }
         match name {
-            // `setLeftOpen((v) => !v)`. The status bar draws its toggle from `statusbar.rail`.
-            "toggle-rail" => {
-                self.act(Action::Board(marionette_ui::BoardOp::ToggleRail));
-                let open = self.shell.board.left_open;
-                self.act(Action::Local("statusbar.rail".into(), json!(open)));
-            }
+            // `setLeftOpen((v) => !v)`.
+            "toggle-rail" => self.act(Action::Board(marionette_ui::BoardOp::ToggleRail)),
             // `toggleRight`.
             "toggle-panel" => self.act(Action::Board(marionette_ui::BoardOp::Toggle)),
             // The rail Search row: the palette (`openCommandPalette`).
@@ -2510,9 +2511,9 @@ impl Host {
         if switched {
             self.usage_for = self.shell.active.clone();
             self.usage_tries = 0;
+            self.forget_usage();
             if let Some(known) = self.shell.active.as_ref().and_then(|id| self.usages.get(id)) {
                 self.shell.get.insert(USAGE.into(), known.clone());
-                self.shell.get_errors.remove(USAGE);
             }
         }
         if self.usage_tries < 8 && !self.usage_is_current() {
@@ -2531,10 +2532,17 @@ impl Host {
         self.usage_at + every
     }
 
+    /// The numbers of the chat before never show in the next one, also when its read fails.
+    #[cfg(feature = "statusbar")]
+    fn forget_usage(&mut self) {
+        self.shell.get.remove(USAGE);
+        self.shell.get_errors.remove(USAGE);
+    }
+
     /// The last reply names the open chat, or no chat at all.
     #[cfg(feature = "statusbar")]
     fn usage_is_current(&self) -> bool {
-        usage_owner(self.shell.get(USAGE)).is_none_or(|id| Some(id) == self.shell.active.as_deref())
+        self.shell.get(USAGE).is_some_and(|v| usage_owner(Some(v)).is_none_or(|id| Some(id) == self.shell.active.as_deref()))
     }
 
     /// A reply of `GET /api/usage`. `None` when it must not show: it is of another chat, or it is
@@ -3088,6 +3096,7 @@ mod usage_tests {
         h.shell.store_get(USAGE.into(), a);
         h.shell.active = Some("b".into());
         h.step_usage(101.0);
+        assert_eq!(h.shell.get(USAGE), None, "nothing is known of the new chat");
         h.shell.active = Some("a".into());
         h.take_usage(Ok(reply("b", 9)));
         h.shell.get.insert(USAGE.into(), json!(null));
