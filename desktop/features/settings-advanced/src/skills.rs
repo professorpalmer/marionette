@@ -2,7 +2,7 @@
 
 use crate::kit::{self, ARCHIVE, CHECK, Field, PLUS, SPARKLES, X, clear, field, field_text, local, post, set, set_field, settle, slot};
 use marionette_ui::settings::{caps, font};
-use marionette_ui::tokens::{body_size, colors, hex, rem};
+use marionette_ui::tokens::{body_size, colors, rem};
 use marionette_ui::ShellHost;
 use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
@@ -393,26 +393,10 @@ fn body_input<S: ShellHost>(s: &S) -> El {
         .focus_border(c.accent)
         .border_layout()
         .no_focus_ring();
-    // Chromium's `resize-y` grip, 1 px inside the bottom right corner of the border. A row of no
-    // height after the field holds it, so it draws over the field.
-    let grip = row()
-        .key("advanced.skill_body-grip")
-        .w_full()
-        .h(0.0)
-        .justify_end()
-        .pr(1.0)
-        .child(icon(&RESIZE_GRIP, 8.0).key("advanced.skill_body-grip-icon").color(hex("#a7a8aa")).mt(-9.0));
     // A `textarea` is inline-block: the line box under it keeps the descent of the body strut
     // (24 px at 2x under the field at 1280 px, against 15 px without it).
-    col().key("advanced.skill_body").w_full().child(field).child(grip).pb(0.37 * body_size())
+    col().key("advanced.skill_body").w_full().child(field).pb(0.37 * body_size())
 }
-
-/// Chromium's resize grip (2x pixels of the React reference `advanced-skills-open`).
-static RESIZE_GRIP: Icon = Icon {
-    name: "advanced-resize-grip",
-    view: 8.0,
-    body: r#"<path d="M1 7 7 1M5 7 7 5" fill="none" stroke="currentColor" stroke-width="1"/>"#,
-};
 
 /// The cards of a section: `mb-1.5` on each card. The margin of the last card collapses into the
 /// `space-y-2` margin of the next section (8 px), so only the cards before another card keep it.

@@ -288,7 +288,7 @@ pub(crate) fn dialog<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
     let (d, armed) = s.web().dialog(tab)?;
     let id = d.id;
     let confirm = d.kind == DialogKind::Confirm;
-    let mut buttons = row().key("browser-dialog-buttons").w_full().justify_end().gap(rem(0.5));
+    let mut buttons = row().key("browser-dialog-buttons").w_full().flex_wrap().justify_end().gap(rem(0.5));
     if confirm {
         buttons = buttons.child(button::<S>("browser-dialog-cancel", "Cancel", false, armed, move |s| {
             s.web_mut().answer_dialog(tab, id, false);
@@ -331,6 +331,7 @@ pub(crate) fn permission<S: BrowserHost>(s: &S, tab: u64) -> Option<El> {
     let buttons = row()
         .key("browser-permission-buttons")
         .w_full()
+        .flex_wrap()
         .justify_end()
         .gap(rem(0.5))
         .child(button::<S>("browser-permission-block", "Block", false, armed, move |s| {

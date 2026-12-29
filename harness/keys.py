@@ -658,6 +658,9 @@ def scrub_provider_env(reach: str) -> None:
     p = get_provider(reach)
     if reach == "bedrock" or (p and getattr(p, "api_mode", "") == "bedrock"):
         vars_to_clear = list(BEDROCK_ENV_FIELDS)
+        # _apply_bedrock_to_env copied the model there.
+        if os.environ.get("ANTHROPIC_MODEL") == os.environ.get("BEDROCK_MODEL_ID"):
+            vars_to_clear.append("ANTHROPIC_MODEL")
     else:
         vars_to_clear = list(p.env_vars) if p and p.env_vars else []
         env_var = get_env_var_for_reach(reach)

@@ -79,6 +79,8 @@ pub struct View {
     pub local: Option<String>,
     /// The native store has an `active` lane.
     pub local_active: bool,
+    /// An older backend refused the `workers` lane, so the native list is its `history` lane.
+    pub no_workers_lane: bool,
     /// `missing`: `sources_not_refreshed` asks for a source refresh.
     pub missing: Vec<String>,
 }
@@ -134,7 +136,7 @@ impl View {
         let ctx = v.get("context")?;
         let native = v.get("local").filter(|l| l.get("available").and_then(Value::as_bool) == Some(true));
         let sources = || v.get("sources").and_then(Value::as_array).into_iter().flatten();
-        Some(Self {
+        let mut view = Self {
             session: s(ctx, "session_id"),
             repo: s(ctx, "repo"),
             generation: s(ctx, "view_generation"),
@@ -151,8 +153,11 @@ impl View {
             unavailable: sources().any(|x| x.get("available").and_then(Value::as_bool) == Some(false)),
             local: native.map(|l| s(l, "incarnation")),
             local_active: native.and_then(|l| l.get("lanes")).and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some("active"))),
+            no_workers_lane: false,
             missing: v.get("missing").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
-        })
+        };
+        view.no_workers_lane = shell.get_error(&view.local_path()).is_some_and(|e| e.contains("HTTP 400"));
+        Some(view)
     }
 
     /// The four context parameters, in the order of `new URLSearchParams(context)`.
@@ -199,7 +204,7 @@ impl View {
     /// The native history with no commands, newest first.
     pub fn local_path(&self) -> String {
         let mut p = self.context();
-        p.extend([("mode", "snapshot"), ("lane", "workers")]);
+        p.extend([("mode", "snapshot"), ("lane", if self.no_workers_lane { "history" } else { "workers" })]);
         format!("/api/jobs/metadata/local?{}", query(&p))
     }
 
@@ -1352,6 +1357,7 @@ mod tests {
             unavailable: false,
             local: Some("inc1".into()),
             local_active: true,
+            no_workers_lane: false,
             missing: Vec::new(),
         }
     }
@@ -1607,6 +1613,18 @@ mod tests {
         // One list with a reply is enough to show jobs.
         sh.get.insert(v.list_path(&v.sources[0]), page(vec![pm_row("job_1", "running", "marionette", "s1")]));
         assert_eq!(jobs(&sh).len(), 1);
+    }
+
+    #[test]
+    fn a_backend_with_no_workers_lane_gives_its_history() {
+        let mut sh = Shell::default();
+        sh.get.insert(VIEW.into(), json!({"context": {"session_id": "s1", "repo": "/w", "view_generation": "g1"}, "local": {"available": true, "incarnation": "inc1"}}));
+        let path = View::read(&sh).unwrap().local_path();
+        assert!(path.ends_with("lane=workers"));
+        sh.get_errors.insert(path.clone(), format!("{path}: HTTP 503: store_unavailable"));
+        assert_eq!(View::read(&sh).unwrap().local_path(), path);
+        sh.get_errors.insert(path.clone(), format!("{path}: HTTP 400: invalid_read_request"));
+        assert!(View::read(&sh).unwrap().local_path().ends_with("lane=history"));
     }
 
     #[test]

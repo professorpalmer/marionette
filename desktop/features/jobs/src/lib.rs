@@ -1775,6 +1775,7 @@ mod tests {
             unavailable: false,
             local: None,
             local_active: false,
+            no_workers_lane: false,
             missing: Vec::new(),
         }
     }

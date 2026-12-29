@@ -126,6 +126,26 @@ fn a_resize_sends_the_size_report_that_the_program_asked_for() {
     assert!(has(&written), "{written:?}");
 }
 
+/// The terminal cuts the blank end of a row. A row that wraps is full, so that end is text.
+#[test]
+fn a_space_in_the_last_column_ends_a_url() {
+    let waker: rune::Waker = Arc::new(|| {});
+    let (session, h) = TerminalSession::spawn_stream(TerminalConfig::default(), None, waker).expect("stream terminal");
+    session.resize(20, 5, 8, 16);
+    h.feed(b"https://a.example/b and more");
+    let end = Instant::now() + Duration::from_secs(2);
+    let rows = loop {
+        let rows = crate::screen_rows(&session.snapshot());
+        if rows.first().is_some_and(|r| r.wraps) || Instant::now() > end {
+            break rows;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(rows[0].wraps);
+    assert!(matches!(crate::links::link_at(&rows, 0, 3), Some(crate::links::Link::Url(u)) if u == "https://a.example/b"));
+    assert!(crate::links::link_at(&rows, 1, 0).is_none());
+}
+
 /// The app expands `surface_host!`: this host expands it here, so a change of the OpenCode
 /// trait fails this crate's build, not only the app's.
 #[allow(dead_code)]

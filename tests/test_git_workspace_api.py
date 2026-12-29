@@ -84,6 +84,22 @@ def test_workspace_git_status_and_diff(tmp_path):
         httpd.shutdown()
 
 
+def test_the_diff_names_files_from_the_root_with_diff_relative(tmp_path):
+    from harness.git_workspace import workspace_diff
+
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "diff.relative", "true"], cwd=tmp_path, check=True)
+    for folder in (tmp_path, sub):
+        (folder / "a.txt").write_bytes(b"one\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    for folder in (tmp_path, sub):
+        (folder / "a.txt").write_bytes(b"one\ntwo\n")
+    assert "+++ b/sub/a.txt" in workspace_diff(str(sub), ".", "sub/a.txt")["out"]
+    assert "+++ b/a.txt" in workspace_diff(str(sub), ".", "a.txt")["out"]
+
+
 def test_the_diff_keeps_line_ends_and_names_lost_bytes(tmp_path):
     from harness.git_workspace import workspace_diff
 

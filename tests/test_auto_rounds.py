@@ -94,3 +94,6 @@ def test_an_error_of_one_round_does_not_end_the_turn(tmp_path):
     assert kinds.index("error") < kinds.index("action_result") < kinds.index("auto_halt")
     error = events[kinds.index("error")].data
     assert error["terminal"] is False and "HTTP 400" in error["error"]
+    # A reload shows how the run ended, not the error of one round.
+    ends = [r["end"] for r in session._display_transcript if r["type"] == "turn_terminal"]
+    assert "error" not in ends

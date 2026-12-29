@@ -98,7 +98,8 @@ def workspace_diff(
     if file:
         # "a*.txt" is a name, no pattern. The status names files from the root of the repository.
         args.extend(["--", f":(top,literal){file}"])
-    rc, raw, err = _git_bytes(repo, *args)
+    # "Stage hunk" applies the patch at the root, so its names must start there.
+    rc, raw, err = _git_bytes(repo, "-c", "diff.relative=false", *args)
     if rc != 0:
         return {"ok": False, "error": err or "git diff failed"}
     # A lossy text can be read, but a patch from it would damage the file.

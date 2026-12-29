@@ -160,7 +160,7 @@ def external_preview_path(user_path: str) -> str | None:
     ``~/Library`` never do, nor binaries the editor cannot render. Never
     used by a write endpoint.
     """
-    raw = (user_path or "").strip()
+    raw = user_path or ""
     if raw.startswith("~/"):
         raw = os.path.expanduser(raw)
     if not os.path.isabs(raw):
@@ -261,9 +261,9 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
+    rel_path = body.get("path", "")
     content = body.get("content", "")
-    if not rel_path:
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     # The workspace that the text was read from. A tab can outlive a switch to
     # a chat of another project, where the same relative path is another file.
@@ -381,12 +381,12 @@ def post_file_rename(body: dict, svc: FileServices) -> tuple[int, dict]:
     # Accept {path, new_name} (same-dir rename) or {from, to} (rel paths).
     src_raw = body.get("from") or body.get("path") or ""
     new_name = (body.get("new_name") or "").strip()
-    dst_raw = (body.get("to") or "").strip()
+    dst_raw = body.get("to") or ""
     if not src_raw.strip():
         return 400, {"error": "Missing path/from parameter"}
-    if new_name and dst_raw:
+    if new_name and dst_raw.strip():
         return 400, {"error": "Provide new_name or to, not both"}
-    if not new_name and not dst_raw:
+    if not new_name and not dst_raw.strip():
         return 400, {"error": "Missing new_name or to parameter"}
     if new_name:
         # Same-directory rename: refuse path separators in the new name.
@@ -427,8 +427,8 @@ def post_file_mkdir(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
@@ -457,8 +457,8 @@ def post_file_reveal(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
@@ -636,20 +636,26 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    query = (rel_path or "").strip()
-    if not query:
+    hint = rel_path or ""
+    if not hint.strip():
         return 400, {"error": "Missing path parameter"}
-    if query.startswith("~/"):
-        query = os.path.expanduser(query)
-    try:
-        full_path, rel_posix = resolve_editor_path(repo, query)
-    except ValueError as e:
-        external = external_preview_path(query)
-        if external:
-            return 200, {"ok": True, "path": external, "exact": True, "read_only": True}
-        return _read_path_error_status(str(e)), {"error": str(e)}
-    if os.path.isfile(full_path):
-        return 200, {"ok": True, "path": rel_posix, "exact": True}
+    # The name as it is, then the name with no loose spaces of the text around it.
+    for query in dict.fromkeys((hint, hint.strip())):
+        if query.startswith("~/"):
+            query = os.path.expanduser(query)
+        refused = ""
+        try:
+            full_path, rel_posix = resolve_editor_path(repo, query)
+        except ValueError as e:
+            external = external_preview_path(query)
+            if external:
+                return 200, {"ok": True, "path": external, "exact": True, "read_only": True}
+            refused = str(e)
+            continue
+        if os.path.isfile(full_path):
+            return 200, {"ok": True, "path": rel_posix, "exact": True}
+    if refused:
+        return _read_path_error_status(refused), {"error": refused}
 
     # Never reinterpret an absolute path or traversal-looking hint as a fuzzy
     # lookup. resolve_editor_path already performed containment above.
@@ -767,8 +773,8 @@ def get_file_read(rel_path: str, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = (rel_path or "").strip()
-    if not rel_path:
+    rel_path = rel_path or ""
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     read_only = False
     try:
@@ -833,8 +839,8 @@ def get_file_raw(
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err[0], err[1], "application/json"
-    rel_path = (rel_path or "").strip()
-    if not rel_path:
+    rel_path = rel_path or ""
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}, "application/json"
     try:
         full_path, rel_posix = resolve_editor_path(repo, rel_path)

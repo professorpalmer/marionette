@@ -223,7 +223,8 @@ def _strip_file_uri(raw: str) -> str:
     """Normalize ``file://`` / ``file:///C:/...`` forms to a filesystem path."""
     text = (raw or "").strip()
     if not text.lower().startswith("file:"):
-        return text
+        # A space at the edge of a name is a part of the name.
+        return raw or ""
     rest = text[5:]
     if rest.startswith("//"):
         rest = rest[2:]
@@ -366,7 +367,7 @@ def resolve_workspace_path(repo: str, user_path: str) -> tuple[str, str]:
     or escapes the workspace.
     """
     raw = _strip_file_uri(user_path)
-    if not raw:
+    if not raw.strip():
         raise ValueError("Missing path")
     if not repo:
         raise ValueError("No open workspace")
@@ -397,24 +398,23 @@ def resolve_workspace_path(repo: str, user_path: str) -> tuple[str, str]:
 
 def resolve_workspace_entry(repo: str, user_path: str) -> tuple[str, str]:
     """``resolve_workspace_path`` for a delete or a rename: a link at the end of
-    the path is the link itself, not its target. A space at the edge of a name
-    is a part of the name."""
+    the path is the link itself, not its target."""
     raw = _strip_file_uri(user_path)
-    if not raw or not repo:
+    if not raw.strip() or not repo:
         return resolve_workspace_path(repo, user_path)
-    if not user_path.strip().lower().startswith("file:"):
-        raw = user_path
     full = raw if _looks_absolute(raw) else os.path.join(_resolve(repo), raw.replace("\\", "/"))
     parent, name = os.path.split(full.rstrip("/"))
     if name in ("", ".", ".."):
         return resolve_workspace_path(repo, user_path)
+    if os.name == "nt" and name != name.rstrip(" ."):
+        # Windows cuts that end, so the call would change the file with the shorter name.
+        raise ValueError("Windows cannot use a name that ends with a space or a dot")
     if not os.path.islink(os.path.join(_resolve(parent), name)):
         found, rel = resolve_workspace_path(repo, full)
         # Windows gives the name on the disk: other letters, or another hard link of the file.
         if os.path.basename(found) == name or not rel or is_git_restricted_path(rel):
             return found, rel
-    # The slash keeps a space at the end of the folder name.
-    parent_abs, parent_rel = resolve_workspace_path(repo, parent + "/")
+    parent_abs, parent_rel = resolve_workspace_path(repo, parent)
     return os.path.join(parent_abs, name), f"{parent_rel}/{name}".lstrip("/")
 
 

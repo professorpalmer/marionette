@@ -819,6 +819,29 @@ fn add_shortcut<S: TerminalHost>(s: &mut S, ev: &KeyEvent) -> bool {
     policy::is_add_selection_shortcut(ev.mods.cmd, ev.mods.shift, key_char(ev)) && add_selection(s)
 }
 
+/// The rows of the screen for the link search.
+fn screen_rows(snap: &terminal::TerminalSnapshot) -> Vec<links::ScreenRow> {
+    snap.screen_rows
+        .iter()
+        .map(|r| {
+            let mut cells: Vec<String> = r
+                .cells
+                .iter()
+                .map(|c| match r.cell_string(c) {
+                    _ if c.flags.contains(CellFlags::WIDE_SPACER_TAIL) => String::new(),
+                    blank if blank.is_empty() => " ".into(),
+                    text => text,
+                })
+                .collect();
+            // The snapshot cuts the blank end of a row. A row that wraps is full.
+            if r.wrapped {
+                cells.resize(usize::from(snap.cols), " ".into());
+            }
+            links::ScreenRow { cells, wraps: r.wrapped }
+        })
+        .collect()
+}
+
 /// Opens the link under a press (`attachTerminalLinkHandlers`): a URL in the Browser card, a path
 /// in the editor.
 fn open_link_at<S: TerminalHost>(s: &mut S, col: u16, row: u16, tx: &mut Tx) {
@@ -826,22 +849,7 @@ fn open_link_at<S: TerminalHost>(s: &mut S, col: u16, row: u16, tx: &mut Tx) {
         let t = s.term();
         let Some(tab) = t.pane.workspaces.get(&t.ws).and_then(|w| w.tabs.first()) else { return };
         let snap = tab.session.peek();
-        let rows: Vec<links::ScreenRow> = snap
-            .screen_rows
-            .iter()
-            .map(|r| links::ScreenRow {
-                cells: r
-                    .cells
-                    .iter()
-                    .map(|c| match r.cell_string(c) {
-                        _ if c.flags.contains(CellFlags::WIDE_SPACER_TAIL) => String::new(),
-                        blank if blank.is_empty() => " ".into(),
-                        text => text,
-                    })
-                    .collect(),
-                wraps: r.wrapped,
-            })
-            .collect();
+        let rows = screen_rows(&snap);
         links::link_at(&rows, usize::from(row), usize::from(col))
     };
     match link {

@@ -304,7 +304,7 @@ mod tests {
     }
 
     fn view() -> View {
-        View { session: "s1".into(), repo: "/Users/dev/work".into(), generation: "g1".into(), known: true, refreshing: false, sources: Vec::new(), unavailable: false, local: Some("inc1".into()), local_active: false, missing: Vec::new() }
+        View { session: "s1".into(), repo: "/Users/dev/work".into(), generation: "g1".into(), known: true, refreshing: false, sources: Vec::new(), unavailable: false, local: Some("inc1".into()), local_active: false, no_workers_lane: false, missing: Vec::new() }
     }
 
     fn reply(lane: &str, revision: i64, lifecycle: &str, rows: Value) -> Value {

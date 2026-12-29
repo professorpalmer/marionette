@@ -566,12 +566,22 @@ fn usage_retry<S: ShellHost>() -> El {
 /// depend on that crate, so it copies the names.
 const ECONOMICS_SCOPE: &str = "economics.scope";
 const ECONOMICS_PERIOD: &str = "economics.period";
+const ECONOMICS_ASKED: &str = "economics.asked";
 
 /// `openSessionEconomics`: open Economics at "This session" and "All time", and read that report.
 fn open_session_economics<S: ShellHost>(s: &mut S) {
+    let path = "/api/economics?scope=conversation";
+    let is = |key: &str, value: &str, default: &str| s.shell().local(key).and_then(Value::as_str).unwrap_or(default) == value;
+    let same = is(ECONOMICS_SCOPE, "conversation", "repo") && is(ECONOMICS_PERIOD, "all", "all");
     s.act(Action::Local(ECONOMICS_SCOPE.into(), json!("conversation")));
     s.act(Action::Local(ECONOMICS_PERIOD.into(), json!("all")));
-    s.act(Action::Local(wants_key("economics"), json!(["/api/economics?scope=conversation"])));
+    s.act(Action::Local(wants_key("economics"), json!([path])));
+    // As a select of the panel does: a stored report of the old project is no failed read.
+    let root = s.shell().get("/api/workspace").and_then(|w| w.get("repo")).and_then(Value::as_str).unwrap_or("").to_owned();
+    if !root.is_empty() && !same {
+        let seq = s.shell().get_seq(path);
+        s.act(Action::Local(ECONOMICS_ASKED.into(), json!({"root": root, "path": path, "seq": seq})));
+    }
     s.act(Action::Board(marionette_ui::BoardOp::Open("economics".to_owned())));
 }
 
@@ -1367,6 +1377,11 @@ mod tests {
         assert_eq!(h.0.local(ECONOMICS_PERIOD), Some(&json!("all")));
         assert_eq!(h.0.local(&wants_key("economics")), Some(&json!(["/api/economics?scope=conversation"])));
         assert!(matches!(h.1.last(), Some(Action::Board(marionette_ui::BoardOp::Open(t))) if t == "economics"));
+        // A stored report of the project before this one is no failed read.
+        h.0.get.insert("/api/workspace".into(), json!({"repo": "/b"}));
+        h.0.local.insert(ECONOMICS_SCOPE.into(), json!("repo"));
+        open_session_economics(&mut h);
+        assert_eq!(h.0.local(ECONOMICS_ASKED), Some(&json!({"root": "/b", "path": "/api/economics?scope=conversation", "seq": 0})));
     }
 
     #[test]

@@ -98,6 +98,15 @@ fn rows_of(list: &mut Value) -> Option<&mut Vec<Value>> {
     if list.is_array() { list.as_array_mut() } else { list.get_mut("sessions")?.as_array_mut() }
 }
 
+/// Gives `rows` the row `is` as it was in `was`.
+fn put_back<T: Clone>(rows: &mut Vec<T>, was: &[T], is: impl Fn(&T) -> bool) {
+    let Some(at) = was.iter().position(&is) else { return };
+    match rows.iter().position(&is) {
+        Some(i) => rows[i] = was[at].clone(),
+        None => rows.insert(at.min(rows.len()), was[at].clone()),
+    }
+}
+
 impl Shell {
     /// The press of an archive, a delete or a rename: each list shows it now.
     pub fn edit_row(&mut self, path: &str, body: &Value) {
@@ -141,7 +150,17 @@ impl Shell {
             (edit.lists, edit.sessions) = (Vec::new(), Vec::new());
             return;
         }
-        let old = self.row_edits.remove(at);
+        let mut old = self.row_edits.remove(at);
+        // The later changes that still run saved their lists with this one in them.
+        for next in self.row_edits[at..].iter_mut().filter(|e| e.until.is_none()) {
+            for (p, list) in &mut next.lists {
+                let was = old.lists.iter_mut().find(|(q, _)| q == p).and_then(|(_, l)| rows_of(l));
+                if let (Some(rows), Some(was)) = (rows_of(list), was) {
+                    put_back(rows, was, |r| r["id"] == old.id.as_str());
+                }
+            }
+            put_back(&mut next.sessions, &old.sessions, |r| r.id == old.id);
+        }
         for (p, mut list) in old.lists {
             self.edit_list(&p, &mut list);
             self.get.insert(p, list);
@@ -263,6 +282,22 @@ mod tests {
         let l = s.get(LIST).unwrap();
         assert_eq!((l[0]["id"].as_str(), l[1]["title"].as_str()), (Some("a"), Some("New")));
         assert_eq!((s.sessions.len(), s.sessions[1].title.as_str()), (2, "New"));
+    }
+
+    #[test]
+    fn changes_that_fail_in_a_row_all_go_back() {
+        for path in [ARCHIVE, DELETE] {
+            let mut s = shell();
+            for id in ["a", "b"] {
+                s.edit_row(path, &json!({"session": id, "archived": true}));
+            }
+            s.edit_row(RENAME, &json!({"session": "b", "title": "New"}));
+            for p in [path, path, RENAME] {
+                s.store_post(p.into(), Err("HTTP 500: no".into()));
+            }
+            assert_eq!(s.get(LIST), Some(&rows()), "{path}");
+            assert_eq!(s.sessions.iter().map(|r| &r.raw).collect::<Vec<_>>(), rows().as_array().unwrap().iter().collect::<Vec<_>>());
+        }
     }
 
     #[test]

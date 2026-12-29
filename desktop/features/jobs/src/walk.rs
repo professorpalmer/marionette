@@ -36,9 +36,10 @@ pub fn cursor(walk: Option<&Value>) -> Option<&str> {
     walk?.get("cursor")?.as_str()
 }
 
-/// The older rows of a walk: the new rows first, then the rows of the walk before it.
+/// The older rows of a walk: the new rows first, then the rows that left the first page, then the
+/// rows of the walk before it.
 pub fn rows(walk: Option<&Value>) -> impl Iterator<Item = &Value> {
-    ["rows", "kept"].into_iter().filter_map(move |k| walk?.get(k)?.as_array()).flatten()
+    ["rows", "moved", "kept"].into_iter().filter_map(move |k| walk?.get(k)?.as_array()).flatten()
 }
 
 /// True when the first page `first` and its walk cover the whole list.
@@ -50,8 +51,49 @@ pub fn complete(first: &Value, walk: Option<&Value>) -> bool {
     }
 }
 
-fn start(first: &Value, kept: Vec<Value>, now: f64) -> Value {
-    json!({"first": revision(first), "cursor": cursor_after(first), "pages": 0, "rows": [], "kept": kept, "at": now, "complete": false})
+fn key(row: &Value) -> Option<&Value> {
+    row.get("local_ref").or_else(|| row.get("selection"))
+}
+
+/// The first row of each key, `cap` rows at most.
+fn union<'a>(rows: impl Iterator<Item = &'a Value>, cap: usize) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for r in rows {
+        if out.len() >= cap {
+            break;
+        }
+        if !out.iter().any(|o| key(o) == key(r)) {
+            out.push(r.clone());
+        }
+    }
+    out
+}
+
+/// The rows of the first page of the native list, which has the newest worker first.
+fn head(first: &Value) -> Option<&Vec<Value>> {
+    first.get("rows").and_then(Value::as_array).filter(|r| r.first().is_some_and(|r| r.get("local_ref").is_some()))
+}
+
+/// The walk with the rows that new workers pushed off the first page, when that page changed.
+fn track(w: &Value, first: &Value, cap: usize) -> Option<Value> {
+    let (old, new) = (w.get("head")?.as_array()?, head(first)?);
+    if old == new {
+        return None;
+    }
+    let place = |r: &Value| (-r.get("created_at").and_then(Value::as_f64).unwrap_or(0.0), r.pointer("/local_ref/job_id").and_then(Value::as_str).unwrap_or_default().to_owned());
+    let end = place(new.last()?);
+    let left = old.iter().filter(|r| place(r) > end && !new.iter().any(|n| key(n) == key(r)));
+    let mut out = w.clone();
+    out["moved"] = json!(union(left.chain(w.get("moved").and_then(Value::as_array).into_iter().flatten()), cap));
+    out["head"] = json!(new);
+    Some(out)
+}
+
+/// A new walk from the cursor of `first`. It shows the rows of the walk before it until it ends.
+fn start(first: &Value, before: Option<&Value>, now: f64, cap: usize) -> Value {
+    // With no next page the first page holds the whole list.
+    let kept = if cursor_after(first).is_some() { union(rows(before), cap) } else { Vec::new() };
+    json!({"first": revision(first), "head": head(first), "cursor": cursor_after(first), "pages": 0, "rows": [], "moved": [], "kept": kept, "at": now, "complete": false})
 }
 
 /// The next state of a walk, or `None` while nothing changes. `page` is the reply for the cursor
@@ -61,8 +103,15 @@ pub fn next(walk: Option<&Value>, first: &Value, page: Option<&Value>, failed: b
         return None;
     }
     let Some(w) = walk.filter(|w| w.is_object()) else {
-        return cursor_after(first).map(|_| start(first, Vec::new(), now));
+        return cursor_after(first).map(|_| start(first, None, now, cap));
     };
+    let tracked = track(w, first, cap);
+    let next = step(tracked.as_ref().unwrap_or(w), first, page, failed, now, cap);
+    next.or(tracked)
+}
+
+fn step(w: &Value, first: &Value, page: Option<&Value>, failed: bool, now: f64, cap: usize) -> Option<Value> {
+    let walk = Some(w);
     let at = w.get("at").and_then(Value::as_f64).unwrap_or(0.0);
     if cursor(walk).is_none() {
         let live = rows(walk).any(|r| r.get("lifecycle").and_then(Value::as_str).is_some_and(|l| crate::data::has(crate::data::NATIVE_ACTIVE, l)));
@@ -70,17 +119,13 @@ pub fn next(walk: Option<&Value>, first: &Value, page: Option<&Value>, failed: b
         if !due || w.get("first").and_then(Value::as_i64) == Some(revision(first)) {
             return None;
         }
-        // With no next page the first page holds the whole list.
-        let kept = if cursor_after(first).is_some() { rows(walk).cloned().collect() } else { Vec::new() };
-        return Some(start(first, kept, now));
+        return Some(start(first, walk, now, cap));
     }
     let good = page.filter(|p| !failed && matches!(outcome(p), "complete" | "partial"));
     let Some(p) = good else {
-        // A cursor can expire. The first page then gives a new one. The new walk reads the rows of
-        // this walk again, so the rows of the last complete walk stay, else the rows of this one.
+        // A cursor can expire. The first page then gives a new one.
         let broken = failed || page.is_some();
-        let list = |k: &str| w.get(k).and_then(Value::as_array).filter(|r| !r.is_empty());
-        return (broken && now - at >= AGAIN_LIVE).then(|| start(first, list("kept").or_else(|| list("rows")).cloned().unwrap_or_default(), now));
+        return (broken && now - at >= AGAIN_LIVE).then(|| start(first, walk, now, cap));
     };
     let mut got: Vec<Value> = w.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
     got.extend(p.get("rows").and_then(Value::as_array).into_iter().flatten().cloned());
@@ -159,7 +204,7 @@ mod tests {
     use super::*;
 
     fn page(rev: i64, cursor: Option<&str>, ids: &[&str]) -> Value {
-        let rows: Vec<Value> = ids.iter().map(|i| json!({"id": i, "lifecycle": "completed"})).collect();
+        let rows: Vec<Value> = ids.iter().map(|i| json!({"id": i, "selection": i, "lifecycle": "completed"})).collect();
         json!({"rows": rows, "page": {"outcome": if cursor.is_some() { "partial" } else { "complete" }, "revision": rev, "next_cursor": cursor}})
     }
     fn ids(w: &Value) -> Vec<&str> {
@@ -214,6 +259,45 @@ mod tests {
             w = next(Some(&w), &first, None, true, now + 15.0, 200).unwrap();
             assert_eq!(ids(&w), ["b"]);
         }
+    }
+
+    #[test]
+    fn a_walk_that_fails_later_keeps_the_rows_of_each_page() {
+        let first = page(5, Some("c1"), &["a"]);
+        let mut w = next(None, &first, None, false, 0.0, 200).unwrap();
+        for (now, pages) in [(20.0, vec!["b"]), (60.0, vec!["b", "c"])] {
+            for id in pages {
+                w = next(Some(&w), &first, Some(&page(5, Some("c2"), &[id])), false, now, 200).unwrap();
+            }
+            w = next(Some(&w), &first, None, true, now + 15.0, 200).unwrap();
+        }
+        assert_eq!(ids(&w), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_worker_that_leaves_the_first_page_stays() {
+        let native = |rev: i64, cursor: Option<&str>, at: &[i64]| {
+            let mut p = page(rev, cursor, &[]);
+            p["rows"] = at.iter().map(|i| json!({"id": format!("w{i}"), "local_ref": {"job_id": format!("w{i}")}, "created_at": i, "lifecycle": "completed"})).collect();
+            p
+        };
+        let first = native(1, Some("c1"), &[4, 3]);
+        let w = next(None, &first, None, false, 0.0, 100).unwrap();
+        let w = next(Some(&w), &first, Some(&native(1, None, &[2, 1])), false, 1.0, 100).unwrap();
+        // A new worker moves w3 to the second page.
+        let first = native(2, Some("c2"), &[5, 4]);
+        let w = next(Some(&w), &first, None, false, 2.0, 100).unwrap();
+        assert_eq!(ids(&w), ["w2", "w1", "w3"]);
+        assert!(next(Some(&w), &first, None, false, 3.0, 100).is_none());
+        // A removed worker (w4) does not stay: the page got an older row in its place.
+        let first = native(3, Some("c3"), &[5, 3]);
+        let w = next(Some(&w), &first, None, false, 4.0, 100).unwrap();
+        assert_eq!(ids(&w), ["w2", "w1", "w3"]);
+        // The next walk keeps them until it ends.
+        let w = next(Some(&w), &first, None, false, 100.0, 100).unwrap();
+        assert_eq!((cursor(Some(&w)), ids(&w)), (Some("c3"), vec!["w2", "w1", "w3"]));
+        let w = next(Some(&w), &first, Some(&native(3, None, &[2, 1])), false, 101.0, 100).unwrap();
+        assert_eq!(ids(&w), ["w2", "w1"]);
     }
 
     #[test]
