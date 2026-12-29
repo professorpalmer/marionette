@@ -63,7 +63,8 @@ impl RowEdit {
 
     fn apply(&self, path: &str, rows: &mut Vec<Value>) {
         if self.change == Change::Deleted {
-            return rows.retain(|r| r["id"] != self.id.as_str());
+            let id = if is_search(path) { "session_id" } else { "id" };
+            return rows.retain(|r| r[id] != self.id.as_str());
         }
         if let Change::Created(c) = &self.change {
             if c.list.as_deref() == Some(path) && !rows.iter().any(|r| r["id"] == self.id.as_str()) {
@@ -71,7 +72,9 @@ impl RowEdit {
             }
             return;
         }
-        for r in rows.iter_mut().filter(|r| r["id"] == self.id.as_str()) {
+        // A search hit holds the row of its session.
+        let rows = rows.iter_mut().filter_map(|r| if is_search(path) { r.get_mut("session") } else { Some(r) });
+        for r in rows.filter(|r| r["id"] == self.id.as_str()) {
             match &self.change {
                 Change::Archived(on) => r["archived"] = json!(on),
                 // The user typed it, so it shows as it is.
@@ -82,9 +85,13 @@ impl RowEdit {
     }
 }
 
-/// `GET /api/sessions?...`: a list of session rows. A search reply and an export are none.
+/// `GET /api/sessions?...`: a list of session rows, or a search reply. An export is none.
 fn is_list(path: &str) -> bool {
-    path == "/api/sessions" || path.starts_with("/api/sessions?")
+    path == "/api/sessions" || path.starts_with("/api/sessions?") || is_search(path)
+}
+
+fn is_search(path: &str) -> bool {
+    path.starts_with("/api/sessions/search?")
 }
 
 fn rows_of(list: &mut Value) -> Option<&mut Vec<Value>> {
@@ -266,7 +273,22 @@ mod tests {
         s.edit_row("/api/sessions/switch", &json!({"session": "b"}));
         assert_eq!(s.get(LIST).unwrap()[0]["archived"], json!(false));
         assert_eq!(s.row_edits.len(), 2);
-        s.store_get("/api/sessions/search?q=a".into(), Ok(json!([{"id": "a"}])));
-        assert_eq!(s.get("/api/sessions/search?q=a"), Some(&json!([{"id": "a"}])));
+    }
+
+    #[test]
+    fn a_search_reply_follows_a_delete_and_a_rename() {
+        const SEARCH: &str = "/api/sessions/search?q=a";
+        let hits = || json!([{"session_id": "a", "session": {"id": "a", "title": "A"}}, {"session_id": "b", "session": {"id": "b", "title": "B"}}]);
+        let mut s = shell();
+        s.store_get(SEARCH.into(), Ok(hits()));
+        s.edit_row(RENAME, &json!({"session": "b", "title": "New"}));
+        s.edit_row(DELETE, &json!({"id": "a"}));
+        let left = json!([{"session_id": "b", "session": {"id": "b", "title": "New", "title_user": true}}]);
+        assert_eq!(s.get(SEARCH), Some(&left));
+        // A reply from before the delete does not bring the hit back. A failed delete does.
+        s.store_get(SEARCH.into(), Ok(hits()));
+        assert_eq!(s.get(SEARCH), Some(&left));
+        s.store_post(DELETE.into(), Err("HTTP 500: no".into()));
+        assert_eq!(s.get(SEARCH).unwrap().as_array().unwrap().len(), 2);
     }
 }

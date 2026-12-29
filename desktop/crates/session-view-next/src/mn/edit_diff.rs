@@ -33,7 +33,7 @@ impl EditDiff {
 /// How React colors one patch line (`lineClass`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
-    /// `+++` or `---`: `text-faint/70`.
+    /// `+++` or `---` before the first hunk: `text-faint/70`.
     Header,
     /// `+`: `text-good bg-good/10`.
     Added,

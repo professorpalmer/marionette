@@ -188,6 +188,7 @@ fn preview<S: ShellHost>(s: &mut S) {
     f["op"] = json!("preview");
     f["seq"] = json!(n);
     let id = f["id"].clone();
+    set(s, "rail.fork_select", Value::Null);
     set(s, FORK, f);
     s.act(Action::ForgetPost(FORK_PATH.into()));
     s.act(Action::Post { path: FORK_PATH.into(), body: json!({"session_id": id, "preview": true}) });
@@ -205,6 +206,7 @@ fn create<S: ShellHost>(s: &mut S) {
     f["seq"] = json!(n);
     f["error"] = Value::Null;
     let body = json!({"session_id": f["id"], "event_id": f["event_id"], "revision": f["preview"]["revision"], "request_id": f["request_id"]});
+    set(s, "rail.fork_select", Value::Null);
     set(s, FORK, f);
     s.act(Action::ForgetPost(FORK_PATH.into()));
     s.act(Action::Post { path: FORK_PATH.into(), body });
@@ -1179,6 +1181,13 @@ mod tests {
         set(&mut s, "rail.fork_select", json!(true));
         assert!(on_key_capture(&mut s, &escape, &mut Tx::default()));
         assert!(local(&s, "rail.fork_select").is_none());
+        // Each step that takes the list off the screen shuts it.
+        for step in [preview::<Fake>, create::<Fake>] {
+            set(&mut s, FORK, json!({"id": "a", "kind": "ready", "event_id": 1}));
+            set(&mut s, "rail.fork_select", json!(true));
+            step(&mut s);
+            assert!(!on_key_capture(&mut s, &escape, &mut Tx::default()));
+        }
     }
 
     #[test]

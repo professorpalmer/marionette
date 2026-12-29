@@ -141,6 +141,9 @@ def test_get_sessions_search_api_merges_sources():
         assert isinstance(payload, list)
         assert payload[0]["session_id"] == "api-sess"
         assert payload[0]["session"]["title"] == "Planets"
+        # The index has no titles, so a renamed session comes from the session list.
+        code, payload = get_sessions_search({"q": ["planets"]}, _session_services(state_dir))
+        assert [(h["session_id"], h["snippet"], h["session"]["title"]) for h in payload] == [("api-sess", "", "Planets")]
 
 
 def test_empty_job_artifact_rows_replaced_not_accumulated():

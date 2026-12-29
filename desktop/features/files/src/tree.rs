@@ -12,7 +12,7 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-/// `buildTree(paths)`, and `folders` for the ones that hold no file. A backslash also splits a
+/// `buildTree(paths)`, and `folders` for the ones that are empty. A backslash also splits a
 /// path (Windows backends). A part that is a file in one path and a folder in a later path stays
 /// as it came first, as in React.
 pub fn build(files: &[&str], folders: &[&str]) -> Vec<Node> {

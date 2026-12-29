@@ -521,6 +521,7 @@ fn error_notice<S: ShellHost>(s: &S, msg: &str) -> El {
         .focusable(!off)
         .cursor(if off { rune::Cursor::Default } else { rune::Cursor::Pointer })
         .ml(rem(0.5))
+        .preserve_focus_on_press(true)
         .on_press(|s: &mut S, _tx: &mut Tx| {
             if matches!(load(s), Load::Loading) || pending(s) {
                 return;
@@ -634,6 +635,7 @@ fn tree_row<S: ShellHost>(i: usize, t: &Tree, off: bool) -> El {
                 .padding(pad)
                 .hover_group_pointer()
                 .hover_motion(fade(), fade())
+                .preserve_focus_on_press(true)
                 .on_press(move |s: &mut S, _tx: &mut Tx| remove(s, &path, &branch))
                 .child(icon(&TRASH, 12.0).key("worktrees-trash").color(c.muted).group_color(c.risk)),
         );
@@ -695,6 +697,9 @@ fn actions<S: ShellHost>(s: &S) -> El {
         .border(1.0, c.edge)
         .hover_fill(c.edge.alpha(0.4))
         .hover_motion(fade(), fade())
+        // A press that ends the focus of the limit field saves the limit first, and then this
+        // action is lost.
+        .preserve_focus_on_press(true)
         .on_press(|s: &mut S, _tx: &mut Tx| {
             let repo = repo_of(s);
             mutate(s, "prune", "/api/worktrees/prune", json!({"repo": repo}), "Pruning worktrees...", "Worktrees pruned successfully");
@@ -748,6 +753,13 @@ fn max_field<S: ShellHost>(s: &S) -> El {
             }
             edit_target(s, MAX, &shown)
         })
+        .on_input_key(|s: &mut S, ev, _tx: &mut Tx| {
+            // Escape cancels. It also ends the focus, which would save the typed number.
+            if ev.key == rune::Key::Escape {
+                set_local(s, MAX_SEEN, Value::Null);
+            }
+            false
+        })
         .on_submit(|s: &mut S, _tx: &mut Tx| commit_max(s));
     let field = framed(s, MAX, input.w(w).pl(px).pr(px + SPIN).py(rem(0.125) + 1.0).radius(rem(0.25)).align(rune::Align::Center));
     let mut wrap = row().key("worktrees-max").child(field);
@@ -768,6 +780,7 @@ fn spin<S: ShellHost>() -> El {
             .h(8.0)
             .center()
             .cursor(rune::Cursor::Default)
+            .preserve_focus_on_press(true)
             .on_press(move |s: &mut S, _tx: &mut Tx| step_max(s, step))
             .child(icon(glyph, 8.0).key("worktrees-spin-glyph").color(Color::WHITE))
     };
@@ -881,6 +894,7 @@ fn add_form<S: ShellHost>(s: &S) -> El {
         .hover_fill(c.accent.alpha(0.25))
         .hover_border(c.accent.alpha(0.5))
         .hover_motion(fade(), fade())
+        .preserve_focus_on_press(true)
         .on_press(|s: &mut S, _tx: &mut Tx| add(s))
         .child(icon(&PLUS, 12.0).key("worktrees-plus").color(c.accent))
         .child(text("Add Worktree").key("worktrees-add-text").font(sans(11.0, 600.0, 16.5)).color(c.accent).single_line());
@@ -995,6 +1009,49 @@ mod tests {
         assert!(matches!(op(&h).unwrap().end(&h), End::Running));
         h.shell.posting.clear();
         assert!(matches!(op(&h).unwrap().end(&h), End::Done(_)));
+    }
+
+    /// Escape in the limit field saves nothing, and a press on a button runs that button.
+    #[test]
+    fn a_typed_limit_does_not_post_on_escape_or_take_a_press() {
+        fn root(s: &Host, _: &mut rune::Cx<Host>) -> El {
+            col().key("root").size(400.0, 600.0).child(view(s))
+        }
+        for (button, want) in [(None, None), (Some("worktrees-prune"), Some("/api/worktrees/prune")), (Some("worktrees-spin-up"), Some("/api/worktrees/max"))] {
+            let mut h = Host::default();
+            h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": 25, "worktrees": []}));
+            let mut rt = rune::Runtime::new(h, root, (400.0, 600.0), rune::Env::new(true, 1.0));
+            let mut now = 0.0;
+            let mut frame = |rt: &mut rune::Runtime<Host>| {
+                now += 0.5;
+                rt.frame(now);
+            };
+            let press = |rt: &mut rune::Runtime<Host>, key: &str| {
+                let (b, _) = rt.presented(key).expect(key);
+                let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            };
+            let key = |k: rune::Key| rune::KeyEvent { key: k, mods: rune::Mods::default() };
+            frame(&mut rt);
+            press(&mut rt, "worktrees-max-input");
+            frame(&mut rt);
+            rt.key(key(rune::Key::Text("3".into())));
+            frame(&mut rt);
+            assert!(typed_max(&rt.state) && max_shown(&rt.state) != "25", "the field took the key");
+            match button {
+                Some(b) => press(&mut rt, b),
+                None => {
+                    rt.key(key(rune::Key::Escape));
+                }
+            }
+            frame(&mut rt);
+            assert_eq!(rt.state.shell.posting.iter().map(String::as_str).collect::<Vec<_>>(), Vec::from_iter(want), "{button:?}");
+            if button.is_none() {
+                assert_eq!((local(&rt.state, FOCUS), max_shown(&rt.state).as_str()), (None, "25"));
+            }
+        }
     }
 
     #[test]

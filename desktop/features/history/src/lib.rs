@@ -989,10 +989,14 @@ fn diff_box<S: ShellHost>(s: &S, id: &str, diff: &str) -> El {
     let overflow = s.shell().local(&tall_key).and_then(Value::as_f64).is_some_and(|h| h as f32 + 2.0 * pad > DIFF_MAX_H - 2.0 + 0.5);
     let width = s.shell().local(DIFF_W).and_then(Value::as_f64).map(|w| w as f32 - 2.0 - 2.0 * pad - if overflow { scroll::BAR_W } else { 0.0 });
     let mut lines = col().key("history-diff-lines").w_full().on_layout(move |s: &mut S, r: [f32; 4]| remember(s, &tall_key, r[3]));
+    // After the first `@@` of a file, `--- x` is the removed line `-- x`.
+    let mut header = true;
     for (i, l) in diff.split('\n').enumerate() {
-        let (color, weight, fill, bar) = if l.starts_with('+') && !l.starts_with("+++") {
+        header = l.starts_with("diff --git ") || header && !l.starts_with("@@");
+        let (add, del) = (!header && l.starts_with('+'), !header && l.starts_with('-'));
+        let (color, weight, fill, bar) = if add {
             (c.good, 400.0, Some(c.good.alpha(0.05)), Some(c.good.alpha(0.3)))
-        } else if l.starts_with('-') && !l.starts_with("---") {
+        } else if del {
             (c.risk, 400.0, Some(c.risk.alpha(0.05)), Some(c.risk.alpha(0.3)))
         } else if l.starts_with("@@") {
             (c.accent, 600.0, None, None)
@@ -1001,7 +1005,7 @@ fn diff_box<S: ShellHost>(s: &S, id: &str, diff: &str) -> El {
         } else {
             (c.muted.alpha(0.8), 400.0, None, None)
         };
-        let pad = l.starts_with('+') && !l.starts_with("+++") || l.starts_with('-') && !l.starts_with("---") || l.starts_with("@@");
+        let pad = add || del || l.starts_with("@@");
         // `border-l` (1 px) and `pl-1` come off the text width.
         let inset = if bar.is_some() { 1.0 } else { 0.0 } + if pad { rem(0.25) } else { 0.0 };
         let per = width.map_or(0, |w| ((w - inset) / mono_advance() + 0.001).floor().max(1.0) as usize);
@@ -1072,9 +1076,16 @@ fn break_all(line: &str, per: usize) -> Vec<String> {
     out
 }
 
-/// The mono columns of a character: 2 for East Asian wide characters and emoji.
+/// The mono columns of a character: 2 for East Asian wide characters and for the characters that
+/// show as emoji by default.
 fn columns(ch: char) -> usize {
     match ch {
+        '\u{231A}'..='\u{231B}' | '\u{23E9}'..='\u{23EC}' | '\u{23F0}' | '\u{23F3}' | '\u{25FD}'..='\u{25FE}' | '\u{2614}'..='\u{2615}'
+        | '\u{2648}'..='\u{2653}' | '\u{267F}' | '\u{2693}' | '\u{26A1}' | '\u{26AA}'..='\u{26AB}' | '\u{26BD}'..='\u{26BE}'
+        | '\u{26C4}'..='\u{26C5}' | '\u{26CE}' | '\u{26D4}' | '\u{26EA}' | '\u{26F2}'..='\u{26F3}' | '\u{26F5}' | '\u{26FA}' | '\u{26FD}'
+        | '\u{2705}' | '\u{270A}'..='\u{270B}' | '\u{2728}' | '\u{274C}' | '\u{274E}' | '\u{2753}'..='\u{2755}' | '\u{2757}'
+        | '\u{2795}'..='\u{2797}' | '\u{27B0}' | '\u{27BF}' | '\u{2B1B}'..='\u{2B1C}' | '\u{2B50}' | '\u{2B55}'
+        | '\u{1F004}' | '\u{1F0CF}' | '\u{1F18E}' | '\u{1F191}'..='\u{1F19A}' | '\u{1F200}'..='\u{1F265}' => 2,
         '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{303E}' | '\u{3041}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
         | '\u{FE30}'..='\u{FE6F}' | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}' | '\u{1F300}'..='\u{1FAFF}' | '\u{20000}'..='\u{3FFFF}' => 2,
         _ => 1,

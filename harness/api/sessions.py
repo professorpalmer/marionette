@@ -806,7 +806,18 @@ def get_sessions_search(qs: dict, svc: SessionServices) -> tuple[int, Any]:
     state_dir = svc.sessions_state_dir()
     hits = search_sessions(state_dir, query, limit=limit)
     # The bank of the client is cut at a limit, so each hit names its own session.
-    known = {row["id"]: row for row in svc.sessions.list(include_preview=False)} if hits else {}
+    known = {row["id"]: row for row in svc.sessions.list(include_preview=False)} if query else {}
+    # The index has no titles. Title matches have their own limit: common words fill the first one.
+    found = {h["session_id"] for h in hits}
+    titled = [
+        row for row in known.values()
+        if row["id"] not in found and query.lower() in str(row.get("title") or "").lower()
+    ]
+    titled.sort(key=lambda s: float(s.get("updated") or s.get("created") or 0), reverse=True)
+    hits += [
+        {"session_id": row["id"], "snippet": "", "rank": 0.0, "match_kind": "title"}
+        for row in titled[:max(1, min(limit, 100))]
+    ]
     rows = [known[h["session_id"]] for h in hits if h["session_id"] in known]
     attach_session_previews(rows, state_dir)
     return 200, [{**h, "session": known.get(h["session_id"])} for h in hits]

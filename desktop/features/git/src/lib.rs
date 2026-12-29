@@ -649,7 +649,9 @@ fn group<S: ShellHost>(m: &Model, staged: bool, busy: bool, focus: Option<&str>)
         .justify_between()
         .mb(rem(0.375))
         .child(caption("caption", &format!("{name} ({})", files.len())));
-    if !files.is_empty() {
+    // A reset of everything also drops the conflict stages.
+    let conflict = staged && m.unstaged.iter().any(|f| f.status == "U");
+    if !files.is_empty() && !conflict {
         head = head.child(bulk::<S>(all, staged, busy));
     }
     let rows: Vec<El> = if files.is_empty() {
@@ -1028,7 +1030,7 @@ fn hunks<S: ShellHost>(parsed: &Parsed, full: bool, sel: &Sel, path: &str, lossy
             );
         }
         // The line cap cuts what shows, not what the button applies.
-        out = out.child(hunk::<S>(i, h, data::patch(&parsed.hunks[i], sel.staged), sel.staged, path, lossy));
+        out = out.child(hunk::<S>(i, h, parsed.patch(i, sel.staged), sel.staged, path, lossy));
     }
     out
 }

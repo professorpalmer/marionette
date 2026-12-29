@@ -59,6 +59,28 @@ impl Parsed {
     pub fn has_hunks(&self) -> bool {
         !self.hunks.is_empty()
     }
+
+    /// The patch of hunk `i` for `git apply`. A file that became a link, or a link that became a
+    /// file, is a delete section and a create section for one path. git takes only both together.
+    pub fn patch(&self, i: usize, staged: bool) -> Option<String> {
+        let hunk = &self.hunks[i];
+        let Some(name) = hunk.file.first().filter(|l| l.starts_with("diff --git ")) else { return patch(hunk, staged) };
+        if self.plain.iter().filter(|l| *l == name).count() < 2 {
+            return patch(hunk, staged);
+        }
+        let mut same = false;
+        let mut text = String::new();
+        for l in &self.plain {
+            if l.starts_with("diff --git ") {
+                same = l == name;
+            }
+            if same {
+                text.push_str(l);
+                text.push('\n');
+            }
+        }
+        (!text.contains('\u{FFFD}')).then_some(text)
+    }
 }
 
 pub fn parse(text: &str) -> Parsed {
@@ -111,7 +133,7 @@ pub fn cap(hunks: &[Hunk], cap: usize) -> Vec<Hunk> {
 /// the hunk (React `handleApplyHunk`). git looks first at the line number of the side that it
 /// makes, so that number must not count the other hunks. None when the hunk cannot apply: a merge
 /// conflict (`@@@`), or bytes that are not UTF-8, which the backend replaced with U+FFFD.
-pub fn patch(hunk: &Hunk, staged: bool) -> Option<String> {
+fn patch(hunk: &Hunk, staged: bool) -> Option<String> {
     let (old, rest) = hunk.header.strip_prefix("@@ -")?.split_once(" +")?;
     let (new, rest) = rest.split_once(" @@")?;
     let range = |r: &str| -> Option<(usize, String, usize)> {
@@ -209,10 +231,6 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[1].lines, ["@@ -5 +5 @@", " c"]);
         assert_eq!(patch(&p.hunks[0], false).unwrap(), "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-a\n+b\n");
-        // The file became a link: each hunk has the header of its own section.
-        let p = parse("diff --git a/x b/x\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-a\ndiff --git a/x b/x\nnew file mode 120000\n@@ -0,0 +1 @@\n+t\n");
-        assert_eq!(p.hunks[0].lines, ["@@ -1 +0,0 @@", "-a"]);
-        assert_eq!(patch(&p.hunks[1], false).unwrap(), "diff --git a/x b/x\nnew file mode 120000\n@@ -0,0 +1,1 @@\n+t\n\n");
         // Text that was not UTF-8 cannot go back to git.
         assert_eq!(patch(&parse("@@ -1 +1 @@\n-a\n+\u{FFFD}\n").hunks[0], false), None);
         let plain = parse("Binary files a/x and b/x differ");
@@ -267,6 +285,45 @@ mod tests {
         let unstage = git(&["show", ":f"], "") == format!("{head}{block}{mid}{changed}{tail}");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((stage, unstage), (true, true));
+    }
+
+    /// A file that became a link is two sections for one path. Each button moves both.
+    #[test]
+    fn a_file_that_became_a_link_stages_and_unstages() {
+        let dir = std::env::temp_dir().join(format!("mn-git-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str], stdin: &str| {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut c = Command::new("git").arg("-C").arg(&dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+            let out = c.wait_with_output().unwrap();
+            assert!(out.status.success(), "{args:?} {stdin}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-q"], "");
+        // The blobs and modes go in the index directly, because Windows can refuse to make a link.
+        let blob = |text: &str| git(&["hash-object", "-w", "--stdin"], text).trim().to_owned();
+        let set = |entry: &str| git(&["update-index", "--add", "--cacheinfo", entry], "");
+        let tree = || git(&["write-tree"], "").trim().to_owned();
+        let link = format!("120000,{},x", blob("target"));
+        for old in ["", "a\nb\n"] {
+            let file = format!("100644,{},x", blob(old));
+            set(&link);
+            let after = tree();
+            set(&file);
+            let before = tree();
+            let p = parse(&git(&["diff", "--no-ext-diff", &before, &after], ""));
+            assert!(p.has_hunks());
+            for i in 0..p.hunks.len() {
+                git(&["apply", "--cached", "--unidiff-zero", "-"], &p.patch(i, false).unwrap());
+                assert_eq!(tree(), after);
+                git(&["apply", "--cached", "--reverse", "--unidiff-zero", "-"], &p.patch(i, true).unwrap());
+                assert_eq!(tree(), before);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

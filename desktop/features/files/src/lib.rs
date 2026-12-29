@@ -135,7 +135,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
     let listing = shell.get(FILES).filter(|_| !held(shell));
     let paths = |key: &str| -> Option<Vec<&str>> { listing?.get(key)?.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()) };
     let files = paths("files");
-    let nodes = files.as_deref().map(|f| tree::build(f, &paths("folders").unwrap_or_default())).unwrap_or_default();
+    let nodes = files.as_deref().map(|f| tree::build(f, &paths("empty_folders").unwrap_or_default())).unwrap_or_default();
     // `setError(err.message)`: a failed config read fails the load too. A reply without
     // `files` is "Failed to get workspace files". A transient failure shows the retry text.
     let notice = load_error(shell)

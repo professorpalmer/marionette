@@ -76,3 +76,23 @@ def test_workspace_files_cap_is_alphabetical_head(monkeypatch):
         httpd.shutdown()
         shutil.rmtree(tmpdir, ignore_errors=True)
         monkeypatch.delenv("HARNESS_WORKSPACE_FILES_CAP", raising=False)
+
+
+def test_only_a_folder_with_nothing_on_disk_is_empty(monkeypatch, tmp_path):
+    """The file tree offers Delete on these, so no folder with hidden files is one."""
+    from types import SimpleNamespace
+
+    from harness.api.files import get_workspace_files
+
+    for name in ("aaa/1.txt", "aaa/2.txt", "pkg/release/x.txt", "src/late.txt"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    for name in ("new", "src/void"):
+        (tmp_path / name).mkdir()
+    svc = SimpleNamespace(cfg=SimpleNamespace(repo=str(tmp_path)))
+    assert get_workspace_files(svc)[1]["empty_folders"] == ["new", "src/void"]
+    monkeypatch.setenv("HARNESS_WORKSPACE_FILES_CAP", "2")
+    data = get_workspace_files(svc)[1]
+    assert data["empty_folders"] == ["new"]
+    assert "src" in data["folders"]

@@ -930,10 +930,12 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     repo = svc.cfg.repo
     if not repo or not os.path.isdir(repo):
         return 200, {
-            "files": [], "folders": [], "truncated": False, "total": 0, "capped": 0,
+            "files": [], "folders": [], "empty_folders": [],
+            "truncated": False, "total": 0, "capped": 0,
         }
     files_list = []
     folders_set: set[str] = set()
+    empty_folders = []
     try:
         path_cap = int(os.environ.get("HARNESS_WORKSPACE_FILES_CAP", "2000") or "2000")
     except ValueError:
@@ -954,6 +956,8 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     }
     repo_abs = os.path.abspath(repo)
     for root, dirs, files in os.walk(repo_abs):
+        if not dirs and not files and root != repo_abs:
+            empty_folders.append(os.path.relpath(root, repo_abs).replace(os.sep, "/"))
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for d in dirs:
             full_dir = os.path.join(root, d)
@@ -976,6 +980,16 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     total = len(files_list)
     truncated = total > path_cap
     if truncated:
+        # An empty folder must not bring back a parent whose files are cut.
+        cut = {
+            path[:i]
+            for path in files_list[path_cap:]
+            for i, ch in enumerate(path) if ch == "/"
+        }
+        empty_folders = [
+            path for path in empty_folders
+            if not any(path[:i] in cut for i, ch in enumerate(path) if ch == "/")
+        ]
         files_list = files_list[:path_cap]
     folders_truncated = len(folders_list) > folder_cap
     if folders_truncated:
@@ -983,6 +997,8 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     return 200, {
         "files": files_list,
         "folders": folders_list,
+        # Nothing in them on disk, not even a skipped name.
+        "empty_folders": sorted(empty_folders)[:folder_cap],
         "truncated": truncated,
         "total": total,
         "capped": path_cap if truncated else total,
