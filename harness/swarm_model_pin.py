@@ -269,14 +269,11 @@ def _settings_enabled_specs() -> Optional[list[str]]:
     """Return curated settings, preserving the distinction from unset."""
     try:
         from . import model_visibility
-        current = model_visibility.get_enabled()
+        current = model_visibility.get_offered()
         if current:
             return [str(x).strip() for x in current if str(x).strip()]
         data = model_visibility._load()
         if isinstance(data, dict) and "enabled" in data:
-            enabled = data.get("enabled")
-            if isinstance(enabled, list):
-                return [str(x).strip() for x in enabled if str(x).strip()]
             return []
     except Exception as exc:
         _diag("swarm_model_pin.settings_state", exc)

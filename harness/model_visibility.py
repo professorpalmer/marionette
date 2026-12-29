@@ -176,6 +176,28 @@ def get_enabled() -> list:
     return []
 
 
+def get_offered() -> list:
+    """The enabled specs that Settings shows: the only models a worker may use.
+
+    A provider can stop a model that is still on in the saved set. Settings has
+    no row for it then, so the user cannot see it or turn it off. The saved set
+    keeps it. Only a current list from the provider hides a model.
+    """
+    from . import providers as prov
+    from .model_fetch import fetch_status
+
+    enabled = get_enabled()
+    named = {spec.split(":", 1)[0] for spec in enabled}
+    gone = set()
+    for p in prov.PROVIDERS:
+        if p.name == "local" or p.name not in named:
+            continue
+        shown = set(provider_models(p))
+        if fetch_status(p.name)["status"] == "available":
+            gone.update(s for s in enabled if s.startswith(p.name + ":") and s.split(":", 1)[1] not in shown)
+    return [spec for spec in enabled if spec not in gone]
+
+
 def set_enabled(specs: list) -> list:
     """Replace the enabled set. Returns the normalized stored list."""
     norm = []

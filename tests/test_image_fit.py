@@ -124,3 +124,51 @@ def test_a_history_image_with_the_wrong_stated_type_gets_the_type_of_its_bytes()
     url = history[0]["content"][1]["image_url"]["url"]
     assert url == "data:image/jpeg;base64," + base64.b64encode(_JPEG).decode()
     assert fit_history_images(history) == 0
+
+
+def _sized(kind: str, width: int, height: int) -> bytes:
+    if kind == "png":
+        return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", width, height)
+    if kind == "gif":
+        return b"GIF89a" + struct.pack("<HH", width, height)
+    if kind == "jpeg":  # The size stands after a block of metadata.
+        return (b"\xff\xd8\xff\xe1" + struct.pack(">H", 60_002) + b"\xff\xc0" * 30_000
+                + b"\xff\xc2\x00\x11\x08" + struct.pack(">HH", height, width))
+    if kind == "webp-x":
+        return (b"RIFF\x00\x00\x00\x00WEBPVP8X" + b"\x00" * 8
+                + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little"))
+    if kind == "webp-l":
+        return (b"RIFF\x00\x00\x00\x00WEBPVP8L" + b"\x00" * 4 + b"\x2f"
+                + ((width - 1) | (height - 1) << 14).to_bytes(4, "little"))
+    return (b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 7 + b"\x9d\x01\x2a"
+            + struct.pack("<HH", width, height))
+
+
+@pytest.mark.parametrize("kind", ["png", "gif", "jpeg", "webp-x", "webp-l", "webp"])
+def test_the_header_gives_the_longest_side(kind):
+    assert image_fit.image_edge(_sized(kind, 1200, 4200)) == 4200
+    assert image_fit.image_edge(_sized(kind, 4200, 1200)) == 4200
+
+
+@pytest.mark.parametrize("tool", [True, False])
+@pytest.mark.parametrize("count", [20, 21])
+def test_a_tall_image_does_not_stop_a_chat_with_many_images(monkeypatch, tool, count):
+    """Claude: HTTP 400, "exceed max allowed size for many-image requests: 3000 pixels"."""
+    monkeypatch.setattr(image_fit, "_fit_with_sips", lambda data: _JPEG if tool else None)
+    monkeypatch.setattr(image_fit, "_fit_with_pillow", lambda data: None)
+    ok = "data:image/png;base64," + base64.b64encode(_sized("png", 1200, 3000)).decode()
+    tall = "data:image/png;base64," + base64.b64encode(_sized("png", 1200, 4200)).decode()
+    history = [_row(ok) for _ in range(count - 1)] + [_row(tall)]
+    fit_history_images(history)
+    assert all(row["content"][1]["image_url"]["url"] == ok for row in history[:-1])
+    part = history[-1]["content"][1]
+    if tool:
+        assert part["image_url"]["url"].startswith("data:image/jpeg")
+    else:  # With no tool the image stays as long as the provider takes it.
+        assert part["type"] == ("image_url" if count == 20 else "text")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="sips is macOS only")
+def test_sips_makes_a_tall_page_fit():
+    data, kind = image_fit.fit_image_bytes(_noise_png(100, 3400), "image/png")
+    assert kind == "image/jpeg" and image_fit.image_edge(data) == 3000

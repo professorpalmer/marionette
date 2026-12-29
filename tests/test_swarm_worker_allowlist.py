@@ -47,3 +47,22 @@ def test_enabled_specs_do_not_union_full_keyed_catalog_when_curated(monkeypatch)
     id_blob = " ".join(ids).lower()
     assert "glm-5.2" not in id_blob
     assert "glm-5-2" not in id_blob
+
+
+def test_a_model_that_settings_no_longer_shows_is_no_worker_model(monkeypatch):
+    """The provider stopped it, Settings had no row for it, and workers still took it first."""
+    import harness.model_fetch as mf
+    import harness.model_visibility as mv
+    import harness.swarm_model_pin as pin
+    import harness.swarm_worker_allowlist as swa
+
+    saved = ["opencode-go:gone", "opencode-go:here", "zai:no-list"]
+    monkeypatch.setattr(mv, "get_enabled", lambda: list(saved))
+    monkeypatch.setattr(mv, "provider_models", lambda p, **_k: ["here"])
+    monkeypatch.setattr(mf, "fetch_status", lambda name: {
+        "status": "available" if name == "opencode-go" else "empty"})
+    assert swa._enabled_or_visible_specs() == ["opencode-go:here", "zai:no-list"]
+    assert pin._settings_enabled_specs() == ["opencode-go:here", "zai:no-list"]
+    # An old list hides nothing.
+    monkeypatch.setattr(mf, "fetch_status", lambda name: {"status": "stale"})
+    assert swa._enabled_or_visible_specs() == saved
