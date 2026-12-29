@@ -1556,6 +1556,12 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
             'Run the task of a failed worker again only when its result is necessary. '
             'Do not run a stopped worker again unless the user asks.)'
         )
+    _parts = [a['not_covered'] for a in _all_arts if a.get('not_covered')]
+    if _parts:
+        stall += (
+            f'\n({len(_parts)} worker(s) covered only a part of the task. Say in your answer what was not covered:\n'
+            + ''.join(f'- {p}\n' for p in _parts[:12]) + ')'
+        )
     _pilot_via = 'refused demo substrate' if _demo_refused else f'via {_ui_adapter}'
     swarm_facts = build_swarm_run_facts(
         job_id=_job_id_text,

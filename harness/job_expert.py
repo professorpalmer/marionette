@@ -5,6 +5,7 @@ import math
 import re
 from datetime import datetime
 
+from puppetmaster.output_style import without_directive
 from puppetmaster.cost import is_cost_final_job_status, valid_terminal_cost_receipt
 from puppetmaster.usage import select_usage_records
 
@@ -171,11 +172,12 @@ def by_name(task):
 
 def task_projection(task, usage, limit=2048):
     payload = task.payload
-    instruction = text(task.instruction, limit) or ''
+    whole = without_directive(task.instruction, payload)
+    instruction = text(whole, limit) or ''
     facts = usage.get('selected_facts', {})
     cost = number(facts.get('real_cost_usd'))
     return dict(id=task.id, role=text(task.role) or '', instruction=instruction,
-                instruction_truncated=len(task.instruction) > limit,
+                instruction_truncated=len(whole) > limit,
                 adapter=text(task.adapter) or '', model=model_name(payload.get('model')),
                 created_at=timestamp(task.created_at), updated_at=timestamp(task.updated_at),
                 usage=dict(tokens_in=number(facts.get('tokens_in')), tokens_out=number(facts.get('tokens_out')),
@@ -200,6 +202,9 @@ def artifact_projection(artifact, limit=2048):
     # read as the instruction. The verdict, or the run itself, is the evidence.
     if kind == 'verification' and p.get('kind') == 'worker_verdict' and isinstance(p.get('verdict'), str):
         headline = text('Worker verdict ' + p['verdict'], 1024)
+        if p['verdict'] == 'PARTIAL':
+            # The worker did its work and says what it left out: no failure.
+            result = check = 'partial'
     elif kind == 'verification' and isinstance(p.get('turns'), int) and isinstance(p.get('total_tool_calls'), int):
         headline = f"Worker run: {p['turns']} turns, {p['total_tool_calls']} tool calls"
     rejected = p.get('rejected', [])

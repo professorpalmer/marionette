@@ -733,6 +733,11 @@ pub fn wide_style(p: &Pal, color: Color, room: f32) -> MarkdownStyle {
         .prose_text_width(mn_prose_w())
 }
 
+/// The space beside the words of a table cell.
+pub(crate) fn table_pad_x() -> f32 {
+    mn_rem(0.375)
+}
+
 /// `MARKDOWN_COMPONENTS.table`: as wide as the column, `border border-edge rounded bg-panel/40`, `text-[0.719rem]`
 /// (at the prose leading, 1.7), a muted semibold header on `bg-panel2/80` over a line, cells
 /// `px-2 py-1` between `border-edge/30` lines and rows between `edge/40` ones.
@@ -742,8 +747,8 @@ pub fn wide_style(p: &Pal, color: Color, room: f32) -> MarkdownStyle {
 /// table is as wide as its words.
 fn mn_table(style: MarkdownStyle) -> MarkdownStyle {
     use opencode_ui::readability::{self, TableColumns, TableWidth};
-    let size = mn_rem(0.719);
-    let font = TextStyle::new(size, 400.0).lh(size * 1.7).tracking(size * 0.005).family(MN_SANS);
+    let size = mn_rem(0.67);
+    let font = TextStyle::new(size, 400.0).lh(size * 1.5).tracking(size * 0.005).family(MN_SANS);
     let shrink = match readability::table_columns() {
         TableColumns::Proportional => rune_kit::TableShrink::Proportional,
         TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
@@ -764,15 +769,17 @@ fn mn_table(style: MarkdownStyle) -> MarkdownStyle {
         .table_header_weight(600.0)
         .table_font(font)
         // React's row lines take 1 px and rune-kit's 0.5 px, so the padding takes the rest.
-        .table_cell_padding(mn_rem(0.5), mn_rem(0.25) + 0.25)
-        .table_header_pad(mn_rem(0.5), mn_rem(0.25) + 0.25)
+        .table_cell_padding(table_pad_x(), mn_rem(0.25) + 0.25)
+        .table_header_pad(table_pad_x(), mn_rem(0.25) + 0.25)
         .table_shrink(shrink)
+        // The words of a short table start where the words of the reply start.
+        .table_hang_text(true)
         .table_bleed(bleed)
         .table_full_width(!readability::table_hug())
         .table_column_align(true)
         .table_tabular_figures(true)
         .table_fade(readability::table_fade().points())
-        .table_margin(mn_rem(0.375), mn_rem(0.375))
+        .table_margin(mn_rem(1.0), mn_rem(1.0))
 }
 
 /// `MARKDOWN_COMPONENTS.blockquote`: `border-l-2 border-edge pl-2.5 bg-panel2/30 rounded-r-sm
@@ -1160,7 +1167,11 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     // `text-accent/90` on the `bg-accent/[0.08]` chip of `markdown_style`, underlined under the
     // pointer; a press opens it.
     if let Some(found) = code_links {
-        md = md.code_link(mn_color("#e0a45ae6"), move |code| found.contains_key(code).then(|| format!("{CODE_LINK}{code}")));
+        md = md.code_link(mn_color("#e0a45ae6"), move |code| {
+            let plain = crate::table_fmt::without_path_breaks(code);
+            let code = plain.as_deref().unwrap_or(code);
+            found.contains_key(code).then(|| format!("{CODE_LINK}{code}"))
+        });
     }
     md
 }

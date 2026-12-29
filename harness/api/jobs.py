@@ -937,13 +937,15 @@ def get_swarm_live(repo_override: str | None, svc: JobServices) -> tuple[int, di
             )
             outcome = canonical_job_outcome(raw_arts)
 
+            from puppetmaster.output_style import without_directive
             tasks_list = []
             job_cwd = job_repo_cwd(raw_tasks)
             try:
                 for t in raw_tasks:
                     # Finished cards only need role/status/adapter for the
                     # worker strip; skip long instructions until expand.
-                    instr = "" if terminal else (getattr(t, "instruction", "") or "")
+                    instr = "" if terminal else without_directive(
+                        getattr(t, "instruction", "") or "", getattr(t, "payload", None) or {})
                     tid = getattr(t, "id", "") or ""
                     entry = {
                         "id": tid,

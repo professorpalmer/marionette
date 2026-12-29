@@ -1014,6 +1014,9 @@ pub fn task_outcome(e: &Expert, id: &str) -> &'static str {
         return "degraded";
     }
     let checks: Vec<_> = e.artifacts.iter().filter(|a| a.task_id.as_deref() == Some(id) && check(a)).collect();
+    if checks.iter().any(|a| a.check_result == "partial") {
+        return "partial";
+    }
     if e.artifacts_complete && !checks.is_empty() && checks.iter().all(|a| a.check_result == "passed") { "ok" } else { "unverified" }
 }
 

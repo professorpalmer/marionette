@@ -637,6 +637,16 @@ pub(super) fn ends_with_code(src: &str) -> bool {
 /// The widest that a dense table gets in a wide pane (upstream `AUTO_RESCUE_MAX_W`).
 const TABLE_MAX_W: f32 = 1440.0;
 
+/// The room of the tables of `body`: the reading column, and the cell padding on each side, so the
+/// words in a table start where the words of the reply start. A table whose columns need more takes
+/// more, and does not scroll sideways while the pane has room.
+fn table_room_for(body: &str, col_w: f32) -> f32 {
+    let base = col_w + 2.0 * crate::style::table_pad_x();
+    let need = crate::table_fmt::least_width(body, crate::style::table_pad_x(), crate::style::mn_rem(0.375));
+    // The estimate is up to 6 percent low.
+    (need * 1.07).clamp(base, TABLE_MAX_W.max(base))
+}
+
 pub fn markdown_view<S: TimelineHost>(p: &Pal, src: &str, fade: f32, streaming: bool) -> El {
     markdown_tinted::<S>(p, src, fade, streaming, p.text, crate::style::content_w())
 }
@@ -649,7 +659,7 @@ fn reply_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: bool, s
     let col_w = crate::style::content_w().max(0.0);
     let may_pipe = scan.is_none_or(|sc| sc.has(FLAG_PIPE));
     if allow_bleed && table_width() != TableWidth::Column && may_pipe && super::group_hash::may_have_table(body) {
-        let room = s.table_room().unwrap_or(col_w).min(TABLE_MAX_W).max(col_w);
+        let room = s.table_room().unwrap_or(col_w).min(table_room_for(body, col_w)).max(col_w);
         return (crate::style::wide_style(p, p.text, room), false, room, true);
     }
     let (width, bool_code_ov) = match scan {

@@ -365,6 +365,7 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         // click in a reply drew a text caret there, as if the reply could be typed into, while
         // typing went to the composer.
         .selection_group(true)
+        .selection_copy(|sel| crate::table_fmt::without_path_breaks(&sel.text()))
         .tab_index(-1).no_focus_ring()
         .on_selection_change(S::on_timeline_selection_change)
         // While a panel's spring moves the timeline's edge, rows take the width they land at,

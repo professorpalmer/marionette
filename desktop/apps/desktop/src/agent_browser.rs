@@ -627,7 +627,10 @@ fn step(job: &mut Job, cx: &mut Cx, input: Option<Result<Value, Value>>) -> Next
             if !settled {
                 return Next::Poll;
             }
-            Next::Done(Ok(Value::String(format!("Navigated to {}. Take a new browser_snapshot.", t.url))))
+            let title: String = t.title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+            // The engine names a page that has no title "New tab".
+            let title = if title.is_empty() || title == "New tab" { String::new() } else { format!(" Page title: {title:?}.") };
+            Next::Done(Ok(Value::String(format!("Navigated to {}.{title} Take a new browser_snapshot.", t.url))))
         }
         ("back", _) => {
             if !cx.host.tab(cx.engine).is_some_and(|t| t.can_go_back) {

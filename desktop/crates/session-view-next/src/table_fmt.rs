@@ -570,6 +570,35 @@ fn trim_range(s: &str, start: usize, end: usize, base: usize) -> Range<usize> {
     (base + start + lead)..(base + end - trail)
 }
 
+/// About the least width at which the widest table of `body` shows with no sideways scroll, for
+/// `pad` points beside the words of a cell and `ch` points for a character. It follows the
+/// narrowest columns of Rune's `Optimal` layout (`ProfileCfg`, `compact`): 132 for prose, and for a
+/// long word its length, up to 145.
+pub(crate) fn least_width(body: &str, pad: f32, ch: f32) -> f32 {
+    const PROSE: f32 = 132.0;
+    const WORD: f32 = 145.0;
+    let (mut most, mut cols, mut cells) = (0.0f32, Vec::<f32>::new(), Vec::new());
+    let mut close = |cols: &mut Vec<f32>| {
+        most = most.max(cols.drain(..).map(|w| w + 2.0 * pad).sum());
+    };
+    for line in body.lines().map(str::trim) {
+        if !contains_pipe(line) {
+            close(&mut cols);
+            continue;
+        }
+        cell_ranges_into(line, 0, &mut cells);
+        cols.resize(cols.len().max(cells.len()), 22.0);
+        for (col, cell) in cols.iter_mut().zip(&cells) {
+            let text = &line[cell.clone()];
+            let word = text.split_whitespace().map(|w| w.chars().count()).max().unwrap_or(0) as f32 * ch + 3.0;
+            let floor = if text.chars().count() > 40 { PROSE } else { 0.0 };
+            *col = col.max(word.min(WORD)).max(floor);
+        }
+    }
+    close(&mut cols);
+    most
+}
+
 /// Returns one [`ColState`] per separator column if `line` is a valid GFM separator row with at
 /// least 2 columns, reusing `cells` as scratch storage.
 fn parse_sep_line(line: &str, base: usize, cells: &mut Vec<Range<usize>>) -> Option<Vec<ColState>> {
@@ -683,6 +712,31 @@ fn collect_header_edits(src: &str, cells: &[Range<usize>], lock_headers: bool, e
     }
 }
 
+/// The invisible break point of a long path in a table (`ZERO WIDTH SPACE`).
+pub(crate) const PATH_BREAK: char = '\u{200B}';
+const PATH_BREAK_STR: &str = "\u{200B}";
+/// A shorter path fits on one line of a narrow column.
+const LONG_PATH: usize = 22;
+
+/// `text` as the reply has it, with no [`PATH_BREAK`]. `None` when it has none.
+pub(crate) fn without_path_breaks(text: &str) -> Option<String> {
+    text.contains(PATH_BREAK).then(|| text.replace(PATH_BREAK, ""))
+}
+
+/// Marionette: a long path in the code of a cell can break after a slash. Without it the path
+/// makes its column wide, or breaks in the middle of a name. The links and the copied text have the
+/// path without the break points ([`without_path_breaks`]).
+pub(super) fn collect_path_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
+    let mut at = cell.start;
+    for (i, part) in src[cell].split('`').enumerate() {
+        if i % 2 == 1 && part.len() > LONG_PATH && !part.contains([' ', PATH_BREAK]) && !part.contains("://") {
+            let last = part.len() - 1;
+            edits.extend(part.bytes().enumerate().filter(|&(j, c)| c == b'/' && j > 0 && j < last).map(|(j, _)| Edit { pos: at + j + 1, old_len: 0, rep: PATH_BREAK_STR }));
+        }
+        at += part.len() + 1;
+    }
+}
+
 pub(super) fn collect_unit_edits(src: &str, cell: Range<usize>, edits: &mut Vec<Edit>) {
     if memchr::memchr(b' ', &src.as_bytes()[cell.clone()]).is_none() {
         return;
@@ -738,5 +792,26 @@ mod tests {
             let on_right = with_enhanced_tables(&full[..end], end < full.len(), key, |v| v.text.contains("|---|---:|"));
             assert!(on_right, "not aligned at {:?}", &full[..end]);
         }
+    }
+
+    #[test]
+    fn a_long_path_in_a_table_can_break_after_a_slash_and_copies_as_it_is() {
+        let src = "| File | Note |\n|---|---|\n| `server/api/draft_routes.py:12` | see `a/b` at `https://example.com/a/long/address` |\n\nDone.\n";
+        let drawn = with_enhanced_tables(src, false, None, |v| v.text.to_string());
+        assert!(drawn.contains("`server/\u{200B}api/\u{200B}draft_routes.py:12`"), "{drawn}");
+        assert_eq!(drawn.matches(PATH_BREAK).count(), 2);
+        assert_eq!(without_path_breaks("server/\u{200B}api/\u{200B}draft_routes.py").as_deref(), Some("server/api/draft_routes.py"));
+        assert_eq!(without_path_breaks("plain"), None);
+    }
+
+    #[test]
+    fn a_table_with_little_text_needs_little_room() {
+        let small = "| Severity | Count |\n|---|---|\n| High | 3 |\n";
+        let row = "a sentence that is long enough to be the prose of a cell |";
+        let big = format!("| A | B | C | D | E | F |\n|---|---|---|---|---|---|\n|{}\n", row.repeat(6));
+        assert!(least_width(small, 6.0, 6.0) < 150.0);
+        assert!(least_width(&big, 6.0, 6.0) > 6.0 * 132.0);
+        // Each table counts alone.
+        assert_eq!(least_width(&format!("{small}\n{small}"), 6.0, 6.0), least_width(small, 6.0, 6.0));
     }
 }

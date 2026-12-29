@@ -71,11 +71,18 @@ struct Worker {
 /// its brief, so the row reads "07 Research the range of model 7" (React `rosterWorkerName`).
 fn worker_name(role: &str, adapter: &str, instruction: &str) -> String {
     let name = role_name(role, adapter);
+    let task = instruction.trim().lines().next().unwrap_or_default().trim();
+    let task = task.strip_prefix("Your part:").unwrap_or(task).trim_start();
     let number = name.strip_prefix("task-").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    match (number, instruction.trim().lines().next().map(str::trim)) {
-        (Some(n), Some(task)) if !task.is_empty() => format!("{n} {}", task.chars().take(160).collect::<String>()),
+    match number {
+        Some(n) if !task.is_empty() => format!("{n} {}", task.chars().take(160).collect::<String>()),
         _ => name,
     }
+}
+
+/// The status that a row shows. A worker that ended and covered a part of its task is "partial".
+fn shown_status(w: &Worker) -> &str {
+    if w.quality == "partial" && matches!(w.status.as_str(), "complete" | "completed" | "done") { "partial" } else { &w.status }
 }
 
 fn role_name(role: &str, adapter: &str) -> String {
@@ -624,7 +631,8 @@ fn status_icon(status: &str, key: &'static str) -> El {
     let (glyph, color): (&'static rune::Icon, Color) = match s.as_str() {
         "running" | "in_progress" | "started" | "stitching" => (&LOADER, c.accent),
         "complete" | "completed" | "done" => (&CHECK_CIRCLE, c.good),
-        "failed" | "stalled" | "timeout" | "timed_out" | "truncated" | "interrupted" | "partial" => (&X_CIRCLE, c.risk),
+        "failed" | "stalled" | "timeout" | "timed_out" | "truncated" | "interrupted" => (&X_CIRCLE, c.risk),
+        "partial" => (&ALERT, c.warn),
         "cancelled" => (&X_CIRCLE, c.faint),
         _ => (&CIRCLE, c.faint),
     };
@@ -640,6 +648,7 @@ fn pill(key: &'static str, status: &str, worker: bool) -> El {
     let (tone, border) = match if worker { status } else { "" } {
         "complete" | "completed" => (c.good, c.good.alpha(0.25)),
         "failed" => (c.risk, c.risk.alpha(0.25)),
+        "partial" => (c.warn, c.warn.alpha(0.25)),
         "queued" | "cancelled" => (c.muted, c.edge),
         _ => (c.accent, c.accent.alpha(0.36)),
     };
@@ -670,7 +679,7 @@ fn dashboard<S: ShellHost>(s: &S, job: &Job, r: &Roster) -> El {
     let edge = marionette_ui::tokens::panel_border();
     let workers = &r.workers;
     let active = workers.iter().filter(|w| data::has(data::NATIVE_ACTIVE, &w.status)).count();
-    let issues = workers.iter().filter(|w| matches!(w.status.to_lowercase().as_str(), "partial" | "failed" | "stalled" | "timeout" | "timed_out" | "interrupted" | "truncated") || (w.quality == "degraded" && w.status != "cancelled")).count();
+    let issues = workers.iter().filter(|w| matches!(shown_status(w).to_lowercase().as_str(), "partial" | "failed" | "stalled" | "timeout" | "timed_out" | "interrupted" | "truncated") || (w.quality == "degraded" && w.status != "cancelled")).count();
     let stopped = workers.iter().filter(|w| w.status == "cancelled").count();
     let routed = workers.iter().filter(|w| w.has_route).count();
     let m = metrics(r);
@@ -745,7 +754,8 @@ fn dashboard<S: ShellHost>(s: &S, job: &Job, r: &Roster) -> El {
     }
     let mut progress = row().key("jobs-dash-progress").w_full().h(4.0).gap(if workers.len() < 40 { 3.0 } else { 0.0 }).px(10.0).my(8.0);
     for (i, w) in workers.iter().enumerate() {
-        let color = match w.status.as_str() {
+        let color = match shown_status(w) {
+            "partial" => c.warn,
             "running" | "in_progress" => c.accent,
             "complete" | "completed" if w.quality != "degraded" => c.good,
             "cancelled" => c.edge2,
@@ -753,7 +763,7 @@ fn dashboard<S: ShellHost>(s: &S, job: &Job, r: &Roster) -> El {
             _ => c.edge2,
         };
         progress = progress.child(
-            el().key(format!("jobs-dash-seg-{i}")).grow(1.0).w_frac(1.0).min_w(0.0).h_full().radius(2.0).fill(color).help_delay(HELP_DELAY_S).help(format!("{}: {}", w.name, w.status)),
+            el().key(format!("jobs-dash-seg-{i}")).grow(1.0).w_frac(1.0).min_w(0.0).h_full().radius(2.0).fill(color).help_delay(HELP_DELAY_S).help(format!("{}: {}", w.name, shown_status(w))),
         );
     }
     let selected_id = local(s, &job_local_key(job, WORKER)).and_then(Value::as_str).filter(|id| workers.iter().any(|w| w.id == *id)).map(str::to_owned).or_else(|| workers.first().map(|w| w.id.clone()));
@@ -777,9 +787,9 @@ fn dashboard<S: ShellHost>(s: &S, job: &Job, r: &Roster) -> El {
             .w_full()
             .gap(6.0)
             .center_y()
-            .child(row().key("jobs-dash-worker-icon").w(14.0).child(status_icon(&w.status, "jobs-dash-worker-glyph")))
+            .child(row().key("jobs-dash-worker-icon").w(14.0).child(status_icon(shown_status(w), "jobs-dash-worker-glyph")))
             .child(text(w.name.clone()).key("jobs-dash-worker-name").font(sans(11.0, 560.0, rem(1.0))).color(c.txt).single_line().truncate().min_w(0.0).grow(1.0))
-            .child(pill("jobs-dash-worker-status", &w.status, true));
+            .child(pill("jobs-dash-worker-status", shown_status(w), true));
         let mut wr = col()
             .key(format!("jobs-dash-worker-{i}"))
             .role("button")
@@ -934,7 +944,7 @@ fn inspector<S: ShellHost>(s: &S, job: &Job, w: &Worker, r: &Roster) -> El {
                 .w_full()
                 .gap(7.0)
                 .center_y()
-                .child(status_icon(&w.status, "jobs-insp-worker-glyph"))
+                .child(status_icon(shown_status(w), "jobs-insp-worker-glyph"))
                 .child(
                     col()
                         .key("jobs-insp-worker-names")
@@ -1357,6 +1367,15 @@ mod tests {
 
     fn worker(status: &str) -> Worker {
         native_workers(&[native::Task { status: status.into(), ..Default::default() }], &[], None).remove(0)
+    }
+
+    #[test]
+    fn a_worker_that_covered_a_part_is_partial_and_not_failed() {
+        let mut w = Worker { quality: "partial", ..worker("complete") };
+        assert_eq!(shown_status(&w), "partial");
+        w.status = "running".into();
+        assert_eq!(shown_status(&w), "running");
+        assert_eq!(worker_name("task-02", "agentic", "Your part: waivers and trades.\nMore."), "02 waivers and trades.");
     }
 
     #[test]

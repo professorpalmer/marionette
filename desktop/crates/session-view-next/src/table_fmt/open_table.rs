@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use super::{
-    Edit, UNITS, cell_ranges_into, collect_unit_edits, contains_pipe, is_block_interrupt,
+    Edit, UNITS, cell_ranges_into, collect_path_edits, collect_unit_edits, contains_pipe, is_block_interrupt,
     matching_prefix_offset, next_line,
 };
 
@@ -87,7 +87,10 @@ pub(super) fn fold_table_row(
         }
     }
     for cell in &*scratch {
+        let from = edits.len();
         collect_unit_edits(src, cell.clone(), edits);
+        collect_path_edits(src, cell.clone(), edits);
+        edits[from..].sort_by_key(|e| e.pos);
     }
 }
 

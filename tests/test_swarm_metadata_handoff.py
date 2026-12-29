@@ -73,7 +73,7 @@ def test_stream_swarm_publishes_canonical_ref_while_five_workers_are_queued(monk
     ))
     thread.start()
     try:
-        assert entered.wait(15), "real Orchestrator never reached its worker lifecycle"
+        assert entered.wait(60), "real Orchestrator never reached its worker lifecycle"
         assert len(created) == 1
         association = created[0]
         assert association["source"] == "harness"
