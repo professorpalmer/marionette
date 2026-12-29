@@ -71,6 +71,28 @@ def test_a_busy_wave_reads_in_one_page(tmp_path):
 
 
 
+def test_the_workers_lane_has_no_commands_and_starts_with_the_newest(tmp_path):
+    runner = Runner(tmp_path)
+    seed(runner, 120)
+    with runner._local_jobs_lock:
+        for i in range(60):
+            runner._local_jobs[f'provider-{i:04d}'] = dict(
+                row(f'provider-{i:04d}'), job_kind='', role='implement', created_at=100 + i)
+    index = runner.local_metadata_handle()
+    page = index.read_page(ctx(), lane='workers')
+    ids = [r['local_ref']['job_id'] for r in page['rows']]
+    assert page['page']['outcome'] == 'partial'
+    # A command that ends between two pages does not expire the cursor.
+    runner._local_jobs['local-0000']['updated_at'] = 2
+    while page['page']['next_cursor']:
+        page = index.read_page(ctx(), lane='workers', cursor=page['page']['next_cursor'])
+        ids += [r['local_ref']['job_id'] for r in page['rows']]
+    assert page['page']['outcome'] == 'complete'
+    assert ids == [f'provider-{i:04d}' for i in reversed(range(60))]
+    del runner._local_jobs['provider-0059']
+    assert index.read_page(ctx(), lane='workers')['rows'][0]['local_ref']['job_id'] == 'provider-0058'
+
+
 def test_changes_frozen_revision_removals_scope_and_journal(tmp_path):
     runner = Runner(tmp_path)
     seed(runner, 100)

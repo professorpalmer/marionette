@@ -809,7 +809,7 @@ class MetadataReader:
         return result
 
     def read_local(self, ctx, *, mode='snapshot', cursor=None, after_revision=0, lane='history'):
-        if lane not in ('active', 'history'):
+        if lane not in ('active', 'history', 'workers'):
             raise InvalidReadRequest()
         self.check(ctx)
         context = dict(session_id=ctx.session_id, repo=ctx.repo,

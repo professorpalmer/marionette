@@ -188,13 +188,13 @@ impl Host {
         if !open && self.sync_backend().is_none() {
             mn_jobs::warm_pins(self);
         }
-        // `refreshView`: the view finds its stores once for each capture.
+        // `refreshView`: the view finds its stores once for each mark.
         if let Some(view) = View::read(&self.shell)
-            && view.needs_sources()
-            && self.swarm_sources != view.capture_key()
+            && let Some(due) = view.refresh_due(&self.shell)
+            && self.swarm_sources != due
             && !self.shell.is_posting(data::REFRESH)
         {
-            self.swarm_sources = view.capture_key();
+            self.swarm_sources = due;
             self.act(Action::Post { path: data::REFRESH.into(), body: json!({"view_generation": view.generation}) });
         }
         let running = wants.values().any(|r| *r) || marionette_ui::jobs::live(&self.shell) > 0;

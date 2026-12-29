@@ -60,6 +60,8 @@ pub struct Source {
     pub source: String,
     pub state_id: String,
     pub cross_project: bool,
+    /// The store had a database when the view found it.
+    pub available: bool,
 }
 
 /// The reply of `GET /api/jobs/metadata/view` (`parseMetadataView`).
@@ -103,6 +105,30 @@ impl View {
         !self.refreshing && self.missing.iter().any(|m| m == "sources_not_refreshed")
     }
 
+    /// The mark of a source refresh that is due: the view has not found its stores yet, or a store
+    /// got its database after that. Each mark gets one refresh.
+    pub fn refresh_due(&self, shell: &Shell) -> Option<String> {
+        if self.needs_sources() {
+            return Some(self.capture_key());
+        }
+        if self.refreshing {
+            return None;
+        }
+        let unread = |v: &Value| v.get("missing").and_then(Value::as_array).is_some_and(|m| m.iter().any(|w| w == "sources_not_refreshed"));
+        let late: Vec<&str> = self
+            .sources
+            .iter()
+            .filter(|x| !x.available && !x.cross_project && shell.get(&self.list_path(x)).is_some_and(unread))
+            .map(|x| x.state_id.as_str())
+            .collect();
+        (!late.is_empty()).then(|| json!([self.repo, self.session, late]).to_string())
+    }
+
+    /// The backend could not find the stores. Only a new source refresh ends this state.
+    pub fn discovery_failed(&self) -> bool {
+        !self.known && !self.refreshing && self.missing.iter().any(|m| m == "source_discovery_unavailable")
+    }
+
     pub fn read(shell: &Shell) -> Option<Self> {
         let v = shell.get(VIEW)?;
         let ctx = v.get("context")?;
@@ -115,8 +141,12 @@ impl View {
             known: v.get("availability").and_then(Value::as_str) == Some("known"),
             refreshing: v.get("refreshing").and_then(Value::as_bool).unwrap_or(false),
             sources: sources()
-                .filter(|x| x.get("available").and_then(Value::as_bool) != Some(false))
-                .map(|x| Source { source: s(x, "source"), state_id: s(x, "state_id"), cross_project: x.get("cross_project").and_then(Value::as_bool).unwrap_or(false) })
+                .map(|x| Source {
+                    source: s(x, "source"),
+                    state_id: s(x, "state_id"),
+                    cross_project: x.get("cross_project").and_then(Value::as_bool).unwrap_or(false),
+                    available: x.get("available").and_then(Value::as_bool) != Some(false),
+                })
                 .collect(),
             unavailable: sources().any(|x| x.get("available").and_then(Value::as_bool) == Some(false)),
             local: native.map(|l| s(l, "incarnation")),
@@ -148,7 +178,8 @@ impl View {
         format!("/api/jobs/metadata?{}", query(&p))
     }
 
-    /// The first pages that cover the whole history of a store (`status: null`).
+    /// The first pages that cover the whole history of a store (`status: null`). The list of a store
+    /// with no database says when it gets one.
     pub fn history_paths(&self) -> Vec<String> {
         self.sources.iter().filter(|src| !src.cross_project).map(|src| self.list_path(src)).collect()
     }
@@ -156,7 +187,7 @@ impl View {
     /// The status streams of `metadataStreams`: each active status of each store, the stores of
     /// this project first.
     pub fn status_paths(&self) -> Vec<String> {
-        let of = |cross: bool| self.sources.iter().filter(move |src| src.cross_project == cross).flat_map(move |src| PM_ACTIVE.iter().map(move |st| self.status_path(src, st)));
+        let of = |cross: bool| self.sources.iter().filter(move |src| src.available && src.cross_project == cross).flat_map(move |src| PM_ACTIVE.iter().map(move |st| self.status_path(src, st)));
         of(false).chain(of(true)).collect()
     }
 
@@ -165,10 +196,10 @@ impl View {
         format!("{base}&cursor={}", form(cursor))
     }
 
-    /// `localPath` for the native history.
+    /// The native history with no commands, newest first.
     pub fn local_path(&self) -> String {
         let mut p = self.context();
-        p.extend([("mode", "snapshot"), ("lane", "history")]);
+        p.extend([("mode", "snapshot"), ("lane", "workers")]);
         format!("/api/jobs/metadata/local?{}", query(&p))
     }
 
@@ -322,7 +353,8 @@ pub struct Listed<'a> {
 
 /// The rows of `pages` with one row for each key. The highest revision wins, then a fresh row,
 /// then the first one. Deleted rows go after that, so a removal hides an older row. Over `max`
-/// rows, the rows that can still change stay first. The flag says that rows were cut.
+/// rows, the rows that can still change stay first, then the newest rows. The flag says that rows
+/// were cut.
 fn merge<'a>(pages: Vec<Listed<'a>>, key: impl Fn(&Value) -> Option<String>, max: usize) -> (Vec<Listed<'a>>, bool) {
     let revision = |r: &Value| r.get("revision").and_then(Value::as_i64).unwrap_or(0);
     let mut at: HashMap<String, usize> = HashMap::new();
@@ -342,7 +374,9 @@ fn merge<'a>(pages: Vec<Listed<'a>>, key: impl Fn(&Value) -> Option<String>, max
     out.retain(|l| l.row.get("deleted").and_then(Value::as_bool) != Some(true));
     let cut = out.len() > max;
     if cut {
-        out.sort_by_key(|l| !l.row.get("lifecycle").and_then(Value::as_str).is_some_and(|s| has(NATIVE_ACTIVE, s)));
+        let ended = |l: &Listed| !l.row.get("lifecycle").and_then(Value::as_str).is_some_and(|s| has(NATIVE_ACTIVE, s));
+        let created = |l: &Listed| l.row.get("created_at").and_then(Value::as_f64).unwrap_or(0.0);
+        out.sort_by(|a, b| ended(a).cmp(&ended(b)).then(created(b).total_cmp(&created(a))));
         out.truncate(max);
     }
     (out, cut)
@@ -385,6 +419,10 @@ fn local_rows<'a>(shell: &'a Shell, view: &View) -> (Vec<Listed<'a>>, bool) {
         listed(shell, &view.local_active_path(), &mut all);
     }
     let key = |r: &Value| {
+        // The panel shows no command, so a command takes no place of a worker.
+        if matches!(r.get("kind").and_then(Value::as_str), Some("run_command" | "run_command_batch")) {
+            return None;
+        }
         let (id, incarnation) = (s(r.get("local_ref")?, "job_id"), s(r.get("local_ref")?, "incarnation"));
         (!id.is_empty() && incarnation == *inc).then_some(id)
     };
@@ -875,9 +913,11 @@ pub fn detail(v: &Value) -> Option<Detail> {
         return None;
     }
     let rows = v.pointer("/tasks/rows").and_then(Value::as_array).cloned().unwrap_or_default();
+    // `/header` alone has no worker counts.
+    let economics = |e: &Value| ["/live_economics", "/economics/header", "/header"].iter().filter_map(|p| e.pointer(p)).find(|h| h.is_object()).cloned();
     let expert = v.get("expert").filter(|e| e.get("kind").and_then(Value::as_str) != Some("unavailable")).map(|e| Expert {
         available: e.get("kind").and_then(Value::as_str) == Some("available"),
-        header: e.get("header").filter(|h| h.is_object()).map(header),
+        header: economics(e).as_ref().map(header),
         tasks: e
             .get("tasks")
             .and_then(Value::as_array)
@@ -919,7 +959,7 @@ pub fn detail(v: &Value) -> Option<Detail> {
         artifacts_complete: e.pointer("/coverage/artifacts").and_then(Value::as_str) == Some("complete"),
         artifacts_partial: e.pointer("/coverage/artifacts").and_then(Value::as_str) == Some("partial"),
         quality: s(e, "quality"),
-        economics: ["/live_economics", "/economics/header", "/header"].iter().filter_map(|p| e.pointer(p)).find(|h| h.is_object()).cloned(),
+        economics: economics(e),
     });
     Some(Detail {
         lifecycle: opt_s(v, "lifecycle"),
@@ -1067,13 +1107,20 @@ fn rank(a: &Artifact) -> i32 {
     }
 }
 
-/// ISO 8601 UTC time to ms (`Date.parse` for the `...Z` stamps the backend writes).
+/// ISO 8601 time to ms (`Date.parse` for the `...Z` and `...+00:00` stamps the backend writes).
 pub fn parse_time(v: &str) -> Option<f64> {
     let v = v.trim();
     let (date, time) = v.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
-    let time = time.trim_end_matches('Z');
+    let (time, offset) = match time.find(['+', '-']) {
+        Some(i) => {
+            let (h, m) = time[i + 1..].split_once(':')?;
+            let secs = h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60;
+            (&time[..i], if time[i..].starts_with('-') { -secs } else { secs })
+        }
+        None => (time.trim_end_matches('Z'), 0),
+    };
     let mut t = time.split(':');
     let (hh, mm) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
     let ss = t.next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
@@ -1085,7 +1132,7 @@ pub fn parse_time(v: &str) -> Option<f64> {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    Some(((days * 86400 + hh * 3600 + mm * 60) as f64 + ss) * 1000.0)
+    Some(((days * 86400 + hh * 3600 + mm * 60 - offset) as f64 + ss) * 1000.0)
 }
 
 fn later(c: &Artifact, p: &Artifact) -> bool {
@@ -1301,7 +1348,7 @@ mod tests {
             generation: "g1".into(),
             known: true,
             refreshing: false,
-            sources: vec![Source { source: "harness".into(), state_id: "st1".into(), cross_project: false }],
+            sources: vec![Source { source: "harness".into(), state_id: "st1".into(), cross_project: false, available: true }],
             unavailable: false,
             local: Some("inc1".into()),
             local_active: true,
@@ -1490,9 +1537,59 @@ mod tests {
     }
 
     #[test]
+    fn commands_take_no_place_and_the_newest_workers_stay() {
+        let native = |id: String, kind: &str, at: usize| {
+            let mut r = local_row(&id, "completed", None);
+            r["kind"] = json!(kind);
+            r["created_at"] = json!(at);
+            r
+        };
+        let mut rows: Vec<Value> = (0..LOCAL_MAX).map(|i| native(format!("local-cmd-{i}"), "run_command", 500)).collect();
+        rows.extend((0..LOCAL_MAX + 5).map(|i| native(format!("local-f{i}"), "provider", i)));
+        let all = jobs(&shell(Vec::new(), rows));
+        assert_eq!((all.len(), all[0].id.as_str(), all[LOCAL_MAX - 1].id.as_str()), (LOCAL_MAX, "local-f104", "local-f5"));
+    }
+
+    #[test]
+    fn a_store_that_gets_its_database_late_asks_for_one_refresh() {
+        let mut sh = Shell::default();
+        sh.get.insert(VIEW.into(), json!({"context": {"session_id": "s1", "repo": "/w", "view_generation": "g1"}, "availability": "known",
+            "sources": [{"source": "harness", "state_id": "st1", "available": false}], "missing": []}));
+        let v = View::read(&sh).unwrap();
+        assert!(v.status_paths().is_empty());
+        let reply = |missing: &str| json!({"rows": [], "page": {"outcome": "unavailable"}, "missing": [missing]});
+        sh.get.insert(v.history_paths()[0].clone(), reply("store_not_created"));
+        assert_eq!(v.refresh_due(&sh), None);
+        sh.get.insert(v.history_paths()[0].clone(), reply("sources_not_refreshed"));
+        let mark = v.refresh_due(&sh);
+        assert!(mark.is_some());
+        // The next generation gives the same mark, so a store that stays late does not loop.
+        let next = View { generation: "g2".into(), ..v };
+        sh.get.insert(next.history_paths()[0].clone(), reply("sources_not_refreshed"));
+        assert_eq!(next.refresh_due(&sh), mark);
+    }
+
+    #[test]
+    fn a_time_with_an_offset_keeps_its_seconds() {
+        let utc = parse_time("2026-09-08T05:25:32.5Z");
+        assert_eq!(utc.map(|t| t % 60_000.0), Some(32_500.0));
+        assert_eq!(parse_time("2026-09-08T05:25:32.5+00:00"), utc);
+        assert_eq!(parse_time("2026-09-08T07:55:32.5+02:30"), utc);
+        assert_eq!(parse_time("2026-09-08T00:25:32.5-05:00"), utc);
+    }
+
+    #[test]
+    fn the_detail_header_has_the_worker_counts() {
+        let d = detail(&json!({"selection": {}, "tasks": {"rows": []}, "expert": {"kind": "available", "header": {"created_at": "t"},
+            "economics": {"header": {"created_at": "t", "completed_workers": 3, "selected_workers": 16}}}})).unwrap();
+        let h = d.header().unwrap();
+        assert_eq!((h.completed_workers, h.selected_workers), (Some(3), Some(16)));
+    }
+
+    #[test]
     fn a_store_of_another_project_is_read_by_status_only() {
         let mut v = view();
-        v.sources.push(Source { source: "cli".into(), state_id: "st2".into(), cross_project: true });
+        v.sources.push(Source { source: "cli".into(), state_id: "st2".into(), cross_project: true, available: true });
         assert_eq!(v.history_paths().len(), 1);
         assert_eq!(v.status_paths().len(), 2 * PM_ACTIVE.len());
         assert!(v.list_path(&v.sources[1]).ends_with("state_id=st2&mode=snapshot&status=running"));

@@ -467,6 +467,9 @@ fn open_job<S: ShellHost>(s: &S, m: &Model) -> Option<El> {
     };
     let several = matches.len() > 1;
     let runs = matches.first().is_some_and(|j| !j.finished());
+    // The scope must have the job, else its row does not show.
+    let session = m.view.as_ref().map_or("", |v| v.session.as_str());
+    let wider = matches.first().filter(|j| data::scoped(std::slice::from_ref(**j), m.scope, session).is_empty()).map(|j| if j.cross_project { Scope::All } else { Scope::Repo });
     let mark = format!("jobs-open-job:{target}:{}:{}", m.jobs.len(), key.as_deref().unwrap_or("-"));
     let artifact = s.shell().local(marionette_ui::shell::OPEN_JOB_ARTIFACT).and_then(Value::as_bool).unwrap_or(false);
     Some(el().key(mark).size(0.0, 0.0).on_mount(move |s: &mut S, tx: &mut Tx| {
@@ -481,6 +484,9 @@ fn open_job<S: ShellHost>(s: &S, m: &Model) -> Option<El> {
         };
         // An ended job shows with a filter that has it. A job that runs needs no other filter.
         set(s, FILTER, json!(if runs { RUNNING } else { "finished" }));
+        if let Some(scope) = wider {
+            save_scope(s, scope);
+        }
         let mut e = expanded_jobs(s);
         e.retain(|k| *k != key);
         e.push(key.clone());
@@ -507,8 +513,8 @@ fn fetches<S: ShellHost>(s: &S, m: &Model) -> El {
         host = host.child(open);
     }
     let Some(view) = &m.view else { return host };
-    if view.needs_sources() && local(s, SOURCES).and_then(Value::as_str) != Some(view.capture_key().as_str()) {
-        host = host.child(el().key(format!("jobs-sources:{}", view.capture_key())).size(0.0, 0.0).on_mount(|s: &mut S, _tx: &mut Tx| refresh_sources(s)));
+    if let Some(due) = view.refresh_due(s.shell()).filter(|due| local(s, SOURCES).and_then(Value::as_str) != Some(due.as_str())) {
+        host = host.child(el().key(format!("jobs-sources:{due}")).size(0.0, 0.0).on_mount(|s: &mut S, _tx: &mut Tx| refresh_sources(s)));
     }
     let bucket = (s.shell().now / BUCKET).floor() as i64;
     let next_page = local(s, NEXT).and_then(Value::as_u64).unwrap_or(0);
@@ -708,8 +714,10 @@ fn digest(v: &Value) -> u64 {
 /// The observation times of the history lists (`observedAt`), or of the status lists when the
 /// view has no history.
 fn seen_times<S: ShellHost>(s: &S) -> Vec<f64> {
-    let Some(seen) = local(s, SEEN).and_then(Value::as_object) else { return Vec::new() };
-    let times = |status: bool| -> Vec<f64> { seen.iter().filter(|(k, _)| k.contains("&status=") == status).filter_map(|(_, v)| v.as_f64()).collect() };
+    let (Some(seen), Some(view)) = (local(s, SEEN).and_then(Value::as_object), View::read(s.shell())) else { return Vec::new() };
+    // The lists of an older view get no more reads.
+    let current = form_session(&view);
+    let times = |status: bool| -> Vec<f64> { seen.iter().filter(|(k, _)| k.contains(&current) && k.contains("&status=") == status).filter_map(|(_, v)| v.as_f64()).collect() };
     let first = times(false);
     if first.is_empty() { times(true) } else { first }
 }
@@ -930,7 +938,8 @@ fn refresh_sources<S: ShellHost>(s: &mut S) {
     if view.refreshing || s.shell().is_posting(data::REFRESH) {
         return;
     }
-    set(s, SOURCES, json!(view.capture_key()));
+    let due = view.refresh_due(s.shell()).unwrap_or_else(|| view.capture_key());
+    set(s, SOURCES, json!(due));
     s.act(Action::Post { path: data::REFRESH.into(), body: json!({"view_generation": view.generation}) });
 }
 
@@ -1099,7 +1108,8 @@ fn coverage_more<S: ShellHost>(s: &S, m: &Model, clock: f64) -> El {
     let seen = local(s, SEEN);
     for src in &v.sources {
         let history = (!src.cross_project).then(|| (v.list_path(src), "history"));
-        for (path, what) in history.into_iter().chain(data::PM_ACTIVE.iter().map(|st| (v.status_path(src, st), *st))) {
+        let active = data::PM_ACTIVE.iter().filter(|_| src.available).map(|st| (v.status_path(src, st), *st));
+        for (path, what) in history.into_iter().chain(active) {
             let at = seen.and_then(|o| o.get(&path)).and_then(Value::as_f64).filter(|_| clock.is_finite());
             let age = at.map_or_else(|| "not observed".to_owned(), |t| format!("{}s ago", (clock - t).floor().max(0.0) as i64));
             let words = format!("{} / {}: {} {what} · {age}", src.source, src.state_id, list_state(sh, &path).0);
@@ -1412,7 +1422,8 @@ const START_SWARM: &str = "prefill:Use a swarm to review this repository for bug
 /// The empty state (`h-48` centered).
 fn empty<S: ShellHost>(s: &S, m: &Model) -> El {
     let c = colors();
-    let failed = matches!(m.lists, Lists::Failed);
+    let undiscovered = m.jobs.is_empty() && m.view.as_ref().is_some_and(View::discovery_failed);
+    let failed = matches!(m.lists, Lists::Failed) || undiscovered;
     let loading = !failed
         && match (&m.view, &m.lists) {
             (None, _) => true,
@@ -1443,7 +1454,7 @@ fn empty<S: ShellHost>(s: &S, m: &Model) -> El {
             .child(text(label).key("jobs-empty-link-text").font(sans(10.5, 400.0, 15.75)).color(c.accent).single_line())
     };
     let action: Option<El> = if failed {
-        Some(link("Retry".into(), retry::<S>))
+        Some(link("Retry".into(), if undiscovered { refresh_sources::<S> } else { retry::<S> }))
     } else if loading {
         None
     } else if m.filter != RUNNING && !m.jobs.is_empty() {
@@ -1571,6 +1582,9 @@ fn wave_row<S: ShellHost>(s: &S, view: Option<&View>, shown: &[Job], first: &Job
                 let mut e = expanded_jobs(s);
                 e.retain(|k| !press_keys.contains(k));
                 set_expanded(s, e);
+                let mut w = keys_of(s, WATCHED);
+                w.retain(|k| !press_keys.contains(k));
+                set(s, WATCHED, json!(w));
             } else {
                 waves.push(press_wave.clone());
             }
@@ -1700,6 +1714,8 @@ fn job_row<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, open: bool, last
             s.act(Action::Local(marionette_ui::shell::OPEN_JOB_ARTIFACT.to_owned(), Value::Null));
             set(s, NOTICE, Value::Null);
         }
+        let mut watched = keys_of(s, WATCHED);
+        watched.retain(|k| *k != key);
         let mut e = expanded_jobs(s);
         if let Some(i) = e.iter().position(|k| *k == key) {
             e.remove(i);
@@ -1709,11 +1725,10 @@ fn job_row<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, open: bool, last
                 e.remove(0);
             }
             if runs {
-                let mut w = keys_of(s, WATCHED);
-                w.push(key.clone());
-                set(s, WATCHED, json!(w));
+                watched.push(key.clone());
             }
         }
+        set(s, WATCHED, json!(watched));
         set_expanded(s, e);
     });
     let job_c = job.clone();
@@ -1762,6 +1777,30 @@ mod tests {
             local_active: false,
             missing: Vec::new(),
         }
+    }
+
+    struct H(marionette_ui::Shell);
+
+    impl ShellHost for H {
+        fn shell(&self) -> &marionette_ui::Shell {
+            &self.0
+        }
+        fn act(&mut self, _: Action) {}
+        fn field(&self, _: &str) -> Option<&rune::TextEdit> {
+            None
+        }
+        fn field_mut(&mut self, _: &str) -> &mut rune::TextEdit {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn the_age_comes_from_the_lists_of_this_view() {
+        let mut h = H(Default::default());
+        h.0.get.insert(data::VIEW.into(), json!({"context": {"session_id": "s1", "repo": "/Users/dev/work", "view_generation": "g1"}}));
+        let path = |generation: &str| View { generation: generation.into(), ..view() }.local_path();
+        h.0.local.insert(scoped(&h, SEEN), json!({path("g0"): 1.0, path("g1"): 9.0}));
+        assert_eq!(seen_times(&h), [9.0]);
     }
 
     #[test]

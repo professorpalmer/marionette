@@ -76,9 +76,11 @@ pub fn next(walk: Option<&Value>, first: &Value, page: Option<&Value>, failed: b
     }
     let good = page.filter(|p| !failed && matches!(outcome(p), "complete" | "partial"));
     let Some(p) = good else {
-        // A cursor can expire. The first page then gives a new one.
+        // A cursor can expire. The first page then gives a new one. The new walk reads the rows of
+        // this walk again, so the rows of the last complete walk stay, else the rows of this one.
         let broken = failed || page.is_some();
-        return (broken && now - at >= AGAIN_LIVE).then(|| start(first, rows(walk).cloned().collect(), now));
+        let list = |k: &str| w.get(k).and_then(Value::as_array).filter(|r| !r.is_empty());
+        return (broken && now - at >= AGAIN_LIVE).then(|| start(first, list("kept").or_else(|| list("rows")).cloned().unwrap_or_default(), now));
     };
     let mut got: Vec<Value> = w.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
     got.extend(p.get("rows").and_then(Value::as_array).into_iter().flatten().cloned());
@@ -200,6 +202,18 @@ mod tests {
         assert_eq!(cursor(next(Some(&w), &fresh, None, true, 20.0, 200).as_ref()), Some("c7"));
         let expired = json!({"rows": [], "page": {"outcome": "cursor_expired", "revision": 0}});
         assert_eq!(cursor(next(Some(&w), &fresh, Some(&expired), false, 20.0, 200).as_ref()), Some("c7"));
+    }
+
+    #[test]
+    fn walks_that_fail_in_a_row_keep_each_row_once() {
+        let first = page(5, Some("c1"), &["a"]);
+        let mut w = next(None, &first, None, false, 0.0, 200).unwrap();
+        for turn in 1..5 {
+            let now = f64::from(turn) * 20.0;
+            w = next(Some(&w), &first, Some(&page(5, Some("c2"), &["b"])), false, now, 200).unwrap();
+            w = next(Some(&w), &first, None, true, now + 15.0, 200).unwrap();
+            assert_eq!(ids(&w), ["b"]);
+        }
     }
 
     #[test]

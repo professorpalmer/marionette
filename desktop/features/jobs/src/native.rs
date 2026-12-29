@@ -146,7 +146,8 @@ pub fn routes(l: &Lane) -> Vec<(String, Route)> {
 pub struct Native {
     /// `nativeSummary`: the summary of the newest fresh lane reply, else the listed row.
     pub summary: Option<Summary>,
-    /// `nativeFresh`: a lane reply has a summary at least as new as the listed row.
+    /// `nativeFresh`: the last read of the summary worked. A listed row that is newer than the lane
+    /// replies counts, because each step of a running job makes one.
     pub fresh: bool,
     pub tasks: Option<Lane>,
     pub routing: Option<Lane>,
@@ -227,7 +228,8 @@ pub fn read(shell: &Shell, view: &View, job: &Job) -> Native {
         .filter_map(|l| l.summary.clone())
         .filter(|s| s.revision >= floor)
         .max_by_key(|s| s.revision);
-    Native { fresh: observed.is_some(), summary: observed.or(listed), tasks, routing }
+    let fresh = observed.is_some() || (listed.is_some() && shell.get_error(&view.local_path()).is_none());
+    Native { fresh, summary: observed.or(listed), tasks, routing }
 }
 
 /// `selectNativeMetadataControl`: the stop selection of a native job, or `None` when the
@@ -330,13 +332,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_older_than_the_list_is_not_fresh() {
+    fn a_listed_row_newer_than_the_lanes_is_fresh() {
         let mut sh = Shell::default();
         sh.get.insert(view().local_path(), json!({"rows": [{"local_ref": {"job_id": "local-swarm-1", "incarnation": "inc1"}, "lifecycle": "running", "revision": 5}]}));
         sh.get.insert(tasks_path(&view(), &job()).unwrap(), reply("tasks", 3, "running", json!([])));
         let n = read(&sh, &view(), &job());
-        assert!(!n.fresh);
+        assert!(n.fresh && !n.workers_complete());
         assert_eq!(n.summary.unwrap().revision, 5);
+        sh.get_errors.insert(view().local_path(), "timeout".into());
+        assert!(!read(&sh, &view(), &job()).fresh);
         sh.get.insert(tasks_path(&view(), &job()).unwrap(), reply("tasks", 5, "complete", json!([])));
         let n = read(&sh, &view(), &job());
         assert!(n.fresh && n.workers_complete());

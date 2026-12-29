@@ -31,12 +31,13 @@ fn bar() -> Bar {
     })
 }
 
-/// A vertical scroll box around `body` that fills the height its parent gives it.
+/// A vertical scroll box around `body` that fills the height its parent gives it. The scrolling
+/// column has the key `key`, so `Tx::scroll_into_view_in(key, ..)` works on it.
 pub fn scroller(key: &str, body: El) -> El {
     let Bar { gutter, top, height } = bar();
     let (g, t, h) = (gutter.clone(), top.clone(), height.clone());
     let view = col()
-        .key(format!("{key}-view"))
+        .key(key.to_owned())
         .w(0.0)
         .grow(1.0)
         .min_w(0.0)

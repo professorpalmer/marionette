@@ -195,14 +195,97 @@ fn delimiter_row(line: &str) -> Option<usize> {
         .then_some(cs.len())
 }
 
-/// A raw HTML block start (`skipHtml` drops it).
-fn html(line: &str) -> bool {
+/// The tags that start an HTML block with any text after them (CommonMark 4.6, type 6).
+const HTML_BLOCKS: &[&str] = &[
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir", "div", "dl",
+    "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hr", "html", "iframe",
+    "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody",
+    "td", "tfoot", "th", "thead", "title", "tr", "track", "ul",
+];
+
+/// The texts that end the raw HTML block that `line` starts (`skipHtml` drops the block). With no
+/// text, a blank line ends it.
+fn html(line: &str) -> Option<&'static [&'static str]> {
     if indent(line) > 3 {
-        return false;
+        return None;
     }
     let t = line.trim_start();
-    let mut it = t.chars();
-    it.next() == Some('<') && it.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?')
+    let name = t.strip_prefix('<')?;
+    if name.starts_with("!--") {
+        return Some(&["-->"]);
+    }
+    if name.starts_with('?') {
+        return Some(&["?>"]);
+    }
+    if name.starts_with("![CDATA[") {
+        return Some(&["]]>"]);
+    }
+    if name.strip_prefix('!').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic())) {
+        return Some(&[">"]);
+    }
+    let (open, name) = name.strip_prefix('/').map_or((true, name), |n| (false, n));
+    let (name, after) = name.split_at(name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len()));
+    let name = name.to_ascii_lowercase();
+    let ends = after.is_empty() || after.starts_with(|c: char| c.is_whitespace() || c == '>');
+    if open && ends && matches!(name.as_str(), "script" | "pre" | "style" | "textarea") {
+        return Some(&["</script>", "</pre>", "</style>", "</textarea>"]);
+    }
+    // Each other tag must be whole and alone on its line.
+    let block = (ends || after.starts_with("/>")) && HTML_BLOCKS.contains(&name.as_str());
+    (block || t[tag(t)?..].trim().is_empty()).then_some(&[])
+}
+
+/// The length of the raw HTML at byte 0 of `s` (CommonMark 6.6): a whole tag, a comment, a
+/// processing instruction, a declaration or a CDATA section.
+fn tag(s: &str) -> Option<usize> {
+    let to = |from: usize, end: &str| s[from..].find(end).map(|e| from + e + end.len());
+    if s.starts_with("<!--") {
+        // `<!-->` and `<!--->` are whole comments.
+        return ["<!-->", "<!--->"].iter().find(|c| s.starts_with(**c)).map(|c| c.len()).or_else(|| to(4, "-->"));
+    }
+    if s.starts_with("<![CDATA[") {
+        return to(9, "]]>");
+    }
+    if s.starts_with("<?") {
+        return to(2, "?>");
+    }
+    let b = s.as_bytes();
+    let alpha = |i: usize| b.get(i).is_some_and(u8::is_ascii_alphabetic);
+    if s.starts_with("<!") {
+        return if alpha(2) { to(2, ">") } else { None };
+    }
+    let span = |from: usize, ok: fn(u8) -> bool| from + b[from.min(b.len())..].iter().take_while(|c| ok(**c)).count();
+    let space = |from: usize| span(from, |c| c.is_ascii_whitespace());
+    let closing = b.get(1) == Some(&b'/');
+    let start = if closing { 2 } else { 1 };
+    if b.first() != Some(&b'<') || !alpha(start) {
+        return None;
+    }
+    let mut i = span(start, |c| c.is_ascii_alphanumeric() || c == b'-');
+    loop {
+        let at = space(i);
+        match *b.get(at)? {
+            b'>' => return Some(at + 1),
+            b'/' if !closing => return (b.get(at + 1) == Some(&b'>')).then_some(at + 2),
+            c if !closing && at > i && (c.is_ascii_alphabetic() || c == b'_' || c == b':') => {
+                i = span(at, |c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'));
+                let eq = space(i);
+                if b.get(eq) == Some(&b'=') {
+                    let v = space(eq + 1);
+                    let quote = *b.get(v)?;
+                    i = if matches!(quote, b'"' | b'\'') {
+                        v + 2 + b[v + 1..].iter().position(|c| *c == quote)?
+                    } else {
+                        span(v, |c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`'))
+                    };
+                    if i == v {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// Reads the blocks of `src`.
@@ -295,7 +378,7 @@ fn blocks(lines: &[String], depth: usize) -> Vec<Block> {
                 match t.strip_prefix('>') {
                     Some(rest) => inner.push(rest.strip_prefix(' ').unwrap_or(rest).to_owned()),
                     // A lazy line goes on with the quoted paragraph.
-                    None if !inner.is_empty() && marker(&lines[i]).is_none() && !rule(&lines[i]) => inner.push(lines[i].clone()),
+                    None if !inner.is_empty() && marker(&lines[i]).is_none() && !rule(&lines[i]) && fence(&lines[i]).is_none() && heading(&lines[i]).is_none() => inner.push(lines[i].clone()),
                     None => break,
                 }
                 i += 1;
@@ -374,9 +457,15 @@ fn blocks(lines: &[String], depth: usize) -> Vec<Block> {
             out.push(Block::Table(rows));
             continue;
         }
-        if para.is_empty() && html(line) {
-            while i < lines.len() && !blank(&lines[i]) {
+        if para.is_empty()
+            && let Some(ends) = html(line)
+        {
+            while i < lines.len() && !(ends.is_empty() && blank(&lines[i])) {
+                let l = lines[i].to_ascii_lowercase();
                 i += 1;
+                if ends.iter().any(|e| l.contains(e)) {
+                    break;
+                }
             }
             continue;
         }
@@ -535,6 +624,56 @@ fn find_closer(s: &str, ch: char, n: usize) -> Option<usize> {
     None
 }
 
+/// The pairs of the `n`-long run of `ch` that opens at byte `at` of `s` (the delimiter stack of
+/// CommonMark). `Ok((marks, close))`: the outermost pair has 1 or 2 marks and closes `close` bytes
+/// after `at`. `Err(k)`: the first `k` marks have no closer.
+fn emphasis(s: &str, at: usize, n: usize, ch: char) -> Result<(usize, usize), usize> {
+    struct Run {
+        left: usize,
+        len: usize,
+        both: bool,
+    }
+    let b = s.as_bytes();
+    let mut stack = vec![Run { left: n, len: n, both: closes(s, at, n, ch) }];
+    let mut i = at + n;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'`' => {
+                let k = b[i..].iter().take_while(|c| **c == b'`').count();
+                let run = "`".repeat(k);
+                i += s[i + k..].find(&run).map_or(k, |e| k + e + k);
+            }
+            c if c as char == ch => {
+                let len = b[i..].iter().take_while(|c| **c as char == ch).count();
+                let (open, close) = (opens(s, i, len, ch), closes(s, i, len, ch));
+                let mut left = len;
+                while close && left > 0 {
+                    // The rule of 3 of CommonMark.
+                    let fits = |r: &Run| !(r.both || open) || (r.len + len) % 3 != 0 || (r.len % 3 == 0 && len % 3 == 0);
+                    let Some(k) = stack.iter().rposition(fits) else { break };
+                    stack.truncate(k + 1);
+                    let used = if left >= 2 && stack[k].left >= 2 { 2 } else { 1 };
+                    stack[k].left -= used;
+                    if stack[k].left == 0 {
+                        if k == 0 {
+                            return Ok((used, i + len - left - at));
+                        }
+                        stack.pop();
+                    }
+                    left -= used;
+                }
+                if open && left > 0 {
+                    stack.push(Run { left, len, both: close });
+                }
+                i += len;
+            }
+            _ => i += 1,
+        }
+    }
+    Err(stack[0].left)
+}
+
 /// Reads the inline Markdown of `src`.
 pub(crate) fn inline(src: &str) -> Inline {
     let mut out = Inline::default();
@@ -630,12 +769,9 @@ fn walk(s: &str, out: &mut Inline, link: Option<&str>, depth: usize) {
                     let href = if inner.contains("://") { inner.to_owned() } else { format!("mailto:{inner}") };
                     push_link(out, inner, &href, link);
                     i += e + 1;
-                } else if let Some(e) = end.filter(|_| {
-                    let mut it = inner.chars();
-                    it.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!' || c == '?')
-                }) {
+                } else if let Some(n) = tag(rest) {
                     // Inline HTML: `skipHtml` drops the tag.
-                    i += e + 1;
+                    i += n;
                 } else {
                     out.text.push('<');
                     i += 1;
@@ -661,10 +797,15 @@ fn walk(s: &str, out: &mut Inline, link: Option<&str>, depth: usize) {
                 let n = rest.chars().take_while(|x| *x == c).count();
                 // `~~x~~` (and `~x~`) is GFM strikethrough. Rune spans have no line through, so
                 // the text stays and the marks go.
-                let want = if c == '~' { n.min(2) } else if n >= 2 { 2 } else { 1 };
-                if opens(s, i, want, c)
-                    && let Some(close) = find_closer(rest, c, want)
-                {
+                let pair = if c == '~' {
+                    let want = n.min(2);
+                    find_closer(rest, c, want).filter(|_| opens(s, i, want, c)).map(|close| (want, close)).ok_or(n)
+                } else if opens(s, i, n, c) {
+                    emphasis(s, i, n, c)
+                } else {
+                    Err(n)
+                };
+                if let Ok((want, close)) = pair {
                     let start = out.text.len();
                     walk(&rest[want..close], out, link, depth + 1);
                     match (c, want) {
@@ -673,9 +814,9 @@ fn walk(s: &str, out: &mut Inline, link: Option<&str>, depth: usize) {
                         _ => out.marks.push((start, out.text.len(), Mark::Em)),
                     }
                     i += close + want;
-                } else {
-                    out.text.push_str(&rest[..n]);
-                    i += n;
+                } else if let Err(plain) = pair {
+                    out.text.push_str(&rest[..plain]);
+                    i += plain;
                 }
             }
             '\n' => {
@@ -935,6 +1076,34 @@ mod tests {
         assert!(inline(&brackets).text.contains('x'));
         let stars = format!("{}x{}", "*a ".repeat(3000), " a*".repeat(3000));
         assert!(inline(&stars).text.contains('x'));
+    }
+
+    #[test]
+    fn a_line_that_only_looks_like_html_is_text() {
+        assert_eq!(parse("<sid> is the session id\nread it"), vec![Block::Para("<sid> is the session id\nread it".into())]);
+        assert_eq!(parse("</br\ntext"), vec![Block::Para("</br\ntext".into())]);
+        assert_eq!(parse("<!-- a\n\nb -->\ntext"), vec![Block::Para("text".into())]);
+        assert_eq!(parse("<my-tag a=\"1\">\nraw\n\ntext"), vec![Block::Para("text".into())]);
+        assert_eq!(inline("Vec<u8, A> and x <y && z> w").text, "Vec<u8, A> and x <y && z> w");
+        assert_eq!(inline("a <a href=\"x>y\">b</a> <!-- c --> d").text, "a b  d");
+    }
+
+    #[test]
+    fn runs_of_three_and_marks_in_marks() {
+        let i = inline("***never*** delete");
+        assert_eq!(i.text, "never delete");
+        assert!(i.marks.contains(&(0, 5, Mark::Strong)) && i.marks.contains(&(0, 5, Mark::Em)));
+        let i = inline("**keep *this***");
+        assert_eq!((i.text.as_str(), i.marks), ("keep this", vec![(5, 9, Mark::Em), (0, 9, Mark::Strong)]));
+        let i = inline("*a **b** c*");
+        assert_eq!((i.text.as_str(), i.marks), ("a b c", vec![(2, 3, Mark::Strong), (0, 5, Mark::Em)]));
+        assert_eq!(inline("**a* b").text, "*a b");
+        assert_eq!(inline("2 * 3 ** 4").text, "2 * 3 ** 4");
+    }
+
+    #[test]
+    fn a_fence_after_a_quote_is_not_quoted() {
+        assert_eq!(parse("> Important\n```\na\n\nb\n```\ntext"), vec![Block::Quote(vec![Block::Para("Important".into())]), Block::Code("a\n\nb".into()), Block::Para("text".into())]);
     }
 
     #[test]

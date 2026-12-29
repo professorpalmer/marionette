@@ -448,10 +448,10 @@ pub fn inspection<S: ShellHost>(s: &S, view: Option<&View>, job: &Job, detail: O
 }
 
 /// The alert of a failed native lane read (`MetadataJobs.tsx`): the words depend on whether a
-/// lane reply gave a fresh summary (`summaryFreshness`).
+/// lane gave a reply before.
 fn native_error(shell: &marionette_ui::Shell, view: &View, job: &Job, n: &Native) -> Option<&'static str> {
     let failed = [native::tasks_path(view, job), native::routing_path(view, job)].into_iter().flatten().any(|p| shell.get_error(&p).is_some());
-    failed.then_some(if n.fresh { "Selected lane is stale or unavailable. Retry inspection." } else { "Selected read unavailable. Retry inspection." })
+    failed.then_some(if n.tasks.is_some() || n.routing.is_some() { "Selected lane is stale or unavailable. Retry inspection." } else { "Selected read unavailable. Retry inspection." })
 }
 
 /// The native stop after the press (`nativeStop`): reads the reply of the cancel post, then the
@@ -1090,8 +1090,12 @@ fn cancel<S: ShellHost>(s: &S, view: &View, job: &Job, detail: Option<&Detail>) 
     let sel = job.pm_selection().cloned()?;
     let bindings: Vec<Value> = detail.map(|d| d.bindings.clone()).unwrap_or_default();
     let complete = detail.is_some_and(|d| d.tasks_complete && !d.bindings.is_empty() && d.bindings.len() == d.task_status.len());
-    let selectable = complete && !finished;
+    // The backend refuses a stop for a job of another session.
+    let own = job.session_id == view.session;
+    let selectable = complete && !finished && own;
     let attempt = request.as_ref().map(|r| attempt(s, &key, r));
+    // After a refusal nothing is in flight, so the next press takes the workers of now.
+    let request = request.filter(|_| !matches!(&attempt, Some(Attempt::Unknown(e)) if nothing_sent(e)));
     let busy = matches!(attempt, Some(Attempt::Pending));
     let settled = matches!(attempt, Some(Attempt::Receipt(_)));
     let fresh = json!({
@@ -1140,6 +1144,7 @@ fn cancel<S: ShellHost>(s: &S, view: &View, job: &Job, detail: Option<&Detail>) 
         Some(Attempt::Receipt(r)) => cancellation_message(r),
         Some(Attempt::Unknown(m)) => format!("Stop unconfirmed. {m}"),
         Some(Attempt::Pending) => "Awaiting cancellation acknowledgement; stop is unconfirmed.".to_owned(),
+        None if !own => "Stop unavailable: this job is not from this session.".to_owned(),
         None if unavailable => "Stop unavailable: missing worker bindings for this job. Refresh the task view.".to_owned(),
         None => String::new(),
     };
@@ -1158,6 +1163,12 @@ const CANCEL: &str = "/api/swarm/cancel";
 fn cancel_slot(control: &str) -> String {
     format!("{CANCEL}?stop={}", data::form(control))
 }
+
+/// The backend refused a stop before it sent one (`harness/api/jobs.py`).
+fn nothing_sent(err: &str) -> bool {
+    err.contains("no new stop request was sent")
+}
+
 /// Local key suffix: the last operation of a stop control (`request` or `receipt`).
 const STOP_OP: &str = "jobs.stop_op";
 
