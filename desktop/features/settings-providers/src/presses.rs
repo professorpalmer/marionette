@@ -82,8 +82,10 @@ pub fn advance<S: ShellHost>(s: &mut S) -> bool {
 
 fn advance_one<S: ShellHost>(s: &mut S) -> bool {
     let shell = s.shell();
-    // The paths of the presses before this one: a later press waits behind them.
-    let mut held: HashSet<&str> = list::flow_poll_path(shell).into_iter().collect();
+    // The paths of the presses before this one: a later press waits behind them. A request that is
+    // out keeps its path until its press took the reply.
+    let sent = presses(shell).iter().filter(|p| p["sent"] == true).map(path_of);
+    let mut held: HashSet<&str> = list::flow_poll_path(shell).into_iter().chain(sent).collect();
     let mut found = None;
     for (i, p) in presses(shell).iter().enumerate() {
         let path = path_of(p);

@@ -72,7 +72,7 @@ impl Host {
                 let words = error_words(err);
                 self.notice = Some(if words.is_empty() { "Could not delete session.".into() } else { words.to_owned() });
             }
-        } else if path == "/api/sessions/archive" {
+        } else if marionette_ui::row_edits::route(path) == marionette_ui::row_edits::ARCHIVE {
             let verb = if self.shell.post_bodies.get(path).is_some_and(|b| b["archived"] == false) { "unarchive" } else { "archive" };
             let words = error_words(err);
             self.notice = Some(if words.is_empty() { format!("Could not {verb} session") } else { format!("Could not {verb} session: {words}") });
@@ -172,8 +172,10 @@ mod tests {
     #[test]
     fn a_failed_archive_says_which_way() {
         let mut h = Host::new();
-        h.shell.post_bodies.insert("/api/sessions/archive".into(), json!({"session": "a", "archived": false}));
-        h.remove_failed("/api/sessions/archive", "/api/sessions/archive: HTTP 500: disk full");
+        // The Archived chats page names the chat in the path.
+        let path = "/api/sessions/archive?session=a";
+        h.shell.post_bodies.insert(path.into(), json!({"session": "a", "archived": false}));
+        h.remove_failed(path, "/api/sessions/archive?session=a: HTTP 500: disk full");
         assert_eq!(h.notice.as_deref(), Some("Could not unarchive session: disk full"));
     }
 

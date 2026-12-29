@@ -17,7 +17,9 @@ names that the Electron updater knows.
 - The version must be higher than the last Electron version.
 - Chats, keys and settings are in `~/.pmharness`. Both apps use that folder, so nothing moves.
 - The backend is in `~/.marionette/release` for both apps.
-- Layout and drafts of the Electron window do not come over (Chromium keeps them).
+- Layout and drafts of the Electron window do not come over (Chromium keeps them). The same is true
+  for the switches "Desktop notification" and "Sound" of Settings > Notifications: they start again
+  with their default.
 
 The test: `.github/workflows/desktop-switch.yml` installs the public Electron app on a fresh machine,
 gives it a feed on that machine, and calls what its update button calls (`tools/switch/check.mjs`).

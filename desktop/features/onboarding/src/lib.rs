@@ -125,18 +125,28 @@ struct OAuth {
     next: f64,
     deadline: f64,
     interval: f64,
+    /// The number of this sign-in.
+    flow: u64,
 }
 
+static FLOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 impl OAuth {
+    /// `path` with the number of this sign-in. The shell keeps one reply for each path, so a late
+    /// reply of an older sign-in stays out of this one. The backend ignores the number.
+    fn path(&self, path: &str) -> String {
+        format!("{path}?flow={}", self.flow)
+    }
+
     fn read(v: Option<&Value>) -> Self {
         let Some(v) = v.filter(|v| v.is_object()) else { return Self::default() };
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
         let f = |k: &str| v[k].as_f64().unwrap_or_default();
-        Self { name: s("name"), busy: v["busy"].as_bool().unwrap_or(false), hint: s("hint"), error: s("error"), session: s("session"), stage: s("stage"), next: f("next"), deadline: f("deadline"), interval: f("interval") }
+        Self { name: s("name"), busy: v["busy"].as_bool().unwrap_or(false), hint: s("hint"), error: s("error"), session: s("session"), stage: s("stage"), next: f("next"), deadline: f("deadline"), interval: f("interval"), flow: v["flow"].as_u64().unwrap_or_default() }
     }
 
     fn json(&self) -> Value {
-        json!({"name": self.name, "busy": self.busy, "hint": self.hint, "error": self.error, "session": self.session, "stage": self.stage, "next": self.next, "deadline": self.deadline, "interval": self.interval})
+        json!({"name": self.name, "busy": self.busy, "hint": self.hint, "error": self.error, "session": self.session, "stage": self.stage, "next": self.next, "deadline": self.deadline, "interval": self.interval, "flow": self.flow})
     }
 }
 
@@ -182,7 +192,8 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
 /// ask for a wake at the next poll or at the deadline, so an idle window polls too.
 fn oauth_wake<S: ShellHost>(s: &S, tx: &mut Tx) {
     let o = oauth(s);
-    if o.stage != "poll" || s.shell().is_posting(OAUTH_POLL) || s.shell().posted(OAUTH_POLL).is_some() {
+    let path = o.path(OAUTH_POLL);
+    if o.stage != "poll" || s.shell().is_posting(&path) || s.shell().posted(&path).is_some() {
         return;
     }
     let due = o.next.min(o.deadline);
@@ -462,11 +473,11 @@ fn enabling<S: ShellHost>(s: &mut S) -> bool {
 
 /// `signInFeatured`.
 fn sign_in<S: ShellHost>(s: &mut S, name: &str) {
-    let o = OAuth { name: name.into(), busy: true, stage: "start".into(), ..OAuth::default() };
+    let flow = FLOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let o = OAuth { name: name.into(), busy: true, stage: "start".into(), flow, ..OAuth::default() };
     set_oauth(s, &o);
     parts::clear_field(s, PASTE);
-    s.act(Action::ForgetPost(OAUTH_START.into()));
-    s.act(Action::Post { path: OAUTH_START.into(), body: json!({"provider": name, "label": ""}) });
+    s.act(Action::Post { path: o.path(OAUTH_START), body: json!({"provider": name, "label": ""}) });
 }
 
 /// `cancelOAuth`.
@@ -494,15 +505,17 @@ fn complete<S: ShellHost>(s: &mut S) {
     o.error.clear();
     o.stage = "complete".into();
     set_oauth(s, &o);
-    s.act(Action::ForgetPost(OAUTH_COMPLETE.into()));
-    s.act(Action::Post { path: OAUTH_COMPLETE.into(), body: json!({"session_id": o.session, "code": code, "provider": "anthropic"}) });
+    s.act(Action::Post { path: o.path(OAUTH_COMPLETE), body: json!({"session_id": o.session, "code": code, "provider": "anthropic"}) });
 }
 
-fn reply<S: ShellHost>(s: &S, path: &str) -> Option<Result<Value, String>> {
-    if s.shell().is_posting(path) {
+/// Takes the reply of `path`, once it came.
+fn reply<S: ShellHost>(s: &mut S, path: String) -> Option<Result<Value, String>> {
+    if s.shell().is_posting(&path) {
         return None;
     }
-    s.shell().posted(path).cloned()
+    let r = s.shell().posted(&path).cloned()?;
+    s.act(Action::ForgetPost(path));
+    Some(r)
 }
 
 /// One step of the OAuth flow. Returns true when it changed the state.
@@ -511,8 +524,7 @@ fn oauth_step<S: ShellHost>(s: &mut S) -> bool {
     let now = s.shell().now;
     match o.stage.as_str() {
         "start" => {
-            let Some(r) = reply(s, OAUTH_START) else { return false };
-            s.act(Action::ForgetPost(OAUTH_START.into()));
+            let Some(r) = reply(s, o.path(OAUTH_START)) else { return false };
             let fail = |o: &mut OAuth, msg: String| {
                 o.error = msg;
                 o.session.clear();
@@ -560,11 +572,11 @@ fn oauth_step<S: ShellHost>(s: &mut S) -> bool {
             true
         }
         "poll" => {
-            if s.shell().is_posting(OAUTH_POLL) {
+            let path = o.path(OAUTH_POLL);
+            if s.shell().is_posting(&path) {
                 return false;
             }
-            if let Some(r) = s.shell().posted(OAUTH_POLL).cloned() {
-                s.act(Action::ForgetPost(OAUTH_POLL.into()));
+            if let Some(r) = reply(s, path) {
                 let error = match r {
                     Ok(v) => match v["status"].as_str() {
                         Some("done") => {
@@ -600,14 +612,13 @@ fn oauth_step<S: ShellHost>(s: &mut S) -> bool {
             if now >= o.next {
                 o.next = f64::INFINITY;
                 set_oauth(s, &o);
-                s.act(Action::Post { path: OAUTH_POLL.into(), body: json!({"session_id": o.session, "provider": o.name}) });
+                s.act(Action::Post { path: o.path(OAUTH_POLL), body: json!({"session_id": o.session, "provider": o.name}) });
                 return true;
             }
             false
         }
         "complete" => {
-            let Some(r) = reply(s, OAUTH_COMPLETE) else { return false };
-            s.act(Action::ForgetPost(OAUTH_COMPLETE.into()));
+            let Some(r) = reply(s, o.path(OAUTH_COMPLETE)) else { return false };
             let error = match r {
                 Ok(v) if v["status"].as_str() == Some("done") => {
                     set(s, OAUTH, Value::Null);
@@ -1191,7 +1202,8 @@ mod tests {
         assert_eq!(wakes(&polling(100.0, 105.0, 102.0)), vec![2.0]);
         // A poll in flight: its reply wakes the app.
         let mut s = polling(100.0, 105.0, 1000.0);
-        s.shell.posting.insert(OAUTH_POLL.into());
+        let path = oauth(&s).path(OAUTH_POLL);
+        s.shell.posting.insert(path);
         assert!(wakes(&s).is_empty());
         // No device-code flow: no wake.
         let mut s = polling(100.0, 105.0, 1000.0);
@@ -1209,7 +1221,23 @@ mod tests {
         assert_eq!(o.error, "Login timed out — click Sign in to try again.");
         let mut s = polling(105.0, 105.0, 1000.0);
         assert!(oauth_step(&mut s));
-        assert!(s.acts.iter().any(|a| matches!(a, Action::Post { path, .. } if path == OAUTH_POLL)));
+        assert!(s.acts.iter().any(|a| matches!(a, Action::Post { path, .. } if path.starts_with(OAUTH_POLL))));
+    }
+
+    /// The start reply of a cancelled sign-in does not go to the next one.
+    #[test]
+    fn a_second_sign_in_does_not_take_the_first_reply() {
+        let mut s = Fake::default();
+        sign_in(&mut s, "openai-codex");
+        cancel_oauth(&mut s);
+        sign_in(&mut s, "nous");
+        let paths: Vec<String> = s.acts.iter().filter_map(|a| if let Action::Post { path, .. } = a { Some(path.clone()) } else { None }).collect();
+        for (path, session) in paths.into_iter().zip(["codex", "nous"]) {
+            assert_eq!(oauth(&s).session, "");
+            s.shell.store_post(path, Ok(json!({"session_id": session, "user_code": "AB-12"})));
+            oauth_step(&mut s);
+        }
+        assert_eq!(oauth(&s).session, "nous");
     }
 
     fn list() -> Value {

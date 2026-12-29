@@ -210,7 +210,12 @@ fn body<S: ShellHost>(s: &S) -> Vec<El> {
         return vec![label("wizard-loading", "Loading providers…", font(13.0, 400.0, parts::NORMAL), c.muted).align(Align::Center).wrap().w_full().py(rem(2.5))];
     }
     let tiles = tiles_of(s);
+    let error = s.shell().local(ERROR).and_then(Value::as_str).map(|e| label("wizard-error", e, font(12.0, 400.0, parts::NORMAL), c.risk).role("alert").wrap());
     if tiles.is_empty() {
+        // A failed read of the providers says nothing about the workers.
+        if let Some(error) = error {
+            return vec![error.align(Align::Center).w_full().py(rem(2.0))];
+        }
         return vec![label("wizard-empty", "No provider can run workers yet. Add a key later in Settings > Accounts.", font(13.0, 400.0, parts::NORMAL), c.muted).align(Align::Center).wrap().w_full().py(rem(2.0))];
     }
     let selected = local_str(s, SELECTED).to_owned();
@@ -264,13 +269,12 @@ fn body<S: ShellHost>(s: &S) -> Vec<El> {
             tx.instant();
         },
     );
-    let error = s.shell().local(ERROR).and_then(Value::as_str).map(str::to_owned);
     let form = col()
         .key("wizard-form")
         .w_full()
         .mt(rem(0.75))
         .child(field)
-        .children(error.map(|e| label("wizard-error", e, font(12.0, 400.0, parts::NORMAL), c.risk).role("alert").wrap().mt(rem(0.5))))
+        .children(error.map(|e| e.mt(rem(0.5))))
         .child(row().key("wizard-actions").w_full().mt(rem(0.75)).justify_end().child(connect_btn));
     vec![grid, blurb, form]
 }

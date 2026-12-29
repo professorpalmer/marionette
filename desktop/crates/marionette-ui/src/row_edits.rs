@@ -12,6 +12,11 @@ pub const ARCHIVE: &str = "/api/sessions/archive";
 pub const DELETE: &str = "/api/sessions/delete";
 pub const RENAME: &str = "/api/sessions/rename";
 
+/// `path` without its query. A post can name its chat there, to get its own reply.
+pub fn route(path: &str) -> &str {
+    path.split_once('?').map_or(path, |(route, _)| route)
+}
+
 /// How long a change that worked stays on the lists that come in: longer than a slow list read.
 const KEEP_SECS: f64 = 15.0;
 
@@ -47,7 +52,7 @@ pub struct RowEdit {
 impl RowEdit {
     fn of(path: &str, body: &Value) -> Option<Self> {
         let id = body["session"].as_str().or_else(|| body["id"].as_str())?;
-        let change = match path {
+        let change = match route(path) {
             ARCHIVE => Change::Archived(body["archived"].as_bool()?),
             DELETE => Change::Deleted,
             RENAME => Change::Title(body["title"].as_str()?.to_owned()),

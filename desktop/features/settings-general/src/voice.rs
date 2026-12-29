@@ -122,6 +122,9 @@ fn status<S: ShellHost>(s: &S, engine: &str) -> Status {
         return match s.shell().posted(&path) {
             None => Status::Checking,
             Some(Err(_)) => failed(),
+            Some(Ok(v)) if no_electron(v) && s.shell().facts.platform != "darwin" => {
+                Status::Unavailable("On-device dictation needs macOS. Use the local Whisper engine.".into())
+            }
             Some(Ok(v)) if no_electron(v) => Status::Unavailable("On-device dictation needs the Marionette desktop app.".into()),
             Some(Ok(v)) if v["available"] != true => {
                 Status::Unavailable(v["reason"].as_str().filter(|r| !r.is_empty()).map_or_else(|| marionette_ui::tokens::this_machine("Not available on this Mac."), str::to_owned))

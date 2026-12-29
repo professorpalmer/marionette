@@ -396,11 +396,16 @@ def set_bedrock_credentials(fields: dict) -> dict:
     for field, val in fields.items():
         if val is not None:
             _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
+            if field in BEDROCK_SECRET_FIELDS and not str(val).strip():
+                os.environ.pop(field, None)
     unmark_disconnected("bedrock")
     # While Bedrock is off its model is not in the env, but the copy can be.
     if old_model:
         os.environ.setdefault("BEDROCK_MODEL_ID", old_model)
-    _apply_bedrock_to_env({**cur, **cleared_config})
+    # Only new credentials replace the ones that the shell exported.
+    new_auth = any(str(fields.get(f) or "").strip()
+                   for f in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID"))
+    _apply_bedrock_to_env({**cur, **cleared_config}, clear_absent_secrets=new_auth)
     return get_bedrock_status()
 
 

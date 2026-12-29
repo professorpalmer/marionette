@@ -227,17 +227,15 @@ fn current<S: ShellHost>(s: &S) -> &'static str {
     if s.shell().local(CURRENT).and_then(Value::as_str) == Some(CATALOG) { CATALOG } else { CATALOG_REFRESH }
 }
 
-/// The other catalog path.
-fn other(path: &str) -> &'static str {
-    if path == CATALOG { CATALOG_REFRESH } else { CATALOG }
-}
-
-/// The catalog reply that shows: the last read, else the other path as React's snapshot while
-/// the last read runs, else the stored snapshot (React `readCatalogSnapshot`).
+/// The catalog that shows: the reply of the last read, else the snapshot (React
+/// `readCatalogSnapshot`) while that read runs or when it failed. The shell keeps the reply of an
+/// earlier read of the path, which can be older than the snapshot.
 fn catalog_reply<S: ShellHost>(s: &S) -> Option<&Value> {
     let sh = s.shell();
     let path = current(s);
-    sh.get(path).or_else(|| sh.get(other(path))).or_else(|| sh.local(SNAPSHOT).filter(|v| v["catalog"].is_array()))
+    let answered = sh.local(SEQ).and_then(Value::as_u64).is_some_and(|at_start| sh.get_seq(path) > at_start);
+    let reply = sh.get(path).filter(|_| answered && sh.get_error(path).is_none());
+    reply.or_else(|| sh.local(SNAPSHOT).filter(|v| v["catalog"].is_array()))
 }
 
 /// React `readCatalogSnapshot().length > 0`: a catalog with at least one row shows.
@@ -266,7 +264,11 @@ fn config_post<S: ShellHost>(s: &mut S, path: &str, body: Value, undo: Value) {
 /// Saves the catalog that shows, with the switches of this page, as React
 /// `writeCatalogSnapshot` does after each read and toggle. Returns true when it saved.
 pub fn sync<S: ShellHost>(s: &mut S) -> bool {
-    let Some(reply) = s.shell().get(current(s)).and_then(|v| v["catalog"].as_array()) else { return false };
+    // After `clearCatalogSnapshot()` the last reply is old: the next open reads a new one.
+    if s.shell().local(CATALOG_RESET).and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
+    let Some(reply) = catalog_reply(s).and_then(|v| v["catalog"].as_array()) else { return false };
     let enabled: std::collections::HashMap<String, bool> = catalog(s).into_iter().map(|e| (e.spec, e.enabled)).collect();
     let rows: Vec<Value> = reply
         .iter()
@@ -399,7 +401,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
             let short = q.is_empty() && !opened && items.len() > SHORT_LIST;
             let visible: Vec<&Entry> = items.iter().filter(|i| !short || i.enabled).collect();
             let hidden = items.len() - visible.len();
-            let mut rows: Vec<El> = visible.iter().enumerate().map(|(i, e)| model_row::<S>(&provider, i, e, busy_spec == Some(e.spec.as_str()))).collect();
+            let mut rows: Vec<El> = visible.iter().map(|e| model_row::<S>(e,busy_spec == Some(e.spec.as_str()))).collect();
             if short {
                 let p = provider.clone();
                 let more = Row::new(&format!("models-more-{provider}"), &format!("{hidden} more model{}", if hidden == 1 { "" } else { "s" }))
@@ -467,9 +469,10 @@ fn toolbar<S: ShellHost>(s: &S, busy_text: bool, disabled: bool) -> El {
 }
 
 /// One model row: the name (and the id in mono when they differ), the fact line, the switch.
-fn model_row<S: ShellHost>(provider: &str, i: usize, e: &Entry, busy: bool) -> El {
+fn model_row<S: ShellHost>(e: &Entry, busy: bool) -> El {
     let c = colors();
-    let key = format!("model-row-{provider}-{i}");
+    // The spec, not the position: a toggle moves the row, and the focus follows the key.
+    let key = format!("model-row-{}", e.spec);
     let mut label = row()
         .key(format!("{key}-name"))
         .items_baseline()
@@ -556,10 +559,11 @@ mod tests {
         // The search and the open lists of the last mount go.
         assert_eq!(s.field.text, "");
         assert!(s.shell.local[SHOW_ALL].is_null());
+        s.shell.store_get(CATALOG_REFRESH.into(), Ok(json!({"catalog": []})));
+        assert!(sync(&mut s));
         mount(&mut s);
         assert_eq!(s.reads, vec![CATALOG_REFRESH.to_owned(), CATALOG.to_owned()]);
         // The plain read runs: the refreshed reply shows meanwhile, with no loading text.
-        s.shell.get.insert(CATALOG_REFRESH.into(), json!({"catalog": []}));
         assert_eq!(current(&s), CATALOG);
         assert!(catalog_reply(&s).is_some());
         // A catalog reset (Cursor sign-out) forces one refresh, then plain reads again.
@@ -585,7 +589,7 @@ mod tests {
         s.shell.store_get(CATALOG_REFRESH.into(), Ok(one_row()));
         assert_eq!(status(&s), Status { loading: false, refreshing: false });
         // Refresh while a catalog shows: "Refreshing...", no loading text.
-        // The app keeps the last reply while the new read runs.
+        sync(&mut s);
         read(&mut s, CATALOG_REFRESH);
         assert_eq!(status(&s), Status { loading: false, refreshing: true });
         // A failed read ends both.
@@ -601,7 +605,28 @@ mod tests {
         assert_eq!(status(&s), Status { loading: true, refreshing: false });
     }
 
-    /// After `clearCatalogSnapshot()` the next open reads `?refresh=1` again, one time.
+    /// Refresh keeps the list of the plain read, not the older reply of its own path. A cleared
+    /// snapshot stays cleared.
+    #[test]
+    fn a_refresh_does_not_bring_an_older_list_back() {
+        let mut s = Fake::default();
+        let list = |model: &str| Ok(json!({"catalog": [{"provider": "p", "model": model, "spec": model}]}));
+        for (path, model) in [(CATALOG_REFRESH, "old"), (CATALOG, "new")] {
+            read(&mut s, path);
+            s.shell.store_get(path.into(), list(model));
+            sync(&mut s);
+        }
+        read(&mut s, CATALOG_REFRESH);
+        assert_eq!(catalog(&s)[0].spec, "new");
+        s.shell.store_get(CATALOG_REFRESH.into(), Err("HTTP 500".into()));
+        assert!(!sync(&mut s));
+        assert_eq!(catalog(&s)[0].spec, "new");
+        s.shell.store_get(CATALOG_REFRESH.into(), list("newest"));
+        s.shell.local.insert(SNAPSHOT.into(), Value::Null);
+        s.shell.local.insert(CATALOG_RESET.into(), json!(true));
+        assert!(!sync(&mut s));
+    }
+
     #[test]
     fn the_stored_snapshot_shows_while_the_first_read_runs_and_each_read_saves_it() {
         let mut s = Fake::default();
@@ -613,7 +638,7 @@ mod tests {
         // No reply yet: nothing to save.
         assert!(!sync(&mut s));
         // A reply arrives: it is saved once, with the page switches over it.
-        s.shell.get.insert(CATALOG_REFRESH.into(), json!({"catalog": [{"provider": "p", "model": "n", "spec": "p:n", "enabled": false}]}));
+        s.shell.store_get(CATALOG_REFRESH.into(), Ok(json!({"catalog": [{"provider": "p", "model": "n", "spec": "p:n", "enabled": false}]})));
         s.shell.local.insert(ENABLED.into(), json!({"p:n": true}));
         assert!(sync(&mut s));
         assert_eq!(s.shell.local[SNAPSHOT]["catalog"][0]["spec"], "p:n");

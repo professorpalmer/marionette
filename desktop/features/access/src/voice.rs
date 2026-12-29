@@ -25,6 +25,7 @@ use marionette_ui::{Action, ShellHost};
 use rune::{Tx, WakeKey};
 use serde_json::{Value, json};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// `shell.local` key of the dictation state. The fields:
@@ -80,7 +81,7 @@ const MAX_CHUNK_SAMPLES: usize = 32 * 1024;
 const HELPER_STOPPED: &str = "The dictation helper stopped.";
 
 /// `WHISPER_MAX_SECONDS`: the backend refuses a longer recording.
-const WHISPER_MAX_SECONDS: usize = 180;
+const WHISPER_MAX_SAMPLES: usize = SAMPLE_RATE * 180;
 /// `WHISPER_PARTIAL_MS`.
 const PARTIAL: Duration = Duration::from_millis(1200);
 /// How often the poll runs while the microphone is open: the level dot and the partial timer.
@@ -97,6 +98,9 @@ struct Session {
     samples: Vec<i16>,
     /// The sample count of the last transcription that went out (`sentSamples`).
     sent: usize,
+    /// The path of its transcriptions. The backend ignores the number in it, which keeps a late
+    /// reply of an older recording out of this one.
+    request: String,
     /// A transcription is in flight; `true` when it is the last one, after the stop.
     inflight: Option<bool>,
     last_partial: Instant,
@@ -121,6 +125,7 @@ struct Helper {
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static RECORDINGS: AtomicU64 = AtomicU64::new(0);
 static USAGE_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn session() -> std::sync::MutexGuard<'static, Option<Session>> {
@@ -314,6 +319,7 @@ fn open_microphone<S: ShellHost>(s: &mut S, helper: bool) {
         capture: Some(capture),
         samples: Vec::new(),
         sent: 0,
+        request: format!("{TRANSCRIBE}?n={}", RECORDINGS.fetch_add(1, Ordering::Relaxed)),
         inflight: None,
         last_partial: Instant::now(),
         language: language.clone(),
@@ -343,14 +349,14 @@ fn listening<S: ShellHost>(s: &mut S) {
 
 /// Sends the recording to whisper.cpp. `last` marks the transcription after the stop.
 fn transcribe<S: ShellHost>(s: &mut S, last: bool) {
-    let body = {
+    let (path, body) = {
         let mut guard = session();
         let Some(sess) = guard.as_mut() else { return };
         sess.sent = sess.samples.len();
         sess.inflight = Some(last);
-        json!({"pcm16": mic::pcm16_base64(&sess.samples), "language": sess.language})
+        (sess.request.clone(), json!({"pcm16": mic::pcm16_base64(&sess.samples), "language": sess.language}))
     };
-    post(s, TRANSCRIBE, body);
+    post(s, &path, body);
 }
 
 /// `finish`: stops the microphone and asks for the final text. `send` comes from Enter.
@@ -546,7 +552,7 @@ fn show_level<S: ShellHost>(s: &mut S, chunk: &[i16]) -> bool {
 }
 
 fn push_samples(sess: &mut Session, chunk: &[i16]) {
-    let room = (SAMPLE_RATE * WHISPER_MAX_SECONDS).saturating_sub(sess.samples.len());
+    let room = WHISPER_MAX_SAMPLES.saturating_sub(sess.samples.len());
     sess.samples.extend_from_slice(&chunk[..chunk.len().min(room)]);
 }
 
@@ -789,12 +795,12 @@ fn recording<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     }
     let mut changed = false;
     // The reply of a transcription in flight.
-    let inflight = session().as_ref().and_then(|x| x.inflight);
-    if let Some(last) = inflight
-        && !s.shell().is_posting(TRANSCRIBE)
-        && let Some(reply) = s.shell().posted(TRANSCRIBE).cloned()
+    let inflight = session().as_ref().and_then(|x| Some((x.inflight?, x.request.clone())));
+    if let Some((last, path)) = inflight
+        && !s.shell().is_posting(&path)
+        && let Some(reply) = s.shell().posted(&path).cloned()
     {
-        s.act(Action::ForgetPost(TRANSCRIBE.into()));
+        s.act(Action::ForgetPost(path));
         let stopping = {
             let mut guard = session();
             if let Some(sess) = guard.as_mut() {
@@ -824,11 +830,12 @@ fn recording<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     // New samples, the level and the partial timer while it listens.
     let mut partial = false;
     let mut level = None;
-    let mut lost = false;
+    let (mut denied, mut lost, mut full) = (false, false, false);
     {
         let mut guard = session();
         let Some(sess) = guard.as_mut() else { return changed };
         if let Some(c) = sess.capture.as_mut() {
+            denied = c.denied();
             lost = c.lost();
             let chunk = c.take();
             if !chunk.is_empty() {
@@ -836,6 +843,7 @@ fn recording<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
                 level = Some(mic::level(tail));
                 push_samples(sess, &chunk);
             }
+            full = sess.samples.len() >= WHISPER_MAX_SAMPLES;
             if sess.inflight.is_none() && sess.last_partial.elapsed() >= PARTIAL {
                 sess.last_partial = Instant::now();
                 partial = sess.samples.len() - sess.sent >= SAMPLE_RATE / 2;
@@ -843,9 +851,18 @@ fn recording<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
             tx.wake_after_key(WAKE, TICK);
         }
     }
+    if denied {
+        fail(s, MICROPHONE_DENIED_MESSAGE, true);
+        return true;
+    }
     // React `onLost` of the whisper path.
     if lost {
         fail(s, mic::MICROPHONE_LOST_MESSAGE, false);
+        return true;
+    }
+    // The backend takes no longer recording: it ends here, so no later word is lost unseen.
+    if full {
+        finish(s, false);
         return true;
     }
     if let Some(l) = level {
@@ -933,7 +950,8 @@ mod tests {
                     self.shell.local.insert(k, v);
                 }
                 Action::Post { path, body } => {
-                    let reply = self.replies.get(&path).cloned().unwrap_or_else(|| Ok(json!({"ok": false, "error": "not available"})));
+                    let route = path.split('?').next().unwrap_or_default();
+                    let reply = self.replies.get(route).cloned().unwrap_or_else(|| Ok(json!({"ok": false, "error": "not available"})));
                     self.posts.push((path.clone(), body));
                     self.shell.store_post(path, reply);
                 }
@@ -991,7 +1009,7 @@ mod tests {
         assert_eq!(phase(&state(&s)), "listening", "{:?}", state(&s));
         std::thread::sleep(PARTIAL + Duration::from_millis(100));
         run(&mut s, 2);
-        let partial = s.posts.iter().find(|(p, _)| p == TRANSCRIBE).expect("a partial transcription");
+        let partial = s.posts.iter().find(|(p, _)| p.starts_with(TRANSCRIBE)).expect("a partial transcription");
         assert_eq!(partial.1["language"], "en-US");
         assert!(partial.1["pcm16"].as_str().unwrap().len() > 20_000);
         assert_eq!(state(&s)["text"], "hello there");
@@ -1001,8 +1019,48 @@ mod tests {
         let v = state(&s);
         assert_eq!(phase(&v), "idle", "{v:?}");
         assert_eq!((v["final"].clone(), v["write"].clone(), v["send"].clone()), (json!(true), json!(true), json!(false)));
-        assert_eq!(s.posts.iter().filter(|(p, _)| p == TRANSCRIBE).count(), 2);
+        assert_eq!(s.posts.iter().filter(|(p, _)| p.starts_with(TRANSCRIBE)).count(), 2);
         assert!(session().is_none());
+    }
+
+    /// A whisper dictation that listens. Its transcriptions stay in flight.
+    fn whisper_listens(s: &mut Fake) {
+        // SAFETY: as above (the silent capture of a parity run).
+        unsafe { std::env::set_var("MARIONETTE_FIXTURES", "{}") };
+        s.shell.facts.platform = "linux".into();
+        s.replies.insert(WHISPER_STATUS.into(), Ok(json!({"whisper": {"available": true}})));
+        s.replies.insert(TRANSCRIBE.into(), Err("__pending".into()));
+        press(s);
+        run(s, 2);
+        assert_eq!(phase(&state(s)), "listening", "{:?}", state(s));
+    }
+
+    #[test]
+    fn a_late_transcription_does_not_go_into_the_next_dictation() {
+        let _one = one();
+        let mut s = Fake::default();
+        for chat in ["a", "b"] {
+            s.shell.active = Some(chat.into());
+            run(&mut s, 1);
+            whisper_listens(&mut s);
+            transcribe(&mut s, false);
+        }
+        let old = s.posts.iter().find(|(p, _)| p.starts_with(TRANSCRIBE)).unwrap().0.clone();
+        s.shell.store_post(old, Ok(json!({"text": "for chat a"})));
+        run(&mut s, 1);
+        assert!(state(&s).get("text").is_none(), "{:?}", state(&s));
+        close_session();
+    }
+
+    #[test]
+    fn a_full_recording_finishes() {
+        let _one = one();
+        let mut s = Fake::default();
+        whisper_listens(&mut s);
+        session().as_mut().unwrap().samples = vec![0; WHISPER_MAX_SAMPLES];
+        run(&mut s, 1);
+        assert_eq!(phase(&state(&s)), "finishing");
+        close_session();
     }
 
     fn helper_fake() -> Fake {

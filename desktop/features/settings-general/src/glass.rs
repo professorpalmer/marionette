@@ -62,13 +62,13 @@ fn clamp(v: &Value) -> i64 {
     n.filter(|n| n.is_finite()).map_or(0, |n| (n + 0.5).floor().clamp(0.0, 100.0) as i64)
 }
 
-/// `normalizeRendererState`. Only `popover`, `titlebar` and `header` are kept: any other
-/// material (`under-window` too) becomes the default.
+/// `normalizeRendererState`. A material that no Frost choice has becomes the default.
 fn normalize(v: &Value) -> Glass {
     if !v.is_object() {
         return default_state();
     }
     let material = match v["material"].as_str() {
+        Some("under-window") => "under-window",
         Some("popover") => "popover",
         Some("titlebar") => "titlebar",
         Some("header") => "header",
@@ -240,9 +240,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_keeps_three_materials() {
+    fn normalize_keeps_each_frost_choice() {
         assert_eq!(normalize(&json!({"intensity": 40.4, "mode": "glass", "material": "titlebar"})).material, "titlebar");
-        assert_eq!(normalize(&json!({"material": "under-window"})).material, "popover");
+        assert_eq!(normalize(&json!({"material": "under-window"})).material, "under-window");
+        assert_eq!(normalize(&json!({"material": "sheet"})).material, "popover");
         assert_eq!(normalize(&json!({"intensity": 250})).intensity, 100);
         assert_eq!(normalize(&json!({"intensity": "x"})).intensity, 0);
         assert_eq!(normalize(&json!({"mode": "clear"})).mode, "clear");

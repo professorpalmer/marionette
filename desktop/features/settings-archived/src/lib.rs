@@ -7,7 +7,7 @@
 use marionette_ui::settings::{self as ui, ButtonKind, Row, font};
 use marionette_ui::tokens::colors;
 use marionette_ui::{Action, ShellHost};
-use rune::{El, Tx, col, el, text};
+use rune::{El, Tx, el, text};
 use serde_json::{Value, json};
 
 /// The page id (`settingsNav.ts`).
@@ -23,16 +23,13 @@ pub const WANTS: &[&str] = &[BANK];
 /// The poll while the page shows (0: no timer). React reads the list once per open.
 pub const POLL_MS: u64 = 0;
 
-const ARCHIVE: &str = "/api/sessions/archive";
-/// The ids that this page unarchived (React drops the row from its list).
-const GONE: &str = "archived.gone";
-/// The id of the newest unarchive (React `busyId`). The end of any unarchive clears it.
-const BUSY: &str = "archived.busy";
-/// The ids of the unarchives with no result yet, oldest first. The first one is in flight, and the
-/// others wait: the client keeps one reply for each path.
-const QUEUE: &str = "archived.queue";
-/// The error line of the last unarchive.
-const ROW_ERROR: &str = "archived.row_error";
+/// The start of the path of an unarchive. The id of the chat follows it: the shell keeps one reply
+/// for each path, so each chat gets its own. The backend reads only the body.
+const UNARCHIVE: &str = "/api/sessions/archive?session=";
+
+fn path_of(id: &str) -> String {
+    format!("{UNARCHIVE}{id}")
+}
 
 /// The backend `error` field at the end of a client error text (`"<path>: HTTP 500: <error>"`).
 /// React shows `err.error`.
@@ -127,80 +124,49 @@ fn time_of(row: &Value) -> f64 {
     row.get("updated").and_then(Value::as_f64).or_else(|| row["created"].as_f64()).unwrap_or(0.0)
 }
 
-fn local_str<S: ShellHost>(s: &S, key: &str) -> Option<String> {
-    s.shell().local(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn local_ids<S: ShellHost>(s: &S, key: &str) -> Vec<String> {
-    s.shell().local(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
-}
-
 /// The archived rows, newest first, without the rows that this page unarchived. The app marks a
 /// row as not archived when its post starts. The row stays ("Restoring...") until the reply.
 fn rows<S: ShellHost>(s: &S) -> Option<Vec<Value>> {
-    let (gone, queue) = (local_ids(s, GONE), local_ids(s, QUEUE));
-    let has = |ids: &[String], r: &Value| ids.iter().any(|id| r["id"].as_str() == Some(id));
+    let shown = |r: &&Value| {
+        let path = path_of(r["id"].as_str().unwrap_or(""));
+        s.shell().is_posting(&path) || r["archived"] == true && !matches!(s.shell().posted(&path), Some(Ok(_)))
+    };
     let list = s.shell().get(BANK)?.as_array()?;
-    let mut out: Vec<Value> = list.iter().filter(|r| (r["archived"].as_bool() == Some(true) || has(&queue, r)) && !has(&gone, r)).cloned().collect();
+    let mut out: Vec<Value> = list.iter().filter(shown).cloned().collect();
     out.sort_by(|a, b| time_of(b).partial_cmp(&time_of(a)).unwrap_or(std::cmp::Ordering::Equal));
     Some(out)
 }
 
-fn send<S: ShellHost>(s: &mut S, id: &str) {
-    s.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": id, "archived": false}) });
-}
-
-/// The Unarchive press.
+/// The Unarchive press. The error of an earlier press goes.
 fn unarchive<S: ShellHost>(s: &mut S, id: &str) {
-    s.act(Action::Local(BUSY.into(), json!(id)));
-    s.act(Action::Local(ROW_ERROR.into(), Value::Null));
-    let mut queue = local_ids(s, QUEUE);
-    if queue.iter().any(|q| q == id) {
+    let path = path_of(id);
+    if s.shell().is_posting(&path) {
         return;
     }
-    queue.push(id.to_owned());
-    let first = queue.len() == 1;
-    s.act(Action::Local(QUEUE.into(), json!(queue)));
-    if first {
-        send(s, id);
+    forget(s, Result::is_err);
+    s.act(Action::Post { path, body: json!({"session": id, "archived": false}) });
+}
+
+/// Drops the replies of this page that `which` names.
+fn forget<S: ShellHost>(s: &mut S, which: fn(&Result<Value, String>) -> bool) {
+    let old: Vec<String> = s.shell().posts.iter().filter(|(p, r)| p.starts_with(UNARCHIVE) && which(r)).map(|(p, _)| p.clone()).collect();
+    for path in old {
+        s.act(Action::ForgetPost(path));
     }
 }
 
-/// Applies the reply of the unarchive of `id`: drops the row, or shows the error. Then it starts
-/// the next one.
-fn finish<S: ShellHost>(s: &mut S, id: &str, reply: &Result<Value, String>) {
-    match reply {
-        Ok(_) => {
-            let mut gone = local_ids(s, GONE);
-            gone.push(id.to_owned());
-            s.act(Action::Local(GONE.into(), json!(gone)));
-        }
-        Err(e) => s.act(Action::Local(ROW_ERROR.into(), json!(format!("Could not unarchive: {}", backend_error(e))))),
-    }
-    s.act(Action::Local(BUSY.into(), Value::Null));
-    s.act(Action::ForgetPost(ARCHIVE.into()));
-    let mut queue = local_ids(s, QUEUE);
-    queue.retain(|q| q != id);
-    s.act(Action::Local(QUEUE.into(), json!(queue)));
-    if let Some(next) = queue.first() {
-        send(s, next);
-    }
-}
-
-/// Runs [`finish`] once the reply of the first unarchive of the queue lands.
-fn settle<S: ShellHost>(s: &S) -> Option<El> {
-    let id = local_ids(s, QUEUE).into_iter().next()?;
-    if s.shell().is_posting(ARCHIVE) {
-        return None;
-    }
-    let reply = s.shell().posted(ARCHIVE)?.clone();
-    Some(el().key(format!("archived-settle-{id}")).size(0.0, 0.0).on_mount(move |s: &mut S, _tx: &mut Tx| finish(s, &id, &reply)))
+/// The error line of an unarchive that failed.
+fn row_error<S: ShellHost>(s: &S, rows: &[Value]) -> Option<String> {
+    rows.iter().find_map(|r| match s.shell().posted(&path_of(r["id"].as_str()?)) {
+        Some(Err(e)) => Some(format!("Could not unarchive: {}", backend_error(e))),
+        _ => None,
+    })
 }
 
 fn chat_row<S: ShellHost>(s: &S, row: &Value, now: f64) -> El {
     let c = colors();
     let id = row["id"].as_str().unwrap_or("").to_owned();
-    let busy = local_str(s, BUSY).as_deref() == Some(id.as_str());
+    let busy = s.shell().is_posting(&path_of(&id));
     let title = display_title(row["title"].as_str().unwrap_or(""), row["title_user"].as_bool().unwrap_or(false));
     let key = format!("archived-row-{id}");
     let t = text(title.clone()).key(format!("{key}-title-text")).font(font(12.0, 400.0)).color(c.txt).nowrap().truncate();
@@ -225,11 +191,12 @@ fn chat_row<S: ShellHost>(s: &S, row: &Value, now: f64) -> El {
 pub fn view<S: ShellHost>(s: &S) -> El {
     let c = colors();
     let mut children = Vec::new();
-    if let Some(e) = local_str(s, ROW_ERROR) {
+    let rows = rows(s);
+    if let Some(e) = rows.as_deref().and_then(|r| row_error(s, r)) {
         children.push(text(e).key("archived-row-error").role("alert").font(font(11.0, 400.0)).color(c.risk).wrap());
     }
     let mut list = Vec::new();
-    match (rows(s), s.shell().get_error(BANK)) {
+    match (rows, s.shell().get_error(BANK)) {
         (_, Some(err)) => {
             let label = text(format!("Could not read sessions: {}", backend_error(err))).key("archived-error-text").font(font(12.0, 400.0)).color(c.risk).wrap();
             let retry = ui::button("archived-retry", "Try again", ButtonKind::Quiet, false, |s: &mut S, _tx: &mut Tx| s.act(Action::Refresh(BANK.into())));
@@ -243,22 +210,15 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         }
     }
     children.push(ui::group("archived-list", None, None, list));
-    let page = ui::page(
+    // A new open of the page shows the list again from the backend (React state lives with the
+    // mounted page).
+    ui::page(
         "settings-page-archived",
         "Archived chats",
         Some("An archived chat stays in the vault and not in the session list. Click a chat to open it, or unarchive it to put it back in the list."),
         children,
-    );
-    // A new open of the page shows the list again from the backend (React state lives with the
-    // mounted page).
-    let page = page.on_mount(|s: &mut S, _tx: &mut Tx| {
-        for k in [GONE, BUSY, QUEUE, ROW_ERROR] {
-            if s.shell().local(k).is_some_and(|v| !v.is_null()) {
-                s.act(Action::Local(k.into(), Value::Null));
-            }
-        }
-    });
-    col().key("settings-page-archived-wrap").w_full().child(page).children(settle(s))
+    )
+    .on_mount(|s: &mut S, _tx: &mut Tx| forget(s, |_| true))
 }
 
 #[cfg(test)]
@@ -270,16 +230,22 @@ mod tests {
         shell: marionette_ui::Shell,
         sent: Vec<String>,
     }
+    /// As the app: a post drops the last reply of its path and marks its row at once.
     impl ShellHost for H {
         fn shell(&self) -> &marionette_ui::Shell {
             &self.shell
         }
         fn act(&mut self, a: Action) {
             match a {
-                Action::Local(k, v) => {
-                    self.shell.local.insert(k, v);
+                Action::ForgetPost(path) => {
+                    self.shell.posts.remove(&path);
                 }
-                Action::Post { body, .. } => self.sent.push(body["session"].as_str().unwrap_or("").to_owned()),
+                Action::Post { path, body } => {
+                    self.shell.posts.remove(&path);
+                    self.shell.edit_row(&path, &body);
+                    self.shell.posting.insert(path.clone());
+                    self.sent.push(path);
+                }
                 _ => {}
             }
         }
@@ -291,26 +257,28 @@ mod tests {
         }
     }
 
-    /// Two fast presses both get their result: the second post goes out after the first reply.
+    /// Two fast presses go out at once, and each one gets its own result.
     #[test]
-    fn a_second_unarchive_waits_and_keeps_both_results() {
+    fn two_unarchives_go_out_at_once_and_keep_both_results() {
         let mut h = H::default();
-        let bank = |a: bool| json!([{"id": "a", "archived": a, "updated": 2}, {"id": "b", "archived": true, "updated": 1}]);
         let ids = |h: &H| rows(h).unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        h.shell.get.insert(BANK.into(), bank(true));
-        unarchive(&mut h, "a");
-        unarchive(&mut h, "b");
-        assert_eq!(h.sent, ["a"]);
-        assert_eq!(local_str(&h, BUSY).as_deref(), Some("b"));
-        // The app marks the sent row at once, and the row stays until the reply.
-        h.shell.get.insert(BANK.into(), bank(false));
+        h.shell.store_get(BANK.into(), Ok(json!([{"id": "a", "archived": true, "updated": 2}, {"id": "b", "archived": true, "updated": 1}])));
+        for id in ["a", "b", "a"] {
+            unarchive(&mut h, id);
+        }
+        assert_eq!(h.sent, [path_of("a"), path_of("b")]);
+        // The rows stay until the replies.
         assert_eq!(ids(&h), ["a", "b"]);
-        finish(&mut h, "a", &Ok(json!({"ok": true})));
-        assert_eq!((h.sent.clone(), ids(&h)), (vec!["a".to_owned(), "b".to_owned()], vec!["b".to_owned()]));
-        finish(&mut h, "b", &Err("/api/sessions/archive: HTTP 500: store busy".into()));
-        assert_eq!(local_str(&h, ROW_ERROR).as_deref(), Some("Could not unarchive: store busy"));
-        assert_eq!((h.sent.len(), ids(&h)), (2, vec!["b".to_owned()]));
-        assert!(local_ids(&h, QUEUE).is_empty());
+        // The reply of another archive post is no result of this page.
+        h.shell.store_post("/api/sessions/archive".into(), Ok(json!({"ok": true})));
+        assert_eq!(ids(&h), ["a", "b"]);
+        h.shell.store_post(path_of("a"), Ok(json!({"ok": true})));
+        assert_eq!(ids(&h), ["b"]);
+        h.shell.store_post(path_of("b"), Err(format!("{}: HTTP 500: store busy", path_of("b"))));
+        assert_eq!(ids(&h), ["b"]);
+        assert_eq!(row_error(&h, &rows(&h).unwrap()).as_deref(), Some("Could not unarchive: store busy"));
+        unarchive(&mut h, "b");
+        assert_eq!(row_error(&h, &rows(&h).unwrap()), None);
     }
 
     #[test]

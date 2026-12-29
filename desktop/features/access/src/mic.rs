@@ -119,6 +119,15 @@ impl Capture {
         }
     }
 
+    /// Did the user refuse the microphone at the prompt that macOS showed for the open queue?
+    pub fn denied(&self) -> bool {
+        match &self.kind {
+            #[cfg(target_os = "macos")]
+            Kind::Queue { .. } => matches!(mac::authorization(), 1 | 2),
+            _ => false,
+        }
+    }
+
     /// The samples since the last call.
     pub fn take(&mut self) -> Vec<i16> {
         match &mut self.kind {

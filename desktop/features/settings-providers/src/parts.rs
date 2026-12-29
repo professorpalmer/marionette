@@ -4,6 +4,7 @@
 use marionette_ui::settings::{self, POPOVER};
 use marionette_ui::tokens::{colors, hex, rem};
 use marionette_ui::{Action, ShellHost};
+use rune::time::LocalTime;
 use rune::tok::TextStyle;
 use rune::{Align, Color, El, Icon, Key, KeyEvent, OverlayTarget, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
@@ -428,10 +429,10 @@ pub fn close<S: ShellHost>(s: &mut S) {
 
 /// `06:00 AM` for a time in seconds since the epoch, in the local zone.
 pub fn hour_minute(ts: f64) -> String {
-    format_hour_minute(rune::time::LocalTime::at((ts * 1000.0) as i64))
+    twelve_hour(LocalTime::at((ts * 1000.0) as i64))
 }
 
-fn format_hour_minute(t: rune::time::LocalTime) -> String {
+fn twelve_hour(t: LocalTime) -> String {
     let h12 = if t.hour % 12 == 0 { 12 } else { t.hour % 12 };
     format!("{h12:02}:{:02} {}", t.minute, if t.hour < 12 { "AM" } else { "PM" })
 }
@@ -442,10 +443,10 @@ mod tests {
 
     #[test]
     fn clock_and_errors() {
-        let at = |secs: i64| format_hour_minute(rune::time::LocalTime::at_offset(secs * 1000, 0));
-        assert_eq!(at(0), "12:00 AM");
-        assert_eq!(at(6 * 3600), "06:00 AM");
-        assert_eq!(at(13 * 3600 + 5 * 60), "01:05 PM");
+        let clock = |secs: i64| twelve_hour(LocalTime::at_offset(secs * 1000, 0));
+        assert_eq!(clock(0), "12:00 AM");
+        assert_eq!(clock(6 * 3600), "06:00 AM");
+        assert_eq!(clock(13 * 3600 + 5 * 60), "01:05 PM");
         assert_eq!(error_message("/api/accounts: HTTP 500: accounts store is locked"), "accounts store is locked");
         assert_eq!(error_message("connection refused"), "connection refused");
     }

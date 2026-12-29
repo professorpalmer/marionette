@@ -38,8 +38,8 @@
 //!
 //! The install checks steps 4 to 6 again on the staged app, then swaps the bundle.
 //!
-//! The calls block. Run them off the UI thread. One call runs at a time: a check during a
-//! download waits for the download.
+//! The calls block. Run them off the UI thread. One call runs at a time. A check during a download
+//! does not wait: it gives the release of that download.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -148,6 +148,12 @@ impl Service {
 
     /// Reads the feed. `Some` is a newer release than the running app.
     pub fn check(&self) -> Result<Option<Feed>, String> {
+        {
+            let g = self.lock();
+            if matches!(g.state, State::Downloading { .. }) {
+                return Ok(g.found.clone());
+            }
+        }
         let _work = self.work.lock().unwrap_or_else(|p| p.into_inner());
         self.check_now()
     }
@@ -321,6 +327,23 @@ mod tests {
         svc.stage().unwrap();
         svc.install().unwrap();
         assert_eq!(mac::bundle_info(&svc.running().path).unwrap().version, "0.0.2");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_check_does_not_wait_for_a_download() {
+        let root = testkit::temp("svc-busy");
+        let svc = service(&root, testkit::publish(&root, &Pkg::new("0.0.2")));
+        svc.check().unwrap().unwrap();
+        svc.fire(Event::Download);
+        let work = svc.work.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            t.spawn(|| tx.send(svc.check()));
+            let found = rx.recv_timeout(std::time::Duration::from_secs(5));
+            drop(work);
+            assert_eq!(found.expect("the check waits").unwrap().map(|f| f.version), Some("0.0.2".into()));
+        });
         std::fs::remove_dir_all(&root).ok();
     }
 

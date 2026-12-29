@@ -149,9 +149,9 @@ fn probe_report(r: &Result<Value, String>, done: &str) -> ((bool, String), Optio
 }
 
 /// The device-code failure text (React `deviceSignIn` catch).
-fn device_error(msg: &str) -> String {
+fn device_error(owner: &str, msg: &str) -> String {
     let low = msg.to_lowercase();
-    if ["device", "enabled", "access code", "chatgpt settings"].iter().any(|w| low.contains(w)) {
+    if owner == "openai-codex" && ["device", "enabled", "access code", "chatgpt settings"].iter().any(|w| low.contains(w)) {
         format!("{msg} Turn on ChatGPT device codes for Codex, then sign in again.")
     } else {
         msg.to_owned()
@@ -281,7 +281,7 @@ fn flow_started<S: ShellHost>(s: &mut S, p: &Value, r: Result<&Value, String>) {
     });
     let v = match begun {
         Err(e) => {
-            announce(s, provider, false, &if device { device_error(&e) } else { e });
+            announce(s, provider, false, &if device { device_error(s_of(&flow, "owner"), &e) } else { e });
             s.act(Action::Local(FLOW.into(), Value::Null));
             return;
         }
@@ -363,6 +363,11 @@ fn sign_in<S: ShellHost>(s: &mut S, provider: &str) {
         "cursor-cli" => ("cli", "cursor-cli", "Cursor account"),
         _ => return,
     };
+    // The page holds one sign-in of this kind: a second one would leave the first without its poll.
+    if s.shell().local(FLOW).is_some_and(Value::is_object) {
+        announce(s, provider, false, "Finish or cancel the other sign-in first.");
+        return;
+    }
     let now = s.shell().now;
     let ws = workspace(s.shell());
     s.act(Action::Local(FLOW.into(), json!({ "provider": provider, "owner": owner, "kind": kind, "fallback": fallback, "started": now, "workspace": ws })));
@@ -456,7 +461,7 @@ pub fn flow_poll_path(shell: &Shell) -> Option<&'static str> {
 }
 
 /// React `cancel` of a flow: the device session is cancelled, the hint goes, and the sign-in
-/// call returns, so the row is probed as after a sign-in.
+/// call returns, so the row is probed as after a sign-in. No text says that the sign-in finished.
 fn cancel_flow<S: ShellHost>(s: &mut S, provider: &str) {
     let flow = s.shell().local(FLOW).cloned().unwrap_or(Value::Null);
     let owner = s_of(&flow, "owner").to_owned();
@@ -464,7 +469,7 @@ fn cancel_flow<S: ShellHost>(s: &mut S, provider: &str) {
         s.act(Action::PostOnly { path: OAUTH_CANCEL.into(), body: json!({ "session_id": sid, "provider": owner }) });
     }
     s.act(Action::Local(FLOW.into(), Value::Null));
-    start(s, "probe", provider, "Sign-in finished", vec![probe_body(provider)]);
+    start(s, "probe", provider, "", vec![probe_body(provider)]);
 }
 
 /// The follow-up requests of a sign-in flow (the poll of `useSignInFlows`): the app calls it on
@@ -506,7 +511,7 @@ pub fn sync<S: ShellHost>(s: &mut S) -> bool {
                 start(s, "probe", &provider, "Sign-in finished", vec![probe_body(&provider)]);
             }
             Some(Err(msg)) => {
-                let msg = if kind == "device" { device_error(&msg) } else { msg };
+                let msg = if kind == "device" { device_error(&owner, &msg) } else { msg };
                 announce(s, &provider, false, &msg);
                 s.act(Action::Local(FLOW.into(), Value::Null));
             }
@@ -528,7 +533,7 @@ pub fn sync<S: ShellHost>(s: &mut S) -> bool {
             "cursor-cli" => "Login timed out. Finish agent login, then sign in again.",
             _ => "Sign-in timed out. Click Sign in to try again.",
         };
-        announce(s, &provider, false, &device_error(msg));
+        announce(s, &provider, false, msg);
         s.act(Action::Local(FLOW.into(), Value::Null));
         return true;
     }
@@ -709,7 +714,7 @@ fn account_row<S: ShellHost>(s: &S, acc: &Value, st: RowState, on_details: fn(&m
         let use_key = other == "Use an API key";
         actions.push(settings::button::<S>(&k("other"), other, ButtonKind::Quiet, st.is_busy, move |s: &mut S, _tx: &mut Tx| {
             if use_key {
-                s.act(Action::Local(KEY_FOR.into(), json!(p)));
+                open_key_form(s, &p);
             } else {
                 sign_in(s, &p);
             }
@@ -758,7 +763,8 @@ mod tests {
         assert!(fail.ends_with(": failed (HTTP 401, No auth)."), "{fail}");
         let none = check_line(&json!({"ok": false, "status": 0, "message": "", "at": 0}));
         assert!(none.ends_with(": failed (no answer)."), "{none}");
-        assert_eq!(device_error("Device codes are off."), "Device codes are off. Turn on ChatGPT device codes for Codex, then sign in again.");
+        assert_eq!(device_error("openai-codex", "Device codes are off."), "Device codes are off. Turn on ChatGPT device codes for Codex, then sign in again.");
+        assert_eq!(device_error("nous", "Device codes are off."), "Device codes are off.");
     }
 
     use crate::presses::fake::Fake;
@@ -802,6 +808,29 @@ mod tests {
         check(&mut s, "a");
         s.reply(PROBE, row_reply("a", "api_key"));
         assert_eq!(s.commands.len(), 1);
+    }
+
+    /// The reply of a check came in the same poll as the key save before it: the probe of the save
+    /// does not drop it.
+    #[test]
+    fn a_probe_does_not_drop_the_reply_of_a_later_check() {
+        let mut s = Fake::default();
+        type_key(&mut s, "a", "new-key");
+        check(&mut s, "b");
+        s.shell.store_post(PROBE.into(), row_reply("b", "api_key"));
+        s.reply(KEY, Ok(json!({"ok": true})));
+        assert_eq!(result(&s, "b"), Some((true, "API key set.".into())));
+        assert_eq!(s.paths(), [KEY, PROBE, PROBE]);
+    }
+
+    #[test]
+    fn a_second_sign_in_does_not_replace_the_first() {
+        let mut s = Fake::default();
+        sign_in(&mut s, "openai-codex");
+        sign_in(&mut s, "nous");
+        assert_eq!(s.shell.local[FLOW]["provider"], "openai-codex");
+        assert_eq!(result(&s, "nous"), Some((false, "Finish or cancel the other sign-in first.".into())));
+        assert_eq!(s.paths(), [OAUTH_START]);
     }
 
     /// Three quick checks: each reply goes to the row that asked.

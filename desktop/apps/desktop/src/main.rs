@@ -933,8 +933,8 @@ fn handle(s: &mut Host, ev: Ev) {
             // React fetches again only after a post that worked. A call to the desktop changes no
             // backend data, except the sealed sessions.
             let desktop = path.strip_prefix(marionette_client::DESKTOP_BRIDGE).is_some_and(|c| !c.starts_with("seal."));
-            use marionette_ui::row_edits::{ARCHIVE, DELETE, RENAME};
-            let one_row = [ARCHIVE, DELETE, RENAME].contains(&path.as_str());
+            use marionette_ui::row_edits::{ARCHIVE, DELETE, RENAME, route};
+            let one_row = [ARCHIVE, DELETE, RENAME].contains(&route(&path));
             // The job headers are a read.
             let read = path == mn_jobs::data::PINS;
             match s.shell.store_post(path, res) {
