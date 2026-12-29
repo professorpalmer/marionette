@@ -150,6 +150,7 @@ class Check:
         self.work.mkdir(parents=True, exist_ok=True)
         (self.work / "README.md").write_text("# package check\n")
         self.session = ""
+        self.children = []
 
     def api(self, path, body=None, timeout=60):
         req = urllib.request.Request(f"http://127.0.0.1:{BACKEND_PORT}{path}", headers={"X-Harness-Token": TOKEN, "Content-Type": "application/json"},
@@ -158,13 +159,13 @@ class Check:
             return r.read()
 
     def backend(self):
-        subprocess.Popen([sys.executable, str(HERE / "stub_model.py"), str(STUB_PORT), "0.02"], stdout=open(self.out / "stub.log", "wb"), stderr=subprocess.STDOUT)
+        self.children.append(subprocess.Popen([sys.executable, str(HERE / "stub_model.py"), str(STUB_PORT), "0.02"], stdout=open(self.out / "stub.log", "wb"), stderr=subprocess.STDOUT))
         co = Path(self.a.backend).resolve()
         py = co / (".venv/Scripts/python.exe" if WINDOWS else ".venv/bin/python")
         env = dict(os.environ) if WINDOWS else {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "SHELL": "/bin/bash"}
         env.update(HOME=str(self.home), USERPROFILE=str(self.home), PYTHONUNBUFFERED="1", HARNESS_TOKEN=TOKEN,
                    HARNESS_STATE_DIR=str(self.home / ".pmharness" / "state"), HARNESS_REPO=str(self.work))
-        subprocess.Popen([str(py), "-m", "harness.cli", "gui", "--port", str(BACKEND_PORT)], cwd=co, env=env, stdout=open(self.out / "backend.log", "wb"), stderr=subprocess.STDOUT)
+        self.children.append(subprocess.Popen([str(py), "-m", "harness.cli", "gui", "--port", str(BACKEND_PORT)], cwd=co, env=env, stdout=open(self.out / "backend.log", "wb"), stderr=subprocess.STDOUT))
         for _ in range(120):
             try:
                 self.api("/api/sessions", timeout=5)
@@ -347,7 +348,8 @@ def main() -> int:
             bad.append(step)
     # The backend and the stub model are children of this process: end them.
     if WINDOWS:
-        subprocess.run(["taskkill", "/F", "/IM", "python.exe", "/FI", f"PID ne {os.getpid()}"], capture_output=True)
+        for child in c.children:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
     else:
         subprocess.run(["pkill", "-f", f"harness.cli gui --port {BACKEND_PORT}"], capture_output=True)
         subprocess.run(["pkill", "-f", "stub_model.py"], capture_output=True)

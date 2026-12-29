@@ -12,7 +12,10 @@ REPO_ROOT="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
 
 # The desktop app takes the place of this Electron window where there is one for the computer.
 # MARIONETTE_FROM_SOURCE=1 keeps the window of this checkout.
-if bash "$REPO_ROOT/scripts/install.sh" --app; then exit 0; fi
+status=0
+bash "$REPO_ROOT/scripts/install.sh" --app || status=$?
+[ "$status" != 0 ] || exit 0
+[ "$status" != 3 ] || exit 1 # the old app is open
 
 if [ ! -x "$REPO_ROOT/.venv/bin/python" ]; then
   echo "No .venv found at $REPO_ROOT/.venv. Run scripts/install.sh (or 'marionette' via the installer) first." >&2

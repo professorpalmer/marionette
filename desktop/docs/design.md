@@ -362,9 +362,10 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 - The steps: the microphone (`mic::Capture`) opens before `voice.start`, and its PCM waits in the
   capture until the helper runs. While it listens, each poll sends the new PCM in chunks of 64 KB
   or less. `partial` and `final` write the text into the message box. A stop (the mic button,
-  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (8 s at most). An
-  `error` event, or an `exit` with a code other than 0 before `done`, ends with that message and
-  sends `voice.cancel`. The window close kills each helper.
+  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (8 s at most). When
+  `ready` did not come by then, the helper still downloads the speech model: the stop gives an error
+  and does not end the helper. An `error` event, or an `exit` with a code other than 0 before
+  `done`, ends with that message and sends `voice.cancel`. The window close kills each helper.
 
 - The microphone loss event (React `mic_lost`): `Capture::lost` is true when, after
   the first buffer, the input queue stops running (`kAudioQueueProperty_IsRunning`) or sends no

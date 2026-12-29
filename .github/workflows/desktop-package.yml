@@ -255,7 +255,7 @@ jobs:
             bash tools/package/${{ matrix.system }}.sh --version "$VERSION" --engine "$ENGINE" --compile
           fi
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.EXE != ''
         with:
           name: bin-${{ matrix.system }}
           path: desktop/${{ env.EXE }}

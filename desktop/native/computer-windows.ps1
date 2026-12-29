@@ -36,6 +36,9 @@ public static class MarionetteNativeComputer {
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -54,10 +57,19 @@ public static class MarionetteNativeComputer {
     const uint MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004;
     const uint MOUSEEVENTF_WHEEL = 0x0800, MOUSEEVENTF_HWHEEL = 0x01000;
     const uint KEYEVENTF_KEYUP = 0x0002, KEYEVENTF_UNICODE = 0x0004;
+    const uint GA_ROOTOWNER = 3;
 
+    // Menus, open lists and tooltips are topmost, but they never get the focus.
+    static bool IsPopup(IntPtr hwnd) {
+        return Array.IndexOf(new[] { "#32768", "ComboLBox", "tooltips_class32" }, WindowClass(hwnd)) >= 0;
+    }
+    // The taskbar and the desktop belong to explorer.exe, as its folder windows do.
+    static bool IsShell(IntPtr hwnd) {
+        return Array.IndexOf(new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW" }, WindowClass(hwnd)) >= 0;
+    }
     public static IntPtr[] TopWindows(int processId) {
         var result = new List<IntPtr>();
-        EnumWindows((hwnd, _) => { uint pid; GetWindowThreadProcessId(hwnd, out pid); if (pid == processId && IsWindowVisible(hwnd)) result.Add(hwnd); return true; }, IntPtr.Zero);
+        EnumWindows((hwnd, _) => { uint pid; GetWindowThreadProcessId(hwnd, out pid); if (pid == processId && IsWindowVisible(hwnd) && !IsPopup(hwnd) && !IsShell(hwnd)) result.Add(hwnd); return true; }, IntPtr.Zero);
         return result.ToArray();
     }
     public static uint WindowProcessId(IntPtr hwnd) { uint pid; GetWindowThreadProcessId(hwnd, out pid); return pid; }
@@ -91,10 +103,14 @@ public static class MarionetteNativeComputer {
         var info = new GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO)) };
         return GetGUIThreadInfo(0, ref info) ? info.hwndFocus : IntPtr.Zero;
     }
-    public static void ClickInWindow(IntPtr window, int x, int y) {
+    static void PointInWindow(IntPtr window, int x, int y) {
         var hit = WindowFromPoint(new POINT { X = x, Y = y });
-        if (hit != window && !IsChild(window, hit)) throw new InvalidOperationException("Another window covers the click target");
+        bool own = hit == window || IsChild(window, hit) || (IsPopup(hit) && GetAncestor(hit, GA_ROOTOWNER) == window);
+        if (!own) throw new InvalidOperationException("Another window covers the target");
         if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot position pointer");
+    }
+    public static void ClickInWindow(IntPtr window, int x, int y) {
+        PointInWindow(window, x, y);
         Send(Mouse(MOUSEEVENTF_LEFTDOWN), Mouse(MOUSEEVENTF_LEFTUP));
     }
     public static void TypeText(string text) {
@@ -132,8 +148,8 @@ public static class MarionetteNativeComputer {
     }
     public static void Scroll(IntPtr hwnd, string direction) {
         RECT rect; if (!GetWindowRect(hwnd, out rect)) throw new InvalidOperationException("Cannot read selected window bounds");
-        SetCursorPos(rect.Left + (rect.Right - rect.Left) / 2, rect.Top + (rect.Bottom - rect.Top) / 2);
-        int delta = (direction == "up" || direction == "left") ? 480 : -480;
+        PointInWindow(hwnd, rect.Left + (rect.Right - rect.Left) / 2, rect.Top + (rect.Bottom - rect.Top) / 2);
+        int delta = (direction == "up" || direction == "right") ? 480 : -480;
         Send(Mouse((direction == "left" || direction == "right") ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, unchecked((uint)delta)));
     }
 }
@@ -177,6 +193,8 @@ function Resolve-App([string]$AppId) {
 function Get-FrontWindow([System.Diagnostics.Process]$Process) {
     $windows = [MarionetteNativeComputer]::TopWindows($Process.Id)
     if ($windows.Count -eq 0) { throw "The selected app has no visible window" }
+    $front = [MarionetteNativeComputer]::GetForegroundWindow()
+    if ($windows -contains $front) { return $front }
     return $windows[0]
 }
 
@@ -190,7 +208,8 @@ function Get-ElementLabel([System.Windows.Automation.AutomationElement]$Element)
     return ""
 }
 
-function Read-Tree([System.Windows.Automation.AutomationElement]$Root) {
+# The bounds are relative to the window, as the coordinates of a click are.
+function Read-Tree([System.Windows.Automation.AutomationElement]$Root, $Rect) {
     $queue = [System.Collections.Generic.Queue[object]]::new()
     $queue.Enqueue(@($Root, 0))
     $elements = [System.Collections.Generic.List[object]]::new()
@@ -214,7 +233,7 @@ function Read-Tree([System.Windows.Automation.AutomationElement]$Root) {
             $bounds = $element.Current.BoundingRectangle
             $row = [ordered]@{ ref = $ref; role = $role; label = $label }
             if (-not $bounds.IsEmpty -and $bounds.Width -gt 0 -and $bounds.Height -gt 0) {
-                $row.bounds = [ordered]@{ x = $bounds.X; y = $bounds.Y; width = $bounds.Width; height = $bounds.Height }
+                $row.bounds = [ordered]@{ x = $bounds.X - $Rect.Left; y = $bounds.Y - $Rect.Top; width = $bounds.Width; height = $bounds.Height }
             }
             $elements.Add([pscustomobject]$row)
             $references[$ref] = $element
@@ -234,15 +253,20 @@ function Read-Tree([System.Windows.Automation.AutomationElement]$Root) {
 function New-Snapshot($Request) {
     $process = Resolve-App ([string]$Request.app_id)
     $hwnd = Get-FrontWindow $process
+    if ([MarionetteNativeComputer]::IsIconic($hwnd)) {
+        # 9 is SW_RESTORE. The window needs a moment to draw.
+        [MarionetteNativeComputer]::ShowWindow($hwnd, 9) | Out-Null
+        Start-Sleep -Milliseconds 300
+    }
+    $rect = [MarionetteNativeComputer+RECT]::new()
+    if (-not [MarionetteNativeComputer]::GetWindowRect($hwnd, [ref]$rect)) { throw "Cannot read selected window bounds" }
     $root = $Automation::FromHandle($hwnd)
     if ($null -eq $root) { throw "Cannot inspect the selected app window" }
-    $tree = Read-Tree $root
+    $tree = Read-Tree $root $rect
     $snapshotId = [Guid]::NewGuid().ToString()
     $windowId = "$($process.Id):$($hwnd.ToInt64()):$($process.StartTime.ToUniversalTime().Ticks)"
     $destination = Join-Path $ScreenshotDir ("snapshot-" + [Guid]::NewGuid().ToString() + ".png")
     [MarionetteNativeComputer]::Capture($hwnd, $destination)
-    $rect = [MarionetteNativeComputer+RECT]::new()
-    if (-not [MarionetteNativeComputer]::GetWindowRect($hwnd, [ref]$rect)) { throw "Cannot read selected window bounds" }
     $script:Snapshots.Clear()
     $script:Snapshots[$snapshotId] = @{ app_id = [string]$Request.app_id; pid = $process.Id; started = $process.StartTime.ToUniversalTime().Ticks; hwnd = $hwnd; title = [string]$root.Current.Name; references = $tree.references; rect = $rect }
     return [pscustomobject]@{
@@ -331,7 +355,11 @@ function Invoke-Request($Request) {
     }
 }
 
-while ($null -ne ($line = [Console]::In.ReadLine())) {
+# The app uses UTF-8 in both directions. The console streams use the code page of the system.
+$utf8 = [Text.UTF8Encoding]::new($false)
+$stdin = [IO.StreamReader]::new([Console]::OpenStandardInput(), $utf8)
+$stdout = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8)
+while ($null -ne ($line = $stdin.ReadLine())) {
     $response = [ordered]@{ id = ""; ok = $false }
     try {
         if ([Text.Encoding]::UTF8.GetByteCount($line) -gt 1048576) { throw "Request exceeds its size limit" }
@@ -341,6 +369,6 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         $response.result = Invoke-Request $request
         $response.ok = $true
     } catch { $response.error = $_.Exception.Message }
-    [Console]::Out.WriteLine(($response | ConvertTo-Json -Compress -Depth 10))
-    [Console]::Out.Flush()
+    $stdout.WriteLine(($response | ConvertTo-Json -Compress -Depth 10))
+    $stdout.Flush()
 }

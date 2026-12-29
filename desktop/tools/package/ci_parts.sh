@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Gets the prebuilt parts of the app from the newest desktop-parts run (a CI job only):
+# Gets the prebuilt parts of the app from the newest desktop-parts run with the OpenCode pin of this
+# checkout (a CI job only):
 #
 #   bash tools/package/ci_parts.sh macos|linux|windows [library]
 #
@@ -12,8 +13,15 @@ for state in in_progress queued; do
   busy=$(runs --status "$state" --limit 1)
   [ -z "$busy" ] || gh run watch "$busy" -R "$GITHUB_REPOSITORY" --interval 60 > /dev/null || true
 done
-run=$(runs --status success --limit 1)
-[ -n "$run" ] || { echo "::error::no successful desktop-parts run"; exit 1; }
+workflow=.github/workflows/desktop-parts.yml
+pin() { tr -d '\r' | sed -n 's/^ *OPENCODE_REV: *//p'; }
+want=$(pin < "$(dirname "$0")/../../../$workflow")
+run=
+while read -r id sha; do
+  have=$(gh api "repos/$GITHUB_REPOSITORY/contents/$workflow?ref=$sha" -H 'Accept: application/vnd.github.raw' < /dev/null | pin) || continue
+  if [ "$have" = "$want" ]; then run=$id; break; fi
+done < <(gh run list -R "$GITHUB_REPOSITORY" --workflow desktop-parts.yml --status success --limit 20 --json databaseId,headSha -q '.[] | "\(.databaseId) \(.headSha)"' | tr -d '\r')
+[ -n "$run" ] || { echo "::error::no successful desktop-parts run for OpenCode $want"; exit 1; }
 echo "parts from run $run"
 get() { gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$1" -D "$2"; }
 

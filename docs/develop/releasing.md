@@ -68,7 +68,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 
 # Or the source-run helper (refuses to tag a red/unknown tree):
-bash scripts/release.sh X.Y.Z "release notes"
+bash scripts/release.sh X.Y.Z
 ```
 
 `scripts/release.sh` bumps `webapp/package.json`, commits `release: vX.Y.Z` if

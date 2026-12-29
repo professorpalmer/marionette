@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 private let maxElements = 200
@@ -213,7 +214,7 @@ private func snapshot(_ request: [String: Any]) throws -> [String: Any] {
     return response
 }
 
-/// Is the app in front now? Read through Accessibility on each call. This helper has no run loop,
+/// Is the app in front now? Read through Accessibility on each call. No run loop runs during a request,
 /// so `NSWorkspace.frontmostApplication` and `isActive` keep the value from before the activation.
 private func isFrontmost(_ pid: pid_t) -> Bool {
     var value: CFTypeRef?
@@ -237,6 +238,8 @@ private func checkedSnapshot(_ request: [String: Any]) throws -> SnapshotState {
     }
     guard rectAttribute(currentWindow) == state.bounds else { snapshots.removeAll(); throw HelperError.message("The window moved or resized; take a new snapshot") }
     application.activate(options: [.activateIgnoringOtherApps])
+    // macOS 14 and later can refuse `activate` from a background process. Accessibility still works.
+    AXUIElementSetAttributeValue(AXUIElementCreateApplication(state.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(currentWindow, kAXRaiseAction as CFString)
     let deadline = Date().addingTimeInterval(1)
     while !isFrontmost(state.pid) && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
@@ -285,8 +288,13 @@ private func typeText(_ request: [String: Any], state: SnapshotState) throws {
     }
     guard let text = request["text"] as? String, let source = CGEventSource(stateID: .hidSystemState) else { throw HelperError.message("Could not create keyboard input") }
     let units = Array(text.utf16)
-    for chunk in stride(from: 0, to: units.count, by: 32) {
-        let slice = Array(units[chunk..<min(chunk + 32, units.count)])
+    var start = 0
+    while start < units.count {
+        // macOS keeps only 20 units of one event. An emoji is two units and stays in one event.
+        var end = min(start + 20, units.count)
+        if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+        let slice = Array(units[start..<end])
+        start = end
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { throw HelperError.message("Could not create keyboard input") }
         down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: slice)
@@ -296,16 +304,38 @@ private func typeText(_ request: [String: Any], state: SnapshotState) throws {
 }
 
 private let keyCodes: [String: CGKeyCode] = [
-    "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9,
-    "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19,
-    "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29,
-    "]": 30, "O": 31, "U": 32, "[": 33, "I": 34, "P": 35, "RETURN": 36, "L": 37, "J": 38,
-    "'": 39, "K": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "N": 45, "M": 46, ".": 47,
-    "TAB": 48, "SPACE": 49, "BACKSPACE": 51, "DELETE": 117, "ENTER": 36, "ESCAPE": 53, "LEFT": 123, "RIGHT": 124, "DOWN": 125, "UP": 126,
+    "RETURN": 36, "TAB": 48, "SPACE": 49, "BACKSPACE": 51, "DELETE": 117, "ENTER": 36, "ESCAPE": 53, "LEFT": 123, "RIGHT": 124, "DOWN": 125, "UP": 126,
 ]
 
+/// The key that types `character` in the keyboard layout of the user. A layout without that letter
+/// (Russian, Greek) uses the Latin layout. With Command, some layouts give other letters.
+private func keyCode(for character: String, command: Bool) -> CGKeyCode? {
+    let modifiers = command ? UInt32(cmdKey >> 8) : 0
+    for layout in [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] {
+        guard let source = layout?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        let code = data.withUnsafeBytes { raw -> CGKeyCode? in
+            guard let keyboard = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            // The keys of the main block. The keypad comes after them.
+            return (0...50).first { code in
+                var dead: UInt32 = 0
+                var length = 0
+                var units = [UniChar](repeating: 0, count: 4)
+                let status = UCKeyTranslate(keyboard, code, UInt16(kUCKeyActionDown), modifiers, UInt32(LMGetKbdType()),
+                                            OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, units.count, &length, &units)
+                return status == noErr && String(utf16CodeUnits: units, count: length).uppercased() == character
+            }
+        }
+        if let code { return code }
+    }
+    return nil
+}
+
 private func keypress(_ request: [String: Any]) throws {
-    guard let keys = request["keys"] as? [String], let final = keys.last?.uppercased(), let code = keyCodes[final],
+    guard let keys = request["keys"] as? [String], let final = keys.last?.uppercased() else { throw HelperError.message("Unsupported key combination") }
+    let command = keys.dropLast().contains { ["CMD", "COMMAND", "META"].contains($0.uppercased()) }
+    guard let code = keyCodes[final] ?? keyCode(for: final, command: command),
           let source = CGEventSource(stateID: .hidSystemState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { throw HelperError.message("Unsupported key combination") }
@@ -373,6 +403,8 @@ while let line = readLine(strippingNewline: true) {
     autoreleasepool {
         var response: [String: Any] = ["id": "", "ok": false]
         do {
+            // The list of running apps and the keyboard layout change only in a run loop.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
             guard line.utf8.count <= 1_048_576,
                   let request = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   let id = request["id"] as? String else { throw HelperError.message("Invalid request") }

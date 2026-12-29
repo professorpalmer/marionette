@@ -116,18 +116,23 @@ Function .onInit
 !endif
 FunctionEnd
 
-; The end of a failed silent update: the person gets the old app back. $0 is the reason.
+; The end of a failed silent update: the app that is still there starts again. $0 is the reason.
 Function GiveUp
   FileOpen $1 "$TEMP\marionette-setup.log" w
   FileWrite $1 "${VERSION}: $0$\r$\n"
   FileClose $1
   SetErrorLevel 2
+  StrCpy $1 "$INSTDIR\marionette.exe"
 !ifdef SHIP
-  ${If} $Run == 1
+  ${If} $Old != ""
   ${AndIf} ${FileExists} "$Old\Marionette.exe"
-    Exec '"$Old\Marionette.exe"'
+    StrCpy $1 "$Old\Marionette.exe"
   ${EndIf}
 !endif
+  ${If} $Run == 1
+  ${AndIf} ${FileExists} $1
+    Exec '"$1"'
+  ${EndIf}
   Quit
 FunctionEnd
 

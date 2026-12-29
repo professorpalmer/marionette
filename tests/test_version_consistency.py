@@ -44,3 +44,12 @@ def test_uv_pins_are_embedded_for_piped_installers_and_bootstrap():
     assert pins["MARIONETTE_UV_SHA256_WIN_ARM64"] in ps1
     assert "astral.sh/uv/install.sh | sh" not in boot
     assert "astral.sh/uv/install.ps1" not in boot
+
+
+def test_node_and_git_pins_are_embedded_for_the_piped_windows_installer():
+    ps1 = _read("scripts/install.ps1")
+    pins = {key: value for key, value in _versions_env_pins().items()
+            if key.startswith(("MARIONETTE_NODE_", "MARIONETTE_MINGIT_"))}
+    assert len(pins) == 7
+    for key, value in pins.items():
+        assert value in ps1, f"scripts/install.ps1 missing {key} fallback"

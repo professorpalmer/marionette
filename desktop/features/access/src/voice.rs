@@ -110,6 +110,8 @@ struct Session {
 /// The state of a speech helper session (`startMacos`).
 struct Helper {
     id: Option<String>,
+    /// `ready` came: the speech model is installed. The helper downloads it before it reads audio.
+    ready: bool,
     /// The last `partial` or `final` text.
     text: String,
     /// The helper ended (`done`, or an `exit`): its last text.
@@ -317,7 +319,7 @@ fn open_microphone<S: ShellHost>(s: &mut S, helper: bool) {
         language: language.clone(),
         stopping: None,
         // The PCM waits in the capture until the helper runs, so the first words are not lost.
-        helper: helper.then(|| Helper { id: None, text: String::new(), ended: None, stop_at: None }),
+        helper: helper.then(|| Helper { id: None, ready: false, text: String::new(), ended: None, stop_at: None }),
     });
     if helper {
         s.act(Action::Local(CANCEL_START.into(), Value::Null));
@@ -433,6 +435,11 @@ fn helper_step<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     for event in take_events(s) {
         let text = event.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
         match event.get("type").and_then(Value::as_str) {
+            Some("ready") => {
+                if let Some(h) = session().as_mut().and_then(|x| x.helper.as_mut()) {
+                    h.ready = true;
+                }
+            }
             Some("partial" | "final") => {
                 if let Some(h) = session().as_mut().and_then(|x| x.helper.as_mut()) {
                     h.text = text.clone();
@@ -477,7 +484,7 @@ fn helper_step<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
             tx.wake_after_key(WAKE, TICK);
         }
         let Some(h) = sess.helper.as_ref() else { return changed };
-        let timed_out = h.stop_at.is_some_and(|t| t.elapsed() >= STOP_TIMEOUT).then(|| h.text.clone());
+        let timed_out = h.stop_at.is_some_and(|t| t.elapsed() >= STOP_TIMEOUT).then(|| (h.ready, h.text.clone()));
         if let Some(t) = h.stop_at {
             tx.wake_after_key(WAKE, STOP_TIMEOUT.saturating_sub(t.elapsed()));
         }
@@ -488,8 +495,14 @@ fn helper_step<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
         fail(s, mic::MICROPHONE_LOST_MESSAGE, false);
         return true;
     }
-    if let Some(text) = timed_out {
-        settle(s, &text, false);
+    if let Some((ready, text)) = timed_out {
+        if ready {
+            settle(s, &text, false);
+        } else {
+            // No cancel: the download goes on for the next try.
+            close_session();
+            set(s, json!({"phase": "error", "message": "The speech model is not ready yet. Try again in a minute.", "mic_denied": false}));
+        }
         return true;
     }
     if !chunk.is_empty() {
@@ -1091,6 +1104,24 @@ mod tests {
         assert!(session().is_none());
         run(&mut s, 1);
         assert_eq!(phase(&state(&s)), "idle");
+    }
+
+    /// A stop while the helper still downloads the speech model gives an error, and the download goes on.
+    #[test]
+    fn a_stop_before_the_speech_model_is_ready_says_so() {
+        let _one = one();
+        // SAFETY: as above (the silent capture of a parity run).
+        unsafe { std::env::set_var("MARIONETTE_FIXTURES", "{}") };
+        let mut s = helper_fake();
+        press(&mut s);
+        run(&mut s, 4);
+        press(&mut s);
+        run(&mut s, 1);
+        session().as_mut().unwrap().helper.as_mut().unwrap().stop_at = Instant::now().checked_sub(STOP_TIMEOUT);
+        run(&mut s, 1);
+        assert_eq!(phase(&state(&s)), "error", "{:?}", state(&s));
+        assert!(!s.posts.iter().any(|(p, _)| p == CANCEL));
+        assert!(session().is_none());
     }
 
     /// A switch of the chat ends the dictation: the helper is cancelled, no text goes to the new

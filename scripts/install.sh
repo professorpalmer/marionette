@@ -16,11 +16,13 @@
 # refreshes the venv + renderer build in place.
 set -euo pipefail
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-VERSIONS_FILE="$SCRIPT_DIR/versions.env"
-if [ -f "$VERSIONS_FILE" ]; then
-  # shellcheck disable=SC1091
-  . "$VERSIONS_FILE"
+# A piped run has no script file, and a versions.env of the current folder is not ours.
+if [ -f "${BASH_SOURCE[0]:-}" ]; then
+  VERSIONS_FILE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/versions.env"
+  if [ -f "$VERSIONS_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$VERSIONS_FILE"
+  fi
 fi
 
 REPO_URL="${MARIONETTE_REPO_URL:-https://github.com/professorpalmer/marionette.git}"
@@ -63,11 +65,13 @@ case "$OS" in
 esac
 # --- the desktop app ----------------------------------------------------------
 # Puts the newest desktop app on this computer and sets APP to its path. The app installs its own
-# backend and updates itself. It fails when there is no app for this computer (an Intel Mac, Linux
-# on ARM) or no release: the caller then installs from source. A wrong checksum or signature stops all.
+# backend and updates itself. A wrong checksum or signature stops all. The other failures:
+#   1  no app for this computer (an Intel Mac, Linux on ARM, an old Linux) or no release: install from source
+#   2  the download or the install failed
+#   3  the old app is open
 RELEASES="${MARIONETTE_RELEASES:-https://github.com/professorpalmer/marionette/releases/latest/download}"
 install_app() {
-  local system dir="${MARIONETTE_APPS_DIR:-}" feed file sha work
+  local system dir="${MARIONETTE_APPS_DIR:-}" glibc feed file sha work
   [ "${MARIONETTE_FROM_SOURCE:-}" != 1 ] || return 1
   if [ "$(uname -s)" = Darwin ]; then
     [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
@@ -77,8 +81,11 @@ install_app() {
     APP="$dir/Marionette.app"
     # Only this app has the browser engine. The Electron app has the same name and place.
     [ ! -d "$APP/Contents/Frameworks/OpenCode Browser Engine.app" ] || return 0
-    if pgrep -f "^$APP/Contents/MacOS/" >/dev/null; then warn "quit the old Marionette, then run this again"; return 1; fi
+    if pgrep -f "^$APP/Contents/MacOS/" >/dev/null; then warn "quit the old Marionette, then run this again"; return 3; fi
   elif [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
+    # The app is built on glibc 2.35 (.github/workflows/desktop-package.yml).
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')"
+    [ "$(printf '2.35\n%s\n' "$glibc" | sort -V | head -n 1)" = 2.35 ] || return 1
     system=linux-x64 dir="${dir:-$HOME/Applications}"
     APP="$dir/Marionette.AppImage"
     [ ! -x "$APP" ] || return 0
@@ -89,34 +96,48 @@ install_app() {
   file="$(printf '%s' "$feed" | sed -n 's/.*"url": *"\([A-Za-z0-9._-]*\)".*/\1/p')"
   sha="$(printf '%s' "$feed" | sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p')"
   [ -n "$file" ] && [ -n "$sha" ] || return 1
-  mkdir -p "$dir" && work="$(mktemp -d "$dir/.marionette.XXXXXX")" || return 1
+  mkdir -p "$dir" && work="$(mktemp -d "$dir/.marionette.XXXXXX")" || return 2
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" EXIT
   say "Downloading $file"
-  curl -fL --retry 3 --progress-bar -o "$work/$file" "$RELEASES/$file" || return 1
+  curl -fL --retry 3 --progress-bar -o "$work/$file" "$RELEASES/$file" || return 2
   verify_sha256 "$work/$file" "$sha"
   if [ "$system" = linux-x64 ]; then
-    chmod +x "$work/$file" && mv "$work/$file" "$APP" || return 1
+    chmod +x "$work/$file" && mv "$work/$file" "$APP" || return 2
   else
-    ditto -x -k "$work/$file" "$work/new" || return 1
+    ditto -x -k "$work/$file" "$work/new" || return 2
     codesign --verify --deep --strict -R='identifier "com.marionette.app" and anchor apple generic and certificate leaf[subject.OU] = ZDSDN9VC8M' \
       "$work/new/Marionette.app" || die "the downloaded app does not have the signature of Marionette"
-    [ ! -e "$APP" ] || mv "$APP" "$work/old.app" || return 1
+    [ ! -e "$APP" ] || mv "$APP" "$work/old.app" || return 2
     if ! mv "$work/new/Marionette.app" "$APP"; then
       [ ! -e "$work/old.app" ] || mv "$work/old.app" "$APP"
-      return 1
+      return 2
     fi
   fi
   rm -rf "$work"
   step "installed $APP"
 }
 
-start_app() { if [ -d "$APP" ]; then open "$APP"; else exec "$APP"; fi; }
+# On Linux it waits for the end of the app. Only an app that ends at once with an error did not start.
+start_app() {
+  local t=$SECONDS
+  if [ -d "$APP" ]; then open "$APP"; else "$APP" || [ $((SECONDS - t)) -ge 10 ]; fi
+}
 
 # scripts/start.sh asks for the app alone.
 if [ "${1:-}" = --app ]; then install_app && start_app; exit; fi
-if install_app; then
-  if [ ! -d "$DEST/.git" ]; then
+rc=0
+install_app || rc=$?
+[ "$rc" != 2 ] || die "the desktop app was not installed. Run this again."
+[ "$rc" != 3 ] || exit 1
+if [ "$rc" = 0 ]; then
+  if [ -d "$DEST/.git" ] && grep -q '^MARIONETTE_DEST=' "$BIN_DIR/marionette" 2>/dev/null; then
+    # The launcher of the checkout stays. A start.sh from before the desktop app does not open it.
+    if ! grep -q -e --app "$DEST/scripts/start.sh"; then
+      { git -C "$DEST" fetch --no-tags origin "$BRANCH" && git -C "$DEST" merge --ff-only FETCH_HEAD; } \
+        || warn "could not update $DEST: 'marionette' still opens the old window"
+    fi
+  else
     mkdir -p "$BIN_DIR"
     if [ -d "$APP" ]; then run="open"; else run="exec"; fi
     printf '#!/usr/bin/env bash\n# Marionette launcher (installed by scripts/install.sh).\n%s "%s"\n' "$run" "$APP" > "$BIN_DIR/marionette"
@@ -307,7 +328,7 @@ case "\${1:-}" in
       exit 1
     fi
     echo "Incoming commits:"
-    git -C "\$MARIONETTE_DEST" log --oneline "HEAD..FETCH_HEAD" | head -20
+    git -C "\$MARIONETTE_DEST" log --oneline -n 20 "HEAD..FETCH_HEAD"
     git -C "\$MARIONETTE_DEST" merge --ff-only FETCH_HEAD
     ( cd "\$MARIONETTE_DEST/webapp" && npm run build )
     ;;

@@ -192,15 +192,18 @@ jobs:
         run: |
           $server = Start-Process python -ArgumentList '-m http.server 8906 --bind 127.0.0.1 -d feed' -PassThru -WindowStyle Hidden
           Start-Sleep 3
-          Get-Content -Raw scripts\install.ps1 | Invoke-Expression
+          # As at a prompt: no script file, so the installer has no path of its own.
+          powershell -NoProfile -Command "Get-Content -Raw scripts\install.ps1 | Invoke-Expression"
+          if ($LASTEXITCODE -ne 0) { throw 'the install failed' }
           $dir = "$env:LOCALAPPDATA\Programs\Marionette"
           Get-Content "$dir\version.txt"
           if (-not (Test-Path "$dir\marionette.exe")) { throw 'no app' }
           Stop-Process $server
 
+  # The installers come from the pull request, or this run made them and the one-line install works.
   publish:
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && (needs.reuse.outputs.adopted == 'true' || needs.bundle.result == 'success') }}
-    needs: [tests-already-green, reuse, bundle]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && ((needs.reuse.result == 'success' && needs.reuse.outputs.adopted == 'true') || needs.one-line-install.result == 'success') }}
+    needs: [tests-already-green, reuse, one-line-install]
     runs-on: ubuntu-latest
     steps:
       # Checkout so `gh release create --generate-notes` can read git history.
@@ -242,14 +245,15 @@ jobs:
           echo "Uploading ${#FILTERED[@]} asset(s) to $TAG:"
           printf '  %s\n' "${FILTERED[@]}"
 
-          # Ensure the release row exists (notes may already be present).
+          # Ensure the release row exists (notes may already be present). It is a draft until it
+          # has all files: installs and updates read the newest public release.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --generate-notes
+            gh release create "$TAG" --verify-tag --generate-notes --draft
           fi
 
           for attempt in 1 2 3 4 5 6 7 8; do
             echo "release upload attempt ${attempt}/8"
-            if gh release upload "$TAG" "${FILTERED[@]}" --clobber; then
+            if gh release upload "$TAG" "${FILTERED[@]}" --clobber && gh release edit "$TAG" --draft=false --latest; then
               echo "Upload succeeded"
               exit 0
             fi
