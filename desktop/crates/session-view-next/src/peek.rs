@@ -590,6 +590,7 @@ mod tests {
         assert_eq!(short("/Users/dev/work/src/", 72, "read_file"), "src");
         assert_eq!(short(".", 72, "run_command"), ".");
         assert_eq!(short(r"def\s+main\(", 72, "search_files"), r"def\s+main\(");
+        assert_eq!(short("harness/pilot.py", 72, "search_archive"), "harness/pilot.py");
         assert_eq!(short("abcdef", 4, "run_command"), "abc\u{2026}");
         assert_eq!(mn_tool_verb("view_image"), "Viewed");
         assert_eq!(mn_tool_verb("read_output"), "Read Output");

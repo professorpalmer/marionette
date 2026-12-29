@@ -103,6 +103,12 @@ impl SessionCache {
     }
 }
 
+/// Whether the code-wrap override `key` is of a block in row `row_key`: of the row itself, or of
+/// one of its parts (`parts::markdown_view_inner`, `genui::reply`).
+pub(super) fn wraps_in_row(key: &str, row_key: &str) -> bool {
+    key.strip_prefix(row_key).is_some_and(|rest| [":", "-md-", "-v-", "-b-", "-m-"].iter().any(|part| rest.starts_with(part)))
+}
+
 /// Order-independent, allocation-free stamp of per-block code-wrap overrides scoped to `row_key`.
 pub(super) fn code_wrap_stamp(overrides: Option<&HashMap<String, bool>>, row_key: &str) -> u64 {
     let Some(overrides) = overrides.filter(|m| !m.is_empty()) else {
@@ -110,11 +116,7 @@ pub(super) fn code_wrap_stamp(overrides: Option<&HashMap<String, bool>>, row_key
     };
     overrides
         .iter()
-        .filter(|(key, _)| {
-            key.strip_prefix(row_key).is_some_and(|rest| {
-                rest.starts_with(':') || rest.starts_with("-md-") || rest.starts_with("-v-")
-            })
-        })
+        .filter(|(key, _)| wraps_in_row(key, row_key))
         .fold(0u64, |sum, pair| {
             let mut one = DefaultHasher::new();
             pair.hash(&mut one);
@@ -722,4 +724,19 @@ pub(super) fn extra_after_for<'a>(steps: &'a [Step<'a>], after: bool) -> std::co
         .map(|t| t.id)
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A code block beside a table keeps its wrap choice under the scope of its part.
+    #[test]
+    fn a_wrap_choice_in_each_part_of_a_reply_changes_its_stamp() {
+        let stamp = |key: &str| code_wrap_stamp(Some(&HashMap::from([(key.to_owned(), true)])), "t-1");
+        for key in ["t-1:0", "t-1-md-4:0", "t-1-v-4:0", "t-1-b-4:0", "t-1-m-4:0"] {
+            assert_ne!(stamp(key), 0, "{key}");
+        }
+        assert_eq!(stamp("t-12:0"), 0);
+    }
 }

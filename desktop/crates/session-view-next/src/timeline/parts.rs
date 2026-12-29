@@ -603,16 +603,46 @@ pub(crate) fn footer_top(last_text: Option<&str>, sources: bool) -> f32 {
     gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
 }
 
-/// Whether `line` opens or closes a code block. `fence`: the mark and the length of the open one.
-pub(crate) fn step_fence(fence: &mut Option<(u8, usize)>, line: &str) -> bool {
-    let bytes = line.trim().as_bytes();
-    let Some(&mark) = bytes.first().filter(|b| matches!(b, b'`' | b'~')) else { return false };
-    let run = bytes.iter().take_while(|&&b| b == mark).count();
-    match *fence {
-        Some((open, len)) if mark == open && run >= len && run == bytes.len() => *fence = None,
-        None if run >= 3 && (mark == b'~' || !bytes[run..].contains(&b'`')) => *fence = Some((mark, run)),
-        _ => return false,
+/// The open code block of [`step_fence`].
+#[derive(Clone, Copy)]
+pub(crate) struct Fence {
+    mark: u8,
+    len: usize,
+    /// The `>` marks before it.
+    pub(crate) quotes: usize,
+    /// The column of its text when it opened after a list marker, else 0.
+    item: usize,
+}
+
+/// Whether `line` opens or closes a code block. `fence`: the open one. The end of its quote or of
+/// its list item ends it too.
+pub(crate) fn step_fence(fence: &mut Option<Fence>, line: &str) -> bool {
+    use crate::table_fmt::{ends_list_item, strip_container_prefix, strip_list_marker};
+    let run_of = |bytes: &[u8], mark: u8| bytes.iter().take_while(|&&b| b == mark).count();
+    if let Some(open) = *fence {
+        let (quotes, _, rest) = strip_container_prefix(line, open.quotes);
+        if quotes == open.quotes && !ends_list_item(rest, open.item) {
+            let bytes = rest.trim().as_bytes();
+            let run = run_of(bytes, open.mark);
+            let closes = run >= open.len && run == bytes.len();
+            if closes {
+                *fence = None;
+            }
+            return closes;
+        }
+        *fence = None;
     }
+    let (quotes, _, rest) = strip_container_prefix(line, usize::MAX);
+    let text = rest.trim_start();
+    let content = strip_list_marker(text);
+    let bytes = content.trim_end().as_bytes();
+    let Some(&mark) = bytes.first().filter(|b| matches!(b, b'`' | b'~')) else { return false };
+    let len = run_of(bytes, mark);
+    if len < 3 || mark == b'`' && bytes[len..].contains(&b'`') {
+        return false;
+    }
+    let item = if content.len() < text.len() { rest.len() - content.len() } else { 0 };
+    *fence = Some(Fence { mark, len, quotes, item });
     true
 }
 

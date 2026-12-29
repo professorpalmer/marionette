@@ -111,12 +111,12 @@ fn remap_offset(offset: usize, edits: &[Edit], is_end: bool) -> usize {
 enum FenceState {
     Open,
     /// `quotes`: the `>` marks before the opening fence. `column`: the spaces before it after them,
-    /// with its list marker.
-    InFence { ch: u8, len: usize, quotes: usize, column: usize },
+    /// with its list marker. `item`: `column` when a list marker is before the fence, else 0.
+    InFence { ch: u8, len: usize, quotes: usize, column: usize, item: usize },
 }
 
-/// `quotes` and `column`: the place of `content`, for a fence that opens.
-fn step_fence(state: FenceState, content: &str, quotes: usize, column: usize) -> (FenceState, bool) {
+/// `quotes`, `column` and `item`: the place of `content`, for a fence that opens.
+fn step_fence(state: FenceState, content: &str, quotes: usize, column: usize, item: usize) -> (FenceState, bool) {
     let b = content.as_bytes();
     let Some(&mark) = b.first() else {
         return (state, matches!(state, FenceState::InFence { .. }));
@@ -135,7 +135,7 @@ fn step_fence(state: FenceState, content: &str, quotes: usize, column: usize) ->
                 && run >= 3
                 && (mark == b'~' || !b[run..].contains(&b'`'))
             {
-                (FenceState::InFence { ch: mark, len: run, quotes, column }, true)
+                (FenceState::InFence { ch: mark, len: run, quotes, column, item }, true)
             } else {
                 (FenceState::Open, false)
             }
@@ -236,10 +236,10 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
         let line_has_nl = h_next > h_start && src.as_bytes()[h_next - 1] == b'\n';
         let h_line = &src[h_start..h_end];
         // In a code block only the quote marks of its own quote are no code.
-        let own_quotes = if let FenceState::InFence { quotes, .. } = fence { quotes } else { usize::MAX };
+        let (own_quotes, item) = if let FenceState::InFence { quotes, item, .. } = fence { (quotes, item) } else { (usize::MAX, 0) };
         let (mut h_quotes, mut h_prefix, mut h_rest) = strip_container_prefix(h_line, own_quotes);
-        if own_quotes != usize::MAX && h_quotes < own_quotes {
-            // The quote ended, and its code block with it.
+        if own_quotes != usize::MAX && (h_quotes < own_quotes || ends_list_item(h_rest, item)) {
+            // The quote or the list item ended, and its code block with it.
             fence = FenceState::Open;
             (h_quotes, h_prefix, h_rest) = strip_container_prefix(h_line, usize::MAX);
         }
@@ -249,14 +249,16 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
             FenceState::InFence { column, .. } => {
                 // Only close on an actual fence line (never strip list markers inside code).
                 if h_indent <= column + 3 {
-                    fence = step_fence(fence, h_trimmed, 0, 0).0;
+                    fence = step_fence(fence, h_trimmed, 0, 0, 0).0;
                 }
                 true
             }
             FenceState::Open if h_prefix.is_empty() && h_indent >= 4 => true,
             FenceState::Open => {
                 let content = strip_list_marker(h_trimmed);
-                let (next_fence, opened) = step_fence(fence, content, h_quotes, h_rest.len() - content.len());
+                let column = h_rest.len() - content.len();
+                let item = if content.len() < h_trimmed.len() { column } else { 0 };
+                let (next_fence, opened) = step_fence(fence, content, h_quotes, column, item);
                 fence = next_fence;
                 opened
             }
@@ -452,7 +454,7 @@ pub(super) fn line_end_nl(src: &str, pos: usize) -> Option<usize> {
 
 /// Strips at most `max` leading blockquote `>` prefixes (`> `, `>> `). Returns their count, the
 /// prefix and the rest.
-fn strip_container_prefix(line: &str, max: usize) -> (usize, &str, &str) {
+pub(crate) fn strip_container_prefix(line:&str, max: usize) -> (usize, &str, &str) {
     let b = line.as_bytes();
     let (mut i, mut quotes) = (0, 0);
     while quotes < max {
@@ -472,7 +474,7 @@ fn strip_container_prefix(line: &str, max: usize) -> (usize, &str, &str) {
 
 /// Strips a single CommonMark list item marker (`- `, `* `, `+ `, `1. `, `1) `) so fences
 /// opened on a list line (e.g. `- ````) are tracked accurately.
-fn strip_list_marker(s: &str) -> &str {
+pub(crate) fn strip_list_marker(s:&str) -> &str {
     let b = s.as_bytes();
     let Some(&first) = b.first() else { return s };
     let after = match first {
@@ -488,6 +490,12 @@ fn strip_list_marker(s: &str) -> &str {
         _ => return s,
     };
     s[after..].trim_start_matches([' ', '\t'])
+}
+
+/// Whether `rest`, a line with no quote marks, ends the list item whose text starts at column `item`.
+pub(crate) fn ends_list_item(rest: &str, item: usize) -> bool {
+    let indent = rest.bytes().take_while(|c| matches!(c, b' ' | b'\t')).fold(0, |at, c| if c == b'\t' { at / 4 * 4 + 4 } else { at + 1 });
+    indent < item && !rest.trim().is_empty()
 }
 
 fn leading_spaces(s: &str) -> usize {
@@ -832,11 +840,13 @@ mod tests {
             format!("```markdown\n> ```\n{table}```\n"),
             // The end of a quote ends its open block.
             format!("> ```\n> npm i\n\nText.\n\n```\n{table}```\n"),
+            // And the end of a list item.
+            format!("- ```\n  npm i\n\nText.\n\n```\n{table}```\n"),
         ] {
             assert_eq!(with_enhanced_tables(&src, false, None, |v| v.text.to_string()), src);
         }
         // A block in a list or a quote still ends at its own fence.
-        for closed in ["10. ```\n    x\n    ```\n\n", "> ```\n> x\n> ```\n\n"] {
+        for closed in ["10. ```\n    x\n    ```\n\n", "- ```\n\n\tx\n  ```\n\n","> ```\n> x\n> ```\n\n"] {
             let drawn = with_enhanced_tables(&format!("{closed}{table}"), false, None, |v| v.text.to_string());
             assert!(drawn.contains("5\u{A0}MB"), "{drawn}");
         }

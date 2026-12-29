@@ -336,7 +336,7 @@ pub fn mn_shorten_goal(goal: &str, max: usize, kind: &str) -> String {
     let address = g.split_once("://").is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
     let command = matches!(kind, "run_command" | "run_command_batch" | "run_terminal");
     // A search text is no path, also with a slash in it.
-    let query = matches!(kind, "search_files" | "web_search" | "search_codegraph" | "codegraph_search");
+    let query = matches!(kind, "search_files" | "web_search" | "search_codegraph" | "codegraph_search" | "search_state" | "search_archive" | "search_tools" | "search_wiki" | "query_wiki" | "wiki");
     let shown = if query {
         g
     } else if !file && (command || g.contains(' ') || address) {
@@ -1400,7 +1400,8 @@ fn code_card<S: TimelineHost>(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, co
             })
     };
     let actions = if c.open { Vec::new() } else { S::code_block_actions(p, c.language, c.source) };
-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
+    // With no scope (a thought, a quote) nothing reads the choice.
+    let wrap = (!scope.is_empty() && !c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
         .then(|| wrap_button::<S>(p, format!("{scope}:{}", c.index), c.wrapped, wrap_default));
     // React: the buttons sit 7.5 in from the block's top and trailing edges, with no backdrop.
     let buttons = row()

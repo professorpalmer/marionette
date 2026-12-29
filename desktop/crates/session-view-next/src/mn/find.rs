@@ -18,6 +18,7 @@ use super::{EDGE2, FAINT, MUTED, PANEL, PANEL2, TXT, UI_11, UI_12, tone};
 use crate::TimelineHost;
 use crate::palette::{Pal, kit};
 use crate::style::mn_rem;
+use crate::table_fmt::strip_container_prefix;
 
 /// One match (`FindMatch`): the timeline row key that holds it and the occurrence in that row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +131,7 @@ pub fn status(query: &str, active: i64, total: usize) -> String {
 
 /// The kept chars of Markdown `src` for the search (`stripMarkdownForPretext`, in part), each
 /// with its source byte range: emphasis, code and heading marks go, a link keeps its text, and
-/// code keeps each character.
+/// code keeps each character. A mark that marks nothing (`*.rs`) shows, so it stays.
 fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
     let mut next = 0;
     let mut fence = None;
@@ -141,15 +142,18 @@ fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
             // The newline of the line before.
             f('\n', at - 1, at);
         }
-        if !crate::timeline::step_fence(&mut fence, line) && fence.is_some() {
-            line.char_indices().for_each(|(i, c)| f(c, at + i, at + i + c.len_utf8()));
+        if !crate::timeline::step_fence(&mut fence, line) && let Some(open) = &fence {
+            let (_, quote, code) = strip_container_prefix(line, open.quotes);
+            let base = at + quote.len();
+            code.char_indices().for_each(|(i, c)| f(c, base + i, base + i + c.len_utf8()));
             continue;
         }
-        let lead = line.len() - line.trim_start_matches(|c| c == '#' || c == '>').trim_start().len();
-        let body = &line[lead..];
-        let base = at + lead;
-        // The last character that is no `_`.
-        let mut before = None;
+        let text = strip_container_prefix(line, usize::MAX).2.trim_start();
+        let words = text.trim_start_matches('#');
+        let heading = (1..=6).contains(&(text.len() - words.len())) && (words.is_empty() || words.starts_with(char::is_whitespace));
+        let body = if heading { words.trim_start() } else { text };
+        let base = at + line.len() - body.len();
+        let marks = emphasis_marks(body);
         let mut i = 0;
         while let Some(c) = body[i..].chars().next() {
             let start = i;
@@ -163,17 +167,59 @@ fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
                         i += len + ticks;
                     }
                 }
-                // `max_tokens` is one word.
-                '_' if before.is_some_and(char::is_alphanumeric) && body[i..].trim_start_matches('_').starts_with(char::is_alphanumeric) => f(c, base + start, base + i),
-                '*' | '_' | '~' | '[' => {}
+                '*' | '_' | '~' if marks.get(start) == Some(&true) => {}
+                '[' if body[i..].contains("](") => {}
                 ']' if body[i..].starts_with('(') => i = body[i..].find(')').map_or(body.len(), |n| i + n + 1),
                 _ => f(c, base + start, base + i),
             }
-            if c != '_' {
-                before = Some(c);
-            }
         }
     }
+}
+
+/// Whether each byte of `line` is an emphasis mark with a partner (CommonMark 6.2, in part).
+/// Empty when none is.
+fn emphasis_marks(line: &str) -> Vec<bool> {
+    let mut marks = Vec::new();
+    // The runs that can start emphasis: the mark, the place, and how many marks are left.
+    let mut open: Vec<(char, usize, usize)> = Vec::new();
+    let mut i = 0;
+    while let Some(c) = line[i..].chars().next() {
+        let mut start = i;
+        if !matches!(c, '*' | '_' | '~' | '`') {
+            i += c.len_utf8();
+            continue;
+        }
+        let mut run = line[start..].bytes().take_while(|&b| b == c as u8).count();
+        i += run;
+        let (before, after) = (&line[..start], &line[i..]);
+        if c == '`' {
+            i += crate::turns::thought_fold::code_end(after, run).map_or(0, |n| n + run);
+            continue;
+        }
+        // `max_tokens` is one word.
+        if c == '_' && before.ends_with(char::is_alphanumeric) && after.starts_with(char::is_alphanumeric) {
+            continue;
+        }
+        let word = |c: char| !c.is_whitespace();
+        while run > 0 && before.ends_with(word) && let Some(k) = open.iter().rposition(|o| o.0 == c) {
+            open.truncate(k + 1);
+            let (_, at, left) = &mut open[k];
+            let n = run.min(*left).min(2);
+            *left -= n;
+            marks.resize(line.len(), false);
+            marks[*at + *left..][..n].fill(true);
+            marks[start..][..n].fill(true);
+            start += n;
+            run -= n;
+            if *left == 0 {
+                open.pop();
+            }
+        }
+        if run > 0 && after.starts_with(word) {
+            open.push((c, start, run));
+        }
+    }
+    marks
 }
 
 /// A plain form of Markdown for the search (`stripMarkdownForPretext`, in part).
@@ -614,6 +660,22 @@ mod tests {
             assert!(text.contains(words), "{words} is not in {text:?}");
         }
         assert!(text.ends_with("\nEnd"));
+    }
+
+    #[test]
+    fn marks_that_show_stay() {
+        for same in ["#include <a>", "Match *.rs and *.py files", "2 * 3 * 4", "~/a and ~/b", "a[0] is _x"] {
+            assert_eq!(strip_markdown(same), same);
+        }
+        assert_eq!(strip_markdown("*.rs in **bold *and*** `a*`"), "*.rs in bold and a*");
+        assert_eq!(strip_markdown("> ## A **b _c_ d**"), "A b c d");
+    }
+
+    #[test]
+    fn a_code_block_in_a_list_or_a_quote_ends_there() {
+        assert!(strip_markdown("- ```bash\n  __ls__\n  ```\nnow **run** tests").ends_with("  __ls__\n\nnow run tests"));
+        assert!(strip_markdown("- ```\n  ls\nnow **run** tests").ends_with("\nnow run tests"));
+        assert_eq!(strip_markdown("> ```\n> __init__\n> ```\n**a**"), "\n__init__\n\na");
     }
 
     /// The bubble draws a quoted prompt in parts, so a hit is a range of the joined parts.

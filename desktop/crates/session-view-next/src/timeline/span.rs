@@ -749,4 +749,20 @@ mod tests {
         let rows = super::super::projection::rows(&crate::story::Host::default(), &t);
         assert!(rows.iter().any(|r| matches!(r.content, RowContent::TurnFooter { reply: None, anchor: 1, .. })));
     }
+
+    /// The error note of a turn is a tool part, but it is no work.
+    #[test]
+    fn a_turn_that_failed_before_any_work_has_no_time() {
+        let worked = |kind: &str| {
+            let messages = model::parse_messages(&serde_json::json!({"data": [
+                {"id": "m0", "type": "user", "time": {"created": 1000}, "text": "go"},
+                {"id": "m1", "type": "assistant", "time": {"created": 2000, "completed": 9000}, "content": [
+                    {"type": "tool", "id": "r1", "name": marionette_wire::RECEIPT_TOOL, "state": {"status": "completed", "input": {"receipt": kind}}},
+                ]},
+            ]}));
+            super::super::tail::turn_worked(&Transcript::new("s".into(), messages), 1)
+        };
+        assert_eq!(worked("turn_terminal"), None);
+        assert!(worked("swarm_result").is_some());
+    }
 }

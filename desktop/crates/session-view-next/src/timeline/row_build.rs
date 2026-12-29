@@ -81,10 +81,16 @@ fn last_prompt_of(t: &Transcript, mi: usize) -> Option<(String, String)> {
     if t.messages.get(mi + 1..)?.iter().any(|m| matches!(m, Message::User { .. })) {
         return None;
     }
-    t.messages[..mi.min(t.messages.len())].iter().rev().find_map(|m| match m {
-        Message::User { id, text } if !text.is_blank() => Some((id.clone(), text.to_string())),
-        _ => None,
-    })
+    // A prompt of images alone has no words to send again.
+    t.messages[..mi.min(t.messages.len())]
+        .iter()
+        .rev()
+        .find_map(|m| match m {
+            Message::User { id, text } => Some((id, text)),
+            _ => None,
+        })
+        .filter(|(_, text)| !text.is_blank())
+        .map(|(id, text)| (id.clone(), text.to_string()))
 }
 
 /// "Execute this plan" under the reply of a Plan turn (`AssistantMessage`).
@@ -414,6 +420,8 @@ impl RowSpec {
                                     ([live, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
                                     [pt.to_bits(), fade.to_bits()],
                                     (open_aux, tile_ver, s.mn().tools_version()),
+                                // A group with no fold header shows its cards and thoughts while it is not open.
+                                (s.expanded().stamp("tool:"), s.expanded().stamp("r-"), crate::copied::stamp_containing(s, "trace:")),
                                 );
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_GROUP, ver);
                                 if let Some(w) = cache && !live && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
@@ -966,5 +974,26 @@ impl RowSpec {
             }
         };
         self.wrap(s, el)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app sends only the last prompt again, so an older one is no answer.
+    #[test]
+    fn a_prompt_of_images_alone_has_no_regenerate() {
+        let prompt = |last: &str| {
+            let messages = model::parse_messages(&serde_json::json!({"data": [
+                {"id": "m0", "type": "user", "time": {"created": 1}, "text": "go"},
+                {"id": "m1", "type": "assistant", "time": {"created": 2, "completed": 3}, "content": [{"type": "text", "text": "ok"}]},
+                {"id": "m2", "type": "user", "time": {"created": 4}, "text": last},
+                {"id": "m3", "type": "assistant", "time": {"created": 5, "completed": 6}, "content": [{"type": "text", "text": "ok"}]},
+            ]}));
+            last_prompt_of(&Transcript::new("s".into(), messages), 3).map(|(id, _)| id)
+        };
+        assert_eq!(prompt(""), None);
+        assert_eq!(prompt("again").as_deref(), Some("m2"));
     }
 }

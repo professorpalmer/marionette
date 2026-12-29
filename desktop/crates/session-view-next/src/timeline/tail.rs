@@ -563,13 +563,18 @@ fn worked_line(p: &Pal, ms: i64) -> El {
 
 /// The "Worked for" time of the finished turn that holds message `at` (React `turnDuration`):
 /// from the prompt to the end of the reply, or the time of its thoughts when that is longer.
-/// `None` when the turn made no tool call and no thought: a turn that only answered has no line.
+/// `None` when the turn made no tool call and no thought: a turn that only answered, or that
+/// failed before it did work, has no line.
 pub(crate) fn turn_worked(t: &Transcript, at: usize) -> Option<i64> {
     let at = at.min(t.messages.len().checked_sub(1)?);
     let start = t.messages[..=at].iter().rposition(|m| matches!(m, Message::User { .. })).map_or(0, |i| i + 1);
     let end = t.messages[at..].iter().position(|m| matches!(m, Message::User { .. })).map_or(t.messages.len(), |i| at + i);
     let turn = &t.messages[start..end];
-    let work = turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Tool(_) | Part::Reasoning { .. }))));
+    let work = turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| match p {
+        Part::Tool(tool) => tool.name != marionette_wire::RECEIPT_TOOL || !crate::receipts::top_level(&tool.payload.input()),
+        Part::Reasoning { .. } => true,
+        _ => false,
+    })));
     if !work {
         return None;
     }

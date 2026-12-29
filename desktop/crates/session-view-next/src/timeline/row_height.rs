@@ -337,7 +337,7 @@ pub(super) fn cache_bytes() -> usize {
 
 fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {
     s.code_wrap_overrides().filter(|m| !m.is_empty()).is_some_and(|m| m.iter().any(|(k, &w)| {
-        !w && k.strip_prefix(row_key).is_some_and(|r| r.starts_with(':') || r.starts_with("-md-") || r.starts_with("-v-"))
+        !w && super::group_hash::wraps_in_row(k, row_key)
     }))
 }
 

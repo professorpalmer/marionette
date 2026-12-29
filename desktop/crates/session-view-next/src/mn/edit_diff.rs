@@ -45,9 +45,10 @@ pub enum LineKind {
     Context,
 }
 
-/// React `lineClass`.
-pub fn line_kind(line: &str) -> LineKind {
-    if line.starts_with("+++") || line.starts_with("---") {
+/// The kind of row `at` of a patch. Only its first two rows are file headers: a later `--- x` is
+/// the removed line `-- x`.
+pub fn line_kind(at: usize, line: &str) -> LineKind {
+    if at < 2 && (line.starts_with("+++") || line.starts_with("---")) {
         LineKind::Header
     } else if line.starts_with('+') {
         LineKind::Added
@@ -96,7 +97,7 @@ pub fn patch(key: &str, patch: &str, truncated: bool) -> El {
     let rem = crate::style::mn_rem;
     let font = mono(10.0);
     let rows = patch_lines(patch).take(MAX_ROWS).enumerate().map(|(i, line)| {
-        let (ink, fill) = match line_kind(line) {
+        let (ink, fill) = match line_kind(i, line) {
             LineKind::Header => (tone(FAINT, 0.7), None),
             LineKind::Added => (tone(GOOD, 1.0), Some(tone(GOOD, 0.1))),
             LineKind::Removed => (tone(RISK, 1.0), Some(tone(RISK, 0.1))),
@@ -153,11 +154,9 @@ mod tests {
 
     #[test]
     fn line_kinds() {
-        assert_eq!(line_kind("+++ b/x"), LineKind::Header);
-        assert_eq!(line_kind("--- a/x"), LineKind::Header);
-        assert_eq!(line_kind("+x"), LineKind::Added);
-        assert_eq!(line_kind("-x"), LineKind::Removed);
-        assert_eq!(line_kind("@@ -1 +1 @@"), LineKind::Hunk);
-        assert_eq!(line_kind("\\ No newline at end of file"), LineKind::Context);
+        use LineKind::*;
+        let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n--- x\n+++i;\n-x\n+x\n\\ No newline at end of file\n";
+        let kinds: Vec<LineKind> = patch_lines(patch).enumerate().map(|(i, l)| line_kind(i, l)).collect();
+        assert_eq!(kinds, [Header, Header, Hunk, Removed, Added, Removed, Added, Context]);
     }
 }
