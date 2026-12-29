@@ -1,6 +1,6 @@
 //! Markdown rendering, detection, visual line counting, and row memo stamps for user bubbles.
 //!
-//! Gated behind the `User message Markdown` (`⌘⇧K` › Timeline, default `On`) knob. Plain human
+//! Gated behind the `User message Markdown` (`⌘⇧K` › Timeline, default `Off`) knob. Plain human
 //! messages with no Markdown syntax (`has_markdown == false`, including multi-paragraph prose,
 //! bare URLs, `@` mentions, and `<angle>` text) stay on the plain `text(...)` path so they render
 //! pixel-identical to plain mode.

@@ -335,7 +335,11 @@ pub fn mn_shorten_goal(goal: &str, max: usize, kind: &str) -> String {
     let file = matches!(kind, "read_file" | "write_file" | "edit_file" | "hash_edit" | "view_image" | "delete" | "move");
     let address = g.split_once("://").is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
     let command = matches!(kind, "run_command" | "run_command_batch" | "run_terminal");
-    let shown = if !file && (command || g.contains(' ') || address) {
+    // A search text is no path, also with a slash in it.
+    let query = matches!(kind, "search_files" | "web_search" | "search_codegraph" | "codegraph_search");
+    let shown = if query {
+        g
+    } else if !file && (command || g.contains(' ') || address) {
         let rest = command_title::strip_leading_cd(&g);
         if rest.is_empty() { g.clone() } else { rest.to_owned() }
     } else {

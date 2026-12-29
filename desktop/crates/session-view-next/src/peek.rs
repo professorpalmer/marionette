@@ -60,37 +60,9 @@ pub struct Lightbox {
     pub opener: Option<String>,
 }
 
-/// The pixel size in the header of a PNG, GIF or JPEG image.
+/// The upright pixel size from the header of an image.
 fn header_size(b: &[u8]) -> Option<[f32; 2]> {
-    let be32 = |i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as f32);
-    let be16 = |i: usize| b.get(i..i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]) as f32);
-    if b.starts_with(b"\x89PNG\r\n\x1a\n") && b.get(12..16) == Some(b"IHDR") {
-        return Some([be32(16)?, be32(20)?]);
-    }
-    if b.starts_with(b"GIF8") {
-        let le = |i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]) as f32);
-        return Some([le(6)?, le(8)?]);
-    }
-    if b.starts_with(&[0xff, 0xd8]) {
-        let mut i = 2;
-        while i + 4 <= b.len() {
-            if b[i] != 0xff {
-                return None;
-            }
-            let m = b[i + 1];
-            if m == 0xff {
-                i += 1;
-                continue;
-            }
-            let len = be16(i + 2)? as usize;
-            // SOF0..SOF15, not DHT (C4), JPG (C8) or DAC (CC).
-            if (0xc0..=0xcf).contains(&m) && !matches!(m, 0xc4 | 0xc8 | 0xcc) {
-                return Some([be16(i + 7)?, be16(i + 5)?]);
-            }
-            i += 2 + len;
-        }
-    }
-    None
+    crate::images::cache::dimensions(b).map(|[w, h]| [w as f32, h as f32])
 }
 
 /// `looksLikeSpillUri`: `spill://{session}/{tool_call}` with safe ids, 200 characters at most.
@@ -588,14 +560,14 @@ mod tests {
     }
 
     #[test]
-    fn header_sizes() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend_from_slice(&240u32.to_be_bytes());
-        png.extend_from_slice(&150u32.to_be_bytes());
-        assert_eq!(header_size(&png), Some([240.0, 150.0]));
-        assert_eq!(header_size(b"GIF89a\x10\x00\x20\x00"), Some([16.0, 32.0]));
-        let jpg = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 50, 0, 100, 3];
-        assert_eq!(header_size(&jpg), Some([100.0, 50.0]));
+    fn a_turned_photo_has_its_upright_size() {
+        let mut jpg = Vec::new();
+        image::RgbImage::new(8, 4).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        assert_eq!(header_size(&jpg), Some([8.0, 4.0]));
+        // An Exif segment after the start mark: orientation 6, a quarter turn.
+        let exif = b"\xff\xe1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpg.splice(2..2, exif.iter().copied());
+        assert_eq!(header_size(&jpg), Some([4.0, 8.0]));
         assert_eq!(header_size(b"nope"), None);
     }
 
@@ -617,6 +589,7 @@ mod tests {
         assert_eq!(short("scripts/build.sh", 72, "run_command"), "scripts/build.sh");
         assert_eq!(short("/Users/dev/work/src/", 72, "read_file"), "src");
         assert_eq!(short(".", 72, "run_command"), ".");
+        assert_eq!(short(r"def\s+main\(", 72, "search_files"), r"def\s+main\(");
         assert_eq!(short("abcdef", 4, "run_command"), "abc\u{2026}");
         assert_eq!(mn_tool_verb("view_image"), "Viewed");
         assert_eq!(mn_tool_verb("read_output"), "Read Output");

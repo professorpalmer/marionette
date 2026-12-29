@@ -3,7 +3,7 @@
 
 pub mod bento;
 mod budget;
-mod cache;
+pub(crate) mod cache;
 pub mod drag;
 pub mod markdown;
 pub mod menu;

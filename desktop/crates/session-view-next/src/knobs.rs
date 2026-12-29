@@ -137,7 +137,8 @@ pub const SOURCES_ICONS: Knob = Knob::choice("Site icons", &["Letters", "Site ic
 pub const EXPERIMENTS: Group = Group::new("Experiments", "sources-chip", &[SOURCES_ENABLED, SOURCES_ICONS]);
 
 /// Render Markdown syntax in user message bubbles while leaving plain human prompts unchanged.
-pub const USER_MARKDOWN: Knob = Knob::choice("User message Markdown", &["Off", "On"], 1)
+/// Off: the React app shows a prompt as typed.
+pub const USER_MARKDOWN: Knob = Knob::choice("User message Markdown", &["Off", "On"], 0)
     .about("Render Markdown in user message bubbles")
     .hints(&[
         "Plain text user bubbles as typed",

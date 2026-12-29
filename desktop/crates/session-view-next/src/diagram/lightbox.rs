@@ -101,7 +101,7 @@ fn zoom_about<S: TimelineHost>(s: &mut S, by: f32, x: f32, y: f32) {
     let fit = s.diagrams().fit.get();
     let Some(o) = s.diagrams_mut().open.as_mut().filter(|o| o.phase == Phase::Open && fit.k > 0.0) else { return };
     let (k, [cx, cy]) = fit.place(o.zoom, o.pan);
-    let zoom = (o.zoom * by).clamp(SCALE_MIN / fit.k, (SCALE_MAX / fit.k).max(1.0));
+    let zoom = (o.zoom * by).clamp((SCALE_MIN / fit.k).min(1.0), (SCALE_MAX / fit.k).max(1.0));
     let k2 = fit.k * zoom;
     let at = [x - (x - cx) / k * k2, y - (y - cy) / k * k2];
     let (_, centred) = fit.place(zoom, [0.0, 0.0]);

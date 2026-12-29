@@ -821,6 +821,7 @@ pub trait TimelineHost: Sized + 'static {
 /// and floating `pills` + "Jump to latest" button. A session `header` sticks over the
 /// timeline's top as rows scroll under it (`timeline::timeline`).
 pub fn timeline_area<S: TimelineHost>(s: &S, p: &palette::Pal, id: &str, t: Option<&Transcript>, pills: Vec<El>, header: Option<El>) -> El {
+    diagram::prepare(s);
     style::sync_root_font();
     style::set_content_w(s.content_width());
     style::set_mn_end_pad(s.column_end_pad());
@@ -840,7 +841,6 @@ pub fn timeline_area<S: TimelineHost>(s: &S, p: &palette::Pal, id: &str, t: Opti
 
 /// Read-only session timeline region (`timeline_area` with no composer activity pills).
 pub fn read_only<S: TimelineHost>(s: &S, p: &palette::Pal, id: &str, t: Option<&Transcript>) -> El {
-    diagram::prepare(s);
     timeline_area(s, p, id, t, Vec::new(), None)
 }
 

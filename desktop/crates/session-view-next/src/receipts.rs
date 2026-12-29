@@ -251,12 +251,15 @@ fn pill(key: String, border: Color, fill: Color) -> El {
     row().key(key).max_w_full().my(mn_rem(0.25)).py(mn_rem(0.25)).px(mn_rem(0.75)).gap(mn_rem(0.375)).center_y().radius(999.0).border(1.0, border).fill(fill)
 }
 
-/// A job id that opens the job in the Jobs card (`SwarmJobIdButton`).
+/// A job id that opens the job in the Jobs card (`SwarmJobIdButton`). The id of a flow run opens
+/// nothing, so it is plain text.
 fn job_link<S: TimelineHost>(key: String, id: &str, font: TextStyle) -> El {
     let to = id.to_owned();
-    text(id.to_owned())
-        .key(key)
-        .font(font)
+    let label = text(id.to_owned()).key(key).font(font);
+    if !S::goal_opens("", id) {
+        return label.color(mn_color(FAINT)).single_line().into();
+    }
+    label
         .color(tint(ACCENT, 85))
         .role("link")
         .help("Open in Jobs")
@@ -280,7 +283,7 @@ fn file_chip<S: TimelineHost>(key: String, path: &str) -> El {
         .fill(tint("#22262b", 60))
         .cursor(Cursor::Pointer)
         .child(text(shown).font(MONO_9).color(tint(ACCENT, 85)).single_line())
-        .on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&to, tx))
+        .on_press(move |s: &mut S, tx: &mut Tx| s.open_goal("", "read_file", &to, tx))
 }
 
 /// One worker of a swarm job (`SwarmWorkerRow`, `lib/swarmWorkers.ts`).

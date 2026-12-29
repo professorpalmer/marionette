@@ -37,17 +37,18 @@ fn open_key(id: &str, n: usize) -> String {
 /// The text of prompt `body` as the bubble shows it: a quoted prompt is its parts, one on each
 /// line. The hits of Find in chat are ranges of it.
 pub(crate) fn shown_text(body: &str) -> Cow<'_, str> {
-    if !marionette_wire::quoted::has_quote(body) {
+    if !marionette_wire::quoted::has_quote(body) && !marionette_wire::quoted::has_layout_marks(body) {
         return Cow::Borrowed(body);
     }
     Cow::Owned(segments(body, None).into_iter().map(|part| part.text).collect::<Vec<_>>().join("\n"))
 }
 
-/// The words of a prompt with at least one quote, or none for a prompt with no quote.
+/// The words of a prompt with a quote or a layout mark, or none for a prompt with neither. A typed
+/// text that looks like a quote has the mark alone.
 /// `width`: the wrap width of the bubble text. `find`: the row key of the prompt in Find in chat.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, find: Option<&str>, body: &str, ink: Color, width: f32) -> Option<El> {
-    if !marionette_wire::quoted::has_quote(body) {
+    if !marionette_wire::quoted::has_quote(body) && !marionette_wire::quoted::has_layout_marks(body) {
         return None;
     }
     let parts = segments(body, None);

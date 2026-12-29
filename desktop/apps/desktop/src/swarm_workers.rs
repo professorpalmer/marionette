@@ -116,13 +116,19 @@ pub fn running_goals(h: &Host) -> Vec<Vec<String>> {
     let Some(view) = View::read(&h.shell) else { return Vec::new() };
     let Lists::Ready { jobs, .. } = data::lists(&h.shell, &view) else { return Vec::new() };
     let mut out = Vec::new();
-    for job in keys.iter().filter_map(|k| job(&jobs, k)) {
+    for job in keys.iter().filter_map(|k| job(&jobs, k)).filter(|j| !j.finished()) {
         let detail = data::job_detail(&h.shell, &view, job);
         let running = |id: &str| detail.as_ref().is_some_and(|d| d.task_status.iter().any(|(t, s)| t == id && !finished(s) && s != "pending"));
         let tasks: Vec<Vec<String>> = detail.as_ref().and_then(Detail::current_expert).map(|e| e.tasks.iter().filter(|t| running(&t.id)).map(|t| vec![job.goal.clone(), t.instruction.clone()]).collect()).unwrap_or_default();
         if tasks.is_empty() { out.push(vec![job.goal.clone()]) } else { out.extend(tasks) }
     }
     out
+}
+
+/// Did the job of swarm `key` end? A wish of a row that is not drawn any more does not say it.
+fn ended(shell: &Shell, key: &str) -> bool {
+    let Some(view) = View::read(shell) else { return false };
+    matches!(data::lists(shell, &view), Lists::Ready { jobs, .. } if job(&jobs, key).is_some_and(Job::finished))
 }
 
 /// The version of every row: the count of metadata replies.
@@ -197,7 +203,7 @@ impl Host {
             self.swarm_sources = due;
             self.act(Action::Post { path: data::REFRESH.into(), body: json!({"view_generation": view.generation}) });
         }
-        let running = wants.values().any(|r| *r) || marionette_ui::jobs::live(&self.shell) > 0;
+        let running = marionette_ui::jobs::live(&self.shell) > 0 || wants.iter().any(|(key, runs)| *runs && !ended(&self.shell, key));
         let every = if running {
             POLL_S
         } else if self.shell.sessions.iter().any(|r| r.busy) {
@@ -287,5 +293,28 @@ mod tests {
         assert_eq!(mn_jobs::live(&h), 1);
         h.shell.store_get(view.local_active_path(), Ok(row("completed")));
         assert_eq!(mn_jobs::live(&h), 0);
+    }
+
+    /// A shut fold draws no row, so its wish still says "running" when the job ends.
+    #[test]
+    fn an_ended_swarm_has_no_running_goal() {
+        let mut h = Host::new();
+        h.shell.store_get(
+            data::VIEW.into(),
+            Ok(json!({"availability": "known", "context": {"session_id": "s1", "repo": "/w", "scope": "all", "view_generation": "g1"},
+                "sources": [{"source": "harness", "state_id": "st1"}], "missing": []})),
+        );
+        let path = View::read(&h.shell).unwrap().history_paths().remove(0);
+        h.swarm_wants.borrow_mut().insert("job_1".into(), true);
+        for (status, goals) in [("running", 1), ("complete", 0)] {
+            h.shell.store_get(
+                path.clone(),
+                Ok(json!({"rows": [{"deleted": false, "revision": 3, "lifecycle": status,
+                    "selection": {"source": "harness", "job_ref": {"job_id": "job_1", "state_id": "st1", "version": 2, "incarnation": "i1"}, "session_id": "s1", "repo": "/w"},
+                    "ownership": {"origin": "marionette", "session_id": "s1"},
+                    "display": {"kind": "available", "goal_preview": "Audit the parser"}}], "page": {"outcome": "complete"}})),
+            );
+            assert_eq!(running_goals(&h).len(), goals, "{status}");
+        }
     }
 }

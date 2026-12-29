@@ -432,6 +432,18 @@ fn watched(s: &mut Host) -> bool {
 fn connect(s: &mut Host, backend: Backend, waker: Waker, headless: bool) {
     s.backend = Some(backend.clone());
     s.backend_misses = 0;
+    #[cfg(feature = "timeline")]
+    {
+        let b = backend.clone();
+        let files = move |folder: &str, path: &str| {
+            let path = format!("{}/{path}", folder.trim_end_matches('/'));
+            let bytes = b.get_bytes(&format!("/api/file/raw?path={}", marionette_client::encode(&path)))?;
+            Ok(std::sync::Arc::unwrap_or_clone(bytes.data))
+        };
+        // A picture on the web shows its alt text: this client reads only its backend.
+        let web = |_: &str| Err("not loaded".to_owned());
+        s.view.media.markdown.set_fetch(std::sync::Arc::new(files), std::sync::Arc::new(web));
+    }
     if headless && !flag("--async") {
         load_now(s, &backend);
         return;
@@ -1338,6 +1350,8 @@ fn chat_glow(pane: El) -> El {
 }
 
 fn view(s: &Host, cx: &mut Cx<Host>) -> El {
+    #[cfg(feature = "timeline")]
+    s.reduced_motion.set(cx.is_reduced_motion());
     cx.zoom(s.zoom());
     let (w, h) = cx.window_size();
     marionette_ui::tokens::set_viewport(w, h);

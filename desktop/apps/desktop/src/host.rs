@@ -15,7 +15,7 @@ use opencode_kit::model::{Attachment, Transcript, parse_message, parse_messages}
 use rune::{KeyEvent, TextEdit, Tx, Waker};
 use rune_knobs::Knobs;
 use serde_json::Value;
-use crate::sv::arrivals::Arrivals;
+use crate::sv::arrivals::{Arrivals, Seen};
 use crate::sv::composer::attachments::push_unique;
 use crate::sv::composer::history::{Entry, PromptHistory, arrow_up};
 use crate::sv::composer::{ComposerHost, is_stop_shortcut_tx, land};
@@ -208,6 +208,12 @@ pub struct Host {
     pub process_out_at: Option<(String, bool, f64)>,
     /// The text fields of the features (`ShellHost::field`).
     pub fields: HashMap<String, TextEdit>,
+    /// The wrap choice of each code block (`TimelineHost::code_wrap_overrides`).
+    #[cfg(feature = "timeline")]
+    pub code_wrap: HashMap<String, bool>,
+    /// The Reduce Motion setting of the system, as the last view read it.
+    #[cfg(feature = "timeline")]
+    pub reduced_motion: std::cell::Cell<bool>,
     /// A headless run (`--snap` and the like): no native dialog can show.
     pub headless: bool,
     /// The turn-end notification, the tone and the notification permission (`notify.rs`).
@@ -386,6 +392,10 @@ impl Host {
             #[cfg(feature = "processes")]
             process_out_at: None,
             fields: HashMap::new(),
+            #[cfg(feature = "timeline")]
+            code_wrap: HashMap::new(),
+            #[cfg(feature = "timeline")]
+            reduced_motion: Default::default(),
             headless: false,
             notify: crate::notify::Notifier::default(),
             #[cfg(feature = "editor")]
@@ -1201,6 +1211,7 @@ impl Host {
         let t = talks
             .entry(id.to_owned())
             .or_insert_with(|| Transcript::new(id.to_owned(), Vec::new()));
+        let seen = Seen::of(t);
         // React's echo row carries `config.driver`, so the switch row shows before the reply.
         let row = serde_json::json!({"model": self.driver(id), "ts": now});
         let last = self.models.entry(id.to_owned()).or_default();
@@ -1208,6 +1219,10 @@ impl Host {
             t.merge(vec![switch]);
         }
         t.apply(ty, &body, now);
+        // The first prompt of a chat flies in from the composer. A glow start there would settle it.
+        if seen.is_some() && self.shell.active.as_deref() == Some(id) {
+            self.arrivals.landed(seen.as_ref(), t, self.clock);
+        }
         drop(talks);
         self.turns.insert(id.to_owned(), turn);
         #[cfg(feature = "timeline")]
@@ -1323,6 +1338,53 @@ impl TimelineHost for Host {
     /// (`crate::edit`).
     fn edit_user_message(&mut self, session: &str, id: &str, body: &str, tx: &mut Tx) {
         self.edit_message(session, id, body, tx);
+    }
+    /// `onRegenerate`: sends the last prompt again. It rewinds nothing, and the draft stays.
+    #[cfg(feature = "timeline")]
+    fn regenerate_reply(&mut self, session: &str, _prompt_id: &str, prompt: &str, tx: &mut Tx) {
+        if self.shell.active.as_deref() != Some(session) || self.send_gate(tx) || self.busy(session) || self.draining(session) {
+            return;
+        }
+        self.input_released(session);
+        self.edit_sent(tx);
+        let text = marionette_wire::quoted::without_layout_marks(prompt);
+        let literal = Some(prompt).filter(|p| *p != text);
+        let mid = self.start_turn_images(session, self.turn_mode(), &text, literal, Sent::default(), String::new());
+        land(self, session, &mid, "prompt", tx);
+    }
+    /// "Open in system browser" of the link menu. [`open_url`] reads a lowercase scheme.
+    #[cfg(feature = "timeline")]
+    fn open_external(&mut self, url: &str, tx: &mut Tx) {
+        let url = url.trim();
+        let url = url.split_once(':').map_or(url.to_owned(), |(scheme, rest)| format!("{}:{rest}", scheme.to_ascii_lowercase()));
+        self.act(Action::OpenUrl(url));
+        tx.instant();
+    }
+    #[cfg(feature = "timeline")]
+    fn focus_composer(&mut self, tx: &mut Tx) {
+        crate::focus_composer(tx);
+    }
+    #[cfg(feature = "timeline")]
+    fn code_wrap_overrides(&self) -> Option<&HashMap<String, bool>> {
+        Some(&self.code_wrap)
+    }
+    #[cfg(feature = "timeline")]
+    fn set_code_wrap_override(&mut self, key: String, wrap: Option<bool>) {
+        match wrap {
+            Some(wrap) => self.code_wrap.insert(key, wrap),
+            None => self.code_wrap.remove(&key),
+        };
+    }
+    #[cfg(feature = "timeline")]
+    fn reduced_motion(&self) -> bool {
+        self.reduced_motion.get()
+    }
+    /// The project folder of the session (`workspace_root || repo`).
+    #[cfg(feature = "timeline")]
+    fn session_directory(&self, session: &str) -> Option<&str> {
+        let row = self.shell.sessions.iter().find(|r| r.id == session)?;
+        let root = row.raw.get("workspace_root").and_then(Value::as_str).unwrap_or("");
+        [root, &row.repo].into_iter().map(str::trim).find(|r| !r.is_empty())
     }
     #[cfg(feature = "timeline")]
     fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {

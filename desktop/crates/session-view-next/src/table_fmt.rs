@@ -110,17 +110,20 @@ fn remap_offset(offset: usize, edits: &[Edit], is_end: bool) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FenceState {
     Open,
-    InFence { ch: u8, len: usize },
+    /// `quotes`: the `>` marks before the opening fence. `column`: the spaces before it after them,
+    /// with its list marker.
+    InFence { ch: u8, len: usize, quotes: usize, column: usize },
 }
 
-fn step_fence(state: FenceState, content: &str) -> (FenceState, bool) {
+/// `quotes` and `column`: the place of `content`, for a fence that opens.
+fn step_fence(state: FenceState, content: &str, quotes: usize, column: usize) -> (FenceState, bool) {
     let b = content.as_bytes();
     let Some(&mark) = b.first() else {
         return (state, matches!(state, FenceState::InFence { .. }));
     };
     let run = b.iter().take_while(|&&c| c == mark).count();
     match state {
-        FenceState::InFence { ch, len } => {
+        FenceState::InFence { ch, len, .. } => {
             let closes = mark == ch
                 && run >= len
                 && b[run..].iter().all(|c| c.is_ascii_whitespace());
@@ -132,7 +135,7 @@ fn step_fence(state: FenceState, content: &str) -> (FenceState, bool) {
                 && run >= 3
                 && (mark == b'~' || !b[run..].contains(&b'`'))
             {
-                (FenceState::InFence { ch: mark, len: run }, true)
+                (FenceState::InFence { ch: mark, len: run, quotes, column }, true)
             } else {
                 (FenceState::Open, false)
             }
@@ -232,18 +235,28 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
         let (h_start, h_end, h_next) = next_line(src, cursor);
         let line_has_nl = h_next > h_start && src.as_bytes()[h_next - 1] == b'\n';
         let h_line = &src[h_start..h_end];
-        let (h_prefix, h_rest) = strip_container_prefix(h_line);
+        // In a code block only the quote marks of its own quote are no code.
+        let own_quotes = if let FenceState::InFence { quotes, .. } = fence { quotes } else { usize::MAX };
+        let (mut h_quotes, mut h_prefix, mut h_rest) = strip_container_prefix(h_line, own_quotes);
+        if own_quotes != usize::MAX && h_quotes < own_quotes {
+            // The quote ended, and its code block with it.
+            fence = FenceState::Open;
+            (h_quotes, h_prefix, h_rest) = strip_container_prefix(h_line, usize::MAX);
+        }
         let h_indent = leading_spaces(h_rest);
         let h_trimmed = &h_rest[h_indent.min(h_rest.len())..];
         let skip_line = match fence {
-            FenceState::InFence { .. } => {
+            FenceState::InFence { column, .. } => {
                 // Only close on an actual fence line (never strip list markers inside code).
-                fence = step_fence(fence, h_trimmed).0;
+                if h_indent <= column + 3 {
+                    fence = step_fence(fence, h_trimmed, 0, 0).0;
+                }
                 true
             }
             FenceState::Open if h_prefix.is_empty() && h_indent >= 4 => true,
             FenceState::Open => {
-                let (next_fence, opened) = step_fence(fence, strip_list_marker(h_trimmed));
+                let content = strip_list_marker(h_trimmed);
+                let (next_fence, opened) = step_fence(fence, content, h_quotes, h_rest.len() - content.len());
                 fence = next_fence;
                 opened
             }
@@ -437,14 +450,16 @@ pub(super) fn line_end_nl(src: &str, pos: usize) -> Option<usize> {
     (next > start && src.as_bytes()[next - 1] == b'\n').then_some(next)
 }
 
-/// Strips leading blockquote `>` prefixes (`> `, `>> `).
-fn strip_container_prefix(line: &str) -> (&str, &str) {
+/// Strips at most `max` leading blockquote `>` prefixes (`> `, `>> `). Returns their count, the
+/// prefix and the rest.
+fn strip_container_prefix(line: &str, max: usize) -> (usize, &str, &str) {
     let b = line.as_bytes();
-    let mut i = 0;
-    loop {
+    let (mut i, mut quotes) = (0, 0);
+    while quotes < max {
         let sp = b[i..].iter().take_while(|&&c| c == b' ').count();
         if sp <= 3 && b.get(i + sp) == Some(&b'>') {
             i += sp + 1;
+            quotes += 1;
             if b.get(i) == Some(&b' ') {
                 i += 1;
             }
@@ -452,7 +467,7 @@ fn strip_container_prefix(line: &str) -> (&str, &str) {
             break;
         }
     }
-    (&line[..i], &line[i..])
+    (quotes, &line[..i], &line[i..])
 }
 
 /// Strips a single CommonMark list item marker (`- `, `* `, `+ `, `1. `, `1) `) so fences
@@ -718,9 +733,11 @@ const PATH_BREAK_STR: &str = "\u{200B}";
 /// A shorter path fits on one line of a narrow column.
 const LONG_PATH: usize = 22;
 
-/// `text` as the reply has it, with no [`PATH_BREAK`]. `None` when it has none.
+/// `text` as the reply has it, with no [`PATH_BREAK`] that this file added: after a slash, or at the
+/// start of a selection that starts there. `None` when it has none.
 pub(crate) fn without_path_breaks(text: &str) -> Option<String> {
-    text.contains(PATH_BREAK).then(|| text.replace(PATH_BREAK, ""))
+    let whole = text.strip_prefix(PATH_BREAK).unwrap_or(text).replace("/\u{200B}", "/");
+    (whole != text).then_some(whole)
 }
 
 /// Marionette: a long path in the code of a cell can break after a slash. Without it the path
@@ -802,6 +819,27 @@ mod tests {
         assert_eq!(drawn.matches(PATH_BREAK).count(), 2);
         assert_eq!(without_path_breaks("server/\u{200B}api/\u{200B}draft_routes.py").as_deref(), Some("server/api/draft_routes.py"));
         assert_eq!(without_path_breaks("plain"), None);
+        // A selection can start on a break. A character that the reply itself has stays.
+        assert_eq!(without_path_breaks("\u{200B}api/x").as_deref(), Some("api/x"));
+        assert_eq!(without_path_breaks("a\u{200B}b"), None);
+    }
+
+    #[test]
+    fn a_table_in_a_code_block_stays_as_it_is() {
+        let table = "| File | Total size |\n|---|---|\n| a | 5 MB |\n";
+        for src in [
+            format!("```markdown\n    ```\n{table}```\n"),
+            format!("```markdown\n> ```\n{table}```\n"),
+            // The end of a quote ends its open block.
+            format!("> ```\n> npm i\n\nText.\n\n```\n{table}```\n"),
+        ] {
+            assert_eq!(with_enhanced_tables(&src, false, None, |v| v.text.to_string()), src);
+        }
+        // A block in a list or a quote still ends at its own fence.
+        for closed in ["10. ```\n    x\n    ```\n\n", "> ```\n> x\n> ```\n\n"] {
+            let drawn = with_enhanced_tables(&format!("{closed}{table}"), false, None, |v| v.text.to_string());
+            assert!(drawn.contains("5\u{A0}MB"), "{drawn}");
+        }
     }
 
     #[test]

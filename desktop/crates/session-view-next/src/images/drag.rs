@@ -60,6 +60,14 @@ impl MediaStore {
 /// The folder dragged and copied images are written to.
 #[cfg(not(target_arch = "wasm32"))]
 fn root() -> PathBuf {
+    // On Linux all users share the temporary folder.
+    #[cfg(target_os = "linux")]
+    {
+        let folder = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_dir());
+        if let Some(own) = folder("XDG_RUNTIME_DIR").or_else(|| folder("HOME").map(|h| h.join(".cache"))) {
+            return own.join("marionette-drag");
+        }
+    }
     std::env::temp_dir().join("opencode-drag")
 }
 
@@ -98,7 +106,11 @@ pub(crate) fn write(root: &Path, bytes: &[u8], hint: &str) -> Option<PathBuf> {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) {
         return Some(path);
     }
-    std::fs::create_dir_all(&dir).ok()?;
+    let mut folders = std::fs::DirBuilder::new();
+    folders.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+    folders.create(&dir).ok()?;
     std::fs::write(&path, bytes).ok()?;
     Some(path)
 }
@@ -178,5 +190,17 @@ pub(crate) fn save_file_name(hint: &str, bytes: &[u8]) -> String {
     let stem = sanitize_stem(hint);
     let ext = sniff_image_ext(bytes).unwrap_or_else(|| if looks_like_svg(bytes) { "svg" } else { "png" });
     format!("{stem}.{ext}")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    #[test]
+    fn only_the_user_can_open_the_drag_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("drag");
+        super::write(&root, b"\x89PNG\r\n\x1a\n", "a.png").unwrap();
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700);
+    }
 }
 
