@@ -128,6 +128,19 @@ def _agentic_eligible() -> bool:
         return False
 
 
+def _enabled_agentic_specs() -> list[str]:
+    """The models that are on in Settings and whose provider has a worker key."""
+    try:
+        from .auto_registry import _AGENTIC_PROVIDER_SLUGS, keyed_agentic_providers
+
+        keyed = keyed_agentic_providers()
+        return [spec for spec in _enabled_or_visible_specs()
+                if _AGENTIC_PROVIDER_SLUGS.get(_provider_of_spec(spec)) in keyed]
+    except Exception as e:
+        _diag("swarm_worker_allowlist.enabled_agentic", e)
+        return []
+
+
 def allowed_model_ids_from_specs(
     specs: Optional[list[str]] = None,
 ) -> list[str]:
@@ -228,6 +241,15 @@ def resolve_swarm_worker_allowlist(
       }
     """
     allowed_ids = allowed_model_ids_from_specs(specs)
+    if not allowed_ids and specs is None and _enabled_agentic_specs():
+        # Models are on and have a key, but the registry file has no row for them: another
+        # process rewrote it. Write the rows again before the dispatch fails.
+        try:
+            from .auto_registry import sync_agentic_registry_safe
+            sync_agentic_registry_safe()
+            allowed_ids = allowed_model_ids_from_specs(specs)
+        except Exception as e:
+            _diag("swarm_worker_allowlist.repair", e)
     visibility = {"agentic"} if (_agentic_eligible() or allowed_ids) else set()
     allowed = {"agentic"} if visibility else set()
     lock = _platform_locked_adapters()

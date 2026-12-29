@@ -43,7 +43,7 @@ def _hermetic(monkeypatch, tmp_path):
 
 
 
-def test_no_key_fails_closed_and_prunes_every_agentic_row(monkeypatch, tmp_path):
+def test_no_key_fails_closed_and_keeps_the_rows(monkeypatch, tmp_path):
     models_path = _hermetic(monkeypatch, tmp_path)
     _write_registry(models_path, [
         {"id": "cursor/grok-4-5", "adapter": "cursor", "capability_score": 91},
@@ -65,10 +65,24 @@ def test_no_key_fails_closed_and_prunes_every_agentic_row(monkeypatch, tmp_path)
     assert report["ready"] is False
     assert report["providers"] == []
     assert report["reason"] == "no keyed agentic provider"
-    assert report["pruned"] == 1
+    # Another Marionette process with the keys uses the same file.
+    assert len(_read_models(models_path)) == 2
 
-    models = _read_models(models_path)
-    assert [m["id"] for m in models] == ["cursor/grok-4-5"]
+
+def test_an_emptied_registry_is_repaired_before_the_dispatch(monkeypatch, tmp_path):
+    """Live 2026-12-28: another process rewrote the file, and each worker failed with
+    "allowed_model_ids is explicitly empty" although two OpenCode Go models were on."""
+    models_path = _hermetic(monkeypatch, tmp_path)
+    (tmp_path / "visibility.json").write_text(json.dumps({"enabled": ["opencode-go:kimi-k3.2-flash"]}), encoding="utf-8")
+    _write_registry(models_path, [])
+    from harness.swarm_worker_allowlist import resolve_swarm_worker_allowlist
+
+    with patch("harness.registry_wizard.get_provider_key", _only("opencode-go")), \
+         patch("harness.keys.get_disconnected", lambda: set()), \
+         patch("harness.model_fetch.fetch_models", lambda *_a, **_k: ["kimi-k3.2-flash", "glm-5.2"]):
+        allow = resolve_swarm_worker_allowlist()
+
+    assert len(allow["allowed_model_ids"]) == 1 and "kimi-k3" in allow["allowed_model_ids"][0]
 
 
 def test_ladder_is_reseeded_when_every_required_row_is_missing(monkeypatch, tmp_path):
