@@ -145,11 +145,12 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     let has_body = !body.trim().is_empty();
     let quotes_beside = !inline && quotes.is_some() && has_body;
     // A prompt with quote items (React `ClampedProse`): quote blocks, replies, typed text.
-    let quoted = crate::quote_blocks::view::<S>(s, p, id, body, ink, crate::fold::text_width(fold.viewport, quotes_beside));
-    let use_md = quoted.is_none() && crate::user_markdown::active_on(body);
+    let find = (!pending).then(|| format!("u-{id}"));
+    let quoted = crate::quote_blocks::view::<S>(s, p, id, find.as_deref(), body, ink, crate::fold::text_width(fold.viewport, quotes_beside));
+    let is_quoted = quoted.is_some();
+    let use_md = !is_quoted && crate::user_markdown::active_on(body);
     let (words, plain_shown, fold) = if let Some(words) = quoted {
-        let viewport = if fold.viewport == 0.0 { crate::fold::default_viewport() } else { fold.viewport };
-        (words, Some(marionette_wire::quoted::without_layout_marks(body)), crate::fold::Fold { viewport, past: fold.past })
+        (words, None, fold)
     } else if use_md {
         let resolved_fold = if fold.viewport == 0.0 {
             let vp = if s.fold_user_messages() && crate::fold::needs_viewport(body) {
@@ -251,7 +252,8 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     } else {
         base_surface
     };
-    let words = crate::fold::view(s, p, id, fold_src, words, fold, quotes.is_some() && has_body, surface);
+    // Each part of a quoted prompt folds by itself (`quote_blocks`).
+    let words = if is_quoted { vec![words] } else { crate::fold::view(s, p, id, fold_src, words, fold, quotes.is_some() && has_body, surface) };
     // Marionette has no corner menu on the bubble: Copy and Edit sit beside it (`actions` below).
     let face = match quotes {
         Some(quotes) if inline => bubble.child(quotes),
@@ -597,6 +599,19 @@ pub(crate) fn footer_top(last_text: Option<&str>, sources: bool) -> f32 {
     gap.max(if code { COPY_AT.1 + 16.0 } else { 0.0 }) + trim
 }
 
+/// Whether `line` opens or closes a code block. `fence`: the mark and the length of the open one.
+pub(crate) fn step_fence(fence: &mut Option<(u8, usize)>, line: &str) -> bool {
+    let bytes = line.trim().as_bytes();
+    let Some(&mark) = bytes.first().filter(|b| matches!(b, b'`' | b'~')) else { return false };
+    let run = bytes.iter().take_while(|&&b| b == mark).count();
+    match *fence {
+        Some((open, len)) if mark == open && run >= len && run == bytes.len() => *fence = None,
+        None if run >= 3 && (mark == b'~' || !bytes[run..].contains(&b'`')) => *fence = Some((mark, run)),
+        _ => return false,
+    }
+    true
+}
+
 /// Whether a Markdown reply ends with a fenced code block (`pre` inside `[data-component="markdown-code"]`
 /// keeps its `margin-bottom: 24px`, collapsing with `[data-slot="text-part-copy-wrapper"]`'s `margin-top: 8px`
 /// to `24px`, i.e. 16 pt below `COPY_AT.1`, `markdown.css:486-488`).
@@ -604,29 +619,10 @@ pub(super) fn ends_with_code(src: &str) -> bool {
     if !src.contains("```") && !src.contains("~~~") {
         return false;
     }
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence = None;
     let mut last_code = false;
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let bytes = trimmed.as_bytes();
-        let mark = bytes[0];
-        let run = bytes.iter().take_while(|&&b| b == mark).count();
-        if let Some((open, len)) = fence {
-            if mark == open && run >= len && bytes[run..].iter().all(|b| b.is_ascii_whitespace()) {
-                fence = None;
-                last_code = true;
-            }
-            continue;
-        }
-        if (mark == b'`' || mark == b'~') && run >= 3 && (mark == b'~' || !bytes[run..].contains(&b'`')) {
-            fence = Some((mark, run));
-            last_code = true;
-        } else {
-            last_code = false;
-        }
+    for line in src.lines().filter(|l| !l.trim().is_empty()) {
+        last_code = step_fence(&mut fence, line) || fence.is_some();
     }
     last_code && fence.is_none()
 }

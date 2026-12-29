@@ -193,6 +193,8 @@ pub(super) struct Global {
     /// The device scale the rows were spaced at (`rhythm::prose_insets`): a projection filled
     /// before a window's first view spaced them at 1, so the view that knows the scale respaces.
     scale: u32,
+    /// The root font size that the rows were spaced at (`rhythm::rem_step`).
+    rem: u32,
 }
 
 /// What only the newest span reads: whether the turn runs or was stopped, its tail, and what
@@ -287,6 +289,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
         revert: inp.revert.map(str::to_owned),
         sources: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
         scale: crate::scroller::device_scale().to_bits(),
+        rem: rhythm::rem_step(),
     };
     let tail = tail_of(s, t, &inp);
     // Only a reader at the end can start with the newest rows: one scrolled up needs the row it

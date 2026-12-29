@@ -1211,7 +1211,10 @@ impl Host {
         drop(talks);
         self.turns.insert(id.to_owned(), turn);
         #[cfg(feature = "timeline")]
-        self.turn_began(id);
+        {
+            self.turn_began(id);
+            self.plan_is_old(id);
+        }
         mid
     }
 }
@@ -1320,6 +1323,19 @@ impl TimelineHost for Host {
     /// (`crate::edit`).
     fn edit_user_message(&mut self, session: &str, id: &str, body: &str, tx: &mut Tx) {
         self.edit_message(session, id, body, tx);
+    }
+    #[cfg(feature = "timeline")]
+    fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {
+        use marionette_wire::quoted::{has_layout_marks, without_layout_marks};
+        use opencode_kit::model::Message;
+        let last = self.talks.borrow().get(session).and_then(|t| t.messages.iter().rev().find(|m| matches!(m, Message::User { .. })).map(|m| m.id() == prompt_id));
+        if self.shell.active.as_deref() != Some(session) || self.busy(session) || self.draining(session) || self.edits.state.busy() || last != Some(true) {
+            return;
+        }
+        self.input_released(session);
+        let literal = has_layout_marks(prompt).then_some(prompt);
+        let mid = self.start_turn_images(session, self.turn_mode(), &without_layout_marks(prompt), literal, Sent::default(), String::new());
+        land(self, session, &mid, "prompt", tx);
     }
     #[cfg(feature = "timeline")]
     fn plan(&self, session: &str) -> Option<crate::sv::mn::plan::PlanData> {

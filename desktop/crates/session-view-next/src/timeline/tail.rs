@@ -467,9 +467,10 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let lane = if sources.is_some() { lane.child(footer_row(wrapper)) } else { lane };
     // The settled lane holds only room here: the line rides up over it to sit where a sealed
     // turn's footer puts it.
-    let worked = shown.then(|| turn_worked(t, reply.unwrap_or(anchor))).flatten().map(|ms| worked_line(p, ms));
+    // A turn with no words has both lines too.
+    let worked = (!live).then(|| turn_worked(t, reply.unwrap_or(anchor))).flatten().map(|ms| worked_line(p, ms));
     // "N files changed · Review · Undo" of the newest turn, as `settled_tail` has it.
-    let changes = shown.then(|| crate::mn::changes::footer(s, t, reply.unwrap_or(anchor), s.timeline_busy(t))).flatten();
+    let changes = (!live).then(|| crate::mn::changes::footer(s, t, reply.unwrap_or(anchor), s.timeline_busy(t))).flatten();
     let ends = match (worked, changes) {
         (Some(w), None) => Some(w),
         (None, None) => None,

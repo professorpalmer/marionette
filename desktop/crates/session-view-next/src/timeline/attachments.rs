@@ -100,11 +100,13 @@ fn file_card<S: TimelineHost>(p: &Pal, i: usize, f: &Attachment) -> El {
     let name = opencode_kit::path::basename(&f.name).to_owned();
     let label = if f.mime == "application/pdf" { "PDF".to_owned() } else { type_label(&f.name) };
     let file = f.clone();
-    card(p, &name, label)
-        .key(format!("file-{i}"))
-        .role("button")
+    let face = card(p, &name, label).key(format!("file-{i}")).help(f.name.clone());
+    // A stored file that has only its name: there is nothing to open.
+    if f.bytes.is_empty() && f.media.is_none() && !Path::new(&f.name).is_absolute() {
+        return face;
+    }
+    face.role("button")
         .focusable(true)
-        .help(f.name.clone())
         .on_press(move |s: &mut S, tx: &mut Tx| open(s, &file, tx))
 }
 

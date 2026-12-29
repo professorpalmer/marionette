@@ -45,16 +45,10 @@ pub(super) fn plan(src: &str, sizes: &Sizes<'_>) -> Option<Vec<Part>> {
         lines.push((at..at + l.len(), l.trim_end()));
         at += l.len();
     }
-    let (mut parts, mut done, mut i, mut fence) = (Vec::new(), 0, 0, None::<&str>);
+    let (mut parts, mut done, mut i, mut fence) = (Vec::new(), 0, 0, None);
     while i < lines.len() {
         let line = lines[i].1;
-        if let Some(mark) = ["```", "~~~"].into_iter().find(|m| line.trim_start().starts_with(m)) {
-            fence = match fence {
-                None => Some(mark),
-                Some(open) if open == mark => None,
-                open => open,
-            };
-        }
+        super::step_fence(&mut fence, line);
         let table = fence.is_none()
             && line.starts_with('|')
             && (i == 0 || !lines[i - 1].1.starts_with('|'))
@@ -219,6 +213,8 @@ mod tests {
         let wide = "| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 1 | 2 | 3 |\n\nText.\n";
         assert!(parts(wide).is_empty());
         assert!(parts(&format!("```\n{TABLE}\n```\n\nText.\n")).is_empty());
+        // A shorter fence does not close the block.
+        assert!(parts(&format!("````markdown\n```\n{TABLE}\ndone\n```\n````\n")).is_empty());
         assert!(parts(&format!("{TABLE}\nText [a][1].\n\n[1]: https://example.com\n")).is_empty());
     }
 }

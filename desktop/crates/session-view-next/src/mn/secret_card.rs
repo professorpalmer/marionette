@@ -21,8 +21,13 @@ pub struct SecretRequest {
     pub session_id: String,
     pub connector: String,
     pub field: String,
-    /// The part id of the request: the one key of its host state and its draft.
+    /// [`state_key`] of the request: the one key of its host state and its draft.
     pub key: String,
+}
+
+/// Two chats can hold a request with the same part id.
+fn state_key(session: &str, id: &str) -> String {
+    format!("{session}:{id}")
 }
 
 /// Whether the card `id` comes after a card for the same pair that is still pending (React
@@ -51,7 +56,7 @@ pub fn shadowed<S: TimelineHost>(s: &S, t: &opencode_kit::model::Transcript, id:
         .collect();
     let cards = inputs.iter().map(|(k, v)| {
         let status = s
-            .secret_request_state(&t.session, k)
+            .secret_request_state(&t.session, &state_key(&t.session, k))
             .map(|st| st.status)
             .unwrap_or_else(|| v["status"].as_str().unwrap_or("pending").to_owned());
         (*k, v["connector"].as_str().unwrap_or(""), v["field"].as_str().unwrap_or(""), status)
@@ -79,7 +84,7 @@ pub struct Card {
 
 impl Card {
     /// The card of a part input, with the host state over the status of the row.
-    /// `key`: the part id of the request, the one key of its host state and its draft.
+    /// `key`: the [`state_key`] of the request.
     pub fn of(key: &str, input: &Value, state: Option<SecretState>) -> Option<Card> {
         let s = |k: &str| input[k].as_str().unwrap_or("").to_owned();
         let (connector, field) = (s("connector"), s("field"));
@@ -165,8 +170,9 @@ fn button<S: TimelineHost>(key: &'static str, title: &'static str, primary: bool
 /// The card of a part input, or `None` when the input names no request.
 /// `id`: the part id of the request.
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, id: &str, session: &str, input: &Value) -> Option<El> {
-    let state = s.secret_request_state(session, id);
-    let mut card = Card::of(id, input, state)?;
+    let id = state_key(session, id);
+    let state = s.secret_request_state(session, &id);
+    let mut card = Card::of(&id, input, state)?;
     if card.req.session_id.is_empty() {
         card.req.session_id = session.to_owned();
     }

@@ -295,6 +295,10 @@ impl Host {
 
     /// The rows of a turn that the backend runs came (`Cmd::Watch`): show them and open the turn.
     pub fn attached(&mut self, id: &str, rows: &[Value]) {
+        #[cfg(feature = "timeline")]
+        if !self.plan_active(id) {
+            self.plan_is_old(id);
+        }
         // A watch that starts again replaces its own turn.
         self.drop_turn(id);
         self.load(id, rows);

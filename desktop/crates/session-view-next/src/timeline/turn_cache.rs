@@ -21,7 +21,7 @@ const CHUNK: usize = 64;
 const KEPT: usize = 64;
 const REST_KEPT: usize = 4;
 
-type Flags = (Detail, bool, bool, bool, bool, u32);
+type Flags = (Detail, bool, bool, bool, bool, u32, u32);
 
 struct Chunk {
     end: usize,
@@ -92,7 +92,7 @@ thread_local! {
 }
 
 fn flags_of(detail: &Detail, script_diffs: bool, flatten: bool, turn_diffs: bool, tiles: bool) -> Flags {
-    (*detail, script_diffs, flatten, turn_diffs, tiles, crate::scroller::device_scale().to_bits())
+    (*detail, script_diffs, flatten, turn_diffs, tiles, crate::scroller::device_scale().to_bits(), super::rhythm::rem_step())
 }
 
 /// Fast-forwards `span::project` past unchanged frozen prefix chunks starting at `start`.

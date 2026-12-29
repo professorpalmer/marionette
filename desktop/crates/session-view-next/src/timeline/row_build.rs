@@ -314,6 +314,14 @@ impl RowSpec {
                         });
                         let inline_media = (!*live && s.transcript_media() && scan.has(FLAG_TICK))
                             .then(|| crate::media::turn::text_media_stamp(s, t, *message, ctx.media_cfg, ctx.detail));
+                        // Copy takes the words of the whole turn, and Regenerate goes away while a turn runs.
+                        let actions = (!*live && first_reply_text(t, *message, *part)).then(|| {
+                            (
+                                reply_words(t, *message),
+                                crate::copied::is_copied_prefixed(s, "copy-r-", t.messages[*message].id()),
+                                !s.is_session_live(&t.session) && last_prompt_of(t, *message).is_some(),
+                            )
+                        });
                         let reveal = if *live || line.1.is_some() { fade } else { 0.0 };
                         let ver = (
                             cx.base,
@@ -323,7 +331,7 @@ impl RowSpec {
                             dw,
                             scan.has(FLAG_FENCE).then(|| s.diagrams().hidden_in(body)).flatten(),
                             line,
-                            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
+                            (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media, actions)),
                         );
                         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
                         if let Some(w) = cache && !*live && !scan.has(FLAG_UI) && !scan.has(FLAG_MERMAID) && !scan.has(FLAG_SES) {
@@ -703,7 +711,8 @@ impl RowSpec {
                         let last_text = last_text.as_deref();
                         let copy_y = parts::footer_top(last_text, sources.is_some());
                         let footer = super::tail::lane_footer(last_text, has_text, interrupted, sources.is_some());
-                        let worked = (shown && !interrupted).then(|| super::tail::turn_worked(t, reply.unwrap_or(anchor))).flatten();
+                        let ended = tail_state.status().is_none();
+                        let worked = (ended && !interrupted).then(|| super::tail::turn_worked(t, reply.unwrap_or(anchor))).flatten();
                         let meta = reply.filter(|_| shown || interrupted || footer_vis).map(|i| parts::reply_meta_stamp(s, t, i));
                         let copied = crate::copied::is_copied_prefixed(s, "copy-", copy_id);
                         let footer_ver = s.message_footer_version();
@@ -736,7 +745,7 @@ impl RowSpec {
                             tail_geom,
                             (live_thought_ver, launch_ver, (retry_stamp, matches!(tail_state, TurnTailState::Live(_)).then(|| s.wait_hint(session)).flatten()), sources, favicons, meta),
                             (s.turn_tail_extra_version(session), footer_ver, footer_info, turn_media_ver,
-                                shown.then(|| (crate::mn::changes::footer_stamp(s, t, reply.unwrap_or(anchor)), s.mn().version(), s.mn_version()))),
+                                ended.then(|| (crate::mn::changes::footer_stamp(s, t, reply.unwrap_or(anchor)), s.mn().version(), s.mn_version()))),
                         );
                         return self.memo_row(p, shell, stamp_cache::TAG_TURN_TAIL, ver, || {
                             let (el, fold) = turn_tail(s, p, t, &self.key, run, reply, anchor, *busy, *tail, fade);

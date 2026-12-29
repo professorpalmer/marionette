@@ -140,30 +140,35 @@ fn unstar(line: &str) -> String {
 /// code keeps each character (`**kwargs`).
 const CODE: char = '\u{e000}';
 
-fn hide_code(line: &str) -> (String, Vec<String>) {
+/// Where the code span ends that `ticks` backticks opened before `after`. A span closes with as
+/// many backticks as it opens with: ``a ` b``.
+pub(crate) fn code_end(after: &str, ticks: usize) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let n = at + after[at..].find('`')?;
+        let run = after[n..].bytes().take_while(|&b| b == b'`').count();
+        if run == ticks {
+            return Some(n);
+        }
+        at = n + run;
+    }
+}
+
+/// `marks`: the code spans keep their backticks.
+fn hide_code(line: &str, marks: bool) -> (String, Vec<String>) {
     let line = line.replace(CODE, "");
     let (mut out, mut code) = (String::with_capacity(line.len()), Vec::new());
     let mut rest = line.as_str();
-    // A span closes with as many backticks as it opens with: ``a ` b``.
     while let Some(a) = rest.find('`') {
         let ticks = rest[a..].bytes().take_while(|&b| b == b'`').count();
         let after = &rest[a + ticks..];
-        let mut at = 0;
-        let close = loop {
-            let Some(n) = after[at..].find('`') else { break None };
-            let run = after[at + n..].bytes().take_while(|&b| b == b'`').count();
-            if run == ticks {
-                break Some(at + n);
-            }
-            at += n + run;
-        };
-        match close {
+        match code_end(after, ticks) {
             Some(n) => {
                 let text = &after[..n];
                 let inner = text.strip_prefix(' ').and_then(|t| t.strip_suffix(' ')).filter(|t| !t.trim().is_empty());
                 out.push_str(&rest[..a]);
                 out.push(CODE);
-                code.push(inner.unwrap_or(text).to_owned());
+                code.push(if marks { &rest[a..a + ticks + n + ticks] } else { inner.unwrap_or(text) }.to_owned());
                 rest = &after[n + ticks..];
             }
             None => {
@@ -230,15 +235,20 @@ fn unmark(line: &str) -> String {
 }
 
 /// `normalizePlainTextNarration`: the reasoning with no Markdown chrome (links, code marks,
-/// emphasis, headings), and no blank lines at the ends.
-pub(crate) fn plain_narration(text: &str) -> String {
+/// emphasis, headings), and no blank lines at the ends. A code block keeps each character.
+/// `marks`: the code spans keep their backticks, for a text that Markdown draws.
+fn plain_narration(text: &str, marks: bool) -> String {
     let raw = text.replace("\r\n", "\n");
+    let mut fence = None;
     let lines: Vec<String> = raw
         .split('\n')
         .map(|line| {
+            if crate::timeline::step_fence(&mut fence, line) || fence.is_some() {
+                return line.to_owned();
+            }
             let hashes = line.chars().take_while(|&c| c == '#').count();
             let line = if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) { line[hashes..].trim_start() } else { line };
-            let (s, code) = hide_code(line);
+            let (s, code) = hide_code(line, marks);
             let s = unlink(&s, true);
             let s = unlink(&s, false);
             let s = unbold(&s, '*', false);
@@ -268,7 +278,7 @@ fn no_words(line: &str) -> bool {
 
 /// Plain text on one line, with no list, quote, heading, code or table marks.
 fn flat(text: &str) -> String {
-    let plain = plain_narration(text);
+    let plain = plain_narration(text, false);
     let words = |line: &str| {
         let mut line = line.trim();
         while let Some((mark, rest)) = line.split_once(char::is_whitespace) {
@@ -361,7 +371,7 @@ pub(crate) fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[Step], l
         Step::Thought { body, .. } => Some(body.as_cow()),
         _ => None,
     }).collect();
-    let src = plain_narration(&join_text(bodies.iter().map(|b| b.as_ref())));
+    let src = plain_narration(&join_text(bodies.iter().map(|b| b.as_ref())), true);
     let first = match steps.first() {
         Some(Step::Thought { started, summary, .. }) => Some((*started, *summary)),
         _ => None,
@@ -412,6 +422,7 @@ mod tests {
 
     #[test]
     fn narration_drops_markdown_chrome() {
+        let plain_narration = |text: &str| super::plain_narration(text, false);
         assert_eq!(plain_narration("## Plan:\n**Read** `a.py` and [the doc](x.md).\n"), "Plan:\nRead a.py and the doc.");
         assert_eq!(plain_narration("an *emphasis* here, a*b*c stays"), "an emphasis here, a*b*c stays");
         assert_eq!(plain_narration("\n\nx  \n"), "x");
@@ -430,6 +441,12 @@ mod tests {
         assert_eq!(plain_narration("2**-1 and x**.5"), "2**-1 and x**.5");
         assert_eq!(plain_narration("__two words__ and ~~old~~"), "two words and old");
         assert_eq!(plain_narration("\u{5148}**\u{68c0}\u{67e5}**\u{6587}\u{4ef6}"), "\u{5148}\u{68c0}\u{67e5}\u{6587}\u{4ef6}");
+    }
+
+    #[test]
+    fn an_open_thought_keeps_its_code() {
+        let src = "**Plan** with `__init__`:\n\n```py\n# install deps\ndef f(a, **kwargs):\n    handlers[name](event)\n```\n## Then";
+        assert_eq!(plain_narration(src, true), src.replace("**Plan**", "Plan").replace("## Then", "Then"));
     }
 
     #[test]

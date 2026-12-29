@@ -41,6 +41,11 @@ pub const NOTICE_PT: f32 = 12.0;
 pub fn to_prompt() -> f32 {
     crate::style::mn_rem(1.53)
 }
+/// The root font size that the room of cached rows depends on, in half points: a window drag does
+/// not space the rows again at each pixel.
+pub(super) fn rem_step() -> u32 {
+    (crate::style::mn_rem(1.0) * 2.0).round() as u32
+}
 /// Marionette: from a prompt bubble to the first line of its reply ("Worked for" at 131.3 under
 /// the bubble foot at 118.9, measured to the 28 pt trigger's line).
 /// Measured: 12 left the "Worked for" text 1 to 1.5 px high at each width.

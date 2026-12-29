@@ -365,7 +365,7 @@ pub trait TimelineHost: Sized + 'static {
     fn wait_hint(&self, _session: &str) -> Option<String> {
         None
     }
-    /// The state of the secret request `key` (its part id, [`mn::secret_card::SecretRequest::key`])
+    /// The state of the secret request `key` ([`mn::secret_card::SecretRequest::key`])
     /// after a Save or Dismiss of this client, over the status of its row (React
     /// `updateSecretRequest`). Each request has its own key, so an old answer does not hide a
     /// later request for the same pair.

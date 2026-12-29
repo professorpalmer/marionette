@@ -24,8 +24,8 @@ const UNREAD: &str = "$`\\#(){}!<";
 /// `simpleCommands`: the words of each simple command, without quotes. None for text that this
 /// check does not read.
 fn simple_commands(command: &str) -> Option<Vec<Vec<String>>> {
-    // A control character is a key press in a terminal.
-    if command.chars().any(|c| c.is_ascii_control() && c != '\n') {
+    // A control character is a key press in a terminal. PowerShell reads a curly quote as a quote.
+    if command.chars().any(|c| (c.is_ascii_control() && c != '\n') || matches!(c, '\u{2018}'..='\u{201e}')) {
         return None;
     }
     let mut text = String::new();
@@ -78,6 +78,8 @@ fn only_reads(words: &[String]) -> bool {
     let from = |n: usize| args.get(n..).unwrap_or(&[]);
     let any = |starts: &[&str]| args.iter().any(|w| starts.iter().any(|s| w.starts_with(s)));
     match program {
+        // `-v name[...]`: bash runs the code in the brackets.
+        "printf" => !first.starts_with("-v"),
         p if READERS.contains(&p) => true,
         // `-o file`, and a program that packs the parts.
         "sort" => {
@@ -254,6 +256,8 @@ mod tests {
             "echo 'open",
             "node build.js",
             "FOO=1 ls",
+            "printf -v 'a[$(rm -rf build)]' x",
+            "echo 'a\u{2019}; rm x; echo \u{2018}b'",
         ] {
             assert!(writes(c), "{c} must ask");
         }

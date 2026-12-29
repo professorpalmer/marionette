@@ -24,6 +24,8 @@ struct Plan {
     /// What the card shows: `raw`, or nothing after a dismiss.
     shown: String,
     version: u64,
+    /// The open turn, or the last turn of an idle chat, wrote it.
+    written: bool,
 }
 
 #[derive(Default)]
@@ -49,6 +51,7 @@ impl Host {
         let Some(id) = self.shell.active.clone() else { return false };
         let Some(state) = self.shell.get(SESSION_STATE) else { return false };
         let raw = state.get("todos").filter(|t| t["phases"].as_array().is_some_and(|p| !p.is_empty())).map(Value::to_string).unwrap_or_default();
+        let active = self.plan_active(&id);
         let plan = self.cards.plans.entry(id).or_default();
         if plan.raw == raw {
             return false;
@@ -56,6 +59,7 @@ impl Host {
         plan.shown.clone_from(&raw);
         plan.raw = raw;
         plan.version += 1;
+        plan.written |= active;
         true
     }
 
@@ -71,8 +75,22 @@ impl Host {
         plan.shown.clone_from(&raw);
         plan.raw = raw;
         plan.version += 1;
+        plan.written = true;
         // A state reply from before this call must not bring the old plan back.
         self.state_at = None;
+    }
+
+    /// The plan of `session` is from before the turn that begins now.
+    pub fn plan_is_old(&mut self, session: &str) {
+        if let Some(plan) = self.cards.plans.get_mut(session) {
+            plan.written = false;
+        }
+    }
+
+    /// A turn of `session` runs. A wake is no message of the user: the turn that started the
+    /// workers goes on.
+    pub fn plan_active(&self, session: &str) -> bool {
+        self.busy(session) || self.carries_on(session)
     }
 
     pub fn turn_began(&mut self, session: &str) {
@@ -87,8 +105,8 @@ impl Host {
         Some(PlanData {
             snapshot: plan.shown.clone(),
             version: plan.version,
-            // A wake is no message of the user: the turn that started the workers goes on.
-            active: self.busy(session) || self.carries_on(session),
+            active: self.plan_active(session),
+            written: plan.written,
             live_owner: self.awaiting(session),
             job_labels: self.live_job_labels(session),
             children: children.map(|c| Child { id: s(c, "id"), status: s(c, "status"), title: s(c, "title"), report: s(c, "report") }).collect(),
@@ -255,6 +273,27 @@ mod tests {
         state(&mut h, plan("completed"));
         assert!(h.sync_plan());
         assert!(h.plan_data("a").is_some());
+    }
+
+    /// The plan of a turn after a dismiss is the plan of that turn, live and settled.
+    #[test]
+    fn a_new_plan_after_a_dismiss_is_not_an_old_plan() {
+        use session_view_next::mn::plan::{Mode, model};
+        let todos = json!({"phases": [{"name": "Work", "tasks": [{"content": "One", "status": "pending"}]}]});
+        let mut h = host(todos.clone());
+        let mode = |h: &Host| h.plan_data("a").and_then(|d| model(&d, false)).map(|p| p.mode);
+        h.sync_plan();
+        assert_eq!(mode(&h), None);
+        h.begin_turn("a", "go");
+        assert_eq!(mode(&h), Some(Mode::Stale));
+        h.stream_end("a", None);
+        assert_eq!(mode(&h), None);
+        h.plan_dismiss("a");
+        h.begin_turn("a", "again");
+        h.publish_plan(&json!({"session_id": "a", "todos": todos}));
+        assert_eq!(mode(&h), Some(Mode::Live));
+        h.stream_end("a", None);
+        assert_eq!(mode(&h), Some(Mode::Settled));
     }
 
     #[test]

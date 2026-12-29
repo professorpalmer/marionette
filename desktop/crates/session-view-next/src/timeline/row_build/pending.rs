@@ -132,7 +132,7 @@ impl RowSpec {
             ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
             [pf.fold.viewport.to_bits(), top.to_bits()],
-            (s.user_status_version(id), md_aux),
+            (s.user_status_version(id), md_aux, crate::copied::is_copied_prefixed(s, "copy-u-", id)),
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);

@@ -122,4 +122,21 @@ mod tests {
         h.run_plan("s");
         assert_eq!((mode_of(&rx), h.turn_mode(), h.plan_text("s")), (Some(TurnMode::Auto), TurnMode::Auto, None));
     }
+
+    /// Regenerate sends the last prompt again. The draft in the composer stays.
+    #[test]
+    fn regenerate_sends_the_last_prompt_and_keeps_the_draft() {
+        use crate::sv::TimelineHost;
+        let (mut h, rx) = host();
+        let row = |ts: i64, role: &str, text: &str| json!({"type": "message", "role": role, "text": text, "ts": ts});
+        h.load("s", &[row(1, "user", "q1"), row(2, "assistant", "a1"), row(3, "user", "q2"), row(4, "assistant", "a2")]);
+        let ids: Vec<String> = h.talks.borrow()["s"].messages.iter().filter(|m| matches!(m, Message::User { .. })).map(|m| m.id().to_owned()).collect();
+        h.edit.text = "draft".into();
+        let tx = &mut rune::Tx::default();
+        h.regenerate_reply("s", &ids[0], "q1", tx);
+        assert_eq!(mode_of(&rx), None);
+        h.regenerate_reply("s", &ids[1], "q2", tx);
+        let sent = rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { text, .. } = c { Some(text) } else { None });
+        assert_eq!((sent.as_deref(), h.edit.text.as_str()), (Some("q2"), "draft"));
+    }
 }

@@ -84,18 +84,25 @@ fn bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, body: &str,
     // The bubble is then 51.8 px tall for two lines, as in React.
     let r = mn_bubble_radius();
     let fill = mn_color("#23262b");
-    let words = crate::quote_blocks::view::<S>(s, p, key, body, p.text, crate::fold::text_width(crate::fold::default_viewport(), false))
-        .unwrap_or_else(|| text(body.to_owned()).key(format!("text-{key}")).font(crate::style::bubble_font(p.dark)).color(p.text).wrap_anywhere().into());
-    let fold = crate::fold::Fold {
-        viewport: if s.fold_user_messages() && crate::fold::needs_viewport(body) {
-            crate::fold::viewport_for(s, session, body)
-        } else {
-            crate::fold::default_viewport()
-        },
-        past: false,
-    };
-    let surface = opencode_ui::palette::flat(fill, p.bg_base);
-    let words = crate::fold::view(s, p, key, body, words, fold, false, surface);
+    let quoted = crate::quote_blocks::view::<S>(s, p, key, Some(key), body, p.text, crate::fold::text_width(crate::fold::default_viewport(), false));
+    let words = quoted.map(|words| vec![words]).unwrap_or_else(|| {
+        let words = text(body.to_owned())
+            .key(format!("text-{key}"))
+            .font(crate::style::bubble_font(p.dark))
+            .color(p.text)
+            .wrap_anywhere()
+            .text_highlights(s.find_text_highlights(p, key));
+        let fold = crate::fold::Fold {
+            viewport: if s.fold_user_messages() && crate::fold::needs_viewport(body) {
+                crate::fold::viewport_for(s, session, body)
+            } else {
+                crate::fold::default_viewport()
+            },
+            past: false,
+        };
+        let surface = opencode_ui::palette::flat(fill, p.bg_base);
+        crate::fold::view(s, p, key, body, words.into(), fold, false, surface)
+    });
     let bubble = col()
         .key("bubble")
         .max_w(0.85 * mn_column_w())

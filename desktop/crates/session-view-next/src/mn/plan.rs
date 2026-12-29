@@ -3,10 +3,9 @@
 //! are phases, a fold over long plans, a chip for each step that runs in a nested session, and
 //! "Dismiss plan".
 //!
-//! [`model`] is pure: the host gives the inputs in [`PlanData`], and the turn latch of
-//! `usePlanCardMode` stays in [`PlanLatch`].
+//! [`model`] is pure: the host gives the inputs in [`PlanData`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rune::{Cursor, El, Icon, Tx, col, el, icon, row, text};
 use serde_json::Value;
@@ -46,6 +45,8 @@ pub struct PlanData {
     pub version: u64,
     /// A turn of the session runs (`active`).
     pub active: bool,
+    /// The open turn, or the last turn of an idle chat, wrote the plan.
+    pub written: bool,
     /// `sessionHasLiveTodoOwner(jobs, session)`.
     pub live_owner: bool,
     /// For each running job task (or a live job with no running task), the job goal and the task
@@ -53,32 +54,6 @@ pub struct PlanData {
     pub job_labels: Vec<Vec<String>>,
     /// The nested children of the session.
     pub children: Vec<Child>,
-}
-
-/// The turn latch of `usePlanCardMode`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlanLatch {
-    pub active: bool,
-    pub start_version: i64,
-    pub published: bool,
-}
-
-impl PlanLatch {
-    pub fn new(active: bool) -> Self {
-        Self { active, start_version: -1, published: false }
-    }
-    /// React updates the latch when `active` changes. True when it changed.
-    pub fn step(&mut self, active: bool, version: u64) -> bool {
-        if self.active == active {
-            return false;
-        }
-        *self = if active {
-            PlanLatch { active, start_version: version as i64, published: false }
-        } else {
-            PlanLatch { active, start_version: -1, published: version as i64 > self.start_version }
-        };
-        true
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -237,7 +212,7 @@ pub fn collapse(tasks: &[Task], lit: &[String]) -> (Vec<Task>, usize) {
 }
 
 /// `usePlanCardMode` and the card body. `None`: no card.
-pub fn model(d: &PlanData, latch: PlanLatch, show_all: bool) -> Option<Plan> {
+pub fn model(d: &PlanData, show_all: bool) -> Option<Plan> {
     let snapshot: Value = serde_json::from_str(&d.snapshot).ok()?;
     let raw = phases_of(&snapshot);
     if !raw.iter().any(|(_, ts)| !ts.is_empty()) {
@@ -246,20 +221,12 @@ pub fn model(d: &PlanData, latch: PlanLatch, show_all: bool) -> Option<Plan> {
     let open = raw.iter().any(|(_, ts)| ts.iter().any(|t| matches!(t.status.as_str(), "pending" | "in_progress" | "blocked")));
     let linked: HashSet<&str> = raw.iter().flat_map(|(_, ts)| ts.iter().map(|t| t.session.as_str())).filter(|s| !s.is_empty()).collect();
     let working_child = d.children.iter().any(|c| c.status == "working" && linked.contains(c.id.as_str()));
-    let mode = if d.live_owner || working_child {
-        Mode::Live
-    } else if d.active {
-        if d.version as i64 > latch.start_version {
-            Mode::Live
-        } else if open {
-            Mode::Stale
-        } else {
-            return None;
-        }
-    } else if open && latch.published {
-        Mode::Settled
-    } else {
-        return None;
+    let mode = match (d.active, d.written) {
+        _ if d.live_owner || working_child => Mode::Live,
+        (true, true) => Mode::Live,
+        (true, false) if open => Mode::Stale,
+        (false, true) if open => Mode::Settled,
+        _ => return None,
     };
     let done: usize = raw.iter().map(|(_, ts)| ts.iter().filter(|t| closed(&t.status)).count()).sum();
     let total: usize = raw.iter().map(|(_, ts)| ts.len()).sum();
@@ -302,22 +269,10 @@ pub fn status_word(status: &str) -> &str {
     }
 }
 
-/// The local state of the plan card of each session: the latch and "Show all".
+/// The local state of the plan cards: the sessions with "Show all".
 #[derive(Default)]
 pub struct PlanState {
-    /// Steps as the view reads the host data, so it lives in a cell.
-    latches: std::cell::RefCell<HashMap<String, PlanLatch>>,
     show_all: HashSet<String>,
-}
-
-impl PlanState {
-    /// Steps the latch of `session` with the host data. True when it changed.
-    pub fn sync(&self, session: &str, d: &PlanData) -> PlanLatch {
-        let mut all = self.latches.borrow_mut();
-        let l = all.entry(session.to_owned()).or_insert_with(|| PlanLatch::new(d.active));
-        l.step(d.active, d.version);
-        *l
-    }
 }
 
 static CIRCLE_CHECK: Icon = Icon { name: "lucide-circle-check", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></g>"# };
@@ -380,7 +335,7 @@ fn chip<S: TimelineHost>(task: &Task, child: Option<&Child>) -> El {
 pub fn view<S: TimelineHost>(s: &S, session: &str) -> Option<El> {
     let d = s.plan(session)?;
     let show_all = s.mn().plan.show_all.contains(session);
-    let plan = model(&d, s.mn().plan.sync(session, &d), show_all)?;
+    let plan = model(&d, show_all)?;
     let sid = session.to_owned();
     let dismiss = row()
         .key("dismiss")
@@ -468,8 +423,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn data(tasks: Value, active: bool, version: u64) -> PlanData {
-        PlanData { snapshot: json!({"phases": [{"name": "Main", "tasks": tasks}]}).to_string(), version, active, ..Default::default() }
+    fn data(tasks: Value, active: bool, written: bool) -> PlanData {
+        PlanData { snapshot: json!({"phases": [{"name": "Main", "tasks": tasks}]}).to_string(), active, written, ..Default::default() }
     }
 
     fn task(content: &str, status: &str) -> Value {
@@ -480,51 +435,43 @@ mod tests {
     fn modes() {
         let open = json!([task("a", "pending")]);
         // Active turn that wrote the plan: live.
-        let mut l = PlanLatch::new(false);
-        l.step(true, 3);
-        assert_eq!(model(&data(open.clone(), true, 4), l, false).unwrap().mode, Mode::Live);
+        assert_eq!(model(&data(open.clone(), true, true), false).unwrap().mode, Mode::Live);
         // Active turn, plan from before: stale with the header.
-        let p = model(&data(open.clone(), true, 3), l, false).unwrap();
+        let p = model(&data(open.clone(), true, false), false).unwrap();
         assert_eq!((p.mode, p.header.as_deref()), (Mode::Stale, Some("Plan from before your last message")));
         // Active turn, old plan with no open step: no card.
-        assert!(model(&data(json!([task("a", "completed")]), true, 3), l, false).is_none());
+        assert!(model(&data(json!([task("a", "completed")]), true, false), false).is_none());
         // Turn ends after it wrote the plan: settled.
-        l.step(false, 4);
-        let p = model(&data(json!([task("a", "completed"), task("b", "pending")]), false, 4), l, false).unwrap();
+        let p = model(&data(json!([task("a", "completed"), task("b", "pending")]), false, true), false).unwrap();
         assert_eq!((p.mode, p.header.as_deref()), (Mode::Settled, Some("Plan \u{b7} 1 of 2 steps done")));
         // Turn ends with no new plan: no card.
-        let mut l2 = PlanLatch::new(false);
-        l2.step(true, 4);
-        l2.step(false, 4);
-        assert!(model(&data(open.clone(), false, 4), l2, false).is_none());
+        assert!(model(&data(open.clone(), false, false), false).is_none());
         // A live job owns it: live.
-        let mut d = data(open, false, 4);
+        let mut d = data(open, false, false);
         d.live_owner = true;
-        assert_eq!(model(&d, l2, false).unwrap().mode, Mode::Live);
+        assert_eq!(model(&d, false).unwrap().mode, Mode::Live);
         // No step: no card.
-        assert!(model(&data(json!([]), true, 9), l, false).is_none());
+        assert!(model(&data(json!([]), true, true), false).is_none());
     }
 
     #[test]
     fn working_linked_child_is_live() {
-        let mut d = data(json!([{"content": "a", "status": "pending", "session": "c1"}]), false, 1);
+        let mut d = data(json!([{"content": "a", "status": "pending", "session": "c1"}]), false, false);
         d.children = vec![Child { id: "c1".into(), status: "working".into(), ..Default::default() }];
-        assert_eq!(model(&d, PlanLatch::new(false), false).unwrap().mode, Mode::Live);
+        assert_eq!(model(&d, false).unwrap().mode, Mode::Live);
         d.children[0].status = "done".into();
-        assert!(model(&d, PlanLatch::new(false), false).is_none());
+        assert!(model(&d, false).is_none());
     }
 
     #[test]
     fn long_plan_folds() {
         let tasks: Vec<Value> = (0..10).map(|i| task(&format!("step {i}"), if i < 4 { "completed" } else { "pending" })).collect();
-        let mut l = PlanLatch::new(false);
-        l.step(true, 0);
-        let p = model(&data(json!(tasks), true, 1), l, false).unwrap();
+        let p = model(&data(json!(tasks), true, true), false).unwrap();
         assert!(p.folded);
         // 2 closed + 5 open shown of 10.
         assert_eq!((p.phases[0].tasks.len(), p.hidden, p.total), (7, 3, 10));
         assert_eq!(p.phases[0].tasks[0].content, "step 2");
-        let p = model(&data(json!(tasks), true, 1), l, true).unwrap();
+        let p = model(&data(json!(tasks), true, true), true).unwrap();
         assert_eq!((p.phases[0].tasks.len(), p.hidden, p.folded), (10, 0, false));
     }
 

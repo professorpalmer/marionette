@@ -193,6 +193,10 @@ pub(crate) fn sealed_group<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[
     // Texts and thoughts with no tool call (a question or a card stands before the next call).
     let label = label.or_else(|| steps.iter().any(|st| matches!(st, Step::Text { .. })).then(|| "Worked".to_owned()));
     let Some(label) = label else {
+        // Receipts between thoughts keep their rows.
+        if !receipts.is_empty() {
+            return wrap.child(super::view::worked_rows(s, p, steps, key, live).mt(0.0));
+        }
         return wrap.child(super::thought_fold::view(s, p, &super::thought_fold::key(key, 0), steps, live));
     };
     if lone_call(steps) {

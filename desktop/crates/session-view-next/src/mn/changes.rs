@@ -118,6 +118,11 @@ fn has_change(m: &Message) -> bool {
     })
 }
 
+/// Whether the turn that holds message `at` has changed files.
+pub(crate) fn changed(t: &Transcript, at: usize) -> bool {
+    turn_range(t, at).is_some_and(|(start, end)| t.messages[start..end].iter().any(has_change))
+}
+
 thread_local! {
     /// `(session, transcript version, message count)` and the index of the newest message
     /// with a change. One scan for each transcript version, not one for each footer and frame.
@@ -284,7 +289,7 @@ pub fn view<S: TimelineHost>(s: &S, key: &str, changes: &TurnChanges, can_undo: 
                         .shrink()
                         .min_w(0.0)
                         .child(text(f.path.clone()).font(mono(11.0)).color(tone(TXT, 0.8)).group_color(tone(ACCENT, 0.85)).single_line().truncate())
-                        .on_press(move |s: &mut S, tx: &mut Tx| s.open_link(&path, tx)),
+                        .on_press(move |s: &mut S, tx: &mut Tx| s.open_goal("", "edit_file", &path, tx)),
                 )
                 .children(edit_diff::counts(f.added, f.removed));
             col()

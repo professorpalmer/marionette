@@ -129,34 +129,50 @@ pub fn status(query: &str, active: i64, total: usize) -> String {
 }
 
 /// The kept chars of Markdown `src` for the search (`stripMarkdownForPretext`, in part), each
-/// with its source byte range: emphasis, code and heading marks go, a link keeps its text.
+/// with its source byte range: emphasis, code and heading marks go, a link keeps its text, and
+/// code keeps each character.
 fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
-    let mut at = 0;
-    let mut first = true;
+    let mut next = 0;
+    let mut fence = None;
     for line in src.split('\n') {
-        if !first {
+        let at = next;
+        next += line.len() + 1;
+        if at > 0 {
             // The newline of the line before.
             f('\n', at - 1, at);
         }
-        first = false;
+        if !crate::timeline::step_fence(&mut fence, line) && fence.is_some() {
+            line.char_indices().for_each(|(i, c)| f(c, at + i, at + i + c.len_utf8()));
+            continue;
+        }
         let lead = line.len() - line.trim_start_matches(|c| c == '#' || c == '>').trim_start().len();
         let body = &line[lead..];
         let base = at + lead;
-        let mut chars = body.char_indices().peekable();
-        while let Some((i, c)) = chars.next() {
+        // The last character that is no `_`.
+        let mut before = None;
+        let mut i = 0;
+        while let Some(c) = body[i..].chars().next() {
+            let start = i;
+            i += c.len_utf8();
             match c {
-                '*' | '_' | '`' | '~' | '[' => {}
-                ']' if chars.peek().is_some_and(|(_, d)| *d == '(') => {
-                    for (_, d) in chars.by_ref() {
-                        if d == ')' {
-                            break;
-                        }
+                '`' => {
+                    let ticks = body[start..].bytes().take_while(|&b| b == b'`').count();
+                    i = start + ticks;
+                    if let Some(len) = crate::turns::thought_fold::code_end(&body[i..], ticks) {
+                        body[i..i + len].char_indices().for_each(|(k, c)| f(c, base + i + k, base + i + k + c.len_utf8()));
+                        i += len + ticks;
                     }
                 }
-                _ => f(c, base + i, base + i + c.len_utf8()),
+                // `max_tokens` is one word.
+                '_' if before.is_some_and(char::is_alphanumeric) && body[i..].trim_start_matches('_').starts_with(char::is_alphanumeric) => f(c, base + start, base + i),
+                '*' | '_' | '~' | '[' => {}
+                ']' if body[i..].starts_with('(') => i = body[i..].find(')').map_or(body.len(), |n| i + n + 1),
+                _ => f(c, base + start, base + i),
+            }
+            if c != '_' {
+                before = Some(c);
             }
         }
-        at += line.len() + 1;
     }
 }
 
@@ -204,11 +220,12 @@ fn row_hits(r: &RowText, needle: &str) -> Vec<Vec<Range<usize>>> {
 /// The searchable rows of message `m` (`searchableRowText`), with the timeline row key of each.
 fn message_rows(m: &Message) -> Vec<RowText> {
     let mut out = Vec::new();
+    let prompt = |key: String, body: &str| row_text(key, &crate::quote_blocks::shown_text(body), false);
     match m {
         Message::User { id, text } => {
             text.with_str(|body| {
                 if !body.trim().is_empty() {
-                    out.push(row_text(format!("u-{id}"), body, false));
+                    out.push(prompt(format!("u-{id}"), body));
                 }
             });
         }
@@ -223,7 +240,7 @@ fn message_rows(m: &Message) -> Vec<RowText> {
                     Part::Tool(tool) if tool.name == marionette_wire::STEER_TOOL => {
                         let input = tool.payload.input();
                         if let Some(body) = input["text"].as_str() {
-                            out.push(row_text(format!("st-{}", tool.id), body, false));
+                            out.push(prompt(format!("st-{}", tool.id), body));
                         }
                     }
                     _ => {}
@@ -587,6 +604,23 @@ mod tests {
     #[test]
     fn markdown_marks_go() {
         assert_eq!(strip_markdown("## Title\n**bold** `code` [link](https://example.com)"), "Title\nbold code link");
+    }
+
+    #[test]
+    fn code_keeps_its_characters() {
+        let src = "Set max_tokens, `__init__`, `*.rs` and ``handlers[name](x)``.\n\n````c\n#include <a>\n```\n> b_c*\n````\n# _End_";
+        let text = strip_markdown(src);
+        for words in ["max_tokens", "__init__", "*.rs", "handlers[name](x)", "#include <a>\n```\n> b_c*"] {
+            assert!(text.contains(words), "{words} is not in {text:?}");
+        }
+        assert!(text.ends_with("\nEnd"));
+    }
+
+    /// The bubble draws a quoted prompt in parts, so a hit is a range of the joined parts.
+    #[test]
+    fn a_quoted_prompt_is_searched_in_the_text_of_its_parts() {
+        let t = transcript(&["> a go\n\ngo on"]);
+        assert_eq!(row_hits(&message_rows(&t.messages[0])[0], "go"), [vec![2..4], vec![5..7]]);
     }
 
     #[test]
