@@ -119,12 +119,13 @@ pub fn use_bundled_engine() {
         unsafe { std::env::set_var(ENGINE_ENV, engine) };
         return;
     }
-    if std::env::var_os(ENGINE_ENV).is_some() {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let root = Path::new(&home).join(".marionette-rune/browser-engine");
+    // A path of our own copy comes from the app before an update: its restart kept the env.
+    if std::env::var_os(ENGINE_ENV).is_some_and(|set| !Path::new(&set).starts_with(&root)) {
         return;
     }
     let Some(engine) = Bundle::current().and_then(|b| b.engine_app()) else { return };
-    let Some(home) = std::env::var_os("HOME") else { return };
-    let root = Path::new(&home).join(".marionette-rune/browser-engine");
     match install_engine(&engine, &root) {
         // SAFETY: `main` calls this before it starts a thread, so no other thread reads the env.
         Ok(copy) => unsafe { std::env::set_var(ENGINE_ENV, copy) },

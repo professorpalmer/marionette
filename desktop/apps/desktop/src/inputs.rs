@@ -21,6 +21,8 @@ use crate::net::Cmd;
 const QUEUE_POLL: f64 = 3.0;
 /// `QUEUE_LOAD_FAIL_NOTICE` (`queueOps.ts`).
 const QUEUE_LOAD_FAIL: &str = "Couldn\u{2019}t refresh prompt queue";
+/// The error of `queue_edit` during an open edit. It goes with the edit.
+const EDIT_OPEN: &str = "Finish or cancel the open edit first.";
 /// The field of the composer (`mn_composer::FIELD_KEY`).
 const FIELD: &str = "composer-field";
 
@@ -28,7 +30,7 @@ const FIELD: &str = "composer-field";
 enum Pending {
     /// `api.steerSession`: the field text when it was sent, and the text of the steer.
     /// (The text stops a second press on the same words.)
-    Steer { session: String, draft: String, text: String, interrupt: bool, quotes: Vec<QuoteItem>, typed: String, files: Vec<Pasted>, key: String },
+    Steer { session: String, draft: String, text: String, interrupt: bool, quotes: Vec<QuoteItem>, files: Vec<Pasted>, key: String },
     /// `api.queueAdd`.
     QueueAdd { session: String, draft: String, quotes: Vec<QuoteItem>, files: Vec<Pasted>, key: String },
     /// A post of a timeline card (`crate::cards`).
@@ -115,7 +117,8 @@ impl Host {
     /// `queueWriteError || queueLoadError` of the active session.
     pub fn queue_error(&self) -> Option<String> {
         let sid = self.shell.active.as_deref().unwrap_or_default();
-        if let Some(e) = self.inputs.errors.get(sid) {
+        let editing = self.edits.state.busy() || self.edits.state.can_revert();
+        if let Some(e) = self.inputs.errors.get(sid).filter(|e| editing || *e != EDIT_OPEN) {
             return Some(e.clone());
         }
         if sid.is_empty() {
@@ -179,7 +182,7 @@ impl Host {
             body["delivery_mode"] = "interrupt".into();
         }
         let text = sub.literal.clone();
-        self.post_input("/api/session/steer", body, Pending::Steer { session, draft, text, interrupt, quotes: sub.quotes, typed: sub.typed, files, key });
+        self.post_input("/api/session/steer", body, Pending::Steer { session, draft, text, interrupt, quotes: sub.quotes, files, key });
     }
 
     /// Queue (button or Cmd/Ctrl+Enter): the field text goes to the prompt queue.
@@ -244,14 +247,11 @@ impl Host {
         })
     }
 
-    /// The images of the waiting steers load once.
+    /// The images of the waiting steers that are not here (`read_files` skips the others).
     fn read_steer_files(&mut self, session: &str) {
         let files: Vec<_> = self.steer_rows().filter(|(_, _, f)| !f.is_empty()).map(|(id, _, f)| (id.to_owned(), f.to_vec())).collect();
         for (id, list) in files {
-            let key = marionette_wire::steer_live_files_id(session, &id);
-            if !self.user_files.contains_key(&key) {
-                self.read_files(key, &list);
-            }
+            self.read_files(marionette_wire::steer_live_files_id(session, &id), &list);
         }
     }
 
@@ -299,7 +299,7 @@ impl Host {
         let Some(session) = self.shell.active.clone() else { return };
         // The end of an open edit puts the older draft back over the composer text.
         if self.edits.state.busy() || self.edits.state.can_revert() {
-            self.inputs.errors.insert(session, "Finish or cancel the open edit first.".into());
+            self.inputs.errors.insert(session, EDIT_OPEN.into());
             return;
         }
         let images =self.pasted.iter().filter(|p| p.is_image()).count();
@@ -346,7 +346,7 @@ impl Host {
         match p {
             #[cfg(feature = "timeline")]
             Pending::Card(post) => self.on_card(post, res),
-            Pending::Steer { session, draft, text: _, interrupt, quotes, typed, files, key } => {
+            Pending::Steer { session, draft, text: _, interrupt, quotes, files, key } => {
                 if !ok {
                     self.give_back(&session, files);
                     let what = if interrupt { "Interrupt" } else { "Steer" };
@@ -359,10 +359,9 @@ impl Host {
                     return;
                 }
                 self.retry_keys.accepted(&session, &key);
+                // The terminal texts stay: a Stop puts an unread steer in the queue, and `queue_edit`
+                // can bring it back.
                 self.input_left(&session, &draft, &quotes);
-                if self.shell.active.as_deref() == Some(session.as_str()) {
-                    self.sent_mentions(&typed);
-                }
                 self.refresh_queue();
             }
             Pending::SendNow { session } => {
@@ -628,19 +627,42 @@ mod tests {
         h.queue_edit(&item, &mut Tx::default());
         assert_eq!(h.edit.text, "");
         assert_eq!(h.inputs_in_flight(), 0);
-        assert!(h.inputs.errors.contains_key("a"));
+        assert_eq!(h.queue_error().as_deref(), Some(EDIT_OPEN));
+        h.edits.state = Default::default();
+        assert_eq!(h.queue_error(), None, "the line goes with the edit");
+    }
+
+    #[test]
+    fn the_image_of_a_waiting_steer_is_read_again_after_the_last_failed_try() {
+        let mut h = host();
+        h.parked = None;
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        let queue = json!({"ok": true, "items": [], "steers": [{"id": "i1", "text": "look"}],
+            "receipts": [{"id": "i1", "original_text": "look", "attachments": [{"kind": "image", "ref": "input:i1:a", "name": "a.png"}]}]});
+        h.shell.store_get(h.shell.expand(QUEUE), Ok(queue));
+        let reads = || rx.try_iter().filter(|c| matches!(c, Cmd::GetBytes(_))).count();
+        h.read_steer_files("a");
+        h.read_steer_files("a");
+        assert_eq!(reads(), 1);
+        h.user_image_reads.clear();
+        h.read_steer_files("a");
+        assert_eq!(reads(), 1);
     }
 
     #[test]
     fn a_queued_prompt_keeps_its_terminal_text_for_an_edit() {
-        let mut h = host();
-        let bodies = json!({"a": {"shell": "ls"}});
-        h.shell.local.insert(mn_composer::mention::TERMINAL_BODIES.into(), bodies.clone());
-        h.edit = TextEdit::new("see @terminal:shell ");
-        assert!(h.submission().text.contains("ls"), "{}", h.submission().text);
-        h.queue_input();
-        h.on_input(h.inputs.tag, Ok(json!({"ok": true})));
-        assert_eq!(h.edit.text, "");
-        assert_eq!(h.shell.local.get(mn_composer::mention::TERMINAL_BODIES), Some(&bodies));
+        // A Stop puts a steer that no turn read in the queue.
+        for send in [Host::queue_input, |h: &mut Host| h.steer_input(false)] {
+            let mut h = host();
+            let bodies = json!({"a": {"shell": "ls"}});
+            h.shell.local.insert(mn_composer::mention::TERMINAL_BODIES.into(), bodies.clone());
+            h.edit = TextEdit::new("see @terminal:shell ");
+            assert!(h.submission().text.contains("ls"), "{}", h.submission().text);
+            send(&mut h);
+            h.on_input(h.inputs.tag, Ok(json!({"ok": true})));
+            assert_eq!(h.edit.text, "");
+            assert_eq!(h.shell.local.get(mn_composer::mention::TERMINAL_BODIES), Some(&bodies));
+        }
     }
 }

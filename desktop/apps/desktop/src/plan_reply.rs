@@ -48,9 +48,13 @@ impl Host {
             })
         });
         if let Some(text) = text {
-            self.plans.text.insert(session.to_owned(), text);
-            self.plans.version += 1;
+            self.set_plan(session, text);
         }
+    }
+
+    pub(crate) fn set_plan(&mut self, session: &str, text: String) {
+        self.plans.text.insert(session.to_owned(), text);
+        self.plans.version += 1;
     }
 
     pub fn plan_text(&self, session: &str) -> Option<&str> {
@@ -132,17 +136,32 @@ mod tests {
         use crate::sv::TimelineHost;
         let (mut h, rx) = host();
         let row = |ts: i64, role: &str, text: &str| json!({"type": "message", "role": role, "text": text, "ts": ts});
-        h.load("s", &[row(1, "user", "q1"), row(2, "assistant", "a1"), row(3, "user", "q2"), row(4, "assistant", "a2")]);
+        // The row of q2 shows its literal text. The model got another one.
+        let mut q2 = row(3, "user", "the long output");
+        q2["literal"] = "q2".into();
+        h.load("s", &[row(1, "user", "q1"), row(2, "assistant", "a1"), q2, row(4, "assistant", "a2")]);
         let ids: Vec<String> = h.talks.borrow()["s"].messages.iter().filter(|m| matches!(m, Message::User { .. })).map(|m| m.id().to_owned()).collect();
         h.edit.text = "draft".into();
         let tx = &mut rune::Tx::default();
         h.regenerate_reply("s", &ids[0], "q1", tx);
         assert_eq!(mode_of(&rx), None);
         h.regenerate_reply("s", &ids[1], "q2", tx);
-        let sent = rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { text, .. } = c { Some(text) } else { None });
-        assert_eq!((sent.as_deref(), h.edit.text.as_str()), (Some("q2"), "draft"));
+        let sent = rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { text, literal, .. } = c { Some((text, literal)) } else { None });
+        assert_eq!((sent, h.edit.text.as_str()), (Some(("the long output".into(), Some("q2".into()))), "draft"));
         let last = h.talks.borrow()["s"].messages.iter().rev().find(|m| matches!(m, Message::User { .. })).unwrap().id().to_owned();
         assert!(h.user_glow_at(&last).is_some(), "the new prompt glows");
+    }
+
+    #[test]
+    fn a_send_that_the_backend_did_not_take_gives_the_plan_back() {
+        use session_view_next::composer::ComposerHost;
+        let (mut h, _rx) = host();
+        h.set_plan("s", "1. Do it".into());
+        h.edit.text = "wait".into();
+        h.composer_send(&mut rune::Tx::default());
+        assert_eq!(h.plan_text("s"), None);
+        h.stream_end("s", Some("connection refused".into()));
+        assert_eq!((h.plan_text("s"), h.edit.text.as_str()), (Some("1. Do it"), "wait"));
     }
 
     #[test]

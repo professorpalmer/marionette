@@ -66,6 +66,16 @@ fn on_screen(s: &Saved, displays: &[((i32, i32), (u32, u32))]) -> bool {
     })
 }
 
+/// The place `before` that the maximized window `now` returns to. When the window went to another
+/// display in the meantime, the place is on that display, so the next start opens there.
+fn on_display_of(before: Saved, now: &Saved, displays: &[((i32, i32), (u32, u32))]) -> Saved {
+    let shows = |s: &Saved, d| on_screen(s, std::slice::from_ref(d));
+    match displays.iter().find(|d| shows(now, d)) {
+        Some(d) if !shows(&before, d) => Saved { at: now.at, scale: now.scale, ..before },
+        _ => before,
+    }
+}
+
 /// The options of the new window. A maximized window fills the display that it is on, so it gets
 /// its place before it opens.
 pub fn options(saved: Option<Saved>) -> rune::WindowOptions {
@@ -110,7 +120,9 @@ pub fn save() {
     let before = LAST.get();
     let next = if p.maximized || p.full_screen {
         let kept = p.restore.map(|(at, size)| (at, size, p.scale)).map(|(at, (w, h), scale)| Saved { at, size: points((w, h), scale), scale, maximized: true });
-        kept.or(before).unwrap_or(Saved { at: p.position, size: DEFAULT, scale: p.scale, maximized: true })
+        let now = Saved { at: p.position, size: points(p.content_size, p.scale), scale: p.scale, maximized: true };
+        // Only Windows gives `restore`.
+        kept.or_else(|| before.map(|b| on_display_of(b, &now, &displays()))).unwrap_or(Saved { size: DEFAULT, ..now })
     } else if p.minimized {
         return;
     } else {
@@ -162,6 +174,16 @@ mod tests {
         let s = |maximized| Some(Saved { at: (3000, 60), size: (900.0, 600.0), scale: 2.0, maximized });
         assert_eq!(options(s(true)).position, Some((3000, 60)));
         assert_eq!(options(s(false)).position, None, "`ready` puts it back after a check of the displays");
+    }
+
+    /// Super+Shift+Right on X11 moves a maximized window to the next display.
+    #[test]
+    fn a_maximized_window_returns_on_the_display_that_it_is_on() {
+        let displays = [((0, 0), (1920u32, 1080u32)), ((1920, 0), (1920, 1080))];
+        let s = |at, size| Saved { at, size, scale: 1.0, maximized: true };
+        let before = s((100, 60), (900.0, 600.0));
+        assert_eq!(on_display_of(before, &s((0, 0), (1920.0, 1040.0)), &displays), before);
+        assert_eq!(on_display_of(before, &s((1920, 0), (1920.0, 1040.0)), &displays), s((1920, 0), (900.0, 600.0)));
     }
 
     #[test]

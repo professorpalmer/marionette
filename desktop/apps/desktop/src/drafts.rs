@@ -33,6 +33,11 @@ pub struct Drafts {
     /// What the backend holds for each encrypted chat (React `sealedSaved`). `None` until the kept
     /// drafts came: an empty composer must not delete one before that.
     sealed: Option<HashMap<String, (String, Vec<QuoteItem>)>>,
+    /// The encrypted chats whose draft went out in this run.
+    posted: std::collections::BTreeSet<String>,
+    /// The unsent draft from before an open edit, for each chat: it is stored alone when the store
+    /// does not take it with the text of the edit (a key in it, or too long).
+    held: HashMap<String, (String, Vec<QuoteItem>)>,
     /// When the one timer in flight wakes the app (`wake_in`).
     armed: Option<u64>,
 }
@@ -72,8 +77,8 @@ impl Drafts {
 
     /// The drafts of encrypted chats that changed since the backend got them, each with its new
     /// value, or null for an empty one (React `storeSealed`). A draft that waits for its pause
-    /// comes later.
-    pub fn sealed_changes(&mut self, sealed: &dyn Fn(&str) -> bool) -> Vec<(String, Value)> {
+    /// comes later. `open`: the quote items of the open chat, when an open edit put some aside.
+    pub fn sealed_changes(&mut self, sealed: &dyn Fn(&str) -> bool, open: Option<&[QuoteItem]>) -> Vec<(String, Value)> {
         let Some(held) = &mut self.sealed else { return Vec::new() };
         let mut out = Vec::new();
         let waits = self.waiting.is_some().then_some(self.active.as_deref()).flatten();
@@ -82,10 +87,14 @@ impl Drafts {
             if Some(id.as_str()) == waits || !sealed(id) {
                 continue;
             }
-            let text = self.mem.get(id).map_or("", String::as_str);
-            let quotes = self.quotes.get(id).map_or(&[][..], Vec::as_slice);
-            let size = quotes.iter().fold(text.len(), |n, q| n + q.quote.len() + q.reply.len());
-            let keep = (!text.trim().is_empty() || !quotes.is_empty()) && size <= MAX_STORED_CHARS;
+            let mut text = self.mem.get(id).map_or("", String::as_str);
+            let mut quotes = open.filter(|_| self.active.as_ref() == Some(id)).unwrap_or_else(|| self.quotes.get(id).map_or(&[][..], Vec::as_slice));
+            if size(text, quotes) > MAX_STORED_CHARS
+                && let Some((t, q)) = self.held.get(id)
+            {
+                (text, quotes) = (t.as_str(), q.as_slice());
+            }
+            let keep = (!text.trim().is_empty() || !quotes.is_empty()) && size(text, quotes) <= MAX_STORED_CHARS;
             let same = match held.get(id) {
                 Some((t, q)) => keep && t == text && q == quotes,
                 None => !keep,
@@ -93,6 +102,7 @@ impl Drafts {
             if same {
                 continue;
             }
+            self.posted.insert(id.clone());
             if keep {
                 held.insert(id.clone(), (text.to_owned(), quotes.to_vec()));
                 let quotes: Vec<Value> = quotes.iter().map(|q| json!({"quote": q.quote, "reply": q.reply})).collect();
@@ -103,6 +113,35 @@ impl Drafts {
             }
         }
         out
+    }
+
+    /// The app quits, and a post that waits can end with it: `sealed_changes` gives each draft of
+    /// this run again.
+    pub fn post_sealed_again(&mut self) {
+        let Some(sealed) = &mut self.sealed else { return };
+        // No draft is equal to an empty entry, so each one counts as a change.
+        sealed.extend(self.posted.iter().map(|id| (id.clone(), Default::default())));
+    }
+
+    /// Keeps the unsent draft that an open edit of chat `id` put aside.
+    pub fn hold(&mut self, id: &str, text: &str, quotes: &[QuoteItem]) {
+        self.held.insert(id.to_owned(), (text.to_owned(), quotes.to_vec()));
+    }
+
+    /// [`store`], with the draft from before an open edit when the whole draft cannot go there.
+    fn put(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, id: &str, text: &str, quotes: &[QuoteItem]) -> bool {
+        if storable(text, quotes) {
+            self.held.remove(id);
+        } else if let Some((text, quotes)) = self.held.get(id) {
+            return store(storage, id, text, quotes, plain(id));
+        }
+        store(storage, id, text, quotes, plain(id))
+    }
+
+    /// Chat `id` is in the session list now: the draft that it got before goes to the file.
+    pub fn listed(&mut self, storage: &mut Storage, id: &str) -> bool {
+        let (text, quotes) = (self.peek(storage, id).unwrap_or_default(), self.quotes(storage, id));
+        self.put(storage, &|_| true, id, &text, &quotes)
     }
 
     /// The draft of `id`: the memory copy, else the stored one.
@@ -124,7 +163,7 @@ impl Drafts {
                 self.waiting = None;
                 self.mem.insert(prev.clone(), text.to_owned());
                 let quotes = self.quotes(storage, &prev);
-                changed = store(storage, &prev, text, &quotes, plain(&prev));
+                changed = self.put(storage, plain, &prev, text, &quotes);
                 active.map(|id| self.peek(storage, id).unwrap_or_default())
             }
             None => active.and_then(|id| if text.is_empty() { self.peek(storage, id) } else { None }),
@@ -138,6 +177,8 @@ impl Drafts {
     pub fn tick(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, text: &str, now_ms: u64) -> bool {
         let Some(id) = self.active.clone() else { return false };
         if self.mem.get(&id).map(String::as_str) != Some(text) {
+            // `hold` comes again while the edit is open.
+            self.held.remove(&id);
             self.mem.insert(id.clone(), text.to_owned());
             self.waiting = Some((text.to_owned(), now_ms));
             return false;
@@ -146,7 +187,7 @@ impl Drafts {
             Some((t, at)) if t == text && now_ms.saturating_sub(*at) >= STORE_DELAY_MS => {
                 self.waiting = None;
                 let quotes = self.quotes(storage, &id);
-                store(storage, &id, text, &quotes, plain(&id))
+                self.put(storage, plain, &id, text, &quotes)
             }
             _ => false,
         }
@@ -174,7 +215,7 @@ impl Drafts {
         let text = crate::sends::joined(text, &self.peek(storage, id).unwrap_or_default());
         self.mem.insert(id.to_owned(), text.clone());
         let quotes = self.quotes(storage, id);
-        store(storage, id, &text, &quotes, plain(id))
+        self.put(storage, plain, id, &text, &quotes)
     }
 
     /// `text` goes after the draft of chat `id`, which is not open. True when `storage` changed.
@@ -185,7 +226,7 @@ impl Drafts {
         };
         self.mem.insert(id.to_owned(), next.clone());
         let quotes = self.quotes(storage, id);
-        store(storage, id, &next, &quotes, plain(id))
+        self.put(storage, plain, id, &next, &quotes)
     }
 
     /// The backend took an input of chat `id`, which is not open: its text goes when the draft is
@@ -206,6 +247,8 @@ impl Drafts {
     /// A deleted chat has no draft (React `dropComposerDraft`). True when `storage` changed.
     pub fn drop_chat(&mut self, storage: &mut Storage, id: &str) -> bool {
         self.mem.remove(id);
+        self.held.remove(id);
+        self.posted.remove(id);
         self.quotes.insert(id.to_owned(), Vec::new());
         // The backend deletes the kept draft with the chat.
         if let Some(held) = &mut self.sealed {
@@ -231,7 +274,7 @@ impl Drafts {
         let key = quote_key(id).to_owned();
         self.quotes.insert(key.clone(), quotes.clone());
         let text = self.peek(storage, &key).unwrap_or_default();
-        store(storage, &key, &text, &quotes, plain(&key))
+        self.put(storage, plain, &key, &text, &quotes)
     }
 
     /// The user types in the reply of quote `index` of chat `id`. It goes to the file with the
@@ -266,7 +309,7 @@ impl Drafts {
         match (self.waiting.take(), self.active.clone()) {
             (Some((text, _)), Some(id)) => {
                 let quotes = self.quotes(storage, &id);
-                store(storage, &id, &text, &quotes, plain(&id))
+                self.put(storage, plain, &id, &text, &quotes)
             }
             _ => false,
         }
@@ -276,8 +319,18 @@ impl Drafts {
     /// composer). True when `storage` changed.
     pub fn flush_with(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, text: &str, quotes: &[QuoteItem]) -> bool {
         self.waiting = None;
-        self.active.as_deref().is_some_and(|id| store(storage, id, text, quotes, plain(id)))
+        self.active.clone().is_some_and(|id| self.put(storage, plain, &id, text, quotes))
     }
+}
+
+/// The bytes of a draft.
+fn size(text: &str, quotes: &[QuoteItem]) -> usize {
+    quotes.iter().fold(text.len(), |n, q| n + q.quote.len() + q.reply.len())
+}
+
+/// Can the plain file take this draft? Not a long one, and not one with a key in it.
+fn storable(text: &str, quotes: &[QuoteItem]) -> bool {
+    size(text, quotes) <= MAX_STORED_CHARS && !has_secret_shape(text) && !quotes.iter().any(|q| has_secret_shape(&q.quote) || has_secret_shape(&q.reply))
 }
 
 fn read(storage: &Storage) -> Map<String, Value> {
@@ -296,9 +349,7 @@ fn quote_key(id: &str) -> &str {
 fn store(storage: &mut Storage, id: &str, text: &str, quotes: &[QuoteItem], plain: bool) -> bool {
     let mut drafts = read(storage);
     let held = drafts.get(id).cloned();
-    let size = quotes.iter().fold(text.len(), |n, q| n + q.quote.len() + q.reply.len());
-    let secret = has_secret_shape(text) || quotes.iter().any(|q| has_secret_shape(&q.quote) || has_secret_shape(&q.reply));
-    let keep = plain && (!text.trim().is_empty() || !quotes.is_empty()) && size <= MAX_STORED_CHARS && !secret;
+    let keep = plain && (!text.trim().is_empty() || !quotes.is_empty()) && storable(text, quotes);
     if !keep && held.is_none() {
         return false;
     }
@@ -541,19 +592,23 @@ mod tests {
         let (mut d, mut st) = (Drafts::default(), Storage::default());
         let (plain, sealed) = (|_: &str| false, |id: &str| id != "p");
         d.follow(&mut st, &plain, Some("s"), "");
-        assert_eq!(d.sealed_changes(&sealed), vec![], "nothing goes before the kept drafts came");
+        assert_eq!(d.sealed_changes(&sealed, None), vec![], "nothing goes before the kept drafts came");
         let kept = json!({"s": {"text": "kept words", "quotes": [{"quote": "q", "reply": "r"}]}, "t": {"text": "old"}});
         assert_eq!(d.take_sealed(kept.as_object().unwrap(), ""), Some("kept words".into()));
         assert_eq!(d.quotes(&st, "s").len(), 1);
-        assert_eq!(d.sealed_changes(&sealed), vec![]);
+        assert_eq!(d.sealed_changes(&sealed, None), vec![]);
         d.tick(&mut st, &plain, "new words", 1000);
-        assert_eq!(d.sealed_changes(&sealed), vec![], "the draft waits for its pause");
+        assert_eq!(d.sealed_changes(&sealed, None), vec![], "the draft waits for its pause");
         d.tick(&mut st, &plain, "new words", 1300);
-        assert_eq!(d.sealed_changes(&sealed), vec![("s".into(), json!({"text": "new words", "quotes": [{"quote": "q", "reply": "r"}]}))]);
-        assert_eq!(d.sealed_changes(&sealed), vec![]);
+        assert_eq!(d.sealed_changes(&sealed, None), vec![("s".into(), json!({"text": "new words", "quotes": [{"quote": "q", "reply": "r"}]}))]);
+        assert_eq!(d.sealed_changes(&sealed, None), vec![]);
         assert_eq!(d.follow(&mut st, &plain, Some("t"), "new words").0, Some("old".into()));
         d.follow(&mut st, &plain, Some("p"), "");
-        assert_eq!(d.sealed_changes(&sealed), vec![("t".into(), Value::Null)]);
+        assert_eq!(d.sealed_changes(&sealed, None), vec![("t".into(), Value::Null)]);
+        // At a quit, each draft that went out in this run goes again.
+        d.post_sealed_again();
+        let again: Vec<String> = d.sealed_changes(&sealed, None).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(again, ["s", "t"]);
         assert!(st.get(STORE_KEY).is_none(), "no plain copy");
     }
 
@@ -564,7 +619,7 @@ mod tests {
         assert_eq!(d.take_sealed(json!({"s": {"text": "old"}}).as_object().unwrap(), "typed first"), None);
         d.tick(&mut st, &|_| false, "typed first", 0);
         d.tick(&mut st, &|_| false, "typed first", 400);
-        assert_eq!(d.sealed_changes(&|_| true), vec![("s".into(), json!({"text": "typed first", "quotes": []}))]);
+        assert_eq!(d.sealed_changes(&|_| true, None), vec![("s".into(), json!({"text": "typed first", "quotes": []}))]);
     }
 
     #[test]

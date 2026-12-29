@@ -178,6 +178,13 @@ impl MdStore {
     /// again, as the new server may have them.
     pub fn set_fetch(&self, files: FileFetch, web: WebFetch) {
         self.send(FetcherEvent::Fetch(Fetches { files, web }));
+        self.retry_failed();
+    }
+
+    /// Pictures that failed are asked for again.
+    pub fn retry_failed(&self) {
+        // A failure that the view did not take yet counts too.
+        let _ = self.land_no_trim();
         self.slots.borrow_mut().retain(|_, slot| !matches!(slot, Slot::Failed(_)));
         self.changed();
     }

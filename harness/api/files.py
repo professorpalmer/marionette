@@ -912,9 +912,13 @@ def get_image(req_path: str, upload_dir: str, *, session=None) -> tuple[int, byt
         # commonpath raises on e.g. mixed drives on Windows -- treat as unsafe.
         is_under_upload_dir = False
     if not is_under_upload_dir:
-        return 403, {
-            "error": "Access denied: path outside upload directory"
-        }, "application/json"
+        # A screenshot that the desktop gave this session, as ``view_image`` accepts it.
+        from ..desktop_browser import can_view_screenshot
+        if session is None or not can_view_screenshot(
+                getattr(session, "harness_session_id", ""), req_path):
+            return 403, {
+                "error": "Access denied: path outside upload directory"
+            }, "application/json"
     ext = os.path.splitext(file_real)[1].lower()
     image_ctypes = {
         ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",

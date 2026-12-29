@@ -130,6 +130,8 @@ pub struct Host {
     pub edit: TextEdit,
     /// The composer draft of each chat, and the stored copies (React `composerDraftCache`).
     pub drafts: crate::drafts::Drafts,
+    /// Chats with a draft that no session list had yet (`store_unlisted`).
+    pub unlisted: Vec<String>,
     pub files: Vec<Attachment>,
     /// The images on the Marionette composer, uploaded (`attachedImages`).
     pub pasted: Vec<mn_composer::attach::Pasted>,
@@ -336,6 +338,7 @@ impl Host {
             pasted: Vec::new(),
             pasted_for: None,
             pasted_kept: HashMap::new(),
+            unlisted: Vec::new(),
             sent: HashMap::new(),
             retry_keys: crate::sends::RetryKeys::default(),
             opened_from: None,
@@ -454,7 +457,7 @@ impl Host {
     pub fn sync_drafts(&mut self) -> bool {
         self.keep_open_reply();
         #[cfg(feature = "composer")]
-        self.sync_sealed_drafts();
+        self.take_sealed_drafts();
         self.quote_session_changed();
         self.swap_attachments();
         let sessions = &self.shell.sessions;
@@ -470,6 +473,9 @@ impl Host {
         let now = self.now_ms.max(0) as u64;
         let text = self.draft_text();
         stored |= self.drafts.tick(&mut self.storage, &plain, &text, now);
+        stored |= self.store_unlisted();
+        self.hold_pre_edit();
+        self.send_sealed_drafts();
         // An idle window draws no frame: a timer wakes it when the draft is due.
         if let (Some(ms), Some(waker)) = (self.drafts.wake_in(now), self.waker.clone()) {
             let _ = std::thread::Builder::new().name("marionette-draft".into()).spawn(move || {
@@ -484,19 +490,37 @@ impl Host {
         switched
     }
 
+    /// A chat that the user left before the session list had it got its draft in memory only, as
+    /// nothing said whether it is encrypted. Its row says that now. True when the storage changed.
+    fn store_unlisted(&mut self) -> bool {
+        let mut stored = false;
+        for id in std::mem::take(&mut self.unlisted) {
+            match self.listed_row(&id) {
+                None => self.unlisted.push(id),
+                Some(row) if row.raw["sealed"] == true => {}
+                Some(_) => stored |= self.drafts.listed(&mut self.storage, &id),
+            }
+        }
+        stored
+    }
+
     /// The draft of an encrypted chat goes to the backend, and comes back at the start
     /// (React `useSealedDrafts`).
     #[cfg(feature = "composer")]
-    fn sync_sealed_drafts(&mut self) {
-        if !self.drafts.has_sealed() {
-            let Some(kept) = self.shell.get(mn_composer::SEALED_DRAFTS).filter(|v| v["locked"] != true) else { return };
-            let kept = kept["drafts"].as_object().cloned().unwrap_or_default();
-            if let Some(text) = self.drafts.take_sealed(&kept, &self.edit.text) {
-                let focused = self.edit.focused;
-                self.edit = TextEdit::new(&text);
-                self.edit.focused = focused;
-            }
+    fn take_sealed_drafts(&mut self) {
+        if self.drafts.has_sealed() {
+            return;
         }
+        let Some(kept) = self.shell.get(mn_composer::SEALED_DRAFTS).filter(|v| v["locked"] != true) else { return };
+        let kept = kept["drafts"].as_object().cloned().unwrap_or_default();
+        if let Some(text) = self.drafts.take_sealed(&kept, &self.edit.text) {
+            let focused = self.edit.focused;
+            self.edit = TextEdit::new(&text);
+            self.edit.focused = focused;
+        }
+    }
+
+    fn send_sealed_drafts(&mut self) {
         for body in self.sealed_posts() {
             let _ = self.cmds.send(Cmd::PostOnly { path: SEALED_DRAFT.into(), body });
         }
@@ -504,9 +528,10 @@ impl Host {
 
     /// The posts to [`SEALED_DRAFT`] for the drafts of encrypted chats that changed.
     pub fn sealed_posts(&mut self) -> Vec<Value> {
+        let open = self.draft_quotes();
         let sessions = &self.shell.sessions;
         let sealed = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) == Some(true));
-        let changes = self.drafts.sealed_changes(&sealed);
+        let changes = self.drafts.sealed_changes(&sealed, open.as_deref());
         changes.into_iter().map(|(id, draft)| serde_json::json!({"session": id, "draft": draft})).collect()
     }
 
@@ -536,6 +561,7 @@ impl Host {
     /// Writes the draft that waits for its pause (the window closes).
     pub fn flush_drafts(&mut self) {
         self.keep_open_reply();
+        self.hold_pre_edit();
         let sessions = &self.shell.sessions;
         let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
         let text = self.draft_text();
@@ -543,6 +569,7 @@ impl Host {
             Some(quotes) => self.drafts.flush_with(&mut self.storage, &plain, &text, &quotes),
             None => self.drafts.flush(&mut self.storage, &plain),
         };
+        self.send_sealed_drafts();
         if stored {
             self.shell.board.dirty = true;
             self.save_storage();
@@ -648,6 +675,9 @@ impl Host {
         }
         let sessions = &self.shell.sessions;
         let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
+        if !sessions.iter().any(|r| r.id == id) {
+            self.unlisted.push(id.to_owned());
+        }
         if self.drafts.append(&mut self.storage, &plain, id, &new.typed) {
             self.shell.board.dirty = true;
             self.save_storage();
@@ -687,7 +717,10 @@ impl Host {
         self.load(id, &[]);
         self.shell.active = Some(id.to_owned());
         self.opened_from = None;
+        // The line about a file that the new chat did not take stays with it.
+        let line = self.upload_error.take();
         self.sync_drafts();
+        self.upload_error = line;
         self.edit_session_changed(Some(id));
         self.panel_fetched.clear();
         self.send_when_open = new.send;
@@ -711,11 +744,18 @@ impl Host {
         if self.shell.sessions.iter().any(|r| r.id == id) {
             return;
         }
-        let row = self.shell.get.iter().filter(|(k, _)| k.starts_with("/api/sessions")).find_map(|(_, v)| {
-            let rows = v.as_array().or_else(|| v["sessions"].as_array()).or_else(|| v["items"].as_array())?;
-            rows.iter().find(|r| r["id"] == id).and_then(marionette_ui::shell::SessionInfo::from_api)
-        });
+        let row = self.listed_row(id);
         self.shell.sessions.extend(row);
+    }
+
+    /// The row of session `id` in the list of the app, a folder list or the session bank.
+    fn listed_row(&self, id: &str) -> Option<marionette_ui::SessionInfo> {
+        self.shell.sessions.iter().find(|r| r.id == id).cloned().or_else(|| {
+            self.shell.get.iter().filter(|(k, _)| k.starts_with("/api/sessions")).find_map(|(_, v)| {
+                let rows = v.as_array().or_else(|| v["sessions"].as_array()).or_else(|| v["items"].as_array())?;
+                rows.iter().find(|r| r["id"] == id).and_then(marionette_ui::SessionInfo::from_api)
+            })
+        })
     }
 
     /// Stores display rows of `id` as its transcript. An open turn keeps its live transcript:
@@ -1840,7 +1880,8 @@ impl ComposerHost for Host {
         let files = self.pasted.clone();
         let images = self.take_images();
         let key = self.retry_key(&id, &sub, &images);
-        self.sent.insert(id.clone(), crate::sends::SentDraft { text: draft, quotes: sub.quotes.clone(), typed: sub.typed.clone(), files, retry_key: key.clone() });
+        let plan = self.plan_text(&id).map(str::to_owned);
+        self.sent.insert(id.clone(), crate::sends::SentDraft { text: draft, quotes: sub.quotes.clone(), typed: sub.typed.clone(), files, retry_key: key.clone(), plan });
         let mid = self.start_turn_images(&id, self.turn_mode(), &sub.text, sub.original(), images, key);
         land(self, &id, &mid, "prompt", tx);
     }
@@ -3266,6 +3307,40 @@ mod chat_file_tests {
         crate::on_created(&mut h, &json!({"id": "new", "title": "New session"}));
         h.open("new");
         assert_eq!(h.edit.text, "xyz");
+    }
+
+    /// The rail `+` on an empty folder: the session comes before any list has its row.
+    #[test]
+    fn the_text_of_a_left_new_chat_goes_to_the_file_when_the_list_has_it() {
+        let (mut h, _rx) = host();
+        h.parked = None;
+        h.shell.sessions = ["files-a", "b"].iter().filter_map(|id| marionette_ui::SessionInfo::from_api(&json!({"id": id, "title": id}))).collect();
+        h.sync_drafts();
+        for (id, sealed) in [("plain", false), ("secret", true)] {
+            h.open("files-a");
+            h.act(Action::NewSession);
+            h.edit = TextEdit::new(id);
+            h.open("b");
+            h.end_left_new_chat(Some(id));
+            h.sync_drafts();
+            assert!(!h.storage.get(crate::drafts::STORE_KEY).is_some_and(|s| s.contains(id)));
+            h.shell.store_get("/api/sessions?repo=/n".into(), Ok(json!([{"id": id, "sealed": sealed}])));
+            h.sync_drafts();
+            assert_eq!(h.storage.get(crate::drafts::STORE_KEY).is_some_and(|s| s.contains(id)), !sealed, "{id}");
+            h.shell.creating = None;
+        }
+    }
+
+    #[test]
+    fn the_line_about_a_refused_file_stays_when_the_new_chat_comes() {
+        let (mut h, _rx) = host();
+        h.parked = None;
+        h.sync_drafts();
+        h.act(Action::NewSession);
+        h.sync_drafts();
+        h.flash_upload_error("Add the file again".into());
+        crate::on_created(&mut h, &json!({"id": "new", "title": "New session"}));
+        assert!(h.upload_error.is_some());
     }
 
     /// `view_image` reads workspace files, and `/api/image` gives only uploads.

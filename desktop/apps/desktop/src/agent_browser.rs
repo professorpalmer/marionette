@@ -999,9 +999,13 @@ const LOCATE_JS: &str = r#"function(typing) {
   element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = element.getBoundingClientRect();
   const x = Math.floor(rect.left + rect.width / 2), y = Math.floor(rect.top + rect.height / 2);
-  let hit = element.getRootNode().elementFromPoint(x, y);
+  const top = element.getRootNode().elementFromPoint(x, y);
+  let hit = top;
   while (hit && hit !== element) hit = hit.assignedSlot || hit.parentNode || hit.host;
-  if (!rect.width || !rect.height || !hit) throw new Error("Element is hidden or covered.");
+  // A closed shadow root hides `assignedSlot`, and a slotted text gives its host: look from the slots too.
+  const slotted = (n) => n.nodeType === 3 ? n.parentNode === top : n.contains(top);
+  const covers = hit || (top && [...element.querySelectorAll("slot")].some((s) => s.assignedNodes({ flatten: true }).some(slotted)));
+  if (!rect.width || !rect.height || !covers) throw new Error("Element is hidden or covered.");
   return { x, y };
 }"#;
 /// `focusTextField` of `browser-controller.cjs`.

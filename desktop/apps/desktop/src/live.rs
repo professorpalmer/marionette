@@ -285,6 +285,7 @@ impl Host {
 
     /// `executeSend("", false, false, true)`: a turn with no prompt row.
     fn start_resume(&mut self, id: &str) {
+        self.plan_turn(id, TurnMode::Chat);
         self.begin_bare_turn(id);
         if let Some(turn) = self.turns.get(id) {
             self.notify.turn_began(turn.reply());
@@ -330,6 +331,13 @@ impl Host {
         // A watch that starts again replaces its own turn.
         self.drop_turn(id);
         self.load(id, rows);
+        #[cfg(feature = "timeline")]
+        {
+            let prompt = rows.iter().rposition(|r| r["type"] == "message" && r["role"] == "user" && r["steer"] != true).unwrap_or(0);
+            if rows[prompt..].iter().any(|r| r["type"] == "card" && r["kind"] == "todo") {
+                self.plan_is_new(id);
+            }
+        }
         self.begin_bare_turn(id);
         self.stream_heard(id);
     }
@@ -637,6 +645,9 @@ mod tests {
         assert!(!h.resume_follows("a"));
         h.pilot_resume("a");
         assert!(h.live.resume_at.is_empty() || !h.live.resume.contains("a"));
+        h.set_plan("a", "old plan".into());
+        h.start_resume("a");
+        assert_eq!(h.plan_text("a"), None, "a new turn takes the button of an old plan away");
     }
 
     /// The result of a worker comes after the end of the turn and before its stream closes: the

@@ -546,7 +546,9 @@ fn read_marked(mut out: impl Read + Send + 'static, mark: &str, limit: Duration)
     });
     let end = Instant::now() + limit;
     let (mut got, mut text) = (Vec::new(), String::new());
-    while text.matches(mark).count() < 2
+    // With no time left, `recv_timeout` still gives a part that waits: output with no end stops here.
+    while Instant::now() < end
+        && text.matches(mark).count() < 2
         && let Ok(part) = rx.recv_timeout(end.saturating_duration_since(Instant::now()))
     {
         got.extend(part);
@@ -957,5 +959,19 @@ mod tests {
         assert!(took < Duration::from_secs(10), "{took:?}");
         assert_eq!(text.matches("MARK").count(), 2);
         assert!(text.contains("BAD=\u{fffd}\n") && text.len() > 200_000);
+    }
+
+    #[test]
+    fn shell_output_with_no_end_stops_at_the_limit() {
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_marked(Endless, "MARK", Duration::from_millis(10)).len()));
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok());
     }
 }

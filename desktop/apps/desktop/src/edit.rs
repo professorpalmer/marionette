@@ -78,10 +78,7 @@ impl Host {
             .iter()
             .enumerate()
             .filter(|(_, r)| r["type"] == "message" && r["role"] == "user" && r["steer"] != true)
-            .map(|(i, r)| {
-                let persisted = [&r["id"], &r["input_id"]].into_iter().find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
-                (i, persisted)
-            })
+            .map(|(i, r)| (i, [&r["id"], &r["input_id"]].into_iter().find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))))
             .collect();
         self.edits.users.insert(id.to_owned(), rows);
         for (i, r) in display.iter().enumerate().filter(|(_, r)| r["type"] == "message" && r["role"] == "user") {
@@ -172,10 +169,18 @@ impl Host {
         Some(quotes)
     }
 
+    /// The draft that an open edit put aside, for a store that does not take the text of the edit.
+    pub(crate) fn hold_pre_edit(&mut self) {
+        if let (Some(id), Some(held)) = (&self.shell.active, &self.edits.pre_edit) {
+            self.drafts.hold(id, &held.text, &held.quotes);
+        }
+    }
+
     /// The chat goes off the screen: the draft that an open edit put aside is in the composer
     /// again, so it stays with the chat.
     pub(crate) fn keep_pre_edit(&mut self) {
         let Some(quotes) = self.draft_quotes() else { return };
+        self.hold_pre_edit();
         self.set_open_quote(None);
         self.save_quotes(quotes);
         let text = self.draft_text();
@@ -554,6 +559,41 @@ mod tests {
         h.open("a");
         assert_eq!(h.edit.text, "unsent\n\nq2");
         assert_eq!(h.composer_quotes().len(), 1);
+    }
+
+    /// The file takes no key, and the text of the edit has one.
+    #[test]
+    fn an_edit_of_a_prompt_with_a_key_keeps_the_stored_draft() {
+        let mut h = host();
+        h.edit = TextEdit::new("unsent");
+        press(&mut h, "a", "q2");
+        rewound(&mut h, "use sk-ant-api03-AAAA1111BBBB2222");
+        h.sync_drafts();
+        let stored = |h: &Host| h.storage.get(crate::drafts::STORE_KEY).cloned().unwrap_or_default();
+        h.flush_drafts();
+        assert!(stored(&h).contains("\"unsent\"") && !stored(&h).contains("sk-ant"), "{}", stored(&h));
+        h.open("b");
+        assert!(stored(&h).contains("\"unsent\"") && !stored(&h).contains("sk-ant"), "{}", stored(&h));
+    }
+
+    /// The backend keeps the draft of an encrypted chat. A close sends it, with the quotes that an
+    /// open edit put aside.
+    #[test]
+    fn a_close_sends_the_draft_of_an_encrypted_chat() {
+        let mut h = host();
+        h.shell.sessions[0].raw["sealed"] = true.into();
+        h.shell.store_get(mn_composer::SEALED_DRAFTS.into(), Ok(json!({"drafts": {}})));
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        h.edit = TextEdit::new("unsent");
+        h.add_quote("mine", "");
+        press(&mut h, "a", "q2");
+        rewound(&mut h, "q2");
+        h.sync_drafts();
+        h.flush_drafts();
+        let last = rx.try_iter().filter_map(|c| if let crate::net::Cmd::PostOnly { path, body } = c { (path == crate::host::SEALED_DRAFT).then_some(body) } else { None }).last();
+        assert_eq!(last, Some(json!({"session": "a", "draft": {"text": "unsent\n\nq2", "quotes": [{"quote": "mine", "reply": ""}]}})));
+        assert!(!h.storage.contains_key(crate::drafts::STORE_KEY));
     }
 
     /// The open turn ends at the press, and comes back when the backend did not stop it.

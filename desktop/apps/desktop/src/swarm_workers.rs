@@ -107,14 +107,15 @@ pub fn read(shell: &Shell, key: &str) -> Option<SwarmWorkers> {
 }
 
 /// The swarms whose row said that they run and whose job has not ended. The row of a swarm in a
-/// closed group is not drawn again, so the row alone does not tell the end.
+/// closed group is not drawn again, so the row alone does not tell the end. A `local-` id can be a
+/// local row, or an alias of the job that took its place. An id with no row holds nothing.
 fn running_keys(shell: &Shell, wants: &HashMap<String, bool>) -> Vec<String> {
     let mut keys: Vec<String> = wants.iter().filter(|(_, runs)| **runs).map(|(k, _)| k.clone()).collect();
     if !keys.is_empty()
         && let Some(view) = View::read(shell)
         && let Lists::Ready { jobs, .. } = data::lists(shell, &view)
     {
-        keys.retain(|k| job(&jobs, k).is_none_or(|j| !finished(&j.status)));
+        keys.retain(|k| jobs.iter().any(|j| (j.id == *k || j.aliases.contains(k)) && !finished(&j.status)));
     }
     keys
 }
@@ -298,8 +299,11 @@ mod tests {
             "ownership": {"session_id": "s1"}}], "page": {"outcome": "complete", "revision": 1, "next_cursor": null}});
         h.shell.store_get(view.local_active_path(), Ok(row("running")));
         assert_eq!(mn_jobs::live(&h), 1);
+        let wants = HashMap::from([("local-1f17606a".to_owned(), true)]);
+        assert_eq!(running_keys(&h.shell, &wants).len(), 1);
         h.shell.store_get(view.local_active_path(), Ok(row("completed")));
         assert_eq!(mn_jobs::live(&h), 0);
+        assert!(running_keys(&h.shell, &wants).is_empty());
     }
 
     /// The row of a swarm in a closed group never says that the swarm ended.

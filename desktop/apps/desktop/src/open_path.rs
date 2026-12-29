@@ -11,7 +11,7 @@ use crate::net::Ev;
 
 /// `UNSAFE`: a path with one of these extensions, at the end or as a folder in the path.
 const UNSAFE: &[&str] = &[
-    "app", "exe", "com", "command", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "py", "pyw", "js", "mjs", "cjs", "vbs", "vbe", "wsf", "wsh", "scr", "msi", "lnk", "url", "webloc",
+    "app", "exe", "com", "command", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "py", "pyw", "pyc", "pyo", "js", "mjs", "cjs", "vbs", "vbe", "wsf", "wsh", "scr", "msi", "lnk", "url", "webloc",
     "desktop", "jar", "workflow", "scpt", "applescript", "jse", "hta", "cpl", "pif", "reg", "scf", "gadget", "application", "pl", "rb", "php",
     "pyz", "pyzw", "terminal", "msc", "settingcontent-ms", "fileloc", "inetloc",
 ];
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_script_or_an_app_only_shows_in_the_file_manager() {
-        for p in ["/a/run.sh", "/a/Tool.APP", "/a/Tool.app/Contents/x.txt", "/a/x.tar.py", "/a/x.pyz", "/a/x.settingcontent-ms"] {
+        for p in ["/a/run.sh", "/a/Tool.APP", "/a/Tool.app/Contents/x.txt", "/a/x.tar.py", "/a/x.pyz", "/a/x.pyc", "/a/x.settingcontent-ms"] {
             assert!(is_unsafe(Path::new(p)), "{p}");
         }
         for p in ["/a/report.pdf", "/a/shell", "/a/app/x.txt", "/a/x.sh.txt"] {

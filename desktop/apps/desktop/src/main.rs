@@ -720,6 +720,8 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "timeline")]
     {
         changed |= s.sync_plan();
+        // A picture that came or decoded.
+        changed |= s.view.media.poll();
         // The time on the wait line of a live turn.
         if s.shell.active.as_deref().is_some_and(|id| s.busy(id)) {
             tx.wake_after(std::time::Duration::from_secs(1));
@@ -894,6 +896,9 @@ fn handle(s: &mut Host, ev: Ev) {
                 s.switch_failed(&id, &e);
             } else if s.shell.active.as_deref() == Some(id.as_str()) {
                 s.fetch_wants();
+                // The backend refused the pictures of this project that were asked for before the switch.
+                #[cfg(feature = "timeline")]
+                s.view.media.markdown.retry_failed();
                 // The list of the app is the list of the folder of the open session.
                 let _ = s.cmds.send(net::Cmd::Sessions);
             }
@@ -940,6 +945,8 @@ fn handle(s: &mut Host, ev: Ev) {
             let peeked = s.peeks.iter().any(|w| matches!(w, host::PeekWait::Image { path: p, .. } if *p == path));
             if res.is_err() || peeked || !path.starts_with("/api/image?") {
                 s.shell.store_bytes(path, res);
+            } else {
+                s.shell.get_errors.remove(&path);
             }
         }
         Ev::Uploaded(tag, res) => s.on_uploaded(tag, res),
@@ -1093,6 +1100,13 @@ fn window_closed(s: &mut Host) {
     computer::close();
 }
 
+/// The window closes, also by Cmd+W, which gives no window event. On macOS the app and its backend
+/// go on without a window, and a press on the Dock icon shows it again (Electron
+/// `window-all-closed`, `activate`). On Windows and Linux the app quits (`on_quit`).
+fn on_close(s: &mut Host, _tx: &mut Tx) {
+    window_closed(s);
+}
+
 /// The app quits.
 fn on_quit(s: &mut Host, _tx: &mut Tx) {
     window_closed(s);
@@ -1105,15 +1119,22 @@ fn on_quit(s: &mut Host, _tx: &mut Tx) {
 /// (`HARNESS_PARENT_PID`).
 fn on_quit_cleanup(s: &mut Host, cleanup: rune::QuitCleanup, _tx: &mut Tx) {
     let owned = s.owned.take();
-    // The worker thread does not end its posts at a quit: the last drafts go here.
+    // The worker thread does not end its posts at a quit: the drafts of this run go again.
+    s.drafts.post_sealed_again();
     let (drafts, backend) = (s.sealed_posts(), s.backend.clone());
     std::thread::spawn(move || {
-        if let Some(b) = backend {
-            for body in &drafts {
-                if let Err(e) = b.post(host::SEALED_DRAFT, body) {
-                    eprintln!("marionette: {e}");
+        if let Some(b) = backend.filter(|_| !drafts.is_empty()) {
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for body in &drafts {
+                    if let Err(e) = b.post(host::SEALED_DRAFT, body) {
+                        eprintln!("marionette: {e}");
+                    }
                 }
-            }
+                let _ = done.send(());
+            });
+            // A backend that hangs must leave time for the stop (5 s of the 8 s limit).
+            let _ = wait.recv_timeout(std::time::Duration::from_millis(1500));
         }
         if let Some(mut owned) = owned {
             owned.stop();
@@ -1127,12 +1148,6 @@ fn on_quit_cleanup(s: &mut Host, cleanup: rune::QuitCleanup, _tx: &mut Tx) {
 /// Native window events. A window focus writes the time to `shell.local` key `app.window_focus`
 /// (React `window` `focus`): the update banner checks again on it.
 fn on_window_event(s: &mut Host, ev: &rune::WindowEvent, _tx: &mut Tx) -> bool {
-    // The window closes. On macOS the app and its backend go on without a window, and a press on
-    // the Dock icon shows it again (Electron `window-all-closed`, `activate`). On Windows and
-    // Linux the app quits (`on_quit`).
-    if *ev == rune::WindowEvent::CloseRequested {
-        window_closed(s);
-    }
     if matches!(ev, rune::WindowEvent::Moved { .. } | rune::WindowEvent::Resized { .. }) {
         window_state::changed(s.clock);
     }
@@ -1849,7 +1864,7 @@ fn main() {
     };
     // React sets `-webkit-font-smoothing: antialiased` on the body (webapp/src/index.css), so
     // Chromium draws text without CoreText's smoothing dilation. `Off` draws the same.
-    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).window_options(window_state::options(saved)).maximized(saved.is_some_and(|s| s.maximized)).on_panic(on_panic).recover_panics_with(panic_view).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
+    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).window_options(window_state::options(saved)).maximized(saved.is_some_and(|s| s.maximized)).on_panic(on_panic).recover_panics_with(panic_view).on_close(on_close).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
     // macOS keeps the app and its backend when the window closes.
     #[cfg(target_os = "macos")]
     let app = app.keep_running();
@@ -1899,8 +1914,10 @@ mod tests {
         let mut h = Host::new();
         let path = host::image_path("/w/a.png");
         let reply = || Ok(marionette_client::Bytes { kind: "image/png".into(), data: vec![1, 2, 3].into() });
+        handle(&mut h, Ev::GotBytes(path.clone(), Err("HTTP 500".into())));
         handle(&mut h, Ev::GotBytes(path.clone(), reply()));
         assert!(h.shell.bytes(&path).is_none());
+        assert!(h.shell.get_error(&path).is_none(), "an old error closes the next peek");
         h.peeks.push(host::PeekWait::Image { url: "/w/a.png".into(), path: path.clone() });
         handle(&mut h, Ev::GotBytes(path.clone(), reply()));
         assert!(h.shell.bytes(&path).is_some());

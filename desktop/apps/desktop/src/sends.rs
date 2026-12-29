@@ -20,6 +20,8 @@ pub struct SentDraft {
     pub typed: String,
     pub files: Vec<Pasted>,
     pub retry_key: String,
+    /// The plan that lost its button to this send.
+    pub plan: Option<String>,
 }
 
 /// `InputRetryKeys`: the same payload sent again keeps its key, so the backend takes it one time.
@@ -88,6 +90,9 @@ impl Host {
     pub fn send_ended(&mut self, session: &str) -> bool {
         let Some(d) = self.sent.remove(session) else { return false };
         self.give_back(session, d.files);
+        if let Some(plan) = d.plan {
+            self.set_plan(session, plan);
+        }
         let here = self.shell.active.as_deref() == Some(session);
         if here {
             self.move_open_quote(|open| Some(open + d.quotes.len()));

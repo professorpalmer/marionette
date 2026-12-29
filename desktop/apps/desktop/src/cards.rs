@@ -91,6 +91,11 @@ impl Host {
         }
     }
 
+    /// The rows of the open turn of `session` hold a plan call.
+    pub fn plan_is_new(&mut self, session: &str) {
+        self.cards.plans.entry(session.to_owned()).or_default().written = true;
+    }
+
     /// A turn of `session` runs. A wake is no message of the user: the turn that started the
     /// workers goes on.
     pub fn plan_active(&self, session: &str) -> bool {
@@ -259,6 +264,20 @@ mod tests {
     fn state(h: &mut Host, todos: Value) {
         let path = h.shell.expand(SESSION_STATE);
         h.shell.store_get(path, Ok(json!({"todos": todos, "active_view_id": "a"})));
+    }
+
+    /// The backend started the turn, and its plan call came before this client watched it.
+    #[test]
+    fn the_plan_of_a_turn_that_the_app_joins_is_not_old() {
+        let mut h = host(json!({"phases": [{"name": "Work", "tasks": []}]}));
+        h.sync_plan();
+        let user = json!({"type": "message", "role": "user", "text": "go", "ts": 1});
+        let todo = json!({"type": "card", "kind": "todo", "id": "c1", "ts": 2});
+        h.attached("a", &[todo.clone(), user.clone()]);
+        assert_eq!(h.plan_data("a").map(|p| p.written), Some(false));
+        h.end_turn_now("a", false);
+        h.attached("a", &[user, todo]);
+        assert_eq!(h.plan_data("a").map(|p| p.written), Some(true));
     }
 
     #[test]
