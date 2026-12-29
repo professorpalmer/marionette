@@ -199,7 +199,7 @@ pub fn view<S: ShellHost>(s: &S) -> Option<El> {
         .child(header)
         .children(body(s))
         .child(row().key("wizard-footer").w_full().mt(rem(1.5)).justify_center().child(skip));
-    let card = parts::card("wizard-card").child(marionette_ui::scroll::scroller("wizard-scroll", inner));
+    let card = parts::card("wizard-card").child(marionette_ui::scroll::scroller::<S>("wizard-scroll", inner));
     let spec = Spec::new(modal::WIZARD, "Let's get you set up with Marionette").backdrop(None).outside_press(false);
     Some(parts::layer("wizard-layer", modal::view::<S>(&spec, card)))
 }

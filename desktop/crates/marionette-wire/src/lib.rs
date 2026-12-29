@@ -433,7 +433,9 @@ pub fn messages_page(session: &str, display: &[Value]) -> Value {
                     && (prompt.is_none() || job_ids(row).iter().all(|j| results.contains(j.as_str()))) => {}
             (Some(kind), _) => {
                 let Some(part) = display_part(kind, row, index) else { continue };
-                let r = reply.get_or_insert_with(|| (reply_id(session, index), ts, Vec::new(), Vec::new()));
+                // A local reply keeps its own id too, so two in a row stay two messages.
+                let own = row["id"].as_str().filter(|_| row["_local"] == true && kind == "message");
+                let r = reply.get_or_insert_with(|| (own.map_or_else(|| reply_id(session, index), str::to_owned), ts, Vec::new(), Vec::new()));
                 r.2.push(part);
                 r.3.push(row);
             }
@@ -942,9 +944,9 @@ impl Turn {
                 }
             }
             "action_start" if data["kind"] == PLAN_TOOL_KIND => {
-                self.plans.insert(call_id(data));
+                self.plans.insert(card_id(data).to_owned());
             }
-            "action_result" if self.plans.contains(&call_id(data)) => {}
+            "action_result" if self.plans.contains(card_id(data)) => {}
             "action_start" => {
                 self.step(now, &mut out);
                 self.close(&mut out);
@@ -1040,7 +1042,14 @@ impl Turn {
             "swarm_result" => {
                 let job = data["job_id"].as_str().unwrap_or("");
                 let id = if job.is_empty() { format!("swr-n{}", self.receipts) } else { format!("swr-{job}") };
-                self.receipt("swarm_result", &id, data, false, now, &mut out);
+                // `d.result || d` (`streamApply.ts`): a live frame has the outcome under `result`.
+                let mut d = if data["result"].is_object() { data["result"].clone() } else { data.clone() };
+                for key in ["job_id", "objective"] {
+                    if data[key].as_str().is_some_and(|v| !v.is_empty()) {
+                        d[key] = data[key].clone();
+                    }
+                }
+                self.receipt("swarm_result", &id, &d, false, now, &mut out);
                 if !job.is_empty() {
                     // `applySwarmResultToItems` drops each worker bubble when a result with a
                     // job id lands (`streamApply.ts` returns early with no job id).
@@ -1092,6 +1101,8 @@ impl Turn {
                 let failed = data["error"].is_string() || data["ok"] == false;
                 let output = tool_output(data);
                 let part = self.parts.get(card_id(data)).cloned().unwrap_or_else(|| card_id(data).to_owned());
+                // The call is done, also when it had no start: a steer does not take its card away.
+                self.preps.retain(|_, p| *p != part);
                 let mut body = json!({
                     "id": part,
                     "metadata": tool_metadata(data),

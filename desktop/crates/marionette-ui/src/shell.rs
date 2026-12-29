@@ -206,6 +206,9 @@ impl Shell {
                 self.edit_list(&path, &mut v);
                 *self.get_seq.entry(path.clone()).or_default() += 1;
                 self.get_errors.remove(&path);
+                if self.diagnostic.as_ref().is_some_and(|d| crate::diagnostic::repaired_by(d, &path, &v)) {
+                    self.clear_diagnostic(None);
+                }
                 self.get.insert(path, v);
             }
             Err(e) if e == marionette_client::PENDING => {}
@@ -547,6 +550,22 @@ mod tests {
         assert!(!s.is_posting("/api/p"));
         assert!(!s.store_post("/api/p".into(), Err("no".into())));
         assert_eq!(s.posted("/api/p"), Some(&Err("no".to_string())));
+    }
+
+    /// A good usage reply of the same chat takes the warning of a failed one away.
+    #[test]
+    fn a_good_usage_reply_clears_its_own_warning() {
+        let mut s = Shell::default();
+        let path = |id: &str| format!("/api/context/usage?session_id={id}");
+        let good = |id: &str| Ok(json!({"available": true, "session_id": id}));
+        s.store_get(path("a"), Err("io: Connection refused".into()));
+        s.store_get(path("b"), good("b"));
+        assert!(s.diagnostic.is_some());
+        s.store_get(path("a"), good("a"));
+        assert_eq!(s.diagnostic, None);
+        s.store_get("/api/x?session_id=a".into(), Err("io: Connection refused".into()));
+        s.store_get(path("a"), good("a"));
+        assert!(s.diagnostic.is_some(), "the warning of another read stays");
     }
 
     #[test]

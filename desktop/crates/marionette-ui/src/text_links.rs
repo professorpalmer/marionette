@@ -144,12 +144,21 @@ const PATH_ROW: usize = 512;
 
 /// `findTerminalPathMatches`.
 pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
-    let line = line.get(..PATH_ROW).unwrap_or(line);
+    // A long row ends before the word at the limit, so no link has only the first half of a path.
+    let line = match line.get(..=PATH_ROW) {
+        Some(head) => &head[..head.iter().rposition(|&c| !word_plus(c) && !matches!(c, '.' | '@' | ':' | '/' | '\\' | '~')).unwrap_or(0)],
+        None => line,
+    };
     let forms = path_in_text();
     let run = Run { s: line, steps: Cell::new(0) };
     let mut out: Vec<PathMatch> = Vec::new();
     let mut i = 0;
     while i < line.len() && run.steps.get() <= STEP_LIMIT {
+        // Chinese or Japanese text can stand directly before a path. It is not the start of one.
+        if line[i] >= '\u{590}' {
+            i += 1;
+            continue;
+        }
         let mut found = None;
         let hit = forms.m(&run, i, &mut |end| {
             found = Some(end);
@@ -272,8 +281,10 @@ fn star(p: Pat) -> Pat {
 fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
+/// A letter of a folder or file name. JavaScript has ASCII only: a home folder can be `/home/josé`,
+/// also with the accent as its own char.
 fn word_dash(c: char) -> bool {
-    word(c) || c == '-'
+    word(c) || c == '-' || c.is_alphanumeric() || matches!(c, '\u{300}'..='\u{36f}')
 }
 fn word_plus(c: char) -> bool {
     word_dash(c) || c == '+'
@@ -363,6 +374,17 @@ mod tests {
         assert_eq!(links("logo@2x.png"), ["logo@2x.png"]);
         assert!(links("mail john.doe+tag@example.com now").is_empty());
         assert!(links("https:// and plain words, exit 1").is_empty());
+        for path in ["/home/jos\u{e9}/project/src/a.rs", "C:\\Users\\Jose\u{301}\\proj\\a.rs"] {
+            assert_eq!(links(&format!("at {path}")), [path]);
+        }
+        assert_eq!(links("\u{5728}src/a.rs"), ["src/a.rs"], "Chinese text can touch a path");
+    }
+
+    /// The search ends in a long row. A path at that point gives no link to its first half.
+    #[test]
+    fn a_path_at_the_end_of_the_search_is_not_cut() {
+        let row = format!("{} src/config.json", "x ".repeat((PATH_ROW - 14) / 2));
+        assert!(links(&row).is_empty(), "{:?}", links(&row));
     }
 
     #[test]

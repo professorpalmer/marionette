@@ -218,6 +218,31 @@ fn a_steer_takes_the_row_of_a_cut_call_away() {
     assert_eq!(rows(&[ran, steer]), ["x1", "steer-live-s1"]);
 }
 
+/// A refused call has a result and no start. A later steer keeps its card.
+#[test]
+fn a_steer_keeps_the_card_of_a_refused_call() {
+    let (t, _) = live(&[
+        f("tool_prep", json!({"name": "run_parallel", "id": "p1"})),
+        f("action_result", json!({"id": "p1", "kind": "run_parallel", "error": "no goals"})),
+        f("steer", json!({"text": "go on", "input_id": "s1"})),
+    ]);
+    let calls = tools(&t);
+    assert_eq!((calls[0].0.as_str(), &calls[0].2), ("p1", &ToolStatus::Error));
+}
+
+/// A model can use the call id of its plan call again: the backend names the new card `call_1~2`.
+#[test]
+fn a_plan_call_does_not_hide_the_result_of_a_later_call() {
+    let (t, _) = live(&[
+        f("action_start", json!({"id": "call_1", "call_id": "call_1", "kind": "todo"})),
+        f("action_result", json!({"id": "call_1", "call_id": "call_1", "kind": "todo", "ok": true})),
+        f("action_start", json!({"id": "call_1~2", "call_id": "call_1", "kind": "read_file", "goal": "a.txt"})),
+        f("action_result", json!({"id": "call_1~2", "call_id": "call_1", "kind": "read_file", "ok": true})),
+    ]);
+    let calls = tools(&t);
+    assert_eq!((calls.len(), &calls[0].2), (1, &ToolStatus::Completed));
+}
+
 /// `finalizePilotMessage`: the text before a tool, sent again as the final message, is one row.
 #[test]
 fn a_repeated_text_adds_no_row() {

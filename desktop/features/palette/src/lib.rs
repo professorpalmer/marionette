@@ -44,7 +44,7 @@ pub const WANTS: &[&str] = &[CONFIG];
 const FULL_TEXT_DELAY: f64 = 0.150;
 
 /// The field of the query.
-pub const QUERY: &str = "palette.query";
+pub const QUERY: &str = modal::PALETTE_QUERY;
 /// `shell.local`: true while the palette shows (the open edge of [`sync`]).
 const SHOWN: &str = "palette.shown";
 /// `shell.local`: the index of the active row.
@@ -555,7 +555,7 @@ fn list<S: ShellHost>(s: &S) -> El {
         .label("Results")
         .w_full()
         .h(shown)
-        .child(marionette_ui::scroll::scroller(LIST_KEY, body))
+        .child(marionette_ui::scroll::scroller::<S>(LIST_KEY, body))
 }
 
 /// The hint row: `flex items-center gap-3 border-t border-edge/50 px-3 py-1.5 text-ui-11
@@ -656,6 +656,31 @@ mod tests {
         assert_eq!(sources(&s.shell, "").files.len(), 1);
         s.shell.store_get(FILES.into(), Err("no workspace".into()));
         assert!(sources(&s.shell, "").files.is_empty());
+    }
+
+    /// The Escape of an input method ends its text and leaves the palette open.
+    #[test]
+    fn escape_in_a_composition_keeps_the_palette_open() {
+        let mut s = Fake::default();
+        modal::open(&mut s, modal::PALETTE, None);
+        let mut rt = rune::Runtime::new(s, |s: &Fake, _: &mut rune::Cx<Fake>| view(s).unwrap_or_else(el), (900.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus_when_shown(INPUT_KEY, true));
+        rt.frame(0.5);
+        rt.ime(rune::Ime::Enabled);
+        for (text, open) in [("ab", true), ("", false)] {
+            rt.ime(rune::Ime::Preedit(text.into(), None, Vec::new()));
+            rt.frame(1.0);
+            assert_eq!(rt.state.field.is_composing(), open);
+            // As the app: its own handler first, then the view.
+            let esc = KeyEvent { key: Key::Escape, mods: Default::default() };
+            let mut took = false;
+            rt.update(|s, tx| took = modal::on_key_capture(s, &esc, tx));
+            if !took {
+                rt.key(esc);
+            }
+            assert_eq!(is_open(&rt.state.shell), open);
+        }
     }
 
     /// The three app routes take the palette ids as their names, and the palette closes.

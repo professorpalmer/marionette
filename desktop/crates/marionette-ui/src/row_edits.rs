@@ -120,9 +120,14 @@ impl Shell {
         });
     }
 
-    /// The reply of the oldest running post to `path`. The replies come in the order of the posts.
+    /// The oldest running post to `path`. The replies come in the order of the posts.
+    fn running_edit(&self, path: &str) -> Option<usize> {
+        self.row_edits.iter().position(|e| e.path == path && e.until.is_none())
+    }
+
+    /// The reply of the oldest running post to `path`.
     pub(crate) fn settle_row_edit(&mut self, path: &str, ok: bool) {
-        let Some(at) = self.row_edits.iter().position(|e| e.path == path && e.until.is_none()) else { return };
+        let Some(at) = self.running_edit(path) else { return };
         if ok {
             let edit = &mut self.row_edits[at];
             edit.until = Some(self.now + KEEP_SECS);

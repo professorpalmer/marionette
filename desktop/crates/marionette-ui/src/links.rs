@@ -419,13 +419,9 @@ pub fn open_request(target: &str) -> Option<Value> {
 /// The timeline asks for this set to know which inline code is a link.
 pub fn inline_code_paths(src: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut fence = false;
+    let mut code = CodeLines::new();
     for line in src.split('\n') {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
-            continue;
-        }
-        if fence {
+        if code.is_code(line) {
             continue;
         }
         let b = line.as_bytes();
@@ -487,16 +483,21 @@ enum Pat {
 /// would finish, but a pathological line must not stall a frame).
 const STEP_LIMIT: usize = 200_000;
 
+/// The longest path in chars. The matcher calls itself for each char, so this bounds its stack.
+const PATH_MAX: usize = 512;
+
 struct Run<'a> {
     s: &'a [char],
     steps: std::cell::Cell<usize>,
+    /// Where the match that runs now ends at the latest.
+    end: std::cell::Cell<usize>,
 }
 
 impl Pat {
     fn m(&self, r: &Run, i: usize, k: &mut dyn FnMut(usize) -> bool) -> bool {
         let n = r.steps.get() + 1;
         r.steps.set(n);
-        if n > STEP_LIMIT {
+        if n > STEP_LIMIT || i > r.end.get() {
             return false;
         }
         let s = r.s;
@@ -580,43 +581,92 @@ fn bare_path() -> Pat {
     }).collect())
 }
 
+/// Finds the code blocks of a Markdown text, one line after the other.
+struct CodeLines {
+    /// The fence that is open: its char, its length and its quote depth.
+    fence: Option<(char, usize, usize)>,
+    quotes: usize,
+    /// Can an indented code block start or go on at the next line?
+    indent: bool,
+    list: bool,
+}
+
+impl CodeLines {
+    fn new() -> Self {
+        Self { fence: None, quotes: 0, indent: true, list: false }
+    }
+
+    /// Is `line`, the next one, code or a fence?
+    fn is_code(&mut self, line: &str) -> bool {
+        let (mut text, mut quotes) = (line.trim_end(), 0);
+        while self.fence.is_none_or(|f| quotes < f.2)
+            && let Some(rest) = text.trim_start_matches(' ').strip_prefix('>')
+        {
+            (text, quotes) = (rest.strip_prefix(' ').unwrap_or(rest), quotes + 1);
+        }
+        let run = |t: &str, c: char| t.chars().take_while(|x| *x == c).count();
+        if let Some((c, n, _)) = self.fence.filter(|f| quotes == f.2) {
+            let t = text.trim_start();
+            if run(t, c) >= n && t.chars().all(|x| x == c) {
+                (self.fence, self.indent) = (None, true);
+            }
+            return true;
+        }
+        // The end of a quote ends its fence.
+        self.fence = None;
+        let mut t = text.trim_start();
+        let inset = text.starts_with('\t') || text.len() - t.len() >= 4;
+        if quotes > self.quotes {
+            (self.indent, self.list) = (true, false);
+        }
+        self.quotes = quotes;
+        if t.is_empty() {
+            self.indent = true;
+            return false;
+        }
+        if inset && self.indent && !self.list {
+            return true;
+        }
+        if let Some(rest) = list_item(t) {
+            (self.list, t) = (true, rest);
+        } else if self.indent && t.len() == text.len() {
+            self.list = false;
+        }
+        self.indent = false;
+        let c = if t.starts_with('~') { '~' } else { '`' };
+        let n = run(t, c);
+        if n < 3 || (c == '`' && t[n..].contains('`')) {
+            return false;
+        }
+        self.fence = Some((c, n, quotes));
+        true
+    }
+}
+
+/// The text of a list item after its mark (`- `, `* `, `+ `, `1. `, `1) `).
+fn list_item(t: &str) -> Option<&str> {
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = if digits > 0 { t[digits..].strip_prefix(['.', ')']) } else { t.strip_prefix(['-', '*', '+']) }?;
+    rest.starts_with([' ', '\t']).then(|| rest.trim_start())
+}
+
 /// `autolinkAgentText`: each bare path of the prose becomes `` [`path`](path) `` (a path with a
 /// space gets `<path>` as its destination). Fenced code, inline code and links stay as they are.
 /// Bare URLs stay: the Markdown reader links them itself.
 pub fn autolink(text: &str) -> String {
     let pat = bare_path();
-    let mut fence = false;
-    let mut out: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
-            out.push(line.to_owned());
-        } else if fence {
-            out.push(line.to_owned());
-        } else {
-            out.push(autolink_line(&pat, line));
-        }
-    }
-    out.join("\n")
+    let mut code = CodeLines::new();
+    let line = |l: &str| if code.is_code(l) { l.to_owned() } else { autolink_line(&pat, l) };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// `MarkdownLink` with kind `none` draws its label as plain text (`<span>{children}</span>`).
 /// Each such link of the prose becomes its label, so the Markdown draws no link for it. This
 /// Images (`![alt](src)`), fenced code and inline code stay as they are.
 pub fn unlink_dead(text: &str) -> String {
-    let mut fence = false;
-    let mut out: Vec<String> = Vec::new();
-    for line in text.split('\n') {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
-            out.push(line.to_owned());
-        } else if fence || !line.contains("](") {
-            out.push(line.to_owned());
-        } else {
-            out.push(unlink_line(line));
-        }
-    }
-    out.join("\n")
+    let mut code = CodeLines::new();
+    let line = |l: &str| if code.is_code(l) || !l.contains("](") { l.to_owned() } else { unlink_line(l) };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The destination of a Markdown link as the reader gives it: `<a b>` loses its brackets, and a
@@ -636,9 +686,8 @@ fn unlink_line(line: &str) -> String {
     let mut i = 0;
     while i < work.len() {
         let image = work[..i].ends_with('!');
-        if !image && let Some(n) = md_link(&work[i..]) {
+        if !image && let Some((close, n)) = md_link(&work[i..]) {
             let link = &work[i..i + n];
-            let close = link.find("](").unwrap_or(0);
             let dest = restore(&link[close + 2..n - 1], &slots);
             if link_opens(link_dest(&dest)) {
                 out.push_str(link);
@@ -681,13 +730,35 @@ fn code_span(t: &str) -> Option<usize> {
     (n > 0).then_some(n + 2)
 }
 
-/// `/\[[^\]]*\]\([^)]+\)/`.
-fn md_link(t: &str) -> Option<usize> {
-    let rest = t.strip_prefix('[')?;
-    let close = rest.find(']')?;
-    let after = rest[close + 1..].strip_prefix('(')?;
-    let n = after.find(')')?;
-    (n > 0).then_some(1 + close + 1 + 1 + n + 1)
+/// A link `[label](dest)` at the start of `t`: the place of its `]` and its length. The label and
+/// the destination can hold brackets in pairs, as in `app/(home)/page.tsx`.
+fn md_link(t: &str) -> Option<(usize, usize)> {
+    let close = 1 + closing(t.strip_prefix('[')?, '[', ']')?;
+    let after = t[close + 1..].strip_prefix('(')?;
+    // Brackets in `<dest>` need no pair.
+    let from = if after.starts_with('<') { after.find('>')? } else { 0 };
+    let n = from + closing(&after[from..], '(', ')')?;
+    (n > 0).then_some((close, close + 2 + n + 1))
+}
+
+/// The place of the `close` that has no `open` before it in `t`. A `\` takes the next char out.
+fn closing(t: &str, open: char, close: char) -> Option<usize> {
+    let (mut depth, mut escaped) = (0usize, false);
+    for (i, c) in t.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                return Some(i);
+            }
+            depth -= 1;
+        }
+    }
+    None
 }
 
 /// `/<https?:\/\/[^>]+>/`.
@@ -701,10 +772,10 @@ fn angle_url(t: &str) -> Option<usize> {
 fn autolink_line(pat: &Pat, line: &str) -> String {
     let mut slots = Vec::new();
     let work = protect(line, &mut slots, code_span);
-    let work = protect(&work, &mut slots, md_link);
+    let work = protect(&work, &mut slots, |t| md_link(t).map(|l| l.1));
     let work = protect(&work, &mut slots, angle_url);
     let chars: Vec<char> = work.chars().collect();
-    let run = Run { s: &chars, steps: std::cell::Cell::new(0) };
+    let run = Run { s: &chars, steps: std::cell::Cell::new(0), end: std::cell::Cell::new(0) };
     let mut out = String::with_capacity(work.len());
     let (mut i, mut done) = (0usize, 0usize);
     // `(?:^|[\s(])(...)`: a path starts at the line start or after a space or `(`.
@@ -714,6 +785,7 @@ fn autolink_line(pat: &Pat, line: &str) -> String {
         if let Some(st) = start
             && st < chars.len()
         {
+            run.end.set(st + PATH_MAX);
             pat.m(&run, st, &mut |e| {
                 end = Some(e);
                 true
@@ -727,7 +799,9 @@ fn autolink_line(pat: &Pat, line: &str) -> String {
                 let path: String = chars[st..e].iter().collect();
                 if !is_external_url(&path) && looks_like_file_path(&path) {
                     out.extend(&chars[done..st]);
-                    let dest = if path.chars().any(char::is_whitespace) { format!("<{path}>") } else { path.clone() };
+                    // Markdown takes the `\` of `\_` away.
+                    let dest = path.replace('\\', "\\\\");
+                    let dest = if path.chars().any(char::is_whitespace) { format!("<{dest}>") } else { dest };
                     out.push_str(&format!("[`{path}`]({dest})"));
                     done = e;
                 }
@@ -750,7 +824,10 @@ fn restore(work: &str, slots: &[String]) -> String {
         let tail = &rest[a + 1..];
         match tail.find('\u{0}').filter(|&b| b > 0 && tail[..b].bytes().all(|c| c.is_ascii_digit())) {
             Some(b) => {
-                out.push_str(tail[..b].parse::<usize>().ok().and_then(|n| slots.get(n)).map_or("", String::as_str));
+                // The text of a slot can hold a slot that is older: a link with code as its label.
+                if let Some((n, text)) = tail[..b].parse::<usize>().ok().and_then(|n| Some((n, slots.get(n)?))) {
+                    out.push_str(&restore(text, &slots[..n]));
+                }
                 rest = &tail[b + 1..];
             }
             None => {
@@ -886,6 +963,43 @@ mod tests {
         assert_eq!(unlink_dead("```\n[x](bare.py)\n```"), "```\n[x](bare.py)\n```");
         assert_eq!(unlink_dead("[`a b.py`](<src/a b.py>)"), "[`a b.py`](<src/a b.py>)");
         assert_eq!(unlink_dead("[x](src/a.py \"title\")"), "[x](src/a.py \"title\")");
+        for src in ["[page.tsx](app/(dashboard)/page.tsx)", "[![b](x.png)](https://e.com/a)", "[`foo.py`](src/foo.py)"] {
+            assert_eq!(unlink_dead(&autolink(src)), src);
+        }
+    }
+
+    #[test]
+    fn a_code_block_has_no_links() {
+        let code = "handlers[name](args) src/a.py";
+        for src in [
+            format!("~~~\n{code}\n~~~"),
+            format!("> ```\n> {code}\n> ```"),
+            format!("````\n```\n{code}\n```\n{code}\n````"),
+            format!("text\n\n    {code}\n\n    {code}"),
+            format!("- ```\n  {code}\n  ```"),
+        ] {
+            assert_eq!(autolink(&src), src);
+            assert_eq!(unlink_dead(&src), src);
+        }
+        for before in ["> ```\n> a", "- item\n\n    more", "```a``` b\n", "~~~\na\n~~~"] {
+            let out = autolink(&format!("{before}\nsee src/a.py"));
+            assert!(out.ends_with("[`src/a.py`](src/a.py)"), "{out}");
+        }
+        assert!(autolink("- item\n\n    src/a.py").contains("]("), "a paragraph of a list item is no code");
+    }
+
+    /// Markdown reads `\_` as `_`, so the link doubles each backslash.
+    #[test]
+    fn a_windows_path_keeps_its_backslashes() {
+        let out = autolink(r"see C:\proj\_x\a.py now");
+        assert_eq!(out, r"see [`C:\proj\_x\a.py`](C:\\proj\\_x\\a.py) now");
+        assert_eq!(unlink_dead(&out), out);
+    }
+
+    #[test]
+    fn a_very_long_word_does_not_overflow_the_stack() {
+        let src = "a".repeat(100_000);
+        assert_eq!(autolink(&src), src);
     }
 
     #[test]

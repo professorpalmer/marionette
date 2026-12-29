@@ -98,17 +98,13 @@ pub fn strip_leading_cd(g: &str) -> &str {
     let mut rest = g;
     while let Some(after) = rest.strip_prefix("cd ").map(str::trim_start) {
         let quoted = after.chars().next().filter(|q| matches!(q, '"' | '\'')).and_then(|q| after[1..].find(q)).map(|i| i + 2);
-        // `my\ dir`: the backslash keeps the space in the name.
-        let plain = || after.match_indices(' ').map(|(i, _)| i).find(|i| !after[..*i].ends_with('\\')).unwrap_or(after.len());
-        let end = quoted.unwrap_or_else(plain);
-        let tail = after[end..].trim_start();
-        // `cd a; ls` and `cd a&&ls`: the mark is a part of the word.
-        let dir = &after[..end];
-        let inside = [dir.rfind("&&").map(|i| i + 2), dir.rfind(';').map(|i| i + 1)].into_iter().flatten().max().filter(|i| quoted.is_none() && *i > 1);
-        rest = match (next(tail), inside) {
-            (Some(n), _) => tail[n..].trim_start(),
-            (None, Some(i)) => after[i..].trim_start(),
-            _ => return rest,
+        // The first space, `;` or `&&` ends the name. In `my\ dir` the backslash keeps the space.
+        let ends = |i: usize| after[i..].starts_with([' ', ';']) || after[i..].starts_with("&&");
+        let plain = || after.char_indices().map(|(i, _)| i).find(|&i| ends(i) && !after[..i].ends_with('\\')).unwrap_or(after.len());
+        let tail = after[quoted.unwrap_or_else(plain)..].trim_start();
+        rest = match next(tail) {
+            Some(n) => tail[n..].trim_start(),
+            None => return rest,
         };
     }
     rest
@@ -138,6 +134,8 @@ mod tests {
             ("cd a&&cd 'b c' && ls", "Ran ls"),
             ("cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed -n 730,800p harness/send_loop.py; grep -n x harness/sen\u{2026}"),
             ("cd my\\ dir && ls -la", "Ran ls -la"),
+            ("cd app;ls && rm -rf out", "Ran ls && rm -rf out"),
+            ("cd app&&make && make test", "Ran make && make test"),
             ("  ls \n  -la ", "Ran ls -la"),
             ("command batch (4 commands)", "Ran 4 commands"),
             ("", "Ran a command"),

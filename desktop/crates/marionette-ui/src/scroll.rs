@@ -2,11 +2,13 @@
 //! while the content overflows, and a `#2c3036` thumb with radius 4 in it. Each scroll box has its
 //! own bar, found by its key. The scroll offset moves the bar without a new view.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use rune::{El, Live, ScrollPos, ScrollSpec, col, el, row};
+use rune::{Drag, El, Live, Phase, ScrollPos, ScrollSpec, Tx, col, el, row};
 
+use crate::ShellHost;
 use crate::tokens::colors;
 
 /// The width of the gutter (`::-webkit-scrollbar { width: 7px }`).
@@ -20,6 +22,8 @@ struct Bar {
     gutter: Live<f32>,
     top: Live<[f32; 2]>,
     height: Live<f32>,
+    /// The offset, the farthest offset, and the free length of the track.
+    at: Rc<Cell<[f32; 3]>>,
 }
 
 thread_local! {
@@ -34,6 +38,7 @@ fn bar(key: &str) -> Bar {
                 gutter: Live::new(0.0),
                 top: Live::new([0.0, 0.0]),
                 height: Live::new(0.0),
+                at: Rc::default(),
             })
             .clone()
     })
@@ -51,25 +56,27 @@ fn thumb(offset: f32, max: f32, port: f32) -> Option<(f32, f32)> {
 
 /// A vertical scroll box around `body` that fills the height its parent gives it. The scrolling
 /// column has the key `key`, so `Tx::scroll_into_view_in(key, ..)` works on it.
-pub fn scroller(key: &str, body: El) -> El {
-    scroller_with(key, body, |view| view)
+pub fn scroller<S: ShellHost>(key: &str, body: El) -> El {
+    scroller_with::<S>(key, body, |view| view)
 }
 
 /// [`scroller`] for the main content of a modal: a press in it focuses it, so Space pages it
 /// (Shift+Space back) and Up and Down move it a line, as Chromium does. No Tab stop and no ring.
 /// A switch that disables itself while it saves parks its focus on its own
 /// (`mn_settings_general::parking`).
-pub fn focusable_scroller(key: &str, body: El) -> El {
-    scroller_with(key, body, |view| view.label("Content").focusable(true).tab_index(-1).no_focus_ring())
+pub fn focusable_scroller<S: ShellHost>(key: &str, body: El) -> El {
+    scroller_with::<S>(key, body, |view| view.label("Content").focusable(true).tab_index(-1).no_focus_ring())
 }
 
-fn scroller_with(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
+fn scroller_with<S: ShellHost>(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
     let Bar {
         gutter,
         top,
         height,
+        at: place,
     } = bar(key);
-    let (g, t, h) = (gutter.clone(), top.clone(), height.clone());
+    let (g, t, h, pos) = (gutter.clone(), top.clone(), height.clone(), place.clone());
+    let view_key = key.to_owned();
     let view = col()
         .key(key.to_owned())
         .w(0.0)
@@ -82,8 +89,10 @@ fn scroller_with(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
                 None => {
                     g.set(0.0);
                     h.set(0.0);
+                    pos.set([0.0; 3]);
                 }
                 Some((th, tt)) => {
+                    pos.set([at.offset[1], at.max[1], at.viewport[1] - th]);
                     g.set(BAR_W);
                     h.set(th);
                     t.set([0.0, tt]);
@@ -98,7 +107,16 @@ fn scroller_with(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
         .radius(BAR_RADIUS)
         .fill(colors().edge)
         .live_height(&height)
-        .live_offset(&top);
+        .live_offset(&top)
+        // A drag of the thumb over the whole track scrolls from the start to the end.
+        .on_drag(move |_: &mut S, d: &mut Drag, tx: &mut Tx| {
+            let [offset, max, track] = place.get();
+            if d.phase == Phase::Down {
+                d.data = offset;
+            } else if track > 0.0 {
+                tx.scroll_to_y(view_key.clone(), (d.data + d.dy * max / track).clamp(0.0, max));
+            }
+        });
     let rail = el()
         .key(format!("{key}-bar"))
         .h_full()

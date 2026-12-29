@@ -1265,7 +1265,10 @@ mod tests {
             open(&mut h, "keep.rs", false);
             open(&mut h, "src/a/one.rs", true);
             open(&mut h, "src/a/two.rs", false);
+            let raw = format!("/api/file/raw?path={}", encode("src/a/two.rs"));
+            h.shell.store_bytes(raw.clone(), Ok(marionette_client::Bytes { data: Default::default(), kind: "image/png".into() }));
             run(&mut h, FileOp::Deleted("src/a".into()), Some("src/a"));
+            assert!(h.shell.bytes(&raw).is_none(), "the bytes of a closed file stay in memory");
             assert_eq!(paths(&h), vec!["keep.rs"]);
             assert_eq!(h.editor.active, None);
             assert!(!h.editor.docs.contains_key("src/a/two.rs"));

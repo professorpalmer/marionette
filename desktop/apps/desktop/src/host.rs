@@ -770,7 +770,7 @@ impl Host {
         let Some(id) = self.shell.active.clone().filter(|_| !text.trim().is_empty()) else { return };
         self.said += 1;
         let now = wall_ms();
-        let row_id = format!("msg_{id}_{LOCAL_ROW}_{now}_{}", self.said);
+        let row_id = format!("msg_{id}_{LOCAL_ROW}_{now}_{:06}", self.said);
         let row = serde_json::json!({"type": "message", "role": role, "text": text, "ts": now, "id": row_id, "_local": true});
         let page = messages_page(&id, std::slice::from_ref(&row));
         let mut shown = page["data"][0].clone();

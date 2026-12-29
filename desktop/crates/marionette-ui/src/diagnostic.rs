@@ -198,10 +198,12 @@ impl Failure {
 
     /// `isTransientHarnessConnError`: a refused, reset, broken or timed out connection. The client
     /// (ureq) writes a time limit as "timeout: <phase>", where the browser says "timed out".
+    /// Windows gives its own text in the language of the user, so its error numbers count.
     pub fn transient(&self) -> bool {
         let m = self.message.to_ascii_lowercase();
         self.status.is_none()
-            && ["econnrefused", "econnreset", "socket hang up", "epipe", "etimedout", "connection refused", "connection reset", "broken pipe", "timed out", "timeout: "]
+            && ["econnrefused", "econnreset", "socket hang up", "epipe", "etimedout", "connection refused", "connection reset", "broken pipe", "timed out", "timeout: ",
+                "connection failed", "os error 10053", "os error 10054", "os error 10060", "os error 10061"]
                 .iter()
                 .any(|p| m.contains(p))
     }
@@ -288,6 +290,19 @@ pub fn kind(method: &str, path: &str) -> Kind {
 /// The 409 codes of a read that a session switch supersedes (`SWITCH_RACE_CODES`).
 const SWITCH_RACE_CODES: &[&str] = &["session_changed", "view_changed", "input_session_changed"];
 
+const CONTEXT_USAGE: &str = "/api/context/usage";
+
+/// Does the good reply `v` of a `GET` of `path` end the warning `d`? A usage read ends the warning
+/// of a failed one of the same session.
+pub fn repaired_by(d: &Diagnostic, path: &str, v: &Value) -> bool {
+    path_only(path) == CONTEXT_USAGE
+        && v["available"] == true
+        && d.scope == "transport"
+        && d.operation == "context_usage"
+        && d.session_id.is_some()
+        && d.session_id.as_deref() == v["session_id"].as_str()
+}
+
 /// `publishTransportFailure`: the diagnostic of a failed request, or none when React keeps it
 /// local. `method` is `GET`, `POST` or `STREAM`. `body` is the post body. The backend `code` of
 /// the reply comes from `marionette_client::error_code`.
@@ -322,6 +337,7 @@ pub fn from_failure(method: &str, path: &str, body: Option<&Value>, err: &str) -
     let operation = match method {
         "POST" => "postJSON",
         "STREAM" => "stream",
+        _ if path_only(path) == CONTEXT_USAGE => "context_usage",
         _ => "getJSON",
     };
     let field = |k: &str| body.and_then(|b| b.get(k)).and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned);
@@ -562,6 +578,8 @@ mod tests {
         let d = from_failure("GET", "/api/x", None, "GET /api/x: io: Connection refused (os error 61)").unwrap();
         assert_eq!(d.severity, Severity::Warning);
         assert_eq!(d.code.as_deref(), Some(TRANSPORT_UNCERTAIN));
+        let reset = "GET /api/x: io: An existing connection was forcibly closed by the remote host. (os error 10054)";
+        assert_eq!(from_failure("GET", "/api/x", None, reset).unwrap().severity, Severity::Warning);
         // The ureq text of a time limit. Before, it published a red "Request failed".
         let d = from_failure("POST", "/api/models/toggle", None, "POST /api/models/toggle: timeout: global").unwrap();
         assert_eq!(d.severity, Severity::Warning);

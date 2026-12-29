@@ -38,6 +38,8 @@ pub const PALETTE: &str = "palette";
 pub const ONBOARDING: &str = "onboarding";
 pub const WIZARD: &str = "wizard";
 pub const ACCESS: &str = "access";
+/// The query field of the palette.
+pub const PALETTE_QUERY: &str = "palette.query";
 
 /// The id of the open modal.
 pub fn current(shell: &crate::Shell) -> Option<&str> {
@@ -93,10 +95,15 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     true
 }
 
+/// Does an input method compose in the palette query? Escape then ends the composition only.
+fn composes<S: ShellHost>(s: &S) -> bool {
+    is_open_id(s.shell(), PALETTE) && s.field(PALETTE_QUERY).is_some_and(rune::TextEdit::is_composing)
+}
+
 /// The window key handler before any focused element (`App::on_key_capture`): Escape closes the
 /// open modal. Returns true when it took the key.
 pub fn on_key_capture<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !is_open(s.shell()) || ev.key != Key::Escape || ev.mods != Default::default() {
+    if !is_open(s.shell()) || ev.key != Key::Escape || ev.mods != Default::default() || composes(s) {
         return false;
     }
     close(s, true);
@@ -158,7 +165,11 @@ impl Spec {
 pub fn view<S: ShellHost>(spec: &Spec, popup: El) -> El {
     let outside = spec.outside_press;
     let popup = popup.role("dialog").label(spec.label.clone()).modal_tx(outside, move |s: &mut S, tx: &mut Tx| {
-        // Escape goes through `on_key_capture` first, so this runs for a press outside.
+        // Escape goes through `on_key_capture` first, so this runs for a press outside, and for the
+        // Escape of an input method.
+        if composes(s) {
+            return;
+        }
         close(s, false);
         tx.instant();
     });

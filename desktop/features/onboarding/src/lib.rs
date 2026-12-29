@@ -682,7 +682,7 @@ pub fn view<S: ShellHost>(s: &S) -> Option<El> {
         .child(skip);
     // `<p role="status" className="sr-only">`: a screen reader reads it, the page draws nothing.
     let status = el().key("onboarding-load-status").role("status").label(load_status(s)).size(0.0, 0.0);
-    let card = parts::card("onboarding-card").child(header).child(status).child(marionette_ui::scroll::scroller("onboarding-scroll", body)).child(footer);
+    let card = parts::card("onboarding-card").child(header).child(status).child(marionette_ui::scroll::scroller::<S>("onboarding-scroll", body)).child(footer);
     let spec = Spec::new(modal::ONBOARDING, "Connect a model").backdrop(None).outside_press(false);
     Some(parts::layer("onboarding-layer", modal::view::<S>(&spec, card)))
 }

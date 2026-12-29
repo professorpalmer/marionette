@@ -32,7 +32,7 @@ fn view(s: &App, _cx: &mut Cx<App>) -> El {
         s.saving = true;
     });
     let body = col().w_full().child(switch).child(el().w_full().h(2000.0));
-    let content = marionette_ui::scroll::focusable_scroller("content", body);
+    let content = marionette_ui::scroll::focusable_scroller::<App>("content", body);
     col().key("modal").size(300.0, 200.0).modal_trap().child(close).child(col().w_full().h(170.0).child(content))
 }
 
@@ -71,4 +71,21 @@ fn space_toggles_then_pages_from_the_park() {
         rt.frame(t);
     }
     assert!(offset(&rt) < down, "Shift+Space pages back");
+}
+
+#[test]
+fn a_drag_of_the_thumb_scrolls_the_box() {
+    let mut rt = Runtime::new(App::default(), view, (300.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.1);
+    // The box starts at y 30 and is 170 high, so its track is 152.
+    rt.pointer_down(297.0, 35.0);
+    rt.pointer_move(297.0, 111.0);
+    rt.frame(0.2);
+    let half = offset(&rt);
+    assert!((900.0..960.0).contains(&half), "half of the track is half of the page (offset {half})");
+    rt.pointer_move(297.0, 400.0);
+    rt.pointer_up(297.0, 400.0);
+    rt.frame(0.3);
+    assert!(offset(&rt) > 1800.0, "a drag past the track ends at the end (offset {})", offset(&rt));
 }

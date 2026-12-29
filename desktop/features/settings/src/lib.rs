@@ -261,7 +261,7 @@ const TRAFFIC_PAD: f32 = 112.0;
 /// The overlay. `content` is the page that shows: its crate's view, or an empty box.
 pub fn view<S: ShellHost>(s: &S, content: El) -> El {
     let c = colors();
-    let body = row().key("settings-body").w_full().grow(1.0).min_h(0.0).child(nav(s)).child(content_box(content));
+    let body = row().key("settings-body").w_full().grow(1.0).min_h(0.0).child(nav(s)).child(content_box::<S>(content));
     col()
         .key("settings-shell")
         .role("dialog")
@@ -436,9 +436,9 @@ fn nav_row<S: ShellHost>(item: &'static NavItem, active: bool) -> El {
 
 /// The content box: `flex-1 min-w-0 overflow-y-auto px-8 py-6`, with the React scroll bar. The
 /// scrolling column keeps the key `settings-content` (the Safety page scrolls it).
-fn content_box(content: El) -> El {
+fn content_box<S: ShellHost>(content: El) -> El {
     let pad = col().key("settings-content-pad").w_full().px(rem(2.0)).py(rem(1.5)).child(content);
-    col().key("settings-content-box").grow(1.0).min_w(0.0).h_full().child(marionette_ui::scroll::focusable_scroller("settings-content", pad))
+    col().key("settings-content-box").grow(1.0).min_w(0.0).h_full().child(marionette_ui::scroll::focusable_scroller::<S>("settings-content", pad))
 }
 
 #[cfg(test)]

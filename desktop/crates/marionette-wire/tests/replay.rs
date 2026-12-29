@@ -388,10 +388,12 @@ fn a_result_covers_its_done_pill() {
     events.extend(turn.frame(&f("swarm_pending", serde_json::json!({"job_ids": ["j2"], "objective": "o", "status": "running"})), 5));
     events.extend(turn.frame(&f("swarm_pending", serde_json::json!({"job_ids": ["j1"], "objective": "o", "status": "done"})), 6));
     events.extend(turn.frame(&f("swarm_result", serde_json::json!({"job_id": "j1", "applied": true})), 7));
-    events.extend(turn.frame(&f("swarm_result", serde_json::json!({"job_id": "j2", "applied": true})), 8));
+    events.extend(turn.frame(&f("swarm_result", serde_json::json!({"job_id": "j2", "objective": "o", "result": {"analysis_ok": true, "summary": "ok"}})), 8));
     let last = |id: &str| events.iter().rev().find(|(ty, b)| *ty == "session.tool.called" && b["id"] == id).map(|(_, b)| b["input"].clone()).unwrap();
     assert_eq!(last("swp-j1")["covered"], true);
     assert_eq!(last("swp-j2")["covered"], Value::Null, "a running pill is not covered");
+    let nested = last("swr-j2");
+    assert_eq!((&nested["analysis_ok"], &nested["job_id"], &nested["objective"]), (&true.into(), &"j2".into(), &"o".into()));
 }
 
 /// A model can give a call id again in a later turn. Each card keeps its own part: the backend
@@ -421,6 +423,16 @@ fn a_call_id_that_comes_again_gets_its_own_part() {
         called.extend(turn.frame(&f, 1).into_iter().filter(|(ty, _)| ty.starts_with("session.tool")).map(|(_, b)| b["id"].as_str().unwrap_or("").to_owned()));
     }
     assert_eq!(called, ["call_1~3", "call_1~3", "call_1~3", "call_1~3", "call_1~4", "call_1~4"]);
+}
+
+/// Two local replies in a row (`/help`) are two messages: each keeps its own id.
+#[test]
+fn a_local_reply_keeps_its_id() {
+    let row = |role: &str, id: &str| serde_json::json!({"type": "message", "role": role, "text": id, "ts": 5, "id": id, "_local": true});
+    let rows = [row("user", "say_1"), row("assistant", "say_2"), row("user", "say_3"), row("assistant", "say_4")];
+    let page = messages_page(SESSION, &rows);
+    let ids: Vec<&str> = page["data"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
+    assert_eq!(ids, ["say_1", "say_2", "say_3", "say_4"]);
 }
 
 /// A stored end frame draws the note of the live turn (`settleFromStoredEnd`).

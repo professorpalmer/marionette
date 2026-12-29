@@ -470,6 +470,8 @@ impl Board {
                     return true;
                 };
                 let at = self.columns[col].iter().position(|t| *t == target).unwrap_or(0);
+                // A column that holds only the card goes away, and the columns after it move by one.
+                let col = col - usize::from(self.columns[..col].iter().any(|c| c.iter().all(|t| *t == source)));
                 let cols = move_card_into_column(&self.columns, &source, col, at);
                 self.persist(flatten(&cols), Some(cols));
             }
@@ -553,12 +555,13 @@ impl Board {
         if !show_column_handle(group, n) {
             return false;
         }
-        self.preferred = Some(group);
-        let current = self.requested_spans();
+        // The spans that show: the stored ones can add up to less than the grid.
+        let current = self.group_spans();
         let next = pairwise_resize(&current, group, span);
         if !durable && next == current {
             return false;
         }
+        self.preferred = Some(group);
         let groups: Vec<Vec<String>> = self.stacks().into_iter().cloned().collect();
         for (i, g) in groups.iter().enumerate() {
             for tab in g {
@@ -586,7 +589,7 @@ impl Board {
         if groups.len() <= 1 {
             return false;
         }
-        let absorbed = absorb_shell_resize(&self.requested_spans(), f64::from(prev), f64::from(next));
+        let absorbed = absorb_shell_resize(&self.group_spans(), f64::from(prev), f64::from(next));
         for (i, g) in groups.iter().enumerate() {
             for tab in g {
                 self.layouts.insert(tab.clone(), Layout { span: absorbed[i], customized: true });
@@ -950,6 +953,33 @@ mod tests {
         b.open_cards = flatten(&b.columns);
         assert_eq!(b.group_spans(), vec![6.0, 6.0]);
         assert_eq!(b.column_widths(520.0), vec![260.0, 260.0]);
+    }
+
+    #[test]
+    fn a_card_that_leaves_its_own_column_lands_on_the_target() {
+        let drop = |cols: &[&[&str]], source: &str, target: &str| {
+            let mut b = Board::default();
+            b.columns = cols.iter().map(|c| s(c)).collect();
+            b.open_cards = flatten(&b.columns);
+            b.apply(BoardOp::DropOn { source: source.into(), target: target.into() });
+            b.columns
+        };
+        assert_eq!(drop(&[&["swarm"], &["files"]], "swarm", "files"), vec![s(&["swarm", "files"])]);
+        assert_eq!(drop(&[&["swarm"], &["files"], &["git"]], "swarm", "files"), vec![s(&["swarm", "files"]), s(&["git"])]);
+    }
+
+    /// The stored spans can add up to less than the grid. The board shows them wider.
+    #[test]
+    fn a_press_on_a_divider_moves_no_column() {
+        let mut b = Board::default();
+        b.columns = vec![s(&["swarm"]), s(&["files"])];
+        b.open_cards = flatten(&b.columns);
+        for tab in ["swarm", "files"] {
+            b.layouts.insert(tab.into(), Layout { span: 4.0, customized: true });
+        }
+        let shown = b.group_spans();
+        b.apply(BoardOp::Span { group: 0, span: shown[0], durable: true });
+        assert_eq!(b.group_spans(), shown);
     }
 
     #[test]

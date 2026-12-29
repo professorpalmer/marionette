@@ -7,7 +7,7 @@
 use crate::kit::{self, Bar, CHECK, PLAY, PLUS, REFRESH, SQUARE, TRASH, X, code, dot, fade, flag, hline, sans, save_flag, scroller, set_flag, stored, wider};
 use marionette_ui::tokens::{colors, hex, rem, viewport};
 use marionette_ui::{Action, ShellHost};
-use rune::{Drag, El, Key, KeyEvent, Phase,TextEdit, Tx, col, el, icon, row, text};
+use rune::{Drag, El, Phase, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
 /// `api.mcp()`: `{servers, tools}`.
