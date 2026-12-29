@@ -66,12 +66,23 @@ fn on_screen(s: &Saved, displays: &[((i32, i32), (u32, u32))]) -> bool {
     })
 }
 
+/// The options of the new window. A maximized window fills the display that it is on, so it gets
+/// its place before it opens.
+pub fn options(saved: Option<Saved>) -> rune::WindowOptions {
+    let mut options = rune::WindowOptions::default();
+    options.position = saved.filter(|s| s.maximized).map(|s| s.at);
+    options
+}
+
+fn displays() -> Vec<((i32, i32), (u32, u32))> {
+    rune::displays().iter().map(|d| (d.position, d.size)).collect()
+}
+
 /// The window opened: keep its handle, and put it back when its display is there.
 pub fn ready(window: &rune::WindowHandle) {
     HANDLE.with(|h| *h.borrow_mut() = Some(window.clone()));
     let Some(saved) = LAST.get().filter(|s| !s.maximized) else { return };
-    let displays: Vec<_> = rune::displays().iter().map(|d| (d.position, d.size)).collect();
-    if on_screen(&saved, &displays) {
+    if on_screen(&saved, &displays()) {
         window.set_position(saved.at);
     }
 }
@@ -110,6 +121,17 @@ pub fn save() {
         return;
     }
     LAST.set(Some(next));
+    // `options` cannot see the displays: a window that returns to a display that is gone moves to the first one.
+    if before.is_some_and(|b| b.maximized) && !next.maximized && !p.full_screen {
+        let displays = displays();
+        if let Some(((x, y), _)) = displays.first().filter(|_| !on_screen(&next, &displays)) {
+            HANDLE.with(|h| {
+                if let Some(w) = h.borrow().as_ref() {
+                    w.set_position((x + 40, y + 40));
+                }
+            });
+        }
+    }
     let body = json!({"x": next.at.0, "y": next.at.1, "width": next.size.0, "height": next.size.1, "scale": next.scale, "maximized": next.maximized});
     let path = file();
     let _ = path.parent().map(std::fs::create_dir_all);
@@ -133,6 +155,13 @@ mod tests {
         assert_eq!((s.at, s.size, s.scale), ((10, 20), (900.0, 700.0), 2.0));
         assert_eq!(parse(r#"{"x": 1, "y": 1, "width": null}"#), None);
         assert_eq!(parse("not json"), None);
+    }
+
+    #[test]
+    fn a_maximized_window_opens_at_its_place() {
+        let s = |maximized| Some(Saved { at: (3000, 60), size: (900.0, 600.0), scale: 2.0, maximized });
+        assert_eq!(options(s(true)).position, Some((3000, 60)));
+        assert_eq!(options(s(false)).position, None, "`ready` puts it back after a check of the displays");
     }
 
     #[test]

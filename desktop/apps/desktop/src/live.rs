@@ -261,6 +261,9 @@ impl Host {
     /// `executeSend("", false, false, true)`: a turn with no prompt row.
     fn start_resume(&mut self, id: &str) {
         self.begin_bare_turn(id);
+        if let Some(turn) = self.turns.get(id) {
+            self.notify.turn_began(turn.reply());
+        }
         self.live.looking.insert(id.to_owned());
         let generation = self.next_stream(id);
         self.live.heard.insert(id.to_owned(), (self.clock, self.shell.get_seq(SESSION_STATE)));

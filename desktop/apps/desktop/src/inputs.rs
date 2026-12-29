@@ -497,6 +497,8 @@ impl Host {
                 let receipt = &item["receipt"];
                 let text = receipt["original_text"].as_str().filter(|t| !t.is_empty()).or_else(|| item["text"].as_str()).unwrap_or_default().to_owned();
                 self.inputs.errors.remove(session);
+                // The drain sends it as a usual prompt.
+                self.plan_turn(session, marionette_client::TurnMode::Chat);
                 let mid = self.begin_turn(session, &text);
                 match receipt["attachments"].as_array() {
                     Some(list) => self.read_files(mid, list),

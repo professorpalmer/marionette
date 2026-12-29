@@ -1075,6 +1075,7 @@ pub(crate) fn on_created(s: &mut Host, v: &serde_json::Value) {
 /// What ends with the window: the draft goes to the file, the dictation helpers stop (Electron
 /// `stopAll`), and the computer control ends with its helper (Electron `win.on("closed")`).
 fn window_closed(s: &mut Host) {
+    s.dismiss_quote();
     s.flush_drafts();
     s.save_storage();
     window_state::save();
@@ -1137,6 +1138,7 @@ fn on_window_event(s: &mut Host, ev: &rune::WindowEvent, _tx: &mut Tx) -> bool {
         let now = s.now_ms as f64 / 1000.0;
         s.shell.now = now;
         s.act(marionette_ui::Action::Local(WINDOW_FOCUS.into(), serde_json::json!(now)));
+        s.notify.read_permission();
         // The open History card reads its list again (`CheckpointsPane.tsx`, `focus`).
         s.panel_fetched.remove("checkpoints");
     }
@@ -1842,7 +1844,7 @@ fn main() {
     };
     // React sets `-webkit-font-smoothing: antialiased` on the body (webapp/src/index.css), so
     // Chromium draws text without CoreText's smoothing dilation. `Off` draws the same.
-    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).maximized(saved.is_some_and(|s| s.maximized)).on_panic(on_panic).recover_panics_with(panic_view).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
+    let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).window_options(window_state::options(saved)).maximized(saved.is_some_and(|s| s.maximized)).on_panic(on_panic).recover_panics_with(panic_view).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
     // macOS keeps the app and its backend when the window closes.
     #[cfg(target_os = "macos")]
     let app = app.keep_running();

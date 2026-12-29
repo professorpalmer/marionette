@@ -328,7 +328,8 @@ fn drain(backend: &Backend, session: &str, generation: u64, skip: &[String], ord
     if let Some(model) = next["model"].as_str().filter(|m| !m.is_empty()) {
         let swapped = backend.get(&format!("/api/pilot?model={}&session_id={}", enc(model), enc(session)));
         if !swapped.as_ref().is_ok_and(|v| v["ok"] != false && v["deferred"] != true) {
-            return send(fail("Queued model could not be selected. Input remains queued.".into()));
+            // No handoff was tried: with no id, a later drain tries the item again.
+            return send(Ev::Drained(session.to_owned(), Some(Err((None, "Queued model could not be selected. Input remains queued.".into())))));
         }
     }
     if order.stopped() {
@@ -508,6 +509,18 @@ mod tests {
         old.send(Ev::Got("/api/usage".into(), Err("2".into()))).unwrap();
         old.send(Ev::StreamEnd("a".into(), 1, None)).unwrap();
         assert!(matches!(rx.recv_timeout(Duration::from_secs(5)), Ok(Ev::StreamEnd(..))), "the end of a turn passes");
+    }
+
+    #[test]
+    fn a_failed_model_switch_does_not_count_as_a_try() {
+        let fixtures = serde_json::json!({
+            "/api/session/queue": {"ok": true, "items": [{"id": "q1", "text": "hi", "model": "m"}]},
+            "/api/pilot": {"ok": true, "deferred": true},
+        });
+        let b = Backend { base: "http://127.0.0.1:9".into(), token: String::new(), fixtures: Some(Arc::new(fixtures)), fixtures_only: None };
+        let ((tx, rx), wake) = (channel(), Arc::new(|| {}) as Waker);
+        drain(&b, "s", 1, &[], &TurnOrder::of(&Lanes::default(), "s"), &tx, &wake);
+        assert!(matches!(rx.try_recv(), Ok(Ev::Drained(_, Some(Err((None, _)))))));
     }
 
     const HANG: Duration = Duration::from_secs(20);

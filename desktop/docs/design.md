@@ -331,7 +331,7 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
   Command Line Tools and of `Xcode.app`, then each `/Applications/Xcode*.app` with its own
   `DEVELOPER_DIR` (Electron `sdkCandidates`). The speech helper needs the macOS 26 SDK.
 - The bundle: `tools/package/mac.sh` runs `marionette --build-native-helpers Contents/MacOS`
-  (universal builds, arm64 and x86_64, `-target ...-macos14.0`, then `lipo`). `sign.sh` signs
+  (universal builds, arm64 and x86_64, `-target ...-macos13.0`, 14.0 for `speech-macos`, then `lipo`). `sign.sh` signs
   each helper with the hardened runtime and the identifier
   `gg.puppetmaster.marionette-rune.<name>`. The helpers are plain executables, so
   they start inside the bundle. The browser engine does not (`apps/desktop/src/bundle.rs`).

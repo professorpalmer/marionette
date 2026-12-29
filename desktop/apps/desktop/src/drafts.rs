@@ -165,13 +165,16 @@ impl Drafts {
         Some(due.saturating_sub(now_ms))
     }
 
-    /// The text of a send that failed goes back to chat `id`, which is not open, when that chat
-    /// has no newer draft. True when `storage` changed.
+    /// The text of a send that failed goes back to chat `id`, which is not open, before the newer
+    /// draft of that chat. True when `storage` changed.
     pub fn put_back(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, id: &str, text: &str) -> bool {
-        if text.is_empty() || self.peek(storage, id).is_some_and(|t| !t.is_empty()) {
+        if text.is_empty() {
             return false;
         }
-        self.append(storage, plain, id, text)
+        let text = crate::sends::joined(text, &self.peek(storage, id).unwrap_or_default());
+        self.mem.insert(id.to_owned(), text.clone());
+        let quotes = self.quotes(storage, id);
+        store(storage, id, &text, &quotes, plain(id))
     }
 
     /// `text` goes after the draft of chat `id`, which is not open. True when `storage` changed.
@@ -229,6 +232,20 @@ impl Drafts {
         self.quotes.insert(key.clone(), quotes.clone());
         let text = self.peek(storage, &key).unwrap_or_default();
         store(storage, &key, &text, &quotes, plain(&key))
+    }
+
+    /// The user types in the reply of quote `index` of chat `id`. It goes to the file with the
+    /// draft of that chat, after the same pause.
+    pub fn set_reply(&mut self, storage: &Storage, id: &str, index: usize, reply: &str, now_ms: u64) {
+        let mut quotes = self.quotes(storage, id);
+        match quotes.get_mut(index) {
+            Some(q) if q.reply != reply => q.reply = reply.to_owned(),
+            _ => return,
+        }
+        self.quotes.insert(quote_key(id).to_owned(), quotes);
+        if self.active.as_deref() == Some(id) {
+            self.waiting = Some((self.peek(storage, id).unwrap_or_default(), now_ms));
+        }
     }
 
     /// `addComposerQuote`: a quote with its reply after the other items. A blank quote, and an
@@ -448,6 +465,14 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_send_goes_before_the_newer_draft() {
+        let (mut d, mut st) = (Drafts::default(), Storage::new());
+        store(&mut st, "a", "newer", &[], true);
+        assert!(d.put_back(&mut st, &plain, "a", "sent"));
+        assert_eq!(read(&st)["a"]["text"], "sent\n\nnewer");
+    }
+
+    #[test]
     fn a_draft_goes_to_the_file_after_its_pause() {
         let mut d = Drafts::default();
         let mut st = Storage::new();
@@ -591,6 +616,13 @@ mod tests {
         assert!(!d.add_quote(&mut st, &plain, "a", "  ", "x"));
         let restarted = Drafts::default();
         assert_eq!(restarted.quotes(&st, "a"), vec![QuoteItem { quote: "a quote".into(), reply: "my reply".into() }]);
+        // A reply that the user types goes to the file after the pause.
+        d.follow(&mut st, &plain, Some("a"), "");
+        d.tick(&mut st, &plain, "", 0);
+        d.set_reply(&st, "a", 0, "longer", 1000);
+        assert!(!d.tick(&mut st, &plain, "", 1200));
+        assert!(d.tick(&mut st, &plain, "", 1300));
+        assert_eq!(Drafts::default().quotes(&st, "a")[0].reply, "longer");
         // A quote with a key in it stays in memory.
         let mut st = Storage::new();
         d.add_quote(&mut st, &plain, "b", "sk-abc123def456ghi789jkl", "");

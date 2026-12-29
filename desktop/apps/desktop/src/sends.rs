@@ -52,7 +52,7 @@ impl RetryKeys {
 }
 
 /// 128 random bits as hex (`crypto.randomUUID`).
-fn new_key() -> String {
+pub(crate) fn new_key() -> String {
     use std::hash::{BuildHasher, Hasher};
     (0..2).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect()
 }
@@ -89,6 +89,9 @@ impl Host {
         let Some(d) = self.sent.remove(session) else { return false };
         self.give_back(session, d.files);
         let here = self.shell.active.as_deref() == Some(session);
+        if here {
+            self.move_open_quote(|open| Some(open + d.quotes.len()));
+        }
         let sessions = &self.shell.sessions;
         let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
         let mut quotes = d.quotes;
@@ -115,7 +118,7 @@ impl Host {
 }
 
 /// The text of a send that came back, then the text that the user typed after it.
-fn joined(sent: &str, typed: &str) -> String {
+pub(crate) fn joined(sent: &str, typed: &str) -> String {
     if typed.trim().is_empty() { sent.to_owned() } else { format!("{sent}\n\n{typed}") }
 }
 

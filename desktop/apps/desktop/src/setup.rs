@@ -447,19 +447,23 @@ fn uv(r: &Run) -> Result<PathBuf, String> {
     let url = format!("https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-{triple}.{ext}");
     // Electron says 20 here, after the checkout at 32: the bar went back.
     r.say(&format!("Downloading uv {UV_VERSION} ({triple})..."), 40);
-    let tmp = std::env::temp_dir().join(format!("marionette-uv-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let tmp = std::env::temp_dir().join(format!("marionette-uv-{}", crate::sends::new_key()));
+    private_dir(&tmp).map_err(|e| format!("could not make {}: {e}", tmp.display()))?;
     let result = (|| {
         let archive = tmp.join(format!("uv.{ext}"));
         let archive_s = archive.to_str().ok_or("temp path is not UTF-8")?;
-        r.run(None, "curl", &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "300", "-o", archive_s, &url])?;
+        // A new Ubuntu desktop has no curl. The SHA-256 below checks the file of both programs.
+        if cfg!(target_os = "linux") && !r.found("curl") && r.found("wget") {
+            r.run(None, "wget", &["--no-verbose", "--tries=1", "--timeout=30", "--max-redirect=5", "-O", archive_s, "--", &url])?;
+        } else {
+            r.run(None, "curl", &["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "300", "-o", archive_s, &url])?;
+        }
         let got = file_sha256(&archive)?;
         if !got.eq_ignore_ascii_case(sha) {
             return Err(format!("checksum mismatch for uv-{triple}.{ext}"));
         }
         // `tar` reads both forms (bsdtar on macOS and Windows).
-        r.run(None, "tar", &["-xf", archive_s, "-C", tmp.to_str().ok_or("temp path is not UTF-8")?])?;
+        r.run(None, &tar(), &["-xf", archive_s, "-C", tmp.to_str().ok_or("temp path is not UTF-8")?])?;
         std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
         let found = find(&tmp, exe).ok_or_else(|| format!("{exe} not found inside the verified uv archive"))?;
         std::fs::copy(&found, bin.join(exe)).map_err(|e| e.to_string())?;
@@ -472,6 +476,25 @@ fn uv(r: &Run) -> Result<PathBuf, String> {
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// The `tar` to run. On Windows it is the one of the system: a GNU tar on `PATH` reads no zip.
+fn tar() -> String {
+    if !cfg!(windows) {
+        return "tar".into();
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    format!(r"{root}\System32\tar.exe")
+}
+
+/// Makes the new folder `path` for this user only. It fails when the folder exists: another user can
+/// have made it in a shared `/tmp`.
+fn private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(path)
 }
 
 /// The SHA-256 of the file at `path`, in hex.
@@ -499,7 +522,7 @@ fn portable_git(r: &Run, tools: &Path) -> Result<PathBuf, String> {
         }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        r.run(None, "tar", &["-xf", archive_s, "-C", dir.to_str().ok_or("the tools path is not UTF-8")?])?;
+        r.run(None, &tar(), &["-xf", archive_s, "-C", dir.to_str().ok_or("the tools path is not UTF-8")?])?;
         Ok(dir.join("cmd"))
     })();
     let _ = std::fs::remove_file(&archive);
@@ -551,6 +574,17 @@ mod tests {
         let mut quick = std::process::Command::new("/bin/echo");
         quick.arg("hi");
         assert_eq!(output_within(quick, std::time::Duration::from_secs(20)).unwrap().stdout, b"hi\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_download_folder_is_new_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mn-setup-private-{}", std::process::id()));
+        private_dir(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(private_dir(&dir).is_err());
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     #[cfg(unix)]

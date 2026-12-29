@@ -13,6 +13,7 @@ use crate::net::Ev;
 const UNSAFE: &[&str] = &[
     "app", "exe", "com", "command", "sh", "bash", "zsh", "fish", "ps1", "psm1", "bat", "cmd", "py", "pyw", "js", "mjs", "cjs", "vbs", "vbe", "wsf", "wsh", "scr", "msi", "lnk", "url", "webloc",
     "desktop", "jar", "workflow", "scpt", "applescript", "jse", "hta", "cpl", "pif", "reg", "scf", "gadget", "application", "pl", "rb", "php",
+    "pyz", "pyzw", "terminal", "msc", "settingcontent-ms", "fileloc", "inetloc",
 ];
 
 /// The seam in `Host::act`. True when it took the post.
@@ -212,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_script_or_an_app_only_shows_in_the_file_manager() {
-        for p in ["/a/run.sh", "/a/Tool.APP", "/a/Tool.app/Contents/x.txt", "/a/x.tar.py"] {
+        for p in ["/a/run.sh", "/a/Tool.APP", "/a/Tool.app/Contents/x.txt", "/a/x.tar.py", "/a/x.pyz", "/a/x.settingcontent-ms"] {
             assert!(is_unsafe(Path::new(p)), "{p}");
         }
         for p in ["/a/report.pdf", "/a/shell", "/a/app/x.txt", "/a/x.sh.txt"] {

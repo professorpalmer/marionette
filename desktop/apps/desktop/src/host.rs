@@ -442,6 +442,7 @@ impl Host {
     /// Keeps the composer draft of each chat: a switch shows the draft of the chat it opens, and
     /// a draft goes to the storage file after its pause. True when a switch changed the text.
     pub fn sync_drafts(&mut self) -> bool {
+        self.keep_open_reply();
         #[cfg(feature = "composer")]
         self.sync_sealed_drafts();
         self.quote_session_changed();
@@ -523,6 +524,7 @@ impl Host {
 
     /// Writes the draft that waits for its pause (the window closes).
     pub fn flush_drafts(&mut self) {
+        self.keep_open_reply();
         let sessions = &self.shell.sessions;
         let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
         if self.drafts.flush(&mut self.storage, &plain) {
@@ -1246,7 +1248,9 @@ impl Host {
         if self.user_files.remove(&mid).is_some() || !opencode_kit::model::user_files(&mid).is_empty() {
             opencode_kit::model::set_user_files(&mid, Vec::new());
         }
-        let turn = Turn::new(id, reply_id(id, at + 1)).with_model(self.driver(id)).with_cards(self.shown_cards(id));
+        let reply = reply_id(id, at + 1);
+        self.notify.turn_began(&reply);
+        let turn = Turn::new(id, reply).with_model(self.driver(id)).with_cards(self.shown_cards(id));
         let now = wall_ms();
         let (ty, body) = turn.prompt(&mid, text, now);
         let mut talks = self.talks.borrow_mut();

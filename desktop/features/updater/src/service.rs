@@ -135,7 +135,8 @@ impl Service {
 
     fn fire(&self, ev: Event) {
         let mut g = self.lock();
-        if let Some(next) = g.state.next(&ev) {
+        // A download that stalls gives the same progress again: no new state.
+        if let Some(next) = g.state.next(&ev).filter(|n| *n != g.state) {
             g.state = next;
             g.seq += 1;
         }

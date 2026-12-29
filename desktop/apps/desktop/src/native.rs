@@ -24,16 +24,19 @@ pub struct Helper {
     pub name: &'static str,
     source: &'static str,
     frameworks: &'static [&'static str],
+    /// The oldest macOS that the packaged build loads on. A newer API behind `#available` then links weakly.
+    macos: &'static str,
 }
 
 /// Dictation (SpeechAnalyzer). It needs no extra framework flag.
-pub const SPEECH: Helper = Helper { name: "speech-macos", source: include_str!("../../../native/speech-macos.swift"), frameworks: &[] };
+pub const SPEECH: Helper = Helper { name: "speech-macos", source: include_str!("../../../native/speech-macos.swift"), frameworks: &[], macos: "14.0" };
 
 /// Computer control (Electron `computerFrameworks`).
 pub const COMPUTER: Helper = Helper {
     name: "computer-macos",
     source: include_str!("../../../native/computer-macos.swift"),
     frameworks: &["AppKit", "ApplicationServices", "ScreenCaptureKit"],
+    macos: "13.0",
 };
 
 /// One compile at a time for each helper name, so two first uses do not write the same file.
@@ -212,18 +215,18 @@ pub fn build_universal(helper: &Helper, out: &Path) -> Result<(), String> {
     let result = (|| {
         let source = work.join(format!("{}.swift", helper.name));
         std::fs::write(&source, helper.source).map_err(|e| e.to_string())?;
-        let common = |target: &str, dest: &Path| {
+        let common = |arch: &str, dest: &Path| {
             let mut a: Vec<String> = vec!["-O".into(), source.display().to_string()];
             for f in helper.frameworks {
                 a.extend(["-framework".into(), (*f).into()]);
             }
-            a.extend(["-target".into(), target.into(), "-o".into(), dest.display().to_string()]);
+            a.extend(["-target".into(), format!("{arch}-apple-macos{}", helper.macos), "-o".into(), dest.display().to_string()]);
             a
         };
         let arm = work.join("helper-arm64");
         let x64 = work.join("helper-x86_64");
-        let toolchain = compile_swift(&common("arm64-apple-macos14.0", &arm), &work.join("module-cache-arm64"))?;
-        compile_swift_with(&common("x86_64-apple-macos14.0", &x64), &work.join("module-cache-x64"), std::slice::from_ref(&toolchain))?;
+        let toolchain = compile_swift(&common("arm64", &arm), &work.join("module-cache-arm64"))?;
+        compile_swift_with(&common("x86_64", &x64), &work.join("module-cache-x64"), std::slice::from_ref(&toolchain))?;
         let mut lipo = Command::new("xcrun");
         lipo.args(["lipo", "-create"]).arg(&arm).arg(&x64).arg("-output").arg(out);
         if let Some(dir) = &toolchain.developer_dir {

@@ -96,7 +96,8 @@ pub fn run() {
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Some(home) = std::env::var_os("USERPROFILE") else { return };
-    let script = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }";
+    // Windows PowerShell writes to a pipe in the OEM code page.
+    let script = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine)\" }";
     let Ok(out) = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", script]).creation_flags(CREATE_NO_WINDOW).output() else { return };
     let rows: Vec<Row> = String::from_utf8_lossy(&out.stdout)
         .lines()

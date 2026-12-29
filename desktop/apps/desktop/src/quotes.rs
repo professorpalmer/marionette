@@ -71,6 +71,29 @@ impl Host {
         quotes
     }
 
+    /// Puts the text of the open reply in the draft of its chat, so a switch or a quit does not lose
+    /// it. The row closes when its chat is not the open one.
+    pub fn keep_open_reply(&mut self) {
+        let Some(open) = self.shell.local(QUOTE_OPEN) else { return };
+        let (id, i) = (open["for"].as_str().unwrap_or_default().to_owned(), open["i"].as_u64().unwrap_or_default() as usize);
+        if let Some(f) = self.fields.get(QUOTE_FIELD) {
+            self.drafts.set_reply(&self.storage, &id, i, &f.text, self.now_ms.max(0) as u64);
+        }
+        if id != self.quote_chat() {
+            self.shell.local.remove(QUOTE_OPEN);
+        }
+    }
+
+    /// The items of the open chat moved: the open row follows its item (`to` of its index), and
+    /// closes when the item is gone.
+    pub(crate) fn move_open_quote(&mut self, to: impl Fn(usize) -> Option<usize>) {
+        let Some(i) = self.open_quote() else { return };
+        match to(i) {
+            Some(i) => self.shell.local.insert(QUOTE_OPEN.to_owned(), serde_json::json!({"for": self.quote_chat(), "i": i})),
+            None => self.shell.local.remove(QUOTE_OPEN),
+        };
+    }
+
     /// Opens the reply of row `index`, or closes the open one (`None`). The reply that was open
     /// goes to the draft store.
     pub fn set_open_quote(&mut self, index: Option<usize>) {
@@ -141,6 +164,7 @@ impl Host {
         for q in sent {
             if let Some(i) = left.iter().position(|l| l.quote == q.quote && l.reply.trim() == q.reply.trim()) {
                 left.remove(i);
+                self.move_open_quote(|open| if open == i { None } else { Some(open - usize::from(open > i)) });
             }
         }
         self.save_quotes(left);
@@ -160,5 +184,50 @@ impl Host {
         let msg = typed.clone();
         let text = compose_message(&QuotedInput { items: quotes.clone(), text: msg });
         Submission { text, literal: compose_literal(&QuotedInput { items: quotes.clone(), text: typed.clone() }), quotes, typed }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Host {
+        let mut h = Host::new();
+        h.shell.active = Some("a".into());
+        h.sync_drafts();
+        h
+    }
+
+    fn typed(h: &mut Host, text: &str) {
+        h.fields.insert(QUOTE_FIELD.into(), rune::TextEdit::new(text));
+    }
+
+    #[test]
+    fn a_reply_that_is_still_open_stays_with_its_chat() {
+        let mut h = host();
+        h.add_quote("one", "");
+        h.set_open_quote(Some(0));
+        typed(&mut h, "my reply");
+        h.shell.active = Some("b".into());
+        h.sync_drafts();
+        h.add_quote("two", "");
+        h.set_open_quote(Some(0));
+        assert_eq!(h.drafts.quotes(&h.storage, "a")[0].reply, "my reply");
+        assert_eq!(h.composer_quotes()[0].reply, "");
+    }
+
+    #[test]
+    fn the_open_reply_follows_its_quote() {
+        let mut h = host();
+        h.add_quote("sent", "");
+        let sent = h.composer_quotes();
+        h.add_quote("one", "");
+        h.add_quote("two", "");
+        h.set_open_quote(Some(1));
+        typed(&mut h, "for one");
+        h.drop_quotes("a", &sent);
+        h.set_open_quote(None);
+        let replies: Vec<_> = h.composer_quotes().into_iter().map(|q| q.reply).collect();
+        assert_eq!(replies, ["for one", ""]);
     }
 }

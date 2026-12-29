@@ -1,7 +1,7 @@
 //! The turn-end effects and the notification permission (React `Conversation.tsx`
 //! `triggerCompletionEffects`, `completionNotify.ts` and the mount request).
 //!
-//! - At start, [`Notifier::start`] reads the system permission (`rune_notify::permission`). The
+//! - At start and at each window focus, the app reads the system permission (`rune_notify::permission`). The
 //!   next [`sync`] puts it in the app fact `notification_permission` and, when the notify
 //!   preference is on and the permission is `default`, asks for it one time (React mount effect).
 //! - [`take_post`] answers the desktop call `notification.requestPermission` with the browser
@@ -147,6 +147,11 @@ impl Gate {
         };
         Some(Effects { notice, sound: cx.sound })
     }
+
+    /// Turn `turn` starts: an ended turn that an edit or a failed send took away can have had its id.
+    pub fn begin(&mut self, turn: &str) {
+        self.seen.retain(|t| t != turn);
+    }
 }
 
 /// The permission that the OS callbacks write and [`sync`] publishes.
@@ -181,18 +186,31 @@ impl Notifier {
         let forced = std::env::var("MARIONETTE_NOTIFY").is_ok_and(|v| v == "on");
         self.on = (!headless || forced) && !parity();
         self.waker = Some(waker);
+        self.read_permission();
+    }
+
+    /// Reads the system permission: at the start, and at each window focus, because the user can
+    /// change it in the system settings.
+    pub fn read_permission(&self) {
         if !self.on {
             return;
         }
         let (known, wake) = (self.known.clone(), self.waker.clone());
         rune_notify::permission(move |p| {
             let perm = Perm::from_os(p);
+            if lock(&known).perm.replace(perm) == Some(perm) {
+                return;
+            }
             eprintln!("notify: system permission {}", perm.word());
-            lock(&known).perm = Some(perm);
             if let Some(w) = wake {
                 w();
             }
         });
+    }
+
+    /// A new turn with the reply id `turn` starts.
+    pub fn turn_began(&mut self, turn: &str) {
+        self.gate.begin(turn);
     }
 
     /// The permission that the last OS reply gave, else the app fact.
@@ -260,6 +278,8 @@ pub fn sync(n: &mut Notifier, shell: &mut Shell, evs: &Sender<Ev>) -> bool {
         perm
     };
     shell.facts.notification_permission = perm.word().into();
+    // The Settings page shows the reply of the last request before the fact.
+    shell.posts.remove(REQUEST);
     if !n.asked {
         n.asked = true;
         if prefs(shell).0 && perm == Perm::Default {
@@ -441,6 +461,18 @@ mod tests {
         assert!(g.decide("t1", End::Done, c).is_none());
         assert!(g.decide("t1", End::Error, c).is_none());
         assert!(g.decide("t2", End::Done, c).is_some());
+        // The prompt of `t1` was edited and sent again: a new turn with the same id.
+        g.begin("t1");
+        assert!(g.decide("t1", End::Done, c).is_some());
+    }
+
+    #[test]
+    fn a_new_permission_replaces_the_reply_of_an_old_request() {
+        let (mut n, mut shell) = (Notifier { on: true, asked: true, ..Default::default() }, Shell::default());
+        shell.posts.insert(REQUEST.into(), Ok("denied".into()));
+        lock(&n.known).perm = Some(Perm::Granted);
+        assert!(sync(&mut n, &mut shell, &std::sync::mpsc::channel().0));
+        assert_eq!((shell.facts.notification_permission.as_str(), shell.posted(REQUEST)), ("granted", None));
     }
 
     #[test]

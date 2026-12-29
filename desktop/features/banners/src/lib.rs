@@ -511,7 +511,14 @@ fn handle_event<S: ShellHost>(s: &mut S, p: &Value) {
                 toast(s, m);
             }
         }
-        _ if committed(s) => set(s, PROGRESS, json!(progress_text(p))),
+        _ if committed(s) => {
+            // The apply waits for the download, so the watchdog counts from its last progress.
+            if stage == "download" {
+                let now = s.shell().now;
+                set(s, COMMITTED, json!(now));
+            }
+            set(s, PROGRESS, json!(progress_text(p)));
+        }
         "available" | "downloaded" => {
             latch(s, Some(release_from_progress(&p["version"])));
             set(s, PROGRESS, Value::Null);
@@ -1196,6 +1203,18 @@ mod tests {
         let mut tx = Tx::default();
         sync(&mut s, &mut tx);
         assert!(tx.wakes.iter().all(|w| w.as_secs_f64() > 1.0), "{:?}", tx.wakes);
+    }
+
+    #[test]
+    fn the_watchdog_waits_for_a_download_that_goes_on() {
+        let mut s = Fake::default();
+        s.shell.local.insert(COMMITTED.into(), json!(10.0));
+        s.shell.local.insert(UPDATE_PROGRESS.into(), json!({"stage": "download", "percent": 40, "seq": 1}));
+        sync_at(&mut s, 80.0);
+        sync_at(&mut s, 120.0);
+        assert!(committed(&s));
+        sync_at(&mut s, 80.0 + WATCHDOG_SECONDS + 1.0);
+        assert!(!committed(&s), "no progress for 90 s");
     }
 
     /// A packaged install stops the watchdog with `f64::MAX`: the poll asks for no wake at that

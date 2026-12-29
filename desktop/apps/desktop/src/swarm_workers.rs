@@ -106,10 +106,23 @@ pub fn read(shell: &Shell, key: &str) -> Option<SwarmWorkers> {
     Some(SwarmWorkers { job_id: job.id.clone(), rows: rows(&detail)? })
 }
 
+/// The swarms whose row said that they run and whose job has not ended. The row of a swarm in a
+/// closed group is not drawn again, so the row alone does not tell the end.
+fn running_keys(shell: &Shell, wants: &HashMap<String, bool>) -> Vec<String> {
+    let mut keys: Vec<String> = wants.iter().filter(|(_, runs)| **runs).map(|(k, _)| k.clone()).collect();
+    if !keys.is_empty()
+        && let Some(view) = View::read(shell)
+        && let Lists::Ready { jobs, .. } = data::lists(shell, &view)
+    {
+        keys.retain(|k| job(&jobs, k).is_none_or(|j| !finished(&j.status)));
+    }
+    keys
+}
+
 /// The goal and the task of each running worker of the running swarms that the timeline drew, or
 /// the goal alone while no task runs (`liveJobTodoLabelGroups`).
 pub fn running_goals(h: &Host) -> Vec<Vec<String>> {
-    let keys: Vec<String> = h.swarm_wants.borrow().iter().filter(|(_, runs)| **runs).map(|(k, _)| k.clone()).collect();
+    let keys = running_keys(&h.shell, &h.swarm_wants.borrow());
     if keys.is_empty() {
         return Vec::new();
     }
@@ -123,12 +136,6 @@ pub fn running_goals(h: &Host) -> Vec<Vec<String>> {
         if tasks.is_empty() { out.push(vec![job.goal.clone()]) } else { out.extend(tasks) }
     }
     out
-}
-
-/// Did the job of swarm `key` end? A wish of a row that is not drawn any more does not say it.
-fn ended(shell: &Shell, key: &str) -> bool {
-    let Some(view) = View::read(shell) else { return false };
-    matches!(data::lists(shell, &view), Lists::Ready { jobs, .. } if job(&jobs, key).is_some_and(Job::finished))
 }
 
 /// The version of every row: the count of metadata replies.
@@ -203,7 +210,7 @@ impl Host {
             self.swarm_sources = due;
             self.act(Action::Post { path: data::REFRESH.into(), body: json!({"view_generation": view.generation}) });
         }
-        let running = marionette_ui::jobs::live(&self.shell) > 0 || wants.iter().any(|(key, runs)| *runs && !ended(&self.shell, key));
+        let running = !running_keys(&self.shell, &wants).is_empty() || marionette_ui::jobs::live(&self.shell) > 0;
         let every = if running {
             POLL_S
         } else if self.shell.sessions.iter().any(|r| r.busy) {
@@ -295,26 +302,22 @@ mod tests {
         assert_eq!(mn_jobs::live(&h), 0);
     }
 
-    /// A shut fold draws no row, so its wish still says "running" when the job ends.
+    /// The row of a swarm in a closed group never says that the swarm ended.
     #[test]
-    fn an_ended_swarm_has_no_running_goal() {
-        let mut h = Host::new();
-        h.shell.store_get(
+    fn a_job_that_ended_is_not_a_running_swarm() {
+        let mut sh = Shell { active: Some("s1".into()), ..Shell::default() };
+        sh.store_get(
             data::VIEW.into(),
             Ok(json!({"availability": "known", "context": {"session_id": "s1", "repo": "/w", "scope": "all", "view_generation": "g1"},
                 "sources": [{"source": "harness", "state_id": "st1"}], "missing": []})),
         );
-        let path = View::read(&h.shell).unwrap().history_paths().remove(0);
-        h.swarm_wants.borrow_mut().insert("job_1".into(), true);
-        for (status, goals) in [("running", 1), ("complete", 0)] {
-            h.shell.store_get(
-                path.clone(),
-                Ok(json!({"rows": [{"deleted": false, "revision": 3, "lifecycle": status,
-                    "selection": {"source": "harness", "job_ref": {"job_id": "job_1", "state_id": "st1", "version": 2, "incarnation": "i1"}, "session_id": "s1", "repo": "/w"},
-                    "ownership": {"origin": "marionette", "session_id": "s1"},
-                    "display": {"kind": "available", "goal_preview": "Audit the parser"}}], "page": {"outcome": "complete"}})),
-            );
-            assert_eq!(running_goals(&h).len(), goals, "{status}");
+        let view = View::read(&sh).unwrap();
+        let wants = HashMap::from([("j1".to_owned(), true)]);
+        for (status, running) in [("running", 1), ("completed", 0)] {
+            let row = json!({"deleted": false, "revision": 3, "lifecycle": status, "ownership": {"origin": "marionette", "session_id": "s1"},
+                "selection": {"source": "harness", "job_ref": {"job_id": "j1", "state_id": "st1", "version": 2, "incarnation": "i1"}, "session_id": "s1", "repo": "/w"}});
+            sh.store_get(view.list_path(&view.sources[0]), Ok(json!({"rows": [row], "page": {"outcome": "complete"}})));
+            assert_eq!(running_keys(&sh, &wants).len(), running, "{status}");
         }
     }
 }

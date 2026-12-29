@@ -25,6 +25,9 @@ pub struct Plans {
 impl Host {
     /// A turn of `session` starts. A new turn takes the button of an older plan away.
     pub fn plan_turn(&mut self, session: &str, mode: TurnMode) {
+        if self.plans.text.remove(session).is_some() {
+            self.plans.version += 1;
+        }
         if mode == TurnMode::Plan {
             self.plans.turns.insert(session.to_owned());
         } else {
@@ -156,5 +159,19 @@ mod tests {
         h.regenerate_reply("s", &ids[1], "q2", tx);
         let sent = rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { text, .. } = c { Some(text) } else { None });
         assert_eq!((sent.as_deref(), h.edit.text.as_str()), (Some("q2"), "draft"));
+    }
+
+    #[test]
+    fn a_queued_prompt_after_a_plan_turn_gives_no_plan() {
+        let (mut h, _rx) = host();
+        h.plans.text.insert("s".into(), "old plan".into());
+        h.start_turn_images("s", TurnMode::Plan, "make a plan", None, Sent::default(), String::new());
+        assert_eq!(h.plan_text("s"), None, "a new turn takes the old button away");
+        // The Plan turn ends with no plan.
+        h.stream_end("s", None);
+        h.on_drained("s", Some(Ok(json!({"id": "q1", "text": "hi"}))));
+        h.frame("s", &json!({"kind": "message_delta", "data": {"text": "hello"}}));
+        h.frame("s", &json!({"kind": "assistant_done", "data": {"text": "hello"}}));
+        assert_eq!(h.plan_text("s"), None);
     }
 }
