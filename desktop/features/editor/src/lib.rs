@@ -41,8 +41,9 @@ pub use code::okaidia;
 
 /// `api.config()`: `repo` is the workspace root (Copy Path, Reveal).
 pub const CONFIG: &str = "/api/config";
-/// `api.writeFile(path, content)`.
-pub const WRITE: &str = "/api/file/write";
+/// `api.writeFile(path, content)`. The backend ignores the query: with it, the reply is not the one
+/// of the Files card, which posts to the same route.
+pub const WRITE: &str = "/api/file/write?from=editor";
 /// The HTTP path of `revealWorkspacePath` (`lib/transport.ts`).
 pub const REVEAL: &str = "/api/file/reveal";
 /// The `GET` paths that the editor reads for the active session.
@@ -133,12 +134,16 @@ pub enum Save {
 #[derive(Clone, Debug, Default)]
 pub struct Doc {
     pub path: String,
+    /// The workspace root that the text came from. A save goes only there.
+    root: String,
     /// A read is in flight (`loading`).
     pub loading: bool,
     /// The clock time when the read started.
     pub load_started: f64,
     /// The read in flight is a soft reload (an agent wrote the file): no loading view.
     pub soft: bool,
+    /// The text in the editor when a soft reload started. Text typed after that stays.
+    soft_from: String,
     /// A read landed (`docPath === path`).
     pub loaded: bool,
     pub error: Option<String>,
@@ -203,9 +208,14 @@ pub struct Editor {
     pub tab_menu: Option<MenuAt>,
     pub path_menu: Option<MenuAt>,
     opening: Vec<Opening>,
-    /// The saves with no reply yet, as the path and the text of the press. The first one is in
-    /// flight. The app keeps one reply for each route, so the next one waits for that reply.
-    saves: VecDeque<(String, String)>,
+    /// The saves with no reply yet, as the path, the text of the press and the workspace root. The
+    /// first one is in flight. The app keeps one reply for each route, so the next one waits for
+    /// that reply.
+    saves: VecDeque<(String, String, String)>,
+    /// The count of the reads that started while another read of the file was in flight.
+    reads: u64,
+    /// The last workspace root that the app showed.
+    repo: String,
     /// True while a post to [`OPEN_PATH`] of this editor waits for its reply.
     opening_external: bool,
     /// The last workspace mutation that the editor handled (`Shell::mutations`).
@@ -255,8 +265,10 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or(path)
 }
 
+const READ: &str = "/api/file/read?path=";
+
 fn read_path(path: &str) -> String {
-    format!("/api/file/read?path={}", encode(path))
+    format!("{READ}{}", encode(path))
 }
 
 // Type and motion of the React app.
@@ -389,7 +401,7 @@ pub fn close_tab<S: EditorHost>(s: &mut S, path: &str) {
         return;
     }
     let now = s.editor().now;
-    forget(s, path);
+    close(s, path);
     let e = s.editor_mut();
     e.tabs.retain(|t| t.path != path);
     e.docs.remove(path);
@@ -405,7 +417,7 @@ fn close_others<S: EditorHost>(s: &mut S, keep: &str) {
     let now = s.editor().now;
     let closed: Vec<String> = s.editor().docs.keys().filter(|p| *p != keep).cloned().collect();
     for p in &closed {
-        forget(s, p);
+        close(s, p);
     }
     let e = s.editor_mut();
     e.tabs.retain(|t| t.path == keep);
@@ -420,7 +432,7 @@ fn close_all<S: EditorHost>(s: &mut S) {
     }
     let closed: Vec<String> = s.editor().docs.keys().cloned().collect();
     for p in &closed {
-        forget(s, p);
+        close(s, p);
     }
     inline::switched(s);
     let e = s.editor_mut();
@@ -429,25 +441,42 @@ fn close_all<S: EditorHost>(s: &mut S) {
     e.active = None;
 }
 
-/// The tab of `path` closes: the parts drop their state of the file, so a new open starts
-/// clean (Code mode, a new image read, no popover).
+/// The tab of `path` closes: its text goes too.
+fn close<S: EditorHost>(s: &mut S, path: &str) {
+    forget(s, path);
+    *s.field_mut(&text_key(path)) = rune::TextEdit::default();
+}
+
+/// The parts drop their state of the file `path`, so a new open starts clean (Code mode, a new
+/// image read, no popover, no menu).
 fn forget<S: EditorHost>(s: &mut S, path: &str) {
     views::forget(s, path);
     inline::forget(s, path);
+    let e = s.editor_mut();
+    e.tab_menu.take_if(|m| m.path == path);
+    e.path_menu.take_if(|m| m.path == path);
 }
 
 // The file (`FileEditorPane.tsx`).
 
 /// `loadFile`: reads the file. A soft reload keeps the view (an agent wrote the file).
 fn load<S: EditorHost>(s: &mut S, path: &str, soft: bool, now: f64) {
-    let req = read_path(path);
-    let doc = s.editor_mut().docs.entry(path.to_owned()).or_insert_with(|| Doc::new(path));
+    let mut req = read_path(path);
+    let text = if soft { s.field(&text_key(path)).map(|f| f.text.clone()).unwrap_or_default() } else { String::new() };
+    let e = s.editor_mut();
+    let doc = e.docs.entry(path.to_owned()).or_insert_with(|| Doc::new(path));
+    if doc.read_req.is_some() {
+        // The read in flight can give an older text: only the reply of this one counts.
+        e.reads += 1;
+        req += &format!("&n={}", e.reads);
+    }
     if !soft {
         doc.loading = true;
         doc.load_started = now;
         doc.conflict = false;
     }
-    doc.soft = soft;
+    doc.soft = soft && !doc.loading;
+    doc.soft_from = text;
     doc.error = None;
     doc.binary = None;
     doc.truncated = false;
@@ -461,13 +490,29 @@ fn load<S: EditorHost>(s: &mut S, path: &str, soft: bool, now: f64) {
 
 /// The reply of a read lands.
 fn apply_read<S: EditorHost>(s: &mut S, path: &str, res: Result<Value, String>) {
-    let Some(doc) = s.editor().docs.get(path) else { return };
+    let Some(doc) = s.editor_mut().docs.get_mut(path) else { return };
     let soft = doc.soft;
+    let before = std::mem::take(&mut doc.soft_from);
+    if soft
+        && let Ok(v) = &res
+        && (v["ok"].as_bool() == Some(true) || v["binary"].as_bool() == Some(true))
+        && s.field(&text_key(path)).is_some_and(|f| f.text != before)
+    {
+        // The user typed during the reload: the edits stay, and the banner says that the disk
+        // changed.
+        let e = s.editor_mut();
+        let doc = e.docs.get_mut(path).expect("doc");
+        if let Some(content) = v["content"].as_str() {
+            doc.original = lf(content);
+        }
+        doc.conflict = true;
+        doc.soft = false;
+        e.set_dirty(path, true);
+        return;
+    }
     match res {
         Ok(v) if v["ok"].as_bool() == Some(true) => {
-            // The editor has LF only, as CodeMirror. The backend gives a save the line endings
-            // of the file.
-            let content = v["content"].as_str().unwrap_or("").replace("\r\n", "\n").replace('\r', "\n");
+            let content = lf(v["content"].as_str().unwrap_or(""));
             let read_only = v["read_only"].as_bool().unwrap_or(false);
             let truncated = v["truncated"].as_bool().unwrap_or(false);
             // A soft reload keeps the caret where it can.
@@ -485,6 +530,7 @@ fn apply_read<S: EditorHost>(s: &mut S, path: &str, res: Result<Value, String>) 
             let doc = e.docs.get_mut(path).expect("doc");
             doc.kind = Kind::detect(path, false);
             doc.original = content;
+            doc.root = v["root"].as_str().unwrap_or("").to_owned();
             doc.loaded = true;
             doc.read_only = truncated || read_only;
             doc.read_only_reason = v["read_only_reason"].as_str().unwrap_or("").to_owned();
@@ -532,6 +578,11 @@ fn apply_read<S: EditorHost>(s: &mut S, path: &str, res: Result<Value, String>) 
     doc.soft = false;
 }
 
+/// The editor has LF only, as CodeMirror. The backend gives a save the line endings of the file.
+fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// The message of a failed call: the backend's `error` text after the `path: HTTP N: ` prefix
 /// of `marionette_client`, as `err.message` in React.
 fn error_text(e: &str, fallback: &str) -> String {
@@ -550,12 +601,13 @@ fn error_text(e: &str, fallback: &str) -> String {
 pub fn save<S: EditorHost>(s: &mut S, path: &str) {
     let e = s.editor();
     let Some(doc) = e.docs.get(path) else { return };
-    if doc.loading || !doc.dirty || !doc.kind.text() || e.saves.iter().any(|(p, _)| p == path) {
+    if doc.loading || !doc.dirty || !doc.kind.text() || e.saves.iter().any(|(p, ..)| p == path) {
         return;
     }
+    let root = doc.root.clone();
     let content = s.field(&text_key(path)).map(|f| f.text.clone()).unwrap_or_default();
     let e = s.editor_mut();
-    e.saves.push_back((path.to_owned(), content));
+    e.saves.push_back((path.to_owned(), content, root));
     let first = e.saves.len() == 1;
     if let Some(doc) = e.docs.get_mut(path) {
         doc.save = Save::Saving;
@@ -566,11 +618,12 @@ pub fn save<S: EditorHost>(s: &mut S, path: &str) {
     }
 }
 
-/// Posts the first save of the queue.
+/// Posts the first save of the queue. The backend refuses it when `root` is not its workspace: the
+/// user can open a chat of another project while the tab stays.
 fn send_save<S: EditorHost>(s: &mut S) {
-    let Some((path, content)) = s.editor().saves.front().cloned() else { return };
+    let Some((path, content, root)) = s.editor().saves.front().cloned() else { return };
     s.act(Action::ForgetPost(WRITE.into()));
-    s.act(Action::Post { path: WRITE.into(), body: json!({ "path": path, "content": content }) });
+    s.act(Action::Post { path: WRITE.into(), body: json!({ "path": path, "content": content, "root": root }) });
 }
 
 /// `handleRevert`: asks, then puts the text on disk back.
@@ -635,6 +688,7 @@ pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // The mutation that the Files card sends with a delete or a rename names the path that the
     // event already handled, so it does not read a deleted file or flag a moved tab.
     let handled = file_ops(s, now);
+    workspace(s, now);
     mutations(s, now, &handled);
     take_open_request(s);
     resolve_openings(s, now);
@@ -655,6 +709,11 @@ pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
             apply_read(s, &path, res);
         }
     }
+    // A read reply is used once. One that no file waits for (a closed tab, an older read) goes too.
+    let waits: std::collections::HashSet<String> = s.editor().docs.values().filter_map(|d| d.read_req.clone()).collect();
+    let shell = s.shell_mut();
+    shell.get.retain(|k, _| !k.starts_with(READ) || waits.contains(k));
+    shell.get_errors.retain(|k, _| !k.starts_with(READ) || waits.contains(k));
     save_reply(s, now);
     jump(s, tx);
     // Wake for the reading spinner and the end of Saved.
@@ -725,9 +784,10 @@ fn take_open_request<S: EditorHost>(s: &mut S) {
 fn resolve_openings<S: EditorHost>(s: &mut S, _now: f64) {
     let pending = std::mem::take(&mut s.editor_mut().opening);
     for o in pending {
-        let reply = match (s.shell().get.get(&o.resolve), s.shell().get_errors.contains_key(&o.resolve)) {
+        let reply = match (s.shell().get.get(&o.resolve), s.shell().get_errors.get(&o.resolve)) {
             (Some(v), _) => Some(v.clone()),
-            (None, true) => Some(Value::Null),
+            // The 409 of an ambiguous path has the candidates.
+            (None, Some(e)) => Some(marionette_client::error_body(e).unwrap_or(Value::Null)),
             _ => None,
         };
         let Some(v) = reply else {
@@ -825,7 +885,7 @@ fn save_reply<S: EditorHost>(s: &mut S, now: f64) {
     }
     let Some(res) = s.shell().posted(WRITE).cloned() else { return };
     s.act(Action::ForgetPost(WRITE.into()));
-    let Some((path, sent)) = s.editor_mut().saves.pop_front() else { return };
+    let Some((path, sent, _)) = s.editor_mut().saves.pop_front() else { return };
     send_save(s);
     let typed = s.field(&text_key(&path)).is_some_and(|f| f.text != sent);
     let e = s.editor_mut();
@@ -844,6 +904,20 @@ fn save_reply<S: EditorHost>(s: &mut S, now: f64) {
             doc.save = Save::Error;
             doc.error = Some(error_text(&err, "Error saving file"));
         }
+    }
+}
+
+/// The workspace changed (a chat of another project). A tab names its file by a relative path, so
+/// the clean active file reads again in the new project. A dirty one keeps its edits and its root.
+fn workspace<S: EditorHost>(s: &mut S, now: f64) {
+    let repo = repo_root(s);
+    if repo.is_empty() || repo == s.editor().repo {
+        return;
+    }
+    let old = std::mem::replace(&mut s.editor_mut().repo, repo);
+    let clean = s.editor().active_doc().filter(|d| !d.dirty).map(|d| d.path.clone());
+    if let Some(path) = clean.filter(|_| !old.is_empty()) {
+        load(s, &path, false, now);
     }
 }
 
@@ -912,7 +986,7 @@ fn file_ops<S: EditorHost>(s: &mut S, now: f64) -> Vec<String> {
                 handled.push(gone.clone());
                 // A save that did not go out yet must not make the file again.
                 let mut at = 0;
-                s.editor_mut().saves.retain(|(p, _)| {
+                s.editor_mut().saves.retain(|(p, ..)| {
                     at += 1;
                     at == 1 || !path_is_under(p, &gone)
                 });
@@ -921,7 +995,7 @@ fn file_ops<S: EditorHost>(s: &mut S, now: f64) -> Vec<String> {
                     continue;
                 }
                 for p in &closed {
-                    forget(s, p);
+                    close(s, p);
                 }
                 let e = s.editor_mut();
                 e.tabs.retain(|t| !closed.contains(&t.path));
@@ -962,7 +1036,7 @@ fn rename_tabs<S: EditorHost>(s: &mut S, from: &str, to: &str, now: f64) {
             }
             e.docs.insert(new.clone(), d);
         }
-        for (path, _) in e.saves.iter_mut().filter(|(p, _)| p == old) {
+        for (path, ..) in e.saves.iter_mut().filter(|(p, ..)| p == old) {
             path.clone_from(new);
         }
     }
@@ -1017,6 +1091,7 @@ fn jump<S: EditorHost>(s: &mut S, tx: &mut Tx) {
     field.set_caret(caret);
     field.focused = true;
     code::scroll_to_line(tx, &path, ln);
+    inline::scroll_to_line(s, tx, &path, ln);
 }
 
 /// The line a jump goes to (clamped to the document) and the byte offset of the caret: the
@@ -1026,7 +1101,8 @@ fn line_caret(text: &str, line: usize, col: Option<usize>) -> (usize, usize) {
     let ln = line.clamp(1, starts.len());
     let from = starts[ln - 1];
     let to = starts.get(ln).map_or(text.len(), |n| n - 1);
-    (ln, from + col.map_or(0, |c| c.saturating_sub(1)).min(to - from))
+    let at = text[from..to].char_indices().nth(col.unwrap_or(1).saturating_sub(1)).map_or(to, |(i, _)| from + i);
+    (ln, at)
 }
 
 #[cfg(test)]
@@ -1193,6 +1269,7 @@ mod tests {
             assert_eq!(paths(&h), vec!["keep.rs"]);
             assert_eq!(h.editor.active, None);
             assert!(!h.editor.docs.contains_key("src/a/two.rs"));
+            assert_eq!(h.fields[&text_key("src/a/two.rs")].text, "");
             assert!(h.shell.file_ops.is_empty());
         }
 
@@ -1267,9 +1344,63 @@ mod tests {
             assert!(h.editor.docs["a.rs"].dirty && h.editor.tabs[0].dirty);
             assert_eq!(h.editor.docs["a.rs"].original, "mine");
             save(&mut h, "a.rs");
-            assert_eq!(h.sent.last().unwrap().1, json!({ "path": "a.rs", "content": "mine and more" }));
+            assert_eq!(h.sent.last().unwrap().1, json!({ "path": "a.rs", "content": "mine and more", "root": "" }));
             saved(&mut h);
             assert!(!h.editor.docs["a.rs"].dirty);
+        }
+
+        /// Text typed while a soft reload reads the file stays, with the conflict banner.
+        #[test]
+        fn text_typed_during_a_reload_stays() {
+            let mut h = Host::default();
+            open(&mut h, "a.rs", false);
+            load(&mut h, "a.rs", true, 1.0);
+            h.field_mut(&text_key("a.rs")).insert("mine ");
+            edited(&mut h, "a.rs");
+            h.shell.get.insert(read_path("a.rs"), json!({"ok": true, "content": "agent"}));
+            poll(&mut h);
+            assert_eq!(h.fields[&text_key("a.rs")].text, "mine disk");
+            let doc = &h.editor.docs["a.rs"];
+            assert!(doc.dirty && doc.conflict && doc.original == "agent");
+        }
+
+        /// Of two reads of one file, only the reply of the last one counts. A used reply goes.
+        #[test]
+        fn the_last_read_gives_the_text() {
+            let mut h = Host::default();
+            open(&mut h, "a.rs", false);
+            load(&mut h, "a.rs", true, 1.0);
+            load(&mut h, "a.rs", true, 1.0);
+            let last = h.editor.docs["a.rs"].read_req.clone().unwrap();
+            h.shell.get.insert(read_path("a.rs"), json!({"ok": true, "content": "old"}));
+            poll(&mut h);
+            assert_eq!(h.fields[&text_key("a.rs")].text, "disk");
+            h.shell.get.insert(last, json!({"ok": true, "content": "new"}));
+            poll(&mut h);
+            assert_eq!(h.fields[&text_key("a.rs")].text, "new");
+            assert!(h.shell.get.is_empty());
+        }
+
+        /// A chat of another project opens: a save names the project that the text is from, and a
+        /// clean file reads again.
+        #[test]
+        fn a_tab_knows_its_project() {
+            let mut h = Host::default();
+            h.shell.get.insert(CONFIG.into(), json!({"repo": "/one"}));
+            open(&mut h, "a.rs", false);
+            apply_read(&mut h, "a.rs", Ok(json!({"ok": true, "content": "disk", "root": "/one"})));
+            poll(&mut h);
+            assert!(h.editor.docs["a.rs"].read_req.is_none());
+            h.editor.set_dirty("a.rs", true);
+            h.shell.get.insert(CONFIG.into(), json!({"repo": "/two"}));
+            poll(&mut h);
+            assert!(h.editor.docs["a.rs"].read_req.is_none());
+            save(&mut h, "a.rs");
+            assert_eq!(h.sent.last().unwrap().1["root"], "/one");
+            h.editor.set_dirty("a.rs", false);
+            h.shell.get.insert(CONFIG.into(), json!({"repo": "/one"}));
+            poll(&mut h);
+            assert!(h.editor.docs["a.rs"].read_req.is_some());
         }
 
         /// The editor has LF only, and a file in another encoding says why it is read-only.
@@ -1324,6 +1455,8 @@ mod tests {
         assert_eq!(line_caret(text, 2, Some(3)), (2, 6));
         // A column past the end stops at the end of the line, before its newline.
         assert_eq!(line_caret(text, 1, Some(40)), (1, 3));
+        // A column counts characters.
+        assert_eq!(line_caret("\u{e9}\u{e9}x", 1, Some(3)), (1, 4));
         // A line past the end goes to the last line. Line 0 goes to the first.
         assert_eq!(line_caret(text, 9, None), (3, 8));
         assert_eq!(line_caret(text, 0, Some(1)), (1, 0));

@@ -141,14 +141,11 @@ pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
     let python = lang == Some("python");
     lezer_fixes(python, code, &mut out);
     if !python {
-        for (r, kind) in script_marks(code) {
-            force(&mut out, r, kind);
-        }
+        let mut marks = script_marks(code);
         // Lezer tags the name after `const`, `let` or `var` a definition, whatever its case.
         // The lexer marks a name with a capital first letter as a type (`DEFAULT_PxORT`).
-        for r in declared_names(code) {
-            force(&mut out, r, Syntax::Function);
-        }
+        marks.extend(declared_names(code).into_iter().map(|r| (r, Syntax::Function)));
+        out = force(out, marks);
     }
     let mut covered: Vec<(usize, usize)> = out.iter().map(|(r, _)| (r.start, r.end)).collect();
     covered.sort_unstable();
@@ -355,6 +352,8 @@ fn raw_blocks(code: &str) -> Vec<std::ops::Range<usize>> {
 ///   `function(variableName)`, and only a class definition as `definition(className)`.
 fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let statements = if python { Vec::new() } else { statements(code) };
+    let statement = |at: usize| &statements[statements.partition_point(|s| s.start <= at) - 1];
     for (r, paint) in out.iter_mut() {
         let kind = match paint {
             Paint::Kind(k) => *k,
@@ -395,19 +394,15 @@ fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
         }
         // `from` is a keyword only in an import or export statement. Elsewhere Lezer reads it as
         // a name, as on a line that starts `ximport`.
-        if !python && word == "from" && !matches!(statement(code, r.start).1, "import" | "export") {
+        if !python && word == "from" && !matches!(statement(r.start).head, "import" | "export") {
             *paint = Paint::Kind(Syntax::Variable);
             continue;
         }
         // A name that an import statement brings in, before its `from`: Lezer tags it
         // `definition(variableName)`.
-        if !python && matches!(kind, Syntax::Variable | Syntax::Type) {
-            let (start, head) = statement(code, r.start);
-            let clause = &code[start..r.start];
-            if head == "import" && !clause.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).any(|w| w == "from") {
-                *paint = Paint::Kind(Syntax::Function);
-                continue;
-            }
+        if !python && matches!(kind, Syntax::Variable | Syntax::Type) && r.start < statement(r.start).names_end {
+            *paint = Paint::Kind(Syntax::Function);
+            continue;
         }
         if python && PY_WORD_OPS.contains(&word) {
             *paint = Paint::Kind(Syntax::Keyword);
@@ -432,21 +427,36 @@ fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
     }
 }
 
-/// The start of the statement that holds `at`, and its first word. The statement starts on the
-/// nearest line above (or at) `at` that has no indent and does not start with `}`, `)` or `,`
-/// (the end of a list that wraps).
-fn statement(code: &str, at: usize) -> (usize, &str) {
-    let mut end = at;
-    loop {
-        let start = code[..end].rfind('\n').map_or(0, |p| p + 1);
-        let line = &code[start..];
-        let cont = matches!(line.bytes().next(), Some(b' ' | b'\t' | b'}' | b')' | b','));
-        if !cont || start == 0 {
-            let n = line.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).unwrap_or(line.len());
-            return (start, &line[..n]);
-        }
-        end = start - 1;
+/// One statement of a script, up to the start of the next one.
+struct Statement<'a> {
+    start: usize,
+    /// Its first word.
+    head: &'a str,
+    /// In an import, the end of its first `from`, or of the statement. Else 0.
+    names_end: usize,
+}
+
+/// The statements of a script. A statement starts on a line that has no indent and does not start
+/// with `}`, `)` or `,` (the end of a list that wraps).
+fn statements(code: &str) -> Vec<Statement<'_>> {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b','));
+    let mut starts = vec![0];
+    starts.extend(code.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| !wraps(i)));
+    let mut out = Vec::with_capacity(starts.len());
+    for (k, &start) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(code.len());
+        let body = &code[start..end];
+        let head = &body[..body.find(|c: char| !word(c)).unwrap_or(body.len())];
+        let names_end = if head == "import" {
+            let from = body.split(|c: char| !word(c)).find(|w| *w == "from");
+            from.map_or(end, |w| w.as_ptr() as usize - code.as_ptr() as usize + w.len())
+        } else {
+            0
+        };
+        out.push(Statement { start, head, names_end });
     }
+    out
 }
 
 /// The Lezer tags that a token span of the Rune lexer cannot give, in a script with JSX (React
@@ -564,24 +574,30 @@ fn jsx_tag_start(code: &str, i: usize) -> bool {
     }
 }
 
-/// Paints `r` with `kind` over the spans there: a span inside `r` goes, a span across an edge
-/// keeps its part outside `r`.
-fn force(out: &mut Vec<Highlight>, r: std::ops::Range<usize>, kind: Syntax) {
-    let mut kept = Vec::with_capacity(out.len() + 2);
-    for (s, p) in out.drain(..) {
-        if s.end <= r.start || s.start >= r.end {
-            kept.push((s, p));
-            continue;
+/// Paints `marks` over `spans`: a span inside a mark goes, a span across an edge keeps its part
+/// outside the mark.
+fn force(spans: Vec<Highlight>, mut marks: Vec<(std::ops::Range<usize>, Syntax)>) -> Vec<Highlight> {
+    marks.sort_by_key(|(r, _)| r.start);
+    // Where two marks meet, the later one wins.
+    for k in 1..marks.len() {
+        marks[k - 1].0.end = marks[k - 1].0.end.min(marks[k].0.start);
+    }
+    let mut out = Vec::with_capacity(spans.len() + marks.len());
+    for (s, p) in spans {
+        let mut at = s.start;
+        let first = marks.partition_point(|(r, _)| r.end <= s.start);
+        for (r, _) in marks[first..].iter().take_while(|(r, _)| r.start < s.end) {
+            if at < r.start {
+                out.push((at..r.start, p));
+            }
+            at = r.end;
         }
-        if s.start < r.start {
-            kept.push((s.start..r.start, p));
-        }
-        if s.end > r.end {
-            kept.push((r.end..s.end, p));
+        if at < s.end {
+            out.push((at..s.end, p));
         }
     }
-    kept.push((r, Paint::Kind(kind)));
-    *out = kept;
+    out.extend(marks.into_iter().map(|(r, kind)| (r, Paint::Kind(kind))));
+    out
 }
 
 /// True when the name at `at` follows `const`, `let` or `var`: Lezer tags it
@@ -618,7 +634,7 @@ fn declared(code: &str, at: usize) -> bool {
 }
 
 /// The number of lines of `text`, as CodeMirror counts them (a trailing newline starts one).
-fn line_count(text: &str) -> usize {
+pub(crate) fn line_count(text: &str) -> usize {
     text.bytes().filter(|b| *b == b'\n').count() + 1
 }
 
@@ -638,6 +654,35 @@ fn gutter_width(lines: usize) -> f32 {
     (NUM_PAD_L + NUM_PAD_R + digits as f32 * char_w()).max(NUM_MIN_W)
 }
 
+fn code_style() -> rune::TextStyle {
+    rune::TextStyle::new(FONT, 400.0).family(CODE_FAMILY).lh(LINE).tracking(crate::tracking())
+}
+
+/// The line numbers of `lines`. Only the rows in view are built.
+pub(crate) fn gutter_numbers<S: EditorHost>(key: impl Into<String>, lines: std::ops::Range<usize>, width: f32) -> El {
+    let first = lines.start;
+    col()
+        .key(key.into())
+        .w(width)
+        .growth(rune::GrowthSpec::default())
+        .virtual_rows(
+            lines.len(),
+            LINE,
+            move |_: &S, i| format!("n{}", first + i).into(),
+            move |_: &S, i| {
+                row()
+                    .w_full()
+                    .h(LINE)
+                    .pl(NUM_PAD_L)
+                    .pr(NUM_PAD_R)
+                    .justify_end()
+                    .child(text((first + i).to_string()).font(code_style()).color(gutter_foreground()))
+            },
+        )
+        .virtual_rows_version((lines.start, lines.end))
+        .virtual_overscan(0.5, 0.25)
+}
+
 /// The scroll view key of the code of `path`: each file keeps its own scroll.
 fn scroll_key(path: &str) -> String {
     format!("editor-code-scroll:{path}")
@@ -652,20 +697,10 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
     let lines = line_count(&edit.text);
     let active = line_of(&edit.text, edit.focus);
     let gutter_w = gutter_width(lines);
-    let style = rune::TextStyle::new(FONT, 400.0).family(CODE_FAMILY).lh(LINE).tracking(crate::tracking());
     let content_h = lines as f32 * LINE + 2.0 * PAD_TOP;
     let band_y = PAD_TOP + (active - 1) as f32 * LINE;
 
-    let numbers = col().key("editor-gutter-numbers").w(gutter_w).pt(PAD_TOP).children((1..=lines).map(|n| {
-        row()
-            .key(format!("n{n}"))
-            .w_full()
-            .h(LINE)
-            .pl(NUM_PAD_L)
-            .pr(NUM_PAD_R)
-            .justify_end()
-            .child(text(n.to_string()).font(style).color(gutter_foreground()))
-    }));
+    let numbers = gutter_numbers::<S>("editor-gutter-numbers", 1..lines + 1, gutter_w).pt(PAD_TOP);
     let gutter = el()
         .key("editor-gutter")
         .w(gutter_w)
@@ -683,7 +718,7 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
     let mut editor = CodeEditor::new(edit)
         .label(path.clone())
         .plain()
-        .style(style)
+        .style(code_style())
         .line_numbers(false)
         .highlight_active_line(false)
         // React shows the match only while CodeMirror has focus (an unfocused view draws
@@ -694,9 +729,7 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
         .language_opt(language(&path).map(str::to_owned))
         .read_only(read_only)
         .caret_color(foreground())
-        // The selection is painted under the active line band (`selection_rects`), as
-        // CodeMirror's selection layer is. The field paints none of its own.
-        .selection_color(Color::TRANSPARENT)
+        .selection_color(selection())
         .rows(1)
         .on_edit(move |s: &mut S| s.field_mut(&k2))
         .on_change(move |s: &mut S, _tx: &mut Tx| crate::edited(s, &p_change))
@@ -715,14 +748,13 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
     let code = KIT.with(|k| editor.build(k));
 
     // `.cm-content`: as wide as the longest line plus the line padding, at least the view.
-    let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&edit.text) as f32 * char_w();
+    let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&edit.text) * char_w();
     let content = el()
         .key("editor-code-content")
         .w(text_w)
         .min_w(text_w)
         .grow(1.0)
         .h(content_h)
-        .children(selection_rects(&edit.text, edit.anchor, edit.focus))
         .child(el().key("editor-active-line").pin(Some(0.0), Some(band_y), Some(0.0), None).h(LINE).fill(line_highlight()))
         .child(el().key("editor-code").pin(Some(LINE_PAD_X - KIT_PAD_X), Some(PAD_TOP - KIT_PAD_Y), Some(0.0), None).child(code))
         .children(head_caret(&edit.text, edit.anchor, edit.focus, edit.focused && !read_only));
@@ -731,35 +763,12 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
     scroller(&scroll_key(&path), body, [gutter_w + text_w, content_h])
 }
 
-/// The x of byte offset `at` in its line: the line padding plus one advance a character (a tab
-/// counts as 4, as in `longest_line`).
+/// The x of byte offset `at` in its line: the line padding plus the width of the text before it
+/// (a tab counts as 4, as in `longest_line`).
 fn col_x(text: &str, at: usize) -> f32 {
     let at = at.min(text.len());
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    let cols: usize = text[start..at].chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
-    LINE_PAD_X + cols as f32 * char_w()
-}
-
-/// The selection rectangles of CodeMirror's `drawSelection` (`rectanglesForRange`): a range on
-/// one line runs from its start to its end. A range over more lines runs from its start to the
-/// right edge of the content on its first line, fills the inner lines from the line padding to
-/// the right edge, and runs from the line padding to its end on its last line.
-fn selection_rects(text: &str, anchor: usize, focus: usize) -> Vec<El> {
-    let (a, b) = (anchor.min(focus).min(text.len()), anchor.max(focus).min(text.len()));
-    if a == b {
-        return Vec::new();
-    }
-    let (first, last) = (line_of(text, a), line_of(text, b));
-    let y = |line: usize| PAD_TOP + (line - 1) as f32 * LINE;
-    let rect = |line: usize| el().key(format!("editor-selection-{line}")).h(LINE).fill(selection());
-    let (xa, xb) = (col_x(text, a), col_x(text, b));
-    if first == last {
-        return vec![rect(first).pin(Some(xa), Some(y(first)), None, None).w(xb - xa)];
-    }
-    let mut out = vec![rect(first).pin(Some(xa), Some(y(first)), Some(LINE_PAD_R), None)];
-    out.extend((first + 1..last).map(|l| rect(l).pin(Some(LINE_PAD_X), Some(y(l)), Some(LINE_PAD_R), None)));
-    out.push(rect(last).pin(Some(LINE_PAD_X), Some(y(last)), None, None).w(xb - LINE_PAD_X));
-    out
+    LINE_PAD_X + rune::text::measure(&text[start..at].replace('\t', "    "), &[], code_style(), None).0
 }
 
 /// `.cm-cursor`: CodeMirror keeps the caret at the head of a selection (`border-left: 1.2px`,
@@ -777,9 +786,23 @@ fn head_caret(text: &str, anchor: usize, focus: usize, shown: bool) -> Option<El
 /// `.cm-line { padding: 0 2px 0 6px }`: the right padding.
 const LINE_PAD_R: f32 = 2.0;
 
-/// The characters of the longest line (a tab counts as 4, `tabSize`).
-fn longest_line(text: &str) -> usize {
-    text.split('\n').map(|l| l.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>()).max().unwrap_or(0)
+/// The columns of the longest line. A tab counts as 4 (`tabSize`). A wide character (Chinese,
+/// Japanese, Korean, emoji) counts as 2: its fallback glyph is not wider.
+pub(crate) fn longest_line(text: &str) -> f32 {
+    let cols = |c: char| match c {
+        '\t' => 4,
+        '\u{1100}'..='\u{115f}'
+        | '\u{2e80}'..='\u{a4cf}'
+        | '\u{ac00}'..='\u{d7a3}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe6f}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{ffe0}'..='\u{ffe6}'
+        | '\u{1f000}'..='\u{1faff}'
+        | '\u{20000}'..='\u{3fffd}' => 2,
+        _ => 1,
+    };
+    text.split('\n').map(|l| l.chars().map(cols).sum::<usize>()).max().unwrap_or(0) as f32
 }
 
 /// `.cm-scroller`: the vertical scroll with the React scroll bar.
@@ -861,10 +884,12 @@ impl Bar {
 
 /// `scrollEditorToLine`: puts line `line` (1-based) in the middle of the view.
 pub fn scroll_to_line(tx: &mut Tx, path: &str, line: usize) {
-    let port = PORT_H.with(|p| *p.borrow());
-    let y = PAD_TOP + (line.max(1) - 1) as f32 * LINE;
-    let at = (y - (port - LINE) / 2.0).max(0.0);
-    tx.scroll_to_instant(scroll_key(path), 0.0, at);
+    tx.scroll_to_instant(scroll_key(path), 0.0, centered(PAD_TOP + (line.max(1) - 1) as f32 * LINE));
+}
+
+/// The scroll offset that puts the line at `y` in the middle of the view.
+pub(crate) fn centered(y: f32) -> f32 {
+    (y - (PORT_H.with(|p| *p.borrow()) - LINE) / 2.0).max(0.0)
 }
 
 #[cfg(test)]
@@ -919,6 +944,13 @@ mod tests {
         assert_eq!(kind("typescript", from, "c,"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("typescript", "import { x, type T } from \"y\";\n", "T }"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("typescript", from, "from \"d"), Some(Paint::Kind(Syntax::Keyword)));
+    }
+
+    #[test]
+    fn wide_characters_have_their_room() {
+        let text = "\u{4e2d}\u{6587}ab";
+        let end = col_x(text, text.len()) - LINE_PAD_X;
+        assert!(end > 5.0 * char_w() && end <= longest_line(text) * char_w(), "{end}");
     }
 
     #[test]

@@ -95,6 +95,15 @@ pub fn overlay<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     }
 }
 
+/// A jump to line `line` (1-based) of `path`: the segmented view covers the core one, so it
+/// scrolls too.
+pub fn scroll_to_line<S: EditorHost>(s: &S, tx: &mut Tx, path: &str, line: usize) {
+    #[cfg(feature = "inline")]
+    review::scroll_to_line(s, tx, path, line);
+    #[cfg(not(feature = "inline"))]
+    let _ = (s, tx, path, line);
+}
+
 /// The active tab changed. The inline edit popover closes, and a reply in flight is dropped.
 /// React keeps the popover open over the next file, because the pane is not keyed by path (a
 /// React bug, not copied).

@@ -6,7 +6,7 @@
 //! - [`loaded`] when a read of a file lands. React `loadFile` sets the text mode: an HTML file
 //!   opens in Preview, unless the read is a soft reload. A PDF reads its bytes (`rawUrl`).
 //! - [`header_buttons`] at the start of the right header cluster: the Code/Preview toggle of an
-//!   HTML file and the Browser button of an HTML file or a PDF.
+//!   HTML file.
 //! - [`body`] for the body in place of the code editor: the page of an HTML file in Preview
 //!   (`srcDoc={content}`, so an unsaved edit shows), or the PDF.
 //! - [`forget`] when the tab closes: the engine tab closes.
@@ -19,12 +19,11 @@ use std::collections::{HashMap, HashSet};
 
 use marionette_client::encode;
 use marionette_ui::tokens::{colors, rem};
-use marionette_ui::{Action, BoardOp};
-use rune::{El, Icon, Tx, el, icon, row, text};
+use marionette_ui::Action;
+use rune::{Align, El, Icon, Tx, el, icon, row, text};
 
-use crate::pane::{Look, button};
-use crate::views::{CODE_XML, EYE, GLOBE, PENDING_BROWSER_URL};
-use crate::{Doc, EditorHost, Kind, fade, ui};
+use crate::views::{CODE_XML, EYE};
+use crate::{Doc, EditorHost, Kind, error_text, fade, ui};
 
 mod page;
 mod serve;
@@ -101,17 +100,6 @@ pub fn header_buttons<S: EditorHost>(_s: &S, doc: &Doc) -> Vec<El> {
     if doc.kind == Kind::Html {
         out.push(toggle::<S>(&doc.path, preview(&doc.path)));
     }
-    if matches!(doc.kind, Kind::Html | Kind::Pdf) {
-        let path = raw_path(&doc.path);
-        // The same button as the Browser button of an image in `views.rs`. React gives it the
-        // `title` "Open in browser panel": a native tooltip, not in the page (see `strip.rs`).
-        out.push(button::<S>("editor-browser", "Browser", &GLOBE, rem(0.5), Look::Plain, "", move |s: &mut S| {
-            // `openInBrowserPanel`: `api.fileRawUrl` with the backend origin, and no token.
-            let url = marionette_client::Backend::discover().map_or_else(|_| path.clone(), |b| format!("{}{path}", b.base));
-            s.act(Action::Local(PENDING_BROWSER_URL.into(), serde_json::Value::String(url)));
-            s.act(Action::Board(BoardOp::Open("browser".into())));
-        }));
-    }
     out
 }
 
@@ -177,6 +165,14 @@ pub fn body<S: EditorHost>(s: &S, doc: &Doc) -> Option<El> {
         Kind::Pdf => colors().panel,
         _ => return None,
     };
+    let raw = raw_path(&doc.path);
+    if doc.kind == Kind::Pdf
+        && s.shell().bytes(&raw).is_none()
+        && let Some(e) = s.shell().get_error(&raw)
+    {
+        let message = text(error_text(e, "Error reading file contents")).key("message").font(ui(13.0, 400.0)).color(colors().risk).wrap().align(Align::Center);
+        return Some(el().key("editor-web-error").w_full().h_full().center().px(rem(1.5)).fill(fill).child(message));
+    }
     let tab = with(|st| st.pages.get(&doc.path).and_then(|p| p.tab));
     let page = match tab {
         Some(tab) => s.web().surface::<S>("editor-web-page", tab),

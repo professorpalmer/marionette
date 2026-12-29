@@ -45,6 +45,10 @@ pub(super) fn hash(c: &Content) -> u64 {
     h.finish()
 }
 
+/// The policy of the page around an HTML file. The `srcdoc` frame gets it too, so the file loads
+/// nothing from the network.
+const POLICY: &str = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; media-src data: blob:";
+
 /// The page script: a full-size iframe with the content. The panel color is the page fill of
 /// the PDF (`bg-panel`); the HTML frame is white (`bg-white`).
 pub fn script(c: &Content, panel: &str) -> String {
@@ -52,7 +56,10 @@ pub fn script(c: &Content, panel: &str) -> String {
         Content::Html(text) => (
             "#ffffff".to_owned(),
             format!(
-                "f.removeAttribute('src');f.setAttribute('sandbox','allow-same-origin');f.title='HTML preview';f.srcdoc={};",
+                "if(!d.getElementById('mn-policy')){{const m=d.createElement('meta');m.id='mn-policy';\
+                 m.httpEquiv='Content-Security-Policy';m.content={};d.head.appendChild(m)}}\
+                 f.removeAttribute('src');f.setAttribute('sandbox','allow-same-origin');f.title='HTML preview';f.srcdoc={};",
+                Value::String(POLICY.to_owned()),
                 Value::String(text.clone())
             ),
         ),
@@ -184,6 +191,8 @@ mod tests {
         assert!(s.contains("f.setAttribute('sandbox','allow-same-origin')"));
         assert!(s.contains(r#"f.srcdoc="<p>a 'b' \"c\"</p>\n<script>x()</script>";"#));
         assert!(s.contains("background:#ffffff"));
+        // The policy is in the page before the frame.
+        assert!(s.find("default-src 'none'").unwrap() < s.find("f.srcdoc=").unwrap());
     }
 
     #[test]

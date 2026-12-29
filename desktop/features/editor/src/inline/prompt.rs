@@ -3,6 +3,8 @@
 //! `POST /api/inline-edit` (`api.inlineEdit`). The reply replaces the range, selects it, and
 //! the tab is dirty.
 
+use std::rc::Rc;
+
 use marionette_ui::Action;
 use marionette_ui::tokens::{self, RADIUS_MD, colors, rem};
 use rune::{Color, Cycle, El, Icon, KeyEvent, Shadow, TextEdit, Tx, col, el, icon, row, text};
@@ -38,6 +40,8 @@ pub struct Prompt {
     /// The byte range of the main text that the reply replaces.
     from: usize,
     to: usize,
+    /// The main text at open: the range is only right in this text.
+    text: Rc<str>,
     /// The post in flight.
     post: Option<String>,
     error: Option<String>,
@@ -63,11 +67,12 @@ pub fn open<S: EditorHost>(s: &mut S, path: &str, from: usize, to: usize) {
         from = text[..from].rfind('\n').map_or(0, |i| i + 1);
         to = text[to..].find('\n').map_or(text.len(), |i| to + i);
     }
+    let text = Rc::from(text);
     *s.field_mut(FIELD) = TextEdit::default();
     s.field_mut(FIELD).focused = true;
     s.field_mut(&text_key(path)).focused = false;
     review::blur(s, path);
-    s.editor_mut().inline.prompt = Some(Prompt { path: path.to_owned(), from, to, post: None, error: None, focus: true });
+    s.editor_mut().inline.prompt = Some(Prompt { path: path.to_owned(), from, to, text, post: None, error: None, focus: true });
 }
 
 /// `closeInlinePrompt`. The editor gets the focus back, as Base UI gives it back on close. The
@@ -110,6 +115,9 @@ fn ahead(text: &str, at: usize, n: usize) -> usize {
     text[at..].char_indices().nth(n).map_or(text.len(), |(i, _)| at + i)
 }
 
+/// The error when the text under the open popover changed.
+const CHANGED: &str = "The file changed. Select the text again.";
+
 /// `handleInlineEditSubmit`: posts the instruction with the range and its context.
 fn submit<S: EditorHost>(s: &mut S) {
     let instruction = s.field(FIELD).map(|f| f.text.clone()).unwrap_or_default();
@@ -117,14 +125,19 @@ fn submit<S: EditorHost>(s: &mut S) {
     if instruction.trim().is_empty() || p.post.is_some() {
         return;
     }
-    let text = s.field(&text_key(&p.path)).map(|f| f.text.clone()).unwrap_or_default();
-    let (from, to) = (floor(&text, p.from), floor(&text, p.to));
+    if s.field(&text_key(&p.path)).is_none_or(|f| f.text != *p.text) {
+        if let Some(p) = s.editor_mut().inline.prompt.as_mut() {
+            p.error = Some(CHANGED.to_owned());
+        }
+        return;
+    }
+    let (text, from, to) = (&*p.text, p.from, p.to);
     let body = json!({
         "path": p.path,
         "selection": &text[from..to],
         "instruction": instruction,
-        "prefix": &text[back(&text, from, CONTEXT)..from],
-        "suffix": &text[to..ahead(&text, to, CONTEXT)],
+        "prefix": &text[back(text, from, CONTEXT)..from],
+        "suffix": &text[to..ahead(text, to, CONTEXT)],
         "language": language(&p.path),
     });
     let state = &mut s.editor_mut().inline;
@@ -139,15 +152,6 @@ fn submit<S: EditorHost>(s: &mut S) {
     s.act(Action::Post { path: post, body });
 }
 
-/// `at`, down to a character boundary of `text` and not past its end.
-fn floor(text: &str, at: usize) -> usize {
-    let mut at = at.min(text.len());
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
-}
-
 /// The reply of the post: the edit replaces the range and is selected, else the error shows.
 pub fn sync<S: EditorHost>(s: &mut S) {
     let Some(p) = s.editor().inline.prompt.clone() else { return };
@@ -155,13 +159,13 @@ pub fn sync<S: EditorHost>(s: &mut S) {
     let Some(res) = s.shell().posted(&post).cloned() else { return };
     s.act(Action::ForgetPost(post));
     let error = match res {
+        _ if s.field(&text_key(&p.path)).is_none_or(|f| f.text != *p.text) => CHANGED.to_owned(),
         Ok(v) if v["ok"].as_bool() == Some(true) && v["edit"].is_string() => {
             let edit = v["edit"].as_str().unwrap_or("");
             let f = s.field_mut(&text_key(&p.path));
-            let (from, to) = (floor(&f.text, p.from), floor(&f.text, p.to));
-            f.set_selection(from, to);
+            f.set_selection(p.from, p.to);
             f.insert(edit);
-            f.set_selection(from, from + edit.len());
+            f.set_selection(p.from, p.from + edit.len());
             edited(s, &p.path);
             s.editor_mut().inline.prompt = None;
             review::focus_editor(s, &p.path);
@@ -341,6 +345,21 @@ mod tests {
         sync(&mut h);
         assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "one\nSECOND");
         assert!(h.editor.inline.prompt.is_none());
+    }
+
+    /// The range is of the text at open. In another text it is other bytes, so nothing changes.
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn an_edit_of_a_changed_file_is_refused() {
+        let mut h = Host::with_file("a.rs", "one\ntwo");
+        let post = ask(&mut h, 4, 7);
+        *h.field_mut(&text_key("a.rs")) = TextEdit::new("zero\none\ntwo");
+        h.shell.posts.insert(post, Ok(json!({ "ok": true, "edit": "TWO" })));
+        sync(&mut h);
+        assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "zero\none\ntwo");
+        assert_eq!(h.editor.inline.prompt.as_ref().unwrap().error.as_deref(), Some(CHANGED));
+        submit(&mut h);
+        assert_eq!(h.sent.len(), 1);
     }
 
     #[test]

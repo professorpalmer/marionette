@@ -21,8 +21,8 @@ use rune_kit::{CodeEditor, Kit};
 use serde_json::{Value, json};
 
 use super::prompt;
-use crate::code::{CODE_FAMILY, LINE, background, language, okaidia};
-use crate::{Doc, EditorHost, Kind, edited, error_text, fade, is_save, mono, radius, same_file, save, text_key, tracking, ui, views};
+use crate::code::{CODE_FAMILY, LINE, background, centered, gutter_numbers, language, line_count, longest_line, okaidia};
+use crate::{Doc, EditorHost, Kind, edited, error_text, fade, file_name, is_save, mono, radius, same_file, save, text_key, tracking, ui, views};
 
 /// `api.getReviews`.
 pub const REVIEWS: &str = "/api/reviews";
@@ -89,8 +89,9 @@ pub struct Review {
     stale: Option<u64>,
     /// The clock time of the last `GET /api/reviews`.
     asked: Option<f64>,
-    /// The decision key of the apply in flight (`applyingKey`).
-    applying: Option<String>,
+    /// The file and the decision key of the apply in flight (`applyingKey`). A change of the
+    /// scope keeps it, because its reply still says that the file changed on disk.
+    applying: Option<(String, String)>,
     /// `applyError`.
     error: Option<String>,
     /// The focused segment of each file in the segmented view.
@@ -323,7 +324,7 @@ pub fn forget<S: EditorHost>(s: &mut S, path: &str) {
     blur(s, path);
     let r = &mut s.editor_mut().inline.review;
     if r.path.as_deref() == Some(path) {
-        *r = Review { focus: std::mem::take(&mut r.focus), ..Review::default() };
+        *r = Review { focus: std::mem::take(&mut r.focus), applying: r.applying.take(), ..Review::default() };
     }
 }
 
@@ -353,14 +354,22 @@ fn seg_count<S: EditorHost>(s: &S, path: &str) -> usize {
     segments(text, &hunks).len()
 }
 
-/// Segment `i` changed: the main text is the segments again, with the caret of the segment.
+/// Segment `i` changed: the main text is the segments again, with the caret of the segment. The
+/// change goes in as one edit of the changed bytes, so the main text has the undo history.
 fn changed<S: EditorHost>(s: &mut S, path: &str, i: usize) {
     let n = seg_count(s, path);
     let texts: Vec<String> = (0..n).map(|j| s.field(&seg_key(path, j)).map(|f| f.text.clone()).unwrap_or_default()).collect();
     let off = seg_starts(s, path, n)[i.min(n.saturating_sub(1))];
     let (a, f) = s.field(&seg_key(path, i)).map_or((0, 0), |f| (f.anchor, f.focus));
     let main = s.field_mut(&text_key(path));
-    main.replace_text(texts.join("\n"));
+    let new = texts.join("\n");
+    let same = |a: &mut dyn Iterator<Item = (char, char)>| a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
+    let head = same(&mut main.text.chars().zip(new.chars()));
+    let tail = same(&mut main.text[head..].chars().rev().zip(new[head..].chars().rev()));
+    if new != main.text {
+        main.set_selection(head, main.text.len() - tail);
+        main.insert(&new[head..new.len() - tail]);
+    }
     main.set_selection(off + a, off + f);
     main.focused = false;
     edited(s, path);
@@ -382,8 +391,21 @@ fn selected<S: EditorHost>(s: &mut S, path: &str, i: usize) {
     s.editor_mut().inline.review.focus.insert(path.to_owned(), i);
 }
 
-/// A key in segment `i`: Cmd+K and Cmd+S as in the core editor, and Up on the first line or
-/// Down on the last line goes on in the next segment, at the same column.
+/// Undo (false) or redo (true): Cmd+Z and Shift+Cmd+Z, with Ctrl off macOS, where Ctrl+Y is redo
+/// too.
+fn history_key(ev: &KeyEvent) -> Option<bool> {
+    if ev.mods.alt {
+        return None;
+    }
+    if ev.is_command('z') {
+        return Some(ev.mods.shift);
+    }
+    (cfg!(not(target_os = "macos")) && ev.is_command('y') && !ev.mods.shift).then_some(true)
+}
+
+/// A key in segment `i`: Cmd+K and Cmd+S as in the core editor, undo and redo on the main text
+/// (a new cut of the segments drops their own history), and Up on the first line or Down on the
+/// last line goes on in the next segment, at the same column.
 fn seg_key_press<S: EditorHost>(s: &mut S, path: &str, i: usize, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let n = seg_count(s, path);
     if i >= n {
@@ -399,6 +421,18 @@ fn seg_key_press<S: EditorHost>(s: &mut S, path: &str, i: usize, ev: &KeyEvent, 
     }
     if is_save(ev) {
         save(s, path);
+        tx.instant();
+        return true;
+    }
+    if let Some(redo) = history_key(ev) {
+        let main = s.field_mut(&text_key(path));
+        let (undos, redos) = main.history_len();
+        let steps = if redo { redos } else { undos };
+        if steps > 0 {
+            if redo { main.redo() } else { main.undo() };
+            edited(s, path);
+            focus_editor(s, path);
+        }
         tx.instant();
         return true;
     }
@@ -425,9 +459,37 @@ fn seg_key_press<S: EditorHost>(s: &mut S, path: &str, i: usize, ev: &KeyEvent, 
 
 // The reviews.
 
-/// Runs in each poll: fetches the reviews of the active file every 4 s (15 s when idle), applies the reply of an
-/// apply, and keeps the segments of the active file cut.
+/// The reply of the apply in flight, also when another file or no file shows now. An error goes in
+/// the banner of its file, or in a notice when that file is not the scope.
+fn apply_reply<S: EditorHost>(s: &mut S, now: f64) {
+    let Some((path, _)) = s.editor().inline.review.applying.clone() else { return };
+    let Some(res) = s.shell().posted(APPLY).cloned() else { return };
+    s.act(Action::ForgetPost(APPLY.into()));
+    s.editor_mut().inline.review.applying = None;
+    let error = match res {
+        Ok(v) if v["ok"].as_bool() == Some(true) => {
+            // `harness-repo-mutated`, then `harness-reviews-refresh`.
+            s.editor_mut().inline.review.asked = Some(now);
+            s.shell_mut().mutated(None);
+            s.act(Action::Refresh(REVIEWS.into()));
+            return;
+        }
+        Ok(v) => v["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("Failed to apply").to_owned(),
+        Err(e) => error_text(&e, "Error applying review"),
+    };
+    let (active, session) = (s.editor().active.clone(), s.shell().active.clone());
+    let r = &mut s.editor_mut().inline.review;
+    if active.as_ref() == Some(&path) && r.path.as_ref() == Some(&path) && r.session == session {
+        r.error = Some(error);
+    } else {
+        s.act(Action::Notice(format!("{}: {error}", file_name(&path))));
+    }
+}
+
+/// Runs in each poll: applies the reply of an apply, fetches the reviews of the active file every
+/// 4 s (15 s when idle), and keeps the segments of the active file cut.
 pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) {
+    apply_reply(s, now);
     let Some(path) = s.editor().active.clone() else { return };
     if !s.editor().doc(&path).is_some_and(|d| d.kind.text()) {
         return;
@@ -436,9 +498,9 @@ pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) {
     let r = &mut s.editor_mut().inline.review;
     let moved = r.path.is_some() && r.session != session;
     if moved || r.path.as_deref() != Some(path.as_str()) {
-        // A new scope (`setReviews([])`, `setApplyError(null)`, `setApplyingKey(null)`).
+        // A new scope (`setReviews([])`, `setApplyError(null)`).
         let stale = if moved { Some(seen) } else { r.stale };
-        *r = Review { focus: std::mem::take(&mut r.focus), path: Some(path.clone()), session, stale, ..Review::default() };
+        *r = Review { focus: std::mem::take(&mut r.focus), applying: r.applying.take(), path: Some(path.clone()), session, stale, ..Review::default() };
     }
     let every = if s.shell().sessions.iter().any(|r| r.busy) { POLL_S } else { IDLE_POLL_S };
     let r = &mut s.editor_mut().inline.review;
@@ -447,34 +509,17 @@ pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) {
         s.act(Action::Refresh(REVIEWS.into()));
     }
     tx.wake_at(s.editor().inline.review.asked.unwrap_or(now) + every);
-    if s.editor().inline.review.applying.is_some()
-        && let Some(res) = s.shell().posted(APPLY).cloned()
-    {
-        s.act(Action::ForgetPost(APPLY.into()));
-        let r = &mut s.editor_mut().inline.review;
-        r.applying = None;
-        match res {
-            Ok(v) if v["ok"].as_bool() == Some(true) => {
-                // `harness-repo-mutated`, then `harness-reviews-refresh`.
-                r.asked = Some(now);
-                s.shell_mut().mutated(None);
-                s.act(Action::Refresh(REVIEWS.into()));
-            }
-            Ok(v) => r.error = Some(v["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("Failed to apply").to_owned()),
-            Err(e) => r.error = Some(error_text(&e, "Error applying review")),
-        }
-    }
     ensure(s, &path);
 }
 
 /// `onAccept` / `onReject`: applies one decision with scope `selected`.
-fn decide<S: EditorHost>(s: &mut S, h: &Hunk, decision: &str) {
+fn decide<S: EditorHost>(s: &mut S, path: &str, h: &Hunk, decision: &str) {
     let r = &mut s.editor_mut().inline.review;
     if r.applying.is_some() {
         return;
     }
     r.error = None;
-    r.applying = Some(h.key.clone());
+    r.applying = Some((path.to_owned(), h.key.clone()));
     let mut decisions = serde_json::Map::new();
     decisions.insert(h.decision.clone(), json!(decision));
     s.act(Action::ForgetPost(APPLY.into()));
@@ -587,20 +632,39 @@ fn gutter_width(lines: usize) -> f32 {
     (NUM_PAD_L + NUM_PAD_R + digits as f32 * char_w()).max(NUM_MIN_W)
 }
 
+/// The number of markers above line `l` (a marker goes before its anchor line).
+fn marks_before(hunks: &[Hunk], lines: usize, l: usize) -> f32 {
+    hunks.iter().filter(|h| h.anchor.clamp(1, lines) <= l).count() as f32
+}
+
+/// The y of the text of line `l`, below the markers above it.
+fn text_y(hunks: &[Hunk], lines: usize, l: usize) -> f32 {
+    PAD_TOP + (l - 1) as f32 * LINE + marks_before(hunks, lines, l) * (MARK_H + 2.0 * MARK_MARGIN)
+}
+
+fn scroll_key(path: &str) -> String {
+    format!("inline-code-scroll:{path}")
+}
+
+/// Puts line `line` (1-based) of the segmented view in the middle, when that view shows.
+pub fn scroll_to_line<S: EditorHost>(s: &S, tx: &mut Tx, path: &str, line: usize) {
+    let Some(hunks) = segmented(s, path) else { return };
+    let lines = s.field(&text_key(path)).map_or(1, |f| line_count(&f.text));
+    tx.scroll_to_instant(scroll_key(path), 0.0, centered(text_y(&hunks, lines, line)));
+}
+
 /// The segmented code view of `path`, over the core code view, while the file has pending hunks.
 pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     let hunks = segmented(s, path)?;
     let doc = s.editor().doc(path)?;
     let main = s.field(&text_key(path)).cloned().unwrap_or_default();
     let segs = segments(&main.text, &hunks);
-    let lines = main.text.bytes().filter(|b| *b == b'\n').count() + 1;
+    let lines = line_count(&main.text);
     let active = main.text[..main.focus.min(main.text.len())].bytes().filter(|b| *b == b'\n').count() + 1;
     let style = TextStyle::new(FONT, 400.0).family(CODE_FAMILY).lh(LINE).tracking(tracking());
     let gutter_w = gutter_width(lines);
-    // The markers above line `l` (a marker goes before its anchor line).
-    let marks_before = |l: usize| hunks.iter().filter(|h| h.anchor.clamp(1, lines) <= l).count() as f32;
-    let text_y = |l: usize| PAD_TOP + (l - 1) as f32 * LINE + marks_before(l) * (MARK_H + 2.0 * MARK_MARGIN);
-    let gutter_y = |l: usize| PAD_TOP + (l - 1) as f32 * LINE + marks_before(l) * MARK_H;
+    let text_y = |l: usize| text_y(&hunks, lines, l);
+    let gutter_y = |l: usize| PAD_TOP + (l - 1) as f32 * LINE + marks_before(&hunks, lines, l) * MARK_H;
     let content_h = text_y(lines) + LINE + PAD_TOP;
 
     // The gutter: the numbers drift up at each marker, as CodeMirror's do.
@@ -612,22 +676,13 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
         .fill(background())
         .a11y_hidden()
         .child(el().key("active").pin(Some(0.0), Some(gutter_y(active)), Some(0.0), None).h(LINE).fill(line_highlight()));
-    for l in 1..=lines {
-        gutter = gutter.child(
-            row()
-                .key(format!("n{l}"))
-                .pin(Some(0.0), Some(gutter_y(l)), Some(0.0), None)
-                .h(LINE)
-                .pl(NUM_PAD_L)
-                .pr(NUM_PAD_R)
-                .justify_end()
-                .child(text(l.to_string()).font(style).color(gutter_foreground())),
-        );
+    for (i, &(first, ..)) in segs.iter().enumerate() {
+        let next = segs.get(i + 1).map_or(lines + 1, |s| s.0);
+        gutter = gutter.child(gutter_numbers::<S>(format!("numbers{i}"), first..next, gutter_w).pin(Some(0.0), Some(gutter_y(first)), Some(0.0), None));
     }
 
     // The content: line fills, the segment editors, then the markers on top.
-    let longest = main.text.split('\n').map(|l| l.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>()).max().unwrap_or(0);
-    let text_w = LINE_PAD_X + LINE_PAD_R + longest as f32 * char_w();
+    let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&main.text) * char_w();
     let mut content = el().key("inline-content").w(text_w).min_w(text_w).grow(1.0).h(content_h);
     let mut marked: Vec<(usize, bool)> = Vec::new();
     for h in &hunks {
@@ -684,26 +739,26 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
         let built = KIT.with(|k| editor.build(k));
         content = content.child(el().key(format!("seg{i}")).pin(Some(LINE_PAD_X - KIT_PAD_X), Some(text_y(first) - KIT_PAD_Y), Some(0.0), None).child(built));
     }
-    let applying = s.editor().inline.review.applying.clone();
+    let applying = s.editor().inline.review.applying.as_ref().map(|a| a.1.as_str());
     // The markers of one anchor line stack above it, in hunk order.
     for (j, h) in hunks.iter().enumerate() {
         let at = h.anchor.clamp(1, lines);
         let after = hunks[j..].iter().filter(|o| o.anchor.clamp(1, lines) == at).count() as f32;
         let y = text_y(at) - after * (MARK_H + 2.0 * MARK_MARGIN) + MARK_MARGIN;
-        content = content.child(marker::<S>(h, applying.as_deref()).pin(Some(0.0), Some(y), Some(0.0), None));
+        content = content.child(marker::<S>(path, h, applying).pin(Some(0.0), Some(y), Some(0.0), None));
     }
 
     let body = row().key("inline-code-body").w_full().h(content_h).child(gutter.sticky_left(0.0)).child(content);
-    Some(scroller(&format!("inline-code-scroll:{path}"), body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+    Some(scroller(&scroll_key(path),body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
 /// A hunk marker: `flex items-center gap-[6px] px-2 py-1 border rounded text-[11px] font-mono`,
 /// a green fill and border, the header, Accept and Reject.
-fn marker<S: EditorHost>(h: &Hunk, applying: Option<&str>) -> El {
+fn marker<S: EditorHost>(path: &str, h: &Hunk, applying: Option<&str>) -> El {
     let label = Some(h.header.trim()).filter(|t| !t.is_empty()).unwrap_or("pending hunk").to_owned();
     let busy = applying == Some(h.key.as_str());
     let off = applying.is_some();
-    let (ha, hr) = (h.clone(), h.clone());
+    let (ha, hr, pa, pr) = (h.clone(), h.clone(), path.to_owned(), path.to_owned());
     row()
         .key(format!("infile-hunk-actions:{}", h.key))
         .h(MARK_H)
@@ -714,8 +769,8 @@ fn marker<S: EditorHost>(h: &Hunk, applying: Option<&str>) -> El {
         .fill(hex("#3fb950").alpha(0.08))
         .border(1.0, hex("#3fb950").alpha(0.25))
         .child(text(label).key("label").font(mono(11.0, 400.0).lh(11.0 * 1.4)).color(hex("#8b949e")).single_line().nowrap().truncate().grow(1.0).shrink().min_w(0.0))
-        .child(hunk_button::<S>("infile-hunk-accept", if busy { "Applying…" } else { "Accept" }, "Accept hunk", hex("#3fb950"), hex("#3fb950").alpha(0.45), off, move |s: &mut S| decide(s, &ha, "accept")))
-        .child(hunk_button::<S>("infile-hunk-reject", "Reject", "Reject hunk", hex("#f85149"), hex("#f85149").alpha(0.45), off, move |s: &mut S| decide(s, &hr, "reject")))
+        .child(hunk_button::<S>("infile-hunk-accept", if busy { "Applying…" } else { "Accept" }, "Accept hunk", hex("#3fb950"), hex("#3fb950").alpha(0.45), off, move |s: &mut S| decide(s, &pa, &ha, "accept")))
+        .child(hunk_button::<S>("infile-hunk-reject", "Reject", "Reject hunk", hex("#f85149"), hex("#f85149").alpha(0.45), off, move |s: &mut S| decide(s, &pr, &hr, "reject")))
 }
 
 /// `.cm-infile-hunk-btn`: `border-radius: 3px; padding: 2px 8px; font-size: 10px;
@@ -827,15 +882,44 @@ mod tests {
         h.shell.store_get(REVIEWS.into(), Ok(list.clone()));
         sync(&mut h, 1.1, &mut tx);
         assert_eq!((hunks(&h, "a.rs").len(), reads(&h)), (1, 1));
-        h.editor.inline.review.applying = Some("r1::x".into());
+        h.editor.inline.review.applying = Some(("a.rs".into(), "r1::x".into()));
         h.shell.active = Some("s2".into());
         assert!(hunks(&h, "a.rs").is_empty());
         sync(&mut h, 1.2, &mut tx);
         sync(&mut h, 1.3, &mut tx);
         assert_eq!((hunks(&h, "a.rs").len(), reads(&h)), (0, 2));
+        // The apply of the old chat still changed the disk: its reply counts.
+        let seen = h.shell.mutations.last().map(|m| m.seq);
+        h.shell.posts.insert(APPLY.into(), Ok(json!({ "ok": true })));
+        sync(&mut h, 1.4, &mut tx);
         assert!(h.editor.inline.review.applying.is_none());
+        assert_ne!(h.shell.mutations.last().map(|m| m.seq), seen);
         h.shell.store_get(REVIEWS.into(), Ok(list));
         assert_eq!(hunks(&h, "a.rs").len(), 1);
+    }
+
+    /// An edit that moves the cut of the segments keeps the undo history.
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn undo_works_after_the_segments_move() {
+        use marionette_ui::ShellHost;
+        let mut h = crate::inline::testing::Host::with_file("a.rs", "a\nb\nc\nd");
+        let list = json!([{ "id": "r1", "files": [{ "path": "a.rs", "hunks": [hunk("@@ -3 +3 @@", &["-c", "+C"])] }] }]);
+        h.shell.store_get(REVIEWS.into(), Ok(list));
+        focus_editor(&mut h, "a.rs");
+        // Deletes the line "a" in the first segment.
+        let seg = h.field_mut(&seg_key("a.rs", 0));
+        seg.set_selection(0, 2);
+        seg.insert("");
+        changed(&mut h, "a.rs", 0);
+        assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "b\nc\nd");
+        let mut key = KeyEvent { key: Key::Command('z'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } };
+        assert!(seg_key_press(&mut h, "a.rs", 0, &key, &mut Tx::default()));
+        assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "a\nb\nc\nd");
+        assert_eq!(h.field(&seg_key("a.rs", 0)).unwrap().text, "a\nb");
+        key.mods.shift = true;
+        assert!(seg_key_press(&mut h, "a.rs", 0, &key, &mut Tx::default()));
+        assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "b\nc\nd");
     }
 
     fn hunk(header: &str, lines: &[&str]) -> Value {

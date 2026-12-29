@@ -18,7 +18,7 @@ marionette-web = { workspace = true, optional = true }
 # so the core part builds and draws without them.
 [features]
 default = []
-# The Code/Preview toggle, the Browser button, the Markdown preview, the image view and the
+# The Code/Preview toggle, the Markdown preview, the image view and the
 # binary panel.
 views = []
 # Inline edit (Cmd+K) and the in-file review of pending hunks.

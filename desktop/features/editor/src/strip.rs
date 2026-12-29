@@ -32,7 +32,7 @@ pub fn view<S: EditorHost>(s: &S) -> Option<El> {
     let c = colors();
     // `h-9` holds the 1 px bottom border, so a tab is `h-full` of the rest.
     let h = rem(2.25);
-    let mut tabs = row().key("editor-tabs-row").h(h - 1.0).items_center().gap(rem(0.25)).child(chat_tab::<S>(e.active.is_none()));
+    let mut tabs = row().key("editor-tabs-row").shrink_by(0.0).h(h - 1.0).items_center().gap(rem(0.25)).child(chat_tab::<S>(e.active.is_none()));
     for t in &e.tabs {
         tabs = tabs.child(file_tab::<S>(&t.path, t.dirty, e.active.as_deref() == Some(t.path.as_str())));
     }
@@ -44,7 +44,7 @@ pub fn view<S: EditorHost>(s: &S) -> Option<El> {
             .px(rem(1.0))
             .fill(c.panel)
             .border_sides([0.0, 0.0, 1.0, 0.0], c.edge)
-            .clip_x()
+            .scroll_x()
             .child(tabs),
     )
 }
@@ -53,7 +53,7 @@ pub fn view<S: EditorHost>(s: &S) -> Option<El> {
 /// `border-transparent text-muted hover:text-txt`.
 fn tab_frame(key: String, active: bool) -> El {
     let c = colors();
-    let mut e = el().key(key).h_full().center_y().hover_group_pointer();
+    let mut e = el().key(key).h_full().shrink_by(0.0).center_y().hover_group_pointer();
     if active {
         e = e.fill(c.bg.alpha(0.5)).child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(0.0)).h(UNDERLINE).fill(c.accent));
     }

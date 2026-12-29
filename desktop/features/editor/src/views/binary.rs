@@ -61,7 +61,7 @@ pub fn view<S: EditorHost>(doc: &Doc) -> El {
         if names.is_empty() {
             inner = inner.child(text("SQLite database (no tables listed).").key("no-tables").font(ui(11.0, 400.0)).color(c.muted).single_line());
         } else {
-            inner = inner.child(tables_box(&doc.path, &names, max_md));
+            inner = inner.child(tables_box::<S>(&doc.path, &names, max_md));
         }
     }
     let path = doc.path.clone();
@@ -85,7 +85,7 @@ pub fn view<S: EditorHost>(doc: &Doc) -> El {
 /// `mt-2 w-full max-w-md text-left rounded border border-edge bg-panel2 px-3 py-2`: the
 /// header `text-ui-10 uppercase tracking-wider text-muted mb-1.5`, then the list
 /// `text-ui-12 font-mono text-txt space-y-0.5 max-h-40 overflow-auto`.
-fn tables_box(path: &str, names: &[&str], max_w: f32) -> El {
+fn tables_box<S: EditorHost>(path: &str, names: &[&str], max_w: f32) -> El {
     let c = colors();
     let row_h = 12.0 * 1.5;
     let gap = rem(0.125);
@@ -106,7 +106,7 @@ fn tables_box(path: &str, names: &[&str], max_w: f32) -> El {
         .border(1.0, c.edge)
         .fill(c.panel2)
         .child(text("SQLITE TABLES").key("title").font(ui(10.0, 400.0).tracking(10.0 * 0.05)).color(c.muted).single_line().mb(rem(0.375)))
-        .child(scroll::scroller(&format!("editor-tables:{path}"), list, Some(h)))
+        .child(scroll::scroller::<S>(&format!("editor-tables:{path}"), list, Some(h)))
 }
 
 #[cfg(test)]

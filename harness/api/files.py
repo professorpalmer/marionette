@@ -212,6 +212,7 @@ def _repo_or_error(svc: FileServices) -> tuple[str | None, tuple[int, dict] | No
 # ---------------------------------------------------------------------------
 
 NOT_UTF8 = "This file is not UTF-8 text, so a save here can lose characters."
+OTHER_PROJECT = "This file is from another project. Open a chat of that project, then save."
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
@@ -264,6 +265,11 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
     content = body.get("content", "")
     if not rel_path:
         return 400, {"error": "Missing path parameter"}
+    # The workspace that the text was read from. A tab can outlive a switch to
+    # a chat of another project, where the same relative path is another file.
+    root = body.get("root") or repo
+    if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.realpath(repo)):
+        return 409, {"error": OTHER_PROJECT}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:
@@ -804,6 +810,7 @@ def get_file_read(rel_path: str, svc: FileServices) -> tuple[int, dict]:
         return 200, {
             "ok": True,
             "path": rel_posix or rel_path,
+            "root": repo,
             "content": content,
             "truncated": truncated,
             **({"read_only": True} if read_only or not_utf8 else {}),

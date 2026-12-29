@@ -6,6 +6,7 @@
 //! draws the text inside a block (emphasis, inline code, links, list items), so the h1 rule, the
 //! 1 px `hr` and the italic quote come out as React draws them.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -40,7 +41,8 @@ fn fence(line: &str) -> Option<(char, usize)> {
     }
     let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let n = t.chars().take_while(|c| *c == ch).count();
-    (n >= 3).then_some((ch, n))
+    // A backtick after the mark makes the line inline code.
+    (n >= 3 && !(ch == '`' && t[n..].contains('`'))).then_some((ch, n))
 }
 
 fn heading(line: &str) -> Option<(u8, String)> {
@@ -56,10 +58,10 @@ fn heading(line: &str) -> Option<(u8, String)> {
     if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
         return None;
     }
-    // A closing run of `#` goes.
+    // A closing run of `#` goes, but only after a space (`# C#` keeps it).
     let rest = rest.trim();
-    let rest = rest.trim_end_matches('#');
-    let rest = if rest.is_empty() || rest.ends_with([' ', '\t']) { rest.trim_end() } else { rest.trim() };
+    let cut = rest.trim_end_matches('#');
+    let rest = if cut.is_empty() || cut.ends_with([' ', '\t']) { cut.trim_end() } else { rest };
     Some((n as u8, rest.to_owned()))
 }
 
@@ -232,6 +234,17 @@ fn blocks(src: &str) -> Vec<Block> {
     out
 }
 
+/// The link definitions (`[label]: url`) of the document, one on each line. They start a
+/// paragraph, and a line of text ends them.
+fn definitions(bs: &[Block]) -> String {
+    let is_def = |l: &&str| {
+        let label = l.strip_prefix('[').filter(|l| !l.starts_with(['^', ']'])).and_then(|l| l.split_once("]:"));
+        label.is_some_and(|(label, url)| !label.contains([']', '[']) && !blank(url))
+    };
+    let paras = bs.iter().filter_map(|b| if let Block::Para(t) = b { Some(t) } else { None });
+    paras.flat_map(|t| t.lines().take_while(is_def)).collect::<Vec<_>>().join("\n")
+}
+
 /// A list item interrupts a paragraph only when it is a bullet or starts at 1 and has text.
 fn starts_list_in_para(line: &str) -> bool {
     let t = line.trim_start();
@@ -299,28 +312,34 @@ fn escape_start(t: &str) -> String {
     t.to_owned()
 }
 
-/// Inline Markdown in `font` and `ink`; a press on a link opens it (`target="_blank"`).
-fn inline<S: EditorHost>(key: &str, src: &str, font: TextStyle, ink: Color) -> El {
-    Markdown::new(src).on_link(|s: &mut S, url: &str| s.act(Action::OpenUrl(url.to_owned()))).render(&style(font, ink)).key(key.to_owned()).w_full()
+/// The text `t` of a block with the link definitions `defs` of the document after it, because each
+/// block is parsed alone.
+fn with_definitions<'a>(t: &'a str, defs: &str) -> Cow<'a, str> {
+    if defs.is_empty() || !t.contains('[') { t.into() } else { format!("{t}\n\n{defs}").into() }
 }
 
-fn block<S: EditorHost>(i: usize, b: &Block) -> El {
+/// Inline Markdown in `font` and `ink`; a press on a link opens it (`target="_blank"`).
+fn inline<S: EditorHost>(key: &str, src: &str, defs: &str, font: TextStyle, ink: Color) -> El {
+    Markdown::new(&*with_definitions(src, defs)).on_link(|s: &mut S, url: &str| s.act(Action::OpenUrl(url.to_owned()))).render(&style(font, ink)).key(key.to_owned()).w_full()
+}
+
+fn block<S: EditorHost>(i: usize, b: &Block, defs: &str) -> El {
     let c = colors();
     let key = format!("b{i}");
     if let Block::Heading(level, t) = b {
-        return heading_block::<S>(key, *level, &escape_start(t));
+        return heading_block::<S>(key, *level, &escape_start(t), defs);
     }
     match b {
-        Block::Para(t) => inline::<S>(&key, t, body_font(), c.txt),
+        Block::Para(t) => inline::<S>(&key, t, defs, body_font(), c.txt),
         // `list-disc pl-5 my-2 space-y-1 text-txt/90`, items `text-ui-13 leading-relaxed`.
-        Block::List(t) => inline::<S>(&key, t, body_font(), c.txt.alpha(0.9)),
+        Block::List(t) => inline::<S>(&key, t, defs, body_font(), c.txt.alpha(0.9)),
         // `border-l-2 border-edge pl-3 my-2 text-muted italic`.
         Block::Quote(t) => col()
             .key(key)
             .w_full()
             .pl(rem(0.75) + 2.0)
             .border_sides([0.0, 0.0, 0.0, 2.0], c.edge)
-            .child(inline::<S>("text", t, TextStyle { italic: true, ..body_font() }, c.muted)),
+            .child(inline::<S>("text", t, defs, TextStyle { italic: true, ..body_font() }, c.muted)),
         // `bg-panel2 border border-edge rounded p-3 my-2 overflow-auto text-ui-12 font-mono`.
         // The border takes no layout space: 1 px of padding keeps the scroll box inside it. The
         // scroll bar sits under the `p-3` padding, as in Chromium.
@@ -335,7 +354,7 @@ fn block<S: EditorHost>(i: usize, b: &Block) -> El {
                 .fill(c.panel2)
                 .clip_x()
                 .clip_y()
-                .child(scroll::hscroller(&format!("editor-md-code:{key}"), code))
+                .child(scroll::hscroller::<S>(&format!("editor-md-code:{key}"), code))
         }
         // `border-edge/60 my-3`: preflight gives `hr` a 1 px top border.
         Block::Rule => el().key(key).w_full().h(1.0).fill(c.edge.alpha(0.6)),
@@ -343,7 +362,7 @@ fn block<S: EditorHost>(i: usize, b: &Block) -> El {
     }
 }
 
-fn heading_block<S: EditorHost>(key: String, level: u8, t: &str) -> El {
+fn heading_block<S: EditorHost>(key: String, level: u8, t: &str, defs: &str) -> El {
     let c = colors();
     match level {
         // `text-base font-semibold text-txt mt-3 mb-2 border-b border-edge pb-1`.
@@ -353,13 +372,13 @@ fn heading_block<S: EditorHost>(key: String, level: u8, t: &str) -> El {
             // A Rune border takes no layout space: the 1 px goes in the padding.
             .pb(rem(0.25) + 1.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], c.edge)
-            .child(inline::<S>("text", t, ui(rem(1.0), 600.0).lh(rem(1.5)), c.txt)),
+            .child(inline::<S>("text", t, defs, ui(rem(1.0), 600.0).lh(rem(1.5)), c.txt)),
         // `text-ui-13 font-semibold text-txt mt-3 mb-1.5`.
-        2 => inline::<S>(&key, t, ui(13.0, 600.0), c.txt),
+        2 => inline::<S>(&key, t, defs, ui(13.0, 600.0), c.txt),
         // `text-ui-12 font-semibold text-muted mt-2 mb-1`.
-        3 => inline::<S>(&key, t, ui(12.0, 600.0).lh(18.0), c.muted),
+        3 => inline::<S>(&key, t, defs, ui(12.0, 600.0).lh(18.0), c.muted),
         // No class: the body text of the pane at the inherited weight.
-        _ => inline::<S>(&key, t, ui(rem(0.8125), 400.0).lh(rem(0.8125) * 1.5), c.txt),
+        _ => inline::<S>(&key, t, defs, ui(rem(0.8125), 400.0).lh(rem(0.8125) * 1.5), c.txt),
     }
 }
 
@@ -406,6 +425,7 @@ fn settle(id: &str, i: usize, block: El, lh: f32) -> El {
 /// The preview of the Markdown text `src` of `path`. Each file keeps its own scroll.
 pub fn view<S: EditorHost>(path: &str, src: &str) -> El {
     let bs = blocks(src);
+    let defs = definitions(&bs);
     let mut content = col().key("editor-md").w_full().px(rem(1.5)).py(rem(1.0));
     let n = bs.len();
     let mut prev_mb: Option<f32> = None;
@@ -424,7 +444,7 @@ pub fn view<S: EditorHost>(path: &str, src: &str) -> El {
             Some(p) => p.max(mt),
             None => mt,
         };
-        let b_el = block::<S>(i, b);
+        let b_el = block::<S>(i, b, &defs);
         content = content.child(match line_height(b) {
             Some(lh) => settle(&format!("{path}#{i}"), i, b_el, lh).mt(top),
             None => b_el.mt(top),
@@ -434,7 +454,7 @@ pub fn view<S: EditorHost>(path: &str, src: &str) -> El {
     if let Some(mb) = prev_mb {
         content = content.child(el().key("end").h(mb));
     }
-    col().key("editor-preview").w_full().h_full().child(scroll::scroller(&format!("editor-md-scroll:{path}"), content, None))
+    col().key("editor-preview").w_full().h_full().child(scroll::scroller::<S>(&format!("editor-md-scroll:{path}"), content, None))
 }
 
 #[cfg(test)]
@@ -465,6 +485,24 @@ mod tests {
         assert_eq!(super::escape_start("1. Start"), "1\\. Start");
         assert_eq!(super::escape_start("- x"), "\\- x");
         assert_eq!(super::escape_start("Plain"), "Plain");
+    }
+
+    #[test]
+    fn a_link_definition_reaches_the_other_blocks() {
+        let defs = super::definitions(&blocks("See [the docs][d].\n\n[d]: https://a.test\n[^1]: note\n\n```\n[x]: y\n```"));
+        assert_eq!(super::with_definitions("See [the docs][d].", &defs), "See [the docs][d].\n\n[d]: https://a.test");
+        assert_eq!(super::with_definitions("Plain", &defs), "Plain");
+    }
+
+    #[test]
+    fn a_heading_keeps_a_hash_that_is_part_of_a_word() {
+        assert_eq!(super::heading("# C#"), Some((1, "C#".into())));
+        assert_eq!(super::heading("## Sub ##"), Some((2, "Sub".into())));
+    }
+
+    #[test]
+    fn a_line_of_inline_code_opens_no_fence() {
+        assert_eq!(blocks("```a``` b\n\nEnd."), vec![Block::Para("```a``` b".into()), Block::Para("End.".into())]);
     }
 
     #[test]

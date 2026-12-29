@@ -34,6 +34,19 @@ def test_a_file_in_another_encoding_opens_read_only_and_a_save_is_refused(svc, t
     assert target.read_bytes() == raw
 
 
+def test_a_save_of_a_tab_of_another_project_is_refused(svc, tmp_path):
+    (tmp_path / "repo" / "a.txt").write_bytes(b"first\n")
+    (tmp_path / "other").mkdir()
+    other = tmp_path / "other" / "a.txt"
+    other.write_bytes(b"second\n")
+    root = files_api.get_file_read("a.txt", svc)[1]["root"]
+    save = {"path": "a.txt", "content": "mine\n", "root": root}
+    svc.cfg.repo = str(tmp_path / "other")
+    assert files_api.post_file_write(save, svc) == (409, {"error": files_api.OTHER_PROJECT})
+    assert other.read_bytes() == b"second\n"
+    svc.cfg.repo = str(tmp_path / "repo")
+    assert files_api.post_file_write(save, svc)[0] == 200
+
 
 @pytest.mark.parametrize("old, new, saved", [
     (b"a\r\nb\r\nc\r\n", "a\nB\nc\n", b"a\r\nB\r\nc\r\n"),

@@ -1,5 +1,5 @@
 //! The views of `FileEditorPane.tsx` other than the code editor: the Code/Preview toggle, the
-//! Markdown preview, the image view, the binary panel and the Browser button.
+//! Markdown preview, the image view and the binary panel.
 //!
 //! The HTML preview and the PDF view (iframes in React) are in `web.rs` (feature `web`). Each
 //! function here asks `web.rs` first. With the feature off, or when `web.rs` gives none, an HTML
@@ -9,10 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 use marionette_client::encode;
 use marionette_ui::tokens::{colors, rem};
-use marionette_ui::{Action, BoardOp};
+use marionette_ui::Action;
 use rune::{El, Icon, Tx, icon, row, text};
 
-use crate::pane::{Look, button};
 use crate::{Doc, EditorHost, Kind, fade, ui};
 
 mod binary;
@@ -36,11 +35,6 @@ lucide!(
     "lucide-eye",
     r#"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"#
 );
-lucide!(GLOBE, "lucide-globe", r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#);
-
-/// The `shell.local` key of the URL that the Browser button sends to the browser card (React
-/// `window.__pmPendingBrowserUrl`). The browser card reads it when it exists (wave 6).
-pub const PENDING_BROWSER_URL: &str = marionette_ui::shell::BROWSER_URL;
 
 /// The state of the views, kept in [`crate::Editor::views`].
 #[derive(Clone, Debug, Default)]
@@ -84,20 +78,13 @@ pub fn loaded<S: EditorHost>(s: &mut S, path: &str, soft: bool, read_only: bool)
 }
 
 /// The buttons at the start of the right header cluster: the Code/Preview toggle of a Markdown
-/// file and the Browser button of an image.
+/// file. The Browser button of React is not here: the backend refuses a file URL with no token.
 pub fn header_buttons<S: EditorHost>(s: &S, doc: &Doc) -> Vec<El> {
     let mut out = Vec::new();
     #[cfg(feature = "web")]
     out.extend(crate::web::header_buttons(s, doc));
     if doc.kind == Kind::Markdown {
         out.push(toggle::<S>(&doc.path, s.editor().views.preview.contains(&doc.path)));
-    }
-    if doc.kind == Kind::Image {
-        let url = raw_path(&doc.path);
-        out.push(button::<S>("editor-browser", "Browser", &GLOBE, rem(0.5), Look::Plain, "", move |s: &mut S| {
-            s.act(Action::Local(PENDING_BROWSER_URL.into(), serde_json::Value::String(url.clone())));
-            s.act(Action::Board(BoardOp::Open("browser".into())));
-        }));
     }
     out
 }
@@ -173,10 +160,13 @@ pub fn body<S: EditorHost>(s: &S, doc: &Doc) -> Option<El> {
     }
 }
 
-/// The tab of `path` closed: drop its text mode and its image.
+/// The tab of `path` closed: drop its text mode, its image, and the bytes of its image or PDF.
 pub fn forget<S: EditorHost>(s: &mut S, path: &str) {
     #[cfg(feature = "web")]
     crate::web::forget(s, path);
+    let (req, shell) = (raw_path(path), s.shell_mut());
+    shell.bytes.remove(&req);
+    shell.get_errors.remove(&req);
     let views = &mut s.editor_mut().views;
     views.preview.remove(path);
     views.images.remove(path);
