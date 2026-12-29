@@ -249,6 +249,8 @@ function resultLooksTerminal(result: {
     || s === "cancelled"
     || s === "canceled"
     || s === "timeout"
+    || s === "timed_out"
+    || s === "partial"
     || s === "truncated"
     || s === "interrupted"
     || s === "stalled"

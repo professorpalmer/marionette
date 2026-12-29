@@ -4562,7 +4562,8 @@ export default function Conversation({
           paneIds={retainedPaneIds}
           emptySession={emptySessionContext(config)}
           planJobs={swarmLiveJobs}
-          planActive={composerBusy}
+          // A wake is no message of the user: the turn that started the workers goes on.
+          planActive={composerBusy || holdSwarmAwait}
           waitingSteers={unreadSteers.length ? (
             <WaitingSteers
               steers={unreadSteers}

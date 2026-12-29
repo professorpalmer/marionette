@@ -839,10 +839,12 @@ class ConversationJobsMixin:
                 live_dirty_after = []
             if res is None:
                 deadline = int(self._worker_deadline_seconds())
+                stopped = self._local_job_cancelled(job_id)
                 res = WorkerResult(
                     ok=False,
-                    error=f"worker exceeded {deadline}s wall-clock deadline",
-                    summary=f"Worker exceeded its {deadline}s deadline and was abandoned to free the pool slot.",
+                    error="cancelled" if stopped else f"worker exceeded {deadline}s wall-clock deadline",
+                    summary="The user stopped this worker." if stopped else
+                    f"Worker exceeded its {deadline}s deadline and was abandoned to free the pool slot.",
                     stopped_by_guard_or_budget=True,
                 )
 

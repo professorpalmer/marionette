@@ -1028,8 +1028,8 @@ def ensure_keyed_provider_registry_health() -> dict:
     Called right after keys load (and again before ``serve_forever``) so a fresh
     or restarted backend with, say, only OpenRouter keyed cannot dispatch against
     a catalog full of rows for providers it has no credential for. Fail-closed:
-    with no keyed provider every agentic row is pruned and ``ready`` is False, so
-    routing refuses instead of 401-ing mid-swarm.
+    with no keyed provider ``ready`` is False, and routing refuses each row with
+    no key instead of 401-ing mid-swarm.
 
     Returns a small report; never raises.
     """
@@ -1045,10 +1045,11 @@ def ensure_keyed_provider_registry_health() -> dict:
         keyed = keyed_agentic_providers()
         report["providers"] = sorted(keyed)
         if not keyed:
-            report["pruned"] = prune_unavailable_agentic_rows(set()).get("pruned", 0)
+            # The rows stay. Dispatch skips each row with no key, and another process that has
+            # the keys can use this file: a script with no keys emptied the worker list of a
+            # running app on 2026-12-28.
             report["reason"] = "no keyed agentic provider"
-            _diag("auto_registry.health_fail_closed",
-                  msg=f"pruned={report['pruned']}")
+            _diag("auto_registry.health_fail_closed", msg=report["reason"])
             return report
         sync_agentic_registry_safe()
         report["pruned"] = prune_unavailable_agentic_rows(keyed).get("pruned", 0)
