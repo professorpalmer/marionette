@@ -190,8 +190,8 @@ def get_offered() -> list:
     named = {spec.split(":", 1)[0] for spec in enabled}
     gone = set()
     for p in prov.PROVIDERS:
-        if p.name == "local" or p.name not in named:
-            continue
+        if p.name == "local" or p.name not in named or not p.key():
+            continue  # With no key there is no current list.
         shown = set(provider_models(p))
         if fetch_status(p.name)["status"] == "available":
             gone.update(s for s in enabled if s.startswith(p.name + ":") and s.split(":", 1)[1] not in shown)

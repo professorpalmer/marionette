@@ -63,6 +63,8 @@ def image_edge(data: bytes) -> int:
     """The longest side in pixels that the header of *data* states, or 0 when it is not found."""
     kind = sniff_image_type(data)
     if kind == "image/png":
+        if data[12:16] != b"IHDR":
+            return 0
         return max(int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big"))
     if kind == "image/gif":
         return max(int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little"))
@@ -157,8 +159,8 @@ def fit_image_bytes(data: bytes, media_type: str) -> Optional[tuple[bytes, str]]
 def image_too_large_text(size_bytes: int, label: str = "") -> str:
     where = f" {label}" if label else ""
     return (
-        f"[image{where} not attached: {size_bytes / 1_048_576:.1f} MB is over the inline limit "
-        f"({MAX_INLINE_IMAGE_BYTES // 1_048_576} MB, {MAX_IMAGE_EDGE} pixels a side) and no resize tool "
+        f"[image{where} ({size_bytes / 1_048_576:.1f} MB) not attached: an image can have at most "
+        f"{MAX_INLINE_IMAGE_BYTES // 1_048_576} MB and {MAX_IMAGE_EDGE} pixels a side, and no resize tool "
         "is available. Crop or downscale it, then view it again.]"
     )
 
@@ -233,7 +235,7 @@ def fit_history_images(messages: Any) -> int:
 def _edge_of_b64(b64: str) -> int:
     try:
         edge = image_edge(base64.b64decode(b64[:_SIZE_B64_CHARS]))
-        return edge or (image_edge(base64.b64decode(b64)) if len(b64) > _SIZE_B64_CHARS else 0)
+        return edge or (image_edge(base64.b64decode(b64 + "=" * (-len(b64) % 4))) if len(b64) > _SIZE_B64_CHARS else 0)
     except Exception:
         return 0
 

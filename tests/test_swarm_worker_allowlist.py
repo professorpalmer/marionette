@@ -59,10 +59,15 @@ def test_a_model_that_settings_no_longer_shows_is_no_worker_model(monkeypatch):
     saved = ["opencode-go:gone", "opencode-go:here", "zai:no-list"]
     monkeypatch.setattr(mv, "get_enabled", lambda: list(saved))
     monkeypatch.setattr(mv, "provider_models", lambda p, **_k: ["here"])
+    key = {"value": "k"}
+    monkeypatch.setattr("harness.providers.Provider.key", lambda self: key["value"])
     monkeypatch.setattr(mf, "fetch_status", lambda name: {
         "status": "available" if name == "opencode-go" else "empty"})
     assert swa._enabled_or_visible_specs() == ["opencode-go:here", "zai:no-list"]
     assert pin._settings_enabled_specs() == ["opencode-go:here", "zai:no-list"]
-    # An old list hides nothing.
+    # The list in memory of a provider that lost its key hides nothing, and an old list neither.
+    key["value"] = ""
+    assert swa._enabled_or_visible_specs() == saved
+    key["value"] = "k"
     monkeypatch.setattr(mf, "fetch_status", lambda name: {"status": "stale"})
     assert swa._enabled_or_visible_specs() == saved
