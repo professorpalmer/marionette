@@ -278,6 +278,7 @@ export function createApplyStreamEvent(deps: ApplyStreamEventDeps) {
         setItems((p) => appendVaultCite(p, d.route || "", snippets, d.query || ""));
       }
     } else if (ev.kind === "compaction") {
+      fetchContextUsage();
       // Always clear "Summarizing chat context". Aborted compactions (rejected
       // summary / insufficient reduction) still emit this event so the UI
       // does not stick on compacting / Waiting on provider with no resume.

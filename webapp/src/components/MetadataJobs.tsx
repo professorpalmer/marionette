@@ -192,7 +192,7 @@ function SelectedInspection({ job, navigation, compact, onReveal, onOpenDashboar
       let due = !current;
       if (current && !current.observation) due = cadence;
       else if (current?.observation) {
-        const hydrated = Math.max(current.observation.tasks.page.revision, current.observation.artifacts.page.revision);
+        const hydrated = Math.min(current.observation.tasks.page.revision, current.observation.artifacts.page.revision);
         const listedRevision = snap.observations.find(o => metadataSelectionKey(o.row.selection) === canonicalKey)?.row.revision ?? 0;
         const live = current.observation.lifecycle === null || !terminal.has(current.observation.lifecycle);
         due = listedRevision > hydrated || ((live || current.error !== null || current.freshness === 'stale') && cadence);
@@ -507,10 +507,6 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     });
   }, [jobs]);
   useEffect(() => {
-    if (!enabled || !visible || state.view.kind !== 'view' || state.working) return;
-    void store.hydrateListedDetails();
-  }, [enabled, visible, jobs, state.working, state.view.kind, state.detailCache, state.advanceNumber, store]);
-  useEffect(() => {
     const onOpen = (event: Event) => {
       if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail.jobId !== 'string') return;
       const jobId = event.detail.jobId.trim();
@@ -565,7 +561,9 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
   const hidden = scoped.filter(j => !isActive(j) && !isNativeActivity(j) && preferences.dismissed.includes(j.metadata_key ?? ''));
   // A new session while another's swarm runs: say where the jobs are.
   const otherSessionsOnly = jobScope === 'session' && jobs.length > 0 && scoped.length === 0;
-  const createdAt = new Map(state.local.observations.map(o => [localKey(o.row.local_ref), o.row.created_at]));
+  // A native row has seconds, a header has a date: the sort needs one unit.
+  const nativeTime = (at: number | null) => at === null ? null : at * 1000;
+  const createdAt = new Map(state.local.observations.map(o => [localKey(o.row.local_ref), nativeTime(o.row.created_at)]));
   for (const job of jobs) {
     const listedLocal = job.local_ref
       ? state.local.observations.find(o => localKey(o.row.local_ref) === localKey(job.local_ref!))?.row : undefined;
@@ -587,7 +585,7 @@ function ObservedJobs({ enabled, preferenceKey }: { enabled: boolean; preference
     return resolved.quality;
   };
   const selectedSummary = state.localDetail?.observation?.summary;
-  if (selectedSummary && !createdAt.has(localKey(selectedSummary.local_ref))) createdAt.set(localKey(selectedSummary.local_ref), selectedSummary.created_at);
+  if (selectedSummary && !createdAt.has(localKey(selectedSummary.local_ref))) createdAt.set(localKey(selectedSummary.local_ref), nativeTime(selectedSummary.created_at));
   const shown = scoped.filter(j => !hidden.includes(j)).filter(j => {
     switch (filter) {
       case 'all': return true;

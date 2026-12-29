@@ -84,7 +84,8 @@ it('measures the real owner first queued observation and finite startup request 
   expect(screen.getByRole('status')).toHaveTextContent('local-0000');
   expect(startup.some(c => c.status === null && c.path.endsWith('/metadata'))).toBe(true);
   expect(startup.some(c => c.state?.startsWith('sibling'))).toBe(false);
-  expect(f.calls.filter(c => c.method === 'POST')).toHaveLength(1);
+  // One source refresh, then the numbers of the found job: a shut tracker has them before it opens.
+  expect(f.calls.filter(c => c.method === 'POST').map(c => c.path)).toEqual(['/api/jobs/metadata/view/refresh', '/api/jobs/metadata/pins']);
   expect(f.maxConcurrent).toBe(1);
   const before = f.calls.length; await advance(32000);
   expect(f.calls.length - before).toBe(16);
