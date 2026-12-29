@@ -106,24 +106,6 @@ mod tests {
         assert!(h.notice.is_none());
     }
 
-    /// Regenerate sends the last prompt again, rewinds nothing and keeps the draft of the composer.
-    /// The new prompt glows, because the chat had a message before it.
-    #[cfg(feature = "timeline")]
-    #[test]
-    fn regenerate_sends_the_prompt_again() {
-        use session_view_next::TimelineHost;
-        let (mut h, rx) = host();
-        h.load("s", &[json!({"type": "message", "role": "user", "text": "fix it", "ts": 1}), json!({"type": "message", "role": "assistant", "text": "done", "ts": 2})]);
-        h.edit.text = "a draft".into();
-        h.regenerate_reply("s", "p", "fix it", &mut rune::Tx::default());
-        let cmds: Vec<_> = rx.try_iter().collect();
-        assert!(cmds.iter().any(|c| matches!(c, crate::net::Cmd::Send { text, .. } if text == "fix it")));
-        assert!(!cmds.iter().any(|c| matches!(c, crate::net::Cmd::Post { path, .. } if path.contains("rewind"))));
-        assert_eq!(h.edit.text, "a draft");
-        let last = h.talks.borrow()["s"].messages.iter().rev().find(|m| matches!(m, Message::User { .. })).unwrap().id().to_owned();
-        assert!(h.user_glow_at(&last).is_some());
-    }
-
     /// The plan of a Plan turn gets the button. A usual turn gives none, and the run of the plan
     /// is an autopilot turn.
     #[test]
@@ -159,6 +141,8 @@ mod tests {
         h.regenerate_reply("s", &ids[1], "q2", tx);
         let sent = rx.try_iter().find_map(|c| if let crate::net::Cmd::Send { text, .. } = c { Some(text) } else { None });
         assert_eq!((sent.as_deref(), h.edit.text.as_str()), (Some("q2"), "draft"));
+        let last = h.talks.borrow()["s"].messages.iter().rev().find(|m| matches!(m, Message::User { .. })).unwrap().id().to_owned();
+        assert!(h.user_glow_at(&last).is_some(), "the new prompt glows");
     }
 
     #[test]

@@ -994,11 +994,10 @@ fn handle(s: &mut Host, ev: Ev) {
             {
                 // A Settings page shows the newest state, so its stream keeps one snapshot. The
                 // events and the keepalives between two snapshots hold no state.
-                if st.tab.starts_with("settings:") {
-                    if frame.get("snapshot").is_none() {
-                        return;
-                    }
-                    st.frames.clear();
+                if !st.tab.starts_with("settings:") {
+                    st.frames.push(frame);
+                } else if frame.get("snapshot").is_some() {
+                    st.frames = vec![frame];
                 }
             }
         }
