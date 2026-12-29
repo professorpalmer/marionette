@@ -42,10 +42,10 @@ index 3b6f7f8b..77653d6c 100644
              u64::MAX,
              prompt_shared.clone(),
 diff --git a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
-index 61fd51f8..17be06f8 100644
+index 61fd51f8..1b9b0063 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
-@@ -530,6 +530,20 @@ impl EngineManager {
+@@ -530,6 +530,21 @@ impl EngineManager {
          }
      }
  
@@ -56,9 +56,10 @@ index 61fd51f8..17be06f8 100644
 +        }
 +    }
 +
-+    /// The click was in another tab when a pop-up tab without the focus loads a page.
++    /// The click was in another tab when a pop-up tab that is not in front loads a page.
 +    pub fn on_click_load(&mut self, tab_id: u64) {
-+        if self.tabs.get(&tab_id).is_some_and(|t| t.web_popup) && self.focused_tab != Some(tab_id) {
++        let in_front = self.focused_tab == Some(tab_id) && self.visible_tabs.contains(&tab_id);
++        if !in_front && self.tabs.get(&tab_id).is_some_and(|t| t.web_popup) {
 +            let _ = self.out_tx.send(EngineMsg::PopupOpen { tab_id, url: String::new(), background: false });
 +        }
 +    }
