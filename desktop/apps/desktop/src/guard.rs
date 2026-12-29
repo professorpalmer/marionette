@@ -32,6 +32,11 @@ pub fn run<T>(name: &str, work: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// Each part that failed draws again ("Reload window").
+pub fn try_all_again() {
+    BROKEN.with(|b| b.borrow_mut().clear());
+}
+
 fn card<S: 'static>(name: &str, error: &str) -> El {
     let c = colors();
     let id = name.to_owned();

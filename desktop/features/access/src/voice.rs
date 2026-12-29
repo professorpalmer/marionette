@@ -229,9 +229,20 @@ fn left_chat(now: &Value, active: Option<&str>) -> bool {
     matches!(phase(now), "starting" | "listening" | "finishing") && now.get("session").is_some_and(|v| v.as_str() != active)
 }
 
-/// Ends a dictation with no text: the user went to another chat. A press or a stop that came
-/// since the switch goes with it.
-fn abandon<S: ShellHost>(s: &mut S, now: &Value, presses: u64, stops: u64) {
+/// The window closes, and on macOS the app goes on: a dictation that holds the microphone, or
+/// waits for it, ends. One that finishes has closed it, and its last text still comes.
+pub fn window_closed<S: ShellHost>(s: &mut S) {
+    let now = state(s);
+    if matches!(phase(&now), "starting" | "listening") {
+        abandon(s, &now);
+    }
+}
+
+/// Ends a dictation with no text: the user went to another chat, or closed the window. A press or
+/// a stop that came since then goes with it.
+fn abandon<S: ShellHost>(s: &mut S, now: &Value) {
+    let presses = s.shell().local(DICTATE).and_then(Value::as_u64).unwrap_or(0);
+    let stops = s.shell().local(STOP).map_or(0, |v| count(v, "n"));
     if Step::parse(now.get("step").and_then(Value::as_str)) == Step::Start {
         s.act(Action::Local(CANCEL_START.into(), json!(true)));
     }
@@ -589,8 +600,7 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
     let presses = s.shell().local(DICTATE).and_then(Value::as_u64).unwrap_or(0);
     cancel_late_start(s);
     if left_chat(&now, s.shell().active.as_deref()) {
-        let stops = s.shell().local(STOP).map_or(0, |v| count(v, "n"));
-        abandon(s, &now, presses, stops);
+        abandon(s, &now);
         return true;
     }
     if presses > count(&now, "seen") {
@@ -1064,6 +1074,23 @@ mod tests {
         run(&mut s, 4);
         assert_eq!(state(&s)["message"], "Unknown language x.");
         assert!(session().is_none());
+    }
+
+    /// A window that closes during a Whisper dictation frees the microphone.
+    #[test]
+    fn a_closed_window_ends_the_dictation() {
+        let _one = one();
+        // SAFETY: as above (the silent capture of a parity run).
+        unsafe { std::env::set_var("MARIONETTE_FIXTURES", "{}") };
+        let mut s = Fake::default();
+        s.replies.insert(WHISPER_STATUS.into(), Ok(json!({"whisper": {"available": true}})));
+        press(&mut s);
+        run(&mut s, 3);
+        assert!(session().is_some(), "{:?}", state(&s));
+        window_closed(&mut s);
+        assert!(session().is_none());
+        run(&mut s, 1);
+        assert_eq!(phase(&state(&s)), "idle");
     }
 
     /// A switch of the chat ends the dictation: the helper is cancelled, no text goes to the new

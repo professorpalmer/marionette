@@ -73,7 +73,7 @@ use marionette_ui::tokens::colors;
 use marionette_ui::SessionInfo;
 use marionette_client::Backend;
 use net::Ev;
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, Tx, Waker, col, el, row, text};
+use rune::{App, AppSpec, Cx, El, KeyEvent, Tx, Waker, col, el, row, text};
 use sv::TimelineHost;
 use sv::palette::{Pal, pal};
 
@@ -352,15 +352,15 @@ fn reconnect(s: &mut Host) {
     let Some(waker) = s.waker.clone() else { return };
     s.watch = None;
     s.owned = None;
-    s.backend_misses = 0;
     launch_backend(s, waker);
 }
 
 /// Two session list reads in a row that reach no backend: an attached backend ended (its app
-/// quit). A backend of this app has its own watch.
+/// quit). A backend of this app has its own watch. The count goes on after a start that failed,
+/// so the app starts one backend and then waits for Retry.
 fn count_miss(s: &mut Host, error: &str) {
     s.backend_misses = if error.contains(": io: ") { s.backend_misses + 1 } else { 0 };
-    if s.backend_misses >= 2 && s.owned.is_none() && s.sync_backend().is_none() {
+    if s.backend_misses == 2 && s.owned.is_none() && s.sync_backend().is_none() {
         reconnect(s);
     }
 }
@@ -379,7 +379,6 @@ fn launched(s: &mut Host) -> bool {
                 s.launching = None;
                 if let Some(waker) = s.waker.clone() {
                     connect(s, backend, waker, headless());
-                    s.fetch_wants();
                 }
                 return true;
             }
@@ -429,6 +428,7 @@ fn watched(s: &mut Host) -> bool {
 /// Starts the worker thread on `backend` and the first reads.
 fn connect(s: &mut Host, backend: Backend, waker: Waker, headless: bool) {
     s.backend = Some(backend.clone());
+    s.backend_misses = 0;
     if headless && !flag("--async") {
         load_now(s, &backend);
         return;
@@ -472,6 +472,8 @@ fn connect(s: &mut Host, backend: Backend, waker: Waker, headless: bool) {
     let _ = s.cmds.send(net::Cmd::Sessions);
     // `fetchDiagnostics` at mount.
     s.read_diagnostics();
+    // Not only a chat switch reads them: a new install has no chat, and a reconnect keeps its chat.
+    s.fetch_wants();
     if headless && first {
         settle(s);
     }
@@ -909,7 +911,11 @@ fn handle(s: &mut Host, ev: Ev) {
         }
         Ev::GotBytes(path, res) => {
             s.on_user_image(&path, &res);
-            s.shell.store_bytes(path, res);
+            // The chat and the composer copied the image. Only a peek reads it from the shell.
+            let peeked = s.peeks.iter().any(|w| matches!(w, host::PeekWait::Image { path: p, .. } if *p == path));
+            if res.is_err() || peeked || !path.starts_with("/api/image?") {
+                s.shell.store_bytes(path, res);
+            }
         }
         Ev::Uploaded(tag, res) => s.on_uploaded(tag, res),
         #[cfg(feature = "terminal")]
@@ -962,8 +968,12 @@ fn handle(s: &mut Host, ev: Ev) {
             if s.stream_is(&key, generation)
                 && let Some(st) = s.shell.streams.get_mut(&key)
             {
-                // A Settings page shows the newest state, so its stream keeps one frame.
+                // A Settings page shows the newest state, so its stream keeps one snapshot. The
+                // events and the keepalives between two snapshots hold no state.
                 if st.tab.starts_with("settings:") {
+                    if frame.get("snapshot").is_none() {
+                        return;
+                    }
                     st.frames.clear();
                 }
                 st.frames.push(frame);
@@ -1052,7 +1062,10 @@ fn window_closed(s: &mut Host) {
     s.save_storage();
     window_state::save();
     #[cfg(feature = "access")]
-    speech::stop_all();
+    {
+        mn_access::voice::window_closed(s);
+        speech::stop_all();
+    }
     #[cfg(feature = "browser")]
     computer::close();
 }
@@ -1109,8 +1122,8 @@ const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 pub const WINDOW_FOCUS: &str = "app.window_focus";
 
 /// Keys before any focused element, the innermost open thing first: Escape closes an open modal,
-/// then the Settings keys run (its chord, its popover, its search, its close), then the app
-/// hotkeys (`keys`).
+/// then the Settings keys run (its chord, its popover, its search, its close), then the diagram
+/// keys, then the app hotkeys (`keys`).
 fn on_key_capture(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if marionette_ui::modal::on_key_capture(s, ev, tx) {
         return true;
@@ -1127,6 +1140,10 @@ fn on_key_capture(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         tx.instant();
         return true;
     }
+    // Space opens the diagram under the pointer. An open one takes its zoom keys, Space and Escape.
+    if !settings_open(s) && !marionette_ui::modal::is_open(&s.shell) && sv::diagram::key(s, ev, tx) {
+        return true;
+    }
     on_hotkey(s, ev, tx)
 }
 
@@ -1138,6 +1155,7 @@ fn on_key_capture(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
 ///   still run, as the React `window` listener does under a Base UI dialog: Cmd/Ctrl+B, J, N, R
 ///   and the backquote. Cmd/Ctrl+L and I do not run: the React focus trap keeps the focus in the
 ///   dialog. Cmd/Ctrl+K only closes an open palette (the palette toggles).
+/// - Ctrl with a letter stays with a focused terminal (`keys::shell_keeps`).
 /// - Cmd/Ctrl+L with a terminal selection stays with the terminal (React `TerminalPane` keeps it
 ///   for "Add to chat").
 /// - Cmd/Ctrl+K with the focus in the editor stays with the editor (its inline edit, `Mod-k`).
@@ -1149,6 +1167,9 @@ fn on_hotkey(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let path = tx.focused_path().map(str::to_owned);
+    if keys::shell_keeps(ev, key) && terminal_focused(path.as_deref()) {
+        return false;
+    }
     if key == Hotkey::Palette && modal::is_open_id(&s.shell, modal::PALETTE) {
         modal::close(s, true);
         tx.instant();
@@ -1224,6 +1245,19 @@ fn focus_composer(tx: &mut Tx) {
     let _ = tx;
 }
 
+/// Does the screen of the Terminal card hold the focus of `path`?
+fn terminal_focused(path: Option<&str>) -> bool {
+    #[cfg(feature = "terminal")]
+    {
+        path.is_some_and(|p| p.split('/').any(|seg| seg == mn_terminal::surface::grid::SCREEN_KEY))
+    }
+    #[cfg(not(feature = "terminal"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Does a terminal of the Terminal card have a selection?
 fn terminal_selection(s: &Host) -> bool {
     #[cfg(feature = "terminal")]
@@ -1248,10 +1282,6 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if keys::hotkey(ev) == Some(keys::Hotkey::CloseTab) {
         return close_tab(s, tx);
-    }
-    if ev.key == Key::Escape && s.view.diagram.is_open() {
-        sv::diagram::close(s, tx);
-        return true;
     }
     #[cfg(feature = "terminal")]
     if mn_terminal::on_key(s, ev, tx) {
@@ -1304,6 +1334,7 @@ fn view(s: &Host, cx: &mut Cx<Host>) -> El {
     #[cfg(feature = "web")]
     s.web.frame_start();
     sv::scroller::set_device_scale(cx.env().scale);
+    sv::diagram::prepare(s);
     let p: &Pal = &pal(is_dark(cx));
     let chat = match (&s.link, s.shell.active.as_deref()) {
         (Link::Down(e), _) => placeholder(p, "Not connected to the Marionette backend", e).child(retry_button(s)),
@@ -1677,6 +1708,23 @@ fn log_panic(details: &str) {
     }
 }
 
+/// "Reload window" (React `window.location.reload()`): the overlays close, the view state starts
+/// again, and the open chat and the window data load again. The backend and its turns go on.
+fn reload_view(s: &mut Host) {
+    marionette_ui::modal::close(s, false);
+    marionette_ui::settings::close(s);
+    guard::try_all_again();
+    s.view = Default::default();
+    if let Some(waker) = s.waker.clone() {
+        s.view.setup(waker, s.headless);
+    }
+    if let Some(id) = s.shell.active.clone() {
+        s.rebuild_next(&id);
+        let _ = s.cmds.send(net::Cmd::Reload(id));
+    }
+    s.fetch_wants();
+}
+
 /// The view of the window after a panic (`ErrorBoundary.tsx`, the full-screen form).
 fn panic_view(_s: &Host, report: &rune::PanicReport, _cx: &mut Cx<Host>) -> El {
     use marionette_ui::tokens::{mono, rem, ui};
@@ -1698,8 +1746,7 @@ fn panic_view(_s: &Host, report: &rune::PanicReport, _cx: &mut Cx<Host>) -> El {
                 .gap(rem(0.5))
                 .child(button("panic-again", "Try again", c.accent, c.bg).on_press(|_: &mut Host, tx: &mut Tx| tx.recover_panic()))
                 .child(button("panic-reload", "Reload window", c.panel2, c.txt).on_press(|s: &mut Host, tx: &mut Tx| {
-                    use marionette_ui::{Action, ShellHost};
-                    s.act(Action::PostOnly { path: "/bridge/desktop/restart".into(), body: serde_json::json!({}) });
+                    reload_view(s);
                     tx.recover_panic();
                 })),
         );
@@ -1765,4 +1812,50 @@ fn main() {
     #[cfg(feature = "terminal")]
     let app = app.on_ime(on_ime);
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The Local Models stream sends a snapshot, then events and keepalives without one.
+    #[test]
+    fn a_settings_stream_keeps_its_newest_snapshot() {
+        let key = "settings:local-models";
+        let mut h = Host::new();
+        h.stream_stops.insert(key.into(), (1, Default::default()));
+        h.shell.streams.insert(key.into(), marionette_ui::shell::Stream { tab: key.into(), ..Default::default() });
+        for frame in [json!({"snapshot": {"n": 1}}), json!({"snapshot": {"n": 2}}), json!({"kind": "state"}), json!({"kind": "keepalive"})] {
+            handle(&mut h, Ev::StreamFrame(key.into(), 1, frame));
+        }
+        assert_eq!(h.shell.streams[key].frames, [json!({"snapshot": {"n": 2}})]);
+    }
+
+    /// "Reload window" on the crash screen restarts no app and stops no backend.
+    #[test]
+    fn a_reload_reads_the_chat_again_and_posts_nothing() {
+        let mut h = Host::new();
+        h.shell.active = Some("s1".into());
+        h.shell.local.insert(marionette_ui::settings::OPEN.into(), json!(true));
+        reload_view(&mut h);
+        assert!(!marionette_ui::settings::is_open(&h.shell));
+        let sent: Vec<net::Cmd> = h.parked.take().unwrap().0.try_iter().collect();
+        assert!(sent.iter().any(|c| matches!(c, net::Cmd::Reload(id) if id == "s1")));
+        assert!(!sent.iter().any(|c| matches!(c, net::Cmd::Post { .. } | net::Cmd::PostOnly { .. })));
+    }
+
+    /// The chat and the composer copy an image. Only an open peek takes it from the shell.
+    #[cfg(feature = "timeline")]
+    #[test]
+    fn the_bytes_of_a_chat_image_do_not_stay_in_the_shell() {
+        let mut h = Host::new();
+        let path = host::image_path("/w/a.png");
+        let reply = || Ok(marionette_client::Bytes { kind: "image/png".into(), data: vec![1, 2, 3].into() });
+        handle(&mut h, Ev::GotBytes(path.clone(), reply()));
+        assert!(h.shell.bytes(&path).is_none());
+        h.peeks.push(host::PeekWait::Image { url: "/w/a.png".into(), path: path.clone() });
+        handle(&mut h, Ev::GotBytes(path.clone(), reply()));
+        assert!(h.shell.bytes(&path).is_some());
+    }
 }

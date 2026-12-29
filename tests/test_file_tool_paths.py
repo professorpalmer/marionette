@@ -82,6 +82,7 @@ def test_outside_read_works_in_every_sandbox_mode(home_ws, monkeypatch, mode):
     (".puppetmaster/auth_pool.json", "Marionette or Puppetmaster state"),
     ("tmp/marionette-browser-shots/browser-1.png", "desktop screenshot store"),
     ("Support/Marionette/native-computer/tmp/snapshot-1.png", "desktop screenshot store"),
+    (".marionette-rune/browser-shots/browser-1.png", "desktop screenshot store"),
 ])
 def test_protected_locations_stay_refused(home_ws, monkeypatch, mode, location, text):
     monkeypatch.setenv("HARNESS_OS_SANDBOX", mode)

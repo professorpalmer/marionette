@@ -101,6 +101,13 @@ pub fn editor_keeps_mod_k(path: Option<&str>) -> bool {
     path.is_some_and(|p| p.split('/').any(|seg| seg == "editor-area"))
 }
 
+/// Whether hotkey `key` of `ev` is a key of the shell in a focused terminal (Ctrl+R, Ctrl+L,
+/// Ctrl+B): xterm takes the Ctrl letters before the React window listener. Ctrl+K stays the
+/// palette, which React takes first.
+pub fn shell_keeps(ev: &KeyEvent, key: Hotkey) -> bool {
+    ev.mods.ctrl && !ev.mods.logo && matches!(key, Hotkey::ToggleRail | Hotkey::ToggleBoard | Hotkey::FocusComposer | Hotkey::NewSession)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +156,19 @@ mod tests {
         assert_eq!(hotkey(&ev("b", true, false, false, true)), Some(Hotkey::ToggleRail));
         assert_eq!(hotkey(&ev("x", true, false, false, false)), None);
         assert_eq!(hotkey(&KeyEvent { key: Key::Escape, mods: Mods { cmd: true, ..Default::default() } }), None);
+    }
+
+    #[test]
+    fn the_shell_keeps_its_ctrl_letters() {
+        let kept = |c: char, mods: Mods| {
+            let ev = KeyEvent { key: Key::Command(c), mods };
+            shell_keeps(&ev, hotkey(&ev).unwrap())
+        };
+        // Off macOS, Ctrl is also the primary key (`cmd`).
+        let ctrl = Mods { ctrl: true, cmd: true, ..Default::default() };
+        assert!("bijlnr".chars().all(|c| kept(c, ctrl)));
+        assert!(!kept('k', ctrl) && !kept('`', ctrl));
+        assert!(!kept('r', Mods { logo: true, cmd: true, ..Default::default() }));
     }
 
     #[test]

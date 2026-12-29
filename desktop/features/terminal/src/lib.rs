@@ -243,8 +243,8 @@ pub fn intercept_key(ev: &KeyEvent) -> surface::TerminalKeyIntercept {
 ///   chord, and the `window` listener of `App.tsx` closes the focused card).
 /// - OpenCode opens a find field that this card does not draw. Its find keys go past the
 ///   terminal: Cmd+F, and Shift with the find key.
-/// - Off macOS, Ctrl+W, Ctrl+F, Ctrl+Up and Ctrl+Down are keys of the shell, as in xterm. On
-///   macOS OpenCode gives the Ctrl keys to the shell itself.
+/// - Off macOS, Ctrl+W, Ctrl+F, Ctrl+Up, Ctrl+Down and the letters of the app hotkeys are keys of
+///   the shell, as in xterm. On macOS OpenCode gives the Ctrl keys to the shell itself.
 fn key_route(mac: bool, ev: &KeyEvent) -> surface::TerminalKeyIntercept {
     use surface::TerminalKeyIntercept::{Pass, SendToTerminal, SkipTerminal};
     let (m, key) = (ev.mods, key_char(ev).map(|c| c.to_ascii_lowercase()));
@@ -258,7 +258,7 @@ fn key_route(mac: bool, ev: &KeyEvent) -> surface::TerminalKeyIntercept {
     if key == Some('f') && (mac || m.shift) {
         return SkipTerminal;
     }
-    let shell_key = matches!(key, Some('w' | 'f')) || matches!(ev.key, Key::Up | Key::Down);
+    let shell_key = matches!(key, Some('w' | 'f' | 'b' | 'i' | 'j' | 'l' | 'n' | 'r')) || matches!(ev.key, Key::Up | Key::Down);
     if !mac && !m.shift && shell_key { SendToTerminal } else { Pass }
 }
 
@@ -813,8 +813,8 @@ fn key_char(ev: &KeyEvent) -> Option<char> {
     }
 }
 
-/// Cmd/Ctrl+L adds the selection to the chat. With no selection the key goes on (the app
-/// gives the composer the focus).
+/// Cmd/Ctrl+L adds the selection to the chat. With no selection Ctrl+L goes to the shell, and
+/// Cmd+L gives the composer the focus.
 fn add_shortcut<S: TerminalHost>(s: &mut S, ev: &KeyEvent) -> bool {
     policy::is_add_selection_shortcut(ev.mods.cmd, ev.mods.shift, key_char(ev)) && add_selection(s)
 }
@@ -1320,7 +1320,7 @@ mod key_tests {
 
     #[test]
     fn the_shell_gets_its_ctrl_keys_off_macos() {
-        for key in [Key::Command('w'), Key::Command('f'), Key::Up, Key::Down] {
+        for key in "wfbijlnr".chars().map(Key::Command).chain([Key::Up, Key::Down]) {
             assert!(matches!(key_route(false, &ctrl(key.clone(), false)), SendToTerminal), "{key:?}");
         }
         // Paste, copy and plain keys keep their rules.

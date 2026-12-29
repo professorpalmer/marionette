@@ -143,6 +143,8 @@ The port of the `App.tsx` keydown list. A chord is Cmd or Ctrl (`metaKey || ctrl
 | Cmd+W | Closes the focused board card, else the active editor tab, else the window | No Alt or Shift. Runs after the focused element (the Browser card closes its own tab first). |
 | Cmd+Shift+J | Settings | The Settings capture owns it |
 
+Ctrl+B, J, L, I, N and R go to the shell when a terminal has the focus. Ctrl+K stays the palette.
+
 While Settings or a modal is open, Cmd+B, Cmd+J, Cmd+N, Cmd+R and Cmd+` still change the page
 under it, as the React `window` listener does under a Base UI dialog. Cmd+L and Cmd+I do nothing
 there (the React focus trap keeps the focus in the dialog). Cmd+K only closes an open palette.
