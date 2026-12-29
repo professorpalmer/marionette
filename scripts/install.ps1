@@ -74,30 +74,38 @@ function Get-AppDir {
 
 # Puts the newest desktop app on this computer and returns its path. The app installs its own backend
 # and updates itself. It returns nothing on ARM64 or when there is no release: the caller then installs
-# from source. A wrong checksum stops all.
+# from source. Each other failure stops all.
 function Install-App {
     if ($env:MARIONETTE_FROM_SOURCE -eq "1" -or $env:PROCESSOR_ARCHITECTURE -ne "AMD64") { return }
     $releases = if ($env:MARIONETTE_RELEASES) { $env:MARIONETTE_RELEASES } else { "https://github.com/professorpalmer/marionette/releases/latest/download" }
     $dir = Get-AppDir
     # Only this app has version.txt. The Electron app has the same name and place.
     if (Test-Path (Join-Path $dir "version.txt")) { return Join-Path $dir "marionette.exe" }
-    $setup = $null
+    # The setup cannot replace an open app. The key is the one of the Electron installer.
+    $old = @($dir) + @("HKCU:", "HKLM:" | ForEach-Object { (Get-ItemProperty "$_\Software\31b18f08-d651-528a-b344-a4abb5540f76" -ErrorAction SilentlyContinue).InstallLocation })
+    if (Get-Process marionette -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $old -contains (Split-Path $_.Path) }) {
+        if ($env:MARIONETTE_APP_ONLY -eq "1") { Warn "quit the old Marionette, then run this again"; exit 3 }
+        Die "quit the old Marionette, then run this again"
+    }
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         $web = New-Object Net.WebClient
         $feed = $web.DownloadString("$releases/feed-windows-x64.json") | ConvertFrom-Json
-        if ($feed.url -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $feed.sha256 -notmatch '^[0-9a-f]{64}$') { return }
-        $setup = Join-Path ([IO.Path]::GetTempPath()) $feed.url
-        Say "Downloading $($feed.url)"
-        $web.DownloadFile("$releases/$($feed.url)", $setup)
-    } catch { Warn "no desktop app to download: $($_.Exception.Message)"; return }
+    } catch {
+        if ([int]$_.Exception.InnerException.Response.StatusCode -eq 404) { return }
+        Die "could not download the desktop app: $($_.Exception.Message)"
+    }
+    if ($feed.url -notmatch '^[A-Za-z0-9._-]+\.exe$' -or $feed.sha256 -notmatch '^[0-9a-f]{64}$') { Die "the release has a bad feed-windows-x64.json" }
+    $setup = Join-Path ([IO.Path]::GetTempPath()) $feed.url
+    Say "Downloading $($feed.url)"
+    $web.DownloadFile("$releases/$($feed.url)", $setup)
     Verify-Sha256 $setup $feed.sha256
     $p = Start-Process $setup -ArgumentList "/S" -PassThru -Wait
     Remove-Item $setup -Force -ErrorAction SilentlyContinue
     # The setup goes to the folder of an old Electron app.
     $dir = Get-AppDir
     $app = Join-Path $dir "marionette.exe"
-    if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dir "version.txt"))) { Warn "the app installer ended with $($p.ExitCode)"; return }
+    if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $dir "version.txt"))) { Die "the app was not installed (setup code $($p.ExitCode)). Close Marionette, then run this again." }
     Step "installed $app"
     return $app
 }

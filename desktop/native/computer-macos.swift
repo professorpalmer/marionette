@@ -258,7 +258,24 @@ private func checkedElement(_ ref: String, state: SnapshotState) throws -> AXUIE
     return element
 }
 
-private func postClick(_ point: CGPoint) throws {
+/// The input goes to the top window at the point. That must be the selected window or a menu of the app.
+private func checkPoint(_ point: CGPoint, state: SnapshotState) throws {
+    var element: AXUIElement?
+    AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &element)
+    // Web content and open lists can name another window or process, but their parents lead to the window.
+    for _ in 0..<100 {
+        guard let current = element else { break }
+        if CFEqual(current, state.window) { return }
+        if let window = attribute(current, kAXWindowAttribute), CFEqual(window, state.window) { return }
+        var pid: pid_t = 0
+        if stringAttribute(current, kAXRoleAttribute) == kAXMenuRole, AXUIElementGetPid(current, &pid) == .success, pid == state.pid { return }
+        element = attribute(current, kAXParentAttribute).map { unsafeBitCast($0, to: AXUIElement.self) }
+    }
+    throw HelperError.message("Another window covers the target")
+}
+
+private func postClick(_ point: CGPoint, state: SnapshotState) throws {
+    try checkPoint(point, state: state)
     guard let source = CGEventSource(stateID: .hidSystemState),
           let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
           let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
@@ -272,11 +289,11 @@ private func click(_ request: [String: Any], state: SnapshotState) throws {
         let element = try checkedElement(ref, state: state)
         if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success { return }
         guard let bounds = rectAttribute(element), state.bounds.contains(CGPoint(x: bounds.midX, y: bounds.midY)) else { throw HelperError.message("The element cannot be clicked inside this window") }
-        try postClick(CGPoint(x: bounds.midX, y: bounds.midY)); return
+        try postClick(CGPoint(x: bounds.midX, y: bounds.midY), state: state); return
     }
     guard let size = state.screenshotSize, let x = request["x"] as? Double, let y = request["y"] as? Double,
           x >= 0, y >= 0, x < size.width, y < size.height else { throw HelperError.message("Click coordinates require a screenshot and must be inside it") }
-    try postClick(CGPoint(x: state.bounds.minX + x * state.bounds.width / size.width, y: state.bounds.minY + y * state.bounds.height / size.height))
+    try postClick(CGPoint(x: state.bounds.minX + x * state.bounds.width / size.width, y: state.bounds.minY + y * state.bounds.height / size.height), state: state)
 }
 
 private func typeText(_ request: [String: Any], state: SnapshotState) throws {
@@ -308,9 +325,15 @@ private let keyCodes: [String: CGKeyCode] = [
 ]
 
 /// The key that types `character` in the keyboard layout of the user. A layout without that letter
-/// (Russian, Greek) uses the Latin layout. With Command, some layouts give other letters.
-private func keyCode(for character: String, command: Bool) -> CGKeyCode? {
-    let modifiers = command ? UInt32(cmdKey >> 8) : 0
+/// (Russian, Greek) uses the Latin layout. With Command, some layouts give other letters. The digits of
+/// a French layout need Shift: the second value.
+private func keyCode(for character: String, command: Bool) -> (CGKeyCode, Bool)? {
+    if let code = keyCode(for: character, modifiers: command ? UInt32(cmdKey >> 8) : 0) { return (code, false) }
+    if !command, let code = keyCode(for: character, modifiers: UInt32(shiftKey >> 8)) { return (code, true) }
+    return nil
+}
+
+private func keyCode(for character: String, modifiers: UInt32) -> CGKeyCode? {
     for layout in [TISCopyCurrentKeyboardLayoutInputSource(), TISCopyCurrentASCIICapableKeyboardLayoutInputSource()] {
         guard let source = layout?.takeRetainedValue(),
               let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { continue }
@@ -335,11 +358,11 @@ private func keyCode(for character: String, command: Bool) -> CGKeyCode? {
 private func keypress(_ request: [String: Any]) throws {
     guard let keys = request["keys"] as? [String], let final = keys.last?.uppercased() else { throw HelperError.message("Unsupported key combination") }
     let command = keys.dropLast().contains { ["CMD", "COMMAND", "META"].contains($0.uppercased()) }
-    guard let code = keyCodes[final] ?? keyCode(for: final, command: command),
+    guard let (code, shift) = keyCodes[final].map({ ($0, false) }) ?? keyCode(for: final, command: command),
           let source = CGEventSource(stateID: .hidSystemState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { throw HelperError.message("Unsupported key combination") }
-    var flags: CGEventFlags = []
+    var flags: CGEventFlags = shift ? .maskShift : []
     for key in keys.dropLast().map({ $0.uppercased() }) {
         switch key {
         case "CMD", "COMMAND", "META": flags.insert(.maskCommand)
@@ -357,7 +380,9 @@ private func scroll(_ request: [String: Any], state: SnapshotState) throws {
     let amount: Int32 = 500
     let dy: Int32 = direction == "up" ? amount : direction == "down" ? -amount : 0
     let dx: Int32 = direction == "left" ? amount : direction == "right" ? -amount : 0
-    CGWarpMouseCursorPosition(CGPoint(x: state.bounds.midX, y: state.bounds.midY))
+    let point = CGPoint(x: state.bounds.midX, y: state.bounds.midY)
+    try checkPoint(point, state: state)
+    CGWarpMouseCursorPosition(point)
     guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { throw HelperError.message("Could not create scroll input") }
     event.post(tap: .cghidEventTap)
 }

@@ -251,9 +251,14 @@ jobs:
             gh release create "$TAG" --verify-tag --generate-notes --draft
           fi
 
+          # A second run for an older tag does not take "Latest" from a newer release.
+          newest="$(gh release list --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          latest=false
+          if [ "$(printf '%s\n' "$newest" "$TAG" | sort -V | tail -n 1)" = "$TAG" ]; then latest=true; fi
+
           for attempt in 1 2 3 4 5 6 7 8; do
             echo "release upload attempt ${attempt}/8"
-            if gh release upload "$TAG" "${FILTERED[@]}" --clobber && gh release edit "$TAG" --draft=false --latest; then
+            if gh release upload "$TAG" "${FILTERED[@]}" --clobber && gh release edit "$TAG" --draft=false --latest="$latest"; then
               echo "Upload succeeded"
               exit 0
             fi

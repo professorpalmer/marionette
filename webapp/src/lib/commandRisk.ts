@@ -13,7 +13,7 @@ export type CommandRisk = "read" | "write";
 
 /** Programs with no option that writes a file or starts a program. */
 const READERS = new Set([
-  "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "cd", "pwd", "echo", "printf", "which", "whoami",
+  "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "cd", "pwd", "echo", "which", "whoami",
   "uname", "df", "du", "ps", "stat", "cut", "tr", "jq",
 ]);
 const GIT_READS = new Set(["status", "diff", "log", "show", "blame", "rev-parse", "ls-files", "describe", "shortlog"]);
@@ -25,9 +25,9 @@ const UNREAD = "$`\\#(){}!<";
 
 /** The words of each simple command, without quotes. Null for text that this check does not read. */
 function simpleCommands(command: string): string[][] | null {
-  // A control character is a key press in a terminal.
+  // A control character is a key press in a terminal. PowerShell reads a curly quote as a quote.
   // eslint-disable-next-line no-control-regex
-  if (/[\x00-\x09\x0b-\x1f\x7f]/.test(command)) return null;
+  if (/[\x00-\x09\x0b-\x1f\x7f‘-„]/.test(command)) return null;
   let text = "";
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
@@ -58,6 +58,8 @@ function onlyReads(words: readonly string[]): boolean {
   const [program, ...args] = words;
   if (READERS.has(program)) return true;
   switch (program) {
+    // `-v name[...]`: bash runs the code in the brackets.
+    case "printf": return !args[0]?.startsWith("-v");
     // `-o file`, and a program that packs the parts.
     case "sort": return !args.some((w) => /^-([a-zA-Z]*[oT]|-[oc])/.test(w));
     case "rg": return !args.some((w) => /^--(pre|hostname)/.test(w));

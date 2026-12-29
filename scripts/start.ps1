@@ -11,6 +11,7 @@ $env:MARIONETTE_APP_ONLY = "1"
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot "scripts\install.ps1")
 $env:MARIONETTE_APP_ONLY = $null
 if ($LASTEXITCODE -eq 0) { exit 0 }
+if ($LASTEXITCODE -eq 3) { exit 1 } # the old app is open
 
 if (-not (Test-Path $Py)) {
     Write-Error "No .venv found at $RepoRoot\.venv. Run scripts\install.ps1 first."

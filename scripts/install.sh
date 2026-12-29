@@ -92,10 +92,12 @@ install_app() {
   else
     return 1
   fi
-  feed="$(curl -fsSL --retry 2 "$RELEASES/feed-$system.json")" || return 1
+  if ! feed="$(curl -fsSL --retry 2 -w '\n%{http_code}' "$RELEASES/feed-$system.json")"; then
+    [ "$(printf '%s' "$feed" | tail -n 1)" = 404 ] && return 1 || return 2
+  fi
   file="$(printf '%s' "$feed" | sed -n 's/.*"url": *"\([A-Za-z0-9._-]*\)".*/\1/p')"
   sha="$(printf '%s' "$feed" | sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p')"
-  [ -n "$file" ] && [ -n "$sha" ] || return 1
+  [ -n "$file" ] && [ -n "$sha" ] || return 2
   mkdir -p "$dir" && work="$(mktemp -d "$dir/.marionette.XXXXXX")" || return 2
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" EXIT

@@ -42,9 +42,11 @@ def main() -> None:
     if a.mac and "arm64" not in Path(a.mac).name or a.intel and "arm64" in Path(a.intel).name:
         ap.error('only the file of --mac has "arm64" in its name')
     out = Path(a.out)
-    # Darwin 22 is macOS 13, the oldest macOS of the new app.
+    # The updater compares the version of the kernel. Darwin 22 is macOS 13, the oldest macOS of the new app.
+    # On Linux the app needs glibc 2.35. Ubuntu 20.04 (Linux 5.15 at most) and Debian 11 (5.10) have an older one.
     for name, files, more in (("latest-mac.yml", [a.mac, a.intel], {"minimumSystemVersion": "22.0.0"}),
-                              ("latest.yml", [a.windows], {}), ("latest-linux.yml", [a.linux], {})):
+                              ("latest.yml", [a.windows], {}),
+                              ("latest-linux.yml", [a.linux], {"minimumSystemVersion": "5.16.0"})):
         found = [entry(f) for f in files if f]
         if found:
             (out / name).write_text(feed(a.version, found, more), encoding="utf-8")
