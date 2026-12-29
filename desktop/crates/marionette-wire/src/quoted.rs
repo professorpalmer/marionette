@@ -55,13 +55,18 @@ pub fn starts_with_quote(message: &str) -> bool {
     is_quote_line(message.split('\n').next().unwrap_or(""))
 }
 
+/// The white space of JavaScript `trim`: also U+FEFF.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
 fn typed(text: &str) -> String {
     without_layout_marks(text).replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// An item as a send writes it, or none for a blank quote.
 pub fn normal_item(quote: &str, reply: &str) -> Option<QuoteItem> {
-    let text = typed(quote).trim().to_owned();
+    let text = typed(quote).trim_matches(is_space).to_owned();
     if text.is_empty() {
         return None;
     }
@@ -75,7 +80,7 @@ pub fn normal_item(quote: &str, reply: &str) -> Option<QuoteItem> {
             _ => break,
         }
     }
-    let reply = reply[start..].trim_end().to_owned();
+    let reply = reply[start..].trim_end_matches(is_space).to_owned();
     Some(QuoteItem { quote: text, reply })
 }
 
@@ -83,7 +88,7 @@ pub fn normal_item(quote: &str, reply: &str) -> Option<QuoteItem> {
 pub fn normal_input(input: &QuotedInput) -> QuotedInput {
     let items = input.items.iter().filter_map(|i| normal_item(&i.quote, &i.reply)).collect();
     let text = without_layout_marks(&input.text);
-    QuotedInput { items, text: if text.trim().is_empty() { String::new() } else { text } }
+    QuotedInput { items, text: if text.trim_matches(is_space).is_empty() { String::new() } else { text } }
 }
 
 fn composed(input: &QuotedInput, marked: bool) -> String {
@@ -98,7 +103,7 @@ fn composed(input: &QuotedInput, marked: bool) -> String {
     }
     // A message with no mark that starts with a quote line is an old quote message. The mark
     // says that the user typed this one.
-    let mark = marked && (!items.is_empty() || starts_with_quote(text.trim_start()));
+    let mark = marked && (!items.is_empty() || starts_with_quote(text.trim_start_matches(is_space)));
     if !text.is_empty() {
         parts.push(if mark { format!("{TEXT_START_MARK}{text}") } else { text });
     }
@@ -141,12 +146,12 @@ pub fn parse_literal(literal: &str) -> QuotedInput {
         }
     }
     let mut items = Vec::new();
-    let mut texts = vec![loose.join("\n").trim().to_owned()];
+    let mut texts = vec![loose.join("\n").trim_matches(is_space).to_owned()];
     for b in &blocks {
         let reply = b.reply.join("\n");
         match normal_item(&b.quote.join("\n"), &reply) {
             Some(item) => items.push(item),
-            None => texts.push(reply.trim().to_owned()),
+            None => texts.push(reply.trim_matches(is_space).to_owned()),
         }
     }
     let typed = text_at.map_or("", |i| &literal[i + TEXT_START_MARK.len_utf8()..]);
@@ -187,7 +192,7 @@ fn unmarked_segments(message: &str) -> Vec<Segment> {
             at += 1;
         }
         out.push(seg(SegmentKind::Quote, quote.join("\n")));
-        while at < lines.len() && lines[at].trim().is_empty() {
+        while at < lines.len() && lines[at].trim_matches(is_space).is_empty() {
             at += 1;
         }
     }
@@ -200,8 +205,6 @@ fn unmarked_segments(message: &str) -> Vec<Segment> {
     out
 }
 
-/// The typed text of a sent message as the model got it, or none for a model text that does
-/// not start with the items.
 /// The composer content of a sent message that an edit opens (`sentComposerContent`): its quote
 /// items from the literal text, and its typed text from the model text. None for a message with no
 /// item, and for a model text that does not start with the items: the edit then opens the model
@@ -215,13 +218,15 @@ pub fn sent_composer_content(literal: &str, model_text: &str) -> Option<QuotedIn
     Some(QuotedInput { items, text })
 }
 
+/// The typed text of a sent message as the model got it, or none for a model text that does
+/// not start with the items. Beside items it keeps the spaces and line ends at its end.
 pub fn sent_typed_text(items: &[QuoteItem], model_text: &str) -> Option<String> {
     let quoted = compose_message(&QuotedInput { items: items.to_vec(), text: String::new() });
-    let sent = model_text.trim();
+    let sent = model_text.trim_matches(is_space);
     if quoted.is_empty() || sent == quoted {
         return Some(if quoted.is_empty() { sent.to_owned() } else { String::new() });
     }
-    sent.strip_prefix(&format!("{quoted}\n\n")).map(str::to_owned)
+    model_text.trim_start_matches(is_space).strip_prefix(&format!("{quoted}\n\n")).map(str::to_owned)
 }
 
 /// A user message as the transcript shows it (`quoteSegments`): its quotes, their replies and
@@ -286,6 +291,7 @@ mod tests {
             assert_eq!(parse_literal(&literal), normal_input(&input), "{literal:?}");
             assert_eq!(without_layout_marks(&literal), compose_message(&input));
         }
+        assert_eq!(normal_item("\u{FEFF}", "x"), None);
     }
 
     #[test]
@@ -332,7 +338,7 @@ mod tests {
     fn an_edit_opens_the_items_and_the_typed_text() {
         let input = QuotedInput {
             items: vec![QuoteItem { quote: "a line\n\n- a point".into(), reply: "Name the port.".into() }],
-            text: "And the host.".into(),
+            text: "And the host.  \n".into(),
         };
         let model = compose_message(&input);
         let literal = compose_literal(&input);

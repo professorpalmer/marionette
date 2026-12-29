@@ -88,7 +88,8 @@ pub fn sync(host: &mut Host) -> bool {
             }
             return false;
         }
-        events.extend(compaction_end(&session, &id, &compact_reply_row(&reply), running));
+        let body = reply.as_ref().err().and_then(|e| marionette_client::error_body(e)).unwrap_or_default();
+        events.extend(compaction_end(&session, &id, &compact_reply_row(&reply, body["reason"].as_str()), running));
     }
     if events.is_empty() {
         return false;

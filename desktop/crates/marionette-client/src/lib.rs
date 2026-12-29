@@ -271,7 +271,7 @@ impl Backend {
         if let Some(e) = self.refused("GET", path) {
             return Err(e);
         }
-        let res = Self::agent(None)
+        let mut res = Self::agent(None)
             .get(format!("{}{path}", self.base))
             .header("X-Harness-Token", &self.token)
             .header("Accept", "text/event-stream")
@@ -279,12 +279,8 @@ impl Backend {
             .map_err(|e| format!("stream {path}: {e}"))?;
         let status = res.status().as_u16();
         if status != 200 {
-            let body = res.into_body().read_to_string().unwrap_or_default();
-            let text = format!("stream {path}: HTTP {status}: {}", body.chars().take(300).collect::<String>());
-            if let Ok(v) = serde_json::from_str(&body) {
-                keep_error_body(&text, v);
-            }
-            return Err(text);
+            let path = format!("stream {path}");
+            return Err(read_json(&path, status, body_text(&mut res)).err().unwrap_or_else(|| format!("{path}: HTTP {status}: no stream")));
         }
         let reader = BufReader::new(res.into_body().into_reader());
         for line in reader.lines() {
@@ -442,7 +438,7 @@ fn chat_stash(id: &str, message: &str, extra: &[(&str, &str)]) -> Value {
 fn read_json(path: &str, status: u16, body: Result<String, ureq::Error>) -> Result<Value, String> {
     let body = body.map_err(|e| format!("{path}: {e}"))?;
     let v: Value = serde_json::from_str(&body)
-        .map_err(|e| format!("{path}: HTTP {status}, not JSON ({e}): {}", body.chars().take(200).collect::<String>()))?;
+        .map_err(|e| format!("{path}: HTTP {status}: not JSON ({e}): {}", body.chars().take(200).collect::<String>()))?;
     if status >= 400 {
         let mut msg = v["error"].as_str().map(str::to_owned).unwrap_or_else(|| short(&v));
         // The dashboard route puts a code in `error` and the reason in `detail`.
@@ -483,7 +479,8 @@ pub fn error_code(err: &str) -> String {
 
 /// The words of the backend in an error text: the part after `HTTP <status>: `, else all of it.
 pub fn error_words(err: &str) -> &str {
-    err.split_once("HTTP ").and_then(|(_, r)| r.split_once(": ")).map_or(err, |(_, m)| m).trim()
+    let words = err.split_once("HTTP ").and_then(|(_, r)| r.split_once(": ")).filter(|(status, _)| status.parse::<u16>().is_ok());
+    words.map_or(err, |(_, m)| m).trim()
 }
 
 fn short(v: &Value) -> String {
@@ -510,7 +507,7 @@ fn history_rows(history: &[Value]) -> Vec<Value> {
         .filter_map(|m| {
             let role = m["role"].as_str()?;
             let mut text = match &m["content"] {
-                Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                Value::Array(parts) => parts.iter().filter_map(|p| p.as_str().or(p["text"].as_str())).collect::<Vec<_>>().join("\n"),
                 other => other.as_str()?.to_owned(),
             };
             match role {
@@ -627,7 +624,14 @@ mod tests {
             let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         });
         let err = super::Backend::new(base, "t").stream("/api/chat", |_| true).unwrap_err();
-        assert_eq!(super::error_code(&err), "input_held");
+        assert_eq!((super::error_code(&err).as_str(), super::error_words(&err)), ("input_held", "held"));
+    }
+
+    #[test]
+    fn a_reply_that_is_not_json_says_so() {
+        let err = server(0, "<html>".into()).get("/api/x").unwrap_err();
+        let words = super::error_words(&err);
+        assert!(words.starts_with("not JSON (") && words.ends_with("): <html>"), "{err}");
     }
 
     #[test]
@@ -650,14 +654,14 @@ mod tests {
             {"role": "tool", "content": "out"},
             {"role": "user", "content": "(a note of the backend)"},
             {"role": "user", "content": "CODEGRAPH HAS ALREADY BEEN QUERIED x"},
-            {"role": "user", "content": [{"type": "text", "text": "Look"}, {"type": "image_url"}]},
+            {"role": "user", "content": ["Hello", {"type": "text", "text": "Look"}, {"type": "image_url"}]},
             {"role": "assistant", "content": "Done."},
         ]);
         let said = |body: serde_json::Value| {
             let rows = server(0, body.to_string()).transcript("s").unwrap();
             rows.iter().map(|r| format!("{}: {}", r["role"].as_str().unwrap(), r["text"].as_str().unwrap())).collect::<Vec<_>>()
         };
-        assert_eq!(said(serde_json::json!({"display": [], "history": history})), ["user: Hi é", "user: Look", "assistant: Done."]);
+        assert_eq!(said(serde_json::json!({"display": [], "history": history})), ["user: Hi é", "user: Hello\nLook", "assistant: Done."]);
         assert_eq!(said(serde_json::json!({"display": [{"type": "message", "role": "user", "text": "d"}], "history": history})), ["user: d"]);
         assert!(said(serde_json::json!({})).is_empty());
     }

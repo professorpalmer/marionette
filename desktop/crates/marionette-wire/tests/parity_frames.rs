@@ -269,6 +269,10 @@ fn notices_set_the_hint_or_add_a_row() {
     let (t, turn) = live(&[f("notice", stop.clone()), f("notice", stop)]);
     assert_eq!(texts(&t), vec!["Stop dropped your steer.".to_owned()]);
     assert_eq!(turn.wait_hint(), None);
+    // An open answer keeps its text beside the notice.
+    let late = f("notice", json!({"reason": "steer_dropped", "message": "Stop dropped your steer."}));
+    let (t, _) = live(&[f("message_delta", json!({"text": "Hello"})), late]);
+    assert_eq!(texts(&t), ["Hello", "Stop dropped your steer."]);
     // A Stop notice after the end is still a row.
     let (t, _) = live(&[f("assistant_done", json!({"stop_cause": "natural"})), f("notice", json!({"reason": "owned_command_orphan", "message": "A command still runs."}))]);
     assert_eq!(texts(&t), vec!["A command still runs.".to_owned()]);

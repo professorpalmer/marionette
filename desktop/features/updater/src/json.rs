@@ -148,7 +148,7 @@ impl Parser<'_> {
     }
 
     fn hex4(&mut self) -> Result<u32, String> {
-        let t = self.s.get(self.i..self.i + 4).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u32::from_str_radix(h, 16).ok());
+        let t = self.s.get(self.i..self.i + 4).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u32::from_str_radix(h, 16).ok());
         match t {
             Some(n) => {
                 self.i += 4;
@@ -188,12 +188,18 @@ impl Parser<'_> {
                             };
                             char::from_u32(code).unwrap_or('\u{fffd}')
                         }
-                        _ => return self.err("bad escape"),
+                        _ => {
+                            self.i -= 1;
+                            return self.err("bad escape");
+                        }
                     };
                     let mut b = [0u8; 4];
                     out.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
                 }
-                c if c < 0x20 => return self.err("control character in string"),
+                c if c < 0x20 => {
+                    self.i -= 1;
+                    return self.err("control character in string");
+                }
                 c => out.push(c),
             }
         }
@@ -214,9 +220,12 @@ mod tests {
 
     #[test]
     fn bad_text_is_an_error() {
-        for bad in ["", "{", "{\"a\" 1}", "[1,]", "{\"a\":1} x", "\"\u{1}\"", "nul", "1e999"] {
+        for bad in ["", "{", "{\"a\" 1}", "[1,]", "{\"a\":1} x", "\"\u{1}\"", "nul", "1e999", r#""\u+123""#] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+        // The place is that of the bad character.
+        assert_eq!(parse("\"a\u{1}\""), Err("control character in string at byte 2".into()));
+        assert_eq!(parse(r#""a\x""#), Err("bad escape at byte 3".into()));
         let deep = "[".repeat(100) + &"]".repeat(100);
         assert!(parse(&deep).is_err());
     }

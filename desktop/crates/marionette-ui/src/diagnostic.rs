@@ -183,10 +183,9 @@ impl Failure {
     pub fn parse(path: &str, err: &str) -> Self {
         if let Some((_, rest)) = err.split_once(": HTTP ") {
             let (status, msg) = rest.split_once(':').map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
-            // `read_json` says ", not JSON (...)" after the status of a reply that is not JSON.
-            let status = status.split([',', ' ']).next().and_then(|n| n.trim().parse::<u16>().ok());
-            if let Some(status) = status {
-                let has_error_text = !msg.is_empty() && !msg.starts_with('{') && !msg.starts_with('[');
+            if let Ok(status) = status.trim().parse::<u16>() {
+                // `read_json` says "not JSON (...)" for a reply that is not JSON.
+                let has_error_text = !msg.is_empty() && !msg.starts_with("not JSON (") && !msg.starts_with('{') && !msg.starts_with('[');
                 let message = if has_error_text { msg.to_owned() } else { format!("{path} -> {status}") };
                 return Self { status: Some(status), message, has_error_text };
             }
@@ -260,7 +259,7 @@ fn decode(v: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1..i + 3].iter().all(u8::is_ascii_hexdigit) {
             if let Ok(n) = u8::from_str_radix(&v[i + 1..i + 3], 16) {
                 out.push(n);
                 i += 3;
@@ -569,8 +568,8 @@ mod tests {
         let f = Failure::parse("/api/x", r#"/api/x: HTTP 500: {"ok":false}"#);
         assert_eq!(f.message, "/api/x -> 500");
         assert!(!f.has_error_text);
-        let f = Failure::parse("/api/x", "/api/x: HTTP 502, not JSON (bad): <html>");
-        assert_eq!(f.status, Some(502));
+        let f = Failure::parse("/api/x", "/api/x: HTTP 502: not JSON (bad): <html>");
+        assert_eq!((f.status, f.message.as_str(), f.has_error_text), (Some(502), "/api/x -> 502", false));
     }
 
     #[test]
@@ -592,7 +591,7 @@ mod tests {
         assert!(from_failure("GET", "/api/x", None, marionette_client::PENDING).is_none());
         assert!(from_failure("POST", "/api/x", None, "/api/x: HTTP 409: session changed or missing").is_none());
         let stale = "/api/jobs/metadata/local?scope=all&view_generation=a";
-        assert!(from_failure("GET", stale, None, &format!("{stale}: HTTP 409, not JSON")).is_none());
+        assert!(from_failure("GET", stale, None, &format!("{stale}: HTTP 409: not JSON (bad): ")).is_none());
         assert!(from_failure("POST", "/api/jobs/metadata/view/refresh", None, "/api/jobs/metadata/view/refresh: HTTP 500: x").is_none());
         assert!(from_failure("POST", "/api/session/fork", None, "/api/session/fork: HTTP 409: busy").is_none());
         assert!(from_failure("POST", "/api/session/fork", None, "/api/session/fork: HTTP 500: busy").is_some());

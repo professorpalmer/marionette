@@ -247,8 +247,9 @@ fn incomplete_cause(raw: &Value) -> Option<&'static str> {
     })
 }
 
-/// `inputFailureMessage`: the text of an input failure code.
-fn input_failure(code: &str) -> Option<&'static str> {
+/// `inputFailureMessage`: the text of an input failure code, or none when the code says nothing
+/// about the input.
+pub fn input_failure(code: &str) -> Option<&'static str> {
     Some(match code {
         "input_stopped" => "Stop cancelled this input. Review your draft before sending again.",
         "input_session_changed" => "The active session changed. Return to the intended session and review your draft before sending.",
@@ -259,6 +260,17 @@ fn input_failure(code: &str) -> Option<&'static str> {
         "input_attachment_unavailable" | "input_attachment_unknown" => "An attachment is missing or unavailable. Re-attach the file and review your draft before sending.",
         "input_commit_uncertain" | "input_delivery_uncertain" | "input_stop_uncertain" | "input_publication_conflict" => "Input delivery could not be confirmed. Review your draft before sending again.",
         "input_held" | "input_already_attempted" | "input_handoff_conflict" | "input_terminal" => "This input is held or has already been attempted. Review your draft before sending again.",
+        "input_retry_conflict" | "input_id_conflict" => "This input identity belongs to a different submission. Review your draft before sending again.",
+        "input_document_missing" => "Saved input originals are missing and could not be restored. Review your draft, then send again from an open project session.",
+        "input_lock_failed" | "input_storage_unavailable" => "Input storage is temporarily unavailable. Keep your draft and try again in a moment.",
+        "input_owner_required" | "input_owner_invalid" | "queue_session_unbound" => "Open a workspace or pick a project session before sending. Your draft is retained.",
+        "pilot_not_ready" => "No project session is ready yet. Open a workspace or pick a project session, then review your draft before sending.",
+        "input_corrupt" | "input_read_failed" => "Input originals could not be verified. Evidence was left unchanged \u{2014} review your draft before sending again.",
+        "input_archive_unavailable" | "input_archive_stale" => "Archived input originals could not be restored. Keep your draft and send again from the intended session.",
+        "input_evidence_missing" | "input_evidence_unreadable" | "input_transcript_unreadable" => "Input evidence could not be read. Keep your draft and review it before sending again.",
+        "input_restore_conflict" | "input_restore_required" => "Input restore could not complete safely. Keep your draft and review it before sending again.",
+        "input_transition_invalid" | "input_unknown" => "This turn's input delivery was interrupted. Continue or Retry to send a fresh attempt.",
+        c if c.starts_with("input_") => "The input needs review. Review your draft before sending again.",
         _ => return None,
     })
 }
@@ -834,6 +846,8 @@ impl Turn {
                 let text = data["message"].as_str().unwrap_or("").trim();
                 // No busy check: the operator must still see the sentence after the end.
                 if !text.is_empty() && self.notices.insert(text.to_owned()) {
+                    // Its own row: the open text of the answer ends first.
+                    self.close(&mut out);
                     self.part(Open::Text, now, &mut out);
                     self.text_buf = text.to_owned();
                     out.push(self.ev("session.text.delta", json!({"delta": text, "ordinal": self.texts - 1})));
@@ -913,6 +927,7 @@ impl Turn {
                     })));
                 }
             }
+            "thinking" if !wait::paints_thinking(data) => {}
             "thinking" | "message_delta" if !stream_id(data).is_empty() => {
                 let delta = data["text"].as_str().unwrap_or("");
                 if !delta.is_empty() {
@@ -1436,6 +1451,7 @@ impl Turn {
         if open.is_none() {
             // The part is sealed: its end event comes again with the full text.
             let (ordinal, buf) = (self.streams[i].ordinal, self.streams[i].buf.clone());
+            self.said.insert(buf.trim().to_owned());
             out.push(self.ev("session.text.ended", json!({"text": buf, "ordinal": ordinal})));
         }
         self.close(out);
@@ -1605,27 +1621,10 @@ fn compact_reason_message(reason: &str) -> Option<&'static str> {
     })
 }
 
-/// The reason of a failed `POST /api/session/compact` from its error text. The client keeps
-/// only the `error` field of the reply, so the reason comes from the words of the backend
-/// `_compaction_error_message` (`harness/api/session_control.py`).
-fn compact_error_reason(err: &str) -> Option<&'static str> {
-    let e = err.to_ascii_lowercase();
-    if e.contains("rejected") {
-        Some("summary_rejected")
-    } else if e.contains("already compact") {
-        Some("no_compactable_history")
-    } else if e.contains("not enough history") {
-        Some("below_min_compactable")
-    } else if e.contains("archive") {
-        Some("archive_failed")
-    } else {
-        None
-    }
-}
-
 /// The row of a Compact now reply: React `appendCompactResult` for a reply, and
-/// `appendCompactFailure` for an error (`composerSend.ts`).
-pub fn compact_reply_row(reply: &Result<Value, String>) -> Value {
+/// `appendCompactFailure` for an error (`composerSend.ts`). `reason` is the `reason` field of the
+/// failed reply: the error text of the backend can name more than one.
+pub fn compact_reply_row(reply: &Result<Value, String>, reason: Option<&str>) -> Value {
     match reply {
         Ok(v) => {
             let mut d = json!({"before_tokens": v["before_tokens"], "after_tokens": v["after_tokens"], "mode": v["mode"]});
@@ -1634,17 +1633,11 @@ pub fn compact_reply_row(reply: &Result<Value, String>) -> Value {
             }
             compaction_row(&d)
         }
-        Err(e) => {
-            let reason = compact_error_reason(e);
+        Err(_) => {
             let message = reason.and_then(compact_reason_message).unwrap_or("Compaction failed. Please try again.");
             compaction_row(&json!({"aborted": true, "reason": reason, "message": message}))
         }
     }
-}
-
-/// True when a failed Compact now found nothing to do (React `compactFailureIsNoop`).
-pub fn compact_failure_is_noop(err: &str) -> bool {
-    matches!(compact_error_reason(err), Some("no_compactable_history" | "below_min_compactable"))
 }
 
 /// The kind of the plan tool (React `PLAN_TOOL_KIND`). Its calls are not transcript rows.

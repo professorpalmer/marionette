@@ -1,7 +1,7 @@
 //! The `compacting` and `compaction` SSE frames and the Compact now reply give the compaction
 //! rows of React `appendCompaction` (`streamApply.ts`).
 
-use marionette_wire::{Turn, compact_failure_is_noop, compact_reply_row, compaction_end, compaction_start, reply_id, user_id};
+use marionette_wire::{Turn, compact_reply_row, compaction_end, compaction_start, reply_id, user_id};
 use opencode_kit::model::{CompactionStatus, Message, Transcript};
 use serde_json::{Value, json};
 
@@ -76,7 +76,7 @@ fn aborted_and_aging_rows() {
 #[test]
 fn two_same_failures_make_two_rows() {
     let mut t = Transcript::new(SESSION.into(), Vec::new());
-    let row = compact_reply_row(&Err("/api/session/compact: HTTP 409: Compaction summary rejected".into()));
+    let row = compact_reply_row(&Err("/api/session/compact: HTTP 409: Compaction summary was rejected; history left unchanged".into()), Some("summary_rejected"));
     assert_eq!(row["message"], "Compaction summary rejected: history unchanged");
     assert_eq!(row["reason"], "summary_rejected");
     for (n, id) in ["c1", "c2"].iter().enumerate() {
@@ -94,11 +94,12 @@ fn two_same_failures_make_two_rows() {
 
 #[test]
 fn compact_reply_rows() {
-    let ok = compact_reply_row(&Ok(json!({"ok": true, "before_tokens": 162400, "after_tokens": 41200, "mode": "catalog", "kept": [], "dropped": [], "handles": []})));
+    let ok = compact_reply_row(&Ok(json!({"ok": true, "before_tokens": 162400, "after_tokens": 41200, "mode": "catalog", "kept": [], "dropped": [], "handles": []})), None);
     assert_eq!(ok, json!({"before_tokens": 162400.0, "after_tokens": 41200.0}));
-    let other = compact_reply_row(&Err("/api/session/compact: HTTP 500: boom".into()));
+    let other = compact_reply_row(&Err("/api/session/compact: HTTP 500: boom".into()), None);
     assert_eq!(other, json!({"before_tokens": 0.0, "after_tokens": 0.0, "aborted": true, "message": "Compaction failed. Please try again."}));
-    assert!(compact_failure_is_noop("x: HTTP 409: Recent turn is already compact"));
-    assert!(compact_failure_is_noop("x: HTTP 409: Not enough history to compact yet"));
-    assert!(!compact_failure_is_noop("x: HTTP 409: Compaction summary was rejected; history left unchanged"));
+    // The general text of the backend names "rejected" for each other reason.
+    let general = Err("/api/session/compact: HTTP 409: no compaction occurred (history too small or summary rejected)".into());
+    let archive = compact_reply_row(&general, Some("archive_failed"));
+    assert_eq!((&archive["reason"], &archive["message"]), (&json!("archive_failed"), &json!("Compaction could not archive the old history: history unchanged")));
 }

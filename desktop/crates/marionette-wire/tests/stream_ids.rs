@@ -217,6 +217,7 @@ fn final_message_replaces_the_sealed_answer_and_adds_no_copy() {
         say("m1", "answer", "The ans"),
         f("stream_item_done", json!({})),
         f("message", json!({"role": "assistant", "text": "The answer."})),
+        f("message", json!({"role": "assistant", "text": "The answer."})),
         f("assistant_done", json!({})),
     ]);
     assert_eq!(parts(&t), vec![p("r", "hm"), p("t", "The answer.")]);

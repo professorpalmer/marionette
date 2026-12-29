@@ -111,7 +111,7 @@ fn percent_decode(t: &str) -> Result<String, String> {
     let (b, mut out, mut i) = (t.as_bytes(), Vec::with_capacity(t.len()), 0);
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or("Invalid local path")?;
+            let hex = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or("Invalid local path")?;
             // `fileURLToPath` refuses an encoded separator.
             if hex == b'/' || (cfg!(windows) && hex == b'\\') {
                 return Err("Invalid local path".into());

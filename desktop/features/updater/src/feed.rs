@@ -134,7 +134,7 @@ impl Source {
         }
         if let Some(rest) = url.strip_prefix("https://") {
             if host_of(rest).is_empty() {
-                return Err(format!("the update URL {url:?} has no host"));
+                return Err(format!("the update URL {url:?} has no valid host and port"));
             }
             return Ok(Source::Https(url.to_owned()));
         }
@@ -142,7 +142,7 @@ impl Source {
             if host_of(rest) == "127.0.0.1" {
                 return Ok(Source::Loopback(url.to_owned()));
             }
-            return Err(format!("the update URL {url:?} is plain http to a host that is not 127.0.0.1"));
+            return Err(format!("the update URL {url:?} is plain http, and not http://127.0.0.1:<port>"));
         }
         if let Some(rest) = url.strip_prefix("file://") {
             let mut path = percent_decode(rest)?;
@@ -178,8 +178,10 @@ impl Source {
             match self {
                 Source::Https(base) | Source::Loopback(base) => {
                     let dir = base.split(['?', '#']).next().unwrap_or(base);
-                    let dir = &dir[..dir.rfind('/').map_or(dir.len(), |i| i + 1)];
-                    Source::parse(&format!("{dir}{}", percent_encode_path(url)))?
+                    // The host starts after "://". A URL with no path is its own folder.
+                    let host = dir.find("://").map_or(0, |i| i + 3);
+                    let dir = dir[host..].rfind('/').map_or(dir, |i| &dir[..host + i]);
+                    Source::parse(&format!("{dir}/{}",percent_encode_path(url)))?
                 }
                 Source::File(path) => Source::File(path.parent().unwrap_or(Path::new("/")).join(url)),
             }
@@ -341,14 +343,20 @@ fn pick<'a>(env: Option<&'a str>, baked: Option<&'a str>) -> Option<&'a str> {
     env.filter(set).or(baked.filter(set))
 }
 
-/// The host of the text after `scheme://` (no port, no user part).
+/// The host of the text after `scheme://` (no port, no user part). It is empty for a bad port.
 fn host_of(rest: &str) -> &str {
     let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
     if auth.contains('@') {
         // A user part can hide the real host: refuse it with an empty host.
         return "";
     }
-    auth.rsplit_once(':').map_or(auth, |(h, _)| h)
+    match auth.rsplit_once(':') {
+        // The colons of an IPv6 address are not before a port.
+        Some((host, port)) if !port.ends_with(']') => {
+            if port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok() { host } else { "" }
+        }
+        _ => auth,
+    }
 }
 
 fn percent_decode(s: &str) -> Result<String, String> {
@@ -357,7 +365,7 @@ fn percent_decode(s: &str) -> Result<String, String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or("bad % escape in a file URL")?;
+            let hex = b.get(i + 1..i + 3).filter(|h| h.iter().all(u8::is_ascii_hexdigit)).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()).ok_or("bad % escape in a file URL")?;
             out.push(hex);
             i += 3;
         } else {
@@ -442,7 +450,7 @@ mod tests {
         assert_eq!(Source::parse("https://example.com/feed.json"), Ok(Source::Https("https://example.com/feed.json".into())));
         assert!(Source::parse("http://127.0.0.1:8123/feed.json").unwrap().is_test());
         assert_eq!(Source::parse("file:///Users/dev/feed%20dir/feed.json"), Ok(Source::File("/Users/dev/feed dir/feed.json".into())));
-        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f"] {
+        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f", "http://127.0.0.1:abc/f", "https://example.com:99999/f", "file:///a%+fb"] {
             assert!(Source::parse(bad).is_err(), "{bad}");
         }
         assert!(!Source::parse("https://example.com/f").unwrap().is_test());
@@ -460,5 +468,6 @@ mod tests {
         assert!(real.join("http://127.0.0.1:1/a.zip").is_err());
         assert!(real.join("file:///Users/dev/a.zip").is_err());
         assert_eq!(real.join("a.zip"), Ok(Source::Https("https://example.com/a.zip".into())));
+        assert_eq!(Source::parse("https://example.com").unwrap().join("a.zip"), Ok(Source::Https("https://example.com/a.zip".into())));
     }
 }

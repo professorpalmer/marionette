@@ -56,10 +56,15 @@ pub fn should_latch(hint: &str, live_progress: bool, settled: bool) -> bool {
     !(is_provider_failure(hint) && (settled || live_progress))
 }
 
+/// React `shouldPaintThinking`: a live delta with text, or a whole thought that is not blank.
+pub fn paints_thinking(data: &Value) -> bool {
+    data["text"].as_str().is_some_and(|t| if data["delta"] == true { !t.is_empty() } else { !t.trim().is_empty() })
+}
+
 /// The frames that clear the wait hint (`clearWaitHintOnProgress` in `streamEventHandler.ts`).
 pub fn is_progress(kind: &str, data: &Value) -> bool {
     match kind {
-        "thinking" => data["text"].as_str().is_some_and(|t| !t.is_empty()),
+        "thinking" => paints_thinking(data),
         "stream_item_done" | "action_start" | "action_result" => true,
         "tool_prep" => data["name"].as_str().is_some_and(|n| !n.trim().is_empty()) || data["id"].as_str().is_some_and(|n| !n.trim().is_empty()),
         "message_delta" => true,
@@ -204,6 +209,8 @@ mod tests {
     fn progress_frames() {
         assert!(is_progress("message_delta", &json!({})));
         assert!(!is_progress("thinking", &json!({"text": ""})));
+        assert!(!is_progress("thinking", &json!({"text": " \n"})));
+        assert!(is_progress("thinking", &json!({"text": " ", "delta": true})));
         assert!(!is_progress("notice", &json!({})));
         assert!(is_signal("action_start", &json!({"kind": "read_file"})));
         assert!(!is_signal("action_start", &json!({"kind": "todo"})));
