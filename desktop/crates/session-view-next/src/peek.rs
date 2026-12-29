@@ -420,6 +420,15 @@ fn spill_view<S: TimelineHost>(o: &Spill, window: [f32; 2]) -> El {
                 .radius(4.0)
                 .fill(edge())
                 .hover_fill(mn_color("#3b4046"))
+                // As in `marionette_ui::scroll::draggable`.
+                .on_drag(|_: &mut S, d: &mut rune::Drag, tx: &mut Tx| {
+                    let [offset, max, track] = THUMB.with(|t| t.at.get());
+                    if d.phase == rune::Phase::Down {
+                        d.data = offset;
+                    } else if track > 0.0 {
+                        tx.scroll_to_y("spill-preview-body", (d.data + d.dy * max / track).clamp(0.0, max));
+                    }
+                })
         });
         frame = frame.child(col().key("spill-preview-scrollbar").w(SCROLLBAR).h_full().child(thumb));
     }
@@ -451,10 +460,12 @@ struct Thumb {
     offset: rune::Live<[f32; 2]>,
     height: rune::Live<f32>,
     opacity: rune::Live<f32>,
+    /// The offset, the farthest offset, and the free length of the track.
+    at: std::cell::Cell<[f32; 3]>,
 }
 
 thread_local! {
-    static THUMB: Thumb = Thumb { offset: rune::Live::new([0.0, 0.0]), height: rune::Live::new(0.0), opacity: rune::Live::new(0.0) };
+    static THUMB: Thumb = Thumb { offset: rune::Live::new([0.0, 0.0]), height: rune::Live::new(0.0), opacity: rune::Live::new(0.0), at: std::cell::Cell::new([0.0; 3]) };
 }
 
 /// Chromium thumb geometry: length `track * viewport / content`, at `offset / max` of the rest.
@@ -463,9 +474,11 @@ fn place_thumb(at: rune::ScrollPos) {
     THUMB.with(|t| {
         if max <= 0.5 || view <= 0.0 {
             t.opacity.set(0.0);
+            t.at.set([0.0; 3]);
             return;
         }
         let len = (view * view / (view + max)).max(2.0 * SCROLLBAR);
+        t.at.set([at.offset[1], max, view - len]);
         t.height.set(len);
         t.offset.set([0.0, (at.offset[1] / max).clamp(0.0, 1.0) * (view - len)]);
         t.opacity.set(1.0);

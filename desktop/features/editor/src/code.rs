@@ -757,6 +757,8 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
         .min_w(text_w)
         .grow(1.0)
         .h(content_h)
+        // The field paints its selection only while it has the focus.
+        .children(if edit.focused { Vec::new() } else { selection_rects(&edit.text, edit.anchor, edit.focus) })
         .child(el().key("editor-active-line").pin(Some(0.0), Some(band_y), Some(0.0), None).h(LINE).fill(line_highlight()))
         .child(el().key("editor-code").pin(Some(LINE_PAD_X - KIT_PAD_X), Some(PAD_TOP - KIT_PAD_Y), Some(0.0), None).child(code))
         .children(head_caret(&edit.text, edit.anchor, edit.focus, edit.focused && !read_only));
@@ -771,6 +773,30 @@ fn col_x(text: &str, at: usize) -> f32 {
     let at = at.min(text.len());
     let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
     LINE_PAD_X + rune::text::measure(&text[start..at].replace('\t', "    "), &[], code_style(), None).0
+}
+
+/// `.cm-selectionBackground` of the range: its first line, one box for the lines inside, its last
+/// line.
+fn selection_rects(text: &str, anchor: usize, focus: usize) -> Vec<El> {
+    let (a, b) = (anchor.min(focus).min(text.len()), anchor.max(focus).min(text.len()));
+    if a == b {
+        return Vec::new();
+    }
+    let (first, last) = (line_of(text, a), line_of(text, b));
+    let (xa, xb) = (col_x(text, a), col_x(text, b));
+    let rect = |key: &'static str, line: usize, lines: usize, x: f32, right: Option<f32>| {
+        let y = PAD_TOP + (line - 1) as f32 * LINE;
+        el().key(key).pin(Some(x), Some(y), right, None).h(lines as f32 * LINE).fill(selection())
+    };
+    if first == last {
+        return vec![rect("editor-selection-first", first, 1, xa, None).w(xb - xa)];
+    }
+    let mut out = vec![rect("editor-selection-first", first, 1, xa, Some(LINE_PAD_R))];
+    if last > first + 1 {
+        out.push(rect("editor-selection-inner", first + 1, last - first - 1, LINE_PAD_X, Some(LINE_PAD_R)));
+    }
+    out.push(rect("editor-selection-last", last, 1, LINE_PAD_X, None).w(xb - LINE_PAD_X));
+    out
 }
 
 /// `.cm-cursor`: CodeMirror keeps the caret at the head of a selection (`border-left: 1.2px`,
@@ -794,6 +820,40 @@ pub(crate) fn longest_line(text: &str) -> f32 {
     let cols = |c: char| match c {
         '\t' => 4,
         '\u{1100}'..='\u{115f}'
+        // The characters of the symbol blocks that are emoji by default.
+        | '\u{231a}'..='\u{231b}'
+        | '\u{23e9}'..='\u{23ec}'
+        | '\u{23f0}'
+        | '\u{23f3}'
+        | '\u{25fd}'..='\u{25fe}'
+        | '\u{2614}'..='\u{2615}'
+        | '\u{2648}'..='\u{2653}'
+        | '\u{267f}'
+        | '\u{2693}'
+        | '\u{26a1}'
+        | '\u{26aa}'..='\u{26ab}'
+        | '\u{26bd}'..='\u{26be}'
+        | '\u{26c4}'..='\u{26c5}'
+        | '\u{26ce}'
+        | '\u{26d4}'
+        | '\u{26ea}'
+        | '\u{26f2}'..='\u{26f3}'
+        | '\u{26f5}'
+        | '\u{26fa}'
+        | '\u{26fd}'
+        | '\u{2705}'
+        | '\u{270a}'..='\u{270b}'
+        | '\u{2728}'
+        | '\u{274c}'
+        | '\u{274e}'
+        | '\u{2753}'..='\u{2755}'
+        | '\u{2757}'
+        | '\u{2795}'..='\u{2797}'
+        | '\u{27b0}'
+        | '\u{27bf}'
+        | '\u{2b1b}'..='\u{2b1c}'
+        | '\u{2b50}'
+        | '\u{2b55}'
         | '\u{2e80}'..='\u{a4cf}'
         | '\u{ac00}'..='\u{d7a3}'
         | '\u{f900}'..='\u{faff}'
@@ -961,6 +1021,7 @@ mod tests {
         let text = "\u{4e2d}\u{6587}ab";
         let end = col_x(text, text.len()) - LINE_PAD_X;
         assert!(end > 5.0 * char_w() && end <= longest_line(text) * char_w(), "{end}");
+        assert_eq!(longest_line("\u{2705}\u{274c}\u{2b50}\u{2500}"), 7.0);
     }
 
     #[test]

@@ -18,7 +18,7 @@ mod style;
 use marionette_ui::tokens::{colors, rem};
 use marionette_ui::shell::wants_key;
 use marionette_ui::{Action, ShellHost};
-use rune::{Align, Color, El, EscapeBand, Icon, Key, KeyEvent, Live, OverlayTarget, ScrollPos, ScrollSpec, Side, Tx, col, el, icon, row};
+use rune::{Align, Color, El, EscapeBand, Icon, Key, KeyEvent, OverlayTarget, Side, Tx, col, el, icon, row};
 use serde_json::{Value, json};
 use style::{edge, line, sans};
 
@@ -564,21 +564,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         .h_full()
         .child(title())
         .child(selects)
-        .child(scroller(body))
-}
-
-/// `::-webkit-scrollbar` of `index.css`: a 7 px gutter while the content overflows, and a
-/// `#2c3036` thumb with radius 4 in it.
-const BAR_W: f32 = 7.0;
-const BAR_RADIUS: f32 = 4.0;
-/// The shortest thumb that Chromium draws.
-const BAR_MIN: f32 = 18.0;
-
-/// The scroll bar of the body. The scroll offset moves it without a new view.
-struct Bar {
-    gutter: Live<f32>,
-    top: Live<[f32; 2]>,
-    height: Live<f32>,
+        .child(marionette_ui::scroll::scroller::<S>("economics-scroll", body))
 }
 
 thread_local! {
@@ -586,42 +572,6 @@ thread_local! {
     /// The project root and the last report that matched the selection there (React keeps it
     /// in `economics` state until the project changes).
     static LAST: std::cell::RefCell<Option<(String, Value)>> = const { std::cell::RefCell::new(None) };
-    static BAR: Bar = Bar { gutter: Live::new(0.0), top: Live::new([0.0, 0.0]), height: Live::new(0.0) };
-}
-
-/// `flex-1 min-h-0 overflow-y-auto`: the body scrolls, with the React scroll bar.
-fn scroller(body: El) -> El {
-    let (gutter, top, height) = BAR.with(|b| (b.gutter.clone(), b.top.clone(), b.height.clone()));
-    let (g, t, h) = (gutter.clone(), top.clone(), height.clone());
-    let view = col()
-        .key("economics-scroll")
-        .w(0.0)
-        .grow(1.0)
-        .h_full()
-        .min_w(0.0)
-        .scroll(ScrollSpec::default())
-        .on_scroll_offset(move |at: ScrollPos| {
-            let (offset, max, port) = (at.offset[1], at.max[1], at.viewport[1]);
-            if max <= 0.5 || port <= 0.0 {
-                g.set(0.0);
-                h.set(0.0);
-                return;
-            }
-            let thumb = (port * port / (port + max)).max(BAR_MIN).min(port);
-            g.set(BAR_W);
-            h.set(thumb);
-            t.set([0.0, (offset / max).clamp(0.0, 1.0) * (port - thumb)]);
-        })
-        .child(body);
-    let thumb = el()
-        .key("economics-thumb")
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .radius(BAR_RADIUS)
-        .fill(colors().edge)
-        .live_height(&height)
-        .live_offset(&top);
-    let bar = el().key("economics-bar").h_full().shrink_by(0.0).clip_y().live_width(&gutter).child(thumb);
-    row().key("economics-scroll-row").w_full().grow(1.0).min_h(0.0).child(view).child(bar)
 }
 
 #[cfg(test)]

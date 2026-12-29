@@ -86,6 +86,7 @@ fn bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, key: &str, body: &str,
     let fill = mn_color("#23262b");
     let quoted = crate::quote_blocks::view::<S>(s, p, key, Some(key), body, p.text, crate::fold::text_width(crate::fold::default_viewport(), false));
     let words = quoted.map(|words| vec![words]).unwrap_or_else(|| {
+        let body = &*crate::quote_blocks::shown_text(body);
         let words = text(body.to_owned())
             .key(format!("text-{key}"))
             .font(crate::style::bubble_font(p.dark))

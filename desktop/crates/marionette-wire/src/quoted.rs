@@ -250,9 +250,9 @@ pub fn segments(message: &str, model_text: Option<&str>) -> Vec<Segment> {
     out
 }
 
-/// True when the message needs its [`segments`]: it has a quote block, or marks that do not show.
+/// True when the message shows at least one quote block.
 pub fn has_quote(message: &str) -> bool {
-    has_layout_marks(message) || starts_with_quote(message)
+    if has_layout_marks(message) { message.contains(QUOTE_LINE_MARK) } else { starts_with_quote(message) }
 }
 
 /// The quote preview of the composer and the reply card (`quotePreview`): no fence lines, no
@@ -321,9 +321,9 @@ mod tests {
         let s = segments("> q\n\nrest\n> not a quote", None);
         assert_eq!(s, vec![seg(SegmentKind::Quote, "q"), seg(SegmentKind::Text, "rest\n> not a quote")]);
         assert_eq!(segments("plain", None), vec![seg(SegmentKind::Text, "plain")]);
-        // Typed text that starts with `>`: no quote item, but the segments take the mark away.
+        // Typed text that starts with `>` has a mark and no quote item.
         let typed = compose_literal(&QuotedInput { items: vec![], text: "> typed".into() });
-        assert!(has_quote(&typed));
+        assert!(!has_quote(&typed));
         assert_eq!(segments(&typed, None), vec![seg(SegmentKind::Text, "> typed")]);
     }
 

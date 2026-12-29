@@ -754,7 +754,7 @@ fn list<S: ShellHost>(s: &S) -> El {
             }
         }
     }
-    scroll::scroller("history-scroll", content, None)
+    scroll::scroller::<S>("history-scroll", content, None)
 }
 
 /// One row: label and trigger, id and time, Diff and Restore, then the diff when open.
@@ -912,7 +912,7 @@ fn diff_body<S: ShellHost>(s: &S, id: &str, d: &Value) -> El {
             .py(rem(0.25))
             .child(text("No changes since this checkpoint").key("history-diff-none-text").font(sans(10.5, 400.0, line()).italic()).color(c.faint).single_line());
     }
-    let mut out = col().key("history-diff-files-wrap").w_full().gap(rem(0.5)).clip_x().child(file_list(id, &files));
+    let mut out = col().key("history-diff-files-wrap").w_full().gap(rem(0.5)).clip_x().child(file_list::<S>(id, &files));
     let diff = d.get("diff").and_then(Value::as_str).unwrap_or("");
     if !diff.is_empty() {
         let mut block = col()
@@ -930,7 +930,7 @@ fn diff_body<S: ShellHost>(s: &S, id: &str, d: &Value) -> El {
 }
 
 /// `flex flex-col gap-1 max-h-[120px] overflow-y-auto pr-1`: one line per file.
-fn file_list(id: &str, files: &[(String, String)]) -> El {
+fn file_list<S: ShellHost>(id: &str, files: &[(String, String)]) -> El {
     let c = colors();
     let mut list = col().key("history-files").w_full().gap(rem(0.25)).pr(rem(0.25));
     let last = files.len().saturating_sub(1);
@@ -964,7 +964,7 @@ fn file_list(id: &str, files: &[(String, String)]) -> El {
                 .child(badge),
         );
     }
-    scroll::scroller(&format!("history-files-{id}"), list, Some(FILES_MAX_H))
+    scroll::scroller::<S>(&format!("history-files-{id}"), list, Some(FILES_MAX_H))
 }
 
 /// `p-1.5 border rounded max-h-[180px] overflow-auto font-mono text-ui-10 leading-relaxed`.
@@ -1028,7 +1028,7 @@ fn diff_box<S: ShellHost>(s: &S, id: &str, diff: &str) -> El {
         .border(1.0, c.edge.alpha(0.6))
         .border_layout()
         .clip_rounded(radius())
-        .child(scroll::scroller(&format!("history-diff-{id}"), col().key("history-diff-pad").w_full().padding(pad).child(lines), Some(DIFF_MAX_H - 2.0)))
+        .child(scroll::scroller::<S>(&format!("history-diff-{id}"), col().key("history-diff-pad").w_full().padding(pad).child(lines), Some(DIFF_MAX_H - 2.0)))
 }
 
 /// Stores a laid-out size in a local, to a quarter point, when it changes.

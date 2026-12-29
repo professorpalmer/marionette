@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use marionette_wire::quoted::{Segment, SegmentKind, segments};
+use marionette_wire::quoted::{Segment, SegmentKind, has_layout_marks, segments, without_layout_marks};
 use rune::{Color, El, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
@@ -35,20 +35,19 @@ fn open_key(id: &str, n: usize) -> String {
 }
 
 /// The text of prompt `body` as the bubble shows it: a quoted prompt is its parts, one on each
-/// line. The hits of Find in chat are ranges of it.
+/// line, and a typed text loses its layout mark. The hits of Find in chat are ranges of it.
 pub(crate) fn shown_text(body: &str) -> Cow<'_, str> {
-    if !marionette_wire::quoted::has_quote(body) && !marionette_wire::quoted::has_layout_marks(body) {
-        return Cow::Borrowed(body);
+    if !marionette_wire::quoted::has_quote(body) {
+        return if has_layout_marks(body) { Cow::Owned(without_layout_marks(body)) } else { Cow::Borrowed(body) };
     }
     Cow::Owned(segments(body, None).into_iter().map(|part| part.text).collect::<Vec<_>>().join("\n"))
 }
 
-/// The words of a prompt with a quote or a layout mark, or none for a prompt with neither. A typed
-/// text that looks like a quote has the mark alone.
+/// The words of a prompt with a quote, or none for another prompt: its words are [`shown_text`].
 /// `width`: the wrap width of the bubble text. `find`: the row key of the prompt in Find in chat.
 #[allow(clippy::too_many_arguments)]
 pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, find: Option<&str>, body: &str, ink: Color, width: f32) -> Option<El> {
-    if !marionette_wire::quoted::has_quote(body) && !marionette_wire::quoted::has_layout_marks(body) {
+    if !marionette_wire::quoted::has_quote(body) {
         return None;
     }
     let parts = segments(body, None);

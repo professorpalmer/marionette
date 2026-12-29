@@ -20,7 +20,6 @@ mod detail;
 mod icons;
 mod markdown;
 mod native;
-mod scroll;
 mod walk;
 
 use data::{Job, Lists, Scope, View};
@@ -1413,7 +1412,7 @@ fn list<S: ShellHost>(s: &S, m: &Model) -> El {
     for (i, l) in active.iter().chain(finished.iter()).enumerate() {
         content = content.child(line(l, i + 1 == count));
     }
-    scroll::scroller("jobs-scroll", content)
+    marionette_ui::scroll::scroller::<S>("jobs-scroll", content)
 }
 
 /// "Start a swarm" puts this request in the composer (`MetadataJobs` empty state).

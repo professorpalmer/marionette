@@ -150,12 +150,13 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         None => line,
     };
     let forms = path_in_text();
-    let run = Run { s: line, steps: Cell::new(0) };
+    let names = without_sentences(line);
+    let run = Run { s: &names, steps: Cell::new(0) };
     let mut out: Vec<PathMatch> = Vec::new();
     let mut i = 0;
     while i < line.len() && run.steps.get() <= STEP_LIMIT {
         // Chinese or Japanese text can stand directly before a path. It is not the start of one.
-        if line[i] >= '\u{590}' {
+        if cjk(line[i]) {
             i += 1;
             continue;
         }
@@ -170,6 +171,13 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         };
         let (mut a, mut b) = (i, end);
         i = end;
+        // A folder name before the match, or the end of the file name after it: the match is only
+        // a part of the path.
+        let head = line[..a].iter().rposition(|&c| !sep(c)).filter(|&p| cjk(line[p]) && (p + 1 < a || sep(line[a]) || line[a] == '-'));
+        let tail = line[b..].iter().position(|&c| !cjk(c)).filter(|&n| n > 0 && line[b + n] == '.' && line.get(b + n + 1).is_some_and(|&c| word(c)));
+        if head.is_some() || tail.is_some() {
+            continue;
+        }
         let quoted = matches!(line[a], '"' | '\'');
         if quoted && line[a] == line[b - 1] {
             // The link is the path between the quotes.
@@ -195,6 +203,37 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         if looks_like_file_path(&text) && !out.iter().any(|k| a < k.end && b > k.start) {
             out.push(PathMatch { text, start: a, end: b });
         }
+    }
+    out
+}
+
+/// Chinese, Japanese and Korean letters. Their sentences have no space before a path.
+fn cjk(c: char) -> bool {
+    matches!(c, '\u{1100}'..='\u{11ff}' | '\u{3005}'..='\u{3007}' | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{9fff}'
+        | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+}
+
+fn sep(c: char) -> bool {
+    matches!(c, '/' | '\\')
+}
+
+/// The row with a NUL for each CJK letter that goes on after an ASCII word (`a.rs和b.rs`), so no
+/// match reads across it. It stays a part of the name in `src/Q3报告/a.rs` and `Q3报告.xlsx`.
+fn without_sentences(line: &[char]) -> Vec<char> {
+    let mut out = line.to_vec();
+    let mut i = 0;
+    while i < line.len() {
+        let end = i + line[i..].iter().take_while(|&&c| cjk(c)).count();
+        if end > i && i > 0 && word(line[i - 1]) {
+            let from = out[..i].iter().rposition(|&c| !word_plus(c) && !matches!(c, '.' | '@' | ':')).map_or(0, |p| p + 1);
+            let next_word = line.get(end + 1).is_some_and(|&c| word_dash(c));
+            let folder = from > 0 && sep(line[from - 1]) && line.get(end).is_some_and(|&c| sep(c));
+            let file = line.get(end) == Some(&'.') && next_word;
+            if line[from..i].contains(&'.') || !(folder || file) {
+                out[i..end].fill('\0');
+            }
+        }
+        i = end.max(i + 1);
     }
     out
 }
@@ -282,9 +321,15 @@ fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 /// A letter of a folder or file name. JavaScript has ASCII only: a home folder can be `/home/josé`,
-/// also with the accent as its own char.
+/// also with the accent as its own char. The other marks are the ones of Arabic, Indic, Thai, Lao
+/// and Japanese names.
 fn word_dash(c: char) -> bool {
-    word(c) || c == '-' || c.is_alphanumeric() || matches!(c, '\u{300}'..='\u{36f}')
+    word(c)
+        || c == '-'
+        || c.is_alphanumeric()
+        || matches!(c, '\u{300}'..='\u{36f}' | '\u{64b}'..='\u{65f}' | '\u{93c}' | '\u{94d}' | '\u{9bc}' | '\u{9cd}' | '\u{a3c}' | '\u{a4d}'
+            | '\u{abc}' | '\u{acd}' | '\u{b3c}' | '\u{b4d}' | '\u{bcd}' | '\u{c4d}' | '\u{cbc}' | '\u{ccd}' | '\u{d4d}' | '\u{dca}'
+            | '\u{e31}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}' | '\u{eb1}'..='\u{ebc}' | '\u{ec8}'..='\u{ecd}' | '\u{3099}' | '\u{309a}')
 }
 fn word_plus(c: char) -> bool {
     word_dash(c) || c == '+'
@@ -378,6 +423,22 @@ mod tests {
             assert_eq!(links(&format!("at {path}")), [path]);
         }
         assert_eq!(links("\u{5728}src/a.rs"), ["src/a.rs"], "Chinese text can touch a path");
+        // A sentence with no spaces is not a part of a path, and no link has only a part of a name.
+        for (text, want) in [
+            ("修改了src/a.rs和src/b.rs", &["src/a.rs", "src/b.rs"][..]),
+            ("请修改README.md和src/main.rs", &["README.md", "src/main.rs"]),
+            ("API在src/a.rs", &["src/a.rs"]),
+            ("项目/src/a.rs", &[]),
+            ("项目\\src\\a.rs", &[]),
+            ("/home/项目/a.rs", &["/home/项目/a.rs"]),
+            ("src/Q3报告/a.rs", &["src/Q3报告/a.rs"]),
+            ("Q3报告.xlsx", &["Q3报告.xlsx"]),
+            ("report.v2最终.docx", &[]),
+            ("ảnh/a.png", &["ảnh/a.png"]),
+            ("/home/u/ข้อมูล/a.rs", &["/home/u/ข้อมูล/a.rs"]),
+        ] {
+            assert_eq!(links(text), want, "{text}");
+        }
     }
 
     /// The search ends in a long row. A path at that point gives no link to its first half.

@@ -52,6 +52,11 @@ pub(crate) fn raw_path(path: &str) -> String {
     format!("{RAW}{}", encode(path))
 }
 
+/// Does an open file read the raw reply of `req`? A tab can close before its reply comes.
+pub fn reads_bytes(e: &crate::Editor, req: &str) -> bool {
+    e.docs.keys().any(|p| raw_path(p) == req)
+}
+
 /// A read of `path` landed (`loadFile`). React sets the text mode here: Preview for a
 /// read-only Markdown file that is not a soft reload, else Code (`setTextMode`). An image reads
 /// its bytes (`<img src={rawUrl}>`).

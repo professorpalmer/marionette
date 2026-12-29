@@ -696,6 +696,7 @@ mod tests {
         let defs = super::definitions(&blocks("See [the docs][d].\n\n[d]: https://a.test\n[^1]: note\n\n```\n[x]: y\n```"));
         assert_eq!(super::with_definitions("See [the docs][d].", &defs), "See [the docs][d].\n\n[d]: https://a.test");
         assert_eq!(super::with_definitions("Plain", &defs), "Plain");
+        assert_eq!(super::definitions(&blocks("[Note]: save the file first")), "");
     }
 
     #[test]

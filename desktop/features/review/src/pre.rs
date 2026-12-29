@@ -8,6 +8,8 @@
 //! A line is a block as wide as the box less its padding, so its tint stops at the right
 //! padding. Its text runs past that, and hidden spacers give the scroll width.
 
+use marionette_ui::ShellHost;
+use marionette_ui::scroll::{Place, draggable};
 use marionette_ui::tokens::colors;
 use rune::{Color, El, Live, ScrollPos, col, el, row, text};
 use std::cell::RefCell;
@@ -31,6 +33,8 @@ struct Bars {
     h_at: Live<[f32; 2]>,
     /// The width of a line block: the box less its gutter and its side padding.
     line_w: Live<f32>,
+    v_place: Place,
+    h_place: Place,
 }
 
 thread_local! {
@@ -49,6 +53,8 @@ fn bars(key: &str) -> Bars {
                 h_len: Live::new(0.0),
                 h_at: Live::new([0.0, 0.0]),
                 line_w: Live::new(0.0),
+                v_place: Place::default(),
+                h_place: Place::default(),
             })
             .clone()
     })
@@ -65,7 +71,7 @@ fn thumb(offset: f32, max: f32, port: f32) -> Option<(f32, f32)> {
 
 /// The diff box `key`: `lines` (each built by `line` at the width it gets) inside `pad` of
 /// padding, at most `max_h` tall. The widest of the hidden `spacers` gives the scroll width.
-pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, lines: Vec<Box<dyn Fn(&Live<f32>) -> El>>) -> El {
+pub fn diff_box<S: ShellHost>(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, lines: Vec<Box<dyn Fn(&Live<f32>) -> El>>) -> El {
     let b = bars(key);
     let watch = b.clone();
     let content = col()
@@ -77,8 +83,10 @@ pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, 
         .pb(pad)
         .children(lines.iter().map(|l| l(&b.line_w)))
         .children(spacers.into_iter().map(|e| e.h(0.0).opacity(0.0).a11y_hidden()));
+    // A drag names the view, so its key is one of its own.
+    let view_key = format!("{key}-view");
     let view = col()
-        .key("view")
+        .key(view_key.clone())
         .w(0.0)
         .grow(1.0)
         .min_w(0.0)
@@ -90,6 +98,8 @@ pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, 
             watch.bottom.set(if h.is_some() { BAR } else { 0.0 });
             let (vl, vt) = v.unwrap_or_default();
             let (hl, ht) = h.unwrap_or_default();
+            watch.v_place.set([at.offset[1], at.max[1], if v.is_some() { at.viewport[1] - vl } else { 0.0 }]);
+            watch.h_place.set([at.offset[0], at.max[0], if h.is_some() { at.viewport[0] - hl } else { 0.0 }]);
             watch.v_len.set(vl);
             watch.v_at.set([0.0, vt]);
             watch.h_len.set(hl);
@@ -98,8 +108,12 @@ pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, 
         })
         .child(content);
     let v_thumb = el().key("v-thumb").pin(Some(0.0), Some(0.0), Some(0.0), None).radius(BAR_RADIUS).fill(colors().edge).live_height(&b.v_len).live_offset(&b.v_at);
+    let (k, other) = (view_key.clone(), b.h_place.clone());
+    let v_thumb = draggable::<S>(v_thumb, b.v_place.clone(), false, move |tx, y| tx.scroll_to_instant(k.clone(), other.get()[0], y));
     let v_bar = el().key("v-bar").h_full().shrink_by(0.0).clip_y().live_width(&b.right).child(v_thumb);
     let h_thumb = el().key("h-thumb").pin(Some(0.0), Some(0.0), None, Some(0.0)).radius(BAR_RADIUS).fill(colors().edge).live_width(&b.h_len).live_offset(&b.h_at);
+    let other = b.v_place.clone();
+    let h_thumb = draggable::<S>(h_thumb, b.h_place.clone(), true, move |tx, x| tx.scroll_to_instant(view_key.clone(), x, other.get()[0]));
     let h_bar = el().key("h-bar").w(0.0).grow(1.0).h_full().clip_x().child(h_thumb);
     // `::-webkit-scrollbar-corner` has no rule, so Chromium paints it white. It shows only when
     // both gutters do: its width is the right gutter, its height the bottom one.

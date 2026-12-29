@@ -588,12 +588,13 @@ struct CodeLines {
     quotes: usize,
     /// Can an indented code block start or go on at the next line?
     indent: bool,
-    list: bool,
+    /// The content column of each open list item, the outer one first.
+    list: Vec<usize>,
 }
 
 impl CodeLines {
     fn new() -> Self {
-        Self { fence: None, quotes: 0, indent: true, list: false }
+        Self { fence: None, quotes: 0, indent: true, list: Vec::new() }
     }
 
     /// Is `line`, the next one, code or a fence?
@@ -615,24 +616,35 @@ impl CodeLines {
         // The end of a quote ends its fence.
         self.fence = None;
         let mut t = text.trim_start();
-        let inset = text.starts_with('\t') || text.len() - t.len() >= 4;
+        // Only spaces and tabs are an indent.
+        let inset = columns(&text[..text.len() - text.trim_start_matches([' ', '\t']).len()]);
         if quotes > self.quotes {
-            (self.indent, self.list) = (true, false);
+            self.indent = true;
+            self.list.clear();
         }
         self.quotes = quotes;
         if t.is_empty() {
             self.indent = true;
             return false;
         }
-        if inset && self.indent && !self.list {
+        let item = list_item(t);
+        if self.indent || item.is_some() {
+            while self.list.last().is_some_and(|&c| inset < c) {
+                self.list.pop();
+            }
+        }
+        if self.indent && inset >= self.list.last().unwrap_or(&0) + 4 {
             return true;
         }
-        if let Some(rest) = list_item(t) {
-            (self.list, t) = (true, rest);
-        } else if self.indent && t.len() == text.len() {
-            self.list = false;
+        if let Some(rest) = item {
+            let mark = &text[..text.len() - rest.len()];
+            let (end, content) = (columns(mark.trim_end()), columns(mark));
+            // More than four spaces after the mark: the item starts with an indented code block.
+            self.list.push(if content > end + 4 { end + 1 } else { content });
+            t = rest;
         }
-        self.indent = false;
+        // A heading does not stay open, so code can follow it at once.
+        self.indent = matches!(run(t, '#'), n @ 1..=6 if t[n..].is_empty() || t[n..].starts_with([' ', '\t']));
         let c = if t.starts_with('~') { '~' } else { '`' };
         let n = run(t, c);
         if n < 3 || (c == '`' && t[n..].contains('`')) {
@@ -641,6 +653,11 @@ impl CodeLines {
         self.fence = Some((c, n, quotes));
         true
     }
+}
+
+/// The width of `t`, where a tab goes to the next multiple of four.
+fn columns(t: &str) -> usize {
+    t.chars().fold(0, |n, c| if c == '\t' { n / 4 * 4 + 4 } else { n + 1 })
 }
 
 /// The text of a list item after its mark (`- `, `* `, `+ `, `1. `, `1) `).
@@ -737,8 +754,25 @@ fn md_link(t: &str) -> Option<(usize, usize)> {
     let after = t[close + 1..].strip_prefix('(')?;
     // Brackets in `<dest>` need no pair.
     let from = if after.starts_with('<') { after.find('>')? } else { 0 };
-    let n = from + closing(&after[from..], '(', ')')?;
+    let n = match title_end(&after[from..]) {
+        Some(n) => from + n,
+        None => from + closing(&after[from..], '(', ')')?,
+    };
     (n > 0).then_some((close, close + 2 + n + 1))
+}
+
+/// The place of the `)` after a quoted title. The brackets in the title need no pair.
+fn title_end(t: &str) -> Option<usize> {
+    let open = t.find([' ', '\t'])?;
+    let title = t[open..].trim_start();
+    let at = t.len() - title.len();
+    let quote = title.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    if closing(&t[..at], '(', ')').is_some() {
+        return None;
+    }
+    let end = at + 1 + closing(&title[1..], quote, quote)? + 1;
+    let rest = t[end..].trim_start();
+    rest.starts_with(')').then_some(t.len() - rest.len())
 }
 
 /// The place of the `close` that has no `open` before it in `t`. A `\` takes the next char out.
@@ -749,13 +783,13 @@ fn closing(t: &str, open: char, close: char) -> Option<usize> {
             escaped = false;
         } else if c == '\\' {
             escaped = true;
-        } else if c == open {
-            depth += 1;
         } else if c == close {
             if depth == 0 {
                 return Some(i);
             }
             depth -= 1;
+        } else if c == open {
+            depth += 1;
         }
     }
     None
@@ -963,7 +997,7 @@ mod tests {
         assert_eq!(unlink_dead("```\n[x](bare.py)\n```"), "```\n[x](bare.py)\n```");
         assert_eq!(unlink_dead("[`a b.py`](<src/a b.py>)"), "[`a b.py`](<src/a b.py>)");
         assert_eq!(unlink_dead("[x](src/a.py \"title\")"), "[x](src/a.py \"title\")");
-        for src in ["[page.tsx](app/(dashboard)/page.tsx)", "[![b](x.png)](https://e.com/a)", "[`foo.py`](src/foo.py)"] {
+        for src in ["[page.tsx](app/(dashboard)/page.tsx)", "[![b](x.png)](https://e.com/a)", "[`foo.py`](src/foo.py)", "[x](src/a.py \"smile :(\")"] {
             assert_eq!(unlink_dead(&autolink(src)), src);
         }
     }
@@ -986,6 +1020,11 @@ mod tests {
             assert!(out.ends_with("[`src/a.py`](src/a.py)"), "{out}");
         }
         assert!(autolink("- item\n\n    src/a.py").contains("]("), "a paragraph of a list item is no code");
+        for before in ["## Run\n    ", "- item\n\n        ", "- a\n  - b\n\n        ", "- a\n  - b\n\n  c\n\n      "] {
+            let src = format!("{before}{code}");
+            assert_eq!(unlink_dead(&autolink(&src)), src);
+        }
+        assert!(autolink("\n\u{3000}\u{3000}\u{6587} src/a.py").contains("]("), "a wide space is no indent");
     }
 
     /// Markdown reads `\_` as `_`, so the link doubles each backslash.

@@ -941,9 +941,12 @@ fn handle(s: &mut Host, ev: Ev) {
         }
         Ev::GotBytes(path, res) => {
             s.on_user_image(&path, &res);
-            // The chat and the composer copied the image. Only a peek reads it from the shell.
+            // The chat and the composer copied the image. Only a peek and an open file read it from
+            // the shell.
             let peeked = s.peeks.iter().any(|w| matches!(w, host::PeekWait::Image { path: p, .. } if *p == path));
-            if res.is_err() || peeked || !path.starts_with("/api/image?") {
+            #[cfg(feature = "editor")]
+            let peeked = peeked || mn_editor::views::reads_bytes(&s.editor, &path);
+            if res.is_err() || peeked {
                 s.shell.store_bytes(path, res);
             } else {
                 s.shell.get_errors.remove(&path);
@@ -1919,6 +1922,19 @@ mod tests {
         assert!(h.shell.bytes(&path).is_none());
         assert!(h.shell.get_error(&path).is_none(), "an old error closes the next peek");
         h.peeks.push(host::PeekWait::Image { url: "/w/a.png".into(), path: path.clone() });
+        handle(&mut h, Ev::GotBytes(path.clone(), reply()));
+        assert!(h.shell.bytes(&path).is_some());
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn the_bytes_of_a_closed_file_do_not_stay_in_the_shell() {
+        let mut h = Host::new();
+        let path = "/api/file/raw?path=a%20b.png".to_owned();
+        let reply = || Ok(marionette_client::Bytes { kind: "image/png".into(), data: vec![1, 2, 3].into() });
+        handle(&mut h, Ev::GotBytes(path.clone(), reply()));
+        assert!(h.shell.bytes(&path).is_none());
+        h.editor.docs.insert("a b.png".into(), Default::default());
         handle(&mut h, Ev::GotBytes(path.clone(), reply()));
         assert!(h.shell.bytes(&path).is_some());
     }

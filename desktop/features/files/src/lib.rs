@@ -15,7 +15,6 @@ use serde_json::{Map, Value, json};
 
 mod menu;
 mod prompt;
-mod scroll;
 mod tree;
 
 use tree::Node;
@@ -172,7 +171,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         let top = node::<S>(n, selected, &expanded).on_secondary_press(|_: &mut S, _: PointerPress, _: &mut Tx| {});
         body = body.child(top);
     }
-    let list = scroll::scroller("files-list", body, |view| {
+    let list = marionette_ui::scroll::scroller_with::<S>("files-list", body, |view| {
         // A right press on empty space opens the menu for the workspace root.
         view.on_secondary_press(|s: &mut S, p: PointerPress, _tx: &mut Tx| menu::open(s, p, None))
     });

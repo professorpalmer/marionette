@@ -148,6 +148,10 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     let find = (!pending).then(|| format!("u-{id}"));
     let quoted = crate::quote_blocks::view::<S>(s, p, id, find.as_deref(), body, ink, crate::fold::text_width(fold.viewport, quotes_beside));
     let is_quoted = quoted.is_some();
+    // The literal text, with its layout marks: Copy and Edit read it.
+    let literal = body;
+    let shown = crate::quote_blocks::shown_text(body);
+    let body = &*shown;
     let use_md = !is_quoted && crate::user_markdown::active_on(body);
     let (words, plain_shown, fold) = if let Some(words) = quoted {
         (words, None, fold)
@@ -267,9 +271,9 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     // React `UserBubble`: "Copy message" and "Edit message" (21.5 pt, 12 pt lucide icons,
     // 0.125 rem apart) directly left of the bubble, centred on it, shown while the row is hovered.
     let actions = (!pending && has_body).then(|| {
-        let (sess, mid, words) = (session.to_owned(), id.to_owned(), body.to_owned());
+        let (sess, mid, words) = (session.to_owned(), id.to_owned(), literal.to_owned());
         // React copies the model text. The literal text has only a label for a terminal mention.
-        let (prompt, plain) = (id.to_owned(), marionette_wire::quoted::without_layout_marks(body));
+        let (prompt, plain) = (id.to_owned(), marionette_wire::quoted::without_layout_marks(literal));
         let copied_text = move |s: &S| s.prompt_text(&prompt).unwrap_or_else(|| plain.clone());
         let copy = crate::style::mn_copy_action(p, format!("copy-u-{id}"), copied_text, 21.5, 12.0, &crate::copied::current(s));
         // Only a stored prompt (`marionette_wire::user_id`) can go back: a typed slash command is

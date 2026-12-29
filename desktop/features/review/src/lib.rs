@@ -478,7 +478,7 @@ fn hunk<S: ShellHost>(review: &str, h: &Hunk, accepted: bool, locked: bool) -> E
     let spacers = plain.into_iter().max_by_key(|l| l.len()).into_iter().chain(other).enumerate().map(|(i, l)| spacer(i, l)).collect();
     let lines: Vec<Box<dyn Fn(&rune::Live<f32>) -> El>> =
         h.lines.iter().enumerate().map(|(i, l)| -> Box<dyn Fn(&rune::Live<f32>) -> El> { let l = l.clone(); Box::new(move |w| line(i, &l, w)) }).collect();
-    let body = pre::diff_box(&format!("pre-{review}-{}", h.decision), pad, PRE_MAX_H, Color::BLACK.alpha(0.3), spacers, lines);
+    let body = pre::diff_box::<S>(&format!("pre-{review}-{}", h.decision), pad, PRE_MAX_H, Color::BLACK.alpha(0.3), spacers, lines);
     col()
         .key(format!("hunk-{}", h.decision))
         .w_full()

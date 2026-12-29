@@ -22,8 +22,7 @@ struct Bar {
     gutter: Live<f32>,
     top: Live<[f32; 2]>,
     height: Live<f32>,
-    /// The offset, the farthest offset, and the free length of the track.
-    at: Rc<Cell<[f32; 3]>>,
+    at: Place,
 }
 
 thread_local! {
@@ -68,7 +67,26 @@ pub fn focusable_scroller<S: ShellHost>(key: &str, body: El) -> El {
     scroller_with::<S>(key, body, |view| view.label("Content").focusable(true).tab_index(-1).no_focus_ring())
 }
 
-fn scroller_with<S: ShellHost>(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
+/// The last scroll position of one axis: the offset, the farthest offset, and the free length of
+/// the track (the viewport less the thumb).
+pub type Place = Rc<Cell<[f32; 3]>>;
+
+/// `thumb` with a drag: over the whole track it scrolls from the start to the end. `to` puts the
+/// scroll at an offset.
+pub fn draggable<S: ShellHost>(thumb: El, place: Place, horizontal: bool, to: impl Fn(&mut Tx, f32) + 'static) -> El {
+    thumb.on_drag(move |_: &mut S, d: &mut Drag, tx: &mut Tx| {
+        let [offset, max, track] = place.get();
+        if d.phase == Phase::Down {
+            d.data = offset;
+        } else if track > 0.0 {
+            let delta = if horizontal { d.dx } else { d.dy };
+            to(tx, (d.data + delta * max / track).clamp(0.0, max));
+        }
+    })
+}
+
+/// [`scroller`] where `more` adds handlers to the scrolling column.
+pub fn scroller_with<S: ShellHost>(key: &str, body: El, more: impl FnOnce(El) -> El) -> El {
     let Bar {
         gutter,
         top,
@@ -107,16 +125,8 @@ fn scroller_with<S: ShellHost>(key: &str, body: El, more: impl FnOnce(El) -> El)
         .radius(BAR_RADIUS)
         .fill(colors().edge)
         .live_height(&height)
-        .live_offset(&top)
-        // A drag of the thumb over the whole track scrolls from the start to the end.
-        .on_drag(move |_: &mut S, d: &mut Drag, tx: &mut Tx| {
-            let [offset, max, track] = place.get();
-            if d.phase == Phase::Down {
-                d.data = offset;
-            } else if track > 0.0 {
-                tx.scroll_to_y(view_key.clone(), (d.data + d.dy * max / track).clamp(0.0, max));
-            }
-        });
+        .live_offset(&top);
+    let thumb_el = draggable::<S>(thumb_el, place, false, move |tx, y| tx.scroll_to_y(view_key.clone(), y));
     let rail = el()
         .key(format!("{key}-bar"))
         .h_full()

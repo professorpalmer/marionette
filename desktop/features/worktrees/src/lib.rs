@@ -9,6 +9,7 @@
 //! The reply of a post is in `shell.posted(path)`, and the error of a failed list load is in
 //! `shell.get_error(LIST)`. See [`Op`] and [`load`].
 
+use marionette_ui::scroll::{Place, draggable};
 use marionette_ui::tokens::{self, colors, mono, rem, ui};
 use marionette_ui::{Action, ShellHost};
 use rune::tok::TextStyle;
@@ -351,10 +352,11 @@ struct Thumb {
     offset: Live<[f32; 2]>,
     height: Live<f32>,
     opacity: Live<f32>,
+    at: Place,
 }
 
 thread_local! {
-    static THUMB: Thumb = Thumb { offset: Live::new([0.0, 0.0]), height: Live::new(0.0), opacity: Live::new(0.0) };
+    static THUMB: Thumb = Thumb { offset: Live::new([0.0, 0.0]), height: Live::new(0.0), opacity: Live::new(0.0), at: Place::default() };
 }
 
 /// Chromium thumb geometry: length `track * viewport / content`, at `offset / max` of the rest.
@@ -363,9 +365,11 @@ fn place_thumb(at: ScrollPos) {
     THUMB.with(|t| {
         if max <= 0.5 || view <= 0.0 {
             t.opacity.set(0.0);
+            t.at.set([0.0; 3]);
             return;
         }
         let len = (view * view / (view + max)).max(2.0 * SCROLLBAR);
+        t.at.set([at.offset[1], max, view - len]);
         t.height.set(len);
         t.offset.set([0.0, (at.offset[1] / max).clamp(0.0, 1.0) * (view - len)]);
         t.opacity.set(1.0);
@@ -448,14 +452,15 @@ fn body<S: ShellHost>(s: &S) -> El {
     let mut frame = row().key("worktrees-scroll-frame").w_full().grow(1.0).min_h(0.0).child(scroll);
     if overflows(s) {
         let thumb = THUMB.with(|t| {
-            el().key("worktrees-thumb")
+            let thumb = el().key("worktrees-thumb")
                 .w(SCROLLBAR)
                 .live_height(&t.height)
                 .live_offset(&t.offset)
                 .live_opacity(&t.opacity)
                 .radius(THUMB_RADIUS)
                 .fill(c.edge)
-                .hover_fill(c.edge2)
+                .hover_fill(c.edge2);
+            draggable::<S>(thumb, t.at.clone(), false, |tx, y| tx.scroll_to_y("worktrees-scroll", y))
         });
         frame = frame.child(col().key("worktrees-scrollbar").w(SCROLLBAR).h_full().child(thumb));
     }

@@ -92,6 +92,20 @@ pub struct Review {
     error: Option<String>,
     /// The focused segment of each file in the segmented view.
     focus: HashMap<String, usize>,
+    /// The last edit in a segment, while the next one can join its undo step.
+    run: Option<Run>,
+}
+
+/// A run of typed or deleted characters in one segment of `path`.
+#[derive(Clone, Debug, PartialEq)]
+struct Run {
+    path: String,
+    seg: usize,
+    typed: bool,
+    /// The caret and the length of the main text, and its undo steps, after the last edit.
+    caret: usize,
+    len: usize,
+    undos: usize,
 }
 
 /// One pending hunk of the open file (`InFilePendingHunk`).
@@ -357,8 +371,10 @@ fn seg_count<S: EditorHost>(s: &S, path: &str) -> usize {
 }
 
 /// Segment `i` changed: the main text is the segments again, with the caret of the segment. The
-/// change goes in as one edit of the changed bytes, so the main text has the undo history.
+/// change goes in as one edit of the changed bytes, so the main text has the undo history. An edit
+/// of one character next to the last one joins its undo step, as in the field itself.
 fn changed<S: EditorHost>(s: &mut S, path: &str, i: usize) {
+    let run = s.editor_mut().inline.review.run.take();
     let n = seg_count(s, path);
     let texts: Vec<String> = (0..n).map(|j| s.field(&seg_key(path, j)).map(|f| f.text.clone()).unwrap_or_default()).collect();
     let off = seg_starts(s, path, n)[i.min(n.saturating_sub(1))];
@@ -368,14 +384,31 @@ fn changed<S: EditorHost>(s: &mut S, path: &str, i: usize) {
     let same = |a: &mut dyn Iterator<Item = (char, char)>| a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
     let head = same(&mut main.text.chars().zip(new.chars()));
     let tail = same(&mut main.text[head..].chars().rev().zip(new[head..].chars().rev()));
+    let mut next = None;
     if new != main.text {
-        main.set_selection(head, main.text.len() - tail);
-        main.insert(&new[head..new.len() - tail]);
+        let (old, put) = (&main.text[head..main.text.len() - tail], &new[head..new.len() - tail]);
+        let one = |t: &str| t != "\n" && t.chars().count() == 1;
+        let (typed, single) = (!put.is_empty(), if put.is_empty() { one(old) } else { one(put) });
+        // The place of the caret, and not `head`, tells where the edit is: in "aaa" each "a" is the same.
+        let joins = |r: &Run| {
+            let place = if typed { old.is_empty() && off + f == r.caret + put.len() } else { off + f == r.caret || off + f + old.len() == r.caret };
+            single && place && r.path == path && r.seg == i && r.typed == typed && r.len == main.text.len() && r.undos == main.history_len().0
+        };
+        if run.as_ref().is_some_and(joins) {
+            main.amend_text(new);
+        } else {
+            let put = put.to_owned();
+            main.set_selection(head, main.text.len() - tail);
+            main.insert(&put);
+        }
+        next = single.then(|| Run { path: path.to_owned(), seg: i, typed, caret: off + f, len: main.text.len(), undos: main.history_len().0 });
     }
     main.set_selection(off + a, off + f);
     main.focused = false;
     edited(s, path);
-    s.editor_mut().inline.review.focus.insert(path.to_owned(), i);
+    let r = &mut s.editor_mut().inline.review;
+    r.run = next;
+    r.focus.insert(path.to_owned(), i);
     ensure(s, path);
 }
 
@@ -390,7 +423,10 @@ fn selected<S: EditorHost>(s: &mut S, path: &str, i: usize) {
     let main = s.field_mut(&text_key(path));
     let len = main.text.len();
     main.set_selection((off + a).min(len), (off + f).min(len));
-    s.editor_mut().inline.review.focus.insert(path.to_owned(), i);
+    let r = &mut s.editor_mut().inline.review;
+    // A move of the caret ends the run.
+    r.run.take_if(|r| a != f || r.caret != off + f);
+    r.focus.insert(path.to_owned(), i);
 }
 
 /// Undo (false) or redo (true): Cmd+Z and Shift+Cmd+Z, with Ctrl off macOS, where Ctrl+Y is redo
@@ -432,6 +468,9 @@ fn seg_key_press<S: EditorHost>(s: &mut S, path: &str, i: usize, ev: &KeyEvent, 
         let steps = if redo { redos } else { undos };
         if steps > 0 {
             if redo { main.redo() } else { main.undo() };
+            // The step selects the bytes that `changed` replaced: the next key would replace them.
+            main.set_caret(main.range().1);
+            s.editor_mut().inline.review.run = None;
             edited(s, path);
             focus_editor(s, path);
         }
@@ -888,6 +927,39 @@ mod tests {
         // A closed tab keeps no text.
         forget(&mut h, "a.rs");
         assert!((0..2).all(|i| h.field(&seg_key("a.rs", i)).unwrap().text.is_empty()));
+    }
+
+    /// One undo takes a run of typed or deleted characters away, and it selects nothing.
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn undo_takes_a_run_of_typing_in_one_step() {
+        use marionette_ui::ShellHost;
+        let mut h = crate::inline::testing::Host::with_file("a.rs", "a\nb\nc\nd");
+        let list = json!([{ "id": "r1", "files": [{ "path": "a.rs", "hunks": [hunk("@@ -3 +3 @@", &["-c", "+C"])] }] }]);
+        h.shell.store_get(REVIEWS.into(), Ok(list));
+        focus_editor(&mut h, "a.rs");
+        let key = KeyEvent { key: Key::Command('z'), mods: rune::Mods { cmd: true, ..rune::Mods::default() } };
+        let seg = seg_key("a.rs", 0);
+        let edit = |h: &mut crate::inline::testing::Host, from: usize, to: usize, t: &str| {
+            let f = h.field_mut(&seg);
+            f.set_selection(from, to);
+            f.insert(t);
+            changed(h, "a.rs", 0);
+        };
+        h.field_mut(&seg).set_caret(1);
+        selected(&mut h, "a.rs", 0);
+        for i in 1..4 {
+            edit(&mut h, i, i, "a");
+        }
+        edit(&mut h, 3, 4, "");
+        edit(&mut h, 2, 3, "");
+        let undo = |h: &mut crate::inline::testing::Host| {
+            assert!(seg_key_press(h, "a.rs", 0, &key, &mut Tx::default()));
+            let f = h.field(&seg).unwrap();
+            (f.text.clone(), f.anchor, f.focus)
+        };
+        assert_eq!(undo(&mut h), ("aaaa\nb".into(), 4, 4));
+        assert_eq!(undo(&mut h), ("a\nb".into(), 1, 1));
     }
 
     fn hunk(header: &str, lines: &[&str]) -> Value {
