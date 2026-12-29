@@ -104,10 +104,11 @@ pub fn custom_commands(v: Option<&Value>) -> Vec<(String, String)> {
 }
 
 /// `mergeSlashCommands`: the built-in commands, then the custom ones as "<desc> (custom)". The
-/// seeded sample command is expert only.
+/// seeded sample command is expert only. A custom command with a built-in name cannot run
+/// ([`classify`]), so it has no row.
 pub fn merged(custom: &[(String, String)]) -> Vec<Cmd> {
     let mut all: Vec<Cmd> = BUILTIN.iter().map(|(c, d, v)| Cmd { cmd: (*c).into(), desc: (*d).into(), vis: *v }).collect();
-    for (name, desc) in custom {
+    for (name, desc) in custom.iter().filter(|(n, _)| !is_builtin(&format!("/{n}"))) {
         let seed = name == "example" && desc == "Example custom command";
         all.push(Cmd { cmd: format!("/{name}"), desc: format!("{desc} (custom)"), vis: if seed { Vis::Expert } else { Vis::Menu } });
     }
@@ -1102,6 +1103,7 @@ mod tests {
     #[test]
     fn empty_query_shows_top_eight_by_use() {
         let all = merged(&[]);
+        assert_eq!(merged(&[("files".into(), "Mine".into())]), all, "a built-in name has one row");
         let p = Prefs::default();
         let m = slash_menu(&all, "", &p);
         assert_eq!(names(&m), ["/new", "/compact", "/clear", "/todo", "/advise", "/routines", "/privacy", "/help"]);

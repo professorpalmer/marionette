@@ -8,9 +8,9 @@
 
 use crate::{ComposerHost, body, clock, encode, fast, slash};
 use marionette_ui::tokens::{self, colors};
-use marionette_ui::{Action, ShellHost, modal};
+use marionette_ui::{Action, ShellHost, modal, settings};
 use rune::tok::TextStyle;
-use rune::{El, OverlayTarget, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, OverlayTarget, Tx, col, el, row, text};
 use serde_json::{Value, json};
 
 /// The view of the panel: `{"kind": "advice" | "routines", "session": <id>, "error": <text>}`.
@@ -238,6 +238,18 @@ fn advice_pane<S: ComposerHost>(s: &S, session: &str) -> El {
     pane
 }
 
+/// Escape with an open option list of the Routines editor closes that list and not the panel. The
+/// app calls it before `modal::on_key_capture`, which closes the panel.
+pub fn on_key_capture<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let list = s.shell().local(settings::POPOVER).is_some_and(|v| !v.is_null());
+    if !list || !modal::is_open_id(s.shell(), MODAL) || ev.key != Key::Escape || ev.mods != Default::default() {
+        return false;
+    }
+    s.act(Action::Local(settings::POPOVER.into(), Value::Null));
+    tx.instant();
+    true
+}
+
 /// The panel, while its view names the active session.
 pub fn view<S: ComposerHost>(s: &S) -> Option<El> {
     let shell = s.shell();
@@ -296,6 +308,18 @@ pub fn view<S: ComposerHost>(s: &S) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_closes_an_open_list_before_the_panel() {
+        let mut s = crate::tests::fit_layout::Fake::default();
+        modal::open(&mut s, MODAL, None);
+        s.act(Action::Local(settings::POPOVER.into(), json!("cadence")));
+        let esc = KeyEvent { key: Key::Escape, mods: Default::default() };
+        assert!(on_key_capture(&mut s, &esc, &mut Tx::default()));
+        assert!(modal::is_open_id(&s.shell, MODAL));
+        // The next one goes on to the panel.
+        assert!(!on_key_capture(&mut s, &esc, &mut Tx::default()));
+    }
 
     #[test]
     fn poll_is_fast_only_while_a_consultation_waits() {

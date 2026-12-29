@@ -28,7 +28,7 @@ pub mod mention;
 pub mod queue;
 pub mod quote_stack;
 pub mod slash;
-mod tools;
+pub mod tools;
 
 /// The session config (pilot `driver`, models, labels, worker effort; `api.ts:1781`), the
 /// context use (`total` of `limit`; `api.ts:2521-2528`) and the model catalog (`CATALOG`).
@@ -411,6 +411,7 @@ pub fn view<S: ComposerHost>(s: &S) -> El {
         .child(card)
         .children(slash::replies(s))
         .children(mention::terminal_hook(s))
+        .children(mention::reopen_hook(s))
         .children(model_picker_hook(s))
         .children(save_hooks(s))
         .children(tools::view(s));
@@ -1113,8 +1114,11 @@ fn queue_button<S: ComposerHost>(s: &S, words: bool) -> El {
     let b = quiet("queue", "Queue", hot)
         .help("Queue: runs after the current turn finishes (same as Cmd/Ctrl+Enter)")
         .child(icon(&LIST_CHECKS, 9.0).color(ink))
-        .children(words.then(|| text("Queue").font(body(ACTION_TYPE)).color(ink)))
-        .on_press(|s: &mut S, tx: &mut Tx| s.queue_add(tx));
+        .children(words.then(|| text("Queue").font(body(ACTION_TYPE)).color(ink)));
+    if dictation::active(s) {
+        return b.opacity(0.4).cursor(rune::Cursor::Default).disabled(true).focusable(false);
+    }
+    let b = b.on_press(|s: &mut S, tx: &mut Tx| s.queue_add(tx));
     track_hover::<S>(b, "queue")
 }
 
@@ -1126,12 +1130,15 @@ fn interrupt<S: ComposerHost>(s: &S, words: bool) -> El {
     let b = quiet("interrupt", "Interrupt", hot)
         .help("Stop this turn, then run this prompt next (Alt+Enter)")
         .child(icon(&SKIP_FORWARD, 9.0).color(ink))
-        .children(words.then(|| text("Interrupt").font(body(ACTION_TYPE)).color(ink)))
-        .on_press(|s: &mut S, tx: &mut Tx| {
-            if !slash::run(s, tx) {
-                s.steer(true, tx);
-            }
-        });
+        .children(words.then(|| text("Interrupt").font(body(ACTION_TYPE)).color(ink)));
+    if dictation::active(s) {
+        return b.opacity(0.4).cursor(rune::Cursor::Default).disabled(true).focusable(false);
+    }
+    let b = b.on_press(|s: &mut S, tx: &mut Tx| {
+        if !slash::run(s, tx) {
+            s.steer(true, tx);
+        }
+    });
     track_hover::<S>(b, "interrupt")
 }
 
@@ -1145,7 +1152,10 @@ fn steer<S: ComposerHost>(s: &S, words: bool) -> El {
         .child(icon(&SEND, 9.0).color(ink))
         .children(words.then(|| text("Steer").font(body(ACTION_TYPE)).color(ink)))
         .on_press(|s: &mut S, tx: &mut Tx| {
-            if !slash::run(s, tx) {
+            // The end of the dictation steers with the last text, as Enter does.
+            if dictation::active(s) {
+                dictation::stop(s, true);
+            } else if !slash::run(s, tx) {
                 s.steer(false, tx);
             }
         });
@@ -1190,6 +1200,8 @@ fn send<S: ComposerHost>(s: &S, d: &Data, words: bool) -> El {
         .on_press(move |s: &mut S, tx: &mut Tx| {
             if s.busy() || compact::compacting(s.shell()) {
                 s.stop(tx);
+            } else if dictation::active(s) {
+                dictation::stop(s, true);
             } else if !slash::run(s, tx) {
                 send_or_pick(s, tx);
             }
@@ -1620,10 +1632,14 @@ fn model_menu<S: ComposerHost>(s: &S, d: &Data) -> (&'static str, El) {
             let (current, groups) = model_rows(&d, &q);
             let flat: Vec<String> = current.into_iter().chain(groups.into_iter().flat_map(|(_, items)| items)).collect();
             let n = flat.len();
+            let mut go = |s: &mut S, i: usize| {
+                set_active(s, i);
+                show_model(tx, &flat[i]);
+            };
             match &ev.key {
                 rune::Key::Escape => return false,
-                rune::Key::Down if n > 0 => set_active(s, (active_row(s).min(n - 1) + 1) % n),
-                rune::Key::Up if n > 0 => set_active(s, (active_row(s).min(n - 1) + n - 1) % n),
+                rune::Key::Down if n > 0 => go(s, (active_row(s).min(n - 1) + 1) % n),
+                rune::Key::Up if n > 0 => go(s, (active_row(s).min(n - 1) + n - 1) % n),
                 rune::Key::Enter => {
                     if let Some(m) = flat.get(active_row(s).min(n.saturating_sub(1))) {
                         choose_model(s, m);
@@ -1631,19 +1647,32 @@ fn model_menu<S: ComposerHost>(s: &S, d: &Data) -> (&'static str, El) {
                 }
                 rune::Key::Backspace => {
                     q.pop();
-                    s.act(Action::Local(QUERY_KEY.into(), Value::String(q)));
-                    s.act(Action::Local(ACTIVE_KEY.into(), Value::from(0u64)));
+                    filter_models(s, &d, q, tx);
                 }
                 rune::Key::Text(t) if !ev.mods.cmd && !ev.mods.ctrl => {
                     q.push_str(t);
-                    s.act(Action::Local(QUERY_KEY.into(), Value::String(q)));
-                    s.act(Action::Local(ACTIVE_KEY.into(), Value::from(0u64)));
+                    filter_models(s, &d, q, tx);
                 }
                 _ => return false,
             }
             true
         });
     ("model", pop.anchored("model", rune::Side::Top, rune::Align::Start, MENU_GAP).anchored_round())
+}
+
+/// Scrolls the model list to the row of `spec`.
+fn show_model(tx: &mut Tx, spec: &str) {
+    tx.scroll_into_view_in("composer-model-scroll", format!("composer-model-{spec}"));
+}
+
+/// A new filter text: the first row of the new list is active, and the list shows it.
+fn filter_models<S: ShellHost>(s: &mut S, d: &Data, q: String, tx: &mut Tx) {
+    let (current, groups) = model_rows(d, &q);
+    if let Some(first) = current.as_ref().or_else(|| groups.first().and_then(|(_, items)| items.first())) {
+        show_model(tx, first);
+    }
+    s.act(Action::Local(QUERY_KEY.into(), Value::String(q)));
+    s.act(Action::Local(ACTIVE_KEY.into(), Value::from(0u64)));
 }
 
 /// One model row: `px-3 py-1.5`, the label `text-ui-11.5 leading-snug` (`text-accent
@@ -2028,16 +2057,16 @@ pub(crate) fn encode(s: &str) -> String {
 mod tests {
     use super::*;
 
-    mod fit_layout {
+    pub mod fit_layout {
         use super::super::*;
         use marionette_ui::Shell;
         use rune::{Env, Runtime};
 
         #[derive(Default)]
-        struct Fake {
-            shell: Shell,
-            edit: TextEdit,
-            spare: TextEdit,
+        pub struct Fake {
+            pub shell: Shell,
+            pub edit: TextEdit,
+            pub spare: TextEdit,
         }
 
         impl ShellHost for Fake {
@@ -2112,6 +2141,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_send_button_ends_a_dictation_first() {
+        let mut fake = fit_layout::Fake { edit: TextEdit::new("fix"), ..Default::default() };
+        fake.shell.active = Some("s1".into());
+        fake.shell.local.insert(dictation::STATE.into(), json!({"phase": "listening"}));
+        fn root(s: &fit_layout::Fake, _: &mut rune::Cx<fit_layout::Fake>) -> El {
+            col().key("root").w_full().child(view(s))
+        }
+        let mut rt = rune::Runtime::new(fake, root, (700.0, 400.0), rune::Env::new(true, 1.0));
+        for t in 1..4 {
+            rt.frame(t as f64 * 0.5);
+        }
+        let (b, _) = rt.presented("send").expect("send");
+        let (x, y) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(2.0);
+        rt.update(|s, _| assert_eq!(s.shell.local("composer.dictation.stop").map(|v| &v["send"]), Some(&json!(true))));
+    }
+
+    /// Before, the arrow keys moved the highlight below the end of the list box.
+    #[test]
+    fn the_model_list_scrolls_to_the_active_row() {
+        use fit_layout::Fake;
+        let models: Vec<String> = (0..40).map(|i| format!("a:m{i:02}")).collect();
+        let mut fake = Fake::default();
+        fake.shell.active = Some("s1".into());
+        fake.shell.get.insert("/api/config?session_id=s1".into(), json!({"session_id": "s1", "driver": "a:m00", "models": models}));
+        fn root(s: &Fake, _: &mut rune::Cx<Fake>) -> El {
+            col().key("root").size(700.0, 700.0).justify_end().child(el().key("model").w(100.0).h(20.0)).child(model_menu(s, &Data::read(s)).1)
+        }
+        let mut rt = rune::Runtime::new(fake, root, (700.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.5);
+        rt.key(rune::KeyEvent { key: rune::Key::Up, mods: Default::default() });
+        for t in 2..8 {
+            rt.frame(t as f64 * 0.5);
+        }
+        let (list, _) = rt.presented("composer-model-scroll").expect("list");
+        let (last, _) = rt.presented("composer-model-a:m39").expect("last row");
+        assert!(last[1] >= list[1] && last[1] + last[3] <= list[1] + list[3] + 0.5, "row {last:?} is outside {list:?}");
     }
 
     fn labels(pairs: &[(&str, &str)]) -> serde_json::Map<String, Value> {

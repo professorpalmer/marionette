@@ -78,12 +78,17 @@ pub fn step(state: &mut PendingSend, event: Event) -> Effects<Effect> {
             Effects::none()
         }
         Event::Active(active) => {
-            if let S::Binding { session, .. } = state
-                && active.as_deref() != Some(session.as_str())
-            {
-                *state = S::None;
+            let left = match state {
+                S::None => false,
+                // The new chat shows with no session until its session is here.
+                S::AwaitingSession { .. } => active.is_some(),
+                S::Binding { session, .. } => active.as_deref() != Some(session.as_str()),
+            };
+            if !left {
+                return Effects::none();
             }
-            Effects::none()
+            *state = S::None;
+            Effects::one(Effect::ClearNotice)
         }
         Event::BindEnded { session, ok, draft } => {
             let S::Binding { session: s, draft: kept } = state else { return Effects::none() };
@@ -135,6 +140,11 @@ mod tests {
     fn other_session_drops_the_send() {
         let mut s = PendingSend::Binding { session: "s1".into(), draft: "hi".into() };
         run(&mut s, Event::Active(Some("s2".into())));
+        assert_eq!(s, PendingSend::None);
+        let mut s = PendingSend::AwaitingSession { draft: "hi".into() };
+        assert!(run(&mut s, Event::Active(None)).is_empty());
+        assert!(s.waits());
+        assert_eq!(run(&mut s, Event::Active(Some("s2".into()))), vec![Effect::ClearNotice]);
         assert_eq!(s, PendingSend::None);
         let mut s = PendingSend::Binding { session: "s1".into(), draft: "hi".into() };
         assert!(run(&mut s, Event::BindEnded { session: "s2".into(), ok: true, draft: "hi".into() }).is_empty());

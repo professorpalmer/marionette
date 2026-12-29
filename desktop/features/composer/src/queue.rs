@@ -37,11 +37,11 @@ pub enum Wait {
     Held,
 }
 
-/// The index of the row that a drag carries.
+/// The id of the message that a drag carries. The queue can change during the drag.
 #[derive(Clone, Debug)]
-struct RowDrag(usize);
+struct RowDrag(String);
 
-/// The row index under a drag (`queueDragOverIndex`), and the dragged row (`queueDragIndex`).
+/// The row index under a drag (`queueDragOverIndex`), and the id of the dragged message.
 const DRAG_OVER: &str = "composer.queue_drag_over";
 const DRAG_FROM: &str = "composer.queue_drag_from";
 
@@ -415,9 +415,9 @@ fn queue_list<S: ComposerHost>(s: &S) -> Option<El> {
         head = head.child(track_hover::<S>(b, "queue-clear"));
     }
     let over = s.shell().local(DRAG_OVER).and_then(Value::as_u64).map(|i| i as usize);
-    let from = s.shell().local(DRAG_FROM).and_then(Value::as_u64).map(|i| i as usize);
+    let from = s.shell().local(DRAG_FROM).and_then(Value::as_str);
     let rows = list.iter().enumerate().map(|(i, item)| match item.wait {
-        Wait::Turn => item_row(s, i, Some((i - first, turns)), item, over == Some(i - first), from == Some(i - first)),
+        Wait::Turn => item_row(s, i, Some((i - first, turns)), item, over == Some(i - first), from == Some(item.id.as_str())),
         _ => item_row(s, i, None, item, false, false),
     });
     Some(col().key("queue").w_full().gap(tokens::rem(0.25)).mb(tokens::rem(0.5)).child(head).children(rows))
@@ -436,14 +436,15 @@ fn item_row<S: ComposerHost>(s: &S, i: usize, place: Option<(usize, usize)>, ite
         c.edge.alpha(0.6)
     };
     let fill = if over { c.accent.alpha(0.05) } else { c.panel2.alpha(0.6) };
-    let grip = place.map(|(at, _)| row()
+    let drag_id = item.id.clone();
+    let grip = place.map(|_| row()
         .key("grip")
         .center()
         .cursor(rune::Cursor::Grab)
         .child(icon(&GRIP_VERTICAL, 11.0).color(c.faint))
-        .drag_payload(RowDrag(at))
+        .drag_payload(RowDrag(drag_id.clone()))
         .on_payload_drag_start(move |s: &mut S, _: &DragPayload, _: &mut Tx| {
-            s.act(Action::Local(DRAG_FROM.into(), Value::from(at as u64)));
+            s.act(Action::Local(DRAG_FROM.into(), Value::from(drag_id.clone())));
         })
         .on_payload_drag_end(|s: &mut S, _, _: &mut Tx| {
             s.act(Action::Local(DRAG_FROM.into(), Value::Null));
@@ -554,7 +555,8 @@ fn item_row<S: ComposerHost>(s: &S, i: usize, place: Option<(usize, usize)>, ite
         .on_press(move |s: &mut S, tx: &mut Tx| s.queue_op(Op::Remove(remove_id.clone()), tx));
     let remove = track_hover::<S>(remove, leak(x_key));
     let r = row()
-        .key(key.clone())
+        // The focus stays with the message when it moves.
+        .key(format!("queue-row-{}", item.id))
         .w_full()
         .gap(tokens::rem(0.5))
         .px(tokens::rem(0.625) + 1.0)
@@ -587,8 +589,9 @@ fn item_row<S: ComposerHost>(s: &S, i: usize, place: Option<(usize, usize)>, ite
         .on_payload_drop_as::<S, RowDrag>(move |s: &mut S, d: &RowDrag, _, tx: &mut Tx| {
             s.act(Action::Local(DRAG_OVER.into(), Value::Null));
             s.act(Action::Local(DRAG_FROM.into(), Value::Null));
-            if d.0 != at {
-                s.queue_op(Op::Move { from: d.0, to: at }, tx);
+            let from = items(s).iter().filter(|i| i.wait == Wait::Turn).position(|i| i.id == d.0);
+            if let Some(from) = from.filter(|from| *from != at) {
+                s.queue_op(Op::Move { from, to: at }, tx);
             }
         });
     track_hover::<S>(r, leak(key))

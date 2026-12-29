@@ -22,8 +22,8 @@ const STOP: &str = "composer.dictation.stop";
 /// The text before and after the caret when dictation started (`DictationAnchor`), and the chat it
 /// is from (`session`).
 const ANCHOR: &str = "composer.dictation.anchor";
-/// The last text count that the message box took, and whether dictation wrote into it
-/// (`written.current !== null`).
+/// The last text count that the message box took (`n`), that text (`text`), and whether dictation
+/// wrote into the box (`wrote`, `written.current !== null`).
 const APPLIED: &str = "composer.dictation.applied";
 /// When a Cmd+Shift+D press that started dictation went down (`heldFrom`), in seconds.
 const HELD: &str = "composer.dictation.held";
@@ -86,12 +86,15 @@ fn toggle<S: ComposerHost>(s: &mut S) {
         let (start, end) = e.range();
         let anchor = json!({"before": e.text[..start], "after": e.text[end..], "session": s.shell().active});
         s.act(Action::Local(ANCHOR.into(), anchor));
+        // A dictation that failed after a partial text left `wrote` set.
+        let n = s.shell().local(APPLIED).and_then(|v| v.get("n")).and_then(Value::as_u64).unwrap_or(0);
+        s.act(Action::Local(APPLIED.into(), json!({"n": n, "wrote": false})));
     }
     s.act(Action::Command("dictate".into()));
 }
 
 /// Asks the engine to finish: Enter sends after it, Escape does not.
-fn stop<S: ShellHost>(s: &mut S, send: bool) {
+pub(crate) fn stop<S: ShellHost>(s: &mut S, send: bool) {
     let n = s.shell().local(STOP).and_then(|v| v.get("n")).and_then(Value::as_u64).unwrap_or(0) + 1;
     s.act(Action::Local(STOP.into(), json!({"n": n, "send": send})));
 }
@@ -237,7 +240,8 @@ fn link<S: ShellHost>(s: &S, key: &'static str, word: &'static str, ink: rune::C
 pub(crate) fn error_line<S: ShellHost>(s: &S) -> Option<El> {
     let Phase::Error { message, mic_denied } = phase(s) else { return None };
     let c = colors();
-    let open = mic_denied.then(|| {
+    // The link opens a macOS page. On the other systems the message names the settings.
+    let open = (mic_denied && s.shell().facts.platform == "darwin").then(|| {
         link(s, "dictation-open-settings", "Open Microphone settings", c.risk, c.txt, true)
             .on_key(|s: &mut S, key: &KeyEvent, tx: &mut Tx| enter(s, key, tx, open_settings))
             .on_press(|s: &mut S, _: &mut Tx| open_settings(s))
@@ -306,23 +310,32 @@ fn apply<S: ComposerHost>(s: &mut S, new: &Spoken, tx: &mut Tx) {
     if applied.get("n").and_then(Value::as_u64).unwrap_or(0) >= new.n {
         return;
     }
-    let anchor = s.shell().local(ANCHOR).cloned().unwrap_or_else(|| json!({}));
+    let mut anchor = s.shell().local(ANCHOR).cloned().unwrap_or_else(|| json!({}));
     if !belongs(&anchor, s.shell().active.as_deref()) {
         s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": false})));
         return;
     }
     let mut wrote = applied.get("wrote").and_then(Value::as_bool) == Some(true) && applied.get("n").is_some();
     if new.write {
-        let before = anchor.get("before").and_then(Value::as_str).unwrap_or("");
-        let after = anchor.get("after").and_then(Value::as_str).unwrap_or("");
-        let (value, caret) = splice(before, after, &new.text);
+        let before = anchor.get("before").and_then(Value::as_str).unwrap_or("").to_owned();
+        let mut after = anchor.get("after").and_then(Value::as_str).unwrap_or("").to_owned();
+        // Text that came in at the end since the last write (a dropped file, a terminal selection)
+        // stays there.
+        let (shown, _) = splice(&before, &after, applied.get("text").and_then(Value::as_str).unwrap_or(""));
+        let added = s.edit().text.strip_prefix(shown.trim_end()).filter(|_| s.edit().text != shown).map(str::to_owned);
+        if let Some(added) = added {
+            after = format!("{}{added}", after.trim_end());
+            anchor["after"] = json!(after);
+            s.act(Action::Local(ANCHOR.into(), anchor));
+        }
+        let (value, caret) = splice(&before, &after, &new.text);
         let e = s.edit_mut();
         e.replace_text(value);
         e.set_caret(caret);
         wrote = true;
     }
     // A new dictation starts with nothing written (`written.current = null`).
-    s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": wrote && !new.last})));
+    s.act(Action::Local(APPLIED.into(), json!({"n": new.n, "wrote": wrote && !new.last, "text": new.text})));
     if new.last {
         tx.focus(FIELD_KEY, false);
         if new.send && wrote {
@@ -446,6 +459,27 @@ mod tests {
         s.shell.active = Some("a".into());
         apply(&mut s, &last_text(), &mut Tx::default());
         assert_eq!(s.edit.text, "the draft of b");
+    }
+
+    #[test]
+    fn a_dictation_that_wrote_nothing_does_not_send() {
+        let mut s = dictating("a", "fix");
+        apply(&mut s, &Spoken { n: 1, text: "the".into(), write: true, last: false, send: false }, &mut Tx::default());
+        // It fails with no last text. Enter ends the next one before a word.
+        toggle(&mut s);
+        apply(&mut s, &Spoken { n: 2, text: String::new(), write: false, last: true, send: true }, &mut Tx::default());
+        assert_eq!((s.edit.text.as_str(), s.sends), ("fix the", 0));
+    }
+
+    #[test]
+    fn text_added_during_a_dictation_stays() {
+        let mut s = dictating("a", "fix");
+        s.edit = rune::TextEdit::new("fix @a.rs ");
+        apply(&mut s, &Spoken { n: 1, text: "the".into(), write: true, last: false, send: false }, &mut Tx::default());
+        assert_eq!(s.edit.text, "fix the @a.rs ");
+        s.edit = rune::TextEdit::new("fix the @a.rs @b.rs ");
+        apply(&mut s, &Spoken { n: 2, ..last_text() }, &mut Tx::default());
+        assert_eq!(s.edit.text, "fix the bug @a.rs @b.rs ");
     }
 
     #[test]

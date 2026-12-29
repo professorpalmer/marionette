@@ -31,6 +31,8 @@ const FILES_AT: &str = "composer.mention_files_at";
 const SYMBOL_WAIT: &str = "composer.symbol_wait";
 /// The path of the last symbol search that went out. Its reply is the list that shows.
 const SYMBOL_SHOWN: &str = "composer.symbol_shown";
+/// The key of the bodies with no session.
+const NO_SESSION: &str = "_draft";
 /// The bodies of the terminal mentions: `{<session or "_draft">: {<label>: <text>}}`.
 pub const TERMINAL_BODIES: &str = "composer.terminal_bodies";
 
@@ -134,12 +136,21 @@ pub fn dismiss<S: ShellHost>(s: &mut S, text: &str) {
     s.act(Action::Local(DISMISSED.into(), json!(text)));
 }
 
-/// `quoteMentionPathIfNeeded`.
+/// The text changed since the lists closed, so the same text opens them again later.
+pub fn reopen_hook<S: ComposerHost>(s: &S) -> Option<El> {
+    s.shell().local(DISMISSED).and_then(Value::as_str).filter(|t| *t != s.edit().text)?;
+    Some(el().key("composer-suggest-reopen").size(0.0, 0.0).a11y_hidden().on_mount(|s: &mut S, _: &mut Tx| {
+        s.act(Action::Local(DISMISSED.into(), Value::Null));
+    }))
+}
+
+/// `quoteMentionPathIfNeeded`. The backend ends a bare name at the first character that is not a
+/// letter, a digit or one of `_-./:` (`harness/mention_context.py`), so other names get quotes.
 pub fn quote_path(path: &str) -> String {
     if path.is_empty() || (path.len() >= 2 && path.starts_with('"') && path.ends_with('"')) {
         return path.to_owned();
     }
-    if !path.contains(char::is_whitespace) {
+    if path.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:".contains(c)) {
         return path.to_owned();
     }
     format!("\"{}\"", path.replace('"', ""))
@@ -339,13 +350,20 @@ fn apply<S: ComposerHost>(s: &mut S, at: usize, pick: &Pick, tx: &mut Tx) {
     e.set_caret(cursor);
     e.focused = true;
     dismiss(s, &next);
+    // The hits are of the text that the pick replaced.
+    s.act(Action::Local(SYMBOL_WAIT.into(), Value::Null));
+    s.act(Action::Local(SYMBOL_SHOWN.into(), Value::Null));
     tx.focus(FIELD_KEY, false);
 }
 
 /// The keys of an open mention list with rows: the arrows move, Enter inserts. With no row the
 /// keys go on.
 pub fn on_key<S: ComposerHost>(s: &mut S, query: &str, at: usize, key: &KeyEvent, tx: &mut Tx) -> bool {
-    let r = rows(s, query);
+    let mut r = rows(s, query);
+    // Hits of an older text show until the new search starts. The keys do not take them.
+    if s.shell().local(SYMBOL_SHOWN).and_then(Value::as_str) != Some(symbols_path(query).as_str()) {
+        r.symbols.clear();
+    }
     let n = r.total();
     if n == 0 {
         return false;
@@ -667,7 +685,21 @@ pub fn apply_terminal(message: &str, bodies: &serde_json::Map<String, Value>) ->
 }
 
 fn bodies_key(shell: &marionette_ui::Shell) -> String {
-    shell.active.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| "_draft".into())
+    shell.active.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| NO_SESSION.into())
+}
+
+/// The first session after no session takes the text that was typed before it, so it takes the
+/// bodies of its terminal mentions too.
+pub fn claim_draft_bodies(shell: &mut marionette_ui::Shell) {
+    let key = bodies_key(shell);
+    if key == NO_SESSION {
+        return;
+    }
+    let Some(all) = shell.local.get_mut(TERMINAL_BODIES).and_then(Value::as_object_mut) else { return };
+    let Some(Value::Object(mut draft)) = all.remove(NO_SESSION) else { return };
+    if let Some(m) = all.entry(key).or_insert_with(|| json!({})).as_object_mut() {
+        m.append(&mut draft);
+    }
 }
 
 /// The text that goes to the model for the composer text `raw`: the terminal mentions expanded
@@ -704,6 +736,19 @@ pub fn forget_sent<S: ShellHost>(s: &mut S, raw: &str) {
     s.act(Action::Local(TERMINAL_BODIES.into(), all));
 }
 
+/// The label for a selection with the text `body`. A label holds only row numbers, and rows repeat
+/// after a clear: when the draft names `label` with another text, the label gets a number.
+fn free_label(draft: &str, bodies: &Value, label: &str, body: &str) -> String {
+    let used = terminal_labels(draft);
+    let mut free = label.to_owned();
+    let mut n = 1;
+    while used.contains(&free) && bodies[free.as_str()].as_str().is_some_and(|b| b != body) {
+        n += 1;
+        free = format!("{label}#{n}");
+    }
+    free
+}
+
 /// Takes a terminal selection of the shell (`harness-add-terminal-selection`): keeps its body
 /// for the session, adds the mention to the field and gives the field the focus.
 pub fn terminal_hook<S: ComposerHost>(s: &S) -> Option<El> {
@@ -720,6 +765,7 @@ pub fn terminal_hook<S: ComposerHost>(s: &S) -> Option<El> {
         if !all[key.as_str()].is_object() {
             all[key.as_str()] = json!({});
         }
+        let label = free_label(&s.edit().text, &all[key.as_str()], &label, &body);
         all[key.as_str()][label.as_str()] = json!(body);
         s.act(Action::Local(TERMINAL_BODIES.into(), all));
         let next = append_terminal_mention(&s.edit().text, &label);
@@ -772,6 +818,10 @@ mod tests {
     #[test]
     fn inserts_quote_spaced_paths_and_keep_the_tail() {
         assert_eq!(insert_text("see @sr more", 4, 7, &Pick::File("src/a b.rs".into())), ("see @\"src/a b.rs\"  more".into(), 18));
+        // The backend cuts a bare name at these characters.
+        assert_eq!(quote_path("src/routes/+page.svelte"), "\"src/routes/+page.svelte\"");
+        assert_eq!(quote_path("app/(tabs)/index.tsx"), "\"app/(tabs)/index.tsx\"");
+        assert_eq!(quote_path("src/a-b_c.rs:12"), "src/a-b_c.rs:12");
         assert_eq!(insert_text("@d", 0, 2, &Pick::Folder("docs".into())), ("@folder:docs ".into(), 13));
         assert_eq!(insert_text("@fo", 0, 3, &Pick::Symbol("foo".into())), ("@symbol:foo ".into(), 12));
         assert_eq!(insert_text("@codebase:auth", 0, 14, &Pick::Codebase(Some("auth".into()))), ("@codebase:auth ".into(), 15));
@@ -815,6 +865,53 @@ mod tests {
             Some("Showing 5 of 9 files. Showing 2,000 of 3,000 folders")
         );
         assert_eq!(cap_message(&json!({"folders_truncated": true})).as_deref(), Some("File listing is capped for large workspaces"));
+    }
+
+    #[test]
+    fn enter_does_not_take_a_symbol_of_an_older_text() {
+        let mut s = crate::tests::fit_layout::Fake { edit: rune::TextEdit::new("@new"), ..Default::default() };
+        let old = symbols_path("old");
+        s.shell.store_get(old.clone(), Ok(json!({"symbols": [{"name": "old_fn", "kind": "fn", "path": "a.rs", "line": 1}]})));
+        s.act(Action::Local(SYMBOL_SHOWN.into(), json!(old)));
+        let enter = KeyEvent { key: Key::Enter, mods: Default::default() };
+        assert!(!on_key(&mut s, "new", 0, &enter, &mut Tx::default()));
+        assert_eq!(s.edit.text, "@new");
+    }
+
+    #[test]
+    fn a_closed_list_opens_again_after_the_text_changed() {
+        let mut s = crate::tests::fit_layout::Fake { edit: rune::TextEdit::new("@a"), ..Default::default() };
+        s.edit.set_caret(2);
+        dismiss(&mut s, "@a");
+        assert_eq!(current(&s), Trigger::None);
+        s.edit = rune::TextEdit::new("@ab");
+        let root = |s: &crate::tests::fit_layout::Fake, _: &mut rune::Cx<crate::tests::fit_layout::Fake>| el().key("root").children(reopen_hook(s));
+        let mut rt = rune::Runtime::new(s, root, (100.0, 100.0), rune::Env::new(true, 1.0));
+        rt.frame(0.5);
+        rt.update(|s, _| {
+            s.edit = rune::TextEdit::new("@a");
+            s.edit.set_caret(2);
+            assert_eq!(current(s), Trigger::Mention { query: "a".into(), at: 0 });
+        });
+    }
+
+    #[test]
+    fn a_second_selection_of_the_same_rows_gets_its_own_label() {
+        let bodies = json!({"term:3-5": "old", "term:3-5#2": "new"});
+        assert_eq!(free_label("", &bodies, "term:3-5", "new"), "term:3-5");
+        assert_eq!(free_label("@terminal:term:3-5 ", &bodies, "term:3-5", "old"), "term:3-5");
+        assert_eq!(free_label("@terminal:term:3-5 ", &bodies, "term:3-5", "new"), "term:3-5#2");
+        assert_eq!(free_label("@terminal:term:3-5 @terminal:term:3-5#2 ", &bodies, "term:3-5", "x"), "term:3-5#3");
+    }
+
+    #[test]
+    fn a_new_session_takes_the_terminal_text_of_the_draft() {
+        let mut shell = marionette_ui::Shell::default();
+        shell.local.insert(TERMINAL_BODIES.into(), json!({"_draft": {"term:1": "ls"}}));
+        shell.active = Some("s1".into());
+        claim_draft_bodies(&mut shell);
+        assert_eq!(model_text(&shell, "@terminal:term:1"), "```terminal\nls\n```");
+        assert!(shell.local(TERMINAL_BODIES).unwrap()["_draft"].is_null());
     }
 
     #[test]

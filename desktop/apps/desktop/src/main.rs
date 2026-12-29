@@ -1122,10 +1122,14 @@ const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 /// `shell.local` key: the time (seconds since the epoch) of the last window focus.
 pub const WINDOW_FOCUS: &str = "app.window_focus";
 
-/// Keys before any focused element, the innermost open thing first: Escape closes an open modal,
-/// then the Settings keys run (its chord, its popover, its search, its close), then the diagram
-/// keys, then the app hotkeys (`keys`).
+/// Keys before any focused element, the innermost open thing first: Escape closes an open list of
+/// the Routines panel, then an open modal, then the Settings keys run (its chord, its popover, its
+/// search, its close), then the diagram keys, then the app hotkeys (`keys`).
 fn on_key_capture(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(feature = "composer")]
+    if mn_composer::tools::on_key_capture(s, ev, tx) {
+        return true;
+    }
     if marionette_ui::modal::on_key_capture(s, ev, tx) {
         return true;
     }

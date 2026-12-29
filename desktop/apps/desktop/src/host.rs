@@ -485,6 +485,10 @@ impl Host {
         }
         let kept = std::mem::take(&mut self.pasted);
         let before = std::mem::replace(&mut self.pasted_for, self.shell.active.clone());
+        #[cfg(feature = "composer")]
+        if before.is_none() {
+            mn_composer::mention::claim_draft_bodies(&mut self.shell);
+        }
         // The files of a chat that had no session yet go with it.
         if before.is_none() && !kept.is_empty() {
             self.pasted = kept;

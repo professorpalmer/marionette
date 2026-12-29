@@ -10,7 +10,7 @@ use rune::tok::TextStyle;
 use rune::{El, Icon, Key, KeyEvent, Tx, el, icon, row, text};
 
 use crate::edit_flow::{EditState, Event};
-use crate::{BORDER, ComposerHost, FIELD_KEY, body, card_radius, fast, hovered, track_hover};
+use crate::{BORDER, ComposerHost, FIELD_KEY, body, card_radius, dictation, fast, has_input, hovered, track_hover};
 
 static PENCIL: Icon = Icon {
     name: "lucide-pencil",
@@ -60,14 +60,15 @@ pub(crate) fn view<S: ComposerHost>(s: &S) -> Option<El> {
         .shrink_by(1.0)
         .child(icon(&PENCIL, 11.0).color(c.accent))
         .child(text(label).font(body(BAR_TYPE)).color(c.accent).nowrap().truncate().min_w(0.0));
-    let ready = !s.edit().text.trim().is_empty();
     let right = row()
         .key("edit-bar-actions")
         .gap(tokens::rem(0.25))
         .center_y()
         .children(editing.then(|| {
-            // `disabled={editBusy || !input.trim()}`; a press runs `send()`.
-            button::<S>(s, "edit-resubmit", "Resubmit", Tone::Accent, busy || !ready, |s, tx| s.send(tx))
+            // A press runs `send()`. While dictation runs, it finishes that first, as Enter does.
+            button::<S>(s, "edit-resubmit", "Resubmit", Tone::Accent, busy || !has_input(s), |s, tx| {
+                if dictation::active(s) { dictation::stop(s, true) } else { s.send(tx) }
+            })
         }))
         .children(editing.then(|| button::<S>(s, "edit-cancel", "Cancel", Tone::Quiet, busy, |s, tx| s.edit_event(Event::Cancel, tx))))
         .children(revert.then(|| button::<S>(s, "edit-revert", "Revert?", Tone::Accent, busy, |s, tx| s.edit_event(Event::Revert, tx))))
