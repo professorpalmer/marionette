@@ -144,6 +144,8 @@ pub struct Web {
     loading: HashMap<u64, bool>,
     /// New windows that pages asked for, oldest first.
     popups: Vec<Popup>,
+    /// The engine tabs whose page closed itself (`window.close()` of a pop-up).
+    closed: Vec<u64>,
     /// The open context menu of each engine tab. The engine waits for its answer.
     menus: HashMap<u64, PageContextMenu>,
     saves: Saves,
@@ -338,6 +340,7 @@ impl Web {
         for p in host.drain_popup_opens() {
             self.popups.push(Popup { opener: p.opener_tab_id, url: p.url, background: p.background });
         }
+        self.closed.extend(host.drain_closed_tabs().map(|(tab, _)| tab));
         if self.popups.len() > POPUP_CAP {
             self.popups.drain(..self.popups.len() - POPUP_CAP);
         }
@@ -419,6 +422,12 @@ impl Web {
         let (taken, rest) = std::mem::take(&mut self.popups).into_iter().partition(|p| mine(p.opener));
         self.popups = rest;
         taken
+    }
+
+    /// Did the page of engine tab `tab` close itself? True once.
+    pub fn take_closed(&mut self, tab: u64) -> bool {
+        let at = self.closed.iter().position(|c| *c == tab);
+        at.inspect(|at| drop(self.closed.swap_remove(*at))).is_some()
     }
 
     /// The open context menu of engine tab `tab`.

@@ -86,15 +86,17 @@ struct Tab {
     url: String,
     title: String,
     engine: Option<u64>,
+    /// The tab whose page opened this one.
+    opener: Option<u64>,
 }
 
 impl Tab {
     fn new(id: u64, url: &str) -> Tab {
-        Tab { id, url: url.to_owned(), title: "New Tab".into(), engine: None }
+        Tab { id, url: url.to_owned(), title: "New Tab".into(), engine: None, opener: None }
     }
 
     fn json(&self) -> Value {
-        json!({ "id": self.id, "url": self.url, "title": self.title, "engine": self.engine })
+        json!({ "id": self.id, "url": self.url, "title": self.title, "engine": self.engine, "opener": self.opener })
     }
 
     fn parse(v: &Value) -> Option<Tab> {
@@ -103,6 +105,7 @@ impl Tab {
             url: v.get("url").and_then(Value::as_str).unwrap_or(DEFAULT_URL).to_owned(),
             title: v.get("title").and_then(Value::as_str).unwrap_or("New Tab").to_owned(),
             engine: v.get("engine").and_then(Value::as_u64),
+            opener: v.get("opener").and_then(Value::as_u64),
         })
     }
 }
@@ -173,15 +176,15 @@ fn current<S: BrowserHost>(s: &S) -> (Tab, Live) {
 
 /// `openInNewTab(url)`: a new tab after the others, active.
 fn open_in_new_tab<S: BrowserHost>(s: &mut S, url: &str) {
-    add_tab(s, url, true);
+    add_tab(s, url, true, None);
 }
 
 /// A new tab after the others. `active`: it becomes the active tab, else the active tab stays.
-fn add_tab<S: BrowserHost>(s: &mut S, url: &str, active: bool) {
+fn add_tab<S: BrowserHost>(s: &mut S, url: &str, active: bool, opener: Option<u64>) {
     let mut list = tabs(s);
     let keep = active_id(s, &list);
     let id = next_id(s, &list);
-    list.push(Tab::new(id, url));
+    list.push(Tab { opener, ..Tab::new(id, url) });
     store(s, &list, if active { id } else { keep });
 }
 
@@ -189,12 +192,30 @@ fn add_tab<S: BrowserHost>(s: &mut S, url: &str, active: bool) {
 /// opens as a tab of the card. Electron opens a pop-out window there (`setWindowOpenHandler`).
 /// A Cmd+click tab opens behind the active tab.
 fn take_popups<S: BrowserHost>(s: &mut S) -> bool {
-    let engines: Vec<u64> = tabs(s).iter().filter_map(|t| t.engine).collect();
-    let popups = s.web_mut().take_popups(|opener| engines.contains(&opener));
+    let list = tabs(s);
+    let popups = s.web_mut().take_popups(|opener| list.iter().any(|t| t.engine == Some(opener)));
     for p in &popups {
-        add_tab(s, &p.url, !p.background);
+        let opener = list.iter().find(|t| t.engine == Some(p.opener)).map(|t| t.id);
+        add_tab(s, &p.url, !p.background, opener);
     }
     !popups.is_empty()
+}
+
+/// A page that closed itself takes its tab with it, and the page that opened it shows again.
+fn take_closed<S: BrowserHost>(s: &mut S) -> bool {
+    let list = tabs(s);
+    let gone: Vec<Tab> = list.iter().filter(|t| t.engine.is_some_and(|e| s.web_mut().take_closed(e))).cloned().collect();
+    gone.iter().for_each(|t| page_closed(s, t));
+    !gone.is_empty()
+}
+
+fn page_closed<S: BrowserHost>(s: &mut S, t: &Tab) {
+    let shown = active_id(s, &tabs(s)) == t.id;
+    close_tab(s, t.id);
+    let list = tabs(s);
+    if let Some(opener) = t.opener.filter(|o| shown && list.iter().any(|t| t.id == *o)) {
+        store(s, &list, opener);
+    }
 }
 
 /// A page menu belongs to the shown tab: a tab that the user left gets no pick (a native menu
@@ -432,6 +453,7 @@ pub fn sync<S: BrowserHost>(s: &mut S, tx: &mut Tx) -> bool {
         return changed;
     }
     changed |= take_popups(s);
+    changed |= take_closed(s);
     changed |= dialog_to_front(s);
     let mut list = tabs(s);
     let id = active_id(s, &list);
@@ -980,6 +1002,16 @@ mod tests {
     }
 
     #[test]
+    fn a_page_that_closes_itself_shows_its_opener() {
+        let mut s = two_tabs();
+        add_tab(&mut s, "https://login.example/", true, Some(0));
+        let popup = tabs(&s).pop().unwrap();
+        assert_eq!(active_id(&s, &tabs(&s)), popup.id);
+        page_closed(&mut s, &popup);
+        assert_eq!((tabs(&s).len(), active_id(&s, &tabs(&s))), (2, 0));
+    }
+
+    #[test]
     fn the_agent_sees_tabs_only_while_the_card_shows() {
         let mut s = two_tabs();
         assert!(agent_tabs(&s).is_empty());
@@ -1020,11 +1052,11 @@ mod tests {
     #[test]
     fn a_popup_tab_is_active_unless_it_opens_behind() {
         let mut s = two_tabs();
-        add_tab(&mut s, "https://a.example/", false);
+        add_tab(&mut s, "https://a.example/", false, None);
         let list = tabs(&s);
         assert_eq!(list.iter().map(|t| t.id).collect::<Vec<_>>(), vec![0, 1, 2]);
         assert_eq!(active_id(&s, &list), 1);
-        add_tab(&mut s, "https://b.example/", true);
+        add_tab(&mut s, "https://b.example/", true, None);
         let list = tabs(&s);
         assert_eq!(active_id(&s, &list), 3);
         assert_eq!(list[3].url, "https://b.example/");

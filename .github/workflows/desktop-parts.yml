@@ -4,6 +4,8 @@
 # GitHub deletes an artifact after 90 days: the schedule makes them again.
 #
 # OPENCODE_REV is the OpenCode commit of desktop/Cargo.toml. Change both together.
+# desktop/tools/parts/engine-popup.patch: a sign-in window keeps its opener. The engine jobs apply it,
+# and popup_probe.py proves it on the built engine (macOS and Linux).
 # The build script of the terminal checks the SHA-256 of Zig and of the Ghostty source.
 name: desktop-parts
 
@@ -13,7 +15,7 @@ on:
     - cron: "0 7 1 * *"
   push:
     branches: [dev]
-    paths: [.github/workflows/desktop-parts.yml]
+    paths: [.github/workflows/desktop-parts.yml, desktop/tools/parts/**]
 
 permissions:
   contents: read
@@ -67,6 +69,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4
       - name: Get opencode at the pinned rev
         run: |
           git init -q opencode
@@ -74,12 +77,15 @@ jobs:
           git remote add origin https://github.com/anomalyco/opencode
           git fetch -q --depth 1 origin "$OPENCODE_REV"
           git checkout -q FETCH_HEAD
+          git apply "$GITHUB_WORKSPACE/desktop/tools/parts/engine-popup.patch"
       - name: Build and assemble the engine app
         working-directory: opencode/packages/desktop
         env:
           CEF_PATH: ${{ github.workspace }}/cef
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: bash apps/browser-engine/scripts/install-local.sh "${{ github.workspace }}/engine"
+      - name: A sign-in window reaches its opener
+        run: python3 desktop/tools/parts/popup_probe.py "$PWD/engine/OpenCode Browser Engine.app/Contents/MacOS/opencode-browser-engine"
       # The Linux and Windows scripts of OpenCode put these texts beside the engine. This one does not.
       - name: Add the license texts of Chromium and CEF
         run: |
@@ -115,11 +121,12 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4
       - name: Linux packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends clang cmake pkg-config zstd \
-            libx11-dev libxcb1-dev libnss3-dev libgbm-dev
+            libx11-dev libxcb1-dev libnss3-dev libgbm-dev xvfb
       - name: Get opencode at the pinned rev
         run: |
           git init -q opencode
@@ -127,6 +134,7 @@ jobs:
           git remote add origin https://github.com/anomalyco/opencode
           git fetch -q --depth 1 origin "$OPENCODE_REV"
           git checkout -q FETCH_HEAD
+          git apply "$GITHUB_WORKSPACE/desktop/tools/parts/engine-popup.patch"
           cd packages/desktop
           rustup toolchain install
       - name: Build and package the engine
@@ -135,6 +143,10 @@ jobs:
           bash apps/browser-engine/scripts/package-linux.sh --arch x64 "$GITHUB_WORKSPACE/dist"
           ls -l "$GITHUB_WORKSPACE/dist"
           sha256sum "$GITHUB_WORKSPACE"/dist/*.tar.zst
+      - name: A sign-in window reaches its opener
+        run: |
+          mkdir probe && tar -xf dist/*.tar.zst -C probe
+          xvfb-run -a python3 desktop/tools/parts/popup_probe.py "$(find "$PWD/probe" -name opencode-browser-engine -type f)"
       - uses: actions/upload-artifact@v4
         with:
           name: browser-engine-linux-x64
@@ -146,6 +158,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4
       - name: Get opencode at the pinned rev
         shell: bash
         run: |
@@ -154,6 +167,7 @@ jobs:
           git remote add origin https://github.com/anomalyco/opencode
           git fetch -q --depth 1 origin "$OPENCODE_REV"
           git checkout -q FETCH_HEAD
+          git apply "$(cygpath -u "$GITHUB_WORKSPACE")/desktop/tools/parts/engine-popup.patch"
           cd packages/desktop
           rustup toolchain install
       - name: Build and package the engine

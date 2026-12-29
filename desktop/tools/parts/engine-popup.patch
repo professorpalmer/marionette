@@ -1,0 +1,755 @@
+diff --git a/packages/desktop/apps/browser-engine/src/engine.rs b/packages/desktop/apps/browser-engine/src/engine.rs
+index 0c882b81..3fa98206 100644
+--- a/packages/desktop/apps/browser-engine/src/engine.rs
++++ b/packages/desktop/apps/browser-engine/src/engine.rs
+@@ -159,6 +159,8 @@ pub struct EngineManager {
+     permissions: Arc<crate::permissions::PermissionTracker>,
+     /// Isolated `oc-preview://` grant & async remote/artifact proxy registry.
+     previews: Arc<PreviewRegistry>,
++    /// Pop-ups whose browser waits for the app's tab.
++    popups: crate::window_open::ParkedPopups,
+     /// Shared pool of isolated `CefRequestContext`s for previews and remote servers.
+     contexts: crate::context::ContextPool,
+     /// `CefCookieManager` list/import/delete/probe/clear and the two-way remote cookie mirror.
+@@ -232,6 +234,7 @@ impl EngineManager {
+             prompt_shared: crate::prompts::PromptShared::default(),
+             permissions: Arc::new(crate::permissions::PermissionTracker::default()),
+             previews,
++            popups: Default::default(),
+             contexts: crate::context::ContextPool::new(events.clone()),
+             cookies: crate::cookies::CookieController::new(events),
+             profile_cache: downloads.profile.join("Default").to_string_lossy().into_owned(),
+diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
+index 3b6f7f8b..77653d6c 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
+@@ -564,7 +564,7 @@ impl EngineManager {
+             self.downloads.clone(),
+             null_out.clone(),
+         );
+-        let life_span = TabLifeSpanHandler::new(u64::MAX, false, context_ready.clone(), prompts.clone(), null_out.clone());
++        let life_span = TabLifeSpanHandler::new(u64::MAX, false, context_ready.clone(), prompts.clone(), null_out.clone(), None, self.events.clone());
+         let jsdialog = TabDialogHandler::new(
+             u64::MAX,
+             prompt_shared.clone(),
+diff --git a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
+index 61fd51f8..f23a8173 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/lifecycle.rs
+@@ -530,6 +530,13 @@ impl EngineManager {
+         }
+     }
+ 
++    /// Chromium closed the browser of a tab itself: the app hears `TabClosed`.
++    pub fn on_browser_closed(&mut self, tab_id: u64, browser_id: i32) {
++        if self.tabs.get(&tab_id).is_some_and(|t| cef::ImplBrowser::identifier(&t.browser) == browser_id) {
++            self.close_managed_tab(tab_id);
++        }
++    }
++
+     pub(super) fn close_managed_tab(&mut self, tab_id: u64) {
+         self.on_tab_closed_lifecycle(tab_id);
+         self.permissions.on_tab_closed(tab_id);
+diff --git a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
+index 20077936..a94f6397 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
+@@ -4,7 +4,7 @@ use std::collections::HashMap;
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+-use cef::{CefString, ImplBrowser, ImplBrowserHost, RequestContext, WindowInfo};
++use cef::{CefString, ImplBrowser, ImplBrowserHost, ImplCallback, ImplFrame, ImplNavigationEntry, RequestContext, WindowInfo};
+ 
+ use super::{BASE_COLOR, EngineManager, ManagedTab, lifecycle};
+ use crate::handlers::{
+@@ -284,8 +284,25 @@ impl EngineManager {
+             effective_context.is_isolated(), context_ready.clone(), prompts.clone(),
+             self.downloads.clone(), self.out_tx.clone(),
+         );
++        #[cfg(target_os = "linux")]
++        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
++        #[cfg(not(target_os = "linux"))]
++        let host_clipboard = false;
++        // A person's web tab in the `Default` context: its pop-ups share that context.
++        let keeps_opener = effective_context.is_default()
++            && !is_preview
++            && !agent_driven
++            && !is_popup
++            && is_allowed_ext_url.is_none();
+         let life_span = crate::prompts::TabLifeSpanHandler::new(
+             tab_id, is_preview, context_ready.clone(), prompts.clone(), self.out_tx.clone(),
++            keeps_opener.then(|| crate::window_open::Popups {
++                parked: self.popups.clone(),
++                shared_texture,
++                host_clipboard,
++                background_color: BASE_COLOR,
++            }),
++            self.events.clone(),
+         );
+         let jsdialog = crate::prompts::TabDialogHandler::new(
+             tab_id, self.prompt_shared.clone(), prompts.clone(), preview_grant.clone(), self.out_tx.clone(),
+@@ -306,10 +323,6 @@ impl EngineManager {
+         );
+         let passkeys = Arc::new(crate::passkeys::TabPasskeyGate::new(tab_id, agent_driven));
+         let ext_cw = is_allowed_ext_url.as_deref().is_some_and(|id| self.ext_clipboard_write_ids.lock().unwrap().contains(id));
+-        #[cfg(target_os = "linux")]
+-        let host_clipboard = crate::linux_gpu::uses_host_clipboard();
+-        #[cfg(not(target_os = "linux"))]
+-        let host_clipboard = false;
+         let native_host_clipboard = host_clipboard && !is_preview && !agent_driven;
+         let clipboard_gate = Arc::new(crate::clipboard_gate::TabClipboardGate::new(
+             is_popup, is_preview, agent_driven, ext_cw, host_clipboard, self.ext_clipboard_write_ids.clone(), first_load_url,
+@@ -367,17 +380,31 @@ impl EngineManager {
+             return;
+         }
+ 
++        let parked = (keeps_opener && refused_reason.is_none() && !deferred_initial.load(Ordering::Acquire))
++            .then(|| self.popups.take(&initial_url, shared_texture))
++            .flatten();
++        let adopted = parked.is_some();
++        let mut held_requests = Vec::new();
++
+         // Tell ExtensionHost what kind of OSR target CEF is about to create synchronously.
+-        self.expect_ext_tab_target(isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
++        if !adopted {
++            self.expect_ext_tab_target(isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
++        }
+ 
+-        let Some(browser) = cef::browser_host_create_browser_sync(
+-            Some(&win_info),
+-            Some(&mut client),
+-            Some(&CefString::from(initial_url.as_str())),
+-            Some(&browser_settings),
+-            crate::tab_client::browser_extra_info(agent_driven || is_preview, native_host_clipboard).as_mut(),
+-            req_ctx.as_mut(),
+-        ) else {
++        let browser = if let Some(parked) = parked {
++            held_requests = parked.take_over(client);
++            Some(parked.browser)
++        } else {
++            cef::browser_host_create_browser_sync(
++                Some(&win_info),
++                Some(&mut client),
++                Some(&CefString::from(initial_url.as_str())),
++                Some(&browser_settings),
++                crate::tab_client::browser_extra_info(agent_driven || is_preview, native_host_clipboard).as_mut(),
++                req_ctx.as_mut(),
++            )
++        };
++        let Some(browser) = browser else {
+             if let Some(req_id) = ext_open_request_id
+                 && let Some((sid, rpc_id, _)) = self.pending_ext_opens.remove(&req_id)
+                 && let Some(ext) = &mut self.extensions
+@@ -434,6 +461,9 @@ impl EngineManager {
+             self.send_color_scheme(&t.host, dark);
+         }
+         self.on_tab_opened(tab_id, focused, is_popup);
++        if adopted {
++            self.start_adopted(tab_id, held_requests);
++        }
+         if !had_awake && self.has_awake_tabs() {
+             self.cookies.flush_on_wake(&self.contexts);
+         }
+@@ -448,6 +478,35 @@ impl EngineManager {
+         }
+     }
+ 
++    /// A tab that took a waiting pop-up: what its handlers did not hear, its own size, and then the
++    /// held requests.
++    fn start_adopted(&self, tab_id: u64, held: Vec<cef::Callback>) {
++        let Some(t) = self.tabs.get(&tab_id) else { return };
++        if let Some(frame) = t.browser.main_frame() {
++            t.prompts.on_main_frame_changed(Some(CefString::from(&frame.identifier()).to_string()));
++            crate::tab_client::ping_renderer_pid(&frame);
++        }
++        let title = t.host.visible_navigation_entry().map(|e| CefString::from(&e.title()).to_string()).unwrap_or_default();
++        let snap = {
++            let mut snap = t.snap.lock().unwrap();
++            snap.loading = t.browser.is_loading() != 0;
++            if !title.is_empty() && !crate::handlers::is_about_blank(&title) {
++                snap.title = title;
++            }
++            snap.clone()
++        };
++        if !crate::handlers::is_about_blank(&snap.url) {
++            t.prompts.set_pending_top_url(Some(snap.url.clone()));
++        }
++        let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: snap });
++        t.host.notify_screen_info_changed();
++        t.host.was_resized();
++        t.host.invalidate(cef::PaintElementType::VIEW);
++        for request in held {
++            request.cont();
++        }
++    }
++
+     pub(super) fn is_tab_cdp_armed(&self, tab_id: u64) -> bool {
+         self.tabs.get(&tab_id).is_some_and(|t| t.cdp_armed)
+     }
+diff --git a/packages/desktop/apps/browser-engine/src/engine/picks.rs b/packages/desktop/apps/browser-engine/src/engine/picks.rs
+index bd5d0d1a..4b588ac5 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/picks.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/picks.rs
+@@ -12,6 +12,7 @@ use crate::wire::{EngineMsg, PickedElement};
+ 
+ impl EngineManager {
+     pub fn poll_picks(&mut self) {
++        self.popups.expire();
+         for (&tab_id, t) in &self.tabs {
+             crate::cdp_ledger::flush_outbox(&t.cdp_ledger, &t.host);
+             crate::input_guard::pump(
+diff --git a/packages/desktop/apps/browser-engine/src/handlers/mod.rs b/packages/desktop/apps/browser-engine/src/handlers/mod.rs
+index e16b0395..2b293f2d 100644
+--- a/packages/desktop/apps/browser-engine/src/handlers/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/handlers/mod.rs
+@@ -25,7 +25,7 @@ pub(crate) use render::{
+ pub use render::{Failures, FrameRing, TabRenderHandler, ViewRectState};
+ pub use request::{TabExtPolicy, TabRequestHandler, TabResourceRequestHandler};
+ 
+-fn is_about_blank(url: &str) -> bool {
++pub(crate) fn is_about_blank(url: &str) -> bool {
+     url.trim().eq_ignore_ascii_case("about:blank")
+ }
+ 
+diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
+index 5aee4d9a..15ea0657 100644
+--- a/packages/desktop/apps/browser-engine/src/lib.rs
++++ b/packages/desktop/apps/browser-engine/src/lib.rs
+@@ -63,6 +63,7 @@ mod prompts;
+ mod selection;
+ mod startup;
+ mod tab_client;
++mod window_open;
+ mod wire;
+ 
+ #[cfg(not(unix))]
+@@ -134,6 +135,8 @@ pub enum Event {
+         loading: Option<bool>,
+         audible: Option<bool>,
+     },
++    /// A tab's browser is gone (`window.close()` of a pop-up).
++    BrowserClosed { tab_id: u64, browser_id: i32 },
+     /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
+     WebNav(extensions::web_nav::WebNavSignal),
+     /// Linux: a tab's frames can't come the way they do.
+@@ -679,6 +682,10 @@ fn run_browser_inner(
+                     manager.on_tab_meta(tab_id, url, title, loading, audible);
+                     true
+                 }
++                Event::BrowserClosed { tab_id, browser_id } => {
++                    manager.on_browser_closed(tab_id, browser_id);
++                    true
++                }
+                 Event::WebNav(sig) => {
+                     #[cfg(target_os = "macos")]
+                     step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
+diff --git a/packages/desktop/apps/browser-engine/src/prompts.rs b/packages/desktop/apps/browser-engine/src/prompts.rs
+index 30a86347..97ea8384 100644
+--- a/packages/desktop/apps/browser-engine/src/prompts.rs
++++ b/packages/desktop/apps/browser-engine/src/prompts.rs
+@@ -2,7 +2,8 @@
+ //! (`packages/gui-plugins/src/browser/{page-prompts,dialog-machine,site-permissions,site-auth,file-choosers}.ts`).
+ //!
+ //! Security invariants:
+-//! - Pop-ups never spawn unmanaged CEF windows: `on_before_popup` always returns `1`. Disallowed
++//! - Pop-ups never spawn unmanaged CEF windows: `on_before_popup` returns `1`, or `0` for a pop-up
++//!   whose browser waits for the app's tab (`window_open`). Disallowed
+ //!   schemes, `file://`, and credentialed URLs emit `EngineMsg::Refused`; user-activated `http(s)` /
+ //!   `about:blank` pop-ups emit `EngineMsg::PopupOpen`; non-user-gesture pop-ups emit
+ //!   `EngineMsg::PopupBlocked`.
+@@ -736,6 +737,7 @@ pub(crate) fn sanitize_wire_line(s: &str, max: usize) -> String {
+ /// exfiltration behind a truncated `short_host` popup notice).
+ pub const MAX_POPUP_URL_BYTES: usize = 16_384;
+ 
++// `popups` is `None` where a pop-up is a new tab at its URL, with no opener.
+ wrap_life_span_handler! {
+     pub struct TabLifeSpanHandler {
+         tab_id: u64,
+@@ -743,6 +745,8 @@ wrap_life_span_handler! {
+         context_ready: Arc<AtomicBool>,
+         prompts: Arc<TabPrompts>,
+         out_tx: Output,
++        popups: Option<crate::window_open::Popups>,
++        events: std::sync::mpsc::Sender<crate::Event>,
+     }
+ 
+     impl LifeSpanHandler {
+@@ -756,10 +760,10 @@ wrap_life_span_handler! {
+             target_disposition: WindowOpenDisposition,
+             user_gesture: ::std::os::raw::c_int,
+             _popup_features: Option<&PopupFeatures>,
+-            _window_info: Option<&mut WindowInfo>,
+-            _client: Option<&mut Option<Client>>,
+-            _settings: Option<&mut BrowserSettings>,
+-            _extra_info: Option<&mut Option<DictionaryValue>>,
++            window_info: Option<&mut WindowInfo>,
++            client: Option<&mut Option<Client>>,
++            settings: Option<&mut BrowserSettings>,
++            extra_info: Option<&mut Option<DictionaryValue>>,
+             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+         ) -> ::std::os::raw::c_int {
+             if !self.context_ready.load(Ordering::Acquire) {
+@@ -807,6 +811,15 @@ wrap_life_span_handler! {
+             if user_gesture != 0 && self.prompts.popup_credit.swap(false, Ordering::AcqRel) {
+                 let background = *target_disposition.as_ref()
+                     == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
++                // The app opens a background tab only when the person goes to it: too late to wait.
++                if !background
++                    && !self.prompts.agent_driven.load(Ordering::Acquire)
++                    && let Some(popups) = &self.popups
++                    && let (Some(window), Some(client), Some(settings)) = (window_info, client, settings)
++                {
++                    popups.prepare(self.tab_id, url, &self.out_tx, window, client, settings, extra_info);
++                    return 0;
++                }
+                 let _ = self.out_tx.send(EngineMsg::PopupOpen {
+                     tab_id: self.tab_id,
+                     url,
+@@ -822,6 +835,15 @@ wrap_life_span_handler! {
+             1
+         }
+ 
++        fn on_before_close(&self, browser: Option<&mut Browser>) {
++            if let Some(browser) = browser {
++                let _ = self.events.send(crate::Event::BrowserClosed {
++                    tab_id: self.tab_id,
++                    browser_id: browser.identifier(),
++                });
++            }
++        }
++
+         fn on_before_dev_tools_popup(
+             &self,
+             _browser: Option<&mut Browser>,
+diff --git a/packages/desktop/apps/browser-engine/src/window_open.rs b/packages/desktop/apps/browser-engine/src/window_open.rs
+new file mode 100644
+index 00000000..cfe7402b
+--- /dev/null
++++ b/packages/desktop/apps/browser-engine/src/window_open.rs
+@@ -0,0 +1,425 @@
++//! A page's pop-up (`window.open`, a form with `target="_blank"`) as a managed tab that keeps its
++//! opener and its first request.
++//!
++//! Chromium makes the pop-up's browser itself, or `window.opener`, the window's name and a posted
++//! form are lost. So `on_before_popup` lets it, and the browser waits here, with every request
++//! held, while the app hears `PopupOpen` as before. The app's `OpenTab` with that URL takes the
++//! waiting browser: from then on [`PopupClient`] answers with the handlers of that tab, and the
++//! held requests run. A browser that no tab takes in [`WAIT`] closes without a request sent.
++
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++
++use cef::rc::Rc as _;
++use cef::{
++    AudioHandler, Browser, Callback, CefString, Client, CommandHandler, ContextMenuHandler,
++    DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame, FrameHandler, ImplBrowser,
++    ImplBrowserHost, ImplCallback, ImplClient, ImplFrame, ImplFrameHandler, ImplLifeSpanHandler,
++    ImplRenderHandler, ImplRequest, ImplRequestHandler, ImplResourceRequestHandler,
++    JsdialogHandler, LifeSpanHandler, LoadHandler, PermissionHandler, PopupFeatures, ProcessId,
++    ProcessMessage, Rect, RenderHandler, Request, RequestHandler, ResourceRequestHandler, Response,
++    ReturnValue, WindowInfo, WindowOpenDisposition, WrapClient, WrapFrameHandler,
++    WrapLifeSpanHandler, WrapRenderHandler, WrapRequestHandler, WrapResourceRequestHandler,
++    BrowserSettings, DictionaryValue, wrap_client, wrap_frame_handler, wrap_life_span_handler,
++    wrap_render_handler, wrap_request_handler, wrap_resource_request_handler,
++};
++
++use crate::output::Output;
++use crate::wire::EngineMsg;
++
++/// How long a pop-up waits for its tab.
++const WAIT: Duration = Duration::from_secs(20);
++/// The size of the page until the tab gives it its own.
++const FIRST_SIZE: (i32, i32) = (800, 600);
++
++enum State {
++    /// No tab yet: the requests that wait for one.
++    Waiting(Vec<Callback>),
++    /// The client of the tab that took the pop-up.
++    Taken(Client),
++    Closed,
++}
++
++#[derive(Clone)]
++struct Slot(Arc<Mutex<State>>);
++
++impl Slot {
++    fn client(&self) -> Option<Client> {
++        match &*self.0.lock().unwrap() {
++            State::Taken(client) => Some(client.clone()),
++            State::Waiting(_) | State::Closed => None,
++        }
++    }
++
++    fn hold(&self, callback: Option<&mut Callback>) -> ReturnValue {
++        match (&mut *self.0.lock().unwrap(), callback) {
++            (State::Taken(_), _) => ReturnValue::CONTINUE,
++            (State::Waiting(held), Some(callback)) => {
++                held.push(callback.clone());
++                ReturnValue::CONTINUE_ASYNC
++            }
++            _ => ReturnValue::CANCEL,
++        }
++    }
++
++    fn close(&self) {
++        let old = std::mem::replace(&mut *self.0.lock().unwrap(), State::Closed);
++        if let State::Waiting(held) = old {
++            held.iter().for_each(ImplCallback::cancel);
++        }
++    }
++}
++
++/// A pop-up's browser that waits for the app's tab.
++pub struct Parked {
++    url: String,
++    shared_texture: bool,
++    since: Instant,
++    slot: Slot,
++    pub browser: Browser,
++}
++
++impl Parked {
++    /// The tab's `client` answers from now on. Returns the requests to run.
++    pub fn take_over(&self, client: Client) -> Vec<Callback> {
++        match std::mem::replace(&mut *self.slot.0.lock().unwrap(), State::Taken(client)) {
++            State::Waiting(held) => held,
++            State::Taken(_) | State::Closed => Vec::new(),
++        }
++    }
++
++    fn close(&self) {
++        self.slot.close();
++        if let Some(host) = self.browser.host() {
++            host.close_browser(1);
++        }
++    }
++}
++
++/// The pop-ups that wait for a tab, oldest first.
++#[derive(Clone, Default)]
++pub struct ParkedPopups(Arc<Mutex<Vec<Parked>>>);
++
++impl ParkedPopups {
++    /// The oldest pop-up at `url` that paints as the new tab does.
++    pub fn take(&self, url: &str, shared_texture: bool) -> Option<Parked> {
++        let mut parked = self.0.lock().unwrap();
++        let at = parked.iter().position(|p| p.url == url && p.shared_texture == shared_texture)?;
++        Some(parked.remove(at))
++    }
++
++    /// Closes the pop-ups that no tab took in time.
++    pub fn expire(&self) {
++        let late: Vec<Parked> = {
++            let mut parked = self.0.lock().unwrap();
++            if parked.iter().all(|p| p.since.elapsed() < WAIT) {
++                return;
++            }
++            let (late, rest) = std::mem::take(&mut *parked).into_iter().partition(|p| p.since.elapsed() >= WAIT);
++            *parked = rest;
++            late
++        };
++        late.iter().for_each(Parked::close);
++    }
++}
++
++/// What a tab needs to let its pop-ups keep their opener.
++#[derive(Clone)]
++pub struct Popups {
++    pub parked: ParkedPopups,
++    pub shared_texture: bool,
++    pub host_clipboard: bool,
++    pub background_color: u32,
++}
++
++impl Popups {
++    /// Sets up the browser that Chromium makes for the pop-up of tab `tab_id`.
++    pub fn prepare(
++        &self,
++        tab_id: u64,
++        url: String,
++        out_tx: &Output,
++        window: &mut WindowInfo,
++        client: &mut Option<Client>,
++        settings: &mut BrowserSettings,
++        extra: Option<&mut Option<DictionaryValue>>,
++    ) {
++        *window = WindowInfo::default().set_as_windowless(Default::default());
++        window.shared_texture_enabled = i32::from(self.shared_texture);
++        *settings = crate::clipboard_gate::browser_settings(tab_id, self.background_color, false);
++        if let Some(extra) = extra {
++            *extra = crate::tab_client::browser_extra_info(false, self.host_clipboard);
++        }
++        let slot = Slot(Arc::new(Mutex::new(State::Waiting(Vec::new()))));
++        *client = Some(PopupClient::new(
++            slot.clone(),
++            WaitingLifeSpan::new(tab_id, url, self.shared_texture, slot, self.parked.clone(), out_tx.clone()),
++        ));
++    }
++}
++
++wrap_life_span_handler! {
++    struct WaitingLifeSpan {
++        opener: u64,
++        url: String,
++        shared_texture: bool,
++        slot: Slot,
++        parked: ParkedPopups,
++        out_tx: Output,
++    }
++
++    impl LifeSpanHandler {
++        fn on_after_created(&self, browser: Option<&mut Browser>) {
++            let Some(browser) = browser else { return };
++            self.parked.0.lock().unwrap().push(Parked {
++                url: self.url.clone(),
++                shared_texture: self.shared_texture,
++                since: Instant::now(),
++                slot: self.slot.clone(),
++                browser: browser.clone(),
++            });
++            let _ = self.out_tx.send(EngineMsg::PopupOpen {
++                tab_id: self.opener,
++                url: self.url.clone(),
++                background: false,
++            });
++        }
++
++        fn on_before_popup(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            _popup_id: ::std::os::raw::c_int,
++            _target_url: Option<&CefString>,
++            _target_frame_name: Option<&CefString>,
++            _target_disposition: WindowOpenDisposition,
++            _user_gesture: ::std::os::raw::c_int,
++            _popup_features: Option<&PopupFeatures>,
++            _window_info: Option<&mut WindowInfo>,
++            _client: Option<&mut Option<Client>>,
++            _settings: Option<&mut BrowserSettings>,
++            _extra_info: Option<&mut Option<DictionaryValue>>,
++            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
++        ) -> ::std::os::raw::c_int {
++            1
++        }
++
++        fn on_before_close(&self, browser: Option<&mut Browser>) {
++            let Some(id) = browser.map(|b| b.identifier()) else { return };
++            self.slot.close();
++            self.parked.0.lock().unwrap().retain(|p| p.browser.identifier() != id);
++        }
++    }
++}
++
++wrap_render_handler! {
++    struct WaitingRender;
++
++    impl RenderHandler {
++        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
++            if let Some(rect) = rect {
++                (rect.x, rect.y, rect.width, rect.height) = (0, 0, FIRST_SIZE.0, FIRST_SIZE.1);
++            }
++        }
++    }
++}
++
++fn refused(url: &str, is_main: bool) -> bool {
++    browser_policy::frame_guard(url, is_main, &[]).is_some()
++        || crate::extensions::manifest::is_extension_scheme(url)
++}
++
++wrap_request_handler! {
++    struct WaitingRequests {
++        slot: Slot,
++    }
++
++    impl RequestHandler {
++        fn on_before_browse(
++            &self,
++            _browser: Option<&mut Browser>,
++            frame: Option<&mut Frame>,
++            request: Option<&mut Request>,
++            _user_gesture: ::std::os::raw::c_int,
++            _is_redirect: ::std::os::raw::c_int,
++        ) -> ::std::os::raw::c_int {
++            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
++            i32::from(refused(&url, frame.is_none_or(|f| f.is_main() == 1)))
++        }
++
++        fn on_open_urlfrom_tab(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            _target_url: Option<&CefString>,
++            _target_disposition: WindowOpenDisposition,
++            _user_gesture: ::std::os::raw::c_int,
++        ) -> ::std::os::raw::c_int {
++            1
++        }
++
++        fn resource_request_handler(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            _request: Option<&mut Request>,
++            _is_navigation: ::std::os::raw::c_int,
++            _is_download: ::std::os::raw::c_int,
++            _request_initiator: Option<&CefString>,
++            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
++        ) -> Option<ResourceRequestHandler> {
++            Some(HeldRequest::new(self.slot.clone()))
++        }
++    }
++}
++
++// The requests that start before the tab is there. A redirect of a navigation also passes
++// `on_before_browse` of the tab.
++wrap_resource_request_handler! {
++    struct HeldRequest {
++        slot: Slot,
++    }
++
++    impl ResourceRequestHandler {
++        fn on_before_resource_load(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            request: Option<&mut Request>,
++            callback: Option<&mut Callback>,
++        ) -> ReturnValue {
++            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
++            if !browser_policy::subresource_allowed(&url, &[]) {
++                return ReturnValue::CANCEL;
++            }
++            self.slot.hold(callback)
++        }
++
++        fn on_resource_redirect(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            _request: Option<&mut Request>,
++            _response: Option<&mut Response>,
++            new_url: Option<&mut CefString>,
++        ) {
++            let Some(new_url) = new_url else { return };
++            let target = new_url.to_string();
++            if crate::extensions::manifest::is_pdf_extension_url(&target)
++                || !browser_policy::subresource_allowed(&target, &[])
++            {
++                *new_url = CefString::from("");
++            }
++        }
++
++        fn on_protocol_execution(
++            &self,
++            _browser: Option<&mut Browser>,
++            _frame: Option<&mut Frame>,
++            _request: Option<&mut Request>,
++            allow_os_execution: Option<&mut ::std::os::raw::c_int>,
++        ) {
++            if let Some(allow) = allow_os_execution {
++                *allow = 0;
++            }
++        }
++    }
++}
++
++// CEF asks a client for its frame handler once, so this one stays and passes on to the tab's.
++wrap_frame_handler! {
++    struct PopupFrames {
++        slot: Slot,
++    }
++
++    impl FrameHandler {
++        fn on_frame_attached(
++            &self,
++            browser: Option<&mut Browser>,
++            frame: Option<&mut Frame>,
++            reattached: ::std::os::raw::c_int,
++        ) {
++            if let Some(handler) = self.slot.client().and_then(|c| c.frame_handler()) {
++                handler.on_frame_attached(browser, frame, reattached);
++            }
++        }
++
++        fn on_main_frame_changed(
++            &self,
++            browser: Option<&mut Browser>,
++            old_frame: Option<&mut Frame>,
++            new_frame: Option<&mut Frame>,
++        ) {
++            if let Some(handler) = self.slot.client().and_then(|c| c.frame_handler()) {
++                handler.on_main_frame_changed(browser, old_frame, new_frame);
++            }
++        }
++
++        fn on_frame_destroyed(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>) {
++            if let Some(handler) = self.slot.client().and_then(|c| c.frame_handler()) {
++                handler.on_frame_destroyed(browser, frame);
++            }
++        }
++    }
++}
++
++wrap_client! {
++    struct PopupClient {
++        slot: Slot,
++        waiting: LifeSpanHandler,
++    }
++
++    impl Client {
++        fn render_handler(&self) -> Option<RenderHandler> {
++            self.slot.client().map_or_else(|| Some(WaitingRender::new()), |c| c.render_handler())
++        }
++        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
++            self.slot.client().map_or_else(|| Some(self.waiting.clone()), |c| c.life_span_handler())
++        }
++        fn request_handler(&self) -> Option<RequestHandler> {
++            self.slot.client().map_or_else(|| Some(WaitingRequests::new(self.slot.clone())), |c| c.request_handler())
++        }
++        fn command_handler(&self) -> Option<CommandHandler> {
++            Some(crate::tab_client::TabCommandHandler::new())
++        }
++        fn frame_handler(&self) -> Option<FrameHandler> {
++            Some(PopupFrames::new(self.slot.clone()))
++        }
++        fn display_handler(&self) -> Option<DisplayHandler> {
++            self.slot.client()?.display_handler()
++        }
++        fn audio_handler(&self) -> Option<AudioHandler> {
++            self.slot.client()?.audio_handler()
++        }
++        fn load_handler(&self) -> Option<LoadHandler> {
++            self.slot.client()?.load_handler()
++        }
++        fn download_handler(&self) -> Option<DownloadHandler> {
++            self.slot.client()?.download_handler()
++        }
++        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
++            self.slot.client()?.jsdialog_handler()
++        }
++        fn permission_handler(&self) -> Option<PermissionHandler> {
++            self.slot.client()?.permission_handler()
++        }
++        fn dialog_handler(&self) -> Option<DialogHandler> {
++            self.slot.client()?.dialog_handler()
++        }
++        fn find_handler(&self) -> Option<FindHandler> {
++            self.slot.client()?.find_handler()
++        }
++        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
++            self.slot.client()?.context_menu_handler()
++        }
++        fn on_process_message_received(
++            &self,
++            browser: Option<&mut Browser>,
++            frame: Option<&mut Frame>,
++            source_process: ProcessId,
++            message: Option<&mut ProcessMessage>,
++        ) -> ::std::os::raw::c_int {
++            self.slot.client().map_or(0, |c| c.on_process_message_received(browser, frame, source_process, message))
++        }
++    }
++}
