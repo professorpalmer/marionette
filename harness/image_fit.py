@@ -159,8 +159,8 @@ def fit_image_bytes(data: bytes, media_type: str) -> Optional[tuple[bytes, str]]
 def image_too_large_text(size_bytes: int, label: str = "") -> str:
     where = f" {label}" if label else ""
     return (
-        f"[image{where} ({size_bytes / 1_048_576:.1f} MB) not attached: an image can have at most "
-        f"{MAX_INLINE_IMAGE_BYTES // 1_048_576} MB and {MAX_IMAGE_EDGE} pixels a side, and no resize tool "
+        f"[image{where} ({size_bytes:,} bytes) not attached: an image can have at most "
+        f"{MAX_INLINE_IMAGE_BYTES:,} bytes and {MAX_IMAGE_EDGE:,} pixels a side, and no resize tool "
         "is available. Crop or downscale it, then view it again.]"
     )
 
