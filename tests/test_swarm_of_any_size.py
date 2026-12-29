@@ -49,6 +49,35 @@ def test_each_task_has_its_own_worker_and_brief(monkeypatch, tmp_path, web):
 
 
 
+def test_a_task_can_name_where_its_worker_starts_on_the_web(monkeypatch, tmp_path):
+    tasks = ["[Forum] what failed?", "[1] who was first?", "[papers]"]
+    for web in (True, False):
+        _capture_agentic_swarm(monkeypatch, tmp_path, DriverIntent(
+            action="run_swarm", goal="Who made it?", tasks=tasks, web=web))
+        specs = _CapturingWorkerSpec._last_captured
+        assert [s.payload.get("web_start") for s in specs] == (["forum", None, "papers"] if web else [None] * 3)
+        assert ("[Forum]" in specs[0].instruction) is not web and "what failed?" in specs[0].instruction
+        assert "[1] who was first?" in specs[1].instruction
+
+
+def test_a_web_swarm_shows_what_only_one_worker_found(tmp_path):
+    for sub in ("home", "proj", "tmp"):
+        (tmp_path / sub).mkdir()
+    server = fake_openai_model.serve(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    backend = Backend(tmp_path, server.server_address[1], window="200000")
+    try:
+        backend.post("/api/sessions/create", {})
+        backend.chat("TOOL run_swarm " + json.dumps(
+            {"goal": "CNRY who made it", "web": True, "tasks": ["[archive] old names", "critics", "users"]}))
+    finally:
+        backend.stop()
+        server.shutdown()
+    starts = {text.split("Where to start on the web: ")[1][:40] for text in server.seen if "Where to start on the web: " in text}
+    assert len(starts) == 3 and any("old books" in line for line in starts)
+    assert any("One source, not confirmed" in text for text in server.seen)
+
+
 def test_each_role_of_a_swarm_reaches_its_model(tmp_path):
     from pmharness.intent import ROLE_LENSES
 

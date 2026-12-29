@@ -1579,6 +1579,11 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         'Synthesize the available PM evidence. Artifact discovery is complete '
         'above; do not gather the result set with additional tools or rerun the swarm.'
     )
+    if _web:
+        _follow += (
+            ' Put the findings that only one worker made, or that have one source, in a group of their own: '
+            '"One source, not confirmed". Do not drop them because they are rare.'
+        )
     session._append_action_result(
         act, aid,
         f"(swarm {aid} '{act.goal}' returned {_ui_num} artifacts {_pilot_via}:"
