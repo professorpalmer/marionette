@@ -392,15 +392,19 @@ fn file<S: ShellHost>(r: &Review, index: usize, f: &File, accepted: &dyn Fn(&str
                 .nowrap()
                 .truncate()
                 .max_w(PATH_MAX_W)
-                .shrink(),
+                .shrink()
+                .help(f.path.clone()),
         )
-        .child(
+        .child(if ids.is_empty() {
+            // A rename or a binary change: the server has no decision for it.
+            text("Applies with the other changes").key("file-note").font(ui(9.0, 500.0)).color(colors().faint)
+        } else {
             row()
                 .key("file-actions")
                 .gap(tokens::rem(0.375))
                 .child(file_button::<S>("accept-all", "Accept All", &r.id, &ids, true))
-                .child(file_button::<S>("reject-all", "Reject All", &r.id, &ids, false)),
-        );
+                .child(file_button::<S>("reject-all", "Reject All", &r.id, &ids, false))
+        });
     col()
         .key(format!("file-{index}"))
         .w_full()
@@ -468,10 +472,13 @@ fn hunk<S: ShellHost>(review: &str, h: &Hunk, accepted: bool, locked: bool) -> E
                 .child(hunk_button::<S>("accept", "Accept Hunk", &CHECK, review, &h.decision, true, accepted, locked))
                 .child(hunk_button::<S>("reject", "Reject Hunk", &X, review, &h.decision, false, !accepted, locked)),
         );
-    let longest = h.lines.iter().max_by_key(|l| l.chars().count()).map(String::as_str).unwrap_or("");
+    // Plain characters all have one width. A tab or a wide character does not, so layout measures
+    // each line that has one.
+    let (plain, other): (Vec<&String>, Vec<&String>) = h.lines.iter().partition(|l| l.trim_end().bytes().all(|b| matches!(b, b' '..=b'~')));
+    let spacers = plain.into_iter().max_by_key(|l| l.len()).into_iter().chain(other).enumerate().map(|(i, l)| spacer(i, l)).collect();
     let lines: Vec<Box<dyn Fn(&rune::Live<f32>) -> El>> =
         h.lines.iter().enumerate().map(|(i, l)| -> Box<dyn Fn(&rune::Live<f32>) -> El> { let l = l.clone(); Box::new(move |w| line(i, &l, w)) }).collect();
-    let body = pre::diff_box(&format!("pre-{review}-{}", h.decision), pad, PRE_MAX_H, Color::BLACK.alpha(0.3), spacer(longest), lines);
+    let body = pre::diff_box(&format!("pre-{review}-{}", h.decision), pad, PRE_MAX_H, Color::BLACK.alpha(0.3), spacers, lines);
     col()
         .key(format!("hunk-{}", h.decision))
         .w_full()
@@ -508,11 +515,11 @@ fn line(i: usize, l: &str, w: &rune::Live<f32>) -> El {
     e
 }
 
-/// A hidden copy of the widest line: it gives the box its scroll width (the line text, its
-/// left padding and its bar).
-fn spacer(longest: &str) -> El {
+/// A hidden copy of a line that can be the widest: it gives the box its scroll width (the line
+/// text, its left padding and its bar).
+fn spacer(i: usize, l: &str) -> El {
     let pad = tokens::rem(0.25);
-    el().key("spacer").pl(pad + LINE_BAR).child(pre::line_text(longest).font(line_style()))
+    el().key(format!("spacer-{i}")).pl(pad + LINE_BAR).child(pre::line_text(l).font(line_style()))
 }
 
 /// The accept (check) or reject (x) button of a hunk. The chosen one is lit: accent at 20

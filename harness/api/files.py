@@ -269,6 +269,9 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
+    # "New File" sets create: it never writes over a file.
+    if body.get("create") and os.path.lexists(target_path):
+        return 409, {"error": "Path already exists", "path": rel_posix}
     try:
         active_sid = svc.sessions.active or ""
         try:

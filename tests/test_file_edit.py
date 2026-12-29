@@ -265,6 +265,15 @@ def test_file_mutate_endpoints_path_containment(monkeypatch):
             except urllib.error.HTTPError as e:
                 assert e.code == 409
 
+            # "New File" refuses an existing name and keeps the file
+            for name in ("keep.txt", "newdir"):
+                try:
+                    _post(base, "/api/file/write", {"path": name, "content": "", "create": True}, token)
+                    assert False, "create should conflict on existing"
+                except urllib.error.HTTPError as e:
+                    assert e.code == 409
+            assert os.path.getsize(os.path.join(temp_dir, "keep.txt")) > 0
+
             # rename via new_name
             res = json.load(
                 _post(

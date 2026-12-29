@@ -379,6 +379,7 @@ fn body_input<S: ShellHost>(s: &S) -> El {
         .placeholder("Numbered steps (markdown)", c.faint)
         .caret(c.txt, c.accent.alpha(0.3))
         .on_edit(|s: &mut S| s.field_mut(SKILL_BODY))
+        .on_input_key(|s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(SKILL_BODY), ev))
         .w_full()
         .h(3.0 * line + 2.0 * rem(0.25) + 2.0)
         .px(rem(0.5))

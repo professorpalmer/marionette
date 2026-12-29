@@ -642,7 +642,7 @@ fn lists<S: ShellHost>(s: &S, m: &Model) -> El {
 fn group<S: ShellHost>(m: &Model, staged: bool, busy: bool, focus: Option<&str>) -> El {
     let files = if staged { &m.staged } else { &m.unstaged };
     let (name, all, empty) = if staged { ("Staged", "Unstage all", "No staged changes") } else { ("Changes", "Stage all", "No unstaged changes") };
-    let mut head = row()
+    let head = row()
         .key("head")
         .w_full()
         .center_y()
@@ -811,6 +811,7 @@ fn commit_box<S: ShellHost>(s: &S, m: &Model) -> El {
         .caret(c.txt, c.accent.alpha(0.3))
         .no_focus_ring()
         .on_edit(|s: &mut S| s.field_mut(MESSAGE))
+        .on_input_key(|s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(MESSAGE), ev))
         .on_focus_change(|s: &mut S, on: bool, _tx: &mut rune::Tx| {
             if on {
                 blur_row(s);
@@ -1009,33 +1010,35 @@ fn hunks<S: ShellHost>(parsed: &Parsed, full: bool, sel: &Sel, path: &str, lossy
     let c = colors();
     let shown = if full { parsed.hunks.clone() } else { data::cap(&parsed.hunks, data::LINE_CAP) };
     let mut out = col().key("git-hunks").w_full().gap(rem(1.0));
-    if !parsed.header.is_empty() {
-        out = out.child(
-            col()
-                .key("git-diff-header")
-                .w_full()
-                .padding(rem(0.375))
-                .radius(radius())
-                .fill(c.panel2.alpha(0.3))
-                .border(1.0, c.edge.alpha(0.1))
-                .border_layout()
-                .children(parsed.header.iter().enumerate().map(|(i, l)| {
-                    text(if l.is_empty() { " ".to_owned() } else { l.clone() }).key(format!("h-{i}")).font(mono(10.0, 400.0)).color(c.muted).nowrap().truncate().w_full()
-                })),
-        );
-    }
     for (i, h) in shown.iter().enumerate() {
-        out = out.child(hunk::<S>(i, h, &parsed.header, sel.staged, path, lossy));
+        // The header of a file section goes before its first hunk.
+        if !h.file.is_empty() && (i == 0 || shown[i - 1].file != h.file) {
+            out = out.child(
+                col()
+                    .key(format!("git-diff-header-{i}"))
+                    .w_full()
+                    .padding(rem(0.375))
+                    .radius(radius())
+                    .fill(c.panel2.alpha(0.3))
+                    .border(1.0, c.edge.alpha(0.1))
+                    .border_layout()
+                    .children(h.file.iter().enumerate().map(|(i, l)| {
+                        text(if l.is_empty() { " ".to_owned() } else { l.clone() }).key(format!("h-{i}")).font(mono(10.0, 400.0)).color(c.muted).nowrap().truncate().w_full()
+                    })),
+            );
+        }
+        // The line cap cuts what shows, not what the button applies.
+        out = out.child(hunk::<S>(i, h, data::patch(&parsed.hunks[i], sel.staged), sel.staged, path, lossy));
     }
     out
 }
 
-fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path: &str, lossy: bool) -> El {
+/// One hunk, with the button that applies `patch`.
+fn hunk<S: ShellHost>(i: usize, h: &Hunk, patch: Option<String>, staged: bool, path: &str, lossy: bool) -> El {
     let c = colors();
-    let patch = data::patch(header, h);
     let diff = path.to_owned();
     let label = if staged { "Unstage hunk" } else { "Stage hunk" };
-    let button = el()
+    let button = |patch: String| el()
         .key("apply")
         .role("button")
         .label(label)
@@ -1058,7 +1061,7 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
             s.act(Action::Local(HUNK_SENT.into(), json!({"diff": diff})));
             s.act(Action::Post { path: APPLY_HUNK.into(), body: json!({"repo": repo(s), "patch": patch, "reverse": staged}) });
         });
-    let mut head = row()
+    let head = row()
         .key("head")
         .w_full()
         .center_y()
@@ -1069,10 +1072,8 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
         .fill(c.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.edge.alpha(0.2))
         .border_layout()
-        .child(text(h.header.trim_end_matches('\r').to_owned()).key("header").font(mono(10.0, 600.0)).color(c.accent).nowrap().shrink().min_w(0.0).clip_x());
-    if !lossy {
-        head = head.child(el().key("reveal").shrink_by(0.0).group_opacity(0.0, 1.0).hover_motion(fade(), fade()).child(button));
-    }
+        .child(text(h.header.trim_end_matches('\r').to_owned()).key("header").font(mono(10.0, 600.0)).color(c.accent).nowrap().shrink().min_w(0.0).clip_x())
+        .child(el().key("reveal").shrink_by(0.0).group_opacity(0.0, 1.0).hover_motion(fade(), fade()).children(patch.filter(|_| !lossy).map(button)));
     col()
         .key(format!("hunk-{i}"))
         .w_full()
@@ -1087,15 +1088,16 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
 }
 
 /// One diff line (React `renderDiffLine`): green with a bar for `+`, red with a bar for `-`,
-/// accent for `@@`, muted for the file header lines, muted at 80 percent else.
+/// accent for `@@`, muted for the file header lines, muted at 80 percent else. The `---` and `+++`
+/// lines of a header do not come here, so such a line is a change.
 fn line(i: usize, l: &str) -> El {
     let c = colors();
     // The CR of a CRLF file stays in the patch only.
     let l = l.trim_end_matches('\r');
     let pad = rem(0.25);
-    let add = l.starts_with('+') && !l.starts_with("+++");
-    let del = l.starts_with('-') && !l.starts_with("---");
-    let meta = ["diff", "index", "---", "+++"].iter().any(|p| l.starts_with(p));
+    let add = l.starts_with('+');
+    let del = l.starts_with('-');
+    let meta = ["diff", "index"].iter().any(|p| l.starts_with(p));
     let (ink, weight) = if add {
         (c.good, 400.0)
     } else if del {

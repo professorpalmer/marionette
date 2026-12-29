@@ -389,6 +389,8 @@ fn control<S: ShellHost>(s: &S, key: &'static str, label: &'static str, placehol
     if opts.rows <= 1 {
         let pending = opts.disabled;
         e = e.single_line().on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx, pending, save));
+    } else if !opts.disabled {
+        e = e.on_input_key(move |s: &mut S, ev, _tx| marionette_ui::enter_line(s.field_mut(key), ev));
     }
     if opts.disabled {
         // The classes set the color, fill and border, so Chromium draws a disabled field as an

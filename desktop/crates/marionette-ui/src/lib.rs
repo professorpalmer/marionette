@@ -17,3 +17,13 @@ pub mod tokens;
 
 pub use board::{Board, BoardOp};
 pub use shell::{Action, AppFacts, SessionInfo, Shell, ShellHost, age};
+
+/// The `on_input_key` of a multi-line field: plain Enter adds a line, as in a `<textarea>`. Rune
+/// does that on Shift+Enter only. True when the key is used.
+pub fn enter_line(edit: &mut rune::TextEdit, ev: &rune::KeyEvent) -> bool {
+    let enter = ev.key == rune::Key::Enter && ev.mods == rune::Mods::default() && !edit.is_composing();
+    if enter {
+        edit.insert("\n");
+    }
+    enter
+}

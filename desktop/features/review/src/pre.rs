@@ -6,7 +6,7 @@
 //! only while a viewport scrolls, so this module draws the React bars from the scroll offset.
 //!
 //! A line is a block as wide as the box less its padding, so its tint stops at the right
-//! padding. Its text runs past that, and a spacer of the longest line gives the scroll width.
+//! padding. Its text runs past that, and hidden spacers give the scroll width.
 
 use marionette_ui::tokens::colors;
 use rune::{Color, El, Live, ScrollPos, col, el, row, text};
@@ -64,8 +64,8 @@ fn thumb(offset: f32, max: f32, port: f32) -> Option<(f32, f32)> {
 }
 
 /// The diff box `key`: `lines` (each built by `line` at the width it gets) inside `pad` of
-/// padding, at most `max_h` tall. `longest` is the widest line, for the scroll width.
-pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, longest: El, lines: Vec<Box<dyn Fn(&Live<f32>) -> El>>) -> El {
+/// padding, at most `max_h` tall. The widest of the hidden `spacers` gives the scroll width.
+pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, spacers: Vec<El>, lines: Vec<Box<dyn Fn(&Live<f32>) -> El>>) -> El {
     let b = bars(key);
     let watch = b.clone();
     let content = col()
@@ -76,7 +76,7 @@ pub fn diff_box(key: &str, pad: f32, max_h: f32, fill: Color, longest: El, lines
         .pt(pad)
         .pb(pad)
         .children(lines.iter().map(|l| l(&b.line_w)))
-        .child(longest.h(0.0).opacity(0.0).a11y_hidden());
+        .children(spacers.into_iter().map(|e| e.h(0.0).opacity(0.0).a11y_hidden()));
     let view = col()
         .key("view")
         .w(0.0)
@@ -118,7 +118,9 @@ pub fn line_block(w: &Live<f32>) -> El {
     el().live_width(w).shrink_by(0.0)
 }
 
-/// The text of a line, as wide as it is.
+/// The text of a line, as wide as it is, without its line end (Rune draws an empty line for it).
 pub fn line_text(s: &str) -> El {
+    let s = s.strip_suffix('\n').unwrap_or(s);
+    let s = s.strip_suffix('\r').unwrap_or(s);
     text(if s.is_empty() { " ".to_owned() } else { s.to_owned() }).nowrap().shrink_by(0.0)
 }

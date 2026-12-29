@@ -619,9 +619,10 @@ pub fn sync<S: ShellHost>(s: &mut S, tx: &mut Tx) -> bool {
         changed = true;
     }
 
-    // The watchdog.
+    // The watchdog. An apply that still runs can wait for a long download, and it always replies.
     if let Some(at) = local(s, COMMITTED).and_then(Value::as_f64)
         && now - at > WATCHDOG_SECONDS
+        && !s.shell().is_posting(&apply_path)
     {
         set(s, APPLY_WAIT, json!(false));
         recover(s, STALL_TEXT);
@@ -661,7 +662,9 @@ fn ask_wakes<S: ShellHost>(s: &S, tx: &mut Tx) {
         wake(tx, left);
     }
     // The watchdog fires when more than 90 s passed, so wake a little after it.
-    if let Some(at) = local(s, COMMITTED).and_then(Value::as_f64) {
+    if let Some(at) = local(s, COMMITTED).and_then(Value::as_f64)
+        && !s.shell().is_posting(&bridge("updates.apply"))
+    {
         wake(tx, at + WATCHDOG_SECONDS - now + 0.05);
     }
 }
@@ -1178,6 +1181,15 @@ mod tests {
         s.shell.now = 30.0 + WATCHDOG_SECONDS - 10.0 + 0.05;
         sync(&mut s, &mut Tx::default());
         assert!(local(&s, COMMITTED).is_none_or(Value::is_null));
+        // An apply whose post still runs (a slow download) does not end, and asks for no wake.
+        s.shell.local.insert(COMMITTED.into(), json!(20.0));
+        s.shell.posting.insert(bridge("updates.apply"));
+        s.shell.now = 200.0;
+        let mut tx = Tx::default();
+        sync(&mut s, &mut tx);
+        assert_eq!(local(&s, COMMITTED), Some(&json!(20.0)));
+        assert!(tx.wakes.iter().all(|w| w.as_secs_f64() > 1.0), "{:?}", tx.wakes);
+        s.shell.posting.clear();
         // An overdue re-check that an apply blocks asks for no wake.
         s.shell.local.insert(COMMITTED.into(), json!(1900.0));
         s.shell.now = 1900.0;

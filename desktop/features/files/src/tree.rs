@@ -12,11 +12,12 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-/// `buildTree(paths)`. A backslash also splits a path (Windows backends). A part that is a
-/// file in one path and a folder in a later path stays as it came first, as in React.
-pub fn build(paths: &[&str]) -> Vec<Node> {
+/// `buildTree(paths)`, and `folders` for the ones that hold no file. A backslash also splits a
+/// path (Windows backends). A part that is a file in one path and a folder in a later path stays
+/// as it came first, as in React.
+pub fn build(files: &[&str], folders: &[&str]) -> Vec<Node> {
     let mut root: Vec<Node> = Vec::new();
-    for path in paths {
+    for (path, folder) in files.iter().map(|p| (p, false)).chain(folders.iter().map(|p| (p, true))) {
         let parts: Vec<&str> = path.split(['/', '\\']).collect();
         let mut level = &mut root;
         let mut current = String::new();
@@ -29,7 +30,7 @@ pub fn build(paths: &[&str]) -> Vec<Node> {
             let at = match level.iter().position(|n| n.path == current) {
                 Some(at) => at,
                 None => {
-                    level.push(Node { name: (*part).to_owned(), path: current.clone(), is_dir: !last, children: Vec::new() });
+                    level.push(Node { name: (*part).to_owned(), path: current.clone(), is_dir: folder || !last, children: Vec::new() });
                     level.len() - 1
                 }
             };
@@ -143,9 +144,9 @@ mod tests {
 
     #[test]
     fn folders_first_then_locale_order() {
-        let t = build(&["b.md", "AGENTS.md", ".gitignore", "a/x.rs", "Cargo.toml", "architecture.md", "CLAUDE.md", "clippy.toml"]);
+        let t = build(&["b.md", "AGENTS.md", ".gitignore", "a/x.rs", "Cargo.toml", "architecture.md", "CLAUDE.md", "clippy.toml"], &["a", "empty"]);
         let names: Vec<&str> = t.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, ["a", ".gitignore", "AGENTS.md", "architecture.md", "b.md", "Cargo.toml", "CLAUDE.md", "clippy.toml"]);
+        assert_eq!(names, ["a", "empty", ".gitignore", "AGENTS.md", "architecture.md", "b.md", "Cargo.toml", "CLAUDE.md", "clippy.toml"]);
         assert_eq!(t[0].children[0].path, "a/x.rs");
     }
 

@@ -64,7 +64,7 @@ fn submit<S: ShellHost>(s: &mut S) {
             let rel = join_rel(dir, &name);
             op.insert("kind".into(), json!("new-file"));
             op.insert("rel".into(), json!(rel));
-            post_op(s, WRITE, json!({ "path": rel, "content": "" }), op);
+            post_op(s, WRITE, json!({ "path": rel, "content": "", "create": true }), op);
         }
         "new-folder" => {
             let rel = join_rel(dir, &name);

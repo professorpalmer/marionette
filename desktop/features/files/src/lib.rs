@@ -133,12 +133,13 @@ fn fade() -> Anim {
 pub fn view<S: ShellHost>(s: &S) -> El {
     let shell = s.shell();
     let listing = shell.get(FILES).filter(|_| !held(shell));
-    let files: Option<Vec<&str>> = listing.and_then(|v| v.get("files")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect());
-    let nodes = files.as_deref().map(tree::build).unwrap_or_default();
+    let paths = |key: &str| -> Option<Vec<&str>> { listing?.get(key)?.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()) };
+    let files = paths("files");
+    let nodes = files.as_deref().map(|f| tree::build(f, &paths("folders").unwrap_or_default())).unwrap_or_default();
     // `setError(err.message)`: a failed config read fails the load too. A reply without
     // `files` is "Failed to get workspace files". A transient failure shows the retry text.
     let notice = load_error(shell)
-        .map(|e| match retry_state(shell, transient(e), !nodes_empty(listing)) {
+        .map(|e| match retry_state(shell, transient(e), !nodes.is_empty()) {
             Retry::Waiting { painted: true } => None,
             Retry::Waiting { painted: false } => Some(STARTING.to_owned()),
             Retry::Exhausted => Some(UNAVAILABLE.to_owned()),
@@ -196,11 +197,6 @@ pub fn view<S: ShellHost>(s: &S) -> El {
 /// The error of the load: the config read first, then the listing (React awaits both in turn).
 fn load_error(shell: &Shell) -> Option<&str> {
     shell.get_error(CONFIG).or_else(|| shell.get_error(FILES))
-}
-
-/// Does the last listing hold no file (React `rootNodesRef.current.length === 0`)?
-fn nodes_empty(listing: Option<&Value>) -> bool {
-    listing.and_then(|v| v.get("files")).and_then(Value::as_array).is_none_or(|a| a.is_empty())
 }
 
 /// React `isTransientHarnessConnError`: the code names or the message, in the Node and in the

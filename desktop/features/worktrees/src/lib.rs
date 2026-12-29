@@ -194,9 +194,8 @@ fn repo_of<S: ShellHost>(s: &S) -> String {
 }
 
 /// A running or finished operation (React `wtStatus` and `pending`). The panel posts to `post`,
-/// then fetches the list once more under a path of its own (`path`). The worker thread runs the
-/// two in order, so when the reply under `path` is in, `shell.posted(post)` is the reply of this
-/// post. `prev` is the limit before a limit save (React `previous`).
+/// then fetches the list once more under a path of its own (`path`). It ends when both
+/// replies are in: the fetch does not wait for a slow post. `prev` is the limit before a limit save (React `previous`).
 struct Op {
     n: u64,
     kind: String,
@@ -232,6 +231,9 @@ fn op<S: ShellHost>(s: &S) -> Option<Op> {
 
 impl Op {
     fn finished<S: ShellHost>(&self, s: &S) -> bool {
+        if s.shell().is_posting(&self.post) {
+            return false;
+        }
         s.shell().get.contains_key(&self.path) || s.shell().get_error(&self.path).is_some()
     }
 
@@ -720,8 +722,9 @@ fn actions<S: ShellHost>(s: &S) -> El {
         .child(limit)
 }
 
-/// The `w-12` number field. React posts each change that parses as a number. It shows the
-/// typed text until a load brings another `max` (see [`max_shown`]).
+/// The `w-12` number field. Enter or a blur saves the typed number: each save removes worktrees,
+/// so half a number must not go out. It shows the typed text until a load brings another `max`
+/// (see [`max_shown`]).
 fn max_field<S: ShellHost>(s: &S) -> El {
     let c = colors();
     let edit = s.field(&scoped(s, MAX)).filter(|_| typed_max(s)).cloned().unwrap_or_else(|| TextEdit::new(max_now(s)));
@@ -745,16 +748,7 @@ fn max_field<S: ShellHost>(s: &S) -> El {
             }
             edit_target(s, MAX, &shown)
         })
-        .on_input_change(|s: &mut S, _tx: &mut Tx| {
-            if disabled(s) {
-                return;
-            }
-            let text = field_text(s, MAX, "").trim().to_owned();
-            if let Ok(v) = text.parse::<i64>() {
-                let repo = repo_of(s);
-                mutate(s, "max", "/api/worktrees/max", json!({"max": v, "repo": repo}), "Saving limit...", "Limit saved");
-            }
-        });
+        .on_submit(|s: &mut S, _tx: &mut Tx| commit_max(s));
     let field = framed(s, MAX, input.w(w).pl(px).pr(px + SPIN).py(rem(0.125) + 1.0).radius(rem(0.25)).align(rune::Align::Center));
     let mut wrap = row().key("worktrees-max").child(field);
     if local(s, FOCUS).and_then(Value::as_str) == Some(MAX) {
@@ -789,6 +783,20 @@ fn spin<S: ShellHost>() -> El {
 
 static SPIN_UP: Icon = Icon { name: "worktrees-spin-up", view: 8.0, body: r#"<path fill="currentColor" d="M0.5 6H7.5L4 2Z"/>"# };
 static SPIN_DOWN: Icon = Icon { name: "worktrees-spin-down", view: 8.0, body: r#"<path fill="currentColor" d="M0.5 2H7.5L4 6Z"/>"# };
+
+/// Saves the typed limit. A text that is no new number goes back to the loaded limit.
+fn commit_max<S: ShellHost>(s: &mut S) {
+    if disabled(s) || !typed_max(s) {
+        return;
+    }
+    match field_text(s, MAX, "").trim().parse::<i64>() {
+        Ok(v) if v.to_string() != max_now(s) => {
+            let repo = repo_of(s);
+            mutate(s, "max", "/api/worktrees/max", json!({"max": v, "repo": repo}), "Saving limit...", "Limit saved");
+        }
+        _ => set_local(s, MAX_SEEN, Value::Null),
+    }
+}
 
 /// A spin press: the field shows the new value, and React `onChange` posts it.
 fn step_max<S: ShellHost>(s: &mut S, step: i64) {
@@ -839,6 +847,9 @@ fn framed<S: ShellHost>(s: &S, field: &'static str, input: El) -> El {
                 set_local(s, FOCUS, json!(field));
             } else if now {
                 set_local(s, FOCUS, Value::Null);
+                if field == MAX {
+                    commit_max(s);
+                }
             }
         })
 }
@@ -942,6 +953,49 @@ fn add<S: ShellHost>(s: &mut S) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Host {
+        shell: marionette_ui::Shell,
+        fields: std::collections::HashMap<String, TextEdit>,
+    }
+
+    impl ShellHost for Host {
+        fn shell(&self) -> &marionette_ui::Shell {
+            &self.shell
+        }
+        fn act(&mut self, action: Action) {
+            match action {
+                Action::Local(k, v) => {
+                    self.shell.local.insert(k, v);
+                }
+                Action::Post { path, .. } => {
+                    self.shell.posting.insert(path);
+                }
+                _ => {}
+            }
+        }
+        fn field(&self, key: &str) -> Option<&TextEdit> {
+            self.fields.get(key)
+        }
+        fn field_mut(&mut self, key: &str) -> &mut TextEdit {
+            self.fields.entry(key.to_owned()).or_default()
+        }
+    }
+
+    /// The list can come back before the reply of a slow post: the operation still runs.
+    #[test]
+    fn an_operation_ends_with_the_reply_of_its_post() {
+        let mut h = Host::default();
+        h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": 25, "worktrees": []}));
+        mutate(&mut h, "add", "/api/worktrees/add", json!({}), "Adding worktree...", "Added");
+        let path = op(&h).unwrap().path;
+        h.shell.get.insert(path, json!({}));
+        assert!(disabled(&h));
+        assert!(matches!(op(&h).unwrap().end(&h), End::Running));
+        h.shell.posting.clear();
+        assert!(matches!(op(&h).unwrap().end(&h), End::Done(_)));
+    }
 
     #[test]
     fn encodes_like_encode_uri_component() {
