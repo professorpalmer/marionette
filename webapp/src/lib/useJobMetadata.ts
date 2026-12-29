@@ -866,7 +866,7 @@ export class JobMetadataStore {
         if (Date.now() - (cached.refreshedAt ?? 0) >= DETAIL_REFRESH_MS) out.push(selection);
         return;
       }
-      const hydrated = Math.max(cached.observation.tasks.page.revision, cached.observation.artifacts.page.revision);
+      const hydrated = Math.min(cached.observation.tasks.page.revision, cached.observation.artifacts.page.revision);
       if (listedRevision > hydrated || (live && cached.observation.lifecycle !== null
         && pmActiveStatuses.some(status => status === cached.observation?.lifecycle)
         && Date.now() - (cached.refreshedAt ?? 0) >= DETAIL_REFRESH_MS)) out.push(selection);

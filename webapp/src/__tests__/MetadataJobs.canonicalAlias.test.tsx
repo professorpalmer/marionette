@@ -543,3 +543,24 @@ it('a shut tracker reads the newest swarms once, also when there are more than t
   expect(detail.mock.calls.map(([, s]) => s.job_ref.job_id)).toEqual(
     Array.from({ length: 8 }, (_, i) => `job_${String(23 - i).padStart(12, '0')}`));
 });
+
+it('reads a job again when only one of its two lists is as new as the listed row', async () => {
+  const c = context();
+  const detail = vi.fn(async (_c: MetadataContext, s: MetadataSelection) => {
+    const reply = fourTaskDetail(s, c, { lifecycle: 'complete' });
+    return { ...reply, tasks: { ...reply.tasks, page: { ...reply.tasks.page, revision: 7 } }, artifacts: { ...reply.artifacts, page: { ...reply.artifacts.page, revision: 5 } } };
+  });
+  const store = new JobMetadataStore({ detail, close: () => {} } as unknown as JobMetadataClient);
+  stores.push(store);
+  const state = store.getSnapshot();
+  Reflect.set(store, 'state', {
+    ...state,
+    view: { kind: 'view', refresh: 'idle', context: c, target: c, view: { ...view(c.view_generation), sources: [{ source: 'harness', state_id: canonical.job_ref.state_id, cross_project: false, available: true }] } },
+    local: { ...state.local, observations: [{ freshness: 'observed', observedAt: 1, row: localSummary({ lifecycle: 'complete', canonical }) }] },
+  });
+  await store.hydrateListedDetails();
+  expect(await store.hydrateListedDetails()).toBe('skipped');
+  Reflect.set(store, 'state', { ...store.getSnapshot(), observations: [{ freshness: 'observed', observedAt: 1, row: { selection: detail.mock.calls[0][1], revision: 6, lifecycle: 'complete' } }] });
+  await store.hydrateListedDetails();
+  expect(detail).toHaveBeenCalledTimes(2);
+});
