@@ -1006,10 +1006,9 @@ fn editor<S: ShellHost>(s: &S, e: &Value, id: &str, name: &str, off: bool) -> El
     let endpoint = id.to_owned();
     let k = ctx_key.clone();
     let set = button(&format!("local-external-{id}-set"), "Set", ButtonKind::Primary, off, move |s: &mut S, _tx: &mut Tx| {
-        let raw = s.field(&k).map_or(String::new(), |e| e.text.trim().to_owned());
-        match leading_int(&raw).filter(|n| *n > 0) {
+        match s.field(&k).and_then(|e| context_count(&e.text)) {
             Some(n) => run(s, json!({"type": "set_context", "endpoint_id": endpoint, "context_length": n})),
-            None => set_error(s, "Enter a positive context token count"),
+            None => set_error(s, CONTEXT_ERROR),
         }
     });
     let ctx_row = row()
@@ -1033,15 +1032,11 @@ fn editor<S: ShellHost>(s: &S, e: &Value, id: &str, name: &str, off: bool) -> El
     out
 }
 
-/// JS `Number.parseInt(text, 10)`: the leading integer.
-fn leading_int(text: &str) -> Option<i64> {
-    let t = text.trim_start();
-    let (sign, rest) = match t.strip_prefix('-') {
-        Some(r) => (-1, r),
-        None => (1, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse::<i64>().ok().map(|n| sign * n)
+const CONTEXT_ERROR: &str = "Enter a positive context token count";
+
+/// The count of a context field: the whole text is a positive integer.
+fn context_count(text: &str) -> Option<i64> {
+    text.trim().parse::<i64>().ok().filter(|n| *n > 0)
 }
 
 /// The Add a server group.
@@ -1076,7 +1071,9 @@ fn add_server<S: ShellHost>(s: &S, off: bool) -> El {
             "model": attach,
             "name": field_text(s, F_NAME, ""),
         });
-        if let Some(n) = leading_int(field_text(s, F_CONTEXT, "").trim()).filter(|n| *n > 0) {
+        let context = field_text(s, F_CONTEXT, "");
+        if !context.trim().is_empty() {
+            let Some(n) = context_count(&context) else { return set_error(s, CONTEXT_ERROR) };
             cmd["context_length"] = json!(n);
         }
         run(s, cmd);
@@ -1355,8 +1352,8 @@ pub(crate) mod tests {
         assert_eq!(parse_idle("30"), Some(30));
         assert_eq!(parse_idle("1441"), None);
         assert_eq!(parse_idle("-1"), None);
-        assert_eq!(leading_int(" 4096abc"), Some(4096));
-        assert_eq!(leading_int("x"), None);
+        assert_eq!(context_count(" 4096 "), Some(4096));
+        assert!(["128k", "262,144", "1e5", "0", "-1", ""].iter().all(|t| context_count(t).is_none()));
         assert_eq!(error_message("/api/local-models: HTTP 409: busy now"), "busy now");
     }
 

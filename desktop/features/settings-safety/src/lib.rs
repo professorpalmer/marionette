@@ -328,15 +328,12 @@ fn limit_row<S: ShellHost>(s: &S, set: &Value, limit: &'static Limit, saving: bo
 fn switch_row<S: ShellHost>(s: &S, key: &'static str, label: &'static str, help: &'static str, on: bool, saving: bool) -> El {
     let shell = s.shell();
     let state = saved_state(shell, key).unwrap_or(if on { "On" } else { "Off" });
-    let mut r = Row::new(&format!("safety-{key}"), label)
-        .description(help)
-        .state(state)
-        .control(settings::switch::<S>(&format!("safety-{key}-switch"), on, label, saving, move |s: &mut S, next: bool| {
-            let now = s.shell().now;
-            s.act(Action::Local(RESULT.into(), json!({ "key": key, "at": now })));
-            s.act(Action::ForgetPost(SETTINGS.into()));
-            config_post(s, SETTINGS, json!({ key: next }));
-        }));
+    let mut switch = settings::switch::<S>(&format!("safety-{key}-switch"), on, label, saving, |_, _| {});
+    if !saving {
+        // `save` needs the `Tx`, which the handler of `settings::switch` does not get.
+        switch = switch.on_press(move |s: &mut S, tx: &mut Tx| save(s, tx, key, json!(!on), None));
+    }
+    let mut r = Row::new(&format!("safety-{key}"), label).description(help).state(state).control(switch);
     if let Some(e) = error_line(shell, key) {
         r = r.child(e);
     }
@@ -650,6 +647,30 @@ mod tests {
         assert!(list.iter().all(|e| e["path"] == SETTINGS && e["need"]["ok"] == true));
         assert_eq!((list[0]["sent"].clone(), list[1]["sent"].clone()), (json!(true), json!(false)));
         assert_eq!(list[1]["body"], json!({ "maxSteps": "50" }));
+    }
+
+    /// A press on a switch row saves the other value, one time.
+    #[test]
+    fn a_switch_press_saves_once() {
+        let view = |s: &H, _cx: &mut rune::Cx<H>| switch_row(s, "blockDangerous", "Block", "Help", false, false);
+        let mut rt = rune::Runtime::new(H::default(), view, (600.0, 200.0), rune::Env::new(true, 1.0));
+        rt.frame(0.05);
+        rt.click("safety-blockDangerous-switch");
+        let list = rt.state.shell.local(CONFIG_POSTS).and_then(Value::as_array).cloned().unwrap_or_default();
+        assert_eq!(list.len(), 1);
+        assert_eq!(rt.state.shell.local[RESULT]["key"], "blockDangerous");
+    }
+
+    /// A failed read keeps the devices that the page has.
+    #[test]
+    fn a_failed_device_read_keeps_the_list() {
+        let mut h = H::default();
+        let endpoint = json!({ "ok": true, "protocol_version": 1, "endpoint_id": "e", "boot_id": "b", "capabilities": ["endpoint_fence_v1"], "device_auth": "bounded_read_v1" });
+        let device = json!({ "device_id": "d", "label": "Phone", "created_at": 1, "revoked_at": null, "grants_revision": 1, "grants": [] });
+        h.shell.store_get(devices::ENDPOINT.into(), Ok(endpoint));
+        h.shell.store_get(devices::DEVICES.into(), Ok(json!({ "ok": true, "devices": [device] })));
+        h.shell.store_get(devices::DEVICES.into(), Err("/api/devices: HTTP 503: busy".into()));
+        assert_eq!(devices::State::read(&h.shell).devices.len(), 1);
     }
 
     /// A failed save of another page does not show at the limit that this page saved last.

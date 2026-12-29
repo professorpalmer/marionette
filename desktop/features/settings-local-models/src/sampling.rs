@@ -65,13 +65,17 @@ fn field_key<S: ShellHost>(s: &S, id: &str, model: &str, f: &str) -> String {
 /// The editor, or nothing when the server has no model.
 pub(crate) fn editor<S: ShellHost>(s: &S, e: &Value, id: &str, name: &str, off: bool) -> Option<El> {
     let c = colors();
-    let models: Vec<String> = e.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+    let mut models: Vec<String> = e.get("models").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
     let model_key = draft_key(s, &format!("local_models.sampling_model.{id}"));
     let first = e.get("selected_model").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned).or_else(|| models.first().cloned()).unwrap_or_default();
-    let model = s.shell().local(&model_key).and_then(Value::as_str).map(str::to_owned).unwrap_or(first);
-    if model.is_empty() {
+    if first.is_empty() {
         return None;
     }
+    // A model id that the user typed at Save can be absent from the list of the server.
+    if !models.contains(&first) {
+        models.insert(0, first.clone());
+    }
+    let model = s.shell().local(&model_key).and_then(Value::as_str).filter(|m| models.iter().any(|x| x == m)).map(str::to_owned).unwrap_or(first);
     let saved = e.get("sampling").and_then(|v| v.get(&model));
     let defaults: Vec<String> = FIELDS.iter().map(|f| saved.and_then(|v| v.get(f.key)).and_then(Value::as_f64).map(js).unwrap_or_default()).collect();
 

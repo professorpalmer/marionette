@@ -385,6 +385,8 @@ fn search<S: ShellHost>(s: &S) -> El {
             .role("button")
             .label("Clear search")
             .cursor(rune::Cursor::Default)
+            // A press that takes the focus from the field removes this button before the click.
+            .preserve_focus_on_press(true)
             .on_press(|s: &mut S, _tx: &mut Tx| s.field_mut(SEARCH).clear())
             .child(icon(&icons::SEARCH_CANCEL, 7.5).key("settings-search-clear-icon").color(marionette_ui::tokens::hex("#ffffff")))
             .pin(None, Some((field_h - 7.5) / 2.0), Some(12.0), None)

@@ -420,42 +420,35 @@ fn wiki_group<S: ShellHost>(s: &S) -> El {
 const ARCHIVE_NOTICE: &str = "advanced.archive_notice";
 const ARCHIVE_POST: &str = "advanced.archive_post";
 const INGEST: &str = "/api/archive/ingest";
-const PRUNE: &str = "/api/archive/prune";
 
 fn plural(n: i64, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
 /// The notice of a move (React `moveNow`).
-pub fn move_notice(ingest: &Value, prune: &Value) -> String {
-    let n = |v: &Value, k: &str| v[k].as_i64().unwrap_or(0);
+pub fn move_notice(report: &Value) -> String {
+    let n = |k: &str| report[k].as_i64().unwrap_or(0);
     let mut parts = Vec::new();
-    if n(ingest, "ingested") > 0 {
-        parts.push(format!("Saved {} to the vault.", plural(n(ingest, "ingested"), "chat")));
+    if n("ingested") > 0 {
+        parts.push(format!("Saved {} to the vault.", plural(n("ingested"), "chat")));
     }
-    if n(prune, "pruned") > 0 {
-        parts.push(format!("Replaced {} with a stub.", plural(n(prune, "pruned"), "transcript")));
+    if n("pruned") > 0 {
+        parts.push(format!("Replaced {} with a stub.", plural(n("pruned"), "transcript")));
     }
-    if n(ingest, "errors") > 0 {
-        parts.push(format!("{} failed.", n(ingest, "errors")));
+    if n("errors") > 0 {
+        parts.push(format!("{} failed.", n("errors")));
     }
     if parts.is_empty() { "All archived chats are already in the vault.".into() } else { parts.join(" ") }
 }
 
-fn archive_settles<S: ShellHost>(s: &S) -> Vec<El> {
-    let mut out = Vec::new();
-    out.extend(settle(s, ARCHIVE_POST, INGEST, |s: &mut S, _p, r| match r {
-        Ok(ingest) => post(s, ARCHIVE_POST, PRUNE, json!({}), json!({"ingest": ingest})),
-        Err(e) => set(s, ARCHIVE_NOTICE, json!(or(&backend_error(&e), "The move failed."))),
-    }));
-    out.extend(settle(s, ARCHIVE_POST, PRUNE, |s: &mut S, p, r| match r {
-        Ok(prune) => {
-            set(s, ARCHIVE_NOTICE, json!(move_notice(&p["ingest"], &prune)));
+fn archive_settles<S: ShellHost>(s: &S) -> Option<El> {
+    settle(s, ARCHIVE_POST, INGEST, |s: &mut S, _p, r| match r {
+        Ok(report) => {
+            set(s, ARCHIVE_NOTICE, json!(move_notice(&report)));
             s.act(Action::Refresh(ARCHIVE.into()));
         }
         Err(e) => set(s, ARCHIVE_NOTICE, json!(or(&backend_error(&e), "The move failed."))),
-    }));
-    out
+    })
 }
 
 fn archive_group<S: ShellHost>(s: &S) -> El {
@@ -466,7 +459,7 @@ fn archive_group<S: ShellHost>(s: &S) -> El {
         .description("Archive moves a chat into the vault at once. Marionette tries again at each start. Use Move now if a move failed.")
         .control(ui::button("advanced-archive-move", if busy { "Moving..." } else { "Move now" }, ButtonKind::Primary, busy, |s: &mut S, _tx: &mut Tx| {
             clear(s, ARCHIVE_NOTICE);
-            post(s, ARCHIVE_POST, INGEST, json!({}), json!({}));
+            post(s, ARCHIVE_POST, INGEST, json!({"prune": true}), json!({}));
         }));
     if let Some(n) = chats {
         r = r.state(&plural(n, "chat"));
@@ -624,10 +617,9 @@ mod tests {
     fn hook_text_and_move_notice() {
         assert_eq!(hook_command_text(&json!(["echo", "hi"])), "echo hi");
         assert_eq!(hook_command_text(&json!("ls -la")), "ls -la");
-        let i = json!({"ingested": 2, "errors": 1});
-        let p = json!({"pruned": 1});
-        assert_eq!(move_notice(&i, &p), "Saved 2 chats to the vault. Replaced 1 transcript with a stub. 1 failed.");
-        assert_eq!(move_notice(&json!({}), &json!({})), "All archived chats are already in the vault.");
+        let report = json!({"ingested": 2, "pruned": 1, "errors": 1});
+        assert_eq!(move_notice(&report), "Saved 2 chats to the vault. Replaced 1 transcript with a stub. 1 failed.");
+        assert_eq!(move_notice(&json!({})), "All archived chats are already in the vault.");
     }
 
     /// A host that applies `Local`, holds the fields, and records each post and fetch.

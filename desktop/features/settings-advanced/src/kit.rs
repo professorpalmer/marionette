@@ -206,12 +206,7 @@ pub fn field<S: ShellHost>(s: &S, f: Field, on_submit: Option<fn(&mut S)>) -> El
     let c = colors();
     let focus_key = format!("{}.focus", f.key);
     let focused = flag(s, &focus_key);
-    let mut edit = s.field(f.key).cloned().unwrap_or_default();
-    let shown_text = edit.text.clone();
-    if f.secret {
-        // `type="password"`: Chromium draws one disc for each character.
-        edit = rune::TextEdit::new(&"\u{2022}".repeat(shown_text.chars().count()));
-    }
+    let edit = s.field(f.key).cloned().unwrap_or_default();
     let style: TextStyle = if f.mono { mono(f.size, 400.0) } else { font(f.size, 400.0) };
     let line = f.line.unwrap_or_else(|| pane_line(f.size));
     let key = f.key;
@@ -231,10 +226,11 @@ pub fn field<S: ShellHost>(s: &S, f: Field, on_submit: Option<fn(&mut S)>) -> El
         .border(1.0, if focused { c.accent } else { c.edge })
         .focus_border(c.accent)
         .border_layout()
-        .no_focus_ring();
-    // A secret field edits the real text. The mask has one disc for each character, so the
-    // caret positions of the mask and the real text agree.
-    input = input.on_edit(move |s: &mut S| s.field_mut(key));
+        .no_focus_ring()
+        .on_edit(move |s: &mut S| s.field_mut(key));
+    if f.secret {
+        input = input.secure();
+    }
     if let Some(go) = on_submit {
         input = input.on_submit(move |s: &mut S, _tx: &mut Tx| go(s));
     }

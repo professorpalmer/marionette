@@ -87,6 +87,9 @@ pub fn settles<S: ShellHost>(s: &S) -> Vec<El> {
             done(s);
             let verb = p["verb"].as_str().unwrap_or("").to_owned();
             match r {
+                Ok(v) if v["pending_admit"] == true => {
+                    set(s, MSG, json!(format!("Approval {} of {} saved. Approve again from a different chat.", v["support"], v["needed"])));
+                }
                 Ok(v) if v["ok"].as_bool() == Some(true) => {}
                 Ok(_) => set(s, MSG, json!(format!("{verb} failed -- item not found (try Distill again)"))),
                 Err(_) => set(s, MSG, json!(format!("{verb} failed"))),

@@ -23,7 +23,8 @@
 //!   (React `await`s them before `changed()`).
 //! - `undo`: `[key, field, value]`, or absent. When the post fails, `shell.local[key][field]` gets
 //!   `value` (the `catch` of a switch that changes at once). The entry holds it, so a later post to
-//!   the same path cannot hide the failure.
+//!   the same path cannot hide the failure. When a later entry with the same key and field waits,
+//!   that entry takes the value and nothing changes yet.
 
 use marionette_ui::{Action, Shell, ShellHost};
 use serde_json::{Value, json};
@@ -85,7 +86,7 @@ pub fn sync<S: ShellHost>(s: &mut S) -> bool {
     // The paths with an entry that stays: a later entry of the same path waits behind it.
     let mut held: HashSet<String> = HashSet::new();
     let mut posts = Vec::new();
-    let mut undone = Vec::new();
+    let mut undone: Vec<Value> = Vec::new();
     let mut changed = false;
     let mut tell = false;
     for mut e in list {
@@ -112,6 +113,11 @@ pub fn sync<S: ShellHost>(s: &mut S) -> bool {
         held.insert(path);
         keep.push(e);
     }
+    // A later post of the same field that still waits takes over the value to put back.
+    undone.retain(|u| {
+        let later = keep.iter_mut().find(|e| u.is_array() && e["undo"][0] == u[0] && e["undo"][1] == u[1]);
+        later.map(|e| e["undo"] = u.clone()).is_none()
+    });
     if changed {
         s.act(Action::Local(POSTS.into(), Value::Array(keep)));
     }
@@ -235,6 +241,25 @@ pub(crate) mod tests {
         reply(&mut h, path, Ok(json!({ "ok": true })));
         sync(&mut h);
         assert_eq!(h.shell.local["on"], json!({ "a": false, "b": true }));
+    }
+
+    /// Off, then on again, and both fail: the switch shows the value before the first press.
+    #[test]
+    fn two_failed_posts_of_one_switch_give_the_first_value() {
+        let mut h = H::default();
+        let path = "/api/models/toggle";
+        h.shell.local.insert("on".into(), json!({ "a": true }));
+        push(&mut h, path, json!({ "on": false }), ok(), &[]);
+        push(&mut h, path, json!({ "on": true }), ok(), &[]);
+        let mut list = h.shell.local[POSTS].clone();
+        list[0]["undo"] = json!(["on", "a", true]);
+        list[1]["undo"] = json!(["on", "a", false]);
+        h.shell.local.insert(POSTS.into(), list);
+        for _ in 0..2 {
+            reply(&mut h, path, Err("/api/models/toggle: HTTP 500: no".into()));
+            sync(&mut h);
+        }
+        assert_eq!(h.shell.local["on"], json!({ "a": true }));
     }
 
     /// `need` reads fields of the reply. A null `need` only orders the posts.

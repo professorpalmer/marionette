@@ -1000,7 +1000,6 @@ fn handle(s: &mut Host, ev: Ev) {
                     }
                     st.frames.clear();
                 }
-                st.frames.push(frame);
             }
         }
         Ev::StreamClosed(key, generation, err) => {

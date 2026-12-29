@@ -171,6 +171,11 @@ pub fn spawn(backend: Backend, cmds: Receiver<Cmd>, evs: Sender<Ev>, wake: Waker
                         let writes = lanes.barrier_where(|lane| lanes::writes(lane, &path));
                         run(&[lanes::SESSION], Box::new(move |backend, send| {
                             writes.wait(ORDER_WAIT);
+                            // The backend refuses the device list without the current endpoint
+                            // headers, and the client learns them from this read.
+                            if path == "/api/devices" {
+                                let _ = backend.get("/api/endpoint");
+                            }
                             let res = backend.get(&path);
                             send(Ev::Got(path, res));
                         }));

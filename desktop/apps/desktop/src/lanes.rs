@@ -112,13 +112,16 @@ impl Barrier {
 /// list or the workspace. A read that starts after one of them must see its effect.
 pub const SESSION: &str = "session";
 
-/// The lane of a post: posts to one path keep their order, and so do the git commands (one index)
-/// and the parts of a dictation.
+/// The lane of a post: posts to one path keep their order, and so do the git commands (one index),
+/// the calls of the encryption key (a status read after a change) and the parts of a dictation.
 pub fn of_post(path: &str) -> String {
     let full = path;
     let path = path.split('?').next().unwrap_or(path);
     if path.starts_with(marionette_client::GIT_BRIDGE) {
         return "git".into();
+    }
+    if path.strip_prefix(marionette_client::DESKTOP_BRIDGE).is_some_and(|call| call.starts_with("seal.")) {
+        return "seal".into();
     }
     if path.starts_with("/api/sessions") || path.starts_with("/api/workspace") {
         return SESSION.into();
@@ -205,6 +208,7 @@ mod tests {
     fn the_lane_of_a_post() {
         assert_eq!(of_post("/api/session/compact?x=1"), "/api/session/compact");
         assert_eq!(of_post(&format!("{}commit", marionette_client::GIT_BRIDGE)), of_post(&format!("{}stage", marionette_client::GIT_BRIDGE)));
+        assert_eq!(of_post("/bridge/desktop/seal.enable"), of_post("/bridge/desktop/seal.status"));
         assert_eq!(of_post("/api/sessions/delete"), SESSION);
         assert_eq!(of_post("/api/workspace/open"), SESSION);
         assert!(writes("/api/worktrees/remove", "/api/worktrees?repo=a") && writes("/api/privacy", "/api/privacy"));

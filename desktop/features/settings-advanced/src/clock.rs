@@ -1,5 +1,4 @@
 //! Local wall time for the schedule run history, as `toLocaleString()` gives it in the en-US locale.
-//! A copy of `mn-composer` `clock.rs`: a feature crate does not depend on another one.
 
 use rune::time::LocalTime;
 
@@ -9,7 +8,7 @@ pub fn locale_string(ts: f64) -> String {
     if !ts.is_finite() || ts.abs() > 8.64e12 {
         return "Invalid Date".into();
     }
-    let t = LocalTime::at((ts * 1000.0) as i64);
+    let t = LocalTime::at((ts * 1000.0).floor() as i64);
     let h12 = if t.hour % 12 == 0 { 12 } else { t.hour % 12 };
     let ampm = if t.hour < 12 { "AM" } else { "PM" };
     format!("{}/{}/{}, {h12}:{:02}:{:02} {ampm}", t.month, t.day, t.year, t.minute, t.second)

@@ -429,7 +429,7 @@ pub fn close<S: ShellHost>(s: &mut S) {
 
 /// `06:00 AM` for a time in seconds since the epoch, in the local zone.
 pub fn hour_minute(ts: f64) -> String {
-    twelve_hour(LocalTime::at((ts * 1000.0) as i64))
+    twelve_hour(LocalTime::at((ts * 1000.0).floor() as i64))
 }
 
 fn twelve_hour(t: LocalTime) -> String {

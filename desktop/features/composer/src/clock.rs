@@ -4,7 +4,7 @@ use rune::time::LocalTime;
 
 /// `new Date(ts * 1000).toLocaleString()` in en-US, for example `12/21/2026, 3:04:05 PM`.
 pub fn locale_string(ts: f64) -> String {
-    format(LocalTime::at((ts * 1000.0) as i64))
+    format(LocalTime::at((ts * 1000.0).floor() as i64))
 }
 
 fn format(t: LocalTime) -> String {

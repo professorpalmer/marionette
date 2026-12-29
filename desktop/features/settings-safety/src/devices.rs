@@ -199,10 +199,10 @@ impl Store {
 }
 
 /// The state that the view draws: the stored state with a finished post applied.
-struct State {
+pub(crate) struct State {
     store: Store,
     endpoint: Option<(String, String, bool)>,
-    devices: Vec<Value>,
+    pub(crate) devices: Vec<Value>,
     busy: bool,
     error: String,
     /// A revoke reply that came back and is not stored yet: the device id, and true when it
@@ -211,7 +211,7 @@ struct State {
 }
 
 impl State {
-    fn read(shell: &marionette_ui::Shell) -> Self {
+    pub(crate) fn read(shell: &marionette_ui::Shell) -> Self {
         let mut store = Store::load(shell);
         let op = store.op.clone().unwrap_or(Value::Null);
         let revoked = store.apply(shell).and_then(|path| {
@@ -233,7 +233,8 @@ impl State {
         }
         if let Some((_, _, true)) = &endpoint {
             match (shell.get(DEVICES), shell.get_error(DEVICES)) {
-                (_, Some(_)) => {
+                (last, Some(_)) => {
+                    devices = last.and_then(parse_devices).unwrap_or_default();
                     if error.is_empty() {
                         error = if store.refreshed { REFRESH_ERROR } else { LOAD_ERROR }.into();
                     }
@@ -386,15 +387,13 @@ fn revoke_done<S: ShellHost>(id: String, ok: bool) -> El {
     })
 }
 
-/// React `refresh`: a new list replaces the local changes of the list.
+/// React `refresh`. The local changes stay: a read that fails gives a list without them.
 fn refresh<S: ShellHost>(s: &mut S) {
     if State::read(s.shell()).busy {
         return;
     }
     update(s, |s, st| {
         st.error.clear();
-        st.added.clear();
-        st.revoked.clear();
         st.refreshed = true;
         s.act(Action::Refresh(DEVICES.into()));
     });
@@ -445,7 +444,7 @@ pub fn group<S: ShellHost>(s: &S) -> El {
             c.faint,
         ));
     }
-    if enabled && st.devices.is_empty() && !st.busy {
+    if enabled && st.devices.is_empty() && !st.busy && s.shell().get_error(DEVICES).is_none() {
         lines.push(small("safety-devices-none", "No devices enrolled.", c.faint));
     }
     let mut rows = vec![head.child(col().key("safety-devices-lines").w_full().children(lines)).build()];

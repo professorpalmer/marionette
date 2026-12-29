@@ -4,7 +4,7 @@
 //! (`harnessIPC.seal.status`) and the backend state (`GET /api/seal/status`). Each change
 //! (`enable`, `disable`, `setStrict`, `recover`) is a bridge call, then both reads again. Here each bridge
 //! call is a post to `/bridge/desktop/seal.<call>`, and the reply is in `shell.posted`. The
-//! status post goes after the change post, on the same worker thread, so it reads the result.
+//! status post goes after the change post, in the same lane of the app, so it reads the result.
 //! The app fetches [`STATUS`] again after each post that works.
 
 use marionette_ui::settings::{self, ButtonKind, Row};
@@ -270,7 +270,9 @@ pub fn group<S: ShellHost>(s: &S) -> El {
         .state(state);
     // A switch that is on with no key stops each new chat, so the user can always turn it off.
     if !no_store || enabled {
-        row_el = row_el.control(settings::switch::<S>(SWITCH_KEY, enabled, "Encrypt new sessions", busy || (locked && !enabled), |s: &mut S, on: bool| {
+        // A second "enable" drops the code box, and the next reply has no code.
+        let off = busy || (!enabled && (locked || recovery_code(shell).is_some()));
+        row_el = row_el.control(settings::switch::<S>(SWITCH_KEY, enabled, "Encrypt new sessions", off, |s: &mut S, on: bool| {
             run(s, if on { "enable" } else { "disable" }, json!([]));
         }).on_focus_change(focus_reveal::<S>(SWITCH_KEY)));
     }

@@ -115,6 +115,12 @@ def test_archive_http_peel(tmp_path):
     assert code == 200
     assert pruned["pruned"] == 1
     assert load_transcript(state, "sess1") == []
+    # With "prune", one call saves the chat and leaves the stub.
+    save_transcript(state, "sess2", [{"role": "user", "content": "hello"}])
+    sessions.append({"id": "sess2", "archived": True, "title": "Two"})
+    code, report = post_archive_ingest({"prune": True}, _svc())
+    assert (code, report["ingested"], report["pruned"]) == (200, 1, 1)
+    assert load_transcript(state, "sess2") == []
 
 
 def _set_mtime(path: Path, when: float) -> None:

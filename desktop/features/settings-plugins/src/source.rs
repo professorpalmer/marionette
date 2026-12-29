@@ -122,10 +122,12 @@ fn http(raw: &str) -> Result<Value, SourceError> {
         Some((a, b)) => (a, format!("?{b}")),
         None => (rest, String::new()),
     };
-    let (host, path) = match rest.find('/') {
+    let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], rest[i..].to_owned()),
         None => (rest, "/".to_owned()),
     };
+    // The user name and the token before the `@` keep their case.
+    let (user, host) = authority.split_at(authority.rfind('@').map_or(0, |i| i + 1));
     if host.is_empty() {
         return Err(err("invalid plugin source URL"));
     }
@@ -150,7 +152,7 @@ fn http(raw: &str) -> Result<Value, SourceError> {
             ("cloneUrl", Some(format!("https://github.com/{owner}/{repo}.git"))),
         ]));
     }
-    let origin = format!("{}://{}", scheme.to_lowercase(), host_l);
+    let origin = format!("{}://{user}{host_l}", scheme.to_lowercase());
     let kind = if path.to_lowercase().ends_with(".git") { "git" } else { "https" };
     let (owner, repo) = git_remote(&format!("{origin}{path}"));
     Ok(obj(vec![("kind", s(kind)), ("raw", s(raw)), ("cloneUrl", Some(format!("{origin}{path}{search}"))), ("ref", Some(hash)), ("owner", owner), ("repo", repo)]))
@@ -179,6 +181,8 @@ mod tests {
         assert_eq!(resolve("https://github.com/o/r/tree/main").unwrap()["ref"], "main");
         assert_eq!(resolve("git@github.com:o/r.git#v1").unwrap()["owner"], "o");
         assert_eq!(resolve("https://example.com/x/kit.git").unwrap()["kind"], "git");
+        assert_eq!(resolve("https://user:AbC123@Example.com/x/kit.git").unwrap()["cloneUrl"], "https://user:AbC123@example.com/x/kit.git");
+        assert_eq!(resolve("https://AbC123@github.com/o/r").unwrap()["cloneUrl"], "https://github.com/o/r.git");
         assert_eq!(resolve("not-a-source"), Err(err(SHAPE)));
         assert_eq!(resolve("./kit"), Err(err(SHAPE)));
         assert_eq!(resolve("file:///x"), Err(err("unsupported plugin source scheme")));

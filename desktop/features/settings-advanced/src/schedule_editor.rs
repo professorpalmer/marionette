@@ -382,9 +382,6 @@ fn control<S: ShellHost>(s: &S, key: &'static str, label: &'static str, placehol
             if !on && local(s, INVALID).is_some_and(|v| v["key"] == key) {
                 set(s, INVALID, Value::Null);
             }
-            if opts.number {
-                note_focus(s, key, on);
-            }
         });
     if opts.rows <= 1 {
         let pending = opts.disabled;
@@ -397,68 +394,18 @@ fn control<S: ShellHost>(s: &S, key: &'static str, label: &'static str, placehol
         // enabled one.
         e = e.disabled(true);
     }
-    if opts.rows <= 1 {
-        if opts.number {
-            // Chromium shows the spin buttons under the pointer and while the field has the focus.
-            let focused = s.shell().local(NUMBER_FOCUS).and_then(Value::as_str) == Some(key);
-            let spin = spinner(key).group_opacity(if focused { 1.0 } else { 0.0 }, 1.0);
-            return el().key(format!("{key}-number")).w_full().hover_group_pointer().child(e).child(spin);
-        }
-        return e;
-    }
-    // Chromium's resize grip of a `<textarea>` in the dark scheme, in the bottom right corner.
-    let grip = row()
-        .key(format!("{key}-grip"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .justify_end()
-        .items_end()
-        .pr(1.0)
-        .pb(1.0)
-        .child(
-            el().key(format!("{key}-grip-box"))
-                .size(12.0, 12.0)
-                .child(icon(&GRIP_EDGE, 12.0).key(format!("{key}-grip-edge")).color(tokens::hex("#0e0e0e")).absolute(0.0, 0.0))
-                .child(icon(&GRIP, 12.0).key(format!("{key}-grip-lines")).color(tokens::hex("#a7a7a7")).absolute(0.0, 0.0)),
-        );
-    el().key(format!("{key}-area")).w_full().child(e).child(grip)
+    e
 }
-
-/// The two lines of Chromium's textarea grip (measured on the React reference at 2x), and their
-/// dark edge on the upper left.
-static GRIP: Icon = Icon {
-    name: "advanced-textarea-grip",
-    view: 12.0,
-    body: r#"<path d="M4.25 10.75 9.75 5.25M8.25 10.75 9.75 9.25" fill="none" stroke="currentColor" stroke-width="1"/>"#,
-};
-static GRIP_EDGE: Icon = Icon {
-    name: "advanced-textarea-grip-edge",
-    view: 12.0,
-    body: r#"<path d="M3.25 10.75 9.25 4.75M7.25 10.75 9.25 8.75" fill="none" stroke="currentColor" stroke-width="0.6"/>"#,
-};
 
 #[derive(Clone, Copy, Default)]
 struct InputOpts {
     rows: u32,
     mono: bool,
     disabled: bool,
-    /// `type="number"`: Chromium shows the spin buttons while the field has the focus.
-    number: bool,
 }
 
 /// `shell.local` key: true from `open` until Name takes its autofocus.
 const AUTOFOCUS: &str = "advanced.schedule_autofocus";
-
-/// `shell.local` key: the number field that has the focus, for its spin buttons.
-const NUMBER_FOCUS: &str = "advanced.schedule_number_focus";
-
-fn note_focus<S: ShellHost>(s: &mut S, key: &str, on: bool) {
-    let now = s.shell().local(NUMBER_FOCUS).and_then(Value::as_str) == Some(key);
-    if on != now {
-        s.act(Action::Local(NUMBER_FOCUS.into(), if on { json!(key) } else { Value::Null }));
-    }
-}
 
 /// Chromium scrolls a control that the keyboard focuses with `ScrollAlignment::CenterIfNeeded`:
 /// no scroll when it is fully visible, the nearest edge when it is partly visible, and the
@@ -479,26 +426,6 @@ fn reveal_focus(tx: &mut Tx, on: bool, key: &str) {
         });
     });
 }
-
-/// Chromium's spin buttons of a focused `<input type="number">` in the dark scheme, at the right
-/// of the content box.
-fn spinner(key: &str) -> El {
-    row()
-        .key(format!("{key}-spin"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .justify_end()
-        .items_center()
-        .pr(rem(0.75))
-        .child(icon(&SPIN, 15.0).key(format!("{key}-spin-icon")).color(tokens::hex("#e8e8e8")))
-}
-
-static SPIN: Icon = Icon {
-    name: "advanced-number-spin",
-    view: 15.0,
-    body: r##"<rect x="1.5" y="0.5" width="12" height="14" rx="1.5" fill="#3b3b3b"/><path d="M5 6 7.5 3.5 10 6Z M5 9 7.5 11.5 10 9Z" fill="currentColor"/>"##,
-};
 
 /// `label.block.text-sm`: the label text, then the control on its own line.
 fn labeled(key: &str, label: &str, control: El) -> El {
@@ -664,7 +591,7 @@ pub fn view<S: ShellHost>(s: &S, pending: bool, button: Button<S>, save: fn(&mut
         }),
     ));
     fields.push(if interval {
-        labeled("sched-minutes", "Every (minutes)", input(s, MINUTES, "Every (minutes)", "", InputOpts { number: true, ..dis }, save))
+        labeled("sched-minutes", "Every (minutes)", input(s, MINUTES, "Every (minutes)", "", dis, save))
     } else {
         labeled("sched-cron", "Cron expression", input(s, CRON, "Cron expression", "", InputOpts { mono: true, ..dis }, save))
     });
@@ -770,9 +697,9 @@ fn limits<S: ShellHost>(s: &S, d: &Value, pending: bool, dis: InputOpts, save: f
                 .w_full()
                 .gap(rem(0.75))
                 .child(muted("sched-limits-help", "Zero uses the governor default. Runs use the saved driver and project. Intervals run the latest missed occurrence once."))
-                .child(labeled("sched-max-tokens", "Maximum tokens", input(s, MAX_TOKENS, "Maximum tokens", "", InputOpts { number: true, ..dis }, save)))
-                .child(labeled("sched-max-seconds", "Maximum seconds", input(s, MAX_SECONDS, "Maximum seconds", "", InputOpts { number: true, ..dis }, save)))
-                .child(labeled("sched-max-swarms", "Maximum swarms", input(s, MAX_SWARMS, "Maximum swarms", "", InputOpts { number: true, ..dis }, save)))
+                .child(labeled("sched-max-tokens", "Maximum tokens", input(s, MAX_TOKENS, "Maximum tokens", "", dis, save)))
+                .child(labeled("sched-max-seconds", "Maximum seconds", input(s, MAX_SECONDS, "Maximum seconds", "", dis, save)))
+                .child(labeled("sched-max-swarms", "Maximum swarms", input(s, MAX_SWARMS, "Maximum swarms", "", dis, save)))
                 .child(labeled("sched-adapter", "Swarm adapter", input(s, ADAPTER, "Swarm adapter", "", dis, save)))
                 .child(checkbox("sched-monitor", "Monitor with continuity", monitor, pending, |s: &mut S| {
                     let now = draft(s)["monitor_mode"].as_bool().unwrap_or(false);

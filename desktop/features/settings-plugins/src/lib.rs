@@ -33,14 +33,12 @@ const RESULT: &str = "plugins.result";
 /// React `busy`: the plugin id of the newest action, or `"install"`. The end of any action
 /// clears it.
 const BUSY: &str = "plugins.busy";
-/// The posts of each path with no result yet, oldest first (`queue_key`):
-/// `{"name", "body", "seq"}`. The first one is in flight, and the others wait: the client keeps
-/// one reply for each path.
-const QUEUE: &str = "plugins.queue";
-/// A count that makes the settle key of each post new.
+/// The posts with no result yet, oldest first: `{"path", "name"}`. A post goes out at once, and
+/// its entry stays when the page closes. The path has a number (`?n=1`), because the client keeps
+/// one reply for each path. The backend ignores the number.
+const POSTS: &str = "plugins.posts";
+/// The count for the number of each post.
 const SEQ: &str = "plugins.seq";
-/// The post paths.
-const POSTS: [&str; 3] = [ENABLE, DISABLE, INSTALL];
 /// The install form: `{"force": bool}` while it is open, else no value.
 const FORM: &str = "plugins.form";
 /// The source field of the install form.
@@ -101,37 +99,28 @@ fn source_text<S: ShellHost>(s: &S) -> String {
     s.field(SOURCE).map(|f| f.text.clone()).unwrap_or_default()
 }
 
-fn queue_key(path: &str) -> String {
-    format!("{QUEUE}:{path}")
+fn posts<S: ShellHost>(s: &S) -> Vec<Value> {
+    local(s, POSTS).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
-fn queue<S: ShellHost>(s: &S, path: &str) -> Vec<Value> {
-    local(s, &queue_key(path)).and_then(Value::as_array).cloned().unwrap_or_default()
-}
-
-/// Starts the post of an action, or puts it behind the posts of its path. `busy`: React
-/// `setBusy`. `action`: the fields that the result line needs.
-fn start<S: ShellHost>(s: &mut S, path: &str, busy: &str, body: Value, mut action: Value) {
+/// Posts an action. `busy`: React `setBusy`. `name`: the plugin name for the result line.
+fn start<S: ShellHost>(s: &mut S, path: &str, busy: &str, body: Value, name: &Value) {
     set(s, BUSY, json!(busy));
     set(s, RESULT, Value::Null);
     let seq = local(s, SEQ).and_then(Value::as_u64).unwrap_or(0) + 1;
     set(s, SEQ, json!(seq));
-    action["seq"] = json!(seq);
-    action["body"] = body.clone();
-    let mut posts = queue(s, path);
-    posts.push(action);
-    let first = posts.len() == 1;
-    set(s, &queue_key(path), json!(posts));
-    if first {
-        s.act(Action::Post { path: path.into(), body });
-    }
+    let path = format!("{path}?n={seq}");
+    let mut list = posts(s);
+    list.push(json!({"path": path, "name": name}));
+    set(s, POSTS, json!(list));
+    s.act(Action::Post { path, body });
 }
 
 fn toggle<S: ShellHost>(s: &mut S, p: &Value) {
     let id = p["id"].as_str().unwrap_or("").to_owned();
     let enabled = p["enabled"].as_bool().unwrap_or(false);
     let path = if enabled { DISABLE } else { ENABLE };
-    start(s, path, &id, json!({"id": id}), json!({"name": p["name"]}));
+    start(s, path, &id, json!({"id": id}), &p["name"]);
 }
 
 fn install<S: ShellHost>(s: &mut S) {
@@ -143,27 +132,20 @@ fn install<S: ShellHost>(s: &mut S) {
     };
     let mut body = payload;
     body["force"] = json!(form["force"].as_bool().unwrap_or(false));
-    start(s, INSTALL, "install", body, json!({}));
+    start(s, INSTALL, "install", body, &Value::Null);
 }
 
-/// Runs [`finish`] once the reply of the first post of `path` lands.
-fn settle<S: ShellHost>(s: &S, path: &'static str) -> Option<El> {
-    let seq = queue(s, path).first()?["seq"].as_u64().unwrap_or(0);
-    if s.shell().is_posting(path) {
-        return None;
-    }
+/// Runs [`finish`] once the reply of `post` lands.
+fn settle<S: ShellHost>(s: &S, post: Value) -> Option<El> {
+    let path = post["path"].as_str()?;
     let reply = s.shell().posted(path)?.clone();
-    Some(el().key(format!("plugins-settle-{seq}")).size(0.0, 0.0).on_mount(move |s: &mut S, _tx: &mut Tx| finish(s, path, &reply)))
+    Some(el().key(format!("plugins-settle-{path}")).size(0.0, 0.0).on_mount(move |s: &mut S, _tx: &mut Tx| finish(s, &post, &reply)))
 }
 
-/// Applies the reply of the first post of `path` (React awaits it, then sets the line), and
-/// starts the next one.
-fn finish<S: ShellHost>(s: &mut S, path: &str, reply: &Result<Value, String>) {
-    let mut posts = queue(s, path);
-    if posts.is_empty() {
-        return;
-    }
-    let action = posts.remove(0);
+/// Applies the reply of `post` (React awaits it, then sets the line).
+fn finish<S: ShellHost>(s: &mut S, post: &Value, reply: &Result<Value, String>) {
+    let full = post["path"].as_str().unwrap_or("");
+    let path = full.split('?').next().unwrap_or("");
     let ok_body = reply.as_ref().ok().filter(|v| v["ok"].as_bool() == Some(true));
     if path == INSTALL {
         match (reply, ok_body.and_then(|v| v.get("plugin")).filter(|p| p.is_object())) {
@@ -176,7 +158,7 @@ fn finish<S: ShellHost>(s: &mut S, path: &str, reply: &Result<Value, String>) {
             (Err(_), _) => result(s, false, "The install did not complete"),
         }
     } else {
-        let name = action["name"].as_str().unwrap_or("");
+        let name = post["name"].as_str().unwrap_or("");
         match (reply, ok_body) {
             (Ok(_), Some(_)) => result(s, true, &format!("Turned {} {name}.", if path == DISABLE { "off" } else { "on" })),
             (Ok(v), None) => result(s, false, v["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("The change did not save")),
@@ -184,12 +166,10 @@ fn finish<S: ShellHost>(s: &mut S, path: &str, reply: &Result<Value, String>) {
         }
     }
     set(s, BUSY, Value::Null);
-    s.act(Action::ForgetPost(path.into()));
-    let next = posts.first().map(|p| p["body"].clone());
-    set(s, &queue_key(path), json!(posts));
-    if let Some(body) = next {
-        s.act(Action::Post { path: path.into(), body });
-    }
+    s.act(Action::ForgetPost(full.into()));
+    let mut list = posts(s);
+    list.retain(|p| p["path"] != post["path"]);
+    set(s, POSTS, json!(list));
 }
 
 fn busy_id<S: ShellHost>(s: &S) -> Option<String> {
@@ -354,13 +334,13 @@ pub fn view<S: ShellHost>(s: &S) -> El {
     }
     children.push(ui::group("plugins-install-group", None, None, vec![install_row.build()]));
     let page = ui::page("settings-page-plugins", "Plugins", Some("An agent plugin adds skills and MCP servers. A new plugin stays off until you turn it on."), children).on_mount(|s: &mut S, _tx: &mut Tx| {
-        for k in [RESULT, BUSY, FORM].map(str::to_owned).into_iter().chain(POSTS.map(queue_key)) {
-            if local(s, &k).is_some() {
-                set(s, &k, Value::Null);
+        for k in [RESULT, FORM] {
+            if local(s, k).is_some() {
+                set(s, k, Value::Null);
             }
         }
     });
-    col().key("settings-page-plugins-wrap").w_full().child(page).children(POSTS.into_iter().filter_map(|p| settle(s, p)))
+    col().key("settings-page-plugins-wrap").w_full().child(page).children(posts(s).into_iter().filter_map(|p| settle(s, p)))
 }
 
 #[cfg(test)]
@@ -393,7 +373,8 @@ mod tests {
         }
     }
 
-    /// Actions in flight at one time each keep their own result, and two on one path go in order.
+    /// Actions in flight at one time go out at once, and each keeps its own result, also when the
+    /// page closes and opens before the replies.
     #[test]
     fn each_action_keeps_its_result() {
         let mut h = H::default();
@@ -401,17 +382,25 @@ mod tests {
         toggle(&mut h, &json!({"id": "a", "name": "Alpha", "enabled": false}));
         toggle(&mut h, &json!({"id": "b", "name": "Beta", "enabled": false}));
         toggle(&mut h, &json!({"id": "c", "name": "Gamma", "enabled": true}));
-        assert_eq!(h.sent, [(ENABLE.to_owned(), json!({"id": "a"})), (DISABLE.to_owned(), json!({"id": "c"}))]);
+        let sent: Vec<(&str, &Value)> = h.sent.iter().map(|(p, b)| (p.as_str(), &b["id"])).collect();
+        assert_eq!(sent, [("/api/plugins/enable?n=1", &json!("a")), ("/api/plugins/enable?n=2", &json!("b")), ("/api/plugins/disable?n=3", &json!("c"))]);
         assert_eq!(busy_id(&h).as_deref(), Some("c"));
-        finish(&mut h, ENABLE, &Ok(json!({"ok": true})));
-        assert_eq!((line(&h).as_str(), busy_id(&h)), ("Turned on Alpha.", None));
-        assert_eq!(h.sent.last(), Some(&(ENABLE.to_owned(), json!({"id": "b"}))));
-        finish(&mut h, DISABLE, &Ok(json!({"ok": true})));
-        assert_eq!(line(&h), "Turned off Gamma.");
-        finish(&mut h, ENABLE, &Ok(json!({"ok": false, "error": "no such plugin"})));
-        assert_eq!(line(&h), "no such plugin");
-        assert_eq!(h.sent.len(), 3);
-        assert!(POSTS.iter().all(|p| queue(&h, p).is_empty()));
+        let mut rt = rune::Runtime::new(h, |s: &H, _cx: &mut rune::Cx<H>| view(s), (600.0, 400.0), rune::Env::new(true, 1.0));
+        rt.frame(0.05);
+        assert_eq!(posts(&rt.state).len(), 3);
+        for (path, reply, want) in [
+            ("/api/plugins/enable?n=1", json!({"ok": true}), "Turned on Alpha."),
+            ("/api/plugins/disable?n=3", json!({"ok": true}), "Turned off Gamma."),
+            ("/api/plugins/enable?n=2", json!({"ok": false, "error": "no such plugin"}), "no such plugin"),
+        ] {
+            rt.state.shell.store_post(path.into(), Ok(reply));
+            rt.invalidate();
+            rt.frame(0.05);
+            rt.frame(0.05);
+            assert_eq!(line(&rt.state), want);
+        }
+        assert!(posts(&rt.state).is_empty());
+        assert_eq!(busy_id(&rt.state), None);
     }
 
     #[test]

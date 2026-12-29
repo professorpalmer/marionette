@@ -45,8 +45,14 @@ fn loading<S: ShellHost>(s: &S) -> bool {
 }
 
 pub fn reset<S: ShellHost>(s: &mut S) {
-    for k in [STATUS, ERROR, POST, PAUSING, HISTORY, LOADING, editor::EDITOR, editor::FOCUS] {
+    for k in [STATUS, ERROR, HISTORY, LOADING, editor::EDITOR, editor::FOCUS] {
         clear(s, k);
+    }
+    // A post in flight keeps its mark: a run can take minutes, and its reply still settles here.
+    for k in [POST, PAUSING] {
+        if !local(s, k).and_then(|p| p["path"].as_str()).is_some_and(|p| s.shell().is_posting(p)) {
+            clear(s, k);
+        }
     }
     editor::close_select(s);
 }
@@ -148,6 +154,10 @@ pub fn settles<S: ShellHost>(s: &S) -> Vec<El> {
                     }
                 }
                 Ok(_) => set(s, STATUS, json!(if p["op"] == "pause" { "Schedule paused" } else { "Schedule resumed" })),
+                // The client stops the wait after its time limit. The backend still runs the schedule.
+                Err(e) if p["op"] == "run" && e.contains("timeout: global") => {
+                    set(s, STATUS, json!("The run continues. Open History for the result."));
+                }
                 Err(e) => set(s, ERROR, json!(backend_error(&e))),
             }
             load(s);
@@ -451,6 +461,20 @@ fn js_number(v: f64) -> String {
 mod tests {
     use super::*;
     use crate::tests::H;
+
+    /// A run that is in flight stays tracked when the pane opens again.
+    #[test]
+    fn a_reset_keeps_a_run_in_flight() {
+        let mut h = H::default();
+        let path = "/api/schedules/run-now";
+        post(&mut h, POST, path, json!({"id": "s1"}), json!({"op": "run", "id": "s1"}));
+        h.shell.posting.insert(path.into());
+        reset(&mut h);
+        assert_eq!(manual_run(&h).as_deref(), Some("s1"));
+        h.shell.posting.clear();
+        reset(&mut h);
+        assert!(!busy(&h));
+    }
 
     /// A second open of History shows no run of the first read until its own reply.
     #[test]
