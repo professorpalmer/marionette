@@ -44,12 +44,13 @@ pub const IDLE_POLL_MS: u64 = POLL_MS;
 /// Local keys. Each value carries the scope key (repo and session) that it belongs to, so a
 /// project or session change shows a clean panel, as React `clearLocalState` does.
 const OPEN: &str = "history.open";
-const OP: &str = "history.op";
+/// The last snapshot and the last restore or undo. They can run at the same time. `at` is the wall
+/// time at which the success effects ran.
+const SNAPSHOT_OP: &str = "history.op.snapshot";
+const RESTORE_OP: &str = "history.op.restore";
 const SEQ: &str = "history.seq";
 const GEN: &str = "history.generation";
 const FOCUS: &str = "history.focus";
-/// The last operation whose success effects ran, and the wall time of its reply: `{"n", "at"}`.
-const APPLIED: &str = "history.applied";
 /// The number of the last workspace mutation that made the diffs stale.
 const MUTATION: &str = "history.mutation";
 /// The retry of a list read that failed while the backend starts:
@@ -249,7 +250,8 @@ struct Op {
     /// The restored checkpoint (empty for a snapshot).
     id: String,
     label: String,
-    seq: u64,
+    /// The wall time of the reply, after the success effects ran.
+    at: Option<f64>,
 }
 
 enum Outcome {
@@ -258,15 +260,20 @@ enum Outcome {
     Failed(String),
 }
 
-fn op<S: ShellHost>(s: &S) -> Option<Op> {
-    let v = scoped(s, OP)?;
+fn op_key(path: &str) -> &'static str {
+    if path == SNAPSHOT { SNAPSHOT_OP } else { RESTORE_OP }
+}
+
+/// The last operation of the current scope that posted to `path`.
+fn op<S: ShellHost>(s: &S, path: &str) -> Option<Op> {
+    let v = scoped(s, op_key(path))?;
     let f = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let kind = match v.get("kind").and_then(Value::as_str)? {
         "snapshot" => Kind::Snapshot,
         "restore" => Kind::Restore,
         _ => Kind::Undo,
     };
-    Some(Op { kind, id: f("id"), label: f("label"), seq: v.get("seq").and_then(Value::as_u64).unwrap_or(0) })
+    Some(Op { kind, id: f("id"), label: f("label"), at: v.get("at").and_then(Value::as_f64) })
 }
 
 impl Op {
@@ -320,13 +327,14 @@ fn transient(e: &str) -> bool {
         .any(|k| e.contains(k))
 }
 
-/// The restore that runs now (React `isRestoring`).
+/// The restore that runs now (React `isRestoring`): empty when another chat runs it. The replies
+/// are stored by path, so a second restore waits for the first one in any chat.
 fn restoring<S: ShellHost>(s: &S) -> Option<String> {
-    op(s).filter(|o| o.kind != Kind::Snapshot && matches!(o.outcome(s), Outcome::Pending)).map(|o| o.id)
+    s.shell().is_posting(RESTORE).then(|| op(s, RESTORE).map(|o| o.id).unwrap_or_default())
 }
 
 fn creating<S: ShellHost>(s: &S) -> bool {
-    op(s).is_some_and(|o| o.kind == Kind::Snapshot && matches!(o.outcome(s), Outcome::Pending))
+    s.shell().is_posting(SNAPSHOT)
 }
 
 fn next_seq<S: ShellHost>(s: &mut S) -> u64 {
@@ -337,22 +345,27 @@ fn next_seq<S: ShellHost>(s: &mut S) -> u64 {
 
 /// Posts. The app fetches the list again when the reply comes (React `fetchCheckpoints`).
 fn send<S: ShellHost>(s: &mut S, kind: Kind, id: &str, label: &str, path: &str, body: Value) {
+    apply_done(s);
+    // The notice of an operation that ended goes away.
+    let other = if path == SNAPSHOT { RESTORE } else { SNAPSHOT };
+    if !s.shell().is_posting(other) {
+        s.act(Action::Local(op_key(other).into(), Value::Null));
+    }
     let sc = scope(s);
-    let seq = next_seq(s);
     let name = match kind {
         Kind::Snapshot => "snapshot",
         Kind::Restore => "restore",
         Kind::Undo => "undo",
     };
-    s.act(Action::Local(OP.into(), json!({"scope": sc, "kind": name, "id": id, "label": label, "seq": seq})));
+    s.act(Action::Local(op_key(path).into(), json!({"scope": sc, "kind": name, "id": id, "label": label})));
     s.act(Action::Post { path: path.into(), body });
 }
 
 /// Runs in each poll of the app, also while the card is closed: the effects of an operation
-/// that worked, once (see [`apply_success`]), the reads of the diffs after a change of the
+/// that worked, once (see [`apply_done`]), the reads of the diffs after a change of the
 /// workspace, and the retry of the list read. True when the view must draw again.
 pub fn sync<S: ShellHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    let mut changed = done_seq(s).is_some_and(|seq| apply_success(s, seq));
+    let mut changed = apply_done(s);
     changed |= follow_mutations(s);
     changed |= retry(s, now, tx);
     changed
@@ -366,6 +379,11 @@ fn follow_mutations<S: ShellHost>(s: &mut S) -> bool {
         return false;
     }
     s.act(Action::Local(MUTATION.into(), json!(last)));
+    let sh = s.shell();
+    let old: Vec<String> = sh.get.keys().chain(sh.get_errors.keys()).filter(|k| k.starts_with(DIFF)).cloned().collect();
+    for path in old {
+        s.act(Action::ForgetGet(path));
+    }
     let generation = diff_gen(s) + 1;
     s.act(Action::Local(GEN.into(), json!(generation)));
     let open = if s.shell().board.shows(TAB) { open_ids(s) } else { Vec::new() };
@@ -424,42 +442,32 @@ fn retrying<S: ShellHost>(s: &S) -> bool {
         && sh.local(RETRY).is_some_and(|p| p["path"] == sh.expand(LIST).as_str() && p["seq"] == sh.get_seq(LIST) && p["attempt"].as_u64().is_some_and(|a| a <= RETRIES))
 }
 
-/// The number of the last operation, when its reply came back with `ok: true`. It reads the
-/// operation of any scope: React runs the effects in the promise of the post, so a switch of
-/// session or project before the reply does not stop them.
-fn done_seq<S: ShellHost>(s: &S) -> Option<u64> {
-    let v = s.shell().local(OP).filter(|v| v.is_object())?;
-    let path = if v.get("kind").and_then(Value::as_str) == Some("snapshot") { SNAPSHOT } else { RESTORE };
-    if s.shell().is_posting(path) {
-        return None;
-    }
-    let ok = matches!(s.shell().posted(path), Some(Ok(r)) if r.get("ok").and_then(Value::as_bool) == Some(true));
-    ok.then(|| v.get("seq").and_then(Value::as_u64).unwrap_or(0))
-}
-
-/// The effects of a successful operation, once: React clears the label after a snapshot and
-/// sends `harness-repo-mutated` after a restore (see [`follow_mutations`]). The label belongs to
-/// the scope of the operation, so a scope that changed keeps it. True when it ran.
-fn apply_success<S: ShellHost>(s: &mut S, seq: u64) -> bool {
-    // `SEQ` counts in every scope, so the last applied number needs no scope.
-    let done = s.shell().local(APPLIED).and_then(|v| v.get("n")).and_then(Value::as_u64).unwrap_or(0);
-    if done >= seq {
-        return false;
-    }
-    let Some(raw) = s.shell().local(OP).filter(|v| v.get("seq").and_then(Value::as_u64) == Some(seq)).cloned() else { return false };
-    let sc = scope(s);
-    let same_scope = raw.get("scope").and_then(Value::as_str) == Some(sc.as_str());
-    let at = s.shell().now;
-    s.act(Action::Local(APPLIED.into(), json!({"n": seq, "at": at})));
-    if raw.get("kind").and_then(Value::as_str) == Some("snapshot") {
-        if same_scope {
+/// The effects of each operation that worked, once: React clears the label after a snapshot and
+/// sends `harness-repo-mutated` after a restore (see [`follow_mutations`]). It reads the operation
+/// of any scope: React runs the effects in the promise of the post, so a switch of session or
+/// project before the reply does not stop them. The label belongs to the scope of the operation,
+/// so a scope that changed keeps it. True when an effect ran.
+fn apply_done<S: ShellHost>(s: &mut S) -> bool {
+    let mut changed = false;
+    for path in [SNAPSHOT, RESTORE] {
+        let sh = s.shell();
+        let Some(mut raw) = sh.local(op_key(path)).filter(|v| v.is_object() && v.get("at").is_none()).cloned() else { continue };
+        let ok = matches!(sh.posted(path), Some(Ok(r)) if r.get("ok").and_then(Value::as_bool) == Some(true));
+        if sh.is_posting(path) || !ok {
+            continue;
+        }
+        changed = true;
+        let same_scope = raw.get("scope").and_then(Value::as_str) == Some(scope(s).as_str());
+        raw["at"] = json!(sh.now);
+        s.act(Action::Local(op_key(path).into(), raw));
+        if path == RESTORE {
+            // React `runRestore`: `harness-repo-mutated`, so open editors read their files again.
+            s.act(Action::Mutated(None));
+        } else if same_scope {
             *s.field_mut(LABEL) = TextEdit::new("");
         }
-        return true;
     }
-    // React `runRestore`: `harness-repo-mutated`, so open editors read their files again.
-    s.act(Action::Mutated(None));
-    true
+    changed
 }
 
 /// React `handleCreateSnapshot`.
@@ -513,8 +521,10 @@ fn refresh<S: ShellHost>(s: &mut S) {
     if loading(s) {
         return;
     }
-    if op(s).is_some_and(|o| matches!(o.outcome(s), Outcome::Failed(_))) {
-        s.act(Action::Local(OP.into(), Value::Null));
+    for path in [SNAPSHOT, RESTORE] {
+        if op(s, path).is_some_and(|o| matches!(o.outcome(s), Outcome::Failed(_))) {
+            s.act(Action::Local(op_key(path).into(), Value::Null));
+        }
     }
     let sc = scope(s);
     let marker = format!("{}&refresh={}", s.shell().expand(LIST), next_seq(s));
@@ -540,7 +550,8 @@ pub fn view<S: ShellHost>(s: &S) -> El {
     let mut body = col().key("history-panel").w_full().h_full().child(header(s));
     let mut error = list_error(s);
     let mut success = None;
-    if let Some(o) = op(s) {
+    // Both can end while the other one shows: the restore wins, because it holds the Undo.
+    for o in [SNAPSHOT, RESTORE].into_iter().filter_map(|path| op(s, path)) {
         match o.outcome(s) {
             Outcome::Pending => {}
             // The operation is newer than the list fetch, so its error wins the one slot.
@@ -552,7 +563,7 @@ pub fn view<S: ShellHost>(s: &S) -> El {
         body = body.child(error_notice(&msg));
     }
     if let Some((o, text, undo)) = success {
-        let hidden = o.kind == Kind::Snapshot && notice_over(s, o.seq);
+        let hidden = o.kind == Kind::Snapshot && notice_over(s, &o);
         // The success effects run in `sync`, not here: the card can close before the reply.
         if !hidden {
             body = body.child(success_notice::<S>(s, &text, undo));
@@ -562,9 +573,8 @@ pub fn view<S: ShellHost>(s: &S) -> El {
 }
 
 /// Did the 3 s of "Snapshot created" end? React starts its timer at the reply.
-fn notice_over<S: ShellHost>(s: &S, seq: u64) -> bool {
-    let done = s.shell().local(APPLIED).filter(|v| v["n"].as_u64() == Some(seq)).and_then(|v| v["at"].as_f64());
-    done.is_some_and(|at| s.shell().now - at > SNAPSHOT_NOTICE_S)
+fn notice_over<S: ShellHost>(s: &S, o: &Op) -> bool {
+    o.at.is_some_and(|at| s.shell().now - at > SNAPSHOT_NOTICE_S)
 }
 
 /// `px-2 py-1.5 border-b`: the History icon, the snapshot form and the refresh button.
@@ -1044,21 +1054,31 @@ const MONO_EM: f32 = 0.602;
 /// as fit (`per`), and a space at the end of a row hangs past the edge. Spaces become no-break
 /// spaces, so the text does not wrap or collapse them. `per` 0 keeps the line whole.
 fn break_all(line: &str, per: usize) -> Vec<String> {
-    let chars: Vec<char> = line.chars().map(|ch| if ch == ' ' { '\u{a0}' } else { ch }).collect();
-    if per == 0 || chars.len() <= per {
-        return vec![chars.into_iter().collect()];
+    let chars = line.chars().map(|ch| if ch == ' ' { '\u{a0}' } else { ch });
+    if per == 0 {
+        return vec![chars.collect()];
     }
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let mut j = (i + per).min(chars.len());
-        while j < chars.len() && chars[j] == '\u{a0}' {
-            j += 1;
+    let (mut out, mut part, mut used) = (Vec::new(), String::new(), 0);
+    for ch in chars {
+        let w = columns(ch);
+        if used + w > per && ch != '\u{a0}' && !part.is_empty() {
+            out.push(std::mem::take(&mut part));
+            used = 0;
         }
-        out.push(chars[i..j].iter().collect());
-        i = j;
+        part.push(ch);
+        used += w;
     }
+    out.push(part);
     out
+}
+
+/// The mono columns of a character: 2 for East Asian wide characters and emoji.
+fn columns(ch: char) -> usize {
+    match ch {
+        '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{303E}' | '\u{3041}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
+        | '\u{FE30}'..='\u{FE6F}' | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}' | '\u{1F300}'..='\u{1FAFF}' | '\u{20000}'..='\u{3FFFF}' => 2,
+        _ => 1,
+    }
 }
 
 #[cfg(test)]
@@ -1121,10 +1141,30 @@ mod tests {
         h.shell.active = Some("s1".into());
         send(&mut h, Kind::Restore, "cp1", "x", RESTORE, json!({}));
         h.shell.active = Some("s2".into());
-        assert!(op(&h).is_none());
+        assert!(op(&h, RESTORE).is_none());
         h.shell.posts.insert(RESTORE.into(), Ok(json!({"ok": true})));
         assert!(sync(&mut h, 0.0, &mut Tx::default()));
         assert!(!sync(&mut h, 0.0, &mut Tx::default()));
+        assert_eq!(mutations(&h), 1);
+    }
+
+    /// A snapshot during a restore keeps the restore, and a second restore waits, in any chat.
+    #[test]
+    fn a_running_restore_is_not_replaced() {
+        let mut h = Host::default();
+        h.shell.active = Some("s1".into());
+        restore(&mut h, Kind::Restore, "cp1", "x");
+        h.shell.posting.insert(RESTORE.into());
+        *h.field_mut(LABEL) = TextEdit::new("before");
+        snapshot(&mut h);
+        h.shell.active = Some("s2".into());
+        restore(&mut h, Kind::Restore, "cp2", "y");
+        assert_eq!(h.acts.iter().filter(|a| matches!(a, Action::Post { .. })).count(), 2);
+        h.shell.posts.insert(SNAPSHOT.into(), Ok(json!({"ok": true})));
+        assert!(sync(&mut h, 0.0, &mut Tx::default()));
+        h.shell.posting.remove(RESTORE);
+        h.shell.posts.insert(RESTORE.into(), Ok(json!({"ok": true})));
+        assert!(sync(&mut h, 0.0, &mut Tx::default()));
         assert_eq!(mutations(&h), 1);
     }
 
@@ -1160,6 +1200,7 @@ mod tests {
         assert_eq!(break_all("abcdef", 0), vec!["abcdef"]);
         assert_eq!(break_all("abcdef", 4), vec!["abcd", "ef"]);
         assert_eq!(break_all("ab  cd", 2), vec!["ab\u{a0}\u{a0}", "cd"]);
+        assert_eq!(break_all("a漢字b", 4), vec!["a漢", "字b"]);
     }
 
     #[test]
@@ -1218,6 +1259,7 @@ mod tests {
         poll(&mut h, 1.0);
         assert_eq!(reads(&h), [diff_path("cp1", 0), diff_path("cp1", 1)]);
         assert!(diff_reply(&h, &diff_path("cp1", diff_gen(&h))).is_none());
+        assert!(h.acts.iter().any(|a| matches!(a, Action::ForgetGet(p) if *p == diff_path("cp1", 0))));
         // With the card closed the diffs close, and nothing is read.
         h.shell.board.open = false;
         h.shell.mutated(None);
@@ -1251,13 +1293,12 @@ mod tests {
         let mut h = shown();
         h.shell.now = 100.0;
         send(&mut h, Kind::Snapshot, "", "", SNAPSHOT, json!({}));
-        let seq = op(&h).unwrap().seq;
         h.shell.now = 110.0;
         h.shell.posts.insert(SNAPSHOT.into(), Ok(json!({"ok": true})));
         poll(&mut h, 1.0);
-        assert!(!notice_over(&h, seq));
+        assert!(!notice_over(&h, &op(&h, SNAPSHOT).unwrap()));
         h.shell.now = 113.5;
-        assert!(notice_over(&h, seq));
+        assert!(notice_over(&h, &op(&h, SNAPSHOT).unwrap()));
     }
 
     /// React `fetchCheckpoints(attempt)`: 5 retries after 350 ms times the attempt in the loading

@@ -214,6 +214,8 @@ fn create<S: ShellHost>(s: &mut S) {
 fn open_fork<S: ShellHost>(s: &mut S) {
     let Some(m) = local(s, MENU).cloned() else { return };
     set(s, MENU, Value::Null);
+    set(s, "rail.confirm", Value::Null);
+    set(s, "rail.fork_select", Value::Null);
     let id = m["id"].as_str().unwrap_or("").to_owned();
     set(s, FORK, json!({"id": id, "title": m["title"], "forked_from": m["forked_from"], "kind": "closed"}));
     modal::open(s, MODAL, Some(&trigger_key(&id)));
@@ -545,8 +547,8 @@ fn separator(key: &str) -> El {
     el().key(key.to_owned()).w_full().h(1.0).my(rem(0.25)).fill(colors().edge)
 }
 
-/// The context menu while it is open: a zero size anchor at the press point (the rail starts at
-/// the window origin), with the scrim and the menu in a window layer.
+/// The context menu while it is open: a zero size anchor at the press point, the scrim and the
+/// menu.
 pub fn menu<S: ShellHost>(s: &S) -> Option<El> {
     let m = local(s, MENU)?.clone();
     let c = colors();
@@ -668,7 +670,13 @@ pub fn menu<S: ShellHost>(s: &S) -> Option<El> {
             tx.instant();
             close_menu(s, tx, false);
         });
-    Some(anchor.portal(MENUS, scrim).portal(MENUS, panel))
+    Some(at_window("rail-menu-host", anchor, scrim, panel))
+}
+
+/// The anchor, the scrim and the menu in the window layer: the press point is a window point, and
+/// the rail does not start at the window origin while the computer access strip shows.
+fn at_window(key: &'static str, anchor: El, scrim: El, panel: El) -> El {
+    el().key(key).size(0.0, 0.0).absolute(0.0, 0.0).portal(MENUS, anchor).portal(MENUS, scrim).portal(MENUS, panel)
 }
 
 /// `shell.local` key: the open folder menu `{path, x, y, confirm}` (React `projectContextMenu`
@@ -683,6 +691,7 @@ pub const FORGETTING: &str = "rail.forgetting";
 /// Home has no menu: it is a pin, not a recent folder.
 pub fn open_folder_menu<S: ShellHost>(s: &mut S, path: &str, at: [f32; 2]) {
     set(s, MENU, Value::Null);
+    set(s, "rail.confirm", Value::Null);
     set(s, HIGHLIGHT, Value::Null);
     set(s, FOLDER_MENU, json!({"path": path, "x": at[0], "y": at[1], "confirm": false}));
 }
@@ -771,7 +780,7 @@ pub fn folder_menu<S: ShellHost>(s: &S) -> Option<El> {
             tx.instant();
             close_folder_menu(s);
         });
-    Some(anchor.portal(MENUS, scrim).portal(MENUS, panel))
+    Some(at_window("rail-fmenu-host", anchor, scrim, panel))
 }
 
 /// The `SessionFork.tsx` button: `min-h-8 px-2 rounded text-sm text-txt hover:bg-panel2
@@ -827,13 +836,7 @@ fn select<S: ShellHost>(f: &Value, open: bool, disabled: bool) -> El {
     if disabled {
         return head.opacity(0.5).disabled(true);
     }
-    head = head.focusable(true).focus_ring(2.0, -2.0, c.accent).on_press(move |s: &mut S, _tx: &mut Tx| toggle(s)).on_key(move |s: &mut S, k: &KeyEvent, _tx: &mut Tx| {
-        if k.key == Key::Escape && s.shell().local("rail.fork_select").and_then(Value::as_bool).unwrap_or(false) {
-            toggle(s);
-            return true;
-        }
-        false
-    });
+    head = head.focusable(true).focus_ring(2.0, -2.0, c.accent).on_press(move |s: &mut S, _tx: &mut Tx| toggle(s));
     let mut out = el().key("fork-select-box").w_full().child(head);
     if open {
         let items: Vec<El> = boundaries
@@ -860,7 +863,9 @@ fn select<S: ShellHost>(f: &Value, open: bool, disabled: bool) -> El {
                     })
             })
             .collect();
-        out = out.child(col().key("fork-select-list").role("listbox").w_full().py(2.0).radius(rem(0.25)).fill(c.panel2).border(1.0, c.edge).border_layout().children(items).absolute(0.0, rem(2.0) + 2.0).paint_order(10));
+        // The popup sits in the middle of the window, so a quarter of the height stays inside it.
+        let rows = col().key("fork-select-scroll").w_full().max_h(tokens::viewport().1 * 0.25).scroll(rune::ScrollSpec::default()).children(items);
+        out = out.child(col().key("fork-select-list").role("listbox").w_full().py(2.0).radius(rem(0.25)).fill(c.panel2).border(1.0, c.edge).border_layout().child(rows).absolute(0.0, rem(2.0) + 2.0).paint_order(10));
     }
     out
 }
@@ -870,6 +875,18 @@ static CHEVRON: rune::Icon = rune::Icon {
     view: 24.0,
     body: r#"<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+/// The window key handler before the one of the modal: Escape closes only the open list of the
+/// fork dialog. Returns true when it took the key.
+pub fn on_key_capture<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let open = modal::is_open_id(s.shell(), MODAL) && local(s, "rail.fork_select").and_then(Value::as_bool) == Some(true);
+    if !open || ev.key != Key::Escape || ev.mods != Default::default() {
+        return false;
+    }
+    set(s, "rail.fork_select", Value::Null);
+    tx.instant();
+    true
+}
 
 fn close_dialog<S: ShellHost>(s: &mut S, tx: &mut Tx) {
     // The focus that goes back shows its ring when keys drive (`:focus-visible`): the ring shows
@@ -1122,6 +1139,46 @@ mod tests {
         rt.secondary_up(390.0, 290.0);
         frame(&mut rt);
         assert_eq!(open_path(&rt), None, "closes on no folder");
+    }
+
+    /// The strip over the rail moves the rail down, and the menu still opens at the pointer.
+    #[test]
+    fn the_menu_opens_at_the_pointer_under_a_strip() {
+        fn root(s: &Fake, cx: &mut rune::Cx<Fake>) -> El {
+            let strip = s.shell.local("strip").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            col().size(400.0, 400.0).child(el().key("strip").w(400.0).h(strip)).child(rail(s, cx))
+        }
+        let gap = |strip: f64| {
+            let mut s = Fake::default();
+            s.shell.local.insert("strip".into(), json!(strip));
+            let mut rt = Runtime::new(s, root, (400.0, 400.0), Env::new(true, 1.0));
+            rt.frame(0.1);
+            let (x, y) = rt.find("head:/a").unwrap();
+            rt.secondary_down(x, y);
+            rt.frame(0.2);
+            rt.secondary_up(x, y);
+            rt.frame(0.3);
+            rt.find("rail-fmenu").unwrap().1 - y
+        };
+        assert_eq!(gap(40.0), gap(0.0));
+    }
+
+    /// The fork dialog takes the place of the menu and its delete question, and Escape closes the
+    /// open list first.
+    #[test]
+    fn the_fork_dialog_opens_clean_and_escape_closes_its_list() {
+        let mut s = Fake::default();
+        set(&mut s, MENU, json!({"id": "a", "title": "A"}));
+        set(&mut s, "rail.confirm", json!("a"));
+        set(&mut s, "rail.fork_select", json!(true));
+        open_fork(&mut s);
+        assert!(local(&s, "rail.confirm").is_none());
+        assert!(local(&s, "rail.fork_select").is_none());
+        let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
+        assert!(!on_key_capture(&mut s, &escape, &mut Tx::default()), "the modal takes Escape");
+        set(&mut s, "rail.fork_select", json!(true));
+        assert!(on_key_capture(&mut s, &escape, &mut Tx::default()));
+        assert!(local(&s, "rail.fork_select").is_none());
     }
 
     #[test]

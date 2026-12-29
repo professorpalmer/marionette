@@ -24,6 +24,7 @@ use marionette_ui::tokens::{colors, rem};
 use marionette_ui::{Action, ShellHost};
 use rune::{El, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// The board tab id of this panel (`marionette_ui::board::TABS`).
 pub const TAB: &str = "state";
@@ -319,10 +320,36 @@ fn first_read(has_data: bool, failed: bool, validating: bool) -> bool {
     !has_data && (validating || !failed)
 }
 
-/// Is the readiness probe of `ENV_BUSY` still running? It is a `GET`: the reply under the marker
-/// path (a value or an error), fetched after the probe, means the probe is done.
+/// Is a Refresh still running? `ENV_BUSY` is `{marker, seq}`: the reply under the marker path (a
+/// value or an error), fetched after the probe, means that the Refresh is done.
 fn env_busy<S: ShellHost>(s: &S) -> bool {
-    s.shell().local(ENV_BUSY).and_then(Value::as_str).is_some_and(|m| !s.shell().get.contains_key(m) && s.shell().get_error(m).is_none())
+    s.shell().local(ENV_BUSY).and_then(|v| v["marker"].as_str()).is_some_and(|m| !s.shell().get.contains_key(m) && s.shell().get_error(m).is_none())
+}
+
+/// `?refresh=1` probes again.
+fn env_refresh<S: ShellHost>(s: &mut S) {
+    let probe = format!("{ENV}?refresh=1");
+    let marker = format!("{ENV}?op={}", kit::next_op(s));
+    s.act(Action::Local(ENV_BUSY.into(), json!({"marker": marker, "seq": s.shell().get_seq(&probe)})));
+    s.act(Action::Refresh(probe));
+}
+
+/// Replies come in any order, so the plain path reads the new cached result after the probe only.
+fn env_settle<S: ShellHost>(s: &S) -> Option<El> {
+    let run = s.shell().local(ENV_BUSY)?;
+    let (marker, seq) = (run["marker"].as_str()?.to_owned(), run["seq"].as_u64()?);
+    (s.shell().get_seq(&format!("{ENV}?refresh=1")) > seq).then(|| {
+        el().key(format!("state-env-settle:{marker}")).size(0.0, 0.0).absolute(0.0, 0.0).a11y_hidden().on_mount(move |s: &mut S, _tx: &mut Tx| {
+            s.act(Action::Local(ENV_BUSY.into(), json!({"marker": marker})));
+            s.act(Action::Refresh(ENV.into()));
+            s.act(Action::Refresh(marker.clone()));
+        })
+    })
+}
+
+/// The app calls it on each poll, also when the panel is shut.
+pub fn sync<S: ShellHost>(s: &mut S) -> bool {
+    mcp::sync(s)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -725,25 +752,22 @@ fn wiki_off<S: ShellHost>(s: &S) -> El {
 
 /// `topWikiNodesByLinkCount`: the five pages with the most links.
 fn top_linked(graph: &Value) -> Vec<(String, String, Option<String>, usize)> {
-    let mut degree: Vec<(String, usize)> = Vec::new();
-    let mut bump = |id: &str| match degree.iter_mut().find(|(k, _)| k == id) {
-        Some((_, n)) => *n += 1,
-        None => degree.push((id.to_owned(), 1)),
-    };
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     for e in graph.get("edges").and_then(Value::as_array).into_iter().flatten() {
-        bump(str_of(Some(e), "source"));
-        bump(str_of(Some(e), "target"));
+        *counts.entry(str_of(Some(e), "source")).or_default() += 1;
+        *counts.entry(str_of(Some(e), "target")).or_default() += 1;
     }
-    degree.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut degree: Vec<(&str, usize)> = counts.into_iter().collect();
+    degree.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     let nodes = graph.get("nodes").and_then(Value::as_array);
     degree
         .into_iter()
         .take(5)
         .map(|(id, links)| {
             let node = nodes.and_then(|n| n.iter().find(|n| str_of(Some(n), "id") == id));
-            let title = node.map(|n| str_of(Some(n), "title").trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.clone());
+            let title = node.map(|n| str_of(Some(n), "title").trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| id.to_owned());
             let section = node.map(|n| str_of(Some(n), "section").to_owned()).filter(|t| !t.is_empty());
-            (id, title, section, links)
+            (id.to_owned(), title, section, links)
         })
         .collect()
 }
@@ -849,7 +873,7 @@ fn environment<S: ShellHost>(s: &S) -> El {
     let metric = ENV_ITEMS.iter().filter(|(_, k, _, _)| avail(k)).map(|(_, _, _, m)| *m).collect::<Vec<_>>().join(" \u{b7} ");
     let help = if open { "Hide environment readiness" } else { "Show environment readiness" };
     let header = card_header::<S>("state-env-header", open, "ENVIRONMENT", Status { lead, word, metric }, help.into(), move |s: &mut S| save_flag(s, ENV_OPEN, !open));
-    let mut out = card("state-card-environment").child(header);
+    let mut out = card("state-card-environment").child(header).children(env_settle(s));
     if open {
         let mut body = col().key("state-env-body").gap(rem(0.5));
         if let Some(msg) = &notice {
@@ -916,15 +940,7 @@ fn environment<S: ShellHost>(s: &S) -> El {
             0.375,
             refreshing,
             "Re-probe Chrome and analyzers",
-            |s: &mut S| {
-                // `?refresh=1` probes again. The plain path after it reads the new cached result.
-                let n = kit::next_op(s);
-                let marker = format!("{ENV}?op={n}");
-                s.act(Action::Local(ENV_BUSY.into(), json!(marker)));
-                s.act(Action::Refresh(format!("{ENV}?refresh=1")));
-                s.act(Action::Refresh(ENV.into()));
-                s.act(Action::Refresh(marker));
-            },
+            |s: &mut S| env_refresh(s),
         )));
         out = out.child(details("state-env-details", rem(0.25), body));
     }
@@ -993,6 +1009,53 @@ fn mcp_card<S: ShellHost>(s: &S) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct H {
+        shell: marionette_ui::Shell,
+        reads: Vec<String>,
+        spare: rune::TextEdit,
+    }
+    impl ShellHost for H {
+        fn shell(&self) -> &marionette_ui::Shell {
+            &self.shell
+        }
+        fn act(&mut self, a: Action) {
+            match a {
+                Action::Local(k, v) => {
+                    self.shell.local.insert(k, v);
+                }
+                Action::Refresh(path) => self.reads.push(path),
+                _ => {}
+            }
+        }
+        fn field(&self, _: &str) -> Option<&rune::TextEdit> {
+            None
+        }
+        fn field_mut(&mut self, _: &str) -> &mut rune::TextEdit {
+            &mut self.spare
+        }
+    }
+
+    /// The cached path is read after the reply of the probe, not beside it.
+    #[test]
+    fn a_refresh_reads_the_card_after_the_probe() {
+        fn root(s: &H, _: &mut rune::Cx<H>) -> El {
+            environment(s)
+        }
+        let mut h = H::default();
+        env_refresh(&mut h);
+        let mut rt = rune::Runtime::new(h, root, (300.0, 300.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.reads, ["/api/environment/readiness?refresh=1"]);
+        rt.update(|s, _| s.shell.store_get("/api/environment/readiness?refresh=1".into(), Ok(json!({}))));
+        rt.frame(0.1);
+        rt.frame(0.2);
+        assert_eq!(rt.state.reads[1..], ["/api/environment/readiness", "/api/environment/readiness?op=1"]);
+        assert!(env_busy(&rt.state));
+        rt.update(|s, _| s.shell.store_get("/api/environment/readiness?op=1".into(), Ok(json!({}))));
+        assert!(!env_busy(&rt.state));
+    }
 
     #[test]
     fn visible_cards_follow_normalize() {

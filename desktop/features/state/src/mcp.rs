@@ -7,7 +7,7 @@
 use crate::kit::{self, Bar, CHECK, PLAY, PLUS, REFRESH, SQUARE, TRASH, X, code, dot, fade, flag, hline, sans, save_flag, scroller, set_flag, stored, wider};
 use marionette_ui::tokens::{colors, hex, rem, viewport};
 use marionette_ui::{Action, ShellHost};
-use rune::{Drag, El, Phase, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Drag, El, Key, KeyEvent, Phase,TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 
 /// `api.mcp()`: `{servers, tools}`.
@@ -17,7 +17,7 @@ pub const CATALOG: &str = "/api/mcp/catalog";
 
 /// Local keys.
 const ADDING: &str = "state.mcp.adding";
-/// The server actions with no result yet, oldest first: `[{name, kind, seq}, ...]`. The first one
+/// The server actions with no result yet, oldest first: `[{name, kind}, ...]`. The first one
 /// of each kind is in flight, and the others of that kind wait: the client keeps one reply for each
 /// path.
 const RUNS: &str = "state.mcp.runs";
@@ -25,8 +25,6 @@ const RUNS: &str = "state.mcp.runs";
 const BUSY: &str = "state.mcp.busy";
 /// React `actionError`: each start clears it, and each failure sets it.
 const ERROR: &str = "state.mcp.error";
-/// A count that makes the settle key of each action new.
-const SEQ: &str = "state.mcp.seq";
 /// The server actions (`/api/mcp/<kind>`).
 const KINDS: [&str; 4] = ["start", "stop", "refresh", "remove"];
 /// The running or last add: `{name}`.
@@ -142,9 +140,7 @@ fn send<S: ShellHost>(s: &mut S, kind: &str, name: &str) {
 fn run<S: ShellHost>(s: &mut S, kind: &str, name: &str) {
     let mut list = runs(s);
     let first = !list.iter().any(|r| str_of(r, "kind") == kind);
-    let seq = s.shell().local(SEQ).and_then(Value::as_u64).unwrap_or(0) + 1;
-    list.push(json!({"name": name, "kind": kind, "seq": seq}));
-    s.act(Action::Local(SEQ.into(), json!(seq)));
+    list.push(json!({"name": name, "kind": kind}));
     s.act(Action::Local(RUNS.into(), json!(list)));
     s.act(Action::Local(BUSY.into(), json!(name)));
     s.act(Action::Local(ERROR.into(), Value::Null));
@@ -171,21 +167,21 @@ fn finish<S: ShellHost>(s: &mut S, kind: &str, reply: &Result<Value, String>) {
     }
 }
 
-/// One element for each action whose reply is in. It runs [`finish`] when it mounts.
-fn settles<S: ShellHost>(s: &S) -> Vec<El> {
+/// Runs [`finish`] for each action whose reply is in. The app calls it on each poll, so a waiting
+/// action goes out also when the card is shut. Returns true when something changed.
+pub fn sync<S: ShellHost>(s: &mut S) -> bool {
     let list = runs(s);
-    KINDS
-        .into_iter()
-        .filter_map(|kind| {
-            let seq = list.iter().find(|r| str_of(r, "kind") == kind)?.get("seq").and_then(Value::as_u64).unwrap_or(0);
-            let path = format!("/api/mcp/{kind}");
-            if s.shell().is_posting(&path) {
-                return None;
-            }
-            let reply = s.shell().posted(&path)?.clone();
-            Some(el().key(format!("state-mcp-settle-{seq}")).size(0.0, 0.0).absolute(0.0, 0.0).on_mount(move |s: &mut S, _tx: &mut Tx| finish(s, kind, &reply)))
-        })
-        .collect()
+    let mut changed = false;
+    for kind in KINDS {
+        let path = format!("/api/mcp/{kind}");
+        if !list.iter().any(|r| str_of(r, "kind") == kind) || s.shell().is_posting(&path) {
+            continue;
+        }
+        let Some(reply) = s.shell().posted(&path).cloned() else { continue };
+        finish(s, kind, &reply);
+        changed = true;
+    }
+    changed
 }
 
 /// The add and whether it is done. A done add whose server is not in the list failed.
@@ -282,8 +278,8 @@ pub fn pane<S: ShellHost>(s: &S) -> El {
     if open {
         body = body.child(add_form::<S>(s));
     }
-    let servers_box = SERVER_BAR.with(|b| scroller("state-mcp-scroll", b, body)).min_h(rem(1.0));
-    let mut pane = col().key("state-mcp-pane").w_full().grow(1.0).min_h(0.0).children(settles(s)).child(head).child(servers_box);
+    let servers_box = SERVER_BAR.with(|b| scroller::<S>("state-mcp-scroll", b, body)).min_h(rem(1.0));
+    let mut pane = col().key("state-mcp-pane").w_full().grow(1.0).min_h(0.0).child(head).child(servers_box);
     let t = tools(s);
     if !t.is_empty() {
         pane = pane.child(tools_section::<S>(s, &t));
@@ -499,7 +495,7 @@ fn tools_section<S: ShellHost>(s: &S, tools: &[Value]) -> El {
             .py(rem(0.25))
             .min_w(0.0)
             .child(text(str_of(t, "qualified").to_owned()).key("name").font(code(11.0, 400.0, 16.5)).color(c.accent).single_line().truncate().min_w(0.0).shrink())
-            .child(text(str_of(t, "description").to_owned()).key("desc").font(sans(10.0, 400.0, 15.0)).color(c.faint).single_line().truncate().min_w(0.0).shrink()
+            .child(text(str_of(t, "description").split_whitespace().collect::<Vec<_>>().join(" ")).key("desc").font(sans(10.0, 400.0, 15.0)).color(c.faint).single_line().truncate().min_w(0.0).shrink()
                 // Text measures up to 1 px wider here than in Chromium, and a row that fits in React by
                 // less than that wraps here. The margin gives the wrap that slack.
                 .mr(-1.0));
@@ -508,7 +504,7 @@ fn tools_section<S: ShellHost>(s: &S, tools: &[Value]) -> El {
         }
         rows = rows.child(r);
     }
-    let list = TOOLS_BAR.with(|b| scroller("state-mcp-tools-scroll", b, rows));
+    let list = TOOLS_BAR.with(|b| scroller::<S>("state-mcp-tools-scroll", b, rows));
     sec = sec.h(height).child(handle).child(head).child(list);
     sec
 }
@@ -545,7 +541,14 @@ fn input<S: ShellHost>(s: &S, key: &'static str, hint: &'static str, mono: bool,
         .focus_border(c.accent2)
         .no_focus_ring();
     if lines > 1 {
-        i = i.py(rem(0.25) + 1.0).h(lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0));
+        // Enter adds a line, except while an input method composes.
+        i = i.py(rem(0.25) + 1.0).h(lines as f32 * 16.5 + 2.0 * (rem(0.25) + 1.0)).on_input_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.key != Key::Enter || ev.mods != Default::default() || s.field(key).is_some_and(|f| f.is_composing()) {
+                return false;
+            }
+            s.field_mut(key).insert("\n");
+            true
+        });
     } else {
         i = i.single_line().py((rem(1.5) - 16.5) / 2.0).on_submit(|_s: &mut S, _tx: &mut Tx| {});
     }
@@ -705,6 +708,9 @@ mod tests {
                     self.shell.local.insert(k, v);
                 }
                 Action::Post { path, body } => self.sent.push((path, str_of(&body, "name").to_owned())),
+                Action::ForgetPost(path) => {
+                    self.shell.posts.remove(&path);
+                }
                 _ => {}
             }
         }
@@ -716,7 +722,8 @@ mod tests {
         }
     }
 
-    /// An action on another server runs while the first one waits, and each keeps its error.
+    /// An action on another server runs while the first one waits, and each keeps its error. No
+    /// pane is drawn here: a waiting action goes out also when the card is shut.
     #[test]
     fn server_actions_run_side_by_side() {
         let mut h = H::default();
@@ -727,7 +734,10 @@ mod tests {
         // The other kind goes at once. The same kind waits for the first reply.
         assert_eq!(sent(&h), ["/api/mcp/start a", "/api/mcp/stop b"]);
         assert_eq!(local_text(&h, BUSY), Some("c"));
-        finish(&mut h, "start", &Ok(json!({"ok": false, "error": ""})));
+        assert!(!sync(&mut h));
+        h.shell.posts.insert("/api/mcp/start".into(), Ok(json!({"ok": false, "error": ""})));
+        assert!(sync(&mut h));
+        assert!(!sync(&mut h), "one reply ends one action");
         assert_eq!((local_text(&h, ERROR), local_text(&h, BUSY)), (Some("Failed to start a"), None));
         assert_eq!(sent(&h).last().map(String::as_str), Some("/api/mcp/start c"));
         finish(&mut h, "stop", &Err("/api/mcp/stop: HTTP 500: no process".into()));

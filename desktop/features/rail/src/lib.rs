@@ -15,7 +15,7 @@ pub use status::clear_unread;
 
 pub use status::{BLOCKED, lease_message};
 
-pub use fork::{FORGET as FORGET_WORKSPACE, FORGETTING};
+pub use fork::{FORGET as FORGET_WORKSPACE, FORGETTING, on_key_capture};
 
 /// GET paths that this area reads. `{session}` is the active session id.
 /// - The branches and worktrees of the active workspace (`leftRailBranches.ts`).
@@ -298,7 +298,10 @@ pub fn view<S: ShellHost>(s: &S, width: f32) -> El {
     if tab == "sessions" {
         lower = lower.child(search::<S>(s)).child(flat::<S>(s));
     } else {
-        lower = lower.child(tree::<S>(s)).children(branch::section(s));
+        // The search of the Sessions tab runs again when the user comes back to it.
+        let sent = shell.local(QUERY_SENT).is_some_and(|v| !v.is_null());
+        let forget = sent.then(|| el().key("query-left").size(0.0, 0.0).a11y_hidden().on_mount(|s: &mut S, _tx: &mut Tx| s.act(Action::Local(QUERY_SENT.into(), Value::Null))));
+        lower = lower.child(tree::<S>(s)).children(branch::section(s)).children(forget);
     }
     rail = rail
         .child(col().key("lower-scroll").w_full().grow(1.0).min_h(0.0).scroll(rune::ScrollSpec::default()).child(lower))
@@ -443,7 +446,15 @@ pub struct Workspace {
 fn path_of(v: &Value) -> Option<String> {
     let s = v.as_str().or_else(|| ["path", "repo", "root"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)))?;
     let s = s.trim_end_matches(['/', '\\']);
+    if s.len() == 2 && has_drive(s) {
+        // `D:` alone is the current folder of that drive, not its root.
+        return Some(format!("{s}\\"));
+    }
     (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn has_drive(p: &str) -> bool {
+    matches!(p.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic())
 }
 
 /// Reads `GET /api/workspace`. When the route has no Home, `fallback_home` is used.
@@ -499,13 +510,14 @@ fn normalize_path(p: &str) -> String {
     p
 }
 
-/// `repoPathsEqual`: the same folder, with a case fold for Windows paths.
+/// `repoPathsEqual`: the same folder. The case counts on Linux, except in a Windows path.
 pub fn same_path(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
     let (a, b) = (normalize_path(a), normalize_path(b));
-    a == b || a.to_lowercase() == b.to_lowercase()
+    let fold = !cfg!(target_os = "linux") || (has_drive(&a) && has_drive(&b));
+    a == b || (fold && a.to_lowercase() == b.to_lowercase())
 }
 
 /// The folder paths of the rail (`buildProjectsList(currentRepo, recents, home)`): Home, then
@@ -1059,6 +1071,8 @@ pub fn bank(v: Option<&Value>, active: Option<&str>) -> Vec<BankRow> {
 pub struct Hit {
     pub id: String,
     pub snippet: String,
+    /// The bank row of the session, or null.
+    pub row: Value,
 }
 
 /// Reads the FTS hits. A row with no `session_id` is dropped, as in React.
@@ -1072,7 +1086,7 @@ pub fn hits(v: &Value) -> Vec<Hit> {
                 return None;
             }
             let snippet = x.get("snippet").and_then(Value::as_str).unwrap_or("").trim().to_owned();
-            Some(Hit { id, snippet })
+            Some(Hit { id, snippet, row: x["session"].clone() })
         })
         .collect()
 }
@@ -1092,8 +1106,8 @@ fn section_head(title: &'static str, spinner: bool) -> El {
 }
 
 /// The session behind a row of the Sessions tab, for its menu and its rename: the bank row,
-/// else the row of the app list.
-fn session_info(shell: &marionette_ui::Shell, id: &str) -> SessionInfo {
+/// else the row of the app list, else `hit`, the row that a search hit brings.
+fn session_info(shell: &marionette_ui::Shell, id: &str, hit: &Value) -> SessionInfo {
     let banked = shell
         .get(BANK)
         .and_then(|v| v.as_array().or_else(|| v.get("sessions").and_then(Value::as_array)))
@@ -1101,6 +1115,7 @@ fn session_info(shell: &marionette_ui::Shell, id: &str) -> SessionInfo {
         .and_then(SessionInfo::from_api);
     banked
         .or_else(|| shell.sessions.iter().find(|x| x.id == id).cloned())
+        .or_else(|| SessionInfo::from_api(hit))
         .unwrap_or_else(|| SessionInfo { id: id.to_owned(), raw: json!({ "id": id }), ..Default::default() })
 }
 
@@ -1209,14 +1224,10 @@ fn flat<S: ShellHost>(s: &S) -> El {
                 list = list.child(empty_line("No matches"));
             }
             for h in found {
-                // `mapSessionSearchHits`: the title comes from the known sessions, else "Untitled".
-                let title = banked
-                    .iter()
-                    .find(|b| b.id == h.id)
-                    .map(|b| b.title.clone())
-                    .or_else(|| shell.sessions.iter().find(|x| x.id == h.id).map(|x| list_title(&x.raw)))
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| "Untitled".into());
+                // The menu gets the title that the row shows (React does the same).
+                let mut info = session_info(shell, &h.id, &h.row);
+                let title = list_title(&info.raw);
+                info.title = title.clone();
                 let spin = switching(shell) == Some(h.id.as_str());
                 let mut words = col().w_full().child(title_line(title.clone(), spin));
                 if !h.snippet.is_empty() {
@@ -1234,7 +1245,6 @@ fn flat<S: ShellHost>(s: &S) -> El {
                     .child(words);
                 // `bg-panel2/60` on the row that switches.
                 let r0 = if spin { r0.fill(colors().panel2.alpha(0.6)) } else { r0 };
-                let info = session_info(shell, &h.id);
                 let tip = if h.snippet.is_empty() { title.clone() } else { format!("{title}\n{}", h.snippet) };
                 let id = h.id.clone();
                 let b = press::<S>(r0, title.clone(), colors().panel2, move |s: &mut S, _tx: &mut Tx| open_session(s, &id)).help(tip);
@@ -1254,7 +1264,7 @@ fn flat<S: ShellHost>(s: &S) -> El {
             list = list.child(empty_line("No sessions"));
         }
         for b in banked {
-            let info = session_info(shell, &b.id);
+            let info = session_info(shell, &b.id, &Value::Null);
             if let Some(edit) = fork::rename_row(s, &info) {
                 list = list.child(edit);
                 continue;
@@ -1627,7 +1637,7 @@ mod tests {
 
     /// A host that keeps local values and the actions it gets.
     #[derive(Default)]
-    struct Rec {
+    pub(crate) struct Rec {
         shell: marionette_ui::Shell,
         spare: rune::TextEdit,
         acts: Vec<Action>,
@@ -1643,11 +1653,41 @@ mod tests {
             self.acts.push(action);
         }
         fn field(&self, _: &str) -> Option<&rune::TextEdit> {
-            None
+            Some(&self.spare)
         }
         fn field_mut(&mut self, _: &str) -> &mut rune::TextEdit {
             &mut self.spare
         }
+    }
+
+    /// A hit that the bank does not list shows its stored title. The search is forgotten on the
+    /// Projects tab, so it runs again on the way back.
+    #[test]
+    fn a_search_hit_has_its_title_and_a_tab_change_forgets_the_search() {
+        fn root(s: &Rec, _: &mut rune::Cx<Rec>) -> El {
+            view(s, 272.0)
+        }
+        let mut r = Rec { spare: rune::TextEdit::new("race"), ..Default::default() };
+        let path = search_path("race").unwrap();
+        r.shell.store_get(path, Ok(json!([{"session_id": "old", "snippet": "x", "session": {"id": "old", "title": "Fix the race", "archived": true}}])));
+        r.shell.local.insert(TAB.into(), json!("sessions"));
+        r.shell.local.insert(QUERY_AT.into(), json!({"text": "race", "at": 0.0}));
+        r.shell.local.insert(QUERY_SENT.into(), json!({"text": "race", "seq": 0}));
+        let mut rt = rune::Runtime::new(r, root, (272.0, 700.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(0.5);
+        let (x, y) = rt.find("hit:old").expect("the hit shows");
+        rt.secondary_down(x, y);
+        rt.frame(1.0);
+        rt.secondary_up(x, y);
+        rt.frame(1.5);
+        assert_eq!(rt.state.shell.local(fork::MENU).map(|m| m["title"].clone()), Some(json!("Fix the race")));
+        rt.update(|s, _| {
+            s.shell.local.insert(TAB.into(), json!("projects"));
+        });
+        rt.frame(2.0);
+        rt.frame(2.5);
+        assert_eq!(rt.state.shell.local(QUERY_SENT), Some(&Value::Null));
     }
 
     /// A row press opens the session and clears its unread dot, but not while another switch
@@ -1918,6 +1958,9 @@ mod tests {
         assert!(same_path("/a//b/", "/a/b"));
         assert!(!same_path("", ""));
         assert!(!same_path("/a/b", "/a/bc"));
+        assert_eq!(same_path("/a/Api", "/a/api"), !cfg!(target_os = "linux"));
+        // A drive root keeps its separator.
+        assert!(same_path(&workspace(Some(&json!({"repo": "D:\\"})), "").current, "D:\\"));
     }
 
     #[test]
@@ -1968,7 +2011,7 @@ mod tests {
     #[test]
     fn hits_drop_rows_with_no_session_id() {
         let v = json!([{"session_id": "a", "snippet": " in the repo ", "rank": 1.0}, {"snippet": "x"}, {"session_id": " "}]);
-        assert_eq!(hits(&v), vec![Hit { id: "a".into(), snippet: "in the repo".into() }]);
+        assert_eq!(hits(&v), vec![Hit { id: "a".into(), snippet: "in the repo".into(), row: Value::Null }]);
         assert!(hits(&json!({"error": "x"})).is_empty());
     }
 }

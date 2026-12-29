@@ -425,6 +425,10 @@ def post_workspace_forget(body: dict, svc: WorkspaceServices) -> tuple[int, Json
 def post_workspaces_switch(body: dict, svc: WorkspaceServices) -> tuple[int, JsonPayload]:
     """POST /api/workspaces/switch."""
     name = body.get("name", "")
+    # The open folder can change between the press on a branch and this request.
+    repo = body.get("repo")
+    if repo and not svc.paths_same_workspace(repo, svc.cfg.repo):
+        return 200, {"ok": False, "error": "The open folder changed. The branch did not change."}
     if svc.invalidate_metadata_sources is not None:
         svc.invalidate_metadata_sources()
     try:

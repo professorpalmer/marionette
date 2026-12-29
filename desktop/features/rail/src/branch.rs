@@ -220,14 +220,18 @@ fn switch<S: ShellHost>(s: &mut S, b: &Branch) {
     }
     match &b.worktree {
         Some(path) => open_worktree(s, &b.name, path),
-        None => post_switch(s, &b.name, false),
+        None => {
+            let repo = current_repo(s);
+            post_switch(s, &b.name, &repo, false);
+        }
     }
 }
 
-fn post_switch<S: ShellHost>(s: &mut S, name: &str, allow_dirty: bool) {
-    set(s, OP, json!({"kind": "switch", "name": name, "allow_dirty": allow_dirty}));
+/// `repo` is the folder of the press: the backend refuses the switch when another one is open.
+fn post_switch<S: ShellHost>(s: &mut S, name: &str, repo: &str, allow_dirty: bool) {
+    set(s, OP, json!({"kind": "switch", "name": name, "repo": repo, "allow_dirty": allow_dirty}));
     s.act(Action::ForgetPost(SWITCH.into()));
-    s.act(Action::Post { path: SWITCH.into(), body: json!({"name": name, "allow_dirty": allow_dirty}) });
+    s.act(Action::Post { path: SWITCH.into(), body: json!({"name": name, "repo": repo, "allow_dirty": allow_dirty}) });
 }
 
 /// `openWorktreeBranch`: the app opens the folder (`follow_open_folder`). The notice shows when
@@ -266,9 +270,12 @@ fn open_new<S: ShellHost>(s: &mut S, tx: &mut Tx) {
 
 /// `newWs` after the prompt: an empty name does nothing.
 fn submit_new<S: ShellHost>(s: &mut S, tx: &mut Tx) {
+    if local(s, OP).is_some() {
+        return;
+    }
     let name = s.field(NEW_FIELD).map(|f| f.text.clone()).unwrap_or_default();
     modal::close(s, tx.focus_visible() || tx.by_keys());
-    if name.is_empty() || local(s, OP).is_some() {
+    if name.is_empty() {
         return;
     }
     set(s, OP, json!({"kind": "create", "name": name}));
@@ -291,6 +298,7 @@ pub fn settle<S: ShellHost>(s: &S) -> Vec<El> {
             Some("switch") if !shell.is_posting(SWITCH) => {
                 if let Some(reply) = shell.posted(SWITCH).cloned() {
                     let allow = op["allow_dirty"].as_bool().unwrap_or(false);
+                    let repo = op["repo"].as_str().unwrap_or("").to_owned();
                     out.push(once::<S>(format!("rail-switch-settle-{name}-{allow}"), move |s, _tx| {
                         s.act(Action::ForgetPost(SWITCH.into()));
                         set(s, OP, Value::Null);
@@ -298,7 +306,7 @@ pub fn settle<S: ShellHost>(s: &S) -> Vec<El> {
                             Ok(SwitchStep::Done) => s.act(Action::Command("config-changed".into())),
                             Ok(SwitchStep::AskDirty(ask)) => {
                                 if MessageDialog::warning(ask).ok_cancel("OK", "Cancel").show() == Some(0) {
-                                    post_switch(s, &name, true);
+                                    post_switch(s, &name, &repo, true);
                                 }
                             }
                             Ok(SwitchStep::OpenWorktree(path)) => open_worktree(s, &name, &path),
@@ -403,7 +411,7 @@ pub fn section<S: ShellHost>(s: &S) -> Option<El> {
         pruning || repo.is_empty(),
         |s, _tx| prune(s),
     );
-    let add = icon_button::<S>("add", glyph(&PLUS, false), "New branch", false, |s, tx| open_new(s, tx));
+    let add = icon_button::<S>("add", glyph(&PLUS, false), "New branch", swapping.is_some(), |s, tx| open_new(s, tx));
     let head = row()
         .key("head")
         .w_full()
@@ -604,6 +612,15 @@ mod tests {
         assert_eq!(switch_step(&json!({"ok": false}), "dev", false), SwitchStep::Fail("Could not switch to dev".into()));
         assert_eq!(open_kind("pmworker-3"), "worker");
         assert_eq!(open_kind("topic"), "linked");
+    }
+
+    #[test]
+    fn a_new_branch_waits_for_the_running_operation() {
+        let mut s = crate::tests::Rec::default();
+        modal::open(&mut s, NEW_MODAL, None);
+        set(&mut s, OP, json!({"kind": "switch", "name": "dev"}));
+        submit_new(&mut s, &mut Tx::default());
+        assert!(modal::is_open_id(s.shell(), NEW_MODAL), "the dialog keeps the typed name");
     }
 
     #[test]

@@ -76,6 +76,8 @@ pub struct Section {
 pub struct Hit {
     pub session_id: String,
     pub snippet: String,
+    /// The session of the hit: the bank is cut at a limit, so it can lack an old one.
+    pub row: Option<SessionRow>,
 }
 
 /// One row of the session bank (`Session`).
@@ -365,7 +367,10 @@ fn rank_sessions(q: &str, src: &Sources) -> Ranked {
     }
     let mut seen: Vec<String> = out.iter().filter_map(|(i, _)| if let Item::Session { id, .. } = i { Some(id.clone()) } else { None }).collect();
     for hit in &src.hits {
-        let Some(r) = others.iter().find(|r| r.id == hit.session_id) else { continue };
+        if Some(&hit.session_id) == src.current_session.as_ref() {
+            continue;
+        }
+        let Some(r) = others.iter().copied().find(|r| r.id == hit.session_id).or(hit.row.as_ref()) else { continue };
         if seen.contains(&r.id) {
             continue;
         }
@@ -471,20 +476,20 @@ pub fn shortcut_text(keys: &[&str], mac: bool) -> String {
 /// The rows of the session bank (`api.sessionsBank`). A reply that is not a list gives none.
 pub fn bank_rows(v: Option<&Value>) -> Vec<SessionRow> {
     let Some(rows) = v.and_then(Value::as_array) else { return Vec::new() };
-    rows.iter()
-        .filter_map(|r| {
-            let id = r.get("id")?.as_str()?.to_owned();
-            let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-            let f = |k: &str| r.get(k).and_then(Value::as_f64);
-            Some(SessionRow {
-                id,
-                title: s("title"),
-                workspace_root: s("workspace_root"),
-                archived: r.get("archived").and_then(Value::as_bool).unwrap_or(false),
-                last_active: f("updated").or_else(|| f("created")).unwrap_or(0.0),
-            })
-        })
-        .collect()
+    rows.iter().filter_map(session_row).collect()
+}
+
+fn session_row(r: &Value) -> Option<SessionRow> {
+    let id = r.get("id")?.as_str()?.to_owned();
+    let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let f = |k: &str| r.get(k).and_then(Value::as_f64);
+    Some(SessionRow {
+        id,
+        title: s("title"),
+        workspace_root: s("workspace_root"),
+        archived: r.get("archived").and_then(Value::as_bool).unwrap_or(false),
+        last_active: f("updated").or_else(|| f("created")).unwrap_or(0.0),
+    })
 }
 
 /// `normalizeSessionSearchHits`.
@@ -498,7 +503,7 @@ pub fn hit_rows(v: Option<&Value>) -> Vec<Hit> {
                 return None;
             }
             let snippet = r.get("snippet").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
-            Some(Hit { session_id: id.to_owned(), snippet })
+            Some(Hit { session_id: id.to_owned(), snippet, row: r.get("session").and_then(session_row) })
         })
         .collect()
 }
@@ -586,8 +591,14 @@ mod tests {
     #[test]
     fn query_orders_sections_by_best_match() {
         let mut src = src();
-        src.hits = vec![Hit { session_id: "c".into(), snippet: "user: the resize test".into() }];
+        // The bank has no row for "old", so its hit brings the row.
+        src.hits = hit_rows(Some(&json!([
+            {"session_id": "c", "snippet": "user: the resize test"},
+            {"session_id": "old", "snippet": "resize", "session": {"id": "old", "title": "Old chat"}},
+            {"session_id": "cur", "snippet": "resize", "session": {"id": "cur", "title": "Current"}},
+        ])));
         let s = sections("resize", &src);
+        assert_eq!(labels(&s)[1].1, vec!["Fix the terminal resize race", "Archived audit notes", "Old chat"]);
         assert_eq!(s.iter().map(|x| x.id).collect::<Vec<_>>(), vec!["files", "sessions"]);
         let Item::File { label, detail, .. } = &s[0].items[0] else { panic!() };
         assert_eq!((label.as_str(), detail.as_str()), ("resize.rs", "src/terminal"));
@@ -615,6 +626,6 @@ mod tests {
         assert!(!is_activity_headline("Working..."));
         assert_eq!(search_path(" a b&c ").as_deref(), Some("/api/sessions/search?q=a+b%26c&limit=8"));
         assert_eq!(shortcut_caps(&["mod", "shift", "J"], true), vec!["\u{2318}", "\u{21e7}", "J"]);
-        assert_eq!(hit_rows(Some(&json!([{"session_id": " x ", "snippet": " s "}, {"snippet": "y"}]))), vec![Hit { session_id: "x".into(), snippet: "s".into() }]);
+        assert_eq!(hit_rows(Some(&json!([{"session_id": " x ", "snippet": " s "}, {"snippet": "y"}]))), vec![Hit { session_id: "x".into(), snippet: "s".into(), row: None }]);
     }
 }

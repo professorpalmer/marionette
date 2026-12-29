@@ -782,6 +782,10 @@ fn poll(s: &mut Host, now: f64, tx: &mut Tx) -> bool {
     {
         changed |= mn_history::sync(s, now, tx);
     }
+    #[cfg(feature = "state")]
+    {
+        changed |= mn_state::sync(s);
+    }
     #[cfg(feature = "review")]
     {
         changed |= mn_review::sync(s, now, tx);
@@ -1128,6 +1132,11 @@ pub const WINDOW_FOCUS: &str = "app.window_focus";
 fn on_key_capture(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(feature = "composer")]
     if mn_composer::tools::on_key_capture(s, ev, tx) {
+        return true;
+    }
+    // An open list in the fork dialog closes before the dialog.
+    #[cfg(feature = "rail")]
+    if mn_rail::on_key_capture(s, ev, tx) {
         return true;
     }
     if marionette_ui::modal::on_key_capture(s, ev, tx) {

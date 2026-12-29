@@ -9,8 +9,10 @@ use marionette_ui::tokens::{self, colors, mono, rem, ui};
 use marionette_ui::shell::STORAGE_PREFIX;
 use marionette_ui::{Action, ShellHost};
 use rune::tok::TextStyle;
-use rune::{Anim, AnimExt, Color, Curve, Easing, El, Icon, Live, ScrollPos, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Anim, AnimExt, Color, Curve, Drag, Easing, El, Icon, Live, Phase, ScrollPos, ScrollSpec, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
+use std::cell::Cell;
+use std::rc::Rc;
 
 // ---------------------------------------------------------------------------------------------
 // Text styles. Body tracking is 0.0040625 rem. `tracking-wider` is 0.05em, `tracking-wide`
@@ -359,18 +361,20 @@ pub struct Bar {
     gutter: Live<f32>,
     top: Live<[f32; 2]>,
     height: Live<f32>,
+    /// The last scroll position: offset, maximum offset, viewport height, thumb height.
+    at: Rc<Cell<[f32; 4]>>,
 }
 
 impl Bar {
     pub fn new() -> Self {
-        Self { gutter: Live::new(0.0), top: Live::new([0.0, 0.0]), height: Live::new(0.0) }
+        Self { gutter: Live::new(0.0), top: Live::new([0.0, 0.0]), height: Live::new(0.0), at: Rc::default() }
     }
 }
 
 /// `overflow-y-auto`: `body` scrolls, with the React scroll bar at the right. The scroll offset
-/// moves the bar without a new view.
-pub fn scroller(key: &'static str, bar: &Bar, body: El) -> El {
-    let (g, t, h) = (bar.gutter.clone(), bar.top.clone(), bar.height.clone());
+/// moves the bar without a new view, and a drag of the thumb scrolls the box.
+pub fn scroller<S: ShellHost>(key: &'static str, bar: &Bar, body: El) -> El {
+    let (g, t, h, pos, at) = (bar.gutter.clone(), bar.top.clone(), bar.height.clone(), bar.at.clone(), bar.at.clone());
     let view = col()
         .key(format!("{key}-view"))
         .w(0.0)
@@ -383,9 +387,11 @@ pub fn scroller(key: &'static str, bar: &Bar, body: El) -> El {
             if max <= 0.5 || port <= 0.0 {
                 g.set(0.0);
                 h.set(0.0);
+                pos.set([0.0; 4]);
                 return;
             }
             let thumb = (port * port / (port + max)).max(BAR_MIN).min(port);
+            pos.set([offset, max, port, thumb]);
             g.set(BAR_W);
             h.set(thumb);
             t.set([0.0, (offset / max).clamp(0.0, 1.0) * (port - thumb)]);
@@ -397,7 +403,18 @@ pub fn scroller(key: &'static str, bar: &Bar, body: El) -> El {
         .radius(BAR_RADIUS)
         .fill(colors().edge)
         .live_height(&bar.height)
-        .live_offset(&bar.top);
+        .live_offset(&bar.top)
+        .on_drag(move |_s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            let [offset, max, port, thumb] = at.get();
+            if d.phase == Phase::Down {
+                d.data = offset;
+                return;
+            }
+            let track = port - thumb;
+            if max > 0.0 && track > 0.0 {
+                tx.scroll_to_y(format!("{key}-view"), (d.data + d.dy * max / track).clamp(0.0, max));
+            }
+        });
     let gutter = el().key(format!("{key}-bar")).h_full().shrink_by(0.0).clip_y().live_width(&bar.gutter).child(thumb);
     row().key(key).w_full().grow(1.0).min_h(0.0).child(view).child(gutter)
 }

@@ -336,7 +336,8 @@ fn encode(s: &str) -> String {
 
 /// `onPaletteKey` (`onKeyDownCapture`): the arrows move, Enter runs the active row.
 fn on_key<S: ShellHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Default::default() {
+    // An input method takes the arrows and Enter while it composes.
+    if ev.mods != Default::default() || s.field(QUERY).is_some_and(|e| e.is_composing()) {
         return false;
     }
     match ev.key {
@@ -513,6 +514,8 @@ fn list<S: ShellHost>(s: &S) -> El {
     let mac = is_mac(shell);
     let mut body = col().key("palette-list-body").w_full().py(rem(0.25));
     let mut height = rem(0.5);
+    // The backend lists a part of the files of a large project (`truncated`).
+    let files_cut = !q.trim().is_empty() && shell.get_error(FILES).is_none() && shell.get(FILES).is_some_and(|v| v["truncated"] == true);
     if secs.iter().all(|x| x.items.is_empty()) {
         let msg = if searching(shell, &q) { "Searching sessions..." } else { "No matches" };
         body = body.child(
@@ -535,6 +538,16 @@ fn list<S: ShellHost>(s: &S) -> El {
                 index += 1;
             }
         }
+    }
+    if files_cut {
+        body = body.child(
+            el().key("palette-files-cut")
+                .w_full()
+                .px(rem(0.75))
+                .py(rem(0.375))
+                .child(text("The project is large. Some files are not in this search.").font(font(11.0, 400.0)).color(c.faint).single_line().truncate()),
+        );
+        height += rem(0.75) + 11.0 * 1.5;
     }
     let shown = height.min(rem(24.0));
     el().key("palette-list-box")
