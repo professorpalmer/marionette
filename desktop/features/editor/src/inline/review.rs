@@ -15,13 +15,13 @@ use std::collections::HashMap;
 
 use marionette_ui::Action;
 use marionette_ui::tokens::{colors, hex, rem};
-use rune::{Color, El, Key, KeyEvent, Live, ScrollPos, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, ScrollPos, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::syntax::Highlight;
 use rune_kit::{CodeEditor, Kit};
 use serde_json::{Value, json};
 
 use super::prompt;
-use crate::code::{CODE_FAMILY, LINE, background, centered, gutter_numbers, language, line_count, longest_line, okaidia};
+use crate::code::{Bar, CODE_FAMILY, LINE, background, centered, gutter_numbers, language, line_count, longest_line, okaidia};
 use crate::{Doc, EditorHost, Kind, edited, error_text, fade, file_name, is_save, mono, radius, same_file, save, text_key, tracking, ui, views};
 
 /// `api.getReviews`.
@@ -48,10 +48,6 @@ const LINE_PAD_R: f32 = 2.0;
 const NUM_PAD_L: f32 = 5.0;
 const NUM_PAD_R: f32 = 3.0;
 const NUM_MIN_W: f32 = 20.0;
-/// The React scroll bar (`index.css` `::-webkit-scrollbar`): 7 px, radius 4.
-const BAR_W: f32 = 7.0;
-const BAR_RADIUS: f32 = 4.0;
-const BAR_MIN: f32 = 18.0;
 
 // The hunk marker (`.cm-infile-hunk-actions`).
 /// The border box: 1 + 4 + 20 (a button: 1 + 2 + 14 + 2 + 1) + 4 + 1.
@@ -319,9 +315,15 @@ pub fn focus_editor<S: EditorHost>(s: &mut S, path: &str) {
     ensure(s, path);
 }
 
-/// The tab of `path` closed: drop its segment focus, and its apply state when it is the scope.
+/// The tab of `path` closed: drop its segments, and its apply state when it is the scope.
 pub fn forget<S: EditorHost>(s: &mut S, path: &str) {
     blur(s, path);
+    for key in (0..).map(|i| seg_key(path, i)) {
+        if s.field(&key).is_none() {
+            break;
+        }
+        *s.field_mut(&key) = TextEdit::default();
+    }
     let r = &mut s.editor_mut().inline.review;
     if r.path.as_deref() == Some(path) {
         *r = Review { focus: std::mem::take(&mut r.focus), applying: r.applying.take(), ..Review::default() };
@@ -749,7 +751,7 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     }
 
     let body = row().key("inline-code-body").w_full().h(content_h).child(gutter.sticky_left(0.0)).child(content);
-    Some(scroller(&scroll_key(path),body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+    Some(scroller::<S>(&scroll_key(path), body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
 /// A hunk marker: `flex items-center gap-[6px] px-2 py-1 border rounded text-[11px] font-mono`,
@@ -800,7 +802,7 @@ fn hunk_button<S: EditorHost>(key: &'static str, label: &'static str, help: &'st
 }
 
 /// `.cm-scroller`: the scroll view with the React scroll bars.
-fn scroller(key: &str, body: El, content: [f32; 2]) -> El {
+fn scroller<S: EditorHost>(key: &str, body: El, content: [f32; 2]) -> El {
     let (v, h) = BAR.with(|b| b.clone());
     let (v2, h2) = (v.clone(), h.clone());
     if let Some([w, h_port]) = rune::memo::layout_size(key) {
@@ -822,47 +824,10 @@ fn scroller(key: &str, body: El, content: [f32; 2]) -> El {
             h2.set(at.offset[0], at.max[0], at.viewport[0]);
         })
         .child(body);
-    let thumb = |key: &'static str, bar: &Bar| {
-        let t = el().key(key).radius(BAR_RADIUS).fill(colors().edge).live_offset(&bar.at);
-        if bar.vertical {
-            t.pin(Some(0.0), Some(0.0), Some(0.0), None).live_height(&bar.thumb)
-        } else {
-            t.pin(Some(0.0), Some(0.0), None, Some(0.0)).live_width(&bar.thumb)
-        }
-    };
-    let v_rail = el().key("inline-code-bar").h_full().shrink_by(0.0).clip_y().live_width(&v.size).child(thumb("thumb", &v));
-    let h_rail = el().key("inline-code-hbar").w_full().shrink_by(0.0).clip_x().live_height(&h.size).child(thumb("hthumb", &h));
+    let v_rail = el().key("inline-code-bar").h_full().shrink_by(0.0).clip_y().live_width(&v.size).child(v.thumb::<S>("thumb", key));
+    let h_rail = el().key("inline-code-hbar").w_full().shrink_by(0.0).clip_x().live_height(&h.size).child(h.thumb::<S>("hthumb", key));
     let top = row().key("inline-code-row").w_full().h(0.0).grow(1.0).min_h(0.0).child(port).child(v_rail);
     col().key("inline-code-frame").w_full().h_full().min_h(0.0).fill(background()).child(top).child(h_rail)
-}
-
-/// One scroll bar: its breadth (0 when the code fits), the thumb length and the thumb offset.
-#[derive(Clone)]
-struct Bar {
-    size: Live<f32>,
-    thumb: Live<f32>,
-    at: Live<[f32; 2]>,
-    vertical: bool,
-}
-
-impl Bar {
-    fn new(vertical: bool) -> Self {
-        Bar { size: Live::new(0.0), thumb: Live::new(0.0), at: Live::new([0.0, 0.0]), vertical }
-    }
-
-    /// `::-webkit-scrollbar`: a thumb of `port / (port + max)` of the track, at the scroll ratio.
-    fn set(&self, offset: f32, max: f32, port: f32) {
-        if max <= 0.5 || port <= 0.0 {
-            self.size.set(0.0);
-            self.thumb.set(0.0);
-            return;
-        }
-        let thumb = (port * port / (port + max)).max(BAR_MIN).min(port);
-        let at = (offset / max).clamp(0.0, 1.0) * (port - thumb);
-        self.size.set(BAR_W);
-        self.thumb.set(thumb);
-        self.at.set(if self.vertical { [0.0, at] } else { [at, 0.0] });
-    }
 }
 
 #[cfg(test)]
@@ -920,6 +885,9 @@ mod tests {
         key.mods.shift = true;
         assert!(seg_key_press(&mut h, "a.rs", 0, &key, &mut Tx::default()));
         assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "b\nc\nd");
+        // A closed tab keeps no text.
+        forget(&mut h, "a.rs");
+        assert!((0..2).all(|i| h.field(&seg_key("a.rs", i)).unwrap().text.is_empty()));
     }
 
     fn hunk(header: &str, lines: &[&str]) -> Value {

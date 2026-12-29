@@ -212,7 +212,7 @@ pub struct Editor {
     /// first one is in flight. The app keeps one reply for each route, so the next one waits for
     /// that reply.
     saves: VecDeque<(String, String, String)>,
-    /// The count of the reads that started while another read of the file was in flight.
+    /// The count of the reads. Each one has its number in its path.
     reads: u64,
     /// The last workspace root that the app showed.
     repo: String,
@@ -266,10 +266,6 @@ pub fn file_name(path: &str) -> &str {
 }
 
 const READ: &str = "/api/file/read?path=";
-
-fn read_path(path: &str) -> String {
-    format!("{READ}{}", encode(path))
-}
 
 // Type and motion of the React app.
 
@@ -461,15 +457,13 @@ fn forget<S: EditorHost>(s: &mut S, path: &str) {
 
 /// `loadFile`: reads the file. A soft reload keeps the view (an agent wrote the file).
 fn load<S: EditorHost>(s: &mut S, path: &str, soft: bool, now: f64) {
-    let mut req = read_path(path);
     let text = if soft { s.field(&text_key(path)).map(|f| f.text.clone()).unwrap_or_default() } else { String::new() };
     let e = s.editor_mut();
     let doc = e.docs.entry(path.to_owned()).or_insert_with(|| Doc::new(path));
-    if doc.read_req.is_some() {
-        // The read in flight can give an older text: only the reply of this one counts.
-        e.reads += 1;
-        req += &format!("&n={}", e.reads);
-    }
+    // A read in flight, also of a tab that closed, can give an older text: only the reply of this
+    // one counts.
+    e.reads += 1;
+    let req = format!("{READ}{}&n={}", encode(path), e.reads);
     if !soft {
         doc.loading = true;
         doc.load_started = now;
@@ -714,6 +708,11 @@ pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let shell = s.shell_mut();
     shell.get.retain(|k, _| !k.starts_with(READ) || waits.contains(k));
     shell.get_errors.retain(|k, _| !k.starts_with(READ) || waits.contains(k));
+    // The bytes of an image or a PDF can come after its tab closed.
+    let raws: std::collections::HashSet<String> = s.editor().docs.keys().map(|p| views::raw_path(p)).collect();
+    let shell = s.shell_mut();
+    shell.bytes.retain(|k, _| !k.starts_with(views::RAW) || raws.contains(k));
+    shell.get_errors.retain(|k, _| !k.starts_with(views::RAW) || raws.contains(k));
     save_reply(s, now);
     jump(s, tx);
     // Wake for the reading spinner and the end of Saved.
@@ -1167,10 +1166,8 @@ mod tests {
         /// Opens `path` with its text on disk. `dirty` puts unsaved text in it.
         fn open(h: &mut Host, path: &str, dirty: bool) {
             open_tab(h, path, None, None);
-            let req = read_path(path);
             h.editor.docs.get_mut(path).unwrap().read_req = None;
             apply_read(h, path, Ok(json!({"ok": true, "content": "disk"})));
-            h.shell.get.remove(&req);
             if dirty {
                 *h.field_mut(&text_key(path)) = rune::TextEdit::new("mine");
                 h.editor.set_dirty(path, true);
@@ -1291,7 +1288,8 @@ mod tests {
             assert!(one.dirty && !one.conflict);
             assert_eq!(h.field(&text_key("lib/one.rs")).unwrap().text, "mine");
             assert!(h.editor.tabs[0].dirty);
-            assert_eq!(h.editor.doc("lib/two.rs").unwrap().read_req.as_deref(), Some(read_path("lib/two.rs").as_str()));
+            let read = format!("{READ}{}&", encode("lib/two.rs"));
+            assert!(h.editor.doc("lib/two.rs").unwrap().read_req.as_deref().is_some_and(|r| r.starts_with(&read)));
             assert!(h.editor.doc("src/a/one.rs").is_none());
         }
 
@@ -1360,28 +1358,51 @@ mod tests {
             load(&mut h, "a.rs", true, 1.0);
             h.field_mut(&text_key("a.rs")).insert("mine ");
             edited(&mut h, "a.rs");
-            h.shell.get.insert(read_path("a.rs"), json!({"ok": true, "content": "agent"}));
+            let req = h.editor.docs["a.rs"].read_req.clone().unwrap();
+            h.shell.get.insert(req, json!({"ok": true, "content": "agent"}));
             poll(&mut h);
             assert_eq!(h.fields[&text_key("a.rs")].text, "mine disk");
             let doc = &h.editor.docs["a.rs"];
             assert!(doc.dirty && doc.conflict && doc.original == "agent");
         }
 
-        /// Of two reads of one file, only the reply of the last one counts. A used reply goes.
+        /// Of two reads of one file, only the reply of the last one counts, also when the tab closed
+        /// between them. A used reply goes.
         #[test]
         fn the_last_read_gives_the_text() {
+            for closes in [false, true] {
+                let mut h = Host::default();
+                open(&mut h, "a.rs", false);
+                load(&mut h, "a.rs", true, 1.0);
+                let first = h.editor.docs["a.rs"].read_req.clone().unwrap();
+                if closes {
+                    close_tab(&mut h, "a.rs");
+                    open_tab(&mut h, "a.rs", None, None);
+                } else {
+                    load(&mut h, "a.rs", true, 1.0);
+                }
+                let last = h.editor.docs["a.rs"].read_req.clone().unwrap();
+                h.shell.get.insert(first, json!({"ok": true, "content": "old"}));
+                poll(&mut h);
+                assert_ne!(h.fields[&text_key("a.rs")].text, "old");
+                h.shell.get.insert(last, json!({"ok": true, "content": "new"}));
+                poll(&mut h);
+                assert_eq!(h.fields[&text_key("a.rs")].text, "new");
+                assert!(h.shell.get.is_empty());
+            }
+        }
+
+        /// The bytes of a closed image do not stay, also when they come after the close.
+        #[test]
+        fn late_bytes_of_a_closed_tab_go() {
             let mut h = Host::default();
-            open(&mut h, "a.rs", false);
-            load(&mut h, "a.rs", true, 1.0);
-            load(&mut h, "a.rs", true, 1.0);
-            let last = h.editor.docs["a.rs"].read_req.clone().unwrap();
-            h.shell.get.insert(read_path("a.rs"), json!({"ok": true, "content": "old"}));
+            open(&mut h, "a.png", false);
+            for p in ["a.png", "b.png"] {
+                h.shell.store_bytes(views::raw_path(p), Ok(marionette_client::Bytes { data: Default::default(), kind: "image/png".into() }));
+            }
             poll(&mut h);
-            assert_eq!(h.fields[&text_key("a.rs")].text, "disk");
-            h.shell.get.insert(last, json!({"ok": true, "content": "new"}));
-            poll(&mut h);
-            assert_eq!(h.fields[&text_key("a.rs")].text, "new");
-            assert!(h.shell.get.is_empty());
+            assert!(h.shell.bytes(&views::raw_path("a.png")).is_some());
+            assert!(h.shell.bytes(&views::raw_path("b.png")).is_none());
         }
 
         /// A chat of another project opens: a save names the project that the text is from, and a

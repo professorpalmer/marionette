@@ -703,6 +703,8 @@ pub trait TimelineHost: Sized + 'static {
     fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {
         self.edit_user_message(session, prompt_id, prompt, tx);
     }
+    /// The text of prompt `id` that the model got, when it is not the text that shows.
+    fn prompt_text(&self, _id: &str) -> Option<String> { None }
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.

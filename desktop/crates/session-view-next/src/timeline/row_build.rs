@@ -76,12 +76,13 @@ fn reply_words(t: &Transcript, mi: usize) -> String {
 }
 
 /// The id and words of the prompt over reply message `mi` when that reply is the last turn of
-/// the transcript (React `isLastAssistant` with `lastUserText`); `None` otherwise.
+/// the transcript (React `isLastAssistant` with `lastUserText`); `None` otherwise, and for a typed
+/// slash command: only a stored prompt (`marionette_wire::user_id`) can go to the backend again.
 fn last_prompt_of(t: &Transcript, mi: usize) -> Option<(String, String)> {
     if t.messages.get(mi + 1..)?.iter().any(|m| matches!(m, Message::User { .. })) {
         return None;
     }
-    // A prompt of images alone has no words to send again.
+    // A prompt of images alone has no words to send again, and a typed slash command is not stored (`_u`).
     t.messages[..mi.min(t.messages.len())]
         .iter()
         .rev()
@@ -89,7 +90,7 @@ fn last_prompt_of(t: &Transcript, mi: usize) -> Option<(String, String)> {
             Message::User { id, text } => Some((id, text)),
             _ => None,
         })
-        .filter(|(_, text)| !text.is_blank())
+        .filter(|(id, text)| id.ends_with("_u") && !text.is_blank())
         .map(|(id, text)| (id.clone(), text.to_string()))
 }
 
@@ -207,7 +208,7 @@ impl RowSpec {
         let actions_w = 22.5 + regen.as_ref().map_or(0.0, |_| 22.5 + crate::style::mn_rem(0.25));
         let copy = (first && !streaming).then(|| {
             let words = reply_words(t, mi);
-            let el = crate::style::mn_copy_action::<S>(p, format!("copy-r-{message}"), &words, 22.5, 13.0, &crate::copied::current(s));
+            let el = crate::style::mn_copy_action(p, format!("copy-r-{message}"), move |_: &S| words.clone(), 22.5, 13.0, &crate::copied::current(s));
             let idle = if crate::style::hover_none() { 1.0 } else { 0.0 };
             // React: `flex items-center gap-1`, Regenerate before Copy.
             rune::row().key("reply-actions").gap(crate::style::mn_rem(0.25)).children(regen).child(el).mt(gutter).group_opacity(idle, 1.0)
@@ -983,17 +984,18 @@ mod tests {
 
     /// The app sends only the last prompt again, so an older one is no answer.
     #[test]
-    fn a_prompt_of_images_alone_has_no_regenerate() {
-        let prompt = |last: &str| {
+    fn only_a_stored_prompt_with_words_can_go_again() {
+        let prompt = |id: &str, last: &str| {
             let messages = model::parse_messages(&serde_json::json!({"data": [
                 {"id": "m0", "type": "user", "time": {"created": 1}, "text": "go"},
                 {"id": "m1", "type": "assistant", "time": {"created": 2, "completed": 3}, "content": [{"type": "text", "text": "ok"}]},
-                {"id": "m2", "type": "user", "time": {"created": 4}, "text": last},
+                {"id": id, "type": "user", "time": {"created": 4}, "text": last},
                 {"id": "m3", "type": "assistant", "time": {"created": 5, "completed": 6}, "content": [{"type": "text", "text": "ok"}]},
             ]}));
             last_prompt_of(&Transcript::new("s".into(), messages), 3).map(|(id, _)| id)
         };
-        assert_eq!(prompt(""), None);
-        assert_eq!(prompt("again").as_deref(), Some("m2"));
+        assert_eq!(prompt("m2_u", ""), None);
+        assert_eq!(prompt("m2", "/todo"), None);
+        assert_eq!(prompt("m2_u", "again").as_deref(), Some("m2_u"));
     }
 }

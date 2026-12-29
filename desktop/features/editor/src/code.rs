@@ -7,13 +7,15 @@
 //! (`.cm-line` padding), and a line number has 5 px on its left and 3 px on its right
 //! (`.cm-lineNumbers .cm-gutterElement`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use marionette_ui::tokens::{colors, hex};
-use rune::{Color, El, KeyEvent, Live, ScrollPos, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, Drag, El, KeyEvent, Live, ScrollPos, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::syntax::{Highlight, Highlighter, Paint, Syntax, SyntaxTheme};
 use rune_kit::{CodeEditor, Kit};
 
+use crate::views::scroll::dragged;
 use crate::{Doc, EditorHost, ext, inline, text_key};
 
 /// `defaultSettingsOkaidia`.
@@ -760,7 +762,7 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
         .children(head_caret(&edit.text, edit.anchor, edit.focus, edit.focused && !read_only));
     // The gutter stays at the left edge when the code scrolls sideways (`.cm-gutters` is sticky).
     let body = row().key("editor-code-body").w_full().h(content_h).child(gutter.sticky_left(0.0)).child(content);
-    scroller(&scroll_key(&path), body, [gutter_w + text_w, content_h])
+    scroller::<S>(&scroll_key(&path), body, [gutter_w + text_w, content_h])
 }
 
 /// The x of byte offset `at` in its line: the line padding plus the width of the text before it
@@ -806,7 +808,7 @@ pub(crate) fn longest_line(text: &str) -> f32 {
 }
 
 /// `.cm-scroller`: the vertical scroll with the React scroll bar.
-fn scroller(key: &str, body: El, content: [f32; 2]) -> El {
+fn scroller<S: EditorHost>(key: &str, body: El, content: [f32; 2]) -> El {
     let (v, h) = BAR.with(|b| b.clone());
     let (v2, h2) = (v.clone(), h.clone());
     // The bars of the last laid-out view size. A scroll report comes only when the view moves,
@@ -832,53 +834,61 @@ fn scroller(key: &str, body: El, content: [f32; 2]) -> El {
             h2.set(at.offset[0], at.max[0], at.viewport[0]);
         })
         .child(body);
-    let v_thumb = el()
-        .key("editor-code-thumb")
-        .pin(Some(0.0), Some(0.0), Some(0.0), None)
-        .radius(BAR_RADIUS)
-        .fill(colors().edge)
-        .live_height(&v.thumb)
-        .live_offset(&v.at);
-    let v_rail = el().key("editor-code-bar").h_full().shrink_by(0.0).clip_y().live_width(&v.size).child(v_thumb);
-    let h_thumb = el()
-        .key("editor-code-hthumb")
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .radius(BAR_RADIUS)
-        .fill(colors().edge)
-        .live_width(&h.thumb)
-        .live_offset(&h.at);
-    let h_rail = el().key("editor-code-hbar").w_full().shrink_by(0.0).clip_x().live_height(&h.size).child(h_thumb);
+    let v_rail = el().key("editor-code-bar").h_full().shrink_by(0.0).clip_y().live_width(&v.size).child(v.thumb::<S>("editor-code-thumb", key));
+    let h_rail = el().key("editor-code-hbar").w_full().shrink_by(0.0).clip_x().live_height(&h.size).child(h.thumb::<S>("editor-code-hthumb", key));
     let top = row().key("editor-code-row").w_full().h(0.0).grow(1.0).min_h(0.0).child(port).child(v_rail);
     col().key("editor-code-frame").w_full().h_full().min_h(0.0).fill(background()).child(top).child(h_rail)
 }
 
-/// One scroll bar of the code view: its breadth (0 when the code fits), the thumb length and the
-/// thumb offset.
+/// One scroll bar of the code view or of the segmented view: its breadth (0 when the code fits),
+/// the thumb length and the thumb offset.
 #[derive(Clone)]
-struct Bar {
-    size: Live<f32>,
-    thumb: Live<f32>,
+pub(crate) struct Bar {
+    pub(crate) size: Live<f32>,
+    length: Live<f32>,
     at: Live<[f32; 2]>,
+    /// The last scroll position, as [`dragged`] reads it.
+    pos: Rc<Cell<[f32; 4]>>,
     vertical: bool,
 }
 
 impl Bar {
-    fn new(vertical: bool) -> Self {
-        Bar { size: Live::new(0.0), thumb: Live::new(0.0), at: Live::new([0.0, 0.0]), vertical }
+    pub(crate) fn new(vertical: bool) -> Self {
+        Bar { size: Live::new(0.0), length: Live::new(0.0), at: Live::new([0.0, 0.0]), pos: Rc::new(Cell::new([0.0; 4])), vertical }
     }
 
     /// `::-webkit-scrollbar`: a thumb of `port / (port + max)` of the track, at the scroll ratio.
-    fn set(&self, offset: f32, max: f32, port: f32) {
+    pub(crate) fn set(&self, offset: f32, max: f32, port: f32) {
         if max <= 0.5 || port <= 0.0 {
             self.size.set(0.0);
-            self.thumb.set(0.0);
+            self.length.set(0.0);
+            self.pos.set([0.0; 4]);
             return;
         }
         let thumb = (port * port / (port + max)).max(BAR_MIN).min(port);
         let at = (offset / max).clamp(0.0, 1.0) * (port - thumb);
         self.size.set(BAR_W);
-        self.thumb.set(thumb);
+        self.length.set(thumb);
         self.at.set(if self.vertical { [0.0, at] } else { [at, 0.0] });
+        self.pos.set([offset, max, port, thumb]);
+    }
+
+    /// The thumb. A drag scrolls the view `view` on the axis of this bar.
+    pub(crate) fn thumb<S: EditorHost>(&self, key: &'static str, view: &str) -> El {
+        let (pos, vertical, view) = (self.pos.clone(), self.vertical, view.to_owned());
+        let t = el().key(key).radius(BAR_RADIUS).fill(colors().edge).live_offset(&self.at).on_drag(move |_: &mut S, d: &mut Drag, tx: &mut Tx| {
+            let delta = if vertical { d.dy } else { d.dx };
+            match dragged(&pos, d, delta) {
+                Some(y) if vertical => tx.scroll_to_y(view.clone(), y),
+                Some(x) => tx.scroll_to_x(view.clone(), x),
+                None => {}
+            }
+        });
+        if vertical {
+            t.pin(Some(0.0), Some(0.0), Some(0.0), None).live_height(&self.length)
+        } else {
+            t.pin(Some(0.0), Some(0.0), None, Some(0.0)).live_width(&self.length)
+        }
     }
 }
 

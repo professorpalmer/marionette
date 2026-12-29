@@ -28,7 +28,7 @@ struct Bar {
 
 /// Where a drag of the thumb puts the scroll: the content moves `max / (port - thumb)` points for
 /// each point of `delta`, as in Chromium.
-fn dragged(at: &Cell<[f32; 4]>, d: &mut Drag, delta: f32) -> Option<f32> {
+pub(crate) fn dragged(at: &Cell<[f32; 4]>, d: &mut Drag, delta: f32) -> Option<f32> {
     let [offset, max, port, thumb] = at.get();
     if d.phase == Phase::Down {
         d.data = offset;

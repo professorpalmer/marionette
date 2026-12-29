@@ -34,6 +34,8 @@ pub struct Edits {
     /// The display rows of the user prompts of each loaded session: the row index and the
     /// persisted id (`id` or `input_id`). Steers are not prompts (`_display_user_rows`).
     users: HashMap<String, Vec<(usize, Option<String>)>>,
+    /// The model text of each prompt that shows its literal text, by message id.
+    model_texts: HashMap<String, String>,
     /// The display rows of the restore reply, for `Effect::LoadRestored`.
     restored: Option<Vec<Value>>,
     /// The end notes and local rows that the last edit took (`cut_terminals`).
@@ -82,6 +84,28 @@ impl Host {
             })
             .collect();
         self.edits.users.insert(id.to_owned(), rows);
+        for (i, r) in display.iter().enumerate().filter(|(_, r)| r["type"] == "message" && r["role"] == "user") {
+            let mid = marionette_wire::user_id(id, i);
+            // A live row can still show the literal text after the read.
+            if r["literal"].is_string() || self.edits.model_texts.contains_key(&mid) {
+                self.edits.model_texts.insert(mid, r["text"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+    }
+
+    /// The model text of prompt `mid`, which shows `shown`. The row can have the id of a prompt
+    /// that an edit took away.
+    pub fn note_model_text(&mut self, mid: &str, shown: &str, model: &str) {
+        if shown == model {
+            self.edits.model_texts.remove(mid);
+        } else {
+            self.edits.model_texts.insert(mid.to_owned(), without_layout_marks(model));
+        }
+    }
+
+    #[cfg(feature = "timeline")]
+    pub fn model_text(&self, mid: &str) -> Option<String> {
+        self.edits.model_texts.get(mid).cloned()
     }
 
     /// "Edit message" on prompt `id` of `session` (`handleEditMessage`).
@@ -487,6 +511,18 @@ mod tests {
         rewound(&mut h, &marionette_wire::quoted::compose_message(&input("see the long output")));
         assert_eq!(h.edit.text, "see the long output");
         assert_eq!(h.composer_quotes().len(), 1);
+    }
+
+    /// Copy and Regenerate use the model text of a prompt that shows its literal text.
+    #[cfg(feature = "timeline")]
+    #[test]
+    fn a_prompt_keeps_its_model_text() {
+        let mut h = host();
+        let mid = h.start_turn_with("a", "see the long output", Some("see @terminal:term"));
+        assert_eq!(h.model_text(&mid).as_deref(), Some("see the long output"));
+        let row = json!({"type": "message", "role": "user", "text": "stored output", "literal": "see @terminal:term", "ts": 1});
+        h.load("b", &[row]);
+        assert_eq!(h.model_text(&marionette_wire::user_id("b", 0)).as_deref(), Some("stored output"));
     }
 
     /// The backend stores no row for a typed slash command.

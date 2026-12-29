@@ -6,6 +6,7 @@
 //! the file menu (`menu.rs`) at the pointer, and its New, Rename and Delete items post to the
 //! `/api/file/*` routes through the name prompt (`prompt.rs`).
 
+use marionette_ui::diagnostic::transient;
 use marionette_ui::tokens::{self, colors, rem};
 use marionette_ui::shell::FileOp;
 use marionette_ui::{Action, Shell, ShellHost};
@@ -197,15 +198,6 @@ pub fn view<S: ShellHost>(s: &S) -> El {
 /// The error of the load: the config read first, then the listing (React awaits both in turn).
 fn load_error(shell: &Shell) -> Option<&str> {
     shell.get_error(CONFIG).or_else(|| shell.get_error(FILES))
-}
-
-/// React `isTransientHarnessConnError`: the code names or the message, in the Node and in the
-/// Rust spelling of the client.
-fn transient(e: &str) -> bool {
-    let e = e.to_lowercase();
-    ["econnrefused", "econnreset", "epipe", "etimedout", "socket hang up", "connection refused", "connection reset", "broken pipe", "timed out"]
-        .iter()
-        .any(|k| e.contains(k))
 }
 
 /// The reply count of the file list. One retry refetches the config and the list, so the

@@ -268,9 +268,10 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     // 0.125 rem apart) directly left of the bubble, centred on it, shown while the row is hovered.
     let actions = (!pending && has_body).then(|| {
         let (sess, mid, words) = (session.to_owned(), id.to_owned(), body.to_owned());
-        // React copies the model text: the literal text with no layout marks.
-        let plain = marionette_wire::quoted::without_layout_marks(body);
-        let copy = crate::style::mn_copy_action::<S>(p, format!("copy-u-{id}"), &plain, 21.5, 12.0, &crate::copied::current(s));
+        // React copies the model text. The literal text has only a label for a terminal mention.
+        let (prompt, plain) = (id.to_owned(), marionette_wire::quoted::without_layout_marks(body));
+        let copied_text = move |s: &S| s.prompt_text(&prompt).unwrap_or_else(|| plain.clone());
+        let copy = crate::style::mn_copy_action(p, format!("copy-u-{id}"), copied_text, 21.5, 12.0, &crate::copied::current(s));
         // Only a stored prompt (`marionette_wire::user_id`) can go back: a typed slash command is
         // not in the backend.
         let edit = id.ends_with("_u").then(|| {

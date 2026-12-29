@@ -842,6 +842,13 @@ def get_file_raw(
     rel_path = rel_path or ""
     if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}, "application/json"
+    from ..paths import existing_respelling, expand_home
+
+    # The chat shows an image under the name that the model gave to
+    # ``view_image``, which reads these forms too.
+    rel_path = expand_home(rel_path)
+    if not os.path.lexists(os.path.join(repo, rel_path)):
+        rel_path = existing_respelling(rel_path, repo) or rel_path
     try:
         full_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:

@@ -505,6 +505,7 @@ impl Host {
                 // The drain sends it as a usual prompt.
                 self.plan_turn(session, marionette_client::TurnMode::Chat);
                 let mid = self.begin_turn(session, &text);
+                self.note_model_text(&mid, &text, item["text"].as_str().unwrap_or(&text));
                 match receipt["attachments"].as_array() {
                     Some(list) => self.read_files(mid, list),
                     None => self.read_files(mid, &image_attachments(&item["images"])),
@@ -553,6 +554,7 @@ impl Host {
         }
         if !text.is_empty() {
             let mid = self.begin_turn(session, &text);
+            self.note_model_text(&mid, &text, data["text"].as_str().unwrap_or(&text));
             self.read_files(mid, &image_attachments(&data["images"]));
         }
         self.inputs.rebuild.insert(session.to_owned());

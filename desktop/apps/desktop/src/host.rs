@@ -1069,7 +1069,9 @@ impl Host {
     /// them at once (React's echo row has `images` and `documents`).
     pub fn start_turn_images(&mut self, id: &str, mode: TurnMode, text: &str, literal: Option<&str>, sent: Sent, retry_key: String) -> String {
         self.plan_turn(id, mode);
-        let mid = self.begin_turn(id, literal.unwrap_or(text));
+        let shown = literal.unwrap_or(text);
+        let mid = self.begin_turn(id, shown);
+        self.note_model_text(&mid, shown, text);
         if !sent.echo.is_empty() {
             opencode_kit::model::set_user_files(&mid, sent.echo);
         }
@@ -1432,6 +1434,10 @@ impl TimelineHost for Host {
     fn edit_user_message(&mut self, session: &str, id: &str, body: &str, tx: &mut Tx) {
         self.edit_message(session, id, body, tx);
     }
+    #[cfg(feature = "timeline")]
+    fn prompt_text(&self, id: &str) -> Option<String> {
+        self.model_text(id)
+    }
     /// `onRegenerate`: sends the last prompt again. It rewinds nothing, and the draft stays.
     #[cfg(feature = "timeline")]
     fn regenerate_reply(&mut self, session: &str, prompt_id: &str, prompt: &str, tx: &mut Tx) {
@@ -1442,7 +1448,7 @@ impl TimelineHost for Host {
         }
         self.input_released(session);
         self.edit_sent(tx);
-        let text = marionette_wire::quoted::without_layout_marks(prompt);
+        let text = self.model_text(prompt_id).unwrap_or_else(|| marionette_wire::quoted::without_layout_marks(prompt));
         let literal = Some(prompt).filter(|p| *p != text);
         let mid = self.start_turn_images(session, self.turn_mode(), &text, literal, Sent::default(), String::new());
         land(self, session, &mid, "prompt", tx);

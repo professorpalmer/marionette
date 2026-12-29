@@ -14,6 +14,7 @@ mod scroll;
 
 use std::borrow::Cow;
 
+use marionette_ui::diagnostic::transient;
 use marionette_ui::tokens::{self, colors, mono, rem, ui};
 use marionette_ui::{Action, ShellHost};
 use rune::tok::TextStyle;
@@ -317,14 +318,6 @@ fn error_message(e: &str) -> Option<String> {
     };
     let msg = msg.trim();
     (!msg.is_empty()).then(|| msg.to_owned())
-}
-
-/// React `isTransientHarnessConnError`: the backend is not listening for a moment.
-fn transient(e: &str) -> bool {
-    let e = e.to_lowercase();
-    ["econnrefused", "econnreset", "epipe", "etimedout", "socket hang up", "connection refused", "connection reset", "broken pipe", "timed out"]
-        .iter()
-        .any(|k| e.contains(k))
 }
 
 /// The restore that runs now (React `isRestoring`): empty when another chat runs it. The replies

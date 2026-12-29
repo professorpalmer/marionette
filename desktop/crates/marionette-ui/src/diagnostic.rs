@@ -195,17 +195,20 @@ impl Failure {
         Self { status: None, message: cause.to_owned(), has_error_text: false }
     }
 
-    /// `isTransientHarnessConnError`: a refused, reset, broken or timed out connection. The client
-    /// (ureq) writes a time limit as "timeout: <phase>", where the browser says "timed out".
-    /// Windows gives its own text in the language of the user, so its error numbers count.
     pub fn transient(&self) -> bool {
-        let m = self.message.to_ascii_lowercase();
-        self.status.is_none()
-            && ["econnrefused", "econnreset", "socket hang up", "epipe", "etimedout", "connection refused", "connection reset", "broken pipe", "timed out", "timeout: ",
-                "connection failed", "os error 10053", "os error 10054", "os error 10060", "os error 10061"]
-                .iter()
-                .any(|p| m.contains(p))
+        self.status.is_none() && transient(&self.message)
     }
+}
+
+/// `isTransientHarnessConnError`: a refused, reset, closed, broken or timed out connection. The
+/// client (ureq) writes a time limit as "timeout: <phase>", where the browser says "timed out".
+/// Windows gives its own text in the language of the user, so its error numbers count.
+pub fn transient(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["econnrefused", "econnreset", "socket hang up", "epipe", "etimedout", "connection refused", "connection reset", "broken pipe", "timed out", "timeout: ",
+        "connection failed", "peer disconnected", "os error 10053", "os error 10054", "os error 10060", "os error 10061"]
+        .iter()
+        .any(|p| m.contains(p))
 }
 
 /// How React's transport treats a failure of a path (`JSONRequestContext.failureKind`).
@@ -579,6 +582,7 @@ mod tests {
         assert_eq!(d.code.as_deref(), Some(TRANSPORT_UNCERTAIN));
         let reset = "GET /api/x: io: An existing connection was forcibly closed by the remote host. (os error 10054)";
         assert_eq!(from_failure("GET", "/api/x", None, reset).unwrap().severity, Severity::Warning);
+        assert_eq!(from_failure("POST", "/api/x", None, "POST /api/x: io: Peer disconnected").unwrap().severity, Severity::Warning);
         // The ureq text of a time limit. Before, it published a red "Request failed".
         let d = from_failure("POST", "/api/models/toggle", None, "POST /api/models/toggle: timeout: global").unwrap();
         assert_eq!(d.severity, Severity::Warning);

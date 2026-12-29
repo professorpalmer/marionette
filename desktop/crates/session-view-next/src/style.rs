@@ -451,15 +451,14 @@ pub fn mn_action(p: &Pal, key: &str, label: &'static str, glyph: &'static rune::
         .child(icon(glyph, icon_px).color(mn_color("#8b919a")))
 }
 
-/// A "Copy message" button: copies `body`, then shows a check while `copied` holds `key`.
-pub fn mn_copy_action<S: TimelineHost>(p: &Pal, key: String, body: &str, size: f32, icon_px: f32, copied: &[String]) -> El {
+/// A "Copy message" button: copies `words`, then shows a check while `copied` holds `key`.
+pub fn mn_copy_action<S: TimelineHost>(p: &Pal, key: String, words: impl Fn(&S) -> String + 'static, size: f32, icon_px: f32, copied: &[String]) -> El {
     let done = copied.contains(&key);
-    let body = body.to_owned();
     let label = if done { opencode_i18n::t!("ui.message.copied") } else { "Copy message" };
     mn_action(p, "copy", label, if done { &MN_CHECK } else { &MN_COPY }, size, icon_px)
         .help_open(done)
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.copy(body.clone());
+            tx.copy(words(s));
             crate::copied::mark_copied(s, key.clone(), tx);
         })
 }

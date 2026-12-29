@@ -17,7 +17,7 @@ use crate::{Doc, EditorHost, Kind, fade, ui};
 mod binary;
 mod image;
 mod markdown;
-mod scroll;
+pub(crate) mod scroll;
 
 macro_rules! lucide {
     ($id:ident, $name:literal, $body:literal) => {
@@ -45,9 +45,11 @@ pub struct State {
     images: HashMap<String, image::Img>,
 }
 
+pub(crate) const RAW: &str = "/api/file/raw?path=";
+
 /// `api.fileRawUrl(path)` without the origin and the token: the client adds them.
-fn raw_path(path: &str) -> String {
-    format!("/api/file/raw?path={}", encode(path))
+pub(crate) fn raw_path(path: &str) -> String {
+    format!("{RAW}{}", encode(path))
 }
 
 /// A read of `path` landed (`loadFile`). React sets the text mode here: Preview for a
