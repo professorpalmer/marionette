@@ -489,6 +489,9 @@ fn connect(s: &mut Host, backend: Backend, waker: Waker, headless: bool) {
     s.read_diagnostics();
     // Not only a chat switch reads them: a new install has no chat, and a reconnect keeps its chat.
     s.fetch_wants();
+    if !first {
+        s.read_images_again();
+    }
     if headless && first {
         settle(s);
     }
@@ -868,7 +871,12 @@ fn handle(s: &mut Host, ev: Ev) {
                 s.sessions_retry = Some(s.clock + SESSIONS_RETRY);
             }
         }
-        Ev::Transcript(id, Ok(rows)) => s.load(&id, &rows),
+        Ev::Transcript(id, Ok(rows)) => {
+            s.load(&id, &rows);
+            // The turn of an approved command ended while another chat was open.
+            #[cfg(feature = "timeline")]
+            approval::run_retry(s, &id);
+        }
         // A warm transcript never replaces one that is here.
         Ev::Prefetched(id, Ok(rows)) => {
             if !s.talks.borrow().contains_key(&id) {
@@ -938,10 +946,7 @@ fn handle(s: &mut Host, ev: Ev) {
         #[cfg(feature = "terminal")]
         Ev::TerminalPosted(pty, path, res) => terminal_input::posted(s, pty.as_deref(), path, res),
         Ev::Posted(path, res) => {
-            match &res {
-                Err(e) => s.remove_failed(&path, e),
-                Ok(_) => s.chat_deleted(&path),
-            }
+            s.remove_replied(&path, &res);
             // React fetches again only after a post that worked. A call to the desktop changes no
             // backend data, except the sealed sessions.
             let desktop = path.strip_prefix(marionette_client::DESKTOP_BRIDGE).is_some_and(|c| !c.starts_with("seal."));
@@ -959,8 +964,10 @@ fn handle(s: &mut Host, ev: Ev) {
             let path = marionette_client::transcript_path(&id);
             s.shell.publish_failure("GET", &path, None, &e);
             s.notice = Some(failures::transcript_text(&e));
-            // A drain that waits for this read starts all the same.
+            // A drain or a retry that waits for this read starts all the same.
             s.loaded(&id);
+            #[cfg(feature = "timeline")]
+            approval::run_retry(s, &id);
         }
         Ev::Stopped(id, res) => s.stop_replied(&id, res),
         Ev::Created(Ok(v)) => {

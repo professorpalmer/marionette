@@ -137,6 +137,8 @@ impl Host {
     pub fn input_stopped(&mut self, session: &str) {
         self.inputs.stopped.insert(session.to_owned());
         self.resume_dropped(session);
+        #[cfg(feature = "timeline")]
+        self.approvals.stopped(session);
     }
 
     /// Did the user press Stop in `session` after its last send (`userStoppedRef`)?
@@ -246,7 +248,10 @@ impl Host {
     fn read_steer_files(&mut self, session: &str) {
         let files: Vec<_> = self.steer_rows().filter(|(_, _, f)| !f.is_empty()).map(|(id, _, f)| (id.to_owned(), f.to_vec())).collect();
         for (id, list) in files {
-            self.read_files(marionette_wire::steer_live_files_id(session, &id), &list);
+            let key = marionette_wire::steer_live_files_id(session, &id);
+            if !self.user_files.contains_key(&key) {
+                self.read_files(key, &list);
+            }
         }
     }
 
@@ -489,7 +494,7 @@ impl Host {
         self.inputs.draining.remove(session);
         let runs = matches!(res, Some(Ok(_)));
         match res {
-            None => {}
+            None => self.drained_nothing(session),
             Some(Ok(item)) => {
                 if let Some(id) = item["id"].as_str() {
                     self.inputs.attempted.entry(session.to_owned()).or_default().push(id.to_owned());
@@ -510,6 +515,7 @@ impl Host {
                     self.inputs.attempted.entry(session.to_owned()).or_default().push(id);
                 }
                 self.inputs.errors.insert(session.to_owned(), e);
+                self.drained_nothing(session);
             }
         }
         // No turn runs, so no stream end starts a resume that came during the drain.
@@ -518,6 +524,15 @@ impl Host {
         }
         if self.shell.active.as_deref() == Some(session) {
             self.refresh_queue();
+        }
+    }
+
+    /// A drain started no turn: what came while it ran starts now.
+    fn drained_nothing(&mut self, session: &str) {
+        #[cfg(feature = "timeline")]
+        crate::approval::run_retry(self, session);
+        if !self.busy(session) {
+            self.resume_follows(session);
         }
     }
 

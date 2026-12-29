@@ -90,6 +90,9 @@ pub struct Host {
     /// The chat of the last usage read, and the reads since it opened.
     usage_for: Option<String>,
     usage_tries: u32,
+    /// The unavailable replies since then that did not replace the good numbers.
+    #[cfg(feature = "statusbar")]
+    usage_held: u32,
     /// The last good usage of each chat (React `lastBySession`): a switch shows it at once.
     #[cfg(feature = "statusbar")]
     usages: HashMap<String, Value>,
@@ -142,14 +145,18 @@ pub struct Host {
     pub opening: Option<String>,
     /// Uploads in flight by tag.
     pub uploads: HashMap<u64, Upload>,
-    /// Image reads of loaded user rows (`/api/image?path=`) by path: the message and the name.
-    pub user_image_reads: HashMap<String, Vec<(String, String)>>,
-    /// The files of each loaded user message, as they come (`set_user_files`).
+    /// Image reads of loaded user rows (`/api/image?path=`) by path: the message and the place in
+    /// its `user_files`.
+    pub user_image_reads: HashMap<String, Vec<(String, usize)>>,
+    /// The files of each loaded user message: the images in the stored order, then the documents.
+    /// An image that is not here yet has no bytes.
     pub user_files: HashMap<String, Vec<Attachment>>,
     pub upload_tag: u64,
-    /// An archive or delete of the session on screen that waits for its reply: the post path,
-    /// the session and its folder (`followUpAfterSessionRemove`).
-    pub remove_follow: Option<(String, String, String)>,
+    /// The archive and delete posts that wait for their reply, oldest first.
+    pub removals: std::collections::VecDeque<crate::failures::Removal>,
+    /// The session on screen that an archive or a delete removed, and its folder
+    /// (`followUpAfterSessionRemove`).
+    pub remove_follow: Option<(String, String)>,
     /// The decisions on the command approval cards.
     #[cfg(feature = "timeline")]
     pub approvals: crate::approval::Approvals,
@@ -303,6 +310,8 @@ impl Host {
             usage_for: None,
             usage_tries: 0,
             #[cfg(feature = "statusbar")]
+            usage_held: 0,
+            #[cfg(feature = "statusbar")]
             usages: HashMap::new(),
             #[cfg(feature = "statusbar")]
             usage_waits: false,
@@ -335,6 +344,7 @@ impl Host {
             user_image_reads: HashMap::new(),
             user_files: HashMap::new(),
             upload_tag: 0,
+            removals: Default::default(),
             remove_follow: None,
             #[cfg(feature = "timeline")]
             approvals: Default::default(),
@@ -458,7 +468,8 @@ impl Host {
             self.edit.focused = focused;
         }
         let now = self.now_ms.max(0) as u64;
-        stored |= self.drafts.tick(&mut self.storage, &plain, &self.edit.text, now);
+        let text = self.draft_text();
+        stored |= self.drafts.tick(&mut self.storage, &plain, &text, now);
         // An idle window draws no frame: a timer wakes it when the draft is due.
         if let (Some(ms), Some(waker)) = (self.drafts.wake_in(now), self.waker.clone()) {
             let _ = std::thread::Builder::new().name("marionette-draft".into()).spawn(move || {
@@ -527,7 +538,12 @@ impl Host {
         self.keep_open_reply();
         let sessions = &self.shell.sessions;
         let plain = |id: &str| sessions.iter().any(|r| r.id == id && r.raw.get("sealed").and_then(Value::as_bool) != Some(true));
-        if self.drafts.flush(&mut self.storage, &plain) {
+        let text = self.draft_text();
+        let stored = match self.draft_quotes() {
+            Some(quotes) => self.drafts.flush_with(&mut self.storage, &plain, &text, &quotes),
+            None => self.drafts.flush(&mut self.storage, &plain),
+        };
+        if stored {
             self.shell.board.dirty = true;
             self.save_storage();
         }
@@ -562,6 +578,7 @@ impl Host {
         // `handleSessionChange`: a switch drops the pilot setup that waits for a session.
         self.shell.local.remove(PENDING_MODEL);
         self.shell.local.remove(PENDING_REASONING);
+        self.keep_pre_edit();
         // The words typed in a new chat wait for its session. They are no draft of this chat.
         if self.shell.active.is_none()
             && let Some(new) = &mut self.new_chat
@@ -599,6 +616,7 @@ impl Host {
     /// `on_created` puts it in the same place. A run with no worker makes no session.
     fn show_new_chat(&mut self) {
         let Some(from) = self.shell.active.clone().filter(|_| self.sync_backend().is_none()) else { return };
+        self.keep_pre_edit();
         self.shell.active = None;
         #[cfg(feature = "statusbar")]
         {
@@ -959,15 +977,16 @@ impl Host {
             let _ = self.cmds.send(Cmd::Reload(id.to_owned()));
         }
         let _ = self.cmds.send(Cmd::Sessions);
+        // An approval that landed while the turn ran retries its command now
+        // (`maybeRunApprovedCommandRetry` in `closeStream`). The queue waits for that turn: a
+        // drain would take its stream.
+        #[cfg(feature = "timeline")]
+        crate::approval::run_retry(self, id);
         if resume {
             self.wait_for_load(id);
         } else {
             self.maybe_drain(id, reload);
         }
-        // An approval that landed while the turn ran retries its command now
-        // (`maybeRunApprovedCommandRetry` in `closeStream`).
-        #[cfg(feature = "timeline")]
-        crate::approval::run_retry(self, id);
     }
 
     /// Ends the live turn of `id` in the timeline, with its end chip.
@@ -1110,33 +1129,63 @@ impl Host {
     /// Gives the user row `mid` the stored attachments of `list` (`{"kind", "ref", "name"}`).
     pub(crate) fn read_files(&mut self, mid: String, list: &[Value]) {
         {
-            if self.user_files.contains_key(&mid) || !opencode_kit::model::user_files(&mid).is_empty() {
+            let known = self.user_files.contains_key(&mid);
+            if !known && !opencode_kit::model::user_files(&mid).is_empty() {
                 return;
             }
-            let mut files = Vec::new();
+            let (mut images, mut files, mut documents) = (Vec::new(), Vec::new(), Vec::new());
+            let empty = || std::sync::Arc::from([]);
             for a in list {
                 let name = a["name"].as_str().unwrap_or("").to_owned();
                 match (a["kind"].as_str(), a["ref"].as_str()) {
                     (Some("image"), Some(r)) if !r.is_empty() => {
-                        let path = image_path(r);
-                        let rows = self.user_image_reads.entry(path.clone()).or_default();
-                        rows.push((mid.clone(), if name.is_empty() { "image".into() } else { name }));
-                        // One read serves each row that waits for this image.
-                        if rows.len() == 1 {
-                            let _ = self.cmds.send(Cmd::GetBytes(path));
-                        }
+                        images.push(image_path(r));
+                        let name = if name.is_empty() { "image".into() } else { name };
+                        files.push(Attachment { mime: "image/png".into(), name, bytes: empty(), media: None });
                     }
                     (Some("document"), _) if !name.is_empty() => {
                         let mime = mn_composer::attach::document_mime(&name).to_owned();
-                        files.push(Attachment { mime, name, bytes: std::sync::Arc::from([]), media: None });
+                        documents.push(Attachment { mime, name, bytes: empty(), media: None });
                     }
                     _ => {}
                 }
             }
-            if !files.is_empty() {
-                opencode_kit::model::set_user_files(&mid, files.clone());
+            if !known {
+                files.extend(documents);
+                self.user_files.insert(mid.clone(), files);
+                self.show_user_files(&mid);
             }
-            self.user_files.insert(mid, files);
+            // The images that are not here and that no read brings.
+            for (slot, path) in images.into_iter().enumerate() {
+                if self.user_files[&mid].get(slot).is_none_or(|f| !f.bytes.is_empty()) {
+                    continue;
+                }
+                let rows = self.user_image_reads.entry(path.clone()).or_default();
+                if rows.iter().any(|(m, s)| *m == mid && *s == slot) {
+                    continue;
+                }
+                rows.push((mid.clone(), slot));
+                // One read serves each row that waits for this image.
+                if rows.len() == 1 {
+                    let _ = self.cmds.send(Cmd::GetBytes(path));
+                }
+            }
+        }
+    }
+
+    /// Gives the timeline the files of `mid` that are here.
+    fn show_user_files(&self, mid: &str) {
+        let files: Vec<_> = self.user_files.get(mid).into_iter().flatten().filter(|f| !f.is_image() || !f.bytes.is_empty()).cloned().collect();
+        if !files.is_empty() {
+            opencode_kit::model::set_user_files(mid, files);
+        }
+    }
+
+    /// A new backend connection: the replies of the old one do not come any more.
+    pub fn read_images_again(&mut self) {
+        self.image_tries.clear();
+        for path in self.user_image_reads.keys() {
+            let _ = self.cmds.send(Cmd::GetBytes(path.clone()));
         }
     }
 
@@ -1167,12 +1216,12 @@ impl Host {
                 *p = mn_composer::attach::Pasted::new(p.path.clone(), p.name.clone(), mime.clone(), data.clone());
             }
         }
-        for (mid, name) in self.user_image_reads.remove(path).unwrap_or_default() {
-            let files = self.user_files.entry(mid.clone()).or_default();
-            // Images first, in the order they came; files after them.
-            let at = files.iter().take_while(|f| f.is_image()).count();
-            files.insert(at, Attachment { mime: mime.clone(), name, bytes: data.clone(), media: None });
-            opencode_kit::model::set_user_files(&mid, files.clone());
+        for (mid, slot) in self.user_image_reads.remove(path).unwrap_or_default() {
+            if let Some(f) = self.user_files.get_mut(&mid).and_then(|f| f.get_mut(slot)) {
+                f.mime = mime.clone();
+                f.bytes = data.clone();
+                self.show_user_files(&mid);
+            }
         }
     }
 
@@ -1186,9 +1235,7 @@ impl Host {
         let tries = self.image_tries.entry(path.to_owned()).or_default();
         let Some(wait) = WAITS.get(*tries).copied() else {
             self.image_tries.remove(path);
-            for (mid, _) in self.user_image_reads.remove(path).unwrap_or_default() {
-                self.user_files.remove(&mid);
-            }
+            self.user_image_reads.remove(path);
             return;
         };
         *tries += 1;
@@ -1490,10 +1537,9 @@ impl TimelineHost for Host {
             GoalKind::Image => crate::sv::peek::open_image(self, goal, tx),
             // The tool says that it is a file, so the name does not have to look like one.
             GoalKind::File => {
-                if let Some(req) = open_request(goal) {
-                    tx.instant();
-                    self.act(Action::Local(marionette_ui::shell::OPEN_FILE.into(), req));
-                }
+                let req = open_request(goal).unwrap_or_else(|| serde_json::json!({"path": goal}));
+                tx.instant();
+                self.act(Action::Local(marionette_ui::shell::OPEN_FILE.into(), req));
             }
             GoalKind::Url | GoalKind::Job | GoalKind::Spill => self.open_link(goal, tx),
         }
@@ -1741,6 +1787,11 @@ impl Host {
                     self.shell.get_errors.remove(&path);
                     if let Some(b) = self.shell.bytes.remove(&path) {
                         crate::sv::peek::image_bytes(self, &url, b.data.to_vec());
+                    } else if let Some(file) = path.strip_prefix("/api/image?path=") {
+                        // That route has only uploads. `view_image` also reads other files.
+                        let path = format!("/api/file/raw?path={file}");
+                        self.peeks.push(PeekWait::Image { url, path: path.clone() });
+                        self.act(Action::RefreshBytes(path));
                     }
                 }
             }
@@ -1906,6 +1957,7 @@ impl ShellHost for Host {
                 // A headless run without `--async` starts no worker: post here, as the worker does.
                 if let Some(b) = self.sync_backend() {
                     let res = b.post(&path, &body);
+                    self.remove_replied(&path, &res);
                     if self.shell.store_post(path, res) {
                         crate::fetch_wants_now(self, &b);
                     }
@@ -2251,22 +2303,26 @@ impl Host {
         false
     }
 
-    /// Records an archive or a delete of the session on screen, for [`Self::follow_remove`].
+    /// Records an archive or a delete until its reply (`remove_replied`), with the folder of the
+    /// session when it is on screen, for [`Self::follow_remove`].
     fn note_remove(&mut self, path: &str, body: &Value) {
+        use marionette_ui::row_edits::{ARCHIVE, DELETE, route};
+        let kind = route(path);
+        if kind != ARCHIVE && kind != DELETE {
+            return;
+        }
         #[cfg(feature = "rail")]
-        {
-            let id = match path {
-                "/api/sessions/archive" if body["archived"] == Value::Bool(true) => body["session"].as_str(),
-                "/api/sessions/delete" => body["id"].as_str(),
+        let follow = {
+            let id = match kind {
+                ARCHIVE if body["archived"] == Value::Bool(true) => body["session"].as_str(),
+                DELETE => body["id"].as_str(),
                 _ => None,
             };
-            if let Some(id) = id.filter(|id| self.shell.active.as_deref() == Some(*id)) {
-                let project = mn_rail::session_project(&self.shell, id);
-                self.remove_follow = Some((path.to_owned(), id.to_owned(), project));
-            }
-        }
+            id.filter(|id| self.shell.active.as_deref() == Some(*id)).map(|id| (id.to_owned(), mn_rail::session_project(&self.shell, id)))
+        };
         #[cfg(not(feature = "rail"))]
-        let _ = (path, body);
+        let follow = None;
+        self.removals.push_back(crate::failures::Removal { path: path.to_owned(), body: body.clone(), follow });
     }
 
     /// The step after an archive or delete of the session on screen worked: the newest open
@@ -2276,12 +2332,8 @@ impl Host {
     pub fn follow_remove(&mut self) -> bool {
         #[cfg(feature = "rail")]
         {
-            let Some((path, id, project)) = self.remove_follow.as_ref() else { return false };
-            let Some(res) = self.shell.posts.get(path) else { return false };
-            let ok = res.is_ok();
-            let (id, project) = (id.clone(), project.clone());
-            self.remove_follow = None;
-            if ok && self.shell.active.as_deref() == Some(id.as_str()) {
+            let Some((id, project)) = self.remove_follow.take() else { return false };
+            if self.shell.active.as_deref() == Some(id.as_str()) {
                 let next = mn_rail::after_remove(&self.shell, &id, &project);
                 self.act(next);
             }
@@ -2319,7 +2371,7 @@ impl Host {
                 let created = v["created_session"].as_bool() == Some(true);
                 // A rail `+`: the open made a session (a folder with none), else make one now.
                 if left {
-                    self.end_left_new_chat(None);
+                    self.end_left_new_chat(active.filter(|_| created));
                 } else if new_session && !(created && active.is_some()) {
                     let _ = self.cmds.send(Cmd::Create);
                     still_creating = true;
@@ -2625,6 +2677,7 @@ impl Host {
             self.usage_for = self.shell.active.clone();
             self.usage_tries = 0;
             self.forget_usage();
+            self.usage_held = 0;
             if let Some(known) = self.shell.active.as_ref().and_then(|id| self.usages.get(id)) {
                 self.shell.get.insert(USAGE.into(), known.clone());
             }
@@ -2675,7 +2728,11 @@ impl Host {
             return None;
         }
         let known = active.is_some_and(|id| self.usages.contains_key(id));
-        (!known || !failed("session_total") || self.usage_tries >= 8).then_some(res)
+        if known && failed("session_total") && self.usage_held < 8 {
+            self.usage_held += 1;
+            return None;
+        }
+        Some(res)
     }
 
     /// React `sessionStateFeed`: `GET /api/session/state` of the active chat every 4 s, and every
@@ -2854,7 +2911,9 @@ impl mn_composer::ComposerHost for Host {
         &self.pasted
     }
     fn attach(&mut self, name: String, mime: &'static str, bytes: std::sync::Arc<[u8]>, document: bool, tx: &mut Tx) {
-        let Some(session) = self.shell.active.clone().filter(|s| !s.is_empty()) else { return };
+        let Some(session) = self.shell.active.clone().filter(|s| !s.is_empty()) else {
+            return self.upload_failed(mn_composer::attach::NO_CHAT.into(), tx);
+        };
         let images = self.pasted.iter().filter(|p| p.is_image()).count() + self.uploads.values().filter(|u| !u.document).count();
         if !document && images >= mn_composer::attach::MAX_IMAGES {
             self.flash_upload_error("Maximum 8 images allowed per message".into());
@@ -3102,10 +3161,29 @@ mod remove_follow_tests {
         let mut h = host();
         h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": "a2", "archived": true}) });
         assert!(!h.follow_remove(), "no step before the reply");
-        h.shell.store_post(ARCHIVE.into(), Ok(json!({"ok": true})));
+        reply(&mut h, Ok(json!({"ok": true})));
         assert!(h.follow_remove());
         assert_eq!(h.shell.active.as_deref(), Some("a3"));
         assert!(h.remove_follow.is_none());
+    }
+
+    fn reply(h: &mut Host, res: Result<Value, String>) {
+        crate::handle(h, crate::net::Ev::Posted(ARCHIVE.into(), res));
+    }
+
+    /// The replies come in the order of the posts: the first one is of the other session.
+    #[test]
+    fn two_archives_each_take_their_own_reply() {
+        let mut h = host();
+        for id in ["a1", "a2"] {
+            h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": id, "archived": true}) });
+        }
+        reply(&mut h, Err("HTTP 500: no".into()));
+        h.follow_remove();
+        assert_eq!(h.shell.active.as_deref(), Some("a2"));
+        reply(&mut h, Ok(json!({"ok": true})));
+        h.follow_remove();
+        assert_ne!(h.shell.active.as_deref(), Some("a2"));
     }
 
     /// A failed archive keeps the session on screen. An unarchive or an archive of another
@@ -3114,13 +3192,99 @@ mod remove_follow_tests {
     fn a_failed_or_other_archive_keeps_the_screen() {
         let mut h = host();
         h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": "a2", "archived": true}) });
-        h.shell.store_post(ARCHIVE.into(), Err("HTTP 500: no".into()));
-        assert!(h.follow_remove());
+        reply(&mut h, Err("HTTP 500: no".into()));
+        h.follow_remove();
         assert_eq!(h.shell.active.as_deref(), Some("a2"));
         h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": "a1", "archived": true}) });
         assert!(h.remove_follow.is_none());
         h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": "a2", "archived": false}) });
         assert!(h.remove_follow.is_none());
+    }
+}
+
+#[cfg(test)]
+mod chat_file_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn host() -> (Host, Receiver<Cmd>) {
+        let mut h = Host::new();
+        let (cmds, rx) = channel();
+        h.cmds = cmds;
+        h.shell.active = Some("files-a".into());
+        (h, rx)
+    }
+
+    fn reads(rx: &Receiver<Cmd>) -> Vec<String> {
+        rx.try_iter().filter_map(|c| if let Cmd::GetBytes(p) = c { Some(p) } else { None }).collect()
+    }
+
+    fn image(byte: u8) -> Result<marionette_client::Bytes, String> {
+        Ok(marionette_client::Bytes { data: vec![byte].into(), kind: "image/png".into() })
+    }
+
+    /// The images of a message keep the stored order, and one that failed loads at the next read.
+    #[test]
+    fn stored_images_keep_their_order_and_load_again() {
+        let (mut h, rx) = host();
+        let att = |kind: &str, name: &str| json!({"kind": kind, "ref": name, "name": name});
+        let list = [att("image", "one.png"), att("document", "map.md"), att("image", "two.png")];
+        let mid = "msg_files-a_000000_u".to_owned();
+        let names = || opencode_kit::model::user_files("msg_files-a_000000_u").iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        h.read_files(mid.clone(), &list);
+        assert_eq!(reads(&rx).len(), 2);
+        h.on_user_image(&image_path("two.png"), &image(2));
+        h.image_tries.insert(image_path("one.png"), 5);
+        h.on_user_image(&image_path("one.png"), &Err("HTTP 500: no".into()));
+        assert_eq!(names(), ["two.png", "map.md"]);
+        h.read_files(mid, &list);
+        assert_eq!(reads(&rx), [image_path("one.png")]);
+        h.on_user_image(&image_path("one.png"), &image(1));
+        assert_eq!(names(), ["one.png", "two.png", "map.md"]);
+    }
+
+    /// A chat that opens while the new chat has no session yet shows its own draft.
+    #[test]
+    fn the_text_of_a_new_chat_does_not_go_into_another_chat() {
+        let (mut h, _rx) = host();
+        h.parked = None;
+        h.shell.sessions = ["files-a", "b"].iter().filter_map(|id| marionette_ui::SessionInfo::from_api(&json!({"id": id, "title": id}))).collect();
+        h.sync_drafts();
+        h.open("b");
+        h.edit = TextEdit::new("draft of b");
+        h.open("files-a");
+        h.act(Action::NewSession);
+        h.edit = TextEdit::new("xyz");
+        h.open("b");
+        assert_eq!(h.edit.text, "draft of b");
+        crate::on_created(&mut h, &json!({"id": "new", "title": "New session"}));
+        h.open("new");
+        assert_eq!(h.edit.text, "xyz");
+    }
+
+    /// `view_image` reads workspace files, and `/api/image` gives only uploads.
+    #[test]
+    #[cfg(feature = "timeline")]
+    fn a_workspace_image_loads_from_the_file_route() {
+        let (mut h, rx) = host();
+        h.load_peek_image("shots/page.png", &mut Tx::default());
+        let first = reads(&rx).remove(0);
+        h.shell.store_bytes(first, Err("HTTP 403: no".into()));
+        h.poll_peeks();
+        let next = reads(&rx);
+        assert_eq!(next, [image_path("shots/page.png").replace("/api/image", "/api/file/raw")]);
+        h.shell.store_bytes(next[0].clone(), Err("HTTP 404: no".into()));
+        h.poll_peeks();
+        assert!(h.peeks.is_empty() && reads(&rx).is_empty());
+    }
+
+    /// The tool says that it is a file, so a name with no extension opens.
+    #[test]
+    #[cfg(feature = "timeline")]
+    fn a_file_row_with_a_bare_name_opens() {
+        let (mut h, _rx) = host();
+        h.open_goal("c1", "read_file", "Makefile", &mut Tx::default());
+        assert_eq!(h.shell.local(marionette_ui::shell::OPEN_FILE).unwrap()["path"], "Makefile");
     }
 }
 
@@ -3190,8 +3354,11 @@ mod usage_tests {
         let bare = json!({"session": {}, "session_total": {"read_status": "unavailable"}});
         assert_eq!(h.take_usage(Ok(bare.clone())), Some(Ok(bare.clone())), "nothing better is known");
         assert_eq!(h.take_usage(Ok(reply("b", 7))), Some(Ok(reply("b", 7))));
-        assert_eq!(h.take_usage(Ok(bare.clone())), None);
+        // The good reads do not count.
         h.usage_tries = 8;
+        for _ in 0..8 {
+            assert_eq!(h.take_usage(Ok(bare.clone())), None);
+        }
         assert_eq!(h.take_usage(Ok(bare.clone())), Some(Ok(bare)));
         assert_eq!(h.take_usage(Err("down".into())), Some(Err("down".into())));
     }

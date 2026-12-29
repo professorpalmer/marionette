@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use marionette_wire::quoted::{QuoteItem, QuotedInput, sent_composer_content, without_layout_marks};
+use marionette_wire::quoted::{QuoteItem, sent_composer_content, without_layout_marks};
 
 use marionette_ui::{Action, ShellHost};
 use mn_composer::edit_flow::{self, EditState, Effect, Event, Target};
@@ -26,8 +26,8 @@ pub struct Edits {
     seq: Seq,
     /// The unsent draft before the edit (`preEditDraftRef`).
     pre_edit: Option<PreEdit>,
-    /// The quote items and typed text of the message that the open edit loads.
-    sent: Option<QuotedInput>,
+    /// The literal text of the message that the open edit loads: it names the quote items.
+    literal: String,
     pub pending: PendingSend,
     /// The end of a pilot bind (session, worked), until `follow_pending_send` feeds it.
     bound: Option<(String, bool)>,
@@ -89,16 +89,21 @@ impl Host {
         if self.shell.active.as_deref() != Some(session) {
             return;
         }
-        let row = row_of(id).unwrap_or(usize::MAX);
+        // The backend does not have a local row (a typed slash command).
+        let Some(row) = row_of(id) else { return };
+        // The replies name no chat: an edit of another chat that still runs would take this one.
+        if self.edits.state.busy() || [edit_flow::INTERRUPT_PATH, edit_flow::REWIND_PATH, edit_flow::RESTORE_PATH].iter().any(|p| self.shell.is_posting(p)) {
+            return;
+        }
         let users = self.edits.users.get(session).map(Vec::as_slice).unwrap_or_default();
         // `userOrdinalBeforeIndex`: the prompts above the clicked one.
         let user_ordinal = users.iter().filter(|(i, _)| *i < row).count();
         let message_id = users.iter().find(|(i, _)| *i == row).and_then(|(_, p)| p.clone());
         let index = self.talks.borrow().get(session).and_then(|t| t.messages.iter().position(|m| m.id() == id)).unwrap_or(0);
-        // `body` is the literal text. The rewind takes the model text, and the edit opens the
-        // quote items of the literal (`sentComposerContent`).
+        // `body` is the literal text. A terminal mention in it is only a label: the typed text of
+        // the edit comes from the rewind reply, which has the model text.
         let model = without_layout_marks(body);
-        self.edits.sent = sent_composer_content(body, &model);
+        self.edits.literal = body.to_owned();
         let target = Target { index, user_ordinal, text: model, message_id };
         let composer_busy = self.busy(session);
         self.edit_step(Event::Edit { target, composer_busy }, tx);
@@ -110,17 +115,61 @@ impl Host {
         for effect in effects {
             self.edit_effect(effect, tx);
         }
+        // A dismissed edit has no way back to the draft.
+        if !self.edit_open() {
+            self.edits.pre_edit = None;
+        }
         // A headless run without `--async` posts at once: take the reply now.
         self.follow_edit(tx);
+    }
+
+    fn edit_open(&self) -> bool {
+        let s = &self.edits.state;
+        s.busy() || s.can_revert() || s.editing_index().is_some()
+    }
+
+    /// The draft of the open chat: the composer text, after the unsent draft that an open edit
+    /// put aside.
+    pub(crate) fn draft_text(&self) -> String {
+        match &self.edits.pre_edit {
+            Some(held) if !held.text.trim().is_empty() => crate::sends::joined(&held.text, &self.edit.text),
+            _ => self.edit.text.clone(),
+        }
+    }
+
+    /// The quote items of that draft, when an open edit put some aside.
+    pub(crate) fn draft_quotes(&self) -> Option<Vec<QuoteItem>> {
+        let mut quotes = self.edits.pre_edit.as_ref()?.quotes.clone();
+        for q in self.composer_quotes() {
+            if !quotes.contains(&q) {
+                quotes.push(q);
+            }
+        }
+        Some(quotes)
+    }
+
+    /// The chat goes off the screen: the draft that an open edit put aside is in the composer
+    /// again, so it stays with the chat.
+    pub(crate) fn keep_pre_edit(&mut self) {
+        let Some(quotes) = self.draft_quotes() else { return };
+        self.set_open_quote(None);
+        self.save_quotes(quotes);
+        let text = self.draft_text();
+        self.set_draft(&text);
+        self.edits.pre_edit = None;
     }
 
     fn edit_effect(&mut self, effect: Effect, _tx: &mut Tx) {
         let Some(session) = self.shell.active.clone() else { return };
         match effect {
-            // `stopLocal` is the end of the stream here: the backend closes it after the stop.
-            // No queued prompt starts under the rewind (`userStoppedRef`).
+            // The turn ends on the screen now (`stopLocal`): its stream can stay open after the
+            // backend stopped. No queued prompt starts under the rewind (`userStoppedRef`).
             Effect::Interrupt(_) => {
                 self.input_stopped(&session);
+                if self.busy(&session) {
+                    self.end_local(&session);
+                    self.send_ended(&session);
+                }
                 self.act(Action::Post { path: edit_flow::INTERRUPT_PATH.into(), body: json!({}) });
             }
             Effect::Rewind { user_ordinal, text, input_id, .. } => {
@@ -128,6 +177,7 @@ impl Host {
                 self.act(Action::Post { path: edit_flow::REWIND_PATH.into(), body });
             }
             Effect::Truncate(index) => {
+                self.edits.cut.clear();
                 // `setItems(prev.slice(0, idx))`. React reads no transcript after the rewind. The
                 // backend display now ends before the edited prompt, so the next prompt takes
                 // that row: the ids of the next turn and of the reload after it agree.
@@ -163,7 +213,7 @@ impl Host {
             }
             // The items of the old message come back into the composer with their replies.
             Effect::SetDraft(prefill) => {
-                let sent = self.edits.sent.take();
+                let sent = sent_composer_content(&std::mem::take(&mut self.edits.literal), &prefill);
                 let items = sent.as_ref().map(|s| s.items.clone()).unwrap_or_default();
                 if let Some(held) = self.edits.pre_edit.as_mut() {
                     held.loaded = items.iter().map(|q| q.quote.clone()).collect();
@@ -181,10 +231,7 @@ impl Host {
                 self.save_quotes(quotes);
                 self.set_draft(&held.text);
             }
-            Effect::DropDraft => {
-                self.edits.pre_edit = None;
-                self.edits.sent = None;
-            }
+            Effect::DropDraft => self.edits.pre_edit = None,
             Effect::Restore(_) => self.act(Action::Post { path: edit_flow::RESTORE_PATH.into(), body: json!({}) }),
             Effect::LoadRestored => {
                 let display = self.edits.restored.take().unwrap_or_default();
@@ -244,6 +291,18 @@ impl Host {
                 Event::Restored { attempt, reply: res.map(|v| edit_flow::parse_restore(&v)) }
             }
         };
+        // The edit ended the turn on the screen: when it goes no further, the chat shows what the
+        // backend has.
+        if let Some(id) = self.shell.active.clone().filter(|id| self.user_stopped(id)) {
+            match &event {
+                Event::Interrupted { ok: false, .. } => self.stop_failed(&id),
+                Event::Rewound { reply, .. } if !reply.as_ref().is_ok_and(|r| r.ok) => {
+                    self.rebuild_next(&id);
+                    let _ = self.cmds.send(crate::net::Cmd::Reload(id));
+                }
+                _ => {}
+            }
+        }
         self.edit_step(event, tx);
         true
     }
@@ -251,13 +310,11 @@ impl Host {
     /// The active session changed (`Host::open`). An open edit of the old session ends. A notice
     /// alone stays (the notice of a send that waits for its session).
     pub fn edit_session_changed(&mut self, active: Option<&str>) {
-        let s = &self.edits.state;
-        if s.busy() || s.can_revert() || s.editing_index().is_some() {
+        if self.edit_open() {
             let effects = edit_flow::step(&mut self.edits.seq, &mut self.edits.state, Event::SessionChanged);
             for effect in effects {
                 if effect == Effect::DropDraft {
                     self.edits.pre_edit = None;
-                    self.edits.sent = None;
                 }
             }
         }
@@ -387,6 +444,106 @@ mod tests {
         h.edits.restored = Some(old.to_vec());
         h.edit_effect(Effect::LoadRestored, tx);
         assert!(shown(&h).contains("bad key"));
+        // An edit that went out leaves nothing for the edit of another chat.
+        h.edit_effect(Effect::Truncate(index), tx);
+        h.shell.active = Some("b".into());
+        h.load("b", &[row(1, "user", "other")]);
+        h.edit_effect(Effect::Truncate(0), tx);
+        h.edit_effect(Effect::LoadRestored, tx);
+        assert!(!h.terminals.contains_key("b") || h.terminals["b"].is_empty());
+    }
+
+    use super::*;
+    use marionette_wire::quoted::QuotedInput;
+
+    /// Chat `a` with the prompts `q1` and `q2`, and chat `b`.
+    fn host() -> Host {
+        let mut h = Host::new();
+        h.shell.sessions = ["a", "b"].iter().filter_map(|id| marionette_ui::SessionInfo::from_api(&json!({"id": id, "title": id}))).collect();
+        h.shell.active = Some("a".into());
+        h.sync_drafts();
+        let row = |role: &str, text: &str| json!({"type": "message", "role": role, "text": text, "ts": 1});
+        for id in ["a", "b"] {
+            h.load(id, &[row("user", "q1"), row("assistant", "a1"), row("user", "q2")]);
+        }
+        h
+    }
+
+    fn press(h: &mut Host, chat: &str, body: &str) {
+        h.edit_message(chat, &marionette_wire::user_id(chat, 2), body, &mut Tx::default());
+    }
+
+    fn rewound(h: &mut Host, prefill: &str) {
+        h.shell.store_post(edit_flow::REWIND_PATH.into(), Ok(json!({"ok": true, "prefill": prefill})));
+        h.follow_edit(&mut Tx::default());
+    }
+
+    /// The composer gets the model text of the backend, not the short label of the bubble.
+    #[test]
+    fn an_edit_with_a_quote_keeps_the_terminal_text() {
+        let mut h = host();
+        let input = |text: &str| QuotedInput { items: vec![QuoteItem { quote: "said".into(), reply: String::new() }], text: text.into() };
+        press(&mut h, "a", &marionette_wire::quoted::compose_literal(&input("see @terminal:term")));
+        rewound(&mut h, &marionette_wire::quoted::compose_message(&input("see the long output")));
+        assert_eq!(h.edit.text, "see the long output");
+        assert_eq!(h.composer_quotes().len(), 1);
+    }
+
+    /// The backend stores no row for a typed slash command.
+    #[test]
+    fn a_local_row_has_no_edit() {
+        let mut h = host();
+        h.local_row("user", "/todo");
+        let id = h.talks.borrow()["a"].messages.last().unwrap().id().to_owned();
+        h.edit_message("a", &id, "/todo", &mut Tx::default());
+        assert!(!h.edits.state.busy());
+    }
+
+    /// A switch and a quit in an open edit keep the text and the quotes from before it.
+    #[test]
+    fn an_open_edit_keeps_the_unsent_draft() {
+        let mut h = host();
+        h.edit = TextEdit::new("unsent");
+        h.add_quote("mine", "");
+        press(&mut h, "a", "q2");
+        rewound(&mut h, "q2");
+        assert_eq!(h.edit.text, "q2");
+        h.sync_drafts();
+        h.flush_drafts();
+        let stored = h.storage[crate::drafts::STORE_KEY].clone();
+        assert!(stored.contains("unsent\\n\\nq2") && stored.contains("mine"), "{stored}");
+        assert_eq!(h.edit.text, "q2", "the edit goes on after the window closed");
+        h.open("b");
+        assert_eq!(h.edit.text, "");
+        h.open("a");
+        assert_eq!(h.edit.text, "unsent\n\nq2");
+        assert_eq!(h.composer_quotes().len(), 1);
+    }
+
+    /// The open turn ends at the press, and comes back when the backend did not stop it.
+    #[test]
+    fn an_edit_ends_the_open_turn() {
+        let mut h = host();
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        h.start_turn("a", "q3");
+        press(&mut h, "a", "q2");
+        assert!(!h.busy("a") && h.user_stopped("a"));
+        rx.try_iter().count();
+        h.shell.store_post(edit_flow::INTERRUPT_PATH.into(), Err("no".into()));
+        h.follow_edit(&mut Tx::default());
+        assert!(!h.user_stopped("a"));
+        assert!(rx.try_iter().any(|c| matches!(c, crate::net::Cmd::Reload(s) if s == "a")));
+    }
+
+    /// The posts have no chat in them, so a second edit waits for the reply of the first one.
+    #[test]
+    fn an_edit_does_not_take_the_reply_of_another_chat() {
+        let mut h = host();
+        press(&mut h, "a", "q2");
+        h.open("b");
+        press(&mut h, "b", "q2");
+        assert!(!h.edits.state.busy());
     }
 
     #[test]

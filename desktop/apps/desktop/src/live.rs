@@ -50,9 +50,10 @@ pub struct Live {
     next: u64,
     /// Sessions with a watch of a backend turn in flight.
     watching: HashSet<String>,
-    /// The reply count of `SESSION_STATE` that a session needs before its `runners` word counts:
-    /// a reply that was in flight when a stream ended can still say "running".
-    fence: HashMap<String, u64>,
+    /// What a session needs before its `runners` word counts: a reply that was in flight when a
+    /// stream ended can still say "running". The state replies of all chats (each one names all
+    /// runners), and the replies of the session itself at the end, for the time that it shows.
+    fence: HashMap<String, (u64, u64)>,
     /// `resumeQueuedRef`: a resume that waits for the end of the turn.
     resume: HashSet<String>,
     /// Resumes that are due, by session: the clock time.
@@ -104,9 +105,21 @@ impl Host {
         self.live.streams.get(session) == Some(&generation)
     }
 
+    /// The count of the state replies of `session`, on the screen or not.
+    fn state_replies(&self, session: &str) -> u64 {
+        self.shell.get_seq(&SESSION_STATE.replace("{session}", session))
+    }
+
+    /// The count of the state replies of all chats. The reads of the resume latch have one more
+    /// parameter.
+    fn all_state_replies(&self) -> u64 {
+        let prefix = SESSION_STATE.trim_end_matches("{session}");
+        self.shell.get_seq.iter().filter(|(p, _)| p.strip_prefix(prefix).is_some_and(|id| !id.contains('&'))).map(|(_, n)| n).sum()
+    }
+
     /// A frame of the current stream of `session` came.
     pub fn stream_heard(&mut self, session: &str) {
-        let seq = self.shell.get_seq(SESSION_STATE);
+        let seq = self.state_replies(session);
         self.live.heard.insert(session.to_owned(), (self.clock, seq));
         self.live.looking.remove(session);
     }
@@ -142,7 +155,8 @@ impl Host {
         self.live.watching.remove(session);
         self.live.heard.remove(session);
         self.live.looking.remove(session);
-        self.live.fence.insert(session.to_owned(), self.shell.get_seq(SESSION_STATE) + 2);
+        let need = (self.all_state_replies() + 2, self.state_replies(session));
+        self.live.fence.insert(session.to_owned(), need);
         // Read the state now, so the fence opens soon.
         self.state_at = None;
     }
@@ -153,9 +167,26 @@ impl Host {
         let Some(id) = self.shell.active.clone().filter(|id| self.busy(id)) else { return };
         self.input_stopped(&id);
         let _ = self.cmds.send(Cmd::Stop(id.clone()));
-        self.next_stream(&id);
-        self.end_turn_now(&id, true);
-        self.stream_fence(&id);
+        self.end_local(&id);
+    }
+
+    /// `stopLocal`: the open turn of `id` ends on the screen, and its stream does not count.
+    pub(crate) fn end_local(&mut self, id: &str) {
+        self.next_stream(id);
+        self.end_turn_now(id, true);
+        self.stream_fence(id);
+    }
+
+    /// The backend did not stop the turn of `id`: its end chip goes, and the state poll attaches
+    /// to it.
+    pub(crate) fn stop_failed(&mut self, id: &str) {
+        self.input_released(id);
+        if let Some(list) = self.terminals.get_mut(id) {
+            list.pop_if(|(at, _)| at.is_none());
+        }
+        self.rebuild_next(id);
+        let _ = self.cmds.send(Cmd::Reload(id.to_owned()));
+        self.state_at = None;
     }
 
     /// `stop()`: the button, Escape and the menu. The turn ends on the screen now (`stopLocal`),
@@ -210,38 +241,32 @@ impl Host {
                 }
             }
             _ => {
-                // The turn can still run: its end chip goes, and the state poll attaches to it.
                 self.notice = Some(STOP_FAILED.into());
-                self.input_released(id);
-                if let Some(list) = self.terminals.get_mut(id) {
-                    list.pop_if(|(at, _)| at.is_none());
-                }
-                self.rebuild_next(id);
-                let _ = self.cmds.send(Cmd::Reload(id.to_owned()));
-                self.state_at = None;
+                self.stop_failed(id);
             }
         }
     }
 
     /// `pilot_resume`: a background job gave its result, and the pilot must go on. It starts now
-    /// in an idle chat, else when the open turn ends. A Stop drops it.
+    /// in an idle chat, else when the stream of the open turn closes. A Stop drops it.
     pub fn pilot_resume(&mut self, session: &str) {
         if self.user_stopped(session) {
             self.live.resume.remove(session);
-        } else if self.busy(session) || self.draining(session) {
+        } else if self.turns.contains_key(session) || self.draining(session) {
             self.live.resume.insert(session.to_owned());
         } else {
             self.live.resume_at.entry(session.to_owned()).or_insert(self.clock);
         }
     }
 
-    /// The turn of `session` ended: true when a resume follows it (then no queued prompt runs).
+    /// The turn of `session` ended: true when a resume follows it (then no queued prompt runs). The
+    /// resume of a chat in the background starts when the chat shows.
     pub fn resume_follows(&mut self, session: &str) -> bool {
-        if !self.live.resume.remove(session) || self.user_stopped(session) || self.shell.active.as_deref() != Some(session) {
+        if !self.live.resume.remove(session) || self.user_stopped(session) {
             return false;
         }
         self.live.resume_at.insert(session.to_owned(), self.clock + RESUME_DELAY);
-        true
+        self.shell.active.as_deref() == Some(session)
     }
 
     #[cfg(test)]
@@ -266,7 +291,7 @@ impl Host {
         }
         self.live.looking.insert(id.to_owned());
         let generation = self.next_stream(id);
-        self.live.heard.insert(id.to_owned(), (self.clock, self.shell.get_seq(SESSION_STATE)));
+        self.live.heard.insert(id.to_owned(), (self.clock, self.state_replies(id)));
         let _ = self.cmds.send(Cmd::Send { session: id.to_owned(), generation, mode: TurnMode::Resume, text: String::new(), literal: None, images: Vec::new(), documents: Vec::new(), retry_key: String::new() });
     }
 
@@ -338,7 +363,11 @@ impl Host {
     }
 
     fn fence_open(&self, id: &str) -> bool {
-        self.live.fence.get(id).is_none_or(|need| self.shell.get_seq(SESSION_STATE) >= *need)
+        self.live.fence.get(id).is_none_or(|(all, own)| {
+            // The shown chat reads its own reply, which can be from before the end.
+            let fresh = self.shell.active.as_deref() != Some(id) || self.state_replies(id) > *own;
+            fresh && self.all_state_replies() >= *all
+        })
     }
 
     /// Each poll of the window. True when it changed the state.
@@ -348,7 +377,7 @@ impl Host {
         // The resumes that are due.
         if self.live.resume_at.get(&id).is_some_and(|at| *at <= now) && !self.inputs_wait(&id) {
             self.live.resume_at.remove(&id);
-            if self.busy(&id) {
+            if self.busy(&id) || self.draining(&id) {
                 self.live.resume.insert(id.clone());
             } else if !self.user_stopped(&id) {
                 self.start_resume(&id);
@@ -388,7 +417,7 @@ impl Host {
         if !self.busy(id) || self.user_stopped(id) {
             return false;
         }
-        let seq = self.shell.get_seq(SESSION_STATE);
+        let seq = self.state_replies(id);
         let heard = self.live.heard.entry(id.to_owned()).or_insert((now, seq));
         if now - heard.0 < QUIET || runner(state, id) != "idle" {
             // The samples count only after the quiet time and only while the runner is idle.
@@ -608,6 +637,42 @@ mod tests {
         assert!(!h.resume_follows("a"));
         h.pilot_resume("a");
         assert!(h.live.resume_at.is_empty() || !h.live.resume.contains("a"));
+    }
+
+    /// The result of a worker comes after the end of the turn and before its stream closes: the
+    /// resume goes before the queue drain.
+    #[test]
+    fn a_resume_never_starts_under_a_drain() {
+        let mut h = host("a");
+        h.start_turn("a", "hi");
+        h.frame("a", &json!({"kind": "assistant_done", "data": {"stop_cause": "natural"}}));
+        h.pilot_resume("a");
+        h.stream_end("a", None);
+        assert!(h.live.resume_at.contains_key("a") && !h.draining("a"));
+        // A result during a drain that finds nothing.
+        h.resume_dropped("a");
+        h.maybe_drain("a", false);
+        h.pilot_resume("a");
+        assert!(h.draining("a") && h.live.resume_at.is_empty());
+        h.on_drained("a", None);
+        assert!(h.live.resume_at.contains_key("a"));
+    }
+
+    /// The state replies of the shown chat do not hold the fence of another chat shut.
+    #[test]
+    fn a_background_chat_has_its_own_state_count() {
+        let mut h = host("a");
+        for _ in 0..9 {
+            state(&mut h, json!({"runners": {"a": "idle"}}));
+        }
+        h.stream_fence("b");
+        h.stream_heard("b");
+        h.shell.active = Some("b".into());
+        for _ in 0..2 {
+            state(&mut h, json!({"runners": {"b": "running"}}));
+        }
+        assert!(h.runs_elsewhere("b"));
+        assert_eq!(h.live.heard["b"].1, 0);
     }
 
     #[test]

@@ -271,10 +271,14 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         // React copies the model text: the literal text with no layout marks.
         let plain = marionette_wire::quoted::without_layout_marks(body);
         let copy = crate::style::mn_copy_action::<S>(p, format!("copy-u-{id}"), &plain, 21.5, 12.0, &crate::copied::current(s));
-        let edit = crate::style::mn_action(p, "edit", "Edit message", &crate::style::MN_PENCIL, 21.5, 12.0)
-            .on_press(move |s: &mut S, tx: &mut Tx| s.edit_user_message(&sess, &mid, &words, tx));
+        // Only a stored prompt (`marionette_wire::user_id`) can go back: a typed slash command is
+        // not in the backend.
+        let edit = id.ends_with("_u").then(|| {
+            crate::style::mn_action(p, "edit", "Edit message", &crate::style::MN_PENCIL, 21.5, 12.0)
+                .on_press(move |s: &mut S, tx: &mut Tx| s.edit_user_message(&sess, &mid, &words, tx))
+        });
         let idle = if crate::style::hover_none() { 1.0 } else { 0.0 };
-        row().key("user-actions").gap(crate::style::mn_rem(0.125)).center_y().child(copy).child(edit).group_opacity(idle, 1.0)
+        row().key("user-actions").gap(crate::style::mn_rem(0.125)).center_y().child(copy).children(edit).group_opacity(idle, 1.0)
     });
     // React: the bubble's wrapper is at most 85% of the column with `pr-1` (0.25 rem) inside it.
     // Copy and Edit are out of flow at its left edge (`absolute right-full`), so they take no

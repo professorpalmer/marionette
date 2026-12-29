@@ -4,10 +4,19 @@
 
 use marionette_client::{error_body, error_code, error_words};
 use marionette_ui::diagnostic::{self, Diagnostic, New, Recovery, Severity};
+use marionette_ui::row_edits::DELETE;
 use marionette_ui::{Action, ShellHost};
 use serde_json::{Value, json};
 
 use crate::host::Host;
+
+/// An archive or a delete post with no reply yet.
+pub struct Removal {
+    pub path: String,
+    pub body: Value,
+    /// The session and its folder, when the post removes the session on screen.
+    pub follow: Option<(String, String)>,
+}
 
 /// `shell.local` key of the notice in the rail (React `sessionActivationNotice`): `{"text"}`.
 pub const BLOCKED: &str = "sessions.blocked";
@@ -56,28 +65,36 @@ impl Host {
         }
     }
 
-    /// The error of a delete or an archive post (`handleDeleteSession`, `handleArchiveSession`),
-    /// before the shell takes the reply and its body.
-    pub fn chat_deleted(&mut self, path: &str) {
-        if path == "/api/sessions/delete"
-            && let Some(id) = self.shell.post_bodies.get(path).and_then(|b| b["id"].as_str()).map(str::to_owned)
-        {
-            self.drop_draft(&id);
+    /// The reply of a delete or an archive post. The replies of one path come in the order of the
+    /// posts, so it is of the oldest one.
+    pub fn remove_replied(&mut self, path: &str, res: &Result<Value, String>) {
+        if res.as_ref().is_err_and(|e| e == marionette_client::PENDING) {
+            return;
+        }
+        let Some(i) = self.removals.iter().position(|r| r.path == path) else { return };
+        let Some(sent) = self.removals.remove(i) else { return };
+        if let Err(e) = res {
+            return self.remove_failed(path, &sent.body, e);
+        }
+        if let Some(id) = sent.body["id"].as_str().filter(|_| path == DELETE) {
+            self.drop_draft(id);
+        }
+        if sent.follow.is_some() {
+            self.remove_follow = sent.follow;
         }
     }
 
-    pub fn remove_failed(&mut self, path: &str, err: &str) {
-        if path == "/api/sessions/delete" {
+    /// The error of a delete or an archive post (`handleDeleteSession`, `handleArchiveSession`).
+    fn remove_failed(&mut self, path: &str, body: &Value, err: &str) {
+        if path == DELETE {
             if !self.blocked(err) {
                 let words = error_words(err);
                 self.notice = Some(if words.is_empty() { "Could not delete session.".into() } else { words.to_owned() });
             }
-        } else if marionette_ui::row_edits::route(path) == marionette_ui::row_edits::ARCHIVE {
-            let verb = if self.shell.post_bodies.get(path).is_some_and(|b| b["archived"] == false) { "unarchive" } else { "archive" };
+        } else {
+            let verb = if body["archived"] == false { "unarchive" } else { "archive" };
             let words = error_words(err);
             self.notice = Some(if words.is_empty() { format!("Could not {verb} session") } else { format!("Could not {verb} session: {words}") });
-        } else {
-            return;
         }
         // The lists show the session again.
         let _ = self.cmds.send(crate::net::Cmd::Sessions);
@@ -173,10 +190,12 @@ mod tests {
     fn a_failed_archive_says_which_way() {
         let mut h = Host::new();
         // The Archived chats page names the chat in the path.
-        let path = "/api/sessions/archive?session=a";
-        h.shell.post_bodies.insert(path.into(), json!({"session": "a", "archived": false}));
-        h.remove_failed(path, "/api/sessions/archive?session=a: HTTP 500: disk full");
-        assert_eq!(h.notice.as_deref(), Some("Could not unarchive session: disk full"));
+        for path in ["/api/sessions/archive", "/api/sessions/archive?session=a"] {
+            h.notice = None;
+            h.act(Action::Post { path: path.into(), body: json!({"session": "a", "archived": false}) });
+            crate::handle(&mut h, crate::net::Ev::Posted(path.into(), Err(format!("{path}: HTTP 500: disk full"))));
+            assert_eq!(h.notice.as_deref(), Some("Could not unarchive session: disk full"));
+        }
     }
 
     /// A failed delete keeps the unsent text of the chat, and a delete that worked drops it.
@@ -189,6 +208,15 @@ mod tests {
             h.act(Action::Post { path: "/api/sessions/delete".into(), body: json!({"id": "s1"}) });
             assert!(kept(&h));
             crate::handle(&mut h, crate::net::Ev::Posted("/api/sessions/delete".into(), res));
+            assert_eq!(kept(&h), want);
+        }
+        // The first of two replies is of the first delete.
+        h.storage.insert(crate::drafts::STORE_KEY.into(), json!({"s2": {"text": "unsent words", "at": 1}}).to_string());
+        for id in ["s1", "s2"] {
+            h.act(Action::Post { path: "/api/sessions/delete".into(), body: json!({"id": id}) });
+        }
+        for want in [true, false] {
+            crate::handle(&mut h, crate::net::Ev::Posted("/api/sessions/delete".into(), Ok(json!({"ok": true}))));
             assert_eq!(kept(&h), want);
         }
     }

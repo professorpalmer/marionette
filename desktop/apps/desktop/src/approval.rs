@@ -19,6 +19,8 @@ pub const REJECT: &str = "/api/commands/reject";
 
 /// The text of the retry turn (`maybeRunApprovedCommandRetry`).
 const RETRY: &str = "The operator approved one execution of this exact command. Retry it without changing any character, then continue the objective:\n\n";
+/// The same for more than one card.
+const RETRY_EACH: &str = "The operator approved one execution of each of these exact commands. Retry each one without changing any character, then continue the objective:\n\n";
 
 /// The text of a decision that the backend refused because the card is old.
 const CHANGED: &str = "This approval changed. Refresh the conversation and review the current card.";
@@ -41,6 +43,8 @@ struct Inflight {
     path: String,
     key: Key,
     approve: bool,
+    /// False after a Stop: the command does not run again by itself.
+    retry: bool,
 }
 
 #[derive(Default)]
@@ -49,8 +53,8 @@ pub struct Approvals {
     inflight: Vec<Inflight>,
     /// The count of the decision posts.
     sent: u64,
-    /// The command of an approved card for each session, until the session has no open turn.
-    retry: HashMap<String, String>,
+    /// The commands of the approved cards for each session, until the session has no open turn.
+    retry: HashMap<String, Vec<String>>,
 }
 
 impl Approvals {
@@ -63,6 +67,14 @@ impl Approvals {
             card.refresh_required |= l.refresh_required;
         }
         card
+    }
+
+    /// The user pressed Stop: no approval from before it starts a turn.
+    pub fn stopped(&mut self, session: &str) {
+        self.retry.remove(session);
+        for f in self.inflight.iter_mut().filter(|f| f.key.0 == session) {
+            f.retry = false;
+        }
     }
 }
 
@@ -101,7 +113,8 @@ pub fn decide(h: &mut Host, session: &str, row: &Value, decision: Decision) {
     // The backend ignores the number.
     let path = format!("{path}?n={}", h.approvals.sent);
     h.approvals.local.insert(key.clone(), Local { status: ApprovalStatus::Approving, error: String::new(), refresh_required: false });
-    h.approvals.inflight.push(Inflight { path: path.clone(), key, approve: decision != Decision::Reject });
+    let approve = decision != Decision::Reject;
+    h.approvals.inflight.push(Inflight { path: path.clone(), key, approve, retry: approve });
     h.act(Action::Post { path, body: body(session, row) });
 }
 
@@ -129,22 +142,28 @@ fn decided(h: &mut Host, f: Inflight, res: &Result<Value, String>) {
     let session = f.key.0.clone();
     h.approvals.local.insert(f.key, local);
     if let Ok(v) = res
-        && f.approve
+        && f.retry
         && let Some(cmd) = v["retry_command"].as_str().filter(|c| !c.is_empty())
     {
-        h.approvals.retry.insert(session.clone(), cmd.to_owned());
+        let list = h.approvals.retry.entry(session.clone()).or_default();
+        if !list.iter().any(|c| c == cmd) {
+            list.push(cmd.to_owned());
+        }
         run_retry(h, &session);
     }
 }
 
-/// Sends the retry turn of an approved card of `session` when that session is on screen and
-/// has no open turn. The stream end of a turn calls it again.
+/// Sends the retry turn of the approved cards of `session` when that session is on screen, has no
+/// open turn and starts no queued prompt. The end of a turn, the end of a queue drain and the
+/// transcript read of a chat that comes back call it again.
 pub fn run_retry(h: &mut Host, session: &str) {
-    if h.shell.active.as_deref() != Some(session) || h.busy(session) {
+    if h.shell.active.as_deref() != Some(session) || h.busy(session) || h.draining(session) {
         return;
     }
-    if let Some(cmd) = h.approvals.retry.remove(session) {
-        h.start_turn_images(session, marionette_client::TurnMode::Auto, &format!("{RETRY}{cmd}"), None, crate::host::Sent::default(), String::new());
+    if let Some(list) = h.approvals.retry.remove(session) {
+        let text = format!("{}{}", if list.len() == 1 { RETRY } else { RETRY_EACH }, list.join("\n\n"));
+        h.input_released(session);
+        h.start_turn_images(session, marionette_client::TurnMode::Auto, &text, None, crate::host::Sent::default(), String::new());
     }
 }
 
@@ -182,6 +201,73 @@ mod tests {
         assert_eq!(h.approvals.card("s1", ApprovalCard::from_row(&row())).status, ApprovalStatus::Approved);
         assert!(h.busy("s1"), "the retry turn runs");
         assert!(h.approvals.retry.is_empty());
+    }
+
+    fn approve(h: &mut Host, id: &str, command: &str) {
+        let mut row = row();
+        row["approval_id"] = id.into();
+        decide(h, "s1", &row, Decision::Approve);
+        let path = format!("{APPROVE}?n={}", h.approvals.sent);
+        h.shell.store_post(path, Ok(json!({"ok": true, "retry_command": command})));
+        follow(h);
+    }
+
+    /// The prompts that went out since the last call.
+    fn sent(rx: &std::sync::mpsc::Receiver<crate::net::Cmd>) -> Vec<String> {
+        rx.try_iter().filter_map(|c| if let crate::net::Cmd::Send { text, .. } = c { Some(text) } else { None }).collect()
+    }
+
+    /// Two approvals in one turn: the turn end retries both, and no queue drain takes the stream.
+    #[test]
+    fn a_turn_end_retries_each_approved_command() {
+        let mut h = host();
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        h.start_turn("s1", "go");
+        approve(&mut h, "ap1", "rm -rf build");
+        approve(&mut h, "ap2", "make clean");
+        sent(&rx);
+        h.stream_end("s1", None);
+        let out = sent(&rx);
+        assert!(out.len() == 1 && out[0].contains("rm -rf build") && out[0].contains("make clean"), "{out:?}");
+        assert!(h.busy("s1") && !h.draining("s1"));
+    }
+
+    #[test]
+    fn a_stop_drops_the_retry() {
+        let mut h = host();
+        let (cmds, rx) = std::sync::mpsc::channel();
+        h.cmds = cmds;
+        h.start_turn("s1", "go");
+        approve(&mut h, "ap1", "a");
+        // The reply of this one comes after the Stop.
+        let mut late = row();
+        late["approval_id"] = "ap2".into();
+        decide(&mut h, "s1", &late, Decision::Approve);
+        h.stop_turn();
+        h.shell.store_post(format!("{APPROVE}?n=2"), Ok(json!({"ok": true, "retry_command": "b"})));
+        follow(&mut h);
+        assert!(!h.busy("s1"));
+        sent(&rx);
+        // A press after the Stop is a new order.
+        approve(&mut h, "ap3", "c");
+        let out = sent(&rx);
+        assert!(out.len() == 1 && out[0].ends_with("\n\nc"), "{out:?}");
+        assert!(!h.user_stopped("s1"));
+    }
+
+    /// The turn ended while another chat was on the screen: the retry starts when the chat is back.
+    #[test]
+    fn a_retry_starts_when_its_chat_is_back() {
+        let mut h = host();
+        h.start_turn("s1", "go");
+        approve(&mut h, "ap1", "a");
+        h.open("s2");
+        h.stream_end("s1", None);
+        assert!(!h.busy("s1"));
+        h.open("s1");
+        crate::handle(&mut h, crate::net::Ev::Transcript("s1".into(), Ok(Vec::new())));
+        assert!(h.busy("s1"));
     }
 
     /// A stale card takes no more decisions and names the refresh.

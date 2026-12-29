@@ -271,6 +271,13 @@ impl Drafts {
             _ => false,
         }
     }
+
+    /// Writes the draft of the open chat with these quote items (an open edit has others in the
+    /// composer). True when `storage` changed.
+    pub fn flush_with(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, text: &str, quotes: &[QuoteItem]) -> bool {
+        self.waiting = None;
+        self.active.as_deref().is_some_and(|id| store(storage, id, text, quotes, plain(id)))
+    }
 }
 
 fn read(storage: &Storage) -> Map<String, Value> {

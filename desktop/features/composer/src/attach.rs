@@ -19,6 +19,8 @@ use crate::ComposerHost;
 
 /// `Maximum 8 images allowed per message`.
 pub const MAX_IMAGES: usize = 8;
+/// The line for a file that comes before the session of a new chat.
+pub const NO_CHAT: &str = "This chat is not ready yet. Add the file again in a moment.";
 /// The upload cap of the backend (`/api/upload`).
 pub const MAX_BYTES: usize = 10 << 20;
 
@@ -278,9 +280,13 @@ fn read_file(path: &Path, image: bool) -> ReadItem {
 
 /// Uploads what a [`ReadJob`] read, and opens a folder that had no file as the workspace
 /// (`openAgentWorkspace`; the app shows the error of a folder that does not open). A user who went
-/// to another chat since the drop gets nothing.
+/// to another chat since the drop gets nothing, and a drop before the chat had its session gets a
+/// line.
 pub fn finish_read<S: ComposerHost>(s: &mut S, done: ReadDone, tx: &mut Tx) {
     if s.shell().active != done.session {
+        if done.session.is_none() {
+            s.upload_failed(NO_CHAT.into(), tx);
+        }
         return;
     }
     for item in done.items {
