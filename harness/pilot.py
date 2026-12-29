@@ -1734,15 +1734,15 @@ def build_tools_schema(
                             "type": "array",
                             "items": {"type": "string"},
                             "description": (
-                                "One worker for each string, all at once, in place of `roles`. No upper limit: size the "
-                                "swarm to the work (5, 50, 200); when the user names a number, send that number. Each is "
-                                "the full brief of a different part: a worker sees `goal` and its own task only."
+                                "One worker for each string, in place of `roles`. Each is the full brief of a "
+                                "different part: a worker sees `goal` and its own task only."
                             ),
                         },
                         "web": {
                             "type": "boolean",
                             "description": (
-                                "The workers research on the internet and cite URLs; needs no project."
+                                "The workers research on the internet; needs no project. Vary the angle of the `tasks`, not "
+                                "only the subtopic. A task can start with its place: [papers] [forum] [code] [archive]."
                             ),
                         },
                         "worker_mode": {

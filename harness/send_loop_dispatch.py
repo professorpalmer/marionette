@@ -1332,7 +1332,8 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         and (not provider_reject)
         and (not _demo_refused)
     )
-    _ntc_note = "" if _demo_refused or auth_failure else (
+    # One silent worker does not stop a swarm in which others found something: the manifest names it.
+    _ntc_note = "" if _demo_refused or auth_failure or _substantive else (
         _no_tool_calls_degrade_note(ordered) or _no_tool_calls_degrade_note(_all_arts)
     )
     if _demo_refused:
@@ -1343,7 +1344,7 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
     elif provider_reject and not _substantive:
         # Codex OAuth http_status:400 / empty findings must never green-complete.
         _badge_summary = provider_reject[:160]
-    elif _ntc_note and not _substantive:
+    elif _ntc_note:
         _badge_summary = (
             _ntc_note if _ntc_note.lower().startswith('degraded:')
             else f'degraded: {_ntc_note}'
@@ -1579,6 +1580,11 @@ def _dispatch_swarm_action(session, act, aid, is_native, *, counters, turn_findi
         'Synthesize the available PM evidence. Artifact discovery is complete '
         'above; do not gather the result set with additional tools or rerun the swarm.'
     )
+    if _web:
+        _follow += (
+            ' Put the findings that only one worker made, or that have one source, in a group of their own: '
+            '"One source, not confirmed". Do not drop them because they are rare.'
+        )
     session._append_action_result(
         act, aid,
         f"(swarm {aid} '{act.goal}' returned {_ui_num} artifacts {_pilot_via}:"

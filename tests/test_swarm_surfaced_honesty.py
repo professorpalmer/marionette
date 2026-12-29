@@ -173,3 +173,19 @@ def test_no_tool_calls_stall_wins_over_thin_finding_stubs(monkeypatch):
     stall = _pilot_text(session).lower()
     assert "no_tool_calls" in stall
     assert "thin swarm findings" not in stall
+
+
+def test_a_silent_worker_does_not_stop_a_swarm_that_found_something(monkeypatch):
+    result = SimpleNamespace(
+        job_id="job_mixed", adapter="agentic", mode="swarm", auth_failure="", status="",
+        artifacts=[
+            {"type": "finding", "headline": "harness/keys.py line 40 drops keys",
+             "body": "harness/keys.py line 40 reads only one of the two files", "task_id": "t1", "role": "explore"},
+            {"type": "verification", "headline": "never called any tool", "body": "no_tool_calls after 3 turns",
+             "failure": "no_tool_calls", "task_id": "t2", "role": "conflict-auditor"},
+        ],
+    )
+    session, events = _run_dispatch(monkeypatch, result)
+    assert next(e for e in events if e.kind == "swarm_result").data["result"]["applied"] is True
+    text = _pilot_text(session)
+    assert "then stop" not in text and "never called any tool" in text
