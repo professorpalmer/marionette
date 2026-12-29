@@ -976,8 +976,10 @@ fn diff_body<S: ShellHost>(s: &S, m: &Model) -> Vec<El> {
     let full = s.shell().local(FULL).and_then(Value::as_str) == Some(path.as_str());
     let hidden = if full { 0 } else { parsed.total - parsed.total.min(data::LINE_CAP) };
     let mut out = Vec::new();
+    // A patch from text that lost bytes would damage the file: no hunk buttons.
+    let lossy = s.shell().get(&path).is_some_and(|v| v["lossy"] == true);
     if parsed.has_hunks() {
-        out.push(hunks::<S>(&parsed, full, sel, &path));
+        out.push(hunks::<S>(&parsed, full, sel, &path, lossy));
     } else {
         let lines = if full { &parsed.plain[..] } else { &parsed.plain[..parsed.plain.len().min(data::LINE_CAP)] };
         out.push(col().key("git-plain").w_full().gap(rem(0.125)).children(lines.iter().enumerate().map(|(i, l)| line(i, l))));
@@ -1003,7 +1005,7 @@ fn diff_body<S: ShellHost>(s: &S, m: &Model) -> Vec<El> {
     out
 }
 
-fn hunks<S: ShellHost>(parsed: &Parsed, full: bool, sel: &Sel, path: &str) -> El {
+fn hunks<S: ShellHost>(parsed: &Parsed, full: bool, sel: &Sel, path: &str, lossy: bool) -> El {
     let c = colors();
     let shown = if full { parsed.hunks.clone() } else { data::cap(&parsed.hunks, data::LINE_CAP) };
     let mut out = col().key("git-hunks").w_full().gap(rem(1.0));
@@ -1023,12 +1025,12 @@ fn hunks<S: ShellHost>(parsed: &Parsed, full: bool, sel: &Sel, path: &str) -> El
         );
     }
     for (i, h) in shown.iter().enumerate() {
-        out = out.child(hunk::<S>(i, h, &parsed.header, sel.staged, path));
+        out = out.child(hunk::<S>(i, h, &parsed.header, sel.staged, path, lossy));
     }
     out
 }
 
-fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path: &str) -> El {
+fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path: &str, lossy: bool) -> El {
     let c = colors();
     let patch = data::patch(header, h);
     let diff = path.to_owned();
@@ -1056,7 +1058,7 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
             s.act(Action::Local(HUNK_SENT.into(), json!({"diff": diff})));
             s.act(Action::Post { path: APPLY_HUNK.into(), body: json!({"repo": repo(s), "patch": patch, "reverse": staged}) });
         });
-    let head = row()
+    let mut head = row()
         .key("head")
         .w_full()
         .center_y()
@@ -1067,8 +1069,10 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
         .fill(c.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], c.edge.alpha(0.2))
         .border_layout()
-        .child(text(h.header.clone()).key("header").font(mono(10.0, 600.0)).color(c.accent).nowrap().shrink().min_w(0.0).clip_x())
-        .child(el().key("reveal").shrink_by(0.0).group_opacity(0.0, 1.0).hover_motion(fade(), fade()).child(button));
+        .child(text(h.header.trim_end_matches('\r').to_owned()).key("header").font(mono(10.0, 600.0)).color(c.accent).nowrap().shrink().min_w(0.0).clip_x());
+    if !lossy {
+        head = head.child(el().key("reveal").shrink_by(0.0).group_opacity(0.0, 1.0).hover_motion(fade(), fade()).child(button));
+    }
     col()
         .key(format!("hunk-{i}"))
         .w_full()
@@ -1086,6 +1090,8 @@ fn hunk<S: ShellHost>(i: usize, h: &Hunk, header: &[String], staged: bool, path:
 /// accent for `@@`, muted for the file header lines, muted at 80 percent else.
 fn line(i: usize, l: &str) -> El {
     let c = colors();
+    // The CR of a CRLF file stays in the patch only.
+    let l = l.trim_end_matches('\r');
     let pad = rem(0.25);
     let add = l.starts_with('+') && !l.starts_with("+++");
     let del = l.starts_with('-') && !l.starts_with("---");

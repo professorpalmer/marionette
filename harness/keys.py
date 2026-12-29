@@ -952,6 +952,10 @@ def load_api_keys_on_startup(reach: str):
             creds = _normalize_bedrock_creds(value)
             if creds and _bedrock_secret_fields_usable(creds):
                 _apply_bedrock_to_env(creds)
+            elif bedrock_auth_present():
+                # The key is from the shell. The file can still name the region.
+                config = {f: creds[f] for f in BEDROCK_CONFIG_FIELDS if f in creds}
+                _apply_bedrock_to_env(config, clear_absent_secrets=False)
             continue
         if isinstance(value, str) and value.strip():
             if is_placeholder_credential(value) or not _env_can_hold(value):

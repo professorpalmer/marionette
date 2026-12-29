@@ -82,3 +82,20 @@ def test_workspace_git_status_and_diff(tmp_path):
         assert "hello" in diff["out"]
     finally:
         httpd.shutdown()
+
+
+def test_the_diff_keeps_line_ends_and_names_lost_bytes(tmp_path):
+    from harness.git_workspace import workspace_diff
+
+    repo = str(tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=repo, check=True)
+    (tmp_path / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+    (tmp_path / "latin.txt").write_bytes(b"one\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    (tmp_path / "crlf.txt").write_bytes(b"one\r\n2\r\n")
+    (tmp_path / "latin.txt").write_bytes(b"one\ncaf\xe9\n")
+    crlf = workspace_diff(repo, repo, "crlf.txt")
+    assert " one\r\n-two\r\n+2\r\n" in crlf["out"] and not crlf["lossy"]
+    latin = workspace_diff(repo, repo, "latin.txt")
+    assert "+caf�\n" in latin["out"] and latin["lossy"]

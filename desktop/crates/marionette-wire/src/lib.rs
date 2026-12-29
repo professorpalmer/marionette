@@ -1160,11 +1160,16 @@ impl Turn {
                 self.end(now, "session.execution.succeeded", &mut out);
             }
             "error" | "turn_error" => {
-                // `terminal: false`: a route fallback, not the end of the turn.
+                let chip = error_settle(data);
+                // `terminal: false`: the end of one Autopilot round. Its reason shows, and the
+                // turn goes on until `auto_halt`.
                 if data["terminal"] == false {
+                    let (cause, state, text) = chip;
+                    let id = format!("round-{}-{}", self.reply, self.receipts);
+                    let row = json!({"type": "turn_terminal", "id": id, "cause": cause, "state": state, "text": text});
+                    self.receipt("turn_terminal", &format!("term-{id}"), &row, false, now, &mut out);
                     return out;
                 }
-                let chip = error_settle(data);
                 self.chip(chip, now, &mut out);
                 self.end(now, "session.execution.failed", &mut out);
             }

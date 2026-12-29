@@ -319,8 +319,8 @@ def post_file_delete(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path, entry=True)
@@ -370,10 +370,10 @@ def post_file_rename(body: dict, svc: FileServices) -> tuple[int, dict]:
     if err is not None:
         return err
     # Accept {path, new_name} (same-dir rename) or {from, to} (rel paths).
-    src_raw = (body.get("from") or body.get("path") or "").strip()
+    src_raw = body.get("from") or body.get("path") or ""
     new_name = (body.get("new_name") or "").strip()
     dst_raw = (body.get("to") or "").strip()
-    if not src_raw:
+    if not src_raw.strip():
         return 400, {"error": "Missing path/from parameter"}
     if new_name and dst_raw:
         return 400, {"error": "Provide new_name or to, not both"}

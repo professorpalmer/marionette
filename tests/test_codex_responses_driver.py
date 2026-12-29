@@ -38,6 +38,10 @@ def test_codex_tool_hint_goal_from_arguments():
     ) == "prefer marionette child"
     assert _codex_tool_hint_goal('{"path":"harness/x.py"}', "read_file") == "harness/x.py"
     assert _codex_tool_hint_goal("{}", "run_command") == ""
+    # The Run button sends this text, so a command is whole or absent.
+    command = "rm -rf " + "/a" * 200
+    assert _codex_tool_hint_goal(json.dumps({"command": command}), "run_command") == command
+    assert _codex_tool_hint_goal('{"command":"rm -rf /a', "run_command") == ""
 
 
 

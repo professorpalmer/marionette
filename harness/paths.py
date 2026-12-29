@@ -397,16 +397,19 @@ def resolve_workspace_path(repo: str, user_path: str) -> tuple[str, str]:
 
 def resolve_workspace_entry(repo: str, user_path: str) -> tuple[str, str]:
     """``resolve_workspace_path`` for a delete or a rename: a link at the end of
-    the path is the link itself, not its target."""
+    the path is the link itself, not its target. A space at the edge of a name
+    is a part of the name."""
     raw = _strip_file_uri(user_path)
     if not raw or not repo:
         return resolve_workspace_path(repo, user_path)
+    if not user_path.strip().lower().startswith("file:"):
+        raw = user_path
     full = raw if _looks_absolute(raw) else os.path.join(_resolve(repo), raw.replace("\\", "/"))
     parent, name = os.path.split(full.rstrip("/"))
     if name in ("", ".", ".."):
         return resolve_workspace_path(repo, user_path)
     if not os.path.islink(os.path.join(_resolve(parent), name)):
-        found, rel = resolve_workspace_path(repo, user_path)
+        found, rel = resolve_workspace_path(repo, full)
         # Windows gives the name on the disk: other letters, or another hard link of the file.
         if os.path.basename(found) == name or not rel or is_git_restricted_path(rel):
             return found, rel

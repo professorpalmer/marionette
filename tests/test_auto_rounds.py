@@ -84,3 +84,13 @@ def _auto(tmp_path, *plan):
 def test_a_provider_that_refuses_each_round_ends_the_run(tmp_path, plan, calls):
     done, halt = _auto(tmp_path, *plan)
     assert done == calls and "HTTP 400" in halt, halt
+
+
+def test_an_error_of_one_round_does_not_end_the_turn(tmp_path):
+    session = _session(tmp_path, END)
+    session.pilot = _Refused("refuse", READ, END)
+    events = list(session.run_auto("look at a.txt", AutoBudget(max_seconds=60, max_swarms=5)))
+    kinds = [e.kind for e in events]
+    assert kinds.index("error") < kinds.index("action_result") < kinds.index("auto_halt")
+    error = events[kinds.index("error")].data
+    assert error["terminal"] is False and "HTTP 400" in error["error"]

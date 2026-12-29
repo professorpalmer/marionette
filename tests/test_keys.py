@@ -335,6 +335,19 @@ def test_bedrock_access_key_pair_required(monkeypatch, tmp_path):
     assert p.key_env() == "AWS_ACCESS_KEY_ID"
 
 
+def test_startup_applies_the_saved_region_to_shell_secrets(monkeypatch, tmp_path):
+    from harness import keys
+
+    monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
+    for ev in keys.BEDROCK_ENV_FIELDS:
+        monkeypatch.delenv(ev, raising=False)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "shell-bearer-value-77")
+    keys._write_keys({"bedrock": {"AWS_REGION": "eu-west-1"}})
+    keys.load_api_keys_on_startup("bedrock")
+    assert os.environ.get("AWS_REGION") == "eu-west-1"
+    assert os.environ.get("AWS_BEARER_TOKEN_BEDROCK") == "shell-bearer-value-77"
+
+
 def test_bedrock_set_api_key_bearer_shortcut(monkeypatch, tmp_path):
     monkeypatch.setenv("HARNESS_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)

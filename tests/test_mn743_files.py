@@ -122,6 +122,21 @@ def test_delete_of_a_link_keeps_the_files_behind_it(repo, tmp_path):
     assert files_api.post_file_delete({"path": "."}, svc)[0] == 400
 
 
+@posix_only
+def test_a_name_with_a_space_at_its_edge_is_that_name(repo, tmp_path):
+    svc = _files(repo, tmp_path)
+    for folder in ("data", "data ", " data"):
+        (repo / folder).mkdir()
+        (repo / folder / "x").write_text(folder, encoding="utf-8")
+    assert files_api.post_file_delete({"path": "data "}, svc) == (200, {"ok": True, "path": "data "})
+    assert files_api.post_file_delete({"path": " data/x"}, svc) == (200, {"ok": True, "path": " data/x"})
+    assert (repo / "data" / "x").exists() and not (repo / "data ").exists()
+    (repo / "n.txt").write_text("plain", encoding="utf-8")
+    (repo / "n.txt ").write_text("space", encoding="utf-8")
+    assert files_api.post_file_rename({"path": "n.txt ", "new_name": "m.txt"}, svc)[0] == 200
+    assert (repo / "m.txt").read_text(encoding="utf-8") == "space"
+
+
 
 # -- anchors and internal addresses ------------------------------------------
 

@@ -129,6 +129,18 @@ fn live_turn_end_chip_follows_react_settle() {
     assert_eq!(text(&[halt], None).as_deref(), Some("Full-auto halted: token ceiling"));
 }
 
+/// A provider error of one Autopilot round shows its reason, and the turn goes on to `auto_halt`.
+#[test]
+fn an_error_of_one_round_shows_and_keeps_the_turn_open() {
+    let mut turn = Turn::new(SESSION, "msg_t");
+    let err = serde_json::json!({"kind": "error", "data": {"error": "refused", "terminal": false}});
+    let shown = turn.frame(&err, 5);
+    assert!(shown.iter().any(|(_, b)| b["input"]["text"] == "[error] refused"), "{shown:?}");
+    assert!(!turn.ended() && turn.terminal().is_none());
+    turn.frame(&serde_json::json!({"kind": "auto_halt", "data": {"reason": "objective met"}}), 6);
+    assert!(turn.ended());
+}
+
 /// A kept chip row (`"_local": true`) takes no index: the ids of later rows do not move.
 #[test]
 fn a_kept_chip_does_not_move_later_ids() {
