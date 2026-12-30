@@ -1879,6 +1879,7 @@ fn main() {
     let app = App::new(spec).gpu_backend(rune::GpuBackend::Metal).font_smoothing(rune::FontSmoothing::Off).on_key_capture(on_key_capture).on_window_event(on_window_event).on_ready(window_state::ready).on_panic(on_panic).recover_panics_with(panic_view).on_close(on_close).on_quit(on_quit).on_quit_cleanup(std::time::Duration::from_secs(8), on_quit_cleanup);
     let app = match window_state::placement(saved) {
         Some(p) => app.window_placement(p),
+        None if saved.is_none() => app.centered(),
         None => app,
     };
     // macOS keeps the app and its backend when the window closes.

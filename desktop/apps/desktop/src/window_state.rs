@@ -91,9 +91,11 @@ fn displays() -> Vec<((i32, i32), (u32, u32))> {
 /// The window opened: keep its handle, and put it back when its display is there.
 pub fn ready(window: &rune::WindowHandle) {
     HANDLE.with(|h| *h.borrow_mut() = Some(window.clone()));
-    let Some(saved) = LAST.get().filter(|s| !s.maximized) else { return };
-    if on_screen(&saved, &displays()) {
-        window.set_position(saved.at);
+    match LAST.get() {
+        // The first start. Rune keeps the size that it is asked for inside the usable area of the screen.
+        None => window.resize_instant(DEFAULT),
+        Some(s) if !s.maximized && on_screen(&s, &displays()) => window.set_position(s.at),
+        _ => {}
     }
 }
 
