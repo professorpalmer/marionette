@@ -24,7 +24,7 @@ use std::time::Duration;
 
 pub use browser_pane::profile::PROFILE_ENV;
 pub use browser_pane::{BrowserHost, BrowserTab, ContextMenuCommand, DialogKind, PageContextMenu, PageDialog, PermissionKind, PermissionPrompt, tools};
-use browser_pane::{DownloadSaveRequest, PermissionDecision};
+use browser_pane::{DownloadSaveRequest, EngineStatus, PermissionDecision};
 use rune::time::Instant;
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, Waker, el};
 
@@ -51,6 +51,48 @@ const LEAD: f32 = 7.0;
 const LEAD_MAX: f32 = 200.0;
 /// How long the box must keep its size before the page has exactly that size again.
 const REST: Duration = Duration::from_millis(100);
+
+/// What the app does when the engine ended by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restart {
+    /// Start it again as it was.
+    Same,
+    /// Start it again without the graphics card: it draws its frames in memory (`--cpu-frames`).
+    Software,
+    /// It ended without the graphics card too. The pages stay empty.
+    Stop,
+}
+
+/// The ends of the engine. A second end soon after the first is most often its graphics process
+/// (a virtual machine, an old graphics card), so the engine then starts without it.
+#[derive(Debug, Default)]
+struct Ends {
+    /// Was the engine ended at the last poll?
+    ended: bool,
+    last: Option<Instant>,
+    software: bool,
+}
+
+/// Two ends within this time belong together.
+const SOON: Duration = Duration::from_secs(60);
+
+impl Ends {
+    /// The status of this poll: did the engine end by itself? Gives an answer once for each end.
+    fn step(&mut self, ended: bool, now: Instant) -> Option<Restart> {
+        if !std::mem::replace(&mut self.ended, ended) && ended {
+            let soon = self.last.replace(now).is_some_and(|t| now.saturating_duration_since(t) < SOON);
+            return Some(match (soon, self.software) {
+                (false, _) => Restart::Same,
+                (true, false) => {
+                    self.software = true;
+                    Restart::Software
+                }
+                (true, true) => Restart::Stop,
+            });
+        }
+        None
+    }
+}
 
 /// The box of a page on the screen.
 #[derive(Debug)]
@@ -151,6 +193,7 @@ pub struct Web {
     saves: Saves,
     /// The tabs whose part draws a permission prompt ([`Web::set_prompt_tabs`]).
     prompt_tabs: HashSet<u64>,
+    ends: Ends,
 }
 
 /// Set when a window finished a load of the wiki return page. The main window takes it.
@@ -343,6 +386,20 @@ impl Web {
             self.sent = drawn;
         }
         let mut changed = resized | host.poll();
+        let ended = matches!(host.status(), EngineStatus::Failed(f) if f.fault.is_transient());
+        match self.ends.step(ended, Instant::now()) {
+            None | Some(Restart::Stop) => {}
+            Some(how) => {
+                if how == Restart::Software {
+                    eprintln!("browser engine: starts again without the graphics card");
+                    host.set_render_tier(Some(rune::RenderTier::SoftwareGpu), false);
+                }
+                // Opens the pages again too.
+                host.start_install();
+                self.ends.ended = false;
+                changed = true;
+            }
+        }
         for p in host.drain_popup_opens() {
             self.popups.push(Popup { opener: p.opener_tab_id, url: p.url, background: p.background });
         }
@@ -580,6 +637,22 @@ mod tests {
         assert_eq!(unasked([(1, 10), (2, 11), (3, 12)], &prompts), [(2, 11)]);
         let mut w = Web::default();
         assert!(w.permission(1).is_none() && !w.answer_permission(1, 10, true));
+    }
+
+    #[test]
+    fn an_engine_that_ends_twice_starts_without_the_graphics_card() {
+        let (mut e, t) = (Ends::default(), Instant::now());
+        assert_eq!(e.step(false, t), None);
+        assert_eq!(e.step(true, t), Some(Restart::Same));
+        assert_eq!(e.step(true, t), None, "one answer for one end");
+        e.step(false, t);
+        // Much later: a new, single end.
+        let t = t + SOON;
+        assert_eq!(e.step(true, t), Some(Restart::Same));
+        e.step(false, t);
+        assert_eq!(e.step(true, t + SOON / 2), Some(Restart::Software));
+        e.step(false, t);
+        assert_eq!(e.step(true, t + SOON), Some(Restart::Stop));
     }
 
     #[test]

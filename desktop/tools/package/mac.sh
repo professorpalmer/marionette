@@ -130,8 +130,8 @@ if [ "$APP_NAME" = "Marionette" ]; then
   # codesign takes a folder with this name only as a whole framework, so it gets a library too.
   squirrel="$app/Contents/Frameworks/Squirrel.framework"
   mkdir -p "$squirrel/Versions/A/Resources"
-  cc -Os -arch arm64 -mmacosx-version-min="$MIN_MACOS" -o "$squirrel/Versions/A/Resources/ShipIt" "$HERE/mac_relaunch.c"
-  echo 'int marionette_relaunch;' | cc -Os -arch arm64 -mmacosx-version-min="$MIN_MACOS" -dynamiclib \
+  cc -Os -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -o "$squirrel/Versions/A/Resources/ShipIt" "$HERE/mac_relaunch.c"
+  echo 'int marionette_relaunch;' | cc -Os -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -dynamiclib \
     -install_name @rpath/Squirrel.framework/Squirrel -o "$squirrel/Versions/A/Squirrel" -x c -
   plutil -create xml1 "$squirrel/Versions/A/Resources/Info.plist"
   for pair in CFBundleExecutable=Squirrel CFBundleIdentifier=com.marionette.app.relaunch CFBundleName=Squirrel \

@@ -25,6 +25,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -175,6 +176,13 @@ class Check:
                 time.sleep(1)
         else:
             raise Failed("the backend did not start")
+        # The Python server looks its name up before it listens, which can take seconds on a Mac.
+        for _ in range(60):
+            try:
+                socket.create_connection(("127.0.0.1", STUB_PORT), timeout=5).close()
+                break
+            except OSError:
+                time.sleep(1)
         self.api("/api/local-models", {"type": "save_external", "url": f"http://127.0.0.1:{STUB_PORT}/v1", "model": "stub-1"})
         self.session = json.loads(self.api("/api/sessions/create", {}))["id"]
         self.api(f"/api/pilot?model=local:openai-compatible-127-0-0-1-{STUB_PORT}/stub-1&session_id={self.session}")
