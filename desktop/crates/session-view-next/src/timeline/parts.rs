@@ -627,7 +627,7 @@ pub(crate) fn step_fence(fence: &mut Option<Fence>, line: &str) -> bool {
     if let Some(open) = *fence {
         let (quotes, _, rest) = strip_container_prefix(line, open.quotes);
         if quotes == open.quotes && !ends_list_item(rest, open.item) {
-            let bytes = rest.trim().as_bytes();
+            let bytes = rest.trim_ascii().as_bytes();
             let run = run_of(bytes, open.mark);
             let closes = run >= open.len && run == bytes.len();
             if closes {
@@ -638,7 +638,7 @@ pub(crate) fn step_fence(fence: &mut Option<Fence>, line: &str) -> bool {
         *fence = None;
     }
     let (quotes, _, rest) = strip_container_prefix(line, usize::MAX);
-    let text = rest.trim_start();
+    let text = rest.trim_ascii_start();
     let content = strip_list_marker(text);
     let bytes = content.trim_end().as_bytes();
     let Some(&mark) = bytes.first().filter(|b| matches!(b, b'`' | b'~')) else { return false };

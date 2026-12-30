@@ -495,7 +495,7 @@ pub(crate) fn strip_list_marker(s:&str) -> &str {
 /// Whether `rest`, a line with no quote marks, ends the list item whose text starts at column `item`.
 pub(crate) fn ends_list_item(rest: &str, item: usize) -> bool {
     let indent = rest.bytes().take_while(|c| matches!(c, b' ' | b'\t')).fold(0, |at, c| if c == b'\t' { at / 4 * 4 + 4 } else { at + 1 });
-    indent < item && !rest.trim().is_empty()
+    indent < item && !rest.trim_ascii().is_empty()
 }
 
 fn leading_spaces(s: &str) -> usize {
@@ -551,7 +551,7 @@ fn is_unescaped(bytes: &[u8], idx: usize) -> bool {
 }
 
 /// Splits a GFM table row into absolute byte ranges `(start..end)` per cell, respecting escaped
-/// pipes (`\|` vs `\\|`) and inline backtick code spans.
+/// pipes (`\|` vs `\\|`). A pipe in code splits too, as GFM and the renderer have it.
 pub(super) fn cell_ranges_into(row: &str, base: usize, out: &mut Vec<Range<usize>>) {
     out.clear();
     let trimmed = row.trim_end();
@@ -563,25 +563,11 @@ pub(super) fn cell_ranges_into(row: &str, base: usize, out: &mut Vec<Range<usize
         b.len()
     };
     let mut seg_start = start_off;
-    let mut i = start_off;
-    let mut code_ticks = 0usize;
-
-    while i < end_off {
-        if b[i] == b'`' && (code_ticks > 0 || is_unescaped(b, i)) {
-            let run = b[i..end_off].iter().take_while(|&&c| c == b'`').count();
-            if code_ticks == 0 {
-                code_ticks = run;
-            } else if run == code_ticks {
-                code_ticks = 0;
-            }
-            i += run;
-            continue;
-        }
-        if code_ticks == 0 && b[i] == b'|' && is_unescaped(b, i) {
+    for i in start_off..end_off {
+        if b[i] == b'|' && is_unescaped(b, i) {
             out.push(trim_range(trimmed, seg_start, i, base));
             seg_start = i + 1;
         }
-        i += 1;
     }
     out.push(trim_range(trimmed, seg_start, end_off, base));
 }
@@ -662,17 +648,8 @@ fn for_each_plain_space(src: &str, cell: Range<usize>, f: &mut dyn FnMut(usize))
             b'`' if is_unescaped(b, i) => {
                 let run = b[i..].iter().take_while(|&&c| c == b'`').count();
                 i += run;
-                while i < b.len() {
-                    if b[i] == b'`' {
-                        let close = b[i..].iter().take_while(|&&c| c == b'`').count();
-                        i += close;
-                        if close == run {
-                            break;
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
+                // Backticks that never close are plain text.
+                i += crate::turns::thought_fold::code_end(&s[i..], run).map_or(0, |n| n + run);
             }
             b'<' if is_unescaped(b, i) && b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!')) => {
                 i += 1;
@@ -842,12 +819,23 @@ mod tests {
             format!("> ```\n> npm i\n\nText.\n\n```\n{table}```\n"),
             // And the end of a list item.
             format!("- ```\n  npm i\n\nText.\n\n```\n{table}```\n"),
+            // A no-break space is text, not a blank line.
+            format!("- ```\n  npm i\n\u{A0}\n  ```\n{table}  ```\n"),
         ] {
             assert_eq!(with_enhanced_tables(&src, false, None, |v| v.text.to_string()), src);
         }
         // A block in a list or a quote still ends at its own fence.
         for closed in ["10. ```\n    x\n    ```\n\n", "- ```\n\n\tx\n  ```\n\n","> ```\n> x\n> ```\n\n"] {
             let drawn = with_enhanced_tables(&format!("{closed}{table}"), false, None, |v| v.text.to_string());
+            assert!(drawn.contains("5\u{A0}MB"), "{drawn}");
+        }
+    }
+
+    #[test]
+    fn a_header_with_a_lone_backtick_is_a_table() {
+        for head in ["| Name`s | Total size |", "| Name`s | It`s size |"] {
+            let src = format!("{head}\n|---|---|\n| a | 5 MB |\n\nDone.\n");
+            let drawn = with_enhanced_tables(&src, false, None, |v| v.text.to_string());
             assert!(drawn.contains("5\u{A0}MB"), "{drawn}");
         }
     }

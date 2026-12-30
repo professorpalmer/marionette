@@ -265,8 +265,8 @@ pub fn load_from(raw: Option<&str>, glass_supported: bool) -> (Translucency, boo
 /// The file of the state (Electron `configPath`). `HARNESS_STATE_DIR` moves it with the rest of
 /// the backend state.
 pub fn config_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("HARNESS_STATE_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("translucency.json");
+    if let Some(dir) = marionette_client::seal::explicit_state_dir() {
+        return dir.join("translucency.json");
     }
     crate::launch::home().join(".pmharness").join("translucency.json")
 }

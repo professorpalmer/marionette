@@ -30,6 +30,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.request
 import zlib
 from pathlib import Path
@@ -336,23 +337,28 @@ def main() -> int:
     ap.add_argument("--version-file")
     ap.add_argument("--steps", default="cards,turn,window,update")
     c = Check(ap.parse_args())
-    c.backend()
     bad = []
-    for step in [s for s in c.a.steps.split(",") if s]:
-        print(f"=== {step}", flush=True)
-        try:
-            getattr(c, f"step_{step}")()
-            print(f"ok - {step}", flush=True)
-        except Failed as e:
-            print(f"::error::{step}: {e}", flush=True)
-            bad.append(step)
-    # The backend and the stub model are children of this process: end them.
-    if WINDOWS:
-        for child in c.children:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
-    else:
-        subprocess.run(["pkill", "-f", f"harness.cli gui --port {BACKEND_PORT}"], capture_output=True)
-        subprocess.run(["pkill", "-f", "stub_model.py"], capture_output=True)
+    try:
+        for step in ["backend", *(s for s in c.a.steps.split(",") if s)]:
+            print(f"=== {step}", flush=True)
+            try:
+                getattr(c, "backend" if step == "backend" else f"step_{step}")()
+                print(f"ok - {step}", flush=True)
+            except Exception as e:
+                if not isinstance(e, Failed):
+                    traceback.print_exc()
+                print(f"::error::{step}: {e}", flush=True)
+                bad.append(step)
+                if step == "backend":
+                    break
+    finally:
+        # The backend and the stub model are children of this process: end them.
+        if WINDOWS:
+            for child in c.children:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True)
+        else:
+            subprocess.run(["pkill", "-f", f"harness.cli gui --port {BACKEND_PORT}"], capture_output=True)
+            subprocess.run(["pkill", "-f", "stub_model.py"], capture_output=True)
     print("PACKAGE CHECK " + (f"FAIL: {', '.join(bad)}" if bad else "PASS"))
     return 1 if bad else 0
 

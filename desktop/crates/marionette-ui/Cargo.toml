@@ -9,5 +9,6 @@ publish = false
 [dependencies]
 marionette-client.workspace = true
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+pulldown-cmark = { version = "0.13", default-features = false }
 rune.workspace = true
 serde_json.workspace = true

@@ -45,10 +45,17 @@ static KEY: Mutex<Option<[u8; KEY_BYTES]>> = Mutex::new(None);
 /// folder, else `~/.pmharness` (Electron `resolveHarnessStateDir`). The chats of a new user of the
 /// Electron app are in `~/.pmharness` itself: a `state` folder that appears later must not hide them.
 pub fn state_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("HARNESS_STATE_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    pick_state(crate::home().unwrap_or_default().join(".pmharness"))
+    explicit_state_dir().unwrap_or_else(|| pick_state(crate::home().unwrap_or_default().join(".pmharness")))
+}
+
+/// `HARNESS_STATE_DIR`, with no space around it. A blank value counts as not set.
+pub fn explicit_state_dir() -> Option<PathBuf> {
+    trimmed(std::env::var_os("HARNESS_STATE_DIR")?)
+}
+
+fn trimmed(dir: std::ffi::OsString) -> Option<PathBuf> {
+    let dir = dir.to_str().map(|t| t.trim().into()).unwrap_or(dir);
+    (!dir.is_empty()).then(|| dir.into())
 }
 
 fn pick_state(root: PathBuf) -> PathBuf {
@@ -450,6 +457,12 @@ mod tests {
         fs::write(state.join("harness_sessions.json"), "{}").unwrap();
         assert_eq!(pick_state(root.clone()), state);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_blank_state_folder_counts_as_not_set() {
+        assert_eq!(trimmed("   ".into()), None);
+        assert_eq!(trimmed(" /st ".into()), Some("/st".into()));
     }
 
     /// A recovery record in the form of Electron's `wrapWithCode` for a known key and code, with

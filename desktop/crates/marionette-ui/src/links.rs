@@ -13,6 +13,9 @@
 //! The editor resolves the path on the press (`/api/file/resolve`). A path that does not resolve
 //! gives a notice and opens no tab, as `chooseResolvedFilePath` does for an untrusted request.
 
+use std::ops::Range;
+
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
 
 /// A file link target: the path as written, and the line and column of a `:line[:col]` tail.
@@ -415,49 +418,19 @@ pub fn open_request(target: &str) -> Option<Value> {
     Some(req)
 }
 
-/// The inline code spans of `src` outside fenced code (each content as written, and trimmed).
+/// The inline code spans of `src` (each content as written, and trimmed).
 /// The timeline asks for this set to know which inline code is a link.
 pub fn inline_code_paths(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut code = CodeLines::new();
-    for line in src.split('\n') {
-        if code.is_code(line) {
+    let mut out: Vec<String> = Vec::new();
+    for (event, at) in Parser::new_ext(src, MARKDOWN).into_offset_iter() {
+        if !matches!(event, Event::Code(_)) {
             continue;
         }
-        let b = line.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] != b'`' {
-                i += 1;
-                continue;
+        let body = src[at].trim_matches('`');
+        for code in [body, body.trim()] {
+            if looks_like_path_inline_code(code) && !out.iter().any(|c| c == code) {
+                out.push(code.to_owned());
             }
-            let n = b[i..].iter().take_while(|&&c| c == b'`').count();
-            let start = i + n;
-            let mut j = start;
-            let mut close = None;
-            while j < b.len() {
-                if b[j] == b'`' {
-                    let m = b[j..].iter().take_while(|&&c| c == b'`').count();
-                    if m == n {
-                        close = Some(j);
-                        break;
-                    }
-                    j += m;
-                } else {
-                    j += 1;
-                }
-            }
-            let Some(end) = close else {
-                i = start;
-                continue;
-            };
-            let body = &line[start..end];
-            for code in [body, body.trim()] {
-                if looks_like_path_inline_code(code) && !out.iter().any(|c| c == code) {
-                    out.push(code.to_owned());
-                }
-            }
-            i = end + n;
         }
     }
     out
@@ -581,306 +554,150 @@ fn bare_path() -> Pat {
     }).collect())
 }
 
-/// Finds the code blocks of a Markdown text, one line after the other.
-struct CodeLines {
-    /// The fence that is open: its char, its length and its quote depth.
-    fence: Option<(char, usize, usize)>,
-    quotes: usize,
-    /// Can an indented code block start or go on at the next line?
-    indent: bool,
-    /// The content column of each open list item, the outer one first.
-    list: Vec<usize>,
-}
+const MARKDOWN: Options = Options::ENABLE_TABLES.union(Options::ENABLE_STRIKETHROUGH).union(Options::ENABLE_TASKLISTS);
 
-impl CodeLines {
-    fn new() -> Self {
-        Self { fence: None, quotes: 0, indent: true, list: Vec::new() }
-    }
-
-    /// Is `line`, the next one, code or a fence?
-    fn is_code(&mut self, line: &str) -> bool {
-        let (mut text, mut quotes) = (line.trim_end(), 0);
-        while self.fence.is_none_or(|f| quotes < f.2)
-            && let Some(rest) = text.trim_start_matches(' ').strip_prefix('>')
-        {
-            (text, quotes) = (rest.strip_prefix(' ').unwrap_or(rest), quotes + 1);
-        }
-        if let Some((c, n, _)) = self.fence.filter(|f| quotes == f.2) {
-            let t = text.trim_start();
-            if run(t, c) >= n && t.chars().all(|x| x == c) {
-                (self.fence, self.indent) = (None, true);
-            }
-            return true;
-        }
-        // The end of a quote ends its fence.
-        self.fence = None;
-        let mut t = text.trim_start();
-        // Only spaces and tabs are an indent.
-        let inset = columns(&text[..text.len() - text.trim_start_matches([' ', '\t']).len()]);
-        if quotes > self.quotes {
-            self.indent = true;
-            self.list.clear();
-        }
-        self.quotes = quotes;
-        if t.is_empty() {
-            self.indent = true;
-            return false;
-        }
-        let item = list_item(t);
-        if self.indent || item.is_some() || heading(t) {
-            while self.list.last().is_some_and(|&c| inset < c) {
-                self.list.pop();
-            }
-        }
-        if self.indent && inset >= self.list.last().unwrap_or(&0) + 4 {
-            return true;
-        }
-        if let Some(rest) = item {
-            let mark = &text[..text.len() - rest.len()];
-            let (end, content) = (columns(mark.trim_end()), columns(mark));
-            // More than four spaces after the mark: the item starts with an indented code block.
-            self.list.push(if content > end + 4 { end + 1 } else { content });
-            t = rest;
-        }
-        // A heading does not stay open, so code can follow it at once.
-        self.indent = heading(t);
-        let c = if t.starts_with('~') { '~' } else { '`' };
-        let n = run(t, c);
-        if n < 3 || (c == '`' && t[n..].contains('`')) {
-            return false;
-        }
-        self.fence = Some((c, n, quotes));
-        true
-    }
-}
-
-/// How many `c` are at the start of `t`?
-fn run(t: &str, c: char) -> usize {
-    t.chars().take_while(|x| *x == c).count()
-}
-
-/// Is `t` a heading (`# Title`)?
-fn heading(t: &str) -> bool {
-    matches!(run(t, '#'), n @ 1..=6 if t[n..].is_empty() || t[n..].starts_with([' ', '\t']))
-}
-
-/// The width of `t`, where a tab goes to the next multiple of four.
-fn columns(t: &str) -> usize {
-    t.chars().fold(0, |n, c| if c == '\t' { n / 4 * 4 + 4 } else { n + 1 })
-}
-
-/// The text of a list item after its mark (`- `, `* `, `+ `, `1. `, `1) `).
-fn list_item(t: &str) -> Option<&str> {
-    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    let rest = if digits > 0 { t[digits..].strip_prefix(['.', ')']) } else { t.strip_prefix(['-', '*', '+']) }?;
-    rest.starts_with([' ', '\t']).then(|| rest.trim_start())
-}
-
-/// `autolinkAgentText`: each bare path of the prose becomes `` [`path`](path) `` (a path with a
-/// space gets `<path>` as its destination). Fenced code, inline code and links stay as they are.
-/// Bare URLs stay: the Markdown reader links them itself.
-pub fn autolink(text: &str) -> String {
-    let pat = bare_path();
-    let mut code = CodeLines::new();
-    let line = |l: &str| if code.is_code(l) { l.to_owned() } else { autolink_line(&pat, l) };
-    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// `MarkdownLink` with kind `none` draws its label as plain text (`<span>{children}</span>`).
-/// Each such link of the prose becomes its label, so the Markdown draws no link for it. This
-/// Images (`![alt](src)`), fenced code and inline code stay as they are.
-pub fn unlink_dead(text: &str) -> String {
-    let mut code = CodeLines::new();
-    let line = |l: &str| if code.is_code(l) || !l.contains("](") { l.to_owned() } else { unlink_line(l) };
-    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// The destination of a Markdown link as the reader gives it: `<a b>` loses its brackets, and a
-/// title after the destination is not part of it.
-fn link_dest(raw: &str) -> &str {
-    let t = raw.trim();
-    if let Some(inner) = t.strip_prefix('<').and_then(|r| r.split_once('>')).map(|(a, _)| a) {
-        return inner;
-    }
-    t.split_whitespace().next().unwrap_or("")
-}
-
-fn unlink_line(line: &str) -> String {
-    let mut slots = Vec::new();
-    let work = protect(line, &mut slots, code_span);
-    let mut out = String::with_capacity(work.len());
-    let mut i = 0;
-    while i < work.len() {
-        let image = work[..i].ends_with('!');
-        if !image && let Some((close, n)) = md_link(&work[i..]) {
-            let link = &work[i..i + n];
-            let dest = restore(&link[close + 2..n - 1], &slots);
-            if link_opens(link_dest(&dest)) {
-                out.push_str(link);
-            } else {
-                out.push_str(&link[1..close]);
-            }
-            i += n;
-            continue;
-        }
-        let c = work[i..].chars().next().unwrap_or(' ');
-        out.push(c);
-        i += c.len_utf8();
-    }
-    restore(&out, &slots)
-}
-
-/// Replaces each match of `find` (a function that gives the end of a match at a start) with a
-/// placeholder slot, as `line.replace(re, protect)` does.
-fn protect(work: &str, slots: &mut Vec<String>, find: impl Fn(&str) -> Option<usize>) -> String {
-    let mut out = String::with_capacity(work.len());
-    let mut i = 0;
-    while i < work.len() {
-        if let Some(n) = find(&work[i..]) {
-            out.push_str(&format!("\u{0}{}\u{0}", slots.len()));
-            slots.push(work[i..i + n].to_owned());
-            i += n;
-        } else {
-            let c = work[i..].chars().next().unwrap_or(' ');
-            out.push(c);
-            i += c.len_utf8();
-        }
-    }
+/// The places of `text` that are no prose (code, HTML blocks, links, images, link definitions), in
+/// order. The bool is true for a place that ends the line before it.
+fn no_prose(text: &str) -> Vec<(Range<usize>, bool)> {
+    let events = Parser::new_ext(text, MARKDOWN).into_offset_iter();
+    let mut out: Vec<_> = events.reference_definitions().iter().map(|(_, d)| (d.span.clone(), true)).collect();
+    out.extend(events.filter_map(|(event, at)| match event {
+        Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock) => Some((at, true)),
+        Event::Code(_) | Event::Start(Tag::Link { .. } | Tag::Image { .. }) => Some((at, false)),
+        _ => None,
+    }));
+    out.sort_by_key(|(at, _)| at.start);
     out
 }
 
-/// `` /`[^`\n]+`/ ``.
-fn code_span(t: &str) -> Option<usize> {
-    let rest = t.strip_prefix('`')?;
-    let n = rest.find('`')?;
-    (n > 0).then_some(n + 2)
-}
-
-/// A link `[label](dest)` at the start of `t`: the place of its `]` and its length. The label and
-/// the destination can hold brackets in pairs, as in `app/(home)/page.tsx`.
-fn md_link(t: &str) -> Option<(usize, usize)> {
-    let close = 1 + closing(t.strip_prefix('[')?, '[', ']')?;
-    let after = t[close + 1..].strip_prefix('(')?;
-    // Brackets in `<dest>` need no pair.
-    let from = if after.starts_with('<') { after.find('>')? } else { 0 };
-    let n = match title_end(&after[from..]) {
-        Some(n) => from + n,
-        None => from + closing(&after[from..], '(', ')')?,
-    };
-    (n > 0).then_some((close, close + 2 + n + 1))
-}
-
-/// The place of the `)` after a quoted title. The brackets in the title need no pair.
-fn title_end(t: &str) -> Option<usize> {
-    let open = t.find([' ', '\t'])?;
-    let title = t[open..].trim_start();
-    let at = t.len() - title.len();
-    let quote = title.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    if closing(&t[..at], '(', ')').is_some() {
-        return None;
+/// `text` with each place of `edits` (in order) replaced.
+fn rewrite(text: &str, edits: Vec<(Range<usize>, String)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, new) in edits {
+        out.push_str(&text[done..at.start]);
+        out.push_str(&new);
+        done = at.end;
     }
-    let end = at + 1 + closing(&title[1..], quote, quote)? + 1;
-    let rest = t[end..].trim_start();
-    rest.starts_with(')').then_some(t.len() - rest.len())
+    out.push_str(&text[done..]);
+    out
 }
 
-/// The place of the `close` that has no `open` before it in `t`. A `\` takes the next char out.
-fn closing(t: &str, open: char, close: char) -> Option<usize> {
-    let (mut depth, mut escaped) = (0usize, false);
-    for (i, c) in t.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c == close {
-            if depth == 0 {
-                return Some(i);
+/// `autolinkAgentText`: each bare path of the prose becomes `` [`path`](path) `` (a path with a
+/// space or a bracket gets `<path>` as its destination), and each bare `spill://` URI a link.
+/// Code and links stay as they are. Bare URLs stay: the Markdown reader links them itself.
+pub fn autolink(text: &str) -> String {
+    let pat = bare_path();
+    // The chars of the prose and where each is in `text`. A place that is no prose is one char
+    // that no path can hold.
+    let mut chars: Vec<(usize, char)> = Vec::new();
+    let mut i = 0;
+    for (skip, ends_line) in no_prose(text) {
+        // A place in the one before it: the image of a link.
+        if skip.start < i {
+            continue;
+        }
+        chars.extend(text[i..skip.start].char_indices().map(|(n, c)| (i + n, c)));
+        chars.push((skip.start, if ends_line { '\n' } else { '`' }));
+        i = skip.end;
+    }
+    chars.extend(text[i..].char_indices().map(|(n, c)| (i + n, c)));
+    let (at, chars): (Vec<usize>, Vec<char>) = chars.into_iter().chain([(text.len(), '\n')]).unzip();
+    let (mut edits, mut from) = (Vec::new(), 0);
+    for line in chars.split(|c| *c == '\n') {
+        edits.extend(line_links(&pat, line).into_iter().map(|(l, new)| (at[from + l.start]..at[from + l.end], new)));
+        from += line.len() + 1;
+    }
+    rewrite(text, edits)
+}
+
+/// `MarkdownLink` with kind `none` draws its label as plain text (`<span>{children}</span>`).
+/// Each such link of the prose becomes its label, so the Markdown draws no link for it.
+/// Images (`![alt](src)`) and code stay as they are.
+pub fn unlink_dead(text: &str) -> String {
+    if !text.contains("](") {
+        return text.to_owned();
+    }
+    let mut edits = Vec::new();
+    // The dead link that is open, and the end of its label up to now.
+    let mut dead: Option<(Range<usize>, usize)> = None;
+    let mut images = 0;
+    for (event, at) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
+                let label = at.start + 1;
+                dead = Some((at, label));
+                continue;
             }
-            depth -= 1;
-        } else if c == open {
-            depth += 1;
+            Event::End(TagEnd::Link) => {
+                if let Some((link, end)) = dead.take()
+                    && let Some(n) = text[end..link.end].find("](")
+                {
+                    let label = text[link.start + 1..end + n].to_owned();
+                    edits.push((link, label));
+                }
+            }
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => images -= 1,
+            _ => {}
+        }
+        if let Some((_, end)) = &mut dead {
+            *end = at.end.max(*end);
         }
     }
-    None
+    rewrite(text, edits)
 }
 
-/// `/<https?:\/\/[^>]+>/`.
-fn angle_url(t: &str) -> Option<usize> {
-    let rest = t.strip_prefix('<')?;
-    let body = rest.strip_prefix("https://").or_else(|| rest.strip_prefix("http://"))?;
-    let n = body.find('>')?;
-    (n > 0).then_some(1 + (rest.len() - body.len()) + n + 1)
-}
-
-fn autolink_line(pat: &Pat, line: &str) -> String {
-    let mut slots = Vec::new();
-    let work = protect(line, &mut slots, code_span);
-    let work = protect(&work, &mut slots, |t| md_link(t).map(|l| l.1));
-    let work = protect(&work, &mut slots, angle_url);
-    let chars: Vec<char> = work.chars().collect();
-    let run = Run { s: &chars, steps: std::cell::Cell::new(0), end: std::cell::Cell::new(0) };
-    let mut out = String::with_capacity(work.len());
-    let (mut i, mut done) = (0usize, 0usize);
-    // `(?:^|[\s(])(...)`: a path starts at the line start or after a space or `(`.
-    while i <= chars.len() {
-        let start = if i == 0 { Some(0) } else if chars[i - 1].is_whitespace() || chars[i - 1] == '(' { Some(i) } else { None };
+/// The bare paths and `spill://` URIs of one line of prose, each with the link for it.
+fn line_links(pat: &Pat, chars: &[char]) -> Vec<(Range<usize>, String)> {
+    let run = Run { s: chars, steps: std::cell::Cell::new(0), end: std::cell::Cell::new(0) };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(uri) = spill_uri(&chars[i..]) {
+            let end = i + uri.len();
+            out.push((i..end, format!("[{uri}]({uri})")));
+            i = end;
+            continue;
+        }
+        // `(?:^|[\s(])(...)`: a path starts at the line start or after a space or `(`.
         let mut end = None;
-        if let Some(st) = start
-            && st < chars.len()
-        {
-            run.end.set(st + PATH_MAX);
-            pat.m(&run, st, &mut |e| {
+        if i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '(' {
+            run.end.set(i + PATH_MAX);
+            pat.m(&run, i, &mut |e| {
                 end = Some(e);
                 true
             });
         }
         if run.steps.get() > STEP_LIMIT {
-            return line.to_owned();
+            return Vec::new();
         }
-        match (start, end) {
-            (Some(st), Some(e)) => {
-                let path: String = chars[st..e].iter().collect();
-                if !is_external_url(&path) && looks_like_file_path(&path) {
-                    out.extend(&chars[done..st]);
-                    // Markdown takes the `\` of `\_` away.
-                    let dest = path.replace('\\', "\\\\");
-                    let dest = if path.chars().any(char::is_whitespace) { format!("<{dest}>") } else { dest };
-                    out.push_str(&format!("[`{path}`]({dest})"));
-                    done = e;
-                }
-                // `lastIndex` moves to the end of the match whether or not it was replaced.
-                i = e.max(st + 1);
-            }
-            _ => i += 1,
+        let Some(e) = end else {
+            i += 1;
+            continue;
+        };
+        let path: String = chars[i..e].iter().collect();
+        if !is_external_url(&path) && looks_like_file_path(&path) {
+            // Markdown takes the `\` of `\_` away.
+            let dest = path.replace('\\', "\\\\");
+            let dest = if path.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) { format!("<{dest}>") } else { dest };
+            out.push((i..e, format!("[`{path}`]({dest})")));
         }
+        // `lastIndex` moves to the end of the match whether or not it was replaced.
+        i = e.max(i + 1);
     }
-    out.extend(&chars[done.min(chars.len())..]);
-    restore(&out, &slots)
+    out
 }
 
-/// Puts the protected text back (`/\u0000(\d+)\u0000/g`).
-fn restore(work: &str, slots: &[String]) -> String {
-    let mut out = String::with_capacity(work.len());
-    let mut rest = work;
-    while let Some(a) = rest.find('\u{0}') {
-        out.push_str(&rest[..a]);
-        let tail = &rest[a + 1..];
-        match tail.find('\u{0}').filter(|&b| b > 0 && tail[..b].bytes().all(|c| c.is_ascii_digit())) {
-            Some(b) => {
-                // The text of a slot can hold a slot that is older: a link with code as its label.
-                if let Some((n, text)) = tail[..b].parse::<usize>().ok().and_then(|n| Some((n, slots.get(n)?))) {
-                    out.push_str(&restore(text, &slots[..n]));
-                }
-                rest = &tail[b + 1..];
-            }
-            None => {
-                out.push('\u{0}');
-                rest = tail;
-            }
-        }
+/// `BARE_SPILL` at the start of `s`. The period of a sentence is not part of it.
+fn spill_uri(s: &[char]) -> Option<String> {
+    let scheme = "spill://";
+    if !s.iter().copied().take(scheme.len()).eq(scheme.chars()) {
+        return None;
     }
-    out.push_str(rest);
-    out
+    let rest: String = s[scheme.len()..].iter().take_while(|&&c| word_dot_dash(c) || c == '/').collect();
+    let two = rest.match_indices('/').nth(1).map_or(&*rest, |(n, _)| &rest[..n]);
+    Some(format!("{scheme}{}", two.trim_end_matches('.'))).filter(|u| looks_like_spill_uri(u))
 }
 
 #[cfg(test)]
@@ -1034,6 +851,37 @@ mod tests {
             assert_eq!(unlink_dead(&autolink(&src)), src);
         }
         assert!(autolink("\n\u{3000}\u{3000}\u{6587} src/a.py").contains("]("), "a wide space is no indent");
+    }
+
+    /// The rules of Markdown that a reader by lines gets wrong.
+    #[test]
+    fn only_markdown_code_and_links_count() {
+        let same = |src: &str| assert_eq!(unlink_dead(&autolink(src)), src);
+        // A fence line with four spaces more is code, and it opens no fence in a paragraph.
+        same("```\n    ```\nsee src/a.py\n```");
+        assert!(autolink("text\n    ```\nsee src/a.py").contains("]("));
+        // Ten digits and a line of marks are no list item.
+        assert!(autolink("1234567890. ```\nsee src/a.py").contains("]("));
+        same("- - -\n    see src/a.py");
+        same(r"\[x](bare.py)");
+        same("[x](bare b)");
+        same("`` a`b [x](bare.py) ``");
+        same("[a]: src/a.py");
+        assert_eq!(unlink_dead(r"a [b\] `c](d)`](bare.py) e"), r"a b\] `c](d)` e");
+    }
+
+    #[test]
+    fn a_path_with_a_bracket_is_one_link() {
+        let out = autolink("see /tmp/a)b.py now");
+        assert_eq!(out, "see [`/tmp/a)b.py`](</tmp/a)b.py>) now");
+        assert_eq!(unlink_dead(&out), out);
+    }
+
+    #[test]
+    fn a_bare_spill_uri_is_a_link() {
+        let link = "[spill://f3caa9860da7/call_7](spill://f3caa9860da7/call_7)";
+        assert_eq!(autolink("Saved at spill://f3caa9860da7/call_7."), format!("Saved at {link}."));
+        assert_eq!(unlink_dead(&autolink(link)), link);
     }
 
     /// Markdown reads `\_` as `_`, so the link doubles each backslash.

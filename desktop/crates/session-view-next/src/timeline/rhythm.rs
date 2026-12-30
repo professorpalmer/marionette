@@ -241,7 +241,7 @@ pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
         || last.ends_with("```")
         || last.ends_with("~~~")
         || last.starts_with('|')
-        || matches!(last, "---" | "***" | "___")
+        || super::row_height::is_thematic_break(last)
         || (last.starts_with("![") && last.ends_with(')'))
     {
         return 0.0;
@@ -602,4 +602,17 @@ pub(super) fn tail_extra_iter<'a>(t: &Transcript, tiles: bool, rows_rev: impl In
     let Some(prev) = rows_rev.into_iter().find_map(|r| edges_of(t, tiles, &r.content)) else { return 0.0 };
     let tail = edges(Who::Agent, Item::Line, crate::working::LANE_TEXT_TOP).with_flag(FLAG_ASSISTANT_PART);
     (gap(prev, tail) - prev.bottom - tail.top).max(0.0).round()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rule_at_the_end_is_not_trimmed() {
+        for rule in ["---", "-----", "* * *", "_ _ _"] {
+            assert_eq!(prose_bottom_trim(&format!("Words.\n\n{rule}")), 0.0, "{rule}");
+        }
+        assert!(prose_bottom_trim("Words.\n\n--") > 0.0);
+    }
 }

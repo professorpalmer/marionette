@@ -136,6 +136,7 @@ fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
     // The newline of a block shows only between two texts.
     let (mut end, mut some) = (None, false);
     for (event, at) in Parser::new_ext(src, options).into_offset_iter() {
+        let code = matches!(event, Event::Code(_));
         let shown = match event {
             Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) | Event::FootnoteReference(t) => t,
             Event::SoftBreak | Event::HardBreak => "\n".into(),
@@ -154,9 +155,10 @@ fn markdown_chars(src: &str, mut f: impl FnMut(char, usize, usize)) {
             f('\n', n, n);
         }
         some = true;
-        // Code has its ticks in the range. Text that the source writes in another way (`&amp;`) maps
-        // to the whole range.
-        let from = src[at.clone()].find(&*shown).map(|n| at.start + n);
+        // Code has its ticks in the range, as many on each side. Text that the source writes in
+        // another way (`&amp;`) maps to the whole range.
+        let ticks = if code { at.len().saturating_sub(shown.len()) / 2 } else { 0 };
+        let from = (src.get(at.start + ticks..at.end - ticks) == Some(&*shown)).then_some(at.start + ticks);
         for (i, c) in shown.char_indices() {
             match from {
                 Some(n) => f(c, n + i, n + i + c.len_utf8()),
@@ -645,6 +647,10 @@ mod tests {
         let r = row_text("t".into(), src, true);
         assert_eq!(&src[row_hits(&r, "y")[0][0].clone()], "y");
         assert_eq!(&src[row_hits(&r, "<")[0][0].clone()], "&lt;");
+        let src = "a &amp; b, `` ` ``";
+        let r = row_text("t".into(), src, true);
+        assert_eq!(&src[row_hits(&r, "&")[0][0].clone()], "&amp;");
+        assert_eq!(row_hits(&r, "`"), [vec![14..15]]);
         // A char whose lowercase is longer maps back to the whole char.
         let r = row_text("u".into(), "xİx", false);
         let hit = &row_hits(&r, "i\u{307}")[0][0];

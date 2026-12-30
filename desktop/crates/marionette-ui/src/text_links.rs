@@ -185,7 +185,7 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         while a > 0 && line[a - 1] == '/' {
             a -= 1;
         }
-        if a >= 5 && line[a - 5..a].iter().collect::<String>().eq_ignore_ascii_case("file:") {
+        if ends_with_file_scheme(&line[..a]) {
             a -= 5;
         }
         let text: String = line[a..b].iter().collect();
@@ -200,12 +200,17 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
 /// Lao, Burmese and Khmer.
 fn unspaced(c: char) -> bool {
     matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1100}'..='\u{11ff}' | '\u{1780}'..='\u{17ff}' | '\u{3005}'..='\u{3007}'
-        | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{9fff}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}'
-        | '\u{ff66}'..='\u{ff9f}' | '\u{20000}'..='\u{3ffff}')
+        | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{a4cf}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ffdc}' | '\u{20000}'..='\u{3ffff}')
 }
 
 fn sep(c: char) -> bool {
     matches!(c, '/' | '\\')
+}
+
+/// `file:`, in any case.
+fn ends_with_file_scheme(s: &[char]) -> bool {
+    s.last_chunk::<5>().is_some_and(|c| c.iter().collect::<String>().eq_ignore_ascii_case("file:"))
 }
 
 /// In `修改了a.rs和b.rs` nothing tells where a name starts or ends, so text with such letters gives
@@ -214,7 +219,7 @@ fn no_ends(line: &[char], a: usize, b: usize) -> bool {
     let part = |c: &char| word_plus(*c) || matches!(c, '.' | '@' | '~') || sep(*c);
     // A `file:` address has more of these before its path.
     let slash = a - line[..a].iter().rev().take_while(|c| **c == '/').count();
-    let start = if line[..slash].ends_with(&['f', 'i', 'l', 'e', ':']) { slash } else { a };
+    let start = if ends_with_file_scheme(&line[..slash]) { slash } else { a };
     let from = a - line[..a].iter().rev().take_while(|c| part(c)).count();
     let mut to = b + line[b..].iter().take_while(|c| part(c)).count();
     while to > b && line[to - 1] == '.' {
@@ -430,6 +435,8 @@ mod tests {
             ("/home/u/app에서 src/a.rs", &[]),
             ("/home/u/我的 文档/a.rs", &["/home/u/我的 文档/a.rs"]),
             ("file:///tmp/项目/a.rs", &["file:///tmp/项目/a.rs"]),
+            ("FILE:///tmp/项目/a.rs", &["FILE:///tmp/项目/a.rs"]),
+            ("\u{ffa1}\u{ffa2}src/a.rs", &[]),
             ("/home/项目/iOS开发2024/a.rs.", &["/home/项目/iOS开发2024/a.rs"]),
             ("C:\\项目\\报告.xlsx", &["C:\\项目\\报告.xlsx"]),
             ("/home/u/ข้อมูล/a.rs", &["/home/u/ข้อมูล/a.rs"]),

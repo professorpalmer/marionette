@@ -145,15 +145,23 @@ pub fn reopen_hook<S: ComposerHost>(s: &S) -> Option<El> {
 }
 
 /// `quoteMentionPathIfNeeded`. The backend ends a bare name at the first character that is not a
-/// letter, a digit or one of `_-./:` (`harness/mention_context.py`), so other names get quotes.
+/// letter, a digit or one of `_-./:`, and takes a `.` or `:` at the end as the end of a sentence
+/// (`harness/mention_context.py`), so other names get quotes.
 pub fn quote_path(path: &str) -> String {
     if path.is_empty() || (path.len() >= 2 && path.starts_with('"') && path.ends_with('"')) {
         return path.to_owned();
     }
-    if path.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:".contains(c)) {
+    if path.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:".contains(c)) && !path.ends_with(['.', ':']) {
         return path.to_owned();
     }
     format!("\"{}\"", path.replace('"', ""))
+}
+
+/// The mention of a file. The backend reads `codebase`, `codebase:`, `folder:` and `symbol:` at the
+/// start as its own words, also in quotes, so a file with such a name gets a `./`.
+pub fn file_token(path: &str) -> String {
+    let own = path == "codebase" || ["codebase:", "folder:", "symbol:"].iter().any(|w| path.starts_with(w));
+    format!("@{}", quote_path(&if own { format!("./{path}") } else { path.to_owned() }))
 }
 
 /// What a pick inserts.
@@ -173,7 +181,7 @@ pub fn insert_text(input: &str, at: usize, caret: usize, pick: &Pick) -> (String
     let before = &input[..at.min(input.len())];
     let after = &input[caret..];
     let token = match pick {
-        Pick::File(p) => format!("@{}", quote_path(p)),
+        Pick::File(p) => file_token(p),
         Pick::Folder(p) => format!("@folder:{}", quote_path(p)),
         Pick::Symbol(n) => format!("@symbol:{}", quote_path(n)),
         Pick::Codebase(f) => match f.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
@@ -323,8 +331,8 @@ pub fn rows<S: ShellHost>(s: &S, query: &str) -> Rows {
     let list = |k: &str| -> Vec<String> {
         listing.and_then(|v| v[k].as_array()).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
     };
-    let shown = shell.local(SYMBOL_SHOWN).and_then(Value::as_str).filter(|_| names_symbol(query));
-    let reply = shown.filter(|p| shell.get_error(p).is_none()).and_then(|p| shell.get(p));
+    let shown = shell.local(SYMBOL_SHOWN).and_then(Value::as_str);
+    let reply = shown.filter(|p| names_symbol(query) && shell.get_error(p).is_none()).and_then(|p| shell.get(p));
     let symbols = reply
         .and_then(|v| v["symbols"].as_array())
         .map(|a| {
@@ -848,6 +856,10 @@ mod tests {
         assert_eq!(quote_path("src/routes/+page.svelte"), "\"src/routes/+page.svelte\"");
         assert_eq!(quote_path("app/(tabs)/index.tsx"), "\"app/(tabs)/index.tsx\"");
         assert_eq!(quote_path("src/a-b_c.rs:12"), "src/a-b_c.rs:12");
+        // The backend takes these ends off a bare name.
+        assert_eq!([quote_path("notes."), quote_path("a:")], ["\"notes.\"", "\"a:\""]);
+        // These names are words of the backend.
+        assert_eq!([file_token("codebase"), file_token("folder:a b"), file_token("codebase.md")], ["@./codebase", "@\"./folder:a b\"", "@codebase.md"]);
         assert_eq!(insert_text("@d", 0, 2, &Pick::Folder("docs".into())), ("@folder:docs ".into(), 13));
         assert_eq!(insert_text("@fo", 0, 3, &Pick::Symbol("foo".into())), ("@symbol:foo ".into(), 12));
         assert_eq!(insert_text("@codebase:auth", 0, 14, &Pick::Codebase(Some("auth".into()))), ("@codebase:auth ".into(), 15));
@@ -908,6 +920,9 @@ mod tests {
         s.act(Action::Local(SYMBOL_SHOWN.into(), json!(symbols_path(sentence))));
         s.shell.store_get(symbols_path(sentence), Ok(json!({"symbols": [{"name": "fix_it"}]})));
         assert!(!on_key(&mut s, sentence, 0, &enter, &mut Tx::default()));
+        // The status of the last reply stays when the query names no symbol.
+        s.shell.store_get(symbols_path(sentence), Ok(json!({"symbols": [{"name": "fix_it"}], "status": "indexing"})));
+        assert!(rows(&s, "").indexing && rows(&s, "").symbols.is_empty());
     }
 
     #[test]

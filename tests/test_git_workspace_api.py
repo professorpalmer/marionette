@@ -6,6 +6,8 @@ import threading
 import urllib.parse
 import urllib.request
 
+import pytest
+
 import harness.server as srv
 
 
@@ -115,3 +117,23 @@ def test_the_diff_keeps_line_ends_and_names_lost_bytes(tmp_path):
     assert " one\r\n-two\r\n+2\r\n" in crlf["out"] and not crlf["lossy"]
     latin = workspace_diff(repo, repo, "latin.txt")
     assert "+caf�\n" in latin["out"] and latin["lossy"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows names are Unicode")
+def test_a_status_name_with_lost_bytes_still_gives_its_diff(tmp_path):
+    from harness.git_workspace import workspace_diff, workspace_status
+
+    repo = str(tmp_path)
+
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, input=data).stdout
+
+    git("init", "-q")
+    blob = git("hash-object", "-w", "--stdin", data=b"one\n").strip()
+    # Only the index has the name: macOS refuses such a file.
+    git("update-index", "-z", "--index-info",
+        data=b"".join(b"100644 " + blob + b"\t" + name + b"\0" for name in (b"caf\xe9.txt", b"other.txt")))
+    name = workspace_status(repo, repo)["files"][0]["path"]
+    assert name == "caf\N{REPLACEMENT CHARACTER}.txt"
+    out = workspace_diff(repo, repo, name, staged=True)["out"]
+    assert "+one\n" in out and "other.txt" not in out

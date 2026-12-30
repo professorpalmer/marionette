@@ -55,9 +55,9 @@ pub fn starts_with_quote(message: &str) -> bool {
     is_quote_line(message.split('\n').next().unwrap_or(""))
 }
 
-/// The white space of JavaScript `trim`: also U+FEFF.
+/// The white space of JavaScript `trim`: also U+FEFF, and not U+0085.
 fn is_space(c: char) -> bool {
-    c.is_whitespace() || c == '\u{FEFF}'
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
 fn typed(text: &str) -> String {
@@ -260,7 +260,7 @@ pub fn has_quote(message: &str) -> bool {
 pub fn preview(quote: &str) -> String {
     let lines: Vec<&str> = quote.split('\n').filter(|l| !l.starts_with("```")).collect();
     let flat: String = lines.join(" ").replace('`', "");
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     if flat.chars().count() > 240 {
         let cut: String = flat.chars().take(240).collect();
         format!("{}...", cut.trim_end())
@@ -292,6 +292,8 @@ mod tests {
             assert_eq!(without_layout_marks(&literal), compose_message(&input));
         }
         assert_eq!(normal_item("\u{FEFF}", "x"), None);
+        // JavaScript `trim` keeps U+0085.
+        assert_eq!(normal_item("\u{85}", "x"), Some(item("\u{85}", "x")));
     }
 
     #[test]

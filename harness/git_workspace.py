@@ -96,8 +96,13 @@ def workspace_diff(
     if staged:
         args.insert(1, "--cached")
     if file:
+        names = [file]
+        if "\N{REPLACEMENT CHARACTER}" in file:
+            # The status shows a lost byte of a name so. Find the real name.
+            _, raw, _ = _git_bytes(repo, "-c", "diff.relative=false", *args, "--name-only", "-z")
+            names = [os.fsdecode(n) for n in raw.split(b"\0") if n.decode("utf-8", "replace") == file] or names
         # "a*.txt" is a name, no pattern. The status names files from the root of the repository.
-        args.extend(["--", f":(top,literal){file}"])
+        args.extend(["--", *(f":(top,literal){name}" for name in names)])
     # "Stage hunk" applies the patch at the root, so its names must start there.
     rc, raw, err = _git_bytes(repo, "-c", "diff.relative=false", *args)
     if rc != 0:

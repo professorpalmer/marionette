@@ -214,7 +214,7 @@ class Mirror:
             for m in members:
                 m.name = m.name.lstrip("/")
                 for name in (m.name, m.linkname.lstrip("/") if m.islnk() else ""):
-                    if name.startswith("..") or "/../" in name:
+                    if ".." in name.split("/"):
                         raise RelayError("unsafe path in pull: %s" % name)
             if hasattr(tarfile, "data_filter"):
                 tar.extractall(self.base, members=members, filter="data")

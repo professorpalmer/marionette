@@ -122,8 +122,7 @@ pub fn document_mime(name: &str) -> &'static str {
 
 /// `formatMentionToken`: `@path`, `@folder:path`, quoted when the backend would cut the bare path.
 pub fn mention(rel: &str, folder: bool) -> String {
-    let body = crate::mention::quote_path(rel);
-    if folder { format!("@folder:{body}") } else { format!("@{body}") }
+    if folder { format!("@folder:{}", crate::mention::quote_path(rel)) } else { crate::mention::file_token(rel) }
 }
 
 /// The path of `path` in the open workspace `repo`, when it is in it (`pathIsInsideRepo`).

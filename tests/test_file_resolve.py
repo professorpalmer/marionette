@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
-from harness.api.files import FileServices, get_file_resolve
+import pytest
+
+from harness.api.files import FileServices, get_file_resolve, get_workspace_files, post_file_mkdir
 
 
 def _services(root) -> FileServices:
@@ -66,3 +69,28 @@ def test_home_links_resolve_exactly_without_expanding_workspace_access(tmp_path,
     status, payload = get_file_resolve("~/.ssh/outside.txt", _services(repo))
     assert status == 403
     assert payload.get("ok") is not True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_name_search_does_not_give_a_link_out_of_the_workspace(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    (tmp_path / "outside.txt").write_text("fixture", encoding="utf-8")
+    (repo / "sub" / "link.txt").symlink_to(tmp_path / "outside.txt")
+    assert get_file_resolve("link.txt", _services(repo))[0] == 404
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_a_new_folder_does_not_go_through_a_broken_link(tmp_path):
+    (tmp_path / "link").symlink_to(tmp_path / "target")
+    status, payload = post_file_mkdir({"path": "link"}, _services(tmp_path))
+    assert (status, payload["path"]) == (409, "link")
+    assert not (tmp_path / "target").exists()
+
+
+def test_the_file_list_has_names_that_start_with_two_dots(tmp_path):
+    (tmp_path / "..cfg").mkdir()
+    (tmp_path / "..cfg" / "a.txt").write_text("a", encoding="utf-8")
+    (tmp_path / "..notes.txt").write_text("n", encoding="utf-8")
+    listing = get_workspace_files(_services(tmp_path))[1]
+    assert (listing["files"], listing["folders"]) == (["..cfg/a.txt", "..notes.txt"], ["..cfg"])

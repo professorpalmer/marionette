@@ -278,7 +278,16 @@ fn no_words(line: &str) -> bool {
 
 /// Plain text on one line, with no list, quote, heading, code or table marks.
 fn flat(text: &str) -> String {
-    let plain = plain_narration(text, false);
+    // In a code block only the marks of its own quote are no code.
+    let mut fence = None;
+    let unquoted: Vec<&str> = text
+        .lines()
+        .map(|line| {
+            crate::timeline::step_fence(&mut fence, line);
+            crate::table_fmt::strip_container_prefix(line, fence.map_or(usize::MAX, |f| f.quotes)).2
+        })
+        .collect();
+    let plain = plain_narration(&unquoted.join("\n"), false);
     let words = |line: &str| {
         let mut line = line.trim();
         while let Some((mark, rest)) = line.split_once(char::is_whitespace) {
@@ -317,9 +326,10 @@ fn summary_model(id: &str) -> bool {
 }
 
 /// The first words of a run of finished thoughts, with no Markdown marks.
-pub(crate) fn line<'a>(mut bodies: impl Iterator<Item = std::borrow::Cow<'a, str>>) -> String {
-    let words = bodies.find_map(|b| Some(flat(cut(b.trim_start(), READ))).filter(|t| !t.is_empty())).unwrap_or_default();
-    cut(&words, LINE).to_owned()
+pub(crate) fn line<'a>(bodies: impl Iterator<Item = std::borrow::Cow<'a, str>>) -> String {
+    let bodies: Vec<_> = bodies.collect();
+    let text = join_text(bodies.iter().map(|b| b.as_ref()));
+    cut(&flat(cut(&text, READ)), LINE).to_owned()
 }
 
 /// The verb and the time of a row with no words (`thoughtFoldLabel`): "Thinking" and "12s" while
@@ -456,6 +466,8 @@ mod tests {
         assert_eq!(l("\n  "), "");
         assert_eq!(l("```python\nimport os\n```\nThen I run it"), "import os Then I run it");
         assert_eq!(l("> first line\n>\n> second line"), "first line second line");
+        assert_eq!(l(">> nested\n>tight\n\n`>=` is code\n```\n>>> x\n```"), "nested tight >= is code >>> x");
+        assert_eq!(l("Checking the config file.\n\nChecking the config file."), "Checking the config file.");
         assert_eq!(l("| File | Change |\n| --- | --- |\n| a.ts | rename |"), "File Change a.ts rename");
         assert_eq!(l("---"), "");
         assert_eq!(l("Intro\n\u{2022}\nrest"), "Intro rest");

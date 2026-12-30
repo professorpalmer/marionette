@@ -56,7 +56,7 @@ def normalize_working_path(path: str, repo: str = "") -> str:
             rel = os.path.relpath(text, repo)
         except ValueError:
             rel = text
-        if not rel.startswith(".."):
+        if rel != ".." and not rel.startswith(".." + os.sep):
             text = rel
     return text.replace("\\", "/")
 

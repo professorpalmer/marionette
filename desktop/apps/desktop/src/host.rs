@@ -3252,6 +3252,17 @@ mod remove_follow_tests {
         h.act(Action::Post { path: ARCHIVE.into(), body: json!({"session": "a2", "archived": false}) });
         assert!(h.remove_follow.is_none());
     }
+
+    #[test]
+    fn a_failed_delete_after_a_new_chat_gives_the_row_back() {
+        const DELETE: &str = "/api/sessions/delete";
+        let mut h = host();
+        h.act(Action::Post { path: DELETE.into(), body: json!({"id": "a1"}) });
+        crate::on_created(&mut h, &json!({"id": "n", "title": "n", "repo": "/w/a", "created": 4.0}));
+        crate::handle(&mut h, crate::net::Ev::Posted(DELETE.into(), Err("HTTP 500: no".into())));
+        let list = h.shell.get(&mn_rail::folder_path("/w/a")).and_then(Value::as_array).unwrap();
+        assert_eq!(list.iter().filter_map(|r| r["id"].as_str()).collect::<Vec<_>>(), ["n", "a1", "a2", "a3"]);
+    }
 }
 
 #[cfg(test)]

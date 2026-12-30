@@ -431,11 +431,11 @@ def post_file_mkdir(body: dict, svc: FileServices) -> tuple[int, dict]:
     if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
-        target_path, rel_posix = resolve_editor_path(repo, rel_path)
+        target_path, rel_posix = resolve_editor_path(repo, rel_path, entry=True)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
-    if os.path.exists(target_path):
+    if os.path.lexists(target_path):
         return 409, {"error": "Path already exists", "path": rel_posix}
     try:
         os.makedirs(target_path, exist_ok=False)
@@ -693,6 +693,10 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
                 else folded == needle or folded.endswith("/" + needle)
             )
             if matched:
+                try:
+                    resolve_editor_path(repo, candidate_abs)
+                except ValueError:
+                    continue  # A link out of the workspace: a read refuses it.
                 matches.append(candidate_rel)
                 if len(matches) > 20:
                     break
@@ -989,14 +993,10 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
         for d in dirs:
             full_dir = os.path.join(root, d)
             rel_dir = os.path.relpath(full_dir, repo_abs)
-            if rel_dir == "." or rel_dir.startswith(".."):
-                continue
             folders_set.add(rel_dir.replace(os.sep, "/"))
         for f in files:
             full_path = os.path.join(root, f)
             rel_path = os.path.relpath(full_path, repo_abs)
-            if rel_path == "." or rel_path.startswith(".."):
-                continue
             # Forward slashes: the renderer's file tree and @-mention
             # matching expect one separator on every platform.
             files_list.append(rel_path.replace(os.sep, "/"))

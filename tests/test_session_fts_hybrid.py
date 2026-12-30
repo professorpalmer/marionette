@@ -144,6 +144,9 @@ def test_get_sessions_search_api_merges_sources():
         # The index has no titles, so a renamed session comes from the session list.
         code, payload = get_sessions_search({"q": ["planets"]}, _session_services(state_dir))
         assert [(h["session_id"], h["snippet"], h["session"]["title"]) for h in payload] == [("api-sess", "", "Planets")]
+        # Full-width letters match, as in the index search.
+        code, payload = get_sessions_search({"q": ["ＰＬＡＮＥＴＳ"]}, _session_services(state_dir))
+        assert [h["session_id"] for h in payload] == ["api-sess"]
 
 
 def test_empty_job_artifact_rows_replaced_not_accumulated():

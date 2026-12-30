@@ -101,10 +101,12 @@ pub fn strip_leading_cd(g: &str) -> &str {
         // The first space, `;` or `&&` ends the name. In `my\ dir` the backslash keeps the space.
         let ends = |i: usize| after[i..].starts_with([' ', ';']) || after[i..].starts_with("&&");
         let plain = || after.char_indices().map(|(i, _)| i).find(|&i| ends(i) && !after[..i].ends_with('\\')).unwrap_or(after.len());
-        let tail = after[quoted.unwrap_or_else(plain)..].trim_start();
+        let dir = quoted.unwrap_or_else(plain);
+        let tail = after[dir..].trim_start();
         rest = match next(tail) {
-            Some(n) => tail[n..].trim_start(),
-            None => return rest,
+            // `cd && ls` has no folder.
+            Some(n) if dir > 0 => tail[n..].trim_start(),
+            _ => return rest,
         };
     }
     rest
@@ -131,6 +133,7 @@ mod tests {
             ("git status", "Ran git status"),
             ("cd ~/app && npm test", "Ran npm test"),
             ("cd ~/app", "Ran cd ~/app"),
+            ("cd && ls", "Ran cd && ls"),
             ("cd a&&cd 'b c' && ls", "Ran ls"),
             ("cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed -n 730,800p harness/send_loop.py; grep -n x harness/sen\u{2026}"),
             ("cd my\\ dir && ls -la", "Ran ls -la"),

@@ -42,7 +42,7 @@ pub(super) fn plan(src: &str, sizes: &Sizes<'_>) -> Option<Vec<Part>> {
     let mut lines = Vec::new();
     let mut at = 0;
     for l in src.split_inclusive('\n') {
-        lines.push((at..at + l.len(), l.trim_end()));
+        lines.push((at..at + l.len(), l.trim_ascii_end()));
         at += l.len();
     }
     let (mut parts, mut done, mut i, mut fence) = (Vec::new(), 0, 0, None);
@@ -108,7 +108,9 @@ fn is_separator(line: &str) -> bool {
 }
 
 fn cells(line: &str) -> Vec<&str> {
-    line.trim_matches('|').split('|').map(str::trim).collect()
+    let mut cells = Vec::new();
+    crate::table_fmt::cell_ranges_into(line, 0, &mut cells);
+    cells.into_iter().map(|cell| &line[cell]).collect()
 }
 
 /// The length of a list marker at the start of `line`.
@@ -133,6 +135,7 @@ fn introduces(text: &str) -> bool {
 fn block_end(lines: &[(Range<usize>, &str)], k: usize) -> Option<usize> {
     let plain = |l: &str| {
         !l.starts_with(['#', '|', '>', '<', ' ', '\t', '$', '='])
+            && !super::row_height::is_thematic_break(l)
             && !["```", "~~~", "![", "---", "***", "___", "- - ", "* * "].iter().any(|m| l.starts_with(m))
     };
     if !plain(lines[k].1) {
@@ -192,6 +195,13 @@ mod tests {
         assert_eq!(parts(&src), ["Before.".to_owned(), format!("side: {list}"), "After.".to_owned()]);
         for cut in src.find("1. one").unwrap() + 4..src.find("After").unwrap() {
             assert_eq!(parts(&src[..cut]).len(), 2, "{:?}", &src[..cut]);
+        }
+    }
+
+    #[test]
+    fn an_empty_cell_at_an_edge_counts() {
+        for row in ["| a ||", "|| b |"] {
+            assert_eq!(cells(row).len(), 2, "{row}");
         }
     }
 

@@ -888,8 +888,10 @@ def user_display_row(session, text, input_id=None, *, steer=False):
 
     Attachment names and retained image refs come from the input receipt
     (``/api/image?path=input:...`` serves the refs), so a reloaded session
-    keeps thumbnails and file chips. The row text comes from the receipt, so
-    it never holds what delivery folds into the text. An input with a
+    keeps thumbnails and file chips. The row text comes from the receipt: the
+    text of the client, with the content of its @terminal marks, because Retry
+    sends the row again. Documents and files that delivery folds in are not in it.
+    An input with a
     quote item also gives ``literal``: the typed text with the layout marks.
     Best effort: a missing receipt leaves a plain row.
     """

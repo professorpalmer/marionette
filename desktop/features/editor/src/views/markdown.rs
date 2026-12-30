@@ -66,16 +66,17 @@ fn heading(line: &str) -> Option<(u8, String)> {
 }
 
 fn is_rule(line: &str) -> bool {
-    let t = line.trim();
+    // A tab at the start makes indented code or goes on with a paragraph.
+    let t = line.trim_start_matches(' ');
     let Some(ch) = t.chars().next().filter(|c| matches!(c, '-' | '*' | '_')) else { return false };
-    line.len() - line.trim_start_matches(' ').len() <= 3 && t.chars().all(|c| c == ch || c == ' ' || c == '\t') && t.chars().filter(|c| *c == ch).count() >= 3
+    line.len() - t.len() <= 3 && t.chars().all(|c| c == ch || c == ' ' || c == '\t') && t.chars().filter(|c| *c == ch).count() >= 3
 }
 
 /// The marker of a list item (`-`, `*`, `+`, or the `.` / `)` after a number) when the line
-/// starts one: a marker, then a space or the line end.
+/// starts one: a marker, then a space or the line end. A rule (`- - -`) is no item.
 fn item_mark(line: &str) -> Option<char> {
     let t = line.trim_start_matches(' ');
-    if line.len() - t.len() > 3 {
+    if line.len() - t.len() > 3 || is_rule(line) {
         return None;
     }
     let after = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
@@ -211,7 +212,9 @@ fn blocks(src: &str) -> Vec<Block> {
         i += 1;
         let mut level = 0;
         while i < lines.len() && !blank(lines[i]) {
-            let t = lines[i].trim();
+            let l = lines[i].trim_start_matches(' ');
+            // A line with more indent goes on with the paragraph.
+            let t = if lines[i].len() - l.len() > 3 { "" } else { l.trim_end() };
             if !t.is_empty() && t.chars().all(|c| c == '=') {
                 level = 1;
                 i += 1;
@@ -259,9 +262,9 @@ fn para_definitions(t: &str) -> Vec<&str> {
     let (mut comment, mut ended) = (false, false);
     let mut lines = t.lines().peekable();
     while let Some(l) = lines.next() {
-        let opened = l.trim_start().strip_prefix("<!--");
-        if comment || opened.is_some() {
-            comment = !opened.unwrap_or(l).contains("-->");
+        if comment || l.trim_start().starts_with("<!--") {
+            // `<!-->` is a whole comment.
+            comment = !l.contains("-->");
             ended = false;
         } else if let Some((def, titled)) = definition(l).filter(|_| !ended) {
             out.push(def);
@@ -297,11 +300,12 @@ fn is_title(t: &str) -> bool {
     };
     let mut escaped = false;
     let end = t[1..].find(|c: char| {
-        let hit = c == close && !escaped;
+        // A `(` in a `(...)` title needs a backslash.
+        let hit = (c == close || (close == ')' && c == '(')) && !escaped;
         escaped = c == '\\' && !escaped;
         hit
     });
-    end.is_some_and(|i| i + 2 == t.len())
+    end.is_some_and(|i| &t[1 + i..] == close.encode_utf8(&mut [0; 4]))
 }
 
 /// The items of a list with no markers and no indent, each one after a blank line.
@@ -506,20 +510,18 @@ fn style(font: TextStyle, ink: Color) -> MarkdownStyle {
 /// Inline text of a heading, escaped so that the parser does not read its start as a block
 /// mark (`1. Start` is a heading, not a list).
 fn escape_start(t: &str) -> String {
+    if !interrupts(t) && definition(t).is_none() {
+        return t.to_owned();
+    }
     let digits = t.chars().take_while(char::is_ascii_digit).count();
-    if digits > 0 && t[digits..].starts_with(['.', ')']) {
-        return format!("{}\\{}", &t[..digits], &t[digits..]);
-    }
-    if t.starts_with(['-', '+', '*', '#', '>', '=', '_']) {
-        return format!("\\{t}");
-    }
-    t.to_owned()
+    format!("{}\\{}", &t[..digits], &t[digits..])
 }
 
-/// The text `t` of a block with the link definitions `defs` of the document after it, because each
-/// block is parsed alone.
+/// The text `t` of a block with the link definitions `defs` of the document before it, because each
+/// block is parsed alone. Before it, a definition in `t` does not win, and an open fence in `t`
+/// does not take them.
 fn with_definitions<'a>(t: &'a str, defs: &str) -> Cow<'a, str> {
-    if defs.is_empty() || !t.contains('[') { t.into() } else { format!("{t}\n\n{defs}").into() }
+    if defs.is_empty() || !t.contains('[') { t.into() } else { format!("{defs}\n\n{t}").into() }
 }
 
 /// Inline Markdown in `font` and `ink`; a press on a link opens it (`target="_blank"`).
@@ -694,7 +696,7 @@ mod tests {
     #[test]
     fn a_link_definition_reaches_the_other_blocks() {
         let defs = super::definitions(&blocks("See [the docs][d].\n\n[d]: https://a.test\n[^1]: note\n\n```\n[x]: y\n```"));
-        assert_eq!(super::with_definitions("See [the docs][d].", &defs), "See [the docs][d].\n\n[d]: https://a.test");
+        assert_eq!(super::with_definitions("See [the docs][d].", &defs), "[d]: https://a.test\n\nSee [the docs][d].");
         assert_eq!(super::with_definitions("Plain", &defs), "Plain");
         assert_eq!(super::definitions(&blocks("[Note]: save the file first")), "");
     }
@@ -704,6 +706,7 @@ mod tests {
         let defs = |src: &str| super::definitions(&blocks(src));
         assert_eq!(defs("[TODO]: fix the login flow"), "");
         assert_eq!(defs("[a]: u \"T\" x"), "");
+        assert_eq!(defs("[a]: u (a (b)"), "");
         assert_eq!(defs("[a]: <u v> (T)\n[b]: w 'T'"), "[a]: <u v>\n[b]: w");
     }
 
@@ -712,6 +715,7 @@ mod tests {
         let defs = |src: &str| super::definitions(&blocks(src));
         assert_eq!(defs("<!-- links -->\n[d]: u"), "[d]: u");
         assert_eq!(defs("<!--\n[x]: y\n-->\n[d]: u"), "[d]: u");
+        assert_eq!(defs("<!-->\n[d]: u"), "[d]: u");
         assert_eq!(defs("[a]: u\n  \"Title\"\n[b]: v"), "[a]: u\n[b]: v");
         assert_eq!(defs("> [q]: u\n\n1. text\n\n   [l]: v\n   - [n]: w"), "[q]: u\n[l]: v\n[n]: w");
         assert_eq!(defs("text\n[d]: u"), "");
@@ -746,5 +750,22 @@ mod tests {
     #[test]
     fn setext_headings_and_rules_after_a_blank_line() {
         assert_eq!(blocks("Title\n===\n\ntext\n---\n\n***"), vec![Block::Heading(1, "Title".into()), Block::Heading(2, "text".into()), Block::Rule]);
+    }
+
+    #[test]
+    fn a_heading_keeps_its_emphasis_and_hides_its_block_marks() {
+        let esc = super::escape_start;
+        assert_eq!([esc("**Bold** title"), esc("_it_ x")], ["**Bold** title", "_it_ x"]);
+        assert_eq!([esc("~~~ intro"), esc("***"), esc("[a]: u")], ["\\~~~ intro", "\\***", "\\[a]: u"]);
+    }
+
+    #[test]
+    fn a_rule_of_the_list_marker_ends_the_list() {
+        assert_eq!(blocks("- a\n- - -\n\n- b\n\n- - -"), vec![Block::List("- a".into()), Block::Rule, Block::List("- b".into()), Block::Rule]);
+    }
+
+    #[test]
+    fn a_line_with_a_tab_is_no_rule() {
+        assert_eq!(blocks("\t---\n\ntext\n\t---"), vec![Block::Code("---".into()), Block::Para("text\n---".into())]);
     }
 }

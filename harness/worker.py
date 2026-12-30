@@ -178,7 +178,7 @@ def scope_goal_paths_to_worktree(
             rel = os.path.relpath(abs_tok, live_abs).replace("\\", "/")
         except ValueError:
             continue
-        if not rel or rel.startswith(".."):
+        if rel == ".." or rel.startswith("../"):
             continue
         rewritten = rewritten.replace(token, rel)
     del wt_path  # documented for callers; confinement is enforced at tool layer

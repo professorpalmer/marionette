@@ -737,12 +737,17 @@ pub fn wave_title(workers: &[&Job]) -> String {
     }
 }
 
+/// The workers of a wave that ended, but not with success or by a stop.
+pub fn wave_failures(workers: &[&Job]) -> usize {
+    workers.iter().filter(|w| !w.active() && !has(SUCCEEDED, &w.status) && w.status != "cancelled").count()
+}
+
 /// "3 running", "16 done", "2 failed, 14 done" (`waveOutcome`).
 pub fn wave_outcome(workers: &[&Job]) -> String {
     let running = workers.iter().filter(|w| w.active()).count();
     let done = workers.iter().filter(|w| has(SUCCEEDED, &w.status)).count();
     let stopped = workers.iter().filter(|w| w.status == "cancelled").count();
-    let failed = workers.len() - running - done - stopped;
+    let failed = wave_failures(workers);
     if running > 0 {
         return if failed > 0 { format!("{running} running, {failed} failed") } else { format!("{running} running") };
     }
@@ -1699,6 +1704,8 @@ mod tests {
         assert_eq!((wave_title(&workers), wave_outcome(&workers)), ("Site redesign · 2 workers".into(), "1 running, 1 failed".into()));
         let ended = [job("a", "failed", "w"), job("b", "completed", "w"), job("c", "cancelled", "w")];
         assert_eq!(wave_outcome(&ended.iter().collect::<Vec<_>>()), "1 failed, 1 stopped, 1 done");
+        // The icon of the row counts the workers that its words count.
+        assert_eq!(wave_failures(&[&job("a", "partial", "w"), &job("b", "stalled", "w"), &ended[2]]), 2);
     }
 
     #[test]

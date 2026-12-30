@@ -1263,7 +1263,10 @@ impl Turn {
     pub fn abort(&mut self, now: i64, stopped: bool) -> Vec<Event> {
         let mut out = Vec::new();
         if !self.ended {
-            let (cause, state) = if stopped { ("cancelled", "interrupted") } else { ("provider_eof", "settled_incomplete") };
+            let (cause, state) = match stopped {
+                true => ("cancelled", "interrupted"),
+                false => ("provider_eof", if self.texts > 0 { "settled_incomplete" } else { "aborted" }),
+            };
             self.chip((cause, state, cause_copy(cause).to_owned()), now, &mut out);
             self.end(now, "session.execution.interrupted", &mut out);
         }

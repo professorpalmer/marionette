@@ -1937,7 +1937,21 @@ fn provider_label_of(provider: &str) -> String {
         "cursor-cli" | "cursor" => "Cursor",
         "claude-code" | "claude-cli" | "claude-max" => "Claude Code",
         "local" => "Local",
-        _ => return key.replace('-', " "),
+        "anthropic" => "Anthropic",
+        "openai" => "OpenAI",
+        "nous" => "Nous Portal",
+        "gemini" => "Google Gemini",
+        "deepseek" => "DeepSeek",
+        "zai" => "Z.AI",
+        "minimax" => "MiniMax",
+        "xai" => "xAI",
+        "nvidia" => "NVIDIA NIM",
+        "bedrock" => "AWS Bedrock",
+        _ => {
+            let words = key.replace('-', " ");
+            let mut rest = words.chars();
+            return rest.next().into_iter().flat_map(char::to_uppercase).chain(rest).collect();
+        }
     };
     known.into()
 }

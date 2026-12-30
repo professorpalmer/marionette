@@ -105,33 +105,61 @@ pub fn sanitize(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The `SECRET_LIKE` rule of React, by words: a bearer token, `sk-` keys, Google and GitHub keys,
-/// JWTs and `api_key=`, `authorization:`, `x-harness-token:` values.
+/// The `SECRET_LIKE` rule of React: a bearer token, `sk-` keys, Google, GitHub and Slack keys, JWTs
+/// and `api_key=`, `authorization:`, `x-harness-token:` values.
 fn redact(text: &str) -> String {
-    let words: Vec<&str> = text.split(' ').collect();
-    let mut out: Vec<String> = Vec::with_capacity(words.len());
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i];
-        let lower = w.to_ascii_lowercase();
-        let next_secret = |prefix: &str| lower == prefix && i + 1 < words.len();
-        if next_secret("bearer") {
-            out.push("[redacted]".into());
-            i += 2;
-            continue;
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut before) = (0, ' ');
+    while let Some(c) = text[i..].chars().next() {
+        let secret = secret_len(&lower[i..], !before.is_ascii_alphanumeric());
+        if secret > 0 {
+            out.push_str("[redacted]");
+        } else {
+            out.push(c);
         }
-        let key_value = ["api_key", "api-key", "apikey", "x-harness-token", "authorization"]
-            .iter()
-            .any(|k| lower.starts_with(k) && lower[k.len()..].starts_with([':', '=']));
-        let token = (lower.starts_with("sk-") && w.len() >= 11)
-            || (w.starts_with("AIza") && w.len() >= 14)
-            || (w.starts_with("ghp_") && w.len() >= 24)
-            || (w.starts_with("github_pat_") && w.len() >= 31)
-            || (w.starts_with("eyJ") && w.matches('.').count() >= 2);
-        out.push(if key_value || token { "[redacted]".into() } else { w.to_owned() });
-        i += 1;
+        i += if secret > 0 { secret } else { c.len_utf8() };
+        before = c;
     }
-    out.join(" ")
+    out
+}
+
+/// The bytes of the secret at the start of `s` (lower case), or 0. `edge`: no letter or digit is
+/// before it.
+fn secret_len(s: &str, edge: bool) -> usize {
+    // The end of the word after the white space at the start of `rest`.
+    let word_end = |rest: &str| {
+        let word = rest.trim_start();
+        s.len() - word.len() + word.find(char::is_whitespace).unwrap_or(word.len())
+    };
+    if let Some(rest) = s.strip_prefix("bearer").filter(|r| r.starts_with(char::is_whitespace) && !r.trim_start().is_empty()) {
+        return word_end(rest);
+    }
+    let key = ["api_key", "api-key", "apikey", "x-harness-token", "authorization"].iter().find_map(|k| s.strip_prefix(k));
+    if let Some(value) = key.and_then(|r| r.trim_start().strip_prefix([':', '='])) {
+        let end = word_end(value);
+        // `Authorization: Basic abc`: the secret comes after its scheme.
+        let scheme = ["bearer", "basic"].contains(&value[..value.len() - (s.len() - end)].trim_start());
+        return if scheme { word_end(&s[end..]) } else { end };
+    }
+    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    let run = |prefix: &str, min: usize, ok: &dyn Fn(char) -> bool| {
+        let rest = s.strip_prefix(prefix)?;
+        let n = rest.find(|c| !ok(c)).unwrap_or(rest.len());
+        (n >= min).then_some(prefix.len() + n)
+    };
+    let slack = || {
+        let n = run("xox", 18, &|c| name(c) || matches!(c, '%' | '+' | '/' | '='))?;
+        (s.as_bytes()[4] == b'-' && s[5..n].contains(|c: char| c.is_ascii_digit())).then_some(n)
+    };
+    // "task-scheduler" holds `sk-` and is no key.
+    let at_edge = || run("sk-", 8, &name).or_else(slack);
+    run("aiza", 10, &name)
+        .or_else(|| run("ghp_", 20, &name))
+        .or_else(|| run("github_pat_", 20, &name))
+        .or_else(|| run("eyj", 4, &|c| name(c) || c == '.').filter(|n| s[..*n].matches('.').count() >= 2))
+        .or_else(|| if edge { at_edge() } else { None })
+        .unwrap_or(0)
 }
 
 /// The input of `createOperationalDiagnostic`.
@@ -184,8 +212,11 @@ impl Failure {
         if let Some((_, rest)) = err.split_once(": HTTP ") {
             let (status, msg) = rest.split_once(':').map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
             if let Ok(status) = status.trim().parse::<u16>() {
+                // With no `error` string in the reply, the text is the JSON of the body. Only the
+                // body tells them apart: a backend error can start with `{` or `[` too.
+                let dump = marionette_client::error_body(err).map_or(msg == "{}" || msg.starts_with("{\""), |b| !b["error"].is_string());
                 // `read_json` says "not JSON (...)" for a reply that is not JSON.
-                let has_error_text = !msg.is_empty() && !msg.starts_with("not JSON (") && !msg.starts_with('{') && !msg.starts_with('[');
+                let has_error_text = !msg.is_empty() && !msg.starts_with("not JSON (") && !dump;
                 let message = if has_error_text { msg.to_owned() } else { format!("{path} -> {status}") };
                 return Self { status: Some(status), message, has_error_text };
             }
@@ -571,6 +602,8 @@ mod tests {
         let f = Failure::parse("/api/x", r#"/api/x: HTTP 500: {"ok":false}"#);
         assert_eq!(f.message, "/api/x -> 500");
         assert!(!f.has_error_text);
+        let f = Failure::parse("/api/x", "/api/x: HTTP 500: [Errno 2] No such file");
+        assert_eq!((f.message.as_str(), f.has_error_text), ("[Errno 2] No such file", true));
         let f = Failure::parse("/api/x", "/api/x: HTTP 502: not JSON (bad): <html>");
         assert_eq!((f.status, f.message.as_str(), f.has_error_text), (Some(502), "/api/x -> 502", false));
     }
@@ -673,5 +706,10 @@ mod tests {
         assert_eq!(sanitize("Bearer abc.def ok", 100), "[redacted] ok");
         assert_eq!(sanitize("key sk-abcdefgh1 end", 100), "key [redacted] end");
         assert_eq!(sanitize("abcdef", 4), "abc…");
+        for secret in ["api_key: hunter2secret", "X-Harness-Token : hunter2", "authorization=\nhunter2", "Authorization: Bearer hunter2", "sk-ant-api03-AAAA1111BBBB2222"] {
+            assert_eq!(sanitize(&format!("refused ({secret} end"), 100), "refused ([redacted] end", "{secret}");
+        }
+        let plain = "\u{e9} the task-scheduler has no api key";
+        assert_eq!(sanitize(plain, 100), plain);
     }
 }

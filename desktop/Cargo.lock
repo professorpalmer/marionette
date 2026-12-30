@@ -847,6 +847,7 @@ version = "0.0.1"
 dependencies = [
  "marionette-client",
  "opencode-ui",
+ "pulldown-cmark",
  "rune",
  "serde_json",
 ]
@@ -1014,6 +1015,7 @@ name = "mn-jobs"
 version = "0.0.1"
 dependencies = [
  "marionette-ui",
+ "pulldown-cmark",
  "rune",
  "serde_json",
 ]

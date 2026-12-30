@@ -292,6 +292,17 @@ fn runs_now(jobs: &[Job], job: &Job, watched: &[String]) -> bool {
     job.active() || watched.contains(&job.key) || data::wave_workers(jobs, job).iter().any(|w| w.active())
 }
 
+/// A filter that shows `job`. A local job that is stalled or unknown does not run and did not end.
+fn filter_with(job: &Job) -> &'static str {
+    if job.active() {
+        RUNNING
+    } else if job.finished() {
+        "finished"
+    } else {
+        "all"
+    }
+}
+
 /// The quality from the cached detail (`currentExpert`), else from the header.
 fn live_quality<S: ShellHost>(s: &S, view: &View, job: &Job) -> &'static str {
     if let Some(e) = data::job_detail(s.shell(), view, job).as_ref().and_then(|d| d.current_expert().cloned()) {
@@ -465,7 +476,7 @@ fn open_job<S: ShellHost>(s: &S, m: &Model) -> Option<El> {
         _ => None,
     };
     let several = matches.len() > 1;
-    let runs = matches.first().is_some_and(|j| !j.finished());
+    let filter = matches.first().map_or(RUNNING, |j| filter_with(j));
     // The scope must have the job, else its row does not show.
     let session = m.view.as_ref().map_or("", |v| v.session.as_str());
     let wider = matches.first().filter(|j| data::scoped(std::slice::from_ref(**j), m.scope, session).is_empty()).map(|j| if j.cross_project { Scope::All } else { Scope::Repo });
@@ -481,8 +492,7 @@ fn open_job<S: ShellHost>(s: &S, m: &Model) -> Option<El> {
             set(s, NOTICE, json!(msg));
             return;
         };
-        // An ended job shows with a filter that has it. A job that runs needs no other filter.
-        set(s, FILTER, json!(if runs { RUNNING } else { "finished" }));
+        set(s, FILTER, json!(filter));
         if let Some(scope) = wider {
             save_scope(s, scope);
         }
@@ -1546,7 +1556,7 @@ fn wave_row<S: ShellHost>(s: &S, view: Option<&View>, shown: &[Job], first: &Job
     let (title, outcome) = (data::wave_title(&workers), data::wave_outcome(&workers));
     let open = wave_open(s, &workers, expanded);
     let active = workers.iter().any(|w| w.active());
-    let failed = workers.iter().any(|w| data::has(data::FAILED, &w.status));
+    let failed = data::wave_failures(&workers) > 0;
     let ended = workers.iter().filter(|w| !w.active()).count();
     let keys: Vec<String> = workers.iter().map(|w| w.key.clone()).collect();
     let wave = first.wave.clone();
@@ -1837,6 +1847,8 @@ mod tests {
         assert_eq!(shows(&[]), "ade");
         // The user reads "b", which ended.
         assert_eq!(shows(&["b".into()]), "abde");
+        // A job that opens gets a filter that has it.
+        assert_eq!(["running", "failed", "stalled", "unknown"].map(|status| filter_with(&job("x", status, ""))), [RUNNING, "finished", "all", "all"]);
     }
 
     #[test]

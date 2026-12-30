@@ -1064,7 +1064,8 @@ pub(crate) fn on_created(s: &mut Host, v: &serde_json::Value) {
     let id = row.id.clone();
     #[cfg(feature = "rail")]
     if let Some((path, rows)) = mn_rail::seed_created(&s.shell, v) {
-        s.shell.store_get(path, Ok(rows));
+        // Not `store_get`: these rows are no reply, and a running delete already took its row out.
+        s.shell.get.insert(path, rows);
     }
     // A list read that began before the create comes in after it: the row stays.
     #[cfg(feature = "rail")]

@@ -548,7 +548,7 @@ fn is_unbounded_html_open(trimmed: &str) -> bool {
     t.eq_ignore_ascii_case("style") || t.eq_ignore_ascii_case("script") || t.eq_ignore_ascii_case("pre") || t.eq_ignore_ascii_case("textarea")
 }
 
-fn is_thematic_break(trimmed: &str) -> bool {
+pub(super) fn is_thematic_break(trimmed: &str) -> bool {
     let (mut marker, mut count) = (0u8, 0usize);
     for b in trimmed.bytes() {
         match b {

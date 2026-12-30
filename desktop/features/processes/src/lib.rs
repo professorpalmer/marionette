@@ -183,13 +183,15 @@ fn strip_ansi(s: &str) -> String {
         }
         match it.peek().copied() {
             Some('[') => {
-                it.next();
-                // Parameter and middle bytes, then one final byte in `@`..`~`.
-                while let Some(&n) = it.peek() {
-                    it.next();
-                    if ('@'..='~').contains(&n) {
-                        break;
-                    }
+                // Parameter bytes, middle bytes, then one final byte. Other text is output and stays.
+                let mut end = it.clone();
+                end.next();
+                while end.next_if(|n| ('0'..='?').contains(n)).is_some() {}
+                while end.next_if(|n| (' '..='/').contains(n)).is_some() {}
+                if end.next().is_some_and(|n| ('@'..='~').contains(&n)) {
+                    it = end;
+                } else {
+                    out.push(c);
                 }
             }
             Some(']') => {
@@ -707,5 +709,7 @@ mod tests {
         assert_eq!(plain_output("x\ry\r"), "y");
         // A title that never ends hides no text.
         assert_eq!(plain_output("a\x1b]b\nc\x1b[0md"), "ab\ncd");
+        // A CSI that is not whole is text, as in React.
+        assert_eq!(plain_output("a\x1b[1\nb\x1b[?25l"), "a\x1b[1\nb");
     }
 }

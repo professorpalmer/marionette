@@ -146,7 +146,7 @@ pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
         let mut marks = script_marks(code);
         // Lezer tags the name after `const`, `let` or `var` a definition, whatever its case.
         // The lexer marks a name with a capital first letter as a type (`DEFAULT_PxORT`).
-        marks.extend(declared_names(code).into_iter().map(|r| (r, Syntax::Function)));
+        marks.extend(declared_names(code, &out).into_iter().map(|r| (r, Syntax::Function)));
         out = force(out, marks);
     }
     let mut covered: Vec<(usize, usize)> = out.iter().map(|(r, _)| (r.start, r.end)).collect();
@@ -168,8 +168,6 @@ pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
             if !inside(start) {
                 let kind = if python && PY_WORD_OPS.contains(&&code[start..i]) {
                     Syntax::Keyword
-                } else if !python && declared(code, start) {
-                    Syntax::Function
                 } else {
                     Syntax::Variable
                 };
@@ -412,12 +410,14 @@ fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
         }
         let constant = matches!(word, "true" | "false" | "null" | "True" | "False" | "None");
         if matches!(kind, Syntax::Number | Syntax::Variable) && !constant && !python {
-            *paint = Paint::Kind(if declared(code, r.start) { Syntax::Function } else { Syntax::Variable });
+            *paint = Paint::Kind(Syntax::Variable);
             continue;
         }
         if python && !constant && matches!(kind, Syntax::Type | Syntax::Parameter | Syntax::Number) {
             let call = code[end..].starts_with('(');
-            let class = code[..r.start].trim_end().strip_suffix("class").is_some();
+            // The word before the name, on the same line.
+            let before = code[..r.start].trim_end_matches([' ', '\t']);
+            let class = before.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some("class");
             *paint = Paint::Kind(if class {
                 Syntax::Type
             } else if call {
@@ -602,37 +602,25 @@ fn force(spans: Vec<Highlight>, mut marks: Vec<(std::ops::Range<usize>, Syntax)>
     out
 }
 
-/// True when the name at `at` follows `const`, `let` or `var`: Lezer tags it
-/// `definition(variableName)`, which okaidia paints orange.
-/// The ranges of the names that `const`, `let` or `var` declare (see `declared`).
-fn declared_names(code: &str) -> Vec<std::ops::Range<usize>> {
-    let bytes = code.as_bytes();
-    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+/// The ranges of the names that `const`, `let` or `var` declare: Lezer tags them
+/// `definition(variableName)`, which okaidia paints orange. The word must be a keyword in `spans`,
+/// so a comment, a string or the text of a tag declares nothing.
+fn declared_names(code: &str, spans: &[Highlight]) -> Vec<std::ops::Range<usize>> {
+    let other = |c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$');
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' || bytes[i] == b'$') && (i == 0 || !ident(bytes[i - 1])) {
-            let start = i;
-            while i < bytes.len() && ident(bytes[i]) {
-                i += 1;
+    for (r, _) in spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Keyword)) {
+        // One span can hold more than one keyword (`export const `).
+        for word in code[r.clone()].split(other).filter(|w| matches!(*w, "const" | "let" | "var")) {
+            let after = word.as_ptr() as usize - code.as_ptr() as usize + word.len();
+            let rest = code[after..].trim_start();
+            let name = &rest[..rest.find(other).unwrap_or(rest.len())];
+            if !name.is_empty() && name != "enum" {
+                let start = code.len() - rest.len();
+                out.push(start..start + name.len());
             }
-            if declared(code, start) {
-                out.push(start..i);
-            }
-            continue;
         }
-        i += 1;
     }
     out
-}
-
-fn declared(code: &str, at: usize) -> bool {
-    let before = code[..at].trim_end();
-    ["const", "let", "var"].iter().any(|k| {
-        before.strip_suffix(k).is_some_and(|rest| {
-            rest.bytes().last().is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$'))
-        })
-    })
 }
 
 /// The number of lines of `text`, as CodeMirror counts them (a trailing newline starts one).
@@ -854,9 +842,12 @@ pub(crate) fn longest_line(text: &str) -> f32 {
         | '\u{2b1b}'..='\u{2b1c}'
         | '\u{2b50}'
         | '\u{2b55}'
-        | '\u{2e80}'..='\u{a4cf}'
+        // U+303F, between these two, is narrow.
+        | '\u{2e80}'..='\u{303e}'
+        | '\u{3040}'..='\u{a4cf}'
         | '\u{ac00}'..='\u{d7a3}'
         | '\u{f900}'..='\u{faff}'
+        | '\u{fe10}'..='\u{fe19}'
         | '\u{fe30}'..='\u{fe6f}'
         | '\u{ff00}'..='\u{ff60}'
         | '\u{ffe0}'..='\u{ffe6}'
@@ -996,6 +987,9 @@ mod tests {
         assert_eq!(kind("python", py, " in ").map(|_| ()), Some(()));
         assert_eq!(kind("python", py, "in P"), Some(Paint::Kind(Syntax::Keyword)));
         assert_eq!(kind("python", py, "Path"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("python", "x = subclass\nPoint(1)\n", "Point"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("python", "# my class\nPoint(1)\n", "Point"), Some(Paint::Kind(Syntax::Function)));
+        assert_eq!(kind("python", "class Point:\n    pass\n", "Point"), Some(Paint::Kind(Syntax::Type)));
         let ts = "const MAX = 1;\nlet y = MAX;\nfunction f(a: string) {}\n";
         assert_eq!(kind("typescript", ts, "MAX"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("typescript", ts, "MAX;"), Some(Paint::Kind(Syntax::Variable)));
@@ -1022,6 +1016,7 @@ mod tests {
         let end = col_x(text, text.len()) - LINE_PAD_X;
         assert!(end > 5.0 * char_w() && end <= longest_line(text) * char_w(), "{end}");
         assert_eq!(longest_line("\u{2705}\u{274c}\u{2b50}\u{2500}"), 7.0);
+        assert_eq!(longest_line("\u{fe10}\u{303f}\u{303f}"), 4.0);
     }
 
     #[test]
@@ -1042,6 +1037,17 @@ mod tests {
         };
         assert_eq!(kind("DEFAULT_PxORT"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("Foo"), Some(Paint::Kind(Syntax::Function)));
+        let from = highlight(Some("typescript"), "const from = 1;");
+        assert!(from.contains(&(6..10, Paint::Kind(Syntax::Function))), "{from:?}");
+    }
+
+    #[test]
+    fn a_word_in_a_comment_or_a_string_declares_nothing() {
+        for code in ["// const x\ny;", "// my const\nx;", "f('const x');"] {
+            let at = code.find('x').unwrap();
+            let hs = highlight(Some("typescript"), code);
+            assert!(!hs.iter().any(|(r, p)| r.contains(&at) && *p == Paint::Kind(Syntax::Function)), "{code}: {hs:?}");
+        }
     }
 
     #[test]

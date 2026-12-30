@@ -44,7 +44,7 @@ pub struct RowEdit {
     change: Change,
     /// The time when it ends. None while the post runs.
     until: Option<f64>,
-    /// The lists as they were, for a post that fails.
+    /// The lists without this change, for a post that fails.
     lists: Vec<(String, Value)>,
     sessions: Vec<SessionInfo>,
 }
@@ -83,6 +83,25 @@ impl RowEdit {
             }
         }
     }
+
+    fn apply_sessions(&self, rows: &mut Vec<SessionInfo>) {
+        if let Change::Created(c) = &self.change {
+            if !rows.iter().any(|r| r.id == self.id) {
+                rows.splice(0..0, SessionInfo::from_api(&c.row));
+            }
+            return;
+        }
+        rows.retain_mut(|x| {
+            if x.id != self.id {
+                return true;
+            }
+            let mut raw = vec![x.raw.take()];
+            self.apply("/api/sessions", &mut raw);
+            let Some(info) = raw.first().and_then(SessionInfo::from_api) else { return false };
+            *x = SessionInfo { busy: x.busy, ..info };
+            true
+        });
+    }
 }
 
 /// `GET /api/sessions?...`: a list of session rows, or a search reply. An export is none.
@@ -98,27 +117,41 @@ fn rows_of(list: &mut Value) -> Option<&mut Vec<Value>> {
     if list.is_array() { list.as_array_mut() } else { list.get_mut("sessions")?.as_array_mut() }
 }
 
-/// Gives `rows` the row `is` as it was in `was`.
-fn put_back<T: Clone>(rows: &mut Vec<T>, was: &[T], is: impl Fn(&T) -> bool) {
-    let Some(at) = was.iter().position(&is) else { return };
-    match rows.iter().position(&is) {
-        Some(i) => rows[i] = was[at].clone(),
-        None => rows.insert(at.min(rows.len()), was[at].clone()),
+/// Applies `edits` to the list of `path`, in order. Each running one keeps the list as it was
+/// before it, so a list that came in after the press goes back too.
+fn edit_rows(edits: &mut [RowEdit], now: f64, path: &str, list: &mut Value) {
+    if !is_list(path) || rows_of(list).is_none() {
+        return;
+    }
+    for e in edits.iter_mut().filter(|e| e.until.is_none_or(|t| now < t)) {
+        if e.until.is_none() {
+            e.lists.retain(|(p, _)| p != path);
+            e.lists.push((path.to_owned(), list.clone()));
+        }
+        rows_of(list).into_iter().for_each(|rows| e.apply(path, rows));
+    }
+}
+
+/// [`edit_rows`] for the session list of the app.
+fn edit_sessions(edits: &mut [RowEdit], now: f64, rows: &mut Vec<SessionInfo>) {
+    for e in edits.iter_mut().filter(|e| e.until.is_none_or(|t| now < t)) {
+        if e.until.is_none() {
+            e.sessions = rows.clone();
+        }
+        e.apply_sessions(rows);
     }
 }
 
 impl Shell {
     /// The press of an archive, a delete or a rename: each list shows it now.
     pub fn edit_row(&mut self, path: &str, body: &Value) {
-        let Some(mut edit) = RowEdit::of(path, body) else { return };
-        edit.sessions = self.sessions.clone();
-        for (p, list) in self.get.iter_mut().filter(|(p, _)| is_list(p)) {
-            edit.lists.push((p.clone(), list.clone()));
-            rows_of(list).into_iter().for_each(|rows| edit.apply(p, rows));
+        let Some(edit) = RowEdit::of(path, body) else { return };
+        let mut edit = [edit];
+        for (p, list) in &mut self.get {
+            edit_rows(&mut edit, self.now, p, list);
         }
-        self.row_edits.push(edit);
-        let rows = std::mem::take(&mut self.sessions);
-        self.sessions = self.edited_sessions(rows);
+        edit_sessions(&mut edit, self.now, &mut self.sessions);
+        self.row_edits.extend(edit);
     }
 
     /// The backend made the session of `row`. Its folder list (`list`) and the list of the app hold
@@ -151,54 +184,27 @@ impl Shell {
             return;
         }
         let mut old = self.row_edits.remove(at);
-        // The later changes that still run saved their lists with this one in them.
-        for next in self.row_edits[at..].iter_mut().filter(|e| e.until.is_none()) {
-            for (p, list) in &mut next.lists {
-                let was = old.lists.iter_mut().find(|(q, _)| q == p).and_then(|(_, l)| rows_of(l));
-                if let (Some(rows), Some(was)) = (rows_of(list), was) {
-                    let key = if is_search(p) { "session_id" } else { "id" };
-                    put_back(rows, was, |r| r[key] == old.id.as_str());
-                }
-            }
-            put_back(&mut next.sessions, &old.sessions, |r| r.id == old.id);
-        }
+        // The saved lists hold the earlier changes. The later ones apply again and save them anew.
+        let later = &mut self.row_edits[at..];
         for (p, mut list) in old.lists {
-            self.edit_list(&p, &mut list);
+            edit_rows(later, self.now, &p, &mut list);
             self.get.insert(p, list);
         }
-        self.sessions = self.edited_sessions(old.sessions);
+        edit_sessions(later, self.now, &mut old.sessions);
+        self.sessions = old.sessions;
     }
 
     /// A list that came in, with the changes that it can miss.
     pub(crate) fn edit_list(&mut self, path: &str, list: &mut Value) {
         let now = self.now;
         self.row_edits.retain(|e| e.until.is_none_or(|t| now < t));
-        if !is_list(path) {
-            return;
-        }
-        if let Some(rows) = rows_of(list) {
-            self.row_edits.iter().for_each(|e| e.apply(path, rows));
-        }
+        edit_rows(&mut self.row_edits, now, path, list);
     }
 
-    /// The session list of the app with the changes that it can miss.
+    /// The session list of the app that came in, with the changes that it can miss.
     pub fn edited_sessions(&mut self, mut rows: Vec<SessionInfo>) -> Vec<SessionInfo> {
-        let now = self.now;
-        for e in self.row_edits.iter().filter(|e| e.until.is_none_or(|t| now < t)) {
-            if let Change::Created(c) = &e.change
-                && !rows.iter().any(|r| r.id == e.id)
-            {
-                rows.splice(0..0, SessionInfo::from_api(&c.row));
-            }
-        }
-        rows.into_iter()
-            .filter_map(|x| {
-                let mut raw = json!([x.raw]);
-                self.edit_list("/api/sessions", &mut raw);
-                let info = SessionInfo::from_api(raw.get(0)?)?;
-                Some(SessionInfo { busy: x.busy, ..info })
-            })
-            .collect()
+        edit_sessions(&mut self.row_edits, self.now, &mut rows);
+        rows
     }
 }
 
@@ -326,5 +332,35 @@ mod tests {
         assert_eq!(s.get(SEARCH), Some(&left));
         s.store_post(DELETE.into(), Err("HTTP 500: no".into()));
         assert_eq!(s.get(SEARCH).unwrap().as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_failed_delete_gives_the_row_back_in_a_list_that_came_later() {
+        let mut s = Shell { now: 100.0, ..Shell::default() };
+        s.edit_row(DELETE, &json!({"id": "a"}));
+        s.store_get(LIST.into(), Ok(rows()));
+        s.sessions = s.edited_sessions(rows().as_array().unwrap().iter().filter_map(SessionInfo::from_api).collect());
+        assert_eq!((s.get(LIST).unwrap().as_array().unwrap().len(), s.sessions.len()), (1, 1));
+        s.store_post(DELETE.into(), Err("HTTP 500: no".into()));
+        assert_eq!(s.get(LIST), Some(&rows()));
+        assert_eq!(s.sessions.len(), 2);
+    }
+
+    #[test]
+    fn a_row_that_comes_back_keeps_its_place() {
+        let abc = json!([{"id": "a"}, {"id": "b"}, {"id": "c"}]);
+        let mut s = Shell { now: 100.0, ..Shell::default() };
+        s.store_get(LIST.into(), Ok(abc.clone()));
+        s.sessions = abc.as_array().unwrap().iter().filter_map(SessionInfo::from_api).collect();
+        let path = |id: &str| format!("{DELETE}?n={id}");
+        for id in ["b", "a", "c"] {
+            s.edit_row(&path(id), &json!({"id": id}));
+        }
+        s.store_post(path("a"), Ok(json!({"ok": true})));
+        for id in ["b", "c"] {
+            s.store_post(path(id), Err("HTTP 500: no".into()));
+        }
+        assert_eq!(s.get(LIST), Some(&json!([{"id": "b"}, {"id": "c"}])));
+        assert_eq!(s.sessions.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
     }
 }

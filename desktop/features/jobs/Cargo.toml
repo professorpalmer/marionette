@@ -7,5 +7,6 @@ publish = false
 
 [dependencies]
 marionette-ui.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 rune.workspace = true
 serde_json.workspace = true

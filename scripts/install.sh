@@ -76,8 +76,10 @@ install_app() {
   if [ "$(uname -s)" = Darwin ]; then
     [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
     system=macos-arm64
-    [ -n "$dir" ] || dir=/Applications
-    [ -w "$dir" ] || dir="$HOME/Applications"
+    if [ -z "$dir" ]; then
+      dir=/Applications
+      [ -w "$dir" ] || dir="$HOME/Applications"
+    fi
     APP="$dir/Marionette.app"
     # Only this app has the browser engine. The Electron app has the same name and place.
     [ ! -d "$APP/Contents/Frameworks/OpenCode Browser Engine.app" ] || return 0
