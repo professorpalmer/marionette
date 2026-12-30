@@ -38,11 +38,15 @@ fn mic_line_pad() -> (f32, f32) {
 }
 
 /// `VOICE_ENGINES`: value and label.
-const ENGINES: Options = &[("macos", "On-device (macOS)"), ("whisper", "Whisper (local)")];
-/// The help line of each engine.
-fn engine_help(engine: &str) -> String {
-    marionette_ui::tokens::this_machine(match engine {
-        "macos" => "Apple speech on this Mac. Live text while you talk. Needs macOS 26.",
+const ENGINES: Options = &[("macos", "Built in"), ("whisper", "Whisper (local)")];
+/// `mn_access::voice::MODEL`: the download of the speech model.
+const MODEL: &str = "voice.model";
+/// The help line of each engine. `helper` is the built-in one of this computer.
+fn engine_help(engine: &str, helper: Option<&str>) -> String {
+    marionette_ui::tokens::this_machine(match (engine, helper) {
+        ("macos", Some("macos")) => "Apple speech on this Mac. Live text while you talk.",
+        ("macos", Some("local")) => "Cohere Transcribe on this Mac. Live text while you talk.",
+        ("macos", _) => "Speech to text on this Mac. Live text while you talk.",
         _ => "whisper.cpp on this Mac. Most accurate, text updates about each second.",
     })
 }
@@ -67,15 +71,13 @@ struct Voice {
     send_on_phrase: bool,
 }
 
-/// `readVoiceSettings`: the stored choices, each one checked, else the defaults. The default
-/// engine is the macOS one on a Mac (React reads the user agent).
+/// `readVoiceSettings`: the stored choices, each one checked, else the defaults.
 fn voice<S: ShellHost>(s: &S) -> Voice {
     let raw = match s.shell().local(VOICE) {
         Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
         other => other.cloned().unwrap_or(Value::Null),
     };
-    let default_engine = if s.shell().facts.platform == "darwin" { "macos" } else { "whisper" };
-    let engine = ENGINES.iter().find(|(v, _)| raw["engine"] == *v).map_or(default_engine, |(v, _)| *v);
+    let engine = ENGINES.iter().find(|(v, _)| raw["engine"] == *v).map_or("macos", |(v, _)| *v);
     let language = LANGUAGES.iter().find(|(v, _)| raw["language"] == *v).map_or("en-US", |(v, _)| *v);
     Voice { engine, language, send_on_phrase: raw["sendOnPhrase"] == true }
 }
@@ -110,6 +112,8 @@ enum Status {
     Checking,
     Ready { detail: Option<String>, mic_denied: bool },
     Unavailable(String),
+    /// The speech model is not on this computer: the state of its download, and whether to offer it.
+    Model { state: String, offer: bool },
 }
 
 fn status<S: ShellHost>(s: &S, engine: &str) -> Status {
@@ -119,14 +123,19 @@ fn status<S: ShellHost>(s: &S, engine: &str) -> Status {
         if s.shell().is_posting(&path) {
             return Status::Checking;
         }
+        let model = s.shell().local(MODEL).unwrap_or(&Value::Null);
+        // The reply can be older than the download.
+        let missing = |v: &Value| v["model"] == "missing" && model["state"] != "ready";
         return match s.shell().posted(&path) {
             None => Status::Checking,
             Some(Err(_)) => failed(),
-            Some(Ok(v)) if no_electron(v) && s.shell().facts.platform != "darwin" => {
-                Status::Unavailable("On-device dictation needs macOS. Use the local Whisper engine.".into())
-            }
+            Some(Ok(v)) if missing(v) => match model["state"].as_str() {
+                Some("loading") => Status::Model { state: format!("Downloading: {}%", model["percent"].as_u64().unwrap_or(0)), offer: false },
+                Some("failed") => Status::Model { state: format!("The download failed. {}", model["error"].as_str().unwrap_or("")), offer: true },
+                _ => Status::Model { state: "Needs one download of 335 MB".into(), offer: true },
+            },
             Some(Ok(v)) if no_electron(v) => Status::Unavailable("On-device dictation needs the Marionette desktop app.".into()),
-            Some(Ok(v)) if v["available"] != true => {
+            Some(Ok(v)) if v["available"] != true && v["model"] != "missing" => {
                 Status::Unavailable(v["reason"].as_str().filter(|r| !r.is_empty()).map_or_else(|| marionette_ui::tokens::this_machine("Not available on this Mac."), str::to_owned))
             }
             Some(Ok(v)) => {
@@ -161,6 +170,7 @@ pub(crate) fn group<S: ShellHost>(s: &S) -> El {
         Status::Checking => "Checking...".to_owned(),
         Status::Ready { detail, .. } => detail.clone().unwrap_or_else(|| "Ready".into()),
         Status::Unavailable(_) => "Not available".to_owned(),
+        Status::Model { state, .. } => state.clone(),
     };
     let engine_select = select::select(s, "voice-engine", "Dictation engine", ENGINES, v.engine, false, false, |s: &mut S, engine| {
         write(s, json!({ "engine": engine }));
@@ -169,8 +179,16 @@ pub(crate) fn group<S: ShellHost>(s: &S) -> El {
     let mut engine = Row::new("voice-row-engine", "Dictation engine").state(&state).control(engine_select);
     engine = match &st {
         Status::Unavailable(reason) => engine.description_el(text(reason.clone()).key("voice-row-engine-description").font(settings::font(11.0, 400.0)).color(c.warn).wrap()),
-        _ => engine.description(&engine_help(v.engine)),
+        _ => {
+            let helper = s.shell().posted(&bridge("voice.status")).and_then(|r| r.as_ref().ok()).and_then(|v| v["engine"].as_str());
+            engine.description(&engine_help(v.engine, helper))
+        }
     };
+    if let Status::Model { offer: true, .. } = st {
+        engine = engine.child(settings::button::<S>("voice-model", "Download", ButtonKind::Primary, false, |s, _tx: &mut Tx| {
+            s.act(Action::PostOnly { path: bridge("voice.download"), body: json!({"args": []}) });
+        }));
+    }
     if let Status::Ready { mic_denied: true, .. } = st {
         let open = settings::button::<S>("voice-open-mic", "Open Microphone settings", ButtonKind::Quiet, false, |s, _tx: &mut Tx| {
             s.act(Action::PostOnly { path: bridge("voice.openMicrophoneSettings"), body: json!({"args": []}) });

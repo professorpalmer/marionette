@@ -625,7 +625,7 @@ fn toolbar<S: ComposerHost>(s: &S, d: &Data, fit: Fit) -> El {
         .center_y()
         .children(draft.then(|| queue_button::<S>(s, words)))
         .children((busy && draft).then(|| interrupt::<S>(s, words)))
-        .child(dictation::mic(s, words))
+        .child(dictation::mic(s))
         .children((busy && draft).then(|| steer::<S>(s, words)))
         .child(send(s, d, words));
     // The line box gap stays directly under the textarea: with a dictation error, it goes above

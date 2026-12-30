@@ -7,7 +7,7 @@
 //! dictation starts, asks for a stop with [`STOP`], and writes each new spoken text into the box
 //! with an `on_mount` hook (a hidden element keyed by the text count).
 
-use super::{ACTION_H, BORDER, ComposerHost, FIELD_KEY, MIC, body, enter, hovered, inner_gap, px2, quiet, small_radius, submit, track_hover};
+use super::{ComposerHost, FIELD_KEY, MIC, body, enter, hovered, quiet, submit, track_hover};
 use crate::context_panel::LOADER;
 use marionette_ui::tokens::{self, colors};
 use marionette_ui::{Action, ShellHost};
@@ -30,6 +30,8 @@ const APPLIED: &str = "composer.dictation.applied";
 const HELD: &str = "composer.dictation.held";
 /// The Electron call of "Open Microphone settings".
 const OPEN_SETTINGS: &str = "/bridge/desktop/voice.openMicrophoneSettings";
+/// `mn_access::voice::MODEL`: the download of the speech model.
+const MODEL: &str = "voice.model";
 /// `HOLD_TO_TALK_MS`.
 const HOLD_TO_TALK: f64 = 0.4;
 
@@ -44,18 +46,26 @@ pub(crate) enum Phase {
     Listening { level: f32 },
     Finishing,
     Error { message: String, mic_denied: bool },
+    /// The first press on a computer that needs the speech model loads it: the mic shows how far.
+    Loading { percent: u64 },
 }
 
 pub(crate) fn phase<S: ShellHost>(s: &S) -> Phase {
-    let Some(v) = s.shell().local(STATE) else { return Phase::Idle };
+    let none = json!({});
+    let v = s.shell().local(STATE).unwrap_or(&none);
+    let model = s.shell().local(MODEL).unwrap_or(&none);
     match v.get("phase").and_then(Value::as_str) {
         Some("starting") => Phase::Starting,
         Some("listening") => Phase::Listening { level: v.get("level").and_then(Value::as_f64).unwrap_or(0.0) as f32 },
         Some("finishing") => Phase::Finishing,
+        _ if model["state"] == "loading" => Phase::Loading { percent: model["percent"].as_u64().unwrap_or(0) },
         Some("error") => Phase::Error {
             message: v.get("message").and_then(Value::as_str).unwrap_or("Dictation failed.").to_owned(),
             mic_denied: v.get("mic_denied").and_then(Value::as_bool).unwrap_or(false),
         },
+        _ if model["state"] == "failed" => {
+            Phase::Error { message: format!("The speech model did not download. {}", model["error"].as_str().unwrap_or("")), mic_denied: false }
+        }
         _ => Phase::Idle,
     }
 }
@@ -70,18 +80,11 @@ pub(crate) fn shows_error<S: ShellHost>(s: &S) -> bool {
     matches!(phase(s), Phase::Error { .. })
 }
 
-/// `label(state)`: the word beside the icon while dictation runs.
-fn label(p: &Phase) -> Option<&'static str> {
-    match p {
-        Phase::Starting => Some("Starting\u{2026}"),
-        Phase::Listening { .. } => Some("Listening\u{2026}"),
-        Phase::Finishing => Some("Finishing\u{2026}"),
-        Phase::Idle | Phase::Error { .. } => None,
-    }
-}
-
 /// `toggle`. A press that starts dictation keeps the text around the caret (`anchorAt`).
 fn toggle<S: ComposerHost>(s: &mut S) {
+    if matches!(phase(s), Phase::Loading { .. }) {
+        return;
+    }
     if matches!(phase(s), Phase::Idle | Phase::Error { .. }) {
         let e = s.edit();
         let (start, end) = e.range();
@@ -177,53 +180,37 @@ pub(crate) fn on_key_up<S: ComposerHost>(s: &mut S, key: &KeyEvent, _: &mut Tx) 
     false
 }
 
-/// The mic button. Quiet while idle or after an error; `bg-risk/15 border-risk/40 text-risk`
-/// while it runs, with a spinner (or the level dot while it listens) and the phase word.
-pub(crate) fn mic<S: ComposerHost>(s: &S, words: bool) -> El {
+/// The mic button, on and off. Quiet while idle or after an error, and red while it runs: the mic
+/// glows with the voice, and a spinner turns while dictation starts and ends. While the speech model
+/// loads (the first use), it shows the percent.
+pub(crate) fn mic<S: ComposerHost>(s: &S) -> El {
     let c = colors();
     let p = phase(s);
-    let pressed = matches!(p, Phase::Listening { .. } | Phase::Starting);
-    let name = if pressed { "Finish dictating" } else { "Dictate" };
     let hot = hovered(s, "mic");
-    let Some(word) = label(&p) else {
-        let b = quiet("mic", name, hot)
-            // The global `:focus-visible` rule of the webapp: a 2 px accent outline, offset -2 px.
-            .focus_ring(2.0, -2.0, c.accent)
-            .child(icon(&MIC, 10.0).color(if hot { c.muted } else { c.faint }))
-            .on_key(|s: &mut S, key: &KeyEvent, tx: &mut Tx| enter(s, key, tx, toggle))
-            .on_press(|s: &mut S, _: &mut Tx| toggle(s));
-        return track_hover::<S>(b, "mic");
+    let running = match p {
+        Phase::Starting | Phase::Listening { .. } | Phase::Finishing => true,
+        Phase::Idle | Phase::Error { .. } | Phase::Loading { .. } => false,
     };
-    let lead = match p {
-        // The level dot: `scale(0.55 + min(1, level) * 0.75)` of 7 px.
-        Phase::Listening { level } => {
-            let d = 7.0 * (0.55 + level.clamp(0.0, 1.0) * 0.75);
-            el().w(7.0).h(7.0).center().child(el().w(d).h(d).radius(d).fill(c.risk))
-        }
-        // `Loader2 animate-spin`: one turn each second.
-        _ => icon(&LOADER, 10.0).key("mic-spin").color(c.risk).looping(rune::LoopSpec::rotation(1.0)),
+    let name = match p {
+        Phase::Loading { .. } => "Downloading the speech model, one time",
+        Phase::Starting | Phase::Listening { .. } => "Finish dictating",
+        _ => "Dictate",
     };
-    let b = row()
-        .key("mic")
-        .role("button")
-        .label(name)
-        .h(ACTION_H)
-        .px(px2() + BORDER)
-        .gap(inner_gap())
-        .center_y()
-        .radius(small_radius())
-        .border(1.0, c.risk.alpha(0.4))
-        .fill(c.risk.alpha(0.15))
-        .child(lead)
-        .children(words.then(|| text(word).font(body(LABEL_TYPE)).color(c.risk)));
+    let ink = if running { c.risk } else if hot { c.muted } else { c.faint };
+    let b = quiet("mic", name, hot);
+    let b = match p {
+        Phase::Loading { percent } => b.child(icon(&MIC, 10.0).color(ink)).child(text(format!("{percent}%")).font(body(LABEL_TYPE)).color(c.muted)),
+        Phase::Starting | Phase::Finishing => b.child(icon(&LOADER, 10.0).key("mic-spin").color(ink).looping(rune::LoopSpec::rotation(1.0))),
+        _ => b.child(icon(&MIC, 10.0).color(ink)),
+    };
+    let glow = if let Phase::Listening { level } = p { level.clamp(0.0, 1.0) } else { 0.0 };
+    let b = if running { b.border(1.0, c.risk.alpha(0.4)).fill(c.risk.alpha(0.12 + 0.28 * glow)) } else { b };
+    // The global `:focus-visible` rule of the webapp: a 2 px accent outline, offset -2 px.
+    let b = b.focus_ring(2.0, -2.0, c.accent);
     let b = if p == Phase::Finishing {
         b.opacity(0.6).disabled(true).focusable(false)
     } else {
-        b.cursor(rune::Cursor::Pointer)
-            .focusable(true)
-            .focus_ring(2.0, -2.0, c.accent)
-            .on_key(|s: &mut S, key: &KeyEvent, tx: &mut Tx| enter(s, key, tx, toggle))
-            .on_press(|s: &mut S, _: &mut Tx| toggle(s))
+        b.on_key(|s: &mut S, key: &KeyEvent, tx: &mut Tx| enter(s, key, tx, toggle)).on_press(|s: &mut S, _: &mut Tx| toggle(s))
     };
     // The hover stays with the button across phases, as CSS `:hover` does.
     track_hover::<S>(b, "mic")
@@ -283,6 +270,9 @@ fn dismiss<S: ShellHost>(s: &mut S) {
     let mut v = s.shell().local(STATE).cloned().unwrap_or_else(|| json!({}));
     v["phase"] = json!("idle");
     s.act(Action::Local(STATE.into(), v));
+    if s.shell().local(MODEL).is_some_and(|m| m["state"] == "failed") {
+        s.act(Action::Local(MODEL.into(), Value::Null));
+    }
 }
 
 /// `spliceDictation`: the message with the spoken text at the anchor, a space on each side where

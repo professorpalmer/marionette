@@ -4,7 +4,7 @@
 #   tools/package/windows.sh --engine DIR [--version X.Y.Z] [--out DIR] [--bin EXE | --compile]
 #
 # 1. A release build (cargo_release.sh) with the icon and the version resource.
-# 2. The stage folder: marionette.exe, version.txt, the C runtime DLLs, and the browser engine
+# 2. The stage folder: marionette.exe, speech-local.exe, version.txt, the C runtime DLLs, and the browser engine
 #    (`--engine`, the folder that holds "OpenCode Browser Engine").
 # 3. The installer (installer.nsi).
 # 4. The feed of the package, feed-windows-x64.json.
@@ -56,6 +56,8 @@ if [ -z "$bin" ]; then
   bin="$CARGO_TARGET_DIR/release/marionette.exe"
 fi
 [ -f "$bin" ] || die "no binary at $bin"
+speech="$(dirname "$bin")/speech-local.exe"
+[ -f "$speech" ] || die "no dictation helper at $speech"
 [ -z "$compile" ] || exit 0
 
 mkdir -p "$out"
@@ -63,6 +65,7 @@ stage="$out/stage"
 rm -rf "$stage"
 mkdir -p "$stage"
 cp "$bin" "$stage/marionette.exe"
+cp "$speech" "$stage/speech-local.exe"
 printf '%s\r\n' "$version" > "$stage/version.txt"
 cp "$HERE/icon.ico" "$stage/"
 cp -r "$engine/$ENGINE_NAME" "$stage/"

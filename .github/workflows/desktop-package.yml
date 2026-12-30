@@ -143,7 +143,7 @@ jobs:
           . tools/package/flavor.sh
           (cd .. && uv sync --frozen -q)
           python3 tools/package/check_package.py --exe "$PWD/dist/$APP_NAME.app/Contents/MacOS/marionette" \
-            --backend .. --out out --steps cards,turn
+            --backend .. --out out --steps speech,cards,turn
       - if: always()
         run: rm -rf out/home
       - if: always() && matrix.arch == 'arm64'
@@ -232,7 +232,7 @@ jobs:
           file "app/$APP_NAME.app/Contents/MacOS/"*
           (cd .. && uv sync --frozen -q)
           python3 tools/package/check_package.py --exe "$PWD/app/$APP_NAME.app/Contents/MacOS/marionette" \
-            --backend .. --out out --steps cards,turn
+            --backend .. --out out --steps speech,cards,turn
       - if: always()
         run: rm -rf out/home
       - if: always()
@@ -288,7 +288,7 @@ jobs:
           echo "EXE=$exe" >> "$GITHUB_ENV"
           if [ -n "$REUSE_BIN_RUN" ]; then
             gh run download "$REUSE_BIN_RUN" -R "$GITHUB_REPOSITORY" -n "bin-${{ matrix.system }}" -D target/release
-            chmod +x "$exe"
+            chmod +x "$exe" "${exe%/*}"/speech-local*
           else
             [ -z "$FEEDS" ] || export MARIONETTE_UPDATE_FEED_DEFAULT="${FEEDS}feed-${{ matrix.system }}-x64.json"
             echo "update feed: ${MARIONETTE_UPDATE_FEED_DEFAULT:-none}"
@@ -298,7 +298,11 @@ jobs:
         if: always() && env.EXE != ''
         with:
           name: bin-${{ matrix.system }}
-          path: desktop/${{ env.EXE }}
+          path: |
+            desktop/${{ env.EXE }}
+            desktop/target/release/speech-local*
+            !desktop/target/release/*.d
+            !desktop/target/release/*.pdb
           retention-days: 5
       - name: Build the package
         run: bash tools/package/${{ matrix.system }}.sh --version "$VERSION" --engine "$ENGINE" --bin "$EXE"

@@ -341,13 +341,20 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 `apps/desktop/src/speech.rs` is the port of `speech-bridge.cjs`. The dictation steps are in
 `features/access/src/voice.rs` (React `dictationEngine.ts` `startMacos`, `useDictation.ts`).
 
+There are two helpers with one protocol. `speech-macos` runs on Apple silicon with macOS 26.
+`speech-local` (`apps/speech`, transcribe.cpp) runs on each other computer. It is beside the app, it
+needs a processor with AVX2 (or an Apple chip), and it needs a model file of 335 MB in
+`~/.pmharness/models/speech`. The app downloads that file on the first press of the
+mic, or from Settings > General (`apps/desktop/src/speech_model.rs`: a file of its own, a SHA-256 check,
+then the name). The state is in `shell.local["voice.model"]`; the mic button and the settings show it.
+
 - `voice.status`, `voice.requestMicrophone` and `voice.start` are posts that the app answers on a
-  thread (the pattern of `update.rs`). `voice.write`, `voice.stop` and `voice.cancel` are
-  `Action::PostOnly` in order, with no reply. The body of `voice.write` is
-  `{"args": [id, "<base64 PCM>"]}`. A parity run (`MARIONETTE_FIXTURES`) and a system other than
-  macOS do not intercept: the fixtures, or the "not available" reply, answer.
-- `status`: available only on Darwin 25 or later (macOS 26) and when the helper builds. The texts
-  are the Electron texts. `microphone` is the permission state (`AVCaptureDevice
+  thread (the pattern of `update.rs`). `voice.write`, `voice.stop`, `voice.cancel` and
+  `voice.download` are `Action::PostOnly` in order, with no reply. The body of `voice.write` is
+  `{"args": [id, "<base64 PCM>"]}`. A parity run (`MARIONETTE_FIXTURES`) does not
+  intercept: the fixtures, or the "not available" reply, answer.
+- `status`: `available` when the helper is there and has its model. `model: "missing"` means that only
+  the download is left to do. `microphone` is the permission state (`AVCaptureDevice
   authorizationStatusForMediaType:`).
 - `requestMicrophone`: `granted`, `denied` and `restricted` answer at once. Only
   `not-determined` asks the OS (`requestAccessForMediaType:completionHandler:`), so macOS shows its
@@ -362,7 +369,7 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 - The steps: the microphone (`mic::Capture`) opens before `voice.start`, and its PCM waits in the
   capture until the helper runs. While it listens, each poll sends the new PCM in chunks of 64 KB
   or less. `partial` and `final` write the text into the message box. A stop (the mic button,
-  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (8 s at most). When
+  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (20 s at most). When
   `ready` did not come by then, the helper still downloads the speech model: the stop gives an error
   and does not end the helper. An `error` event, or an `exit` with a code other than 0 before
   `done`, ends with that message and sends `voice.cancel`. The window close kills each helper.

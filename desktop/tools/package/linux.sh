@@ -5,7 +5,7 @@
 #
 # 1. A release build (cargo_release.sh). `--bin EXE` uses a binary that is built already,
 #    and `--compile` stops here.
-# 2. The AppDir: usr/bin/marionette, the browser engine (`--engine`, the folder that holds
+# 2. The AppDir: usr/bin/marionette and speech-local, the browser engine (`--engine`, the folder that holds
 #    "OpenCode Browser Engine") in usr/lib/marionette-rune, the version file, the desktop file and
 #    the icon.
 # 3. The AppImage: the pinned type 2 runtime, then the AppDir as a SquashFS image (zstd).
@@ -53,6 +53,8 @@ if [ -z "$bin" ]; then
   bin="$CARGO_TARGET_DIR/release/marionette"
 fi
 [ -x "$bin" ] || die "no binary at $bin"
+speech="$(dirname "$bin")/speech-local"
+[ -x "$speech" ] || die "no dictation helper at $speech"
 [ -z "$compile" ] || exit 0
 
 mkdir -p "$out"
@@ -60,7 +62,8 @@ work=$(mktemp -d "$out/.package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 app="$work/AppDir"
 install -Dm755 "$bin" "$app/usr/bin/marionette"
-strip --strip-unneeded "$app/usr/bin/marionette"
+install -Dm755 "$speech" "$app/usr/bin/speech-local"
+strip --strip-unneeded "$app/usr/bin/marionette" "$app/usr/bin/speech-local"
 mkdir -p "$app/usr/lib/marionette-rune" "$app/usr/share/marionette-rune"
 # The keyboard libraries of X11. A small desktop can miss libxkbcommon-x11, and then no window
 # opens (found on a clean ubuntu-24.04 machine). The app loads them by name, so the search path of

@@ -40,5 +40,24 @@ The terminal links libghostty-vt of Ghostty.
   Licensed under the MIT License.
   https://github.com/ghostty-org/ghostty
 
+The dictation helper of the desktop app (`speech-local`) links transcribe.cpp and ggml.
+
+  transcribe.cpp
+  Copyright (c) 2026 The transcribe.cpp authors
+  Licensed under the MIT License.
+  https://github.com/handy-computer/transcribe.cpp
+
+  ggml
+  Copyright (c) 2023-2026 The ggml authors
+  Licensed under the MIT License.
+  https://github.com/ggml-org/ggml
+
+The app downloads the speech model when the user asks for it. It is no part of the installers.
+
+  Cohere Transcribe 2 Nano (GGUF file by handy-computer)
+  Copyright (c) Cohere
+  Licensed under the Apache License 2.0.
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf
+
 The installers of the desktop app carry the Chromium Embedded Framework (BSD license) and Chromium. Their
 license texts are in the browser engine folder of the installed app.

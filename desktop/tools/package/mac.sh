@@ -7,7 +7,7 @@
 #    (~/.cache/marionette-rune/target-release). `--bin EXE` uses a binary that is built already.
 #    ARCH is arm64 or x64 (default: this Mac). An Apple chip builds both; it runs the x64 program with Rosetta.
 # 2. The bundle in DIR (default dist/): Contents/MacOS/marionette, the native helpers
-#    Contents/MacOS/speech-macos and computer-macos, Info.plist, the icon, and the browser engine
+#    Contents/MacOS/speech-macos, speech-local and computer-macos, Info.plist, the icon, and the browser engine
 #    app in Contents/Frameworks.
 # 3. The signature (tools/package/sign.sh). With no `--identity`, the signature is ad-hoc (`-`).
 # 4. A zip of the app beside it, Marionette-Rune-<version>-macos-<arch>.zip, and its SHA-256.
@@ -121,10 +121,15 @@ if [ -z "$bin" ]; then
     -j "${PACKAGE_JOBS:-4}" --features rune/tooling \
     --config 'profile.release.package.browser-pane.debug-assertions=true' \
     --config 'profile.release.package.net-trust.debug-assertions=true')
+  # The dictation helper is beside the app. Its C++ part takes the oldest macOS from this variable.
+  (cd "$ROOT" && MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release --locked -p marionette-speech ${cross[@]+"${cross[@]}"} -j "${PACKAGE_JOBS:-4}")
   bin="$release/$EXE_NAME"
 fi
 [ -x "$bin" ] || die "no binary at $bin"
 for_arch "$bin"
+speech="$(dirname "$bin")/speech-local"
+[ -x "$speech" ] || die "no dictation helper at $speech"
+for_arch "$speech"
 
 app="$out/$APP_NAME.app"
 echo "mac.sh: bundle $app ($version, $arch)"
@@ -132,7 +137,8 @@ mkdir -p "$out"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp "$bin" "$app/Contents/MacOS/$EXE_NAME"
-chmod 755 "$app/Contents/MacOS/$EXE_NAME"
+cp "$speech" "$app/Contents/MacOS/speech-local"
+chmod 755 "$app/Contents/MacOS/$EXE_NAME" "$app/Contents/MacOS/speech-local"
 cp "$HERE/icon.icns" "$app/Contents/Resources/icon.icns"
 # The engine app keeps its own layout. Extended attributes and resource forks make codesign fail.
 /usr/bin/ditto --norsrc --noextattr "$engine" "$app/Contents/Frameworks/$ENGINE_NAME"

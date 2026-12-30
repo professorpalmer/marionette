@@ -7,3 +7,6 @@ git-fetch-with-cli = true
 # `terminal` build script does not run Zig. `.local/` is not in git: link the library there
 # (see AGENTS.md, "Builds on this Mac").
 GHOSTTY_VT_LIB = { value = ".local/libghostty-vt.a", relative = true }
+# The speech engine (`apps/speech`) runs on other computers than the one that builds it. It takes
+# each processor with AVX2, and `processor_ok` there checks for it.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"

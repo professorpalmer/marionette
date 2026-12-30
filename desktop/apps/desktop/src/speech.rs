@@ -1,8 +1,10 @@
-//! On-device dictation for macOS 26 and later (Electron `speech-bridge.cjs`).
+//! On-device dictation (Electron `speech-bridge.cjs`).
 //!
 //! The dictation steps (`mn_access::voice`) record the microphone and send 16 kHz PCM chunks
-//! here. The `speech-macos` helper (`native/speech-macos.swift`) turns them into text with
-//! SpeechAnalyzer, and this bridge forwards its JSON lines as events.
+//! here. A helper turns them into text, and this bridge forwards its JSON lines as events:
+//! - `speech-macos` (`native/speech-macos.swift`, SpeechAnalyzer) on Apple silicon with macOS 26,
+//! - `speech-local` (`apps/speech`) on each other computer. It needs a model file, which the user
+//!   downloads one time (`speech_model.rs`, `voice.download`).
 //!
 //! The bridge calls (`/bridge/desktop/voice.<call>`):
 //! - `voice.status`, `voice.requestMicrophone` and `voice.start` are `Action::Post`: [`take_post`]
@@ -20,6 +22,7 @@
 //! A parity run (`MARIONETTE_FIXTURES` set) never reaches the bridge: the fixtures answer.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -39,6 +42,7 @@ const START: &str = "/bridge/desktop/voice.start";
 const WRITE: &str = "/bridge/desktop/voice.write";
 const STOP: &str = "/bridge/desktop/voice.stop";
 const CANCEL: &str = "/bridge/desktop/voice.cancel";
+const DOWNLOAD: &str = "/bridge/desktop/voice.download";
 
 /// `MAX_CHUNK_BYTES`: a larger chunk is dropped.
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
@@ -69,15 +73,33 @@ fn darwin_release() -> String {
     RELEASE.clone()
 }
 
-/// `unsupportedReason`: the Electron texts.
-fn unsupported_reason(platform: &str, release: &str) -> Option<&'static str> {
-    if platform != "macos" {
-        return Some("On-device dictation needs macOS. Use the local Whisper engine.");
+/// The helper of a computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    Apple,
+    Local,
+}
+
+impl Engine {
+    fn of(platform: &str, arch: &str, release: &str) -> Engine {
+        if platform == "macos" && arch == "aarch64" && mac_major(release) >= 26 { Engine::Apple } else { Engine::Local }
     }
-    if mac_major(release) < 26 {
-        return Some("On-device dictation needs macOS 26 or later. Use the local Whisper engine.");
+
+    fn name(self) -> &'static str {
+        match self {
+            Engine::Apple => "macos",
+            Engine::Local => "local",
+        }
     }
-    None
+
+    /// The helper of this computer. `speech-local` is beside the app.
+    fn find(self) -> Result<PathBuf, String> {
+        if self == Engine::Apple {
+            return crate::native::helper(&crate::native::SPEECH);
+        }
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(format!("speech-local{}", std::env::consts::EXE_SUFFIX));
+        if exe.is_file() { Ok(exe) } else { Err("This build does not include the dictation helper.".into()) }
+    }
 }
 
 /// One running helper.
@@ -93,17 +115,22 @@ pub struct Bridge {
     sessions: Mutex<HashMap<String, Session>>,
     events: Mutex<Vec<Value>>,
     waker: Mutex<Option<Waker>>,
+    engine: Engine,
     /// The helper path. Tests give a fixed one; the app compiles or finds it (`native::helper`).
     find: Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>,
     /// The helper that [`Bridge::helper`] found, so the compile runs once.
     found: Mutex<Option<PathBuf>>,
 }
 
-static BRIDGE: LazyLock<Bridge> = LazyLock::new(|| Bridge::new(Box::new(|| crate::native::helper(&crate::native::SPEECH))));
+static BRIDGE: LazyLock<Bridge> = LazyLock::new(|| {
+    let release = if cfg!(target_os = "macos") { darwin_release() } else { String::new() };
+    let engine = Engine::of(std::env::consts::OS, std::env::consts::ARCH, &release);
+    Bridge::new(engine, Box::new(move || engine.find()))
+});
 
 impl Bridge {
-    pub fn new(find: Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>) -> Bridge {
-        Bridge { sessions: Mutex::default(), events: Mutex::default(), waker: Mutex::default(), find, found: Mutex::default() }
+    pub fn new(engine: Engine, find: Box<dyn Fn() -> Result<PathBuf, String> + Send + Sync>) -> Bridge {
+        Bridge { sessions: Mutex::default(), events: Mutex::default(), waker: Mutex::default(), engine, find, found: Mutex::default() }
     }
 
     /// The helper, found or compiled once. A failure is tried again at the next call.
@@ -129,16 +156,17 @@ impl Bridge {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// `status`.
+    /// `status`. `model` is `missing` when only the download is left to do.
     pub fn status(&self) -> Value {
-        let microphone = mn_access::mic::permission();
-        if let Some(reason) = unsupported_reason(std::env::consts::OS, &darwin_release()) {
-            return json!({"engine": "macos", "available": false, "reason": reason, "microphone": microphone});
-        }
-        match self.helper() {
-            Ok(_) => json!({"engine": "macos", "available": true, "reason": null, "microphone": microphone}),
-            Err(e) => json!({"engine": "macos", "available": false, "reason": e, "microphone": microphone}),
-        }
+        let reason = self.helper().err();
+        let missing = reason.is_none() && self.engine == Engine::Local && crate::speech_model::file().is_none();
+        json!({
+            "engine": self.engine.name(),
+            "available": reason.is_none() && !missing,
+            "reason": reason,
+            "model": missing.then_some("missing"),
+            "microphone": mn_access::mic::permission(),
+        })
     }
 
     /// `requestMicrophone`: the OS asks only when the state is not decided.
@@ -156,14 +184,18 @@ impl Bridge {
 
     /// `start`: a new helper for `{locale}`. Each session of the window ends first.
     pub fn start(&self, payload: &Value) -> Value {
-        if let Some(reason) = unsupported_reason(std::env::consts::OS, &darwin_release()) {
-            return json!({"ok": false, "code": "unsupported", "error": reason});
+        let mut args = Vec::new();
+        if self.engine == Engine::Local {
+            match crate::speech_model::file() {
+                Some(model) => args = vec!["--model".into(), model.into_os_string()],
+                None => return json!({"ok": false, "code": "model_missing", "error": "The speech model is not on this computer."}),
+            }
         }
-        self.start_helper(payload)
+        self.start_helper(payload, args)
     }
 
-    /// The part of `start` after the system check, for a test on any Mac.
-    pub fn start_helper(&self, payload: &Value) -> Value {
+    /// The part of `start` after the model check.
+    fn start_helper(&self, payload: &Value, mut args: Vec<OsString>) -> Value {
         let locale = payload.get("locale").and_then(Value::as_str).filter(|l| !l.is_empty()).unwrap_or("en-US").to_owned();
         if !locale_ok(&locale) {
             return json!({"ok": false, "code": "invalid_locale", "error": format!("Unknown language {locale}.")});
@@ -175,8 +207,11 @@ impl Bridge {
         // This app has one window: each session of it ends.
         self.stop_all();
         let id = new_id();
-        let spawned = Command::new(&exe).args(["--locale", &locale]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let mut child = match spawned {
+        args.extend(["--locale".into(), locale.into()]);
+        let mut command = Command::new(&exe);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut child = match command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
                 // Electron: the child `error` event comes after the start reply.
@@ -375,10 +410,10 @@ fn arg(body: &Value, i: usize) -> Option<&Value> {
     body.get("args").and_then(Value::as_array).and_then(|a| a.get(i))
 }
 
-/// No bridge in a parity run, and none off macOS: the calls take the normal post path, and the
-/// bridge of `marionette_client` answers "not available", so dictation uses whisper.
+/// No bridge in a parity run: the calls take the normal post path, and the bridge of
+/// `marionette_client` answers "not available", so dictation uses whisper.
 fn on() -> bool {
-    cfg!(target_os = "macos") && std::env::var_os("MARIONETTE_FIXTURES").is_none()
+    std::env::var_os("MARIONETTE_FIXTURES").is_none()
 }
 
 /// The seam in `Host::act` (`Action::Post`): answers `voice.status`, `voice.requestMicrophone` and
@@ -412,11 +447,15 @@ fn answer_on_thread(path: String, body: Value, evs: Sender<Ev>, waker: Option<Wa
     spawned.is_ok()
 }
 
-/// The seam in `Host::act` (`Action::PostOnly`): `voice.write`, `voice.stop`, `voice.cancel`. True
-/// when it took the post.
-pub fn take_post_only(path: &str, body: &Value) -> bool {
-    if !on() || ![WRITE, STOP, CANCEL].contains(&path) {
+/// The seam in `Host::act` (`Action::PostOnly`): `voice.write`, `voice.stop`, `voice.cancel` and
+/// `voice.download`. True when it took the post.
+pub fn take_post_only(h: &crate::host::Host, path: &str, body: &Value) -> bool {
+    if !on() || ![WRITE, STOP, CANCEL, DOWNLOAD].contains(&path) {
         return false;
+    }
+    if path == DOWNLOAD {
+        crate::speech_model::download(h.waker.clone());
+        return true;
     }
     let id = arg(body, 0).and_then(Value::as_str).unwrap_or_default();
     match path {
@@ -434,9 +473,10 @@ pub fn take_post_only(path: &str, body: &Value) -> bool {
 /// Runs in each app poll: moves the new helper events to `shell.local[EVENTS]`. True when it
 /// changed the shell.
 pub fn sync(shell: &mut Shell) -> bool {
+    let changed = crate::speech_model::sync(shell);
     let new = BRIDGE.take_events();
     if new.is_empty() {
-        return false;
+        return changed;
     }
     let key = mn_access::voice::EVENTS;
     let mut all = match shell.local.remove(key) {
@@ -474,9 +514,10 @@ mod tests {
         assert_eq!(mac_major("25.4.0"), 26);
         assert_eq!(mac_major("24.6.0"), 25);
         assert_eq!(mac_major(""), 0);
-        assert_eq!(unsupported_reason("macos", "24.0.0"), Some("On-device dictation needs macOS 26 or later. Use the local Whisper engine."));
-        assert_eq!(unsupported_reason("linux", "6.0"), Some("On-device dictation needs macOS. Use the local Whisper engine."));
-        assert_eq!(unsupported_reason("macos", "25.4.0"), None);
+        assert_eq!(Engine::of("macos", "aarch64", "25.4.0"), Engine::Apple);
+        assert_eq!(Engine::of("macos", "aarch64", "24.0.0"), Engine::Local);
+        assert_eq!(Engine::of("macos", "x86_64", "25.4.0"), Engine::Local);
+        assert_eq!(Engine::of("windows", "x86_64", ""), Engine::Local);
     }
 
     #[test]
@@ -515,8 +556,8 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let path = script.clone();
-        let bridge: &'static Bridge = Box::leak(Box::new(Bridge::new(Box::new(move || Ok(path.clone())))));
-        let reply = bridge.start_helper(&json!({"locale": "en-US"}));
+        let bridge: &'static Bridge = Box::leak(Box::new(Bridge::new(Engine::Apple, Box::new(move || Ok(path.clone())))));
+        let reply = bridge.start_helper(&json!({"locale": "en-US"}), Vec::new());
         let id = reply["id"].as_str().unwrap().to_owned();
         bridge.write(&id, &[1, 2, 3, 4]);
         bridge.write(&id, &[1, 2, 3]);
@@ -537,7 +578,7 @@ mod tests {
         assert_eq!(events[1]["text"].as_str().unwrap().trim(), "4 bytes");
         assert_eq!(events[2]["code"], 3);
         assert_eq!(events[2]["stderr"], "oops");
-        assert_eq!(bridge.start_helper(&json!({"locale": "bad locale"}))["code"], "invalid_locale");
+        assert_eq!(bridge.start_helper(&json!({"locale": "bad locale"}), Vec::new())["code"], "invalid_locale");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -571,7 +612,7 @@ mod tests {
         std::fs::write(&raw, pcm).unwrap();
         let cache = dir.join("native");
         let bridge: &'static Bridge =
-            Box::leak(Box::new(Bridge::new(Box::new(move || crate::native::compile_cached(&crate::native::SPEECH, &cache)))));
+            Box::leak(Box::new(Bridge::new(Engine::Apple, Box::new(move || crate::native::compile_cached(&crate::native::SPEECH, &cache)))));
         let status = bridge.status();
         eprintln!("status: {status}");
         assert_eq!(status["available"], true, "{status}");

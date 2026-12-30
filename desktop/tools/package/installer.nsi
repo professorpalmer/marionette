@@ -187,6 +187,12 @@ Function ${UN}WaitUnlocked
     FileOpen $1 "$INSTDIR\marionette.exe" a
     IfErrors held
     FileClose $1
+    IfFileExists "$INSTDIR\speech-local.exe" 0 engine
+    ClearErrors
+    FileOpen $1 "$INSTDIR\speech-local.exe" a
+    IfErrors held
+    FileClose $1
+  engine:
     IfFileExists "$INSTDIR\OpenCode Browser Engine\libcef.dll" 0 free
     ClearErrors
     FileOpen $1 "$INSTDIR\OpenCode Browser Engine\libcef.dll" a
@@ -265,6 +271,7 @@ Section "Uninstall"
   ; Only files of the installer: a person can choose a folder that holds other things.
   RMDir /r "$INSTDIR\OpenCode Browser Engine"
   Delete "$INSTDIR\marionette.exe"
+  Delete "$INSTDIR\speech-local.exe"
   Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\vcruntime140.dll"

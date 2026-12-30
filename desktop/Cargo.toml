@@ -4,6 +4,7 @@ resolver = "3"
 exclude = ["vendor/terminal"]
 members = [
     "apps/desktop",
+    "apps/speech",
     "crates/command-title",
     "crates/marionette-client",
     "crates/marionette-ui",

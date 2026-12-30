@@ -9,7 +9,7 @@
 #
 # Order: the CEF libraries, the CEF framework, each engine helper app, the engine app (with the
 # entitlements that CEF needs, tools/package/entitlements.plist), the native helpers in
-# Contents/MacOS (speech-macos, computer-macos), then the app (with
+# Contents/MacOS (speech-macos, speech-local, computer-macos), then the app (with
 # tools/package/app.entitlements.plist). Then `codesign --verify --deep --strict`, and the
 # output of `spctl -a` for the record.
 #
@@ -114,7 +114,7 @@ sign_engine --entitlements "$engine_entitlements" "$engine"
 # The native helpers (tools/package/mac.sh): the hardened runtime and no entitlements. Each gets a
 # fixed identifier, so a permission that the owner gives a helper (Accessibility for
 # computer-macos) names one program.
-for name in speech-macos computer-macos; do
+for name in speech-macos speech-local computer-macos; do
   helper="$app/Contents/MacOS/$name"
   [ -x "$helper" ] || die "no native helper at $helper"
   sign --identifier "gg.puppetmaster.marionette-rune.$name" "$helper"

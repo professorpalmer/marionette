@@ -1,0 +1,19 @@
+[package]
+name = "marionette-speech"
+version = "0.0.1"
+description = "Local dictation of Marionette for computers without the speech engine of macOS 26"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "speech-local"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+# The speech engine (MIT). It compiles from source and needs CMake. The app does not link it: a
+# fault in it ends the helper and not the app.
+# No `metal`: an Apple chip is fast enough without it, and the first start after each update then
+# waits 11 seconds for the graphics card.
+transcribe-cpp = { version = "=0.6.0", default-features = false }
