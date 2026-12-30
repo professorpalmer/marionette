@@ -369,7 +369,7 @@ then the name). The state is in `shell.local["voice.model"]`; the mic button and
 - The steps: the microphone (`mic::Capture`) opens before `voice.start`, and its PCM waits in the
   capture until the helper runs. While it listens, each poll sends the new PCM in chunks of 64 KB
   or less. `partial` and `final` write the text into the message box. A stop (the mic button,
-  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (8 s at most). When
+  Enter, Escape) sends the last PCM and `voice.stop`, then waits for `done` (20 s at most). When
   `ready` did not come by then, the helper still downloads the speech model: the stop gives an error
   and does not end the helper. An `error` event, or an `exit` with a code other than 0 before
   `done`, ends with that message and sends `voice.cancel`. The window close kills each helper.

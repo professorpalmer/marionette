@@ -16,7 +16,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use pieces::{RATE, cut_at, has_sound, join};
+use pieces::{LONG, RATE, cut_at, has_sound, join, limit};
 use serde_json::json;
 use transcribe_cpp::{CancelToken, Error, Model, RunOptions, Session};
 
@@ -96,7 +96,7 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
 
     // The fixed text, the start of the open piece, its length at the last preview, and that text.
     let (mut fixed, mut start, mut seen, mut open) = (String::new(), 0, 0, String::new());
-    let (mut pause, mut shown) = (Duration::ZERO, 0);
+    let (mut pause, mut shown, mut most) = (Duration::ZERO, 0, LONG);
     loop {
         let (piece, ended) = {
             let (lock, news) = &*shared;
@@ -109,7 +109,7 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
             }
             (sound.samples[start..].to_vec(), sound.ended)
         };
-        if let Some(cut) = cut_at(&piece) {
+        if let Some(cut) = cut_at(&piece, most) {
             session.clear_cancel_token();
             fixed = join(&fixed, &text_of(&mut session, &piece[..cut], &options)?);
             (start, seen, open) = (start + cut, 0, String::new());
@@ -142,6 +142,10 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
             Err(e) => return Err(e),
         }
         pause = began.elapsed().min(REST);
+        // A short piece says little about the speed.
+        if seen >= 2 * RATE {
+            most = limit(seen, began.elapsed().as_secs_f32());
+        }
     }
 }
 

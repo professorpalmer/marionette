@@ -14,8 +14,6 @@ path = "src/main.rs"
 serde_json.workspace = true
 # The speech engine (MIT). It compiles from source and needs CMake. The app does not link it: a
 # fault in it ends the helper and not the app.
+# No `metal`: an Apple chip is fast enough without it, and the first start after each update then
+# waits 11 seconds for the graphics card.
 transcribe-cpp = { version = "=0.6.0", default-features = false }
-
-# The graphics card does the work on Apple silicon only. All other computers use the CPU.
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
-transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }

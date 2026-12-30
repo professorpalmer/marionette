@@ -81,7 +81,7 @@ pub const EVENTS: &str = "voice.events";
 pub const MODEL: &str = "voice.model";
 
 /// `STOP_TIMEOUT_MS`: after a stop, the text so far wins when `done` does not come.
-const STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 /// `MAX_CHUNK_BYTES` of the bridge, in samples.
 const MAX_CHUNK_SAMPLES: usize = 32 * 1024;
 /// The React texts of a helper failure.
