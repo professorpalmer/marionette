@@ -440,9 +440,9 @@ struct Statement<'a> {
 }
 
 /// The statements of a script. A statement starts on a line that has no indent and does not start
-/// with `}`, `)` or `,` (the end of a list that wraps).
+/// with `}`, `)` or `,` (the end of a list that wraps). An empty line starts none.
 fn statements(code: &str) -> Vec<Statement<'_>> {
-    let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b','));
+    let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b',' | b'\r' | b'\n'));
     let mut starts = vec![0];
     starts.extend(code.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| !wraps(i)));
     let mut out = Vec::with_capacity(starts.len());
@@ -643,7 +643,7 @@ fn declared_names(code: &str, spans: &[Highlight]) -> Vec<std::ops::Range<usize>
         for word in code[r.clone()].split(|c: char| !name_char(c)).filter(|w| matches!(*w, "const" | "let" | "var")) {
             let at = word.as_ptr() as usize - code.as_ptr() as usize;
             // `x as const` declares nothing.
-            if code[..at].trim_end().strip_suffix("as").is_some_and(|head| !head.ends_with(name_char)) {
+            if code[..at].trim_end_matches([' ', '\t']).strip_suffix("as").is_some_and(|head| !head.ends_with(name_char)) {
                 continue;
             }
             let after = at + word.len();
@@ -1035,6 +1035,8 @@ mod tests {
             let names = declared_names(code, &highlight(Some("typescript"), code));
             assert!(names.iter().all(|r| &code[r.clone()] == "a"), "{code}");
         }
+        assert_eq!(declared_names("// as\nconst x = 1", &highlight(Some("typescript"), "// as\nconst x = 1")), vec![12..13]);
+        assert_eq!(statements("import {\n\n  a,\n} from 'x';").len(), 1);
         assert_eq!(statements("import(\"x\").then(use_it)")[0].names_end, 0);
         assert!(!no_value_before("a.return <b", 9) && no_value_before("return <b", 7));
         let from = highlight(Some("typescript"), "const from = 1;");

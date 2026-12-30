@@ -613,7 +613,7 @@ pub fn autolink(text: &str) -> String {
 /// Each such link of the prose becomes its label, so the Markdown draws no link for it.
 /// Images (`![alt](src)`) and code stay as they are.
 pub fn unlink_dead(text: &str) -> String {
-    if !text.contains("](") {
+    if !text.contains('[') {
         return text.to_owned();
     }
     // Each dead link, its label, and where the text of its line starts.
@@ -634,18 +634,23 @@ pub fn unlink_dead(text: &str) -> String {
             _ => *line.get_or_insert(at.start),
         };
         match event {
-            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
+            Event::Start(Tag::Link { link_type: LinkType::Inline | LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut, dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
                 let label = at.start + 1;
                 dead = Some((at, label));
                 continue;
             }
             Event::Start(Tag::Link { .. }) => live.push(&text[at.clone()]),
             Event::End(TagEnd::Link) => {
-                if let Some((link, end)) = dead.take()
-                    && let Some(n) = text[end..link.end].find("](")
+                if let Some((mut link, end)) = dead.take()
+                    && let Some(n) = text[end..link.end].find(']')
                 {
                     let label = &text[link.start + 1..end + n];
-                    edits.push((link, label, line_at));
+                    // The parser leaves the `[]` of `[label][]` out.
+                    if text[link.end..].starts_with("[]") {
+                        link.end += 2;
+                    }
+                    // An empty line would end the paragraph.
+                    edits.push((link, if label.trim().is_empty() { "\u{200b}" } else { label }, line_at));
                 }
             }
             Event::Start(Tag::Image { .. }) => images += 1,
@@ -863,6 +868,8 @@ mod tests {
         assert_eq!(unlink_dead(&autolink("see src/a.py now")), autolink("see src/a.py now"));
         assert_eq!(unlink_dead("[x](bare.py)"), "x");
         assert_eq!(unlink_dead("[x](src/a.py)"), "[x](src/a.py)");
+        assert_eq!(unlink_dead("a\n[](bare.py)\nb"), "a\n\u{200b}\nb");
+        assert_eq!(unlink_dead("see [x][r], [r][] and [r]\n\n[r]: bare.py"), "see x, r and r\n\n[r]: bare.py");
         assert_eq!(unlink_dead("[x](b.py) [[a](bare.py)](src/a.py) [y](c/d.py)"), r"x \[a](src/a.py) [y](c/d.py)");
         assert_eq!(unlink_dead("[x](https://e.com/a)"), "[x](https://e.com/a)");
         assert_eq!(unlink_dead("[x](job_0123456789ab)"), "[x](job_0123456789ab)");

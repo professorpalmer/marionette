@@ -175,7 +175,7 @@ def scope_goal_paths_to_worktree(
             outside = outside or _in_name(after, "_-~$%+#@&=*([{\\/")
         else:
             inside = posixpath.normpath(rest.replace("\\", "/") if windows else rest)
-            outside = outside or re.match(r"\.\.(?![\w.-])", inside) is not None
+            outside = outside or re.match(r"\.\.(?:/|[,;:!?)\]}]*$)", inside) is not None
         return match.group(0) if outside else "./"
 
     del wt_path  # documented for callers; confinement is enforced at tool layer

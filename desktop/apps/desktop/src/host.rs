@@ -440,11 +440,9 @@ impl Host {
         if !self.shell.board.dirty {
             return;
         }
-        self.shell.board.dirty = false;
         self.shell.board.to_storage(&mut self.storage);
-        if let Some(file) = &self.storage_file {
-            write_storage(file, &self.storage);
-        }
+        // A write that failed is due again.
+        self.shell.board.dirty = self.storage_file.as_ref().is_some_and(|file| !write_storage(file, &self.storage));
     }
 
     /// Keeps the composer draft of each chat: a switch shows the draft of the chat it opens, and

@@ -62,151 +62,8 @@ pub(crate) fn join_text<'a>(texts: impl IntoIterator<Item = &'a str>) -> String 
     collapse_repeated(&parts.join("\n\n"))
 }
 
-/// Removes each match of `[open]x[close]` on `line` and keeps `x` (`x` not empty, no `close`).
-fn unwrap_pair(line: &str, open: &str, close: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(a) = rest.find(open) {
-        let after = &rest[a + open.len()..];
-        match after.find(close).filter(|&n| n > 0) {
-            Some(n) => {
-                out.push_str(&rest[..a]);
-                out.push_str(&after[..n]);
-                rest = &after[n + close.len()..];
-            }
-            None => {
-                out.push_str(&rest[..a + open.len()]);
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `![a](b)` and `[a](b)` become `a`.
-fn unlink(line: &str, image: bool) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while i < line.len() {
-        let tail = &line[i..];
-        let start = if image { tail.strip_prefix("![") } else { tail.strip_prefix('[') };
-        if let Some(rest) = start
-            && let Some(close) = rest.find(']')
-            && (image || close > 0)
-            && let Some(dest) = rest[close + 1..].strip_prefix('(')
-            && let Some(n) = dest.find(')')
-            && n > 0
-        {
-            out.push_str(&rest[..close]);
-            i += tail.len() - dest.len() + n + 1;
-            continue;
-        }
-        let c = tail.chars().next().unwrap_or(' ');
-        out.push(c);
-        i += c.len_utf8();
-    }
-    out
-}
-
-/// `(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)` replaced with `$1$2`: single star emphasis.
-fn unstar(line: &str) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let lead_ok = i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '(';
-        if chars[i] == '*' && lead_ok
-            && let Some(len) = chars[i + 1..].iter().position(|&c| c == '*')
-            && len > 0
-            && !chars[i + 1].is_whitespace()
-            && !chars[i + len].is_whitespace()
-        {
-            let end = i + 1 + len;
-            let next = chars.get(end + 1);
-            if next.is_none_or(|&c| c.is_whitespace() || ").,!?:;".contains(c)) {
-                out.extend(&chars[i + 1..end]);
-                i = end + 1;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
-
-/// A private character that no text uses. It stands for a code span while the marks go away, so
-/// code keeps each character (`**kwargs`).
-const CODE: char = '\u{e000}';
-
-/// Where the code span ends that `ticks` backticks opened before `after`. A span closes with as
-/// many backticks as it opens with: ``a ` b``.
-fn code_end(after: &str, ticks: usize) -> Option<usize> {
-    let mut at = 0;
-    loop {
-        let n = at + after[at..].find('`')?;
-        let run = after[n..].bytes().take_while(|&b| b == b'`').count();
-        if run == ticks {
-            return Some(n);
-        }
-        at = n + run;
-    }
-}
-
-/// `line` with [`CODE`] in the place of each code span, and the spans with their backticks.
-fn hide_code(line: &str) -> (String, Vec<String>) {
-    let (mut out, mut code) = (String::with_capacity(line.len()), Vec::new());
-    let words = |out: &mut String, s: &str| out.extend(s.chars().filter(|&c| c != CODE));
-    let mut rest = line;
-    while let Some(a) = rest.find('`') {
-        let ticks = rest[a..].bytes().take_while(|&b| b == b'`').count();
-        let after = &rest[a + ticks..];
-        match code_end(after, ticks) {
-            Some(n) => {
-                words(&mut out, &rest[..a]);
-                out.push(CODE);
-                code.push(rest[a..a + ticks + n + ticks].to_owned());
-                rest = &after[n + ticks..];
-            }
-            None => {
-                words(&mut out, &rest[..a + ticks]);
-                rest = after;
-            }
-        }
-    }
-    words(&mut out, rest);
-    (out, code)
-}
-
 fn is_word(c: Option<&char>) -> bool {
     c.is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
-}
-
-/// `**bold**` and `__bold words__` lose their marks. A mark opens before a word and closes after
-/// one, so `2**3` and `my__var__name` stay. `phrase`: only a text with a space in it.
-fn unbold(line: &str, mark: char, phrase: bool) -> String {
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == mark && chars.get(i + 1) == Some(&mark) && (i == 0 || !is_word(chars.get(i - 1)))
-            && let Some(len) = chars[i + 2..].iter().position(|&c| c == mark)
-            && len > 0
-        {
-            let (from, to) = (i + 2, i + 2 + len);
-            let inner = &chars[from..to];
-            let whole = !chars[from].is_whitespace() && !chars[to - 1].is_whitespace() && (!phrase || inner.iter().any(|c| c.is_whitespace()));
-            if whole && chars.get(to + 1) == Some(&mark) && !is_word(chars.get(to + 2)) {
-                out.extend(inner);
-                i = to + 2;
-                continue;
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
 }
 
 /// A bold mark with no partner goes away (a line that still streams). Between two words or two
@@ -232,46 +89,89 @@ fn unmark(line: &str) -> String {
     out
 }
 
-/// `normalizePlainTextNarration` with `keepCode`: the reasoning with no Markdown chrome (links,
-/// emphasis, headings), and no blank lines at the ends, for a text that Markdown draws. A code
-/// block keeps each character, and a code span its backticks.
+/// `normalizePlainTextNarration` with `keepCode`: the reasoning with no marks of links, emphasis
+/// and headings, for a text that Markdown draws. Code keeps each character.
 fn plain_narration(text: &str) -> String {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TextMergeWithOffset};
     let raw = text.replace("\r\n", "\n");
-    let mut fence = None;
-    let lines: Vec<String> = raw
-        .split('\n')
-        .map(|line| {
-            if crate::timeline::step_fence(&mut fence, line) || fence.is_some() {
-                return line.to_owned();
+    let parser = Parser::new_ext(&raw, markdown());
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = parser.reference_definitions().iter().map(|(_, def)| (def.span.clone(), String::new())).collect();
+    // The open marks: where their text starts, and where it ends up to now.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let (mut done, mut code) = (0, false);
+    for (event, at) in TextMergeWithOffset::new(parser.into_offset_iter()) {
+        if at.end <= done {
+            continue;
+        }
+        if matches!(event, Event::Start(Tag::Emphasis | Tag::Strong)) && is_plain(&raw, &at) {
+            done = at.end;
+        }
+        // The end of the text of the marks around this one.
+        if !matches!(event, Event::Start(_)) || done == at.end {
+            let around = open.len().wrapping_sub(1 + usize::from(matches!(event, Event::End(_))));
+            if let Some((_, to)) = open.get_mut(around) {
+                *to = at.end.max(*to);
             }
-            let line = heading(line).unwrap_or(line);
-            let (s, code) = hide_code(line);
-            let s = unlink(&s, true);
-            let s = unlink(&s, false);
-            let s = unbold(&s, '*', false);
-            let s = unbold(&s, '_', true);
-            let s = unwrap_pair(&s, "~~", "~~");
-            let s = unstar(&s);
-            let s = unmark(&s);
-            let mut code = code.into_iter();
-            let s: String = s.split(CODE).enumerate().map(|(i, part)| if i == 0 { part.to_owned() } else { format!("{}{part}", code.next().unwrap_or_default()) }).collect();
-            s.trim_end_matches([' ', '\t']).to_owned()
-        })
-        .collect();
-    lines.join("\n").trim_matches('\n').to_owned()
+        }
+        if done == at.end {
+            continue;
+        }
+        let part = &raw[at.clone()];
+        let marks = |c: char| part.len() - part.trim_start_matches(c).len();
+        let mark = match &event {
+            Event::Start(Tag::Emphasis) => 1,
+            Event::Start(Tag::Strong) => 2,
+            Event::Start(Tag::Strikethrough) => marks('~').min(2),
+            Event::Start(Tag::Link { link_type, .. }) if !matches!(link_type, LinkType::Autolink | LinkType::Email) => 1,
+            Event::Start(Tag::Image { .. }) => 2,
+            Event::Start(Tag::Heading { .. }) => marks('#'),
+            _ => 0,
+        };
+        let line = raw[..at.start].rfind('\n').map_or(0, |i| i + 1);
+        match event {
+            Event::Start(tag) => {
+                code |= matches!(tag, Tag::CodeBlock(_));
+                let (mut from, mut to) = (at.start, at.start + mark);
+                if mark > 0 && matches!(tag, Tag::Heading { .. }) {
+                    to += raw[to..].len() - raw[to..].trim_start_matches([' ', '\t']).len();
+                    // The spaces before the mark go too.
+                    from = if raw[line..from].trim().is_empty() { line } else { from };
+                }
+                edits.push((from..to, String::new()));
+                open.push((to, to));
+            }
+            Event::End(tag) => {
+                let (from, to) = open.pop().unwrap_or((at.end, at.end));
+                code &= !matches!(tag, pulldown_cmark::TagEnd::CodeBlock);
+                let mut end = at.start + part.trim_end_matches('\n').len();
+                // The parser leaves the `[]` of `[label][]` out.
+                if matches!(tag, pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) && raw[end..].starts_with("[]") {
+                    end += 2;
+                }
+                let marked = edits.iter().any(|(r, _)| r.end == from && !r.is_empty());
+                if to < end && (marked || matches!(tag, pulldown_cmark::TagEnd::Heading(_))) {
+                    edits.push((to..end, String::new()));
+                }
+            }
+            Event::Text(_) if !code => edits.push((at.clone(), unmark(part))),
+            Event::HardBreak => edits.push((at.clone(), part.trim_start_matches([' ', '\\']).to_owned())),
+            _ => {}
+        }
+    }
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
+    let (mut out, mut from) = (String::with_capacity(raw.len()), 0);
+    for (at, new) in edits.into_iter().filter(|(r, _)| !r.is_empty()) {
+        out += &raw[from..at.start];
+        out += &new;
+        from = at.end;
+    }
+    out += &raw[from..];
+    out.trim_start_matches('\n').trim_end().to_owned()
 }
 
-/// The text of a heading line (`## Text ##`), at most 3 spaces in.
-fn heading(line: &str) -> Option<&str> {
-    let blank = [' ', '\t'];
-    let t = line.trim_start_matches(' ');
-    let text = t.trim_start_matches('#');
-    if line.len() - t.len() > 3 || !(1..=6).contains(&(t.len() - text.len())) || !text.starts_with(blank) {
-        return None;
-    }
-    let text = text.trim_matches(blank);
-    let cut = text.trim_end_matches('#');
-    Some(if cut.is_empty() || cut.ends_with(blank) { cut.trim_end_matches(blank) } else { text })
+fn markdown() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
 }
 
 /// How much of a thought its shut line takes: more than the widest column shows.
@@ -282,15 +182,14 @@ const READ: usize = 2400;
 /// Plain text on one line, with no list, quote, heading, code or table marks (`plainBlocks`,
 /// `lib/plainNarration.ts`).
 fn flat(text: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeWithOffset};
     let between = |tag: TagEnd| match tag {
         TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image => "",
         TagEnd::TableCell => " ",
         _ => "\n",
     };
     let (mut out, mut code, mut done) = (String::with_capacity(text.len()), false, 0);
-    for (event, at) in TextMergeWithOffset::new(Parser::new_ext(text, options).into_offset_iter()) {
+    for (event, at) in TextMergeWithOffset::new(Parser::new_ext(text, markdown()).into_offset_iter()) {
         if at.end <= done {
             continue;
         }
@@ -473,7 +372,11 @@ mod tests {
         assert_eq!(plain_narration("## Plan:\n**Read** `a.py` and [the doc](x.md).\n"), "Plan:\nRead `a.py` and the doc.");
         assert_eq!(plain_narration("an *emphasis* here, a*b*c stays"), "an emphasis here, a*b*c stays");
         assert_eq!(plain_narration("\n\nx  \n"), "x");
-        assert_eq!(plain_narration("  # Title ##\n# C#\n#tag\n`a\u{e000}b` \u{e000}c"), "Title\nC#\n#tag\n`a\u{e000}b` c");
+        assert_eq!(plain_narration("  # Title ##\n# C#\n#tag\n##\nx"), "Title\nC#\n#tag\n\nx");
+        assert_eq!(plain_narration("see [a](https://x.y/a_(b)) and \"*hi*\"[](x.md)"), "see a and \"hi\"");
+        assert_eq!(plain_narration("[d][] and [d]\n\n[d]: x.md"), "d and d");
+        assert_eq!(plain_narration("See [the *doc*][d] now.\n\n[d]: x.md"), "See the doc now.");
+        assert_eq!(plain_narration("Title\n===\n- # a\n- **b**  \n  c"), "Title\n- a\n- b\n  c");
         assert_eq!(plain_narration("![shot](a.png) ok"), "shot ok");
         assert_eq!(plain_narration("***both*** and **one****two**"), "both and onetwo");
         assert_eq!(plain_narration("**Still streams"), "Still streams");

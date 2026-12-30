@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use marionette_ui::board::Storage;
 use serde_json::{Map, Value};
 
-use crate::drafts::STORE_KEY;
+use crate::drafts::{MAX_STORED_DRAFTS, STORE_KEY};
 use crate::host::{parse_storage, write_storage};
 
 /// In the storage file when the copy was tried. It is written before the copy, so an old store that
@@ -90,6 +90,12 @@ fn merge(now: &mut Storage, old: Storage) {
     let drafts = |s: &Storage| s.get(STORE_KEY).and_then(|v| serde_json::from_str::<Map<String, Value>>(v).ok()).unwrap_or_default();
     let mut all = drafts(&old);
     all.extend(drafts(now));
+    if all.len() > MAX_STORED_DRAFTS {
+        let mut newest: Vec<_> = all.into_iter().collect();
+        newest.sort_by_key(|(_, d)| std::cmp::Reverse(d["at"].as_f64().unwrap_or(0.0) as u64));
+        newest.truncate(MAX_STORED_DRAFTS);
+        all = newest.into_iter().collect();
+    }
     if !all.is_empty() {
         now.insert(STORE_KEY.into(), Value::Object(all).to_string());
     }

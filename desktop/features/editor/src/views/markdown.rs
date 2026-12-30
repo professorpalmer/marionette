@@ -55,6 +55,18 @@ fn unindent(src: &str) -> String {
     lines.join("\n")
 }
 
+/// A line of a quote with no `>`. A line with no mark continues the paragraph of the quote.
+fn unquote(line: &str) -> String {
+    let t = line.trim_start_matches(' ');
+    let indent = line.len() - t.len();
+    let Some(rest) = t.strip_prefix('>').filter(|_| indent <= 3) else { return line.to_owned() };
+    match rest.strip_prefix('\t') {
+        // One column of the tab belongs to the mark.
+        Some(rest) => " ".repeat(3 - (indent + 1) % 4) + rest,
+        None => rest.strip_prefix(' ').unwrap_or(rest).to_owned(),
+    }
+}
+
 /// The top-level blocks of `src`.
 fn blocks(src: &str) -> Vec<Block> {
     let src = &src.replace("\r\n", "\n");
@@ -80,9 +92,7 @@ fn blocks(src: &str) -> Vec<Block> {
                         Block::List(src[line..at.end].trim_end_matches(['\n', ' ', '\t']).to_owned())
                     }
                     TagEnd::BlockQuote(_) => {
-                        // A line with no mark continues the paragraph of the quote.
-                        let inner = |l: &'_ str| l.trim_start_matches(' ').strip_prefix('>').map_or(l.to_owned(), |l| l.strip_prefix(' ').unwrap_or(l).to_owned());
-                        Block::Quote(text.trim_end_matches('\n').split('\n').map(inner).collect::<Vec<_>>().join("\n"))
+                        Block::Quote(text.trim_end_matches('\n').split('\n').map(unquote).collect::<Vec<_>>().join("\n"))
                     }
                     _ => Block::Para(unindent(text)),
                 });
@@ -127,7 +137,7 @@ impl Notes {
             match event {
                 Event::Start(Tag::FootnoteDefinition(label)) if depth == 0 => {
                     let note = &src[at.clone()];
-                    let text = note.split_once("]:").map_or("", |(_, text)| text).trim_matches(['\n', ' ', '\t']);
+                    let text = note.split_once("]:").map_or("", |(_, text)| text).trim_end().trim_start_matches(BLANK).trim_start_matches('\n');
                     let lines: Vec<&str> = text.split('\n').map(|l| l.strip_prefix("    ").or_else(|| l.strip_prefix('\t')).unwrap_or(l)).collect();
                     self.texts.entry(label.to_lowercase()).or_insert_with(|| lines.join("\n"));
                     out += &src[from..at.start];
@@ -537,7 +547,9 @@ mod tests {
     fn a_no_break_space_is_text_and_a_quote_keeps_its_lazy_line() {
         assert_eq!(blocks("a\n===\u{a0}"), vec![Block::Para("a\n===\u{a0}".into())]);
         assert_eq!(blocks("```\nx\n```\u{a0}\ny"), vec![Block::Code("x\n```\u{a0}\ny".into())]);
-        assert_eq!(blocks("> a\nb"), vec![Block::Quote("a\nb".into())]);
+        assert_eq!(blocks("> a\nb\n    > c"), vec![Block::Quote("a\nb\n    > c".into())]);
+        assert_eq!(blocks(">\tfoo"), vec![Block::Quote("  foo".into())]);
+        assert_eq!(super::document("T[^1]\n\n[^1]:\n\n        code")[2], Block::List("1.     code".into()));
         assert_eq!(blocks("  - a\n  - b\r\n\r\nc"), vec![Block::List("  - a\n  - b".into()), Block::Para("c".into())]);
     }
 

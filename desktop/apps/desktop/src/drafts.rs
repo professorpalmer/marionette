@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 
 /// React `STORE_KEY`.
 pub const STORE_KEY: &str = "marionette.composerDrafts.v1";
-const MAX_STORED_DRAFTS: usize = 100;
+pub const MAX_STORED_DRAFTS: usize = 100;
 const MAX_STORED_CHARS: usize = 100_000;
 /// The pause after the last key before the draft goes to the file (React
 /// `REPLY_STORE_DELAY_MS`).
