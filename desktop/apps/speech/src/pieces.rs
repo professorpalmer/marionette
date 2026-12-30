@@ -10,11 +10,12 @@ const LEAST: usize = 6 * RATE;
 const WINDOW: usize = RATE / 5;
 /// A shorter piece has no word.
 const SHORT: usize = RATE * 3 / 10;
-/// Softer than this is silence (full scale is 1). Quiet speech has about 0.01.
-const SOFT: f32 = 0.002;
+/// Softer than this is silence (full scale is 1). Quiet speech has about 0.007.
+const SOFT: f32 = 0.0015;
 
+/// The mean height of the wave. With squares, one loud click counts as much as speech.
 fn loudness(sound: &[f32]) -> f32 {
-    (sound.iter().map(|s| s * s).sum::<f32>() / sound.len().max(1) as f32).sqrt()
+    sound.iter().map(|s| s.abs()).sum::<f32>() / sound.len().max(1) as f32
 }
 
 /// True when a piece can hold a word: a part of a second gives only an invented one.
@@ -63,7 +64,7 @@ mod tests {
         assert_eq!(join("一。", "二。"), "一。二。");
         assert_eq!(join("我用iPhone", "拍照。"), "我用iPhone拍照。");
         let mut click = vec![0.0; RATE + 1];
-        click[RATE] = 0.1;
+        click[RATE] = 1.0;
         assert!(!has_sound(&click));
         piece[7 * RATE..8 * RATE].fill(0.1);
         piece[12 * RATE - RATE / 10..12 * RATE + RATE / 2].fill(0.0);
