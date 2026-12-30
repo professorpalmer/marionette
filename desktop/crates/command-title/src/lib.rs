@@ -98,16 +98,26 @@ pub fn strip_leading_cd(g: &str) -> &str {
     let mut rest = g;
     while let Some(after) = rest.strip_prefix("cd ").map(str::trim_start) {
         let quoted = after.chars().next().filter(|q| matches!(q, '"' | '\'')).and_then(|q| after[1..].find(q)).map(|i| i + 2);
-        // The first space, `;` or `&&` ends the name. In `my\ dir` the backslash keeps the space.
-        let ends = |i: usize| after[i..].starts_with([' ', ';']) || after[i..].starts_with("&&");
-        let plain = || after.char_indices().map(|(i, _)| i).find(|&i| ends(i) && !after[..i].ends_with('\\')).unwrap_or(after.len());
-        let dir = quoted.unwrap_or_else(plain);
-        let tail = after[dir..].trim_start();
-        rest = match next(tail) {
-            // `cd && ls` has no folder.
-            Some(n) if dir > 0 => tail[n..].trim_start(),
-            _ => return rest,
+        // The first space, `;` or `&&` ends the name. A backslash keeps the next character.
+        let plain = || {
+            let mut chars = after.char_indices();
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' {
+                    chars.next();
+                } else if c.is_whitespace() || c == ';' || after[i..].starts_with("&&") {
+                    return i;
+                }
+            }
+            after.len()
         };
+        // What follows the `&&` or `;` after a folder of `dir` bytes. `cd && ls` has no folder.
+        let cut = |dir: usize| {
+            let tail = after[dir..].trim_start();
+            next(tail).filter(|_| dir > 0).map(|n| tail[n..].trim_start())
+        };
+        // `"$HOME"/app` goes on after its quotes, so it reads as a plain name.
+        let Some(t) = quoted.and_then(cut).or_else(|| cut(plain())) else { return rest };
+        rest = t;
     }
     rest
 }
@@ -137,6 +147,9 @@ mod tests {
             ("cd a&&cd 'b c' && ls", "Ran ls"),
             ("cd ~/app; sed -n 730,800p harness/send_loop.py; grep -n x harness/send_loop.py | head -80", "Ran sed -n 730,800p harness/send_loop.py; grep -n x harness/sen\u{2026}"),
             ("cd my\\ dir && ls -la", "Ran ls -la"),
+            ("cd \"$HOME\"/app && npm test", "Ran npm test"),
+            ("cd \"a b\"/c && ls", "Ran cd \"a b\"/c && ls"),
+            ("cd a\\\\ && ls", "Ran ls"),
             ("cd app;ls && rm -rf out", "Ran ls && rm -rf out"),
             ("cd app&&make && make test", "Ran make && make test"),
             ("  ls \n  -la ", "Ran ls -la"),

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use marionette_ui::Action;
 use marionette_ui::tokens::{colors, rem};
+use pulldown_cmark::{Options, Parser};
 use rune::{Color, El, Live, TextStyle, Tx, col, el, text};
 use rune_kit::{Markdown, MarkdownStyle};
 
@@ -98,8 +99,9 @@ fn is_quote(line: &str) -> bool {
     line.len() - t.len() <= 3 && t.starts_with('>')
 }
 
+/// Only spaces and tabs. A no-break space is text.
 fn blank(line: &str) -> bool {
-    line.trim().is_empty()
+    line.trim_start_matches([' ', '\t']).is_empty()
 }
 
 /// A line that starts a block of its own and so ends a paragraph.
@@ -208,7 +210,7 @@ fn blocks(src: &str) -> Vec<Block> {
             continue;
         }
         // A paragraph, or a setext heading when a `===` or `---` line ends it.
-        let mut body = vec![line.trim_start()];
+        let mut body = vec![line.trim_start_matches([' ', '\t'])];
         i += 1;
         let mut level = 0;
         while i < lines.len() && !blank(lines[i]) {
@@ -228,7 +230,7 @@ fn blocks(src: &str) -> Vec<Block> {
             if interrupts(lines[i]) && !(is_item(lines[i]) && !starts_list_in_para(lines[i])) {
                 break;
             }
-            body.push(lines[i].trim_start());
+            body.push(lines[i].trim_start_matches([' ', '\t']));
             i += 1;
         }
         let t = body.join("\n");
@@ -237,94 +239,21 @@ fn blocks(src: &str) -> Vec<Block> {
     out
 }
 
-/// The link definitions (`[label]: url`) of the document, also those in its quotes and lists, one
-/// on each line. They have no title, because the preview draws no tooltip.
-fn definitions(bs: &[Block]) -> String {
-    let mut out = Vec::new();
-    for b in bs {
-        let inner = match b {
-            Block::Para(t) => para_definitions(t).join("\n"),
-            Block::Quote(t) => definitions(&blocks(t)),
-            Block::List(t) => definitions(&blocks(&list_text(t))),
-            _ => continue,
-        };
-        if !inner.is_empty() {
-            out.push(inner);
-        }
-    }
-    out.join("\n")
-}
-
-/// The definitions of a paragraph: they are at its start or after an HTML comment, and a line of
-/// text ends them.
-fn para_definitions(t: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let (mut comment, mut ended) = (false, false);
-    let mut lines = t.lines().peekable();
-    while let Some(l) = lines.next() {
-        if comment || l.trim_start().starts_with("<!--") {
-            // `<!-->` is a whole comment.
-            comment = !l.contains("-->");
-            ended = false;
-        } else if let Some((def, titled)) = definition(l).filter(|_| !ended) {
-            out.push(def);
-            if !titled {
-                lines.next_if(|l| is_title(l.trim()));
-            }
+/// The link definitions (`[label]: url`) of the document `src`, also those in its quotes, lists and
+/// footnotes, one on each line. They have no title, because the preview draws no tooltip.
+fn definitions(src: &str) -> String {
+    let parser = Parser::new_ext(src, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES);
+    let mut defs: Vec<_> = parser.reference_definitions().iter().filter(|(label, _)| !label.starts_with('^')).collect();
+    defs.sort_by_key(|(_, def)| def.span.start);
+    let lines = defs.into_iter().map(|(label, def)| {
+        let url = &*def.dest;
+        if url.is_empty() || url.contains(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '\\' | '(' | ')')) {
+            format!("[{label}]: <{}>", url.replace('\\', "\\\\").replace('<', "\\<").replace('>', "\\>"))
         } else {
-            ended = true;
+            format!("[{label}]: {url}")
         }
-    }
-    out
-}
-
-/// `[label]: destination` of a line that is a definition, and whether a title follows it.
-fn definition(line: &str) -> Option<(&str, bool)> {
-    let (label, rest) = line.strip_prefix('[')?.split_once("]:")?;
-    if blank(label) || label.starts_with('^') || label.contains(['[', ']']) {
-        return None;
-    }
-    let rest = rest.trim();
-    let end = if rest.starts_with('<') { rest.find('>')? + 1 } else { rest.find([' ', '\t']).unwrap_or(rest.len()) };
-    let (url, title) = rest.split_at(end);
-    let good = !url.is_empty() && (title.is_empty() || (title.starts_with([' ', '\t']) && is_title(title.trim())));
-    good.then(|| (line.trim_end().strip_suffix(title).unwrap_or(line), !title.is_empty()))
-}
-
-/// One complete link title: `"..."`, `'...'` or `(...)`.
-fn is_title(t: &str) -> bool {
-    let close = match t.chars().next() {
-        Some('(') => ')',
-        Some(c @ ('"' | '\'')) => c,
-        _ => return false,
-    };
-    let mut escaped = false;
-    let end = t[1..].find(|c: char| {
-        // A `(` in a `(...)` title needs a backslash.
-        let hit = (c == close || (close == ')' && c == '(')) && !escaped;
-        escaped = c == '\\' && !escaped;
-        hit
     });
-    end.is_some_and(|i| &t[1 + i..] == close.encode_utf8(&mut [0; 4]))
-}
-
-/// The items of a list with no markers and no indent, each one after a blank line.
-fn list_text(src: &str) -> String {
-    let mut out = String::new();
-    let mut indent = 0;
-    for l in src.lines() {
-        let t = l.trim_start_matches(' ');
-        if is_item(l) {
-            let text = t[t.find([' ', '\t']).unwrap_or(t.len())..].trim_start();
-            indent = l.len() - text.len();
-            out += "\n";
-            out += text;
-        } else {
-            out += &l[(l.len() - t.len()).min(indent)..];
-        }
-        out += "\n";
-    }
-    out
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// The label and the first text of a footnote definition (`[^label]: text`).
@@ -456,10 +385,8 @@ fn document(src: &str) -> Vec<Block> {
 /// A list item interrupts a paragraph only when it is a bullet or starts at 1 and has text.
 fn starts_list_in_para(line: &str) -> bool {
     let t = line.trim_start();
-    if t.starts_with(['-', '*', '+']) {
-        return t.len() > 2;
-    }
-    t.starts_with("1.") || t.starts_with("1)")
+    let text = t.strip_prefix(['-', '*', '+']).or_else(|| t.strip_prefix("1.")).or_else(|| t.strip_prefix("1)"));
+    text.is_some_and(|text| !blank(text))
 }
 
 /// The top and bottom margins of a block, in points (`mt-*`, `mb-*`, `my-*`).
@@ -510,7 +437,7 @@ fn style(font: TextStyle, ink: Color) -> MarkdownStyle {
 /// Inline text of a heading, escaped so that the parser does not read its start as a block
 /// mark (`1. Start` is a heading, not a list).
 fn escape_start(t: &str) -> String {
-    if !interrupts(t) && definition(t).is_none() {
+    if !interrupts(t) && definitions(t).is_empty() {
         return t.to_owned();
     }
     let digits = t.chars().take_while(char::is_ascii_digit).count();
@@ -631,7 +558,7 @@ fn settle(id: &str, i: usize, block: El, lh: f32) -> El {
 /// The preview of the Markdown text `src` of `path`. Each file keeps its own scroll.
 pub fn view<S: EditorHost>(path: &str, src: &str) -> El {
     let bs = document(src);
-    let defs = definitions(&bs);
+    let defs = definitions(src);
     let mut content = col().key("editor-md").w_full().px(rem(1.5)).py(rem(1.0));
     let n = bs.len();
     let mut prev_mb: Option<f32> = None;
@@ -695,24 +622,25 @@ mod tests {
 
     #[test]
     fn a_link_definition_reaches_the_other_blocks() {
-        let defs = super::definitions(&blocks("See [the docs][d].\n\n[d]: https://a.test\n[^1]: note\n\n```\n[x]: y\n```"));
+        let defs = super::definitions("See [the docs][d].\n\n[d]: https://a.test\n[^1]: note\n\n```\n[x]: y\n```");
         assert_eq!(super::with_definitions("See [the docs][d].", &defs), "[d]: https://a.test\n\nSee [the docs][d].");
         assert_eq!(super::with_definitions("Plain", &defs), "Plain");
-        assert_eq!(super::definitions(&blocks("[Note]: save the file first")), "");
+        assert_eq!(super::definitions("[Note]: save the file first"), "");
     }
 
     #[test]
     fn a_paragraph_after_a_label_is_no_definition() {
-        let defs = |src: &str| super::definitions(&blocks(src));
+        let defs = super::definitions;
         assert_eq!(defs("[TODO]: fix the login flow"), "");
         assert_eq!(defs("[a]: u \"T\" x"), "");
         assert_eq!(defs("[a]: u (a (b)"), "");
+        assert_eq!(defs("[a\\]: /url"), "");
         assert_eq!(defs("[a]: <u v> (T)\n[b]: w 'T'"), "[a]: <u v>\n[b]: w");
     }
 
     #[test]
     fn definitions_come_after_comments_and_titles_and_in_quotes_and_lists() {
-        let defs = |src: &str| super::definitions(&blocks(src));
+        let defs = super::definitions;
         assert_eq!(defs("<!-- links -->\n[d]: u"), "[d]: u");
         assert_eq!(defs("<!--\n[x]: y\n-->\n[d]: u"), "[d]: u");
         assert_eq!(defs("<!-->\n[d]: u"), "[d]: u");
@@ -762,6 +690,15 @@ mod tests {
     #[test]
     fn a_rule_of_the_list_marker_ends_the_list() {
         assert_eq!(blocks("- a\n- - -\n\n- b\n\n- - -"), vec![Block::List("- a".into()), Block::Rule, Block::List("- b".into()), Block::Rule]);
+    }
+
+    #[test]
+    fn an_empty_item_goes_on_with_a_paragraph() {
+        for src in ["text\n1.\nmore", "text\n1)  \nmore", "text\n*  \nmore"] {
+            assert!(matches!(&blocks(src)[..], [Block::Para(_)]), "{src:?}");
+        }
+        assert_eq!(blocks("text\n\u{a0}\nmore"), vec![Block::Para("text\n\u{a0}\nmore".into())]);
+        assert_eq!(blocks("text\n1. a"), vec![Block::Para("text".into()), Block::List("1. a".into())]);
     }
 
     #[test]

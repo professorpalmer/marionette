@@ -56,7 +56,7 @@ def extract_goal_paths(goal: str) -> list[str]:
         raw = raw.rstrip(").,;:]}")
         if not raw:
             continue
-        key = raw.replace("\\", "/").lower()
+        key = raw.replace("\\", "/")
         if key in seen:
             continue
         seen.add(key)

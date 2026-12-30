@@ -326,6 +326,7 @@ impl Host {
         if let Some(id) = self.shell.active.clone().filter(|id| self.user_stopped(id)) {
             match &event {
                 Event::Interrupted { ok: false, .. } => self.stop_failed(&id),
+                Event::Interrupted { .. } => _ = self.live.stop_chip.remove(&id),
                 Event::Rewound { reply, .. } if !reply.as_ref().is_ok_and(|r| r.ok) => {
                     self.rebuild_next(&id);
                     let _ = self.cmds.send(crate::net::Cmd::Reload(id));

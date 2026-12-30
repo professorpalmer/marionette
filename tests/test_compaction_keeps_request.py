@@ -60,6 +60,13 @@ def test_newer_request_replaces_carried_one(tmp_path, monkeypatch):
 _RESIDUAL = {"role": "user", "content": "[Earlier conversation summarized to fit context]\nbody", "_compressed_summary": True}
 
 
+def test_each_spelling_of_a_path_is_one_file():
+    paths = set()
+    for path in ("/repo/src/a.py", "src/a.py", "./src/a.py", "src//a.py", "src/x/../a.py", "../repo/src/a.py"):
+        remember_path(paths, path, "/repo")
+    assert paths == {"src/a.py"}
+
+
 def test_edited_and_mentioned_paths_go_into_the_residual():
     edited = set()
     mentioned = set()

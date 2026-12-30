@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use icu_properties::{CodePointMapData, props::EastAsianWidth};
+use icu_properties::{CodePointMapData, props::{EastAsianWidth, GeneralCategory}};
 use opencode_kit::model::{Message, Part, ToolStatus};
 use rune::{
     Color, Cx, Direction, El, GrowthSpec, Key, KeyEvent, Shadow, Span, Spring, TextStyle, Tx, col,
@@ -165,21 +165,19 @@ fn line_counts(raw: &str) -> (usize, usize) {
     (phys, vis)
 }
 
-/// Monospace display columns for `s` (`\t` = 2 spaces, East Asian Wide / Emoji = 2 cols,
-/// combining / variation selectors = 0 cols, other chars = 1 col) so UTF-8 text never inflates
-/// horizontal scroll width by 2–4×.
+/// About how many monospace columns `s` takes, from each character alone: a tab and an East Asian
+/// wide character (most emoji too) are 2, a combining mark and an invisible format character are 0,
+/// and each other character is 1.
 fn display_cols(s: &str) -> usize {
     if s.is_ascii() {
         return s.len() + s.bytes().filter(|&b| b == b'\t').count();
     }
-    let widths = CodePointMapData::<EastAsianWidth>::new();
+    let (widths, kinds) = (CodePointMapData::<EastAsianWidth>::new(), CodePointMapData::<GeneralCategory>::new());
     let mut cols = 0usize;
     for ch in s.chars() {
         cols += match ch {
             '\t' => 2,
-            '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}' | '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FE20}'..='\u{FE2F}' => 0,
+            _ if matches!(kinds.get(ch), GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark | GeneralCategory::Format) => 0,
             _ => match widths.get(ch) {
                 EastAsianWidth::Wide | EastAsianWidth::Fullwidth => 2,
                 _ => 1,
@@ -720,4 +718,14 @@ fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
         }
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_mark_takes_no_column() {
+        for (s, cols) in [("a\u{e0100}", 1), ("e\u{483}\u{5d0}\u{591}\u{e9}", 3), ("\u{304b}\u{3099}", 2), ("\t\u{200b}\u{feff}\u{6f22}", 4), ("a\tb", 4), ("", 0)] {
+            assert_eq!(super::display_cols(s), cols, "{s:?}");
+        }
+    }
 }

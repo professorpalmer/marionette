@@ -596,7 +596,8 @@ fn free_port() -> Result<u16, String> {
 
 /// The last lines of the backend log, for a start that failed.
 fn tail(log: &Path) -> String {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let bytes = std::fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(6)..].join("\n")
 }
@@ -732,6 +733,15 @@ mod tests {
         let err = pick(&HashMap::new(), &dir).unwrap_err();
         assert!(err.contains(".marionette"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_that_is_not_utf8_shows_its_end() {
+        let log = std::env::temp_dir().join(format!("mn-tail-{}.log", std::process::id()));
+        std::fs::write(&log, b"1\n2\n3\n4\n5\n6\xff\r\n7\n").unwrap();
+        let end = tail(&log);
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(end, "2\n3\n4\n5\n6\u{fffd}\n7");
     }
 
     #[test]

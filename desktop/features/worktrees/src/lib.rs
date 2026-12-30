@@ -811,16 +811,20 @@ fn commit_max<S: ShellHost>(s: &mut S) {
 }
 
 /// A spin press: the field shows the new value, and React `onChange` posts it. As in a number
-/// input with `min=1 max=100`, a press that cannot step inside the limits does nothing.
+/// input with `min=1 max=100`, a press that cannot step inside the limits does nothing, and 50.5
+/// steps to 51 or 50. A text that is no number steps from the loaded limit.
 fn step_max<S: ShellHost>(s: &mut S, step: i64) {
     if disabled(s) {
         return;
     }
-    let old = max_shown(s).trim().parse::<i64>().unwrap_or(0);
-    let v = old.saturating_add(step).clamp(1, 100);
+    let number = |text: String| text.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    let Some(old) = number(max_shown(s)).or_else(|| number(max_now(s))) else { return };
+    let next = old + step as f64;
+    let v = if step > 0 { next.floor() } else { next.ceil() }.clamp(1.0, 100.0);
     if v == old || (v > old) != (step > 0) {
         return;
     }
+    let v = v as i64;
     let k = scoped(s, MAX);
     *s.field_mut(&k) = TextEdit::new(v.to_string());
     let seen = max_now(s);
@@ -1065,6 +1069,19 @@ mod tests {
             h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": max, "worktrees": []}));
             step_max(&mut h, step);
             assert_eq!((max_shown(&h).as_str(), h.shell.posting.is_empty()), (want, max != 99));
+        }
+    }
+
+    #[test]
+    fn a_spin_press_steps_from_the_typed_number() {
+        for (typed, step, want) in [("50.5", 1, "51"), ("50.5", -1, "50"), (" 7 ", 1, "8"), ("", 1, "26"), ("5x", -1, "24"), ("inf", 1, "26"), ("0.5", -1, "0.5"), ("1e9", -1, "100")] {
+            let mut h = Host::default();
+            h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": 25, "worktrees": []}));
+            let k = scoped(&h, MAX);
+            *h.field_mut(&k) = TextEdit::new(typed);
+            set_local(&mut h, MAX_SEEN, json!("25"));
+            step_max(&mut h, step);
+            assert_eq!(max_shown(&h), want, "{typed:?} {step}");
         }
     }
 

@@ -87,12 +87,13 @@ pub struct Host {
     /// `relocate_session`), with the folder that each names.
     pub relocates: HashMap<String, String>,
     pub plans: crate::plan_reply::Plans,
-    /// The chat of the last usage read, and the reads after the one of its switch.
+    /// The chat of the last usage read, and the quick reads since its switch (React
+    /// `switchRetries`).
     usage_for: Option<String>,
     usage_tries: u32,
-    /// The unavailable replies since then that did not replace the good numbers.
+    /// The last usage reply gave no numbers of the open chat: a quick read follows.
     #[cfg(feature = "statusbar")]
-    usage_held: u32,
+    usage_again: bool,
     /// The last good usage of each chat (React `lastBySession`): a switch shows it at once.
     #[cfg(feature = "statusbar")]
     usages: HashMap<String, Value>,
@@ -312,7 +313,7 @@ impl Host {
             usage_for: None,
             usage_tries: 0,
             #[cfg(feature = "statusbar")]
-            usage_held: 0,
+            usage_again: false,
             #[cfg(feature = "statusbar")]
             usages: HashMap::new(),
             #[cfg(feature = "statusbar")]
@@ -697,13 +698,12 @@ impl Host {
             return self.end_left_new_chat(None);
         }
         let Some(new) = self.new_chat.take() else { return };
-        let typed = self.edit.text.trim().to_owned();
         let draft = self.drafts.peek(&self.storage, &new.from).unwrap_or_default();
-        if typed.is_empty() {
+        if self.edit.text.trim().is_empty() {
             // Blanks would hide the draft of that chat.
             self.set_composer("");
         } else if !draft.is_empty() {
-            self.edit = TextEdit::new(&format!("{draft}\n\n{typed}"));
+            self.edit = TextEdit::new(&format!("{draft}\n\n{}", self.edit.text));
         }
         self.open(&new.from);
     }
@@ -2740,18 +2740,18 @@ impl Host {
     fn step_usage(&mut self, now: f64) -> f64 {
         let mut every: f64 = if self.shell.sessions.iter().any(|r| r.busy) { 2.0 } else { 10.0 };
         // `processUsage.ts`: a switch shows the last numbers of the chat and reads again at once,
-        // then up to 8 times, 150 ms after each reply, until the numbers are of the open chat.
+        // then up to 8 times, 150 ms after the last read, while a reply has no numbers of the chat.
         let switched = self.usage_for != self.shell.active;
         if switched {
             self.usage_for = self.shell.active.clone();
             self.usage_tries = 0;
             self.forget_usage();
-            self.usage_held = 0;
+            self.usage_again = false;
             if let Some(known) = self.shell.active.as_ref().and_then(|id| self.usages.get(id)) {
                 self.shell.get.insert(USAGE.into(), known.clone());
             }
         }
-        if self.usage_tries < 8 && !self.usage_is_current() {
+        if self.usage_again {
             every = 0.15;
         }
         // One read at a time: the backend answers them one after the other. A reply can be lost.
@@ -2759,8 +2759,6 @@ impl Host {
             every = every.max(10.0);
         }
         if switched || now - self.usage_at >= every {
-            // The read of the switch is not one of the 8.
-            self.usage_tries += u32::from(!switched);
             self.usage_at = now;
             self.usage_waits = true;
             let _ = self.cmds.send(Cmd::Get(USAGE.into()));
@@ -2775,10 +2773,12 @@ impl Host {
         self.shell.get_errors.remove(USAGE);
     }
 
-    /// The last reply names the open chat, or no chat at all.
+    /// The reply gave no numbers of the open chat: a quick read follows, 8 at most after a switch.
     #[cfg(feature = "statusbar")]
-    fn usage_is_current(&self) -> bool {
-        self.shell.get(USAGE).is_some_and(|v| usage_owner(Some(v)).is_none_or(|id| Some(id) == self.shell.active.as_deref()))
+    fn retry_usage(&mut self) -> bool {
+        self.usage_again = self.usage_tries < 8;
+        self.usage_tries += u32::from(self.usage_again);
+        self.usage_again
     }
 
     /// A reply of `GET /api/usage`. `None` when it must not show: it is of another chat, or it is
@@ -2787,7 +2787,11 @@ impl Host {
     #[cfg(feature = "statusbar")]
     pub fn take_usage(&mut self, res: Result<Value, String>) -> Option<Result<Value, String>> {
         self.usage_waits = false;
-        let Ok(v) = &res else { return Some(res) };
+        self.usage_again = false;
+        let Ok(v) = &res else {
+            self.retry_usage();
+            return Some(res);
+        };
         let failed = |part: &str| v[part]["read_status"] == "unavailable";
         let owner = usage_owner(Some(v)).map(str::to_owned);
         if let Some(id) = owner.clone().filter(|_| !failed("session_total") && !failed("session")) {
@@ -2795,11 +2799,13 @@ impl Host {
         }
         let active = self.shell.active.as_deref();
         if owner.is_some() && owner.as_deref() != active {
+            self.retry_usage();
             return None;
         }
         let known = active.is_some_and(|id| self.usages.contains_key(id));
-        if known && failed("session_total") && self.usage_held < 8 {
-            self.usage_held += 1;
+        // `sessionUsageUnavailable`.
+        let unavailable = failed("session_total") || (v["session_total"].is_null() && failed("session"));
+        if known && unavailable && self.retry_usage() {
             return None;
         }
         Some(res)
@@ -3410,6 +3416,12 @@ mod chat_file_tests {
         h.edit = TextEdit::new("  ");
         h.new_chat_failed();
         assert_eq!(h.edit.text, "draft of a");
+        // The blanks around a typed text stay.
+        h.shell.creating = None;
+        h.act(Action::NewSession);
+        h.edit = TextEdit::new("    code\n");
+        h.new_chat_failed();
+        assert_eq!(h.edit.text, "draft of a\n\n    code\n");
     }
 
     #[test]
@@ -3516,8 +3528,7 @@ mod usage_tests {
         let bare = json!({"session": {}, "session_total": {"read_status": "unavailable"}});
         assert_eq!(h.take_usage(Ok(bare.clone())), Some(Ok(bare.clone())), "nothing better is known");
         assert_eq!(h.take_usage(Ok(reply("b", 7))), Some(Ok(reply("b", 7))));
-        // The good reads do not count.
-        h.usage_tries = 8;
+        h.usage_tries = 0;
         for _ in 0..8 {
             assert_eq!(h.take_usage(Ok(bare.clone())), None);
         }
@@ -3531,6 +3542,8 @@ mod usage_tests {
         let (tx, sent) = channel();
         h.cmds = tx;
         h.shell.active = Some("a".into());
+        // The known numbers show, and they are no reply.
+        h.usages.insert("a".into(), reply("a", 5));
         for n in 0..12 {
             h.step_usage(100.0 + f64::from(n) * 0.2);
             h.take_usage(Ok(reply("b", 1)));

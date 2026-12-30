@@ -2033,7 +2033,10 @@ fn price(usd: f64) -> String {
     if usd == 0.0 {
         "$0".into()
     } else if usd < 0.095 {
-        format!("${}", trim_float(format!("{:.*e}", 1, usd).parse::<f64>().unwrap_or(usd)))
+        // `Number(usd.toPrecision(2))`. It rounds a half up and Rust to the even digit. 0.0625 is
+        // the only such price: each other half has no exact float.
+        let two = if usd == 0.0625 { 0.063 } else { format!("{usd:.1e}").parse().unwrap_or(usd) };
+        format!("${}", trim_float(two))
     } else if usd < 10.0 {
         format!("${:.2}", (usd * 100.0 + 1e-7).round() / 100.0)
     } else if usd < 100.0 {
@@ -2224,7 +2227,7 @@ mod tests {
     #[test]
     fn prices_print_as_react_prints_them() {
         assert_eq!(price(0.0), "$0");
-        assert_eq!(price(0.038), "$0.038");
+        assert_eq!([0.038, 0.0155, 0.0625, 0.0399].map(price), ["$0.038", "$0.015", "$0.063", "$0.04"]);
         assert_eq!(price(0.3), "$0.30");
         assert_eq!(price(0.435), "$0.44");
         assert_eq!(price(12.5), "$12.5");

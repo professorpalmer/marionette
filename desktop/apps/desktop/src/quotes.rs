@@ -160,6 +160,7 @@ impl Host {
         if sent.is_empty() || self.quote_chat() != session {
             return;
         }
+        self.keep_open_reply();
         let mut left = self.stored_quotes();
         for q in sent {
             if let Some(i) = left.iter().position(|l| l == q) {
@@ -224,6 +225,12 @@ mod tests {
         h.set_quote_reply(0, "a ");
         h.drop_quotes("a", &sent);
         assert_eq!(h.composer_quotes().len(), 1);
+        // The reply is still open.
+        let sent = h.composer_quotes();
+        h.set_open_quote(Some(0));
+        typed(&mut h, "newer");
+        h.drop_quotes("a", &sent);
+        assert_eq!((h.open_quote(), h.composer_quotes()[0].reply.as_str()), (Some(0), "newer"));
     }
 
     #[test]

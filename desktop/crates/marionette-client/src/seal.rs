@@ -48,14 +48,15 @@ pub fn state_dir() -> PathBuf {
     explicit_state_dir().unwrap_or_else(|| pick_state(crate::home().unwrap_or_default().join(".pmharness")))
 }
 
-/// `HARNESS_STATE_DIR`, with no space around it. A blank value counts as not set.
+/// `HARNESS_STATE_DIR` with no space around it, as an absolute path: the backend starts in another
+/// folder. A blank value counts as not set.
 pub fn explicit_state_dir() -> Option<PathBuf> {
     trimmed(std::env::var_os("HARNESS_STATE_DIR")?)
 }
 
 fn trimmed(dir: std::ffi::OsString) -> Option<PathBuf> {
     let dir = dir.to_str().map(|t| t.trim().into()).unwrap_or(dir);
-    (!dir.is_empty()).then(|| dir.into())
+    (!dir.is_empty()).then(|| std::path::absolute(&dir).unwrap_or_else(|_| dir.into()))
 }
 
 fn pick_state(root: PathBuf) -> PathBuf {
@@ -462,7 +463,9 @@ mod tests {
     #[test]
     fn a_blank_state_folder_counts_as_not_set() {
         assert_eq!(trimmed("   ".into()), None);
-        assert_eq!(trimmed(" /st ".into()), Some("/st".into()));
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(trimmed(format!(" {} ", here.display()).into()), Some(here.clone()));
+        assert_eq!(trimmed(" rel ".into()), Some(here.join("rel")));
     }
 
     /// A recovery record in the form of Electron's `wrapWithCode` for a known key and code, with

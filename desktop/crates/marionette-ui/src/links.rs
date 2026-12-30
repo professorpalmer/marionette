@@ -418,19 +418,17 @@ pub fn open_request(target: &str) -> Option<Value> {
     Some(req)
 }
 
-/// The inline code spans of `src` (each content as written, and trimmed).
+/// The inline code spans of `src` that are file links, each with the text that Markdown draws.
 /// The timeline asks for this set to know which inline code is a link.
 pub fn inline_code_paths(src: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for (event, at) in Parser::new_ext(src, MARKDOWN).into_offset_iter() {
-        if !matches!(event, Event::Code(_)) {
-            continue;
-        }
-        let body = src[at].trim_matches('`');
-        for code in [body, body.trim()] {
-            if looks_like_path_inline_code(code) && !out.iter().any(|c| c == code) {
-                out.push(code.to_owned());
-            }
+    // The parser makes two spaces of a Windows line end in a span, and the timeline draws one.
+    for event in Parser::new_ext(&src.replace("\r\n", "\n"), MARKDOWN) {
+        if let Event::Code(code) = event
+            && looks_like_path_inline_code(&code)
+            && !out.iter().any(|c| **c == *code)
+        {
+            out.push(code.into_string());
         }
     }
     out
@@ -618,11 +616,22 @@ pub fn unlink_dead(text: &str) -> String {
     if !text.contains("](") {
         return text.to_owned();
     }
-    let mut edits = Vec::new();
+    // Each dead link, its label, and where the text of its line starts.
+    let mut edits: Vec<(Range<usize>, &str, usize)> = Vec::new();
     // The dead link that is open, and the end of its label up to now.
     let mut dead: Option<(Range<usize>, usize)> = None;
     let mut images = 0;
+    let mut line = None;
     for (event, at) in Parser::new_ext(text, MARKDOWN).into_offset_iter() {
+        let line_at = match &event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::Emphasis | Tag::Strong | Tag::Strikethrough) => *line.get_or_insert(at.start),
+            // A label of two lines belongs to the line of its link.
+            Event::Start(_) | Event::SoftBreak | Event::HardBreak if dead.is_none() => {
+                line = None;
+                at.end
+            }
+            _ => *line.get_or_insert(at.start),
+        };
         match event {
             Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) if images == 0 && !link_opens(&dest_url) => {
                 let label = at.start + 1;
@@ -633,8 +642,8 @@ pub fn unlink_dead(text: &str) -> String {
                 if let Some((link, end)) = dead.take()
                     && let Some(n) = text[end..link.end].find("](")
                 {
-                    let label = text[link.start + 1..end + n].to_owned();
-                    edits.push((link, label));
+                    let label = &text[link.start + 1..end + n];
+                    edits.push((link, label, line_at));
                 }
             }
             Event::Start(Tag::Image { .. }) => images += 1,
@@ -645,7 +654,37 @@ pub fn unlink_dead(text: &str) -> String {
             *end = at.end.max(*end);
         }
     }
-    rewrite(text, edits)
+    let mut out = text.to_owned();
+    // From the end, so the places before an edit stay as they are.
+    let mut edits = edits.into_iter().rev().peekable();
+    while let Some((link, label, line_at)) = edits.next() {
+        out.replace_range(link, label);
+        if edits.peek().is_none_or(|next| next.2 != line_at) {
+            keep_line_as_text(&mut out, line_at);
+        }
+    }
+    out
+}
+
+/// Escapes the mark at `at`, the start of the text of a line, when the line reads as a block (a
+/// heading, a list, a rule) and not as the text of a paragraph.
+fn keep_line_as_text(out: &mut String, at: usize) {
+    // Four spaces are a code block. Markdown does not draw the spaces at the start of a line.
+    let spaces = out[at..].len() - out[at..].trim_start_matches([' ', '\t']).len();
+    out.replace_range(at..at + spaces, "");
+    let line = out[at..].split(['\n', '\r']).next().unwrap_or("").trim_end();
+    let is_text = |src: &str| matches!(Parser::new_ext(src, MARKDOWN).into_offset_iter().next(), Some((Event::Start(Tag::Paragraph), p)) if p.end >= src.len());
+    // The line at the start of a paragraph, and below other text: `---` makes a heading or a table
+    // of the line above it.
+    let above = line.replace(['-', ':'], "a");
+    if is_text(line) && is_text(&format!("{above}\n{line}")) {
+        return;
+    }
+    // The mark of `1.` is the period.
+    let mark = line.bytes().take_while(u8::is_ascii_digit).count();
+    if line[mark..].starts_with(|c: char| c.is_ascii_punctuation()) {
+        out.insert(at + mark, '\\');
+    }
 }
 
 /// The bare paths and `spill://` URIs of one line of prose, each with the link for it.
@@ -870,6 +909,25 @@ mod tests {
         assert_eq!(unlink_dead(r"a [b\] `c](d)`](bare.py) e"), r"a b\] `c](d)` e");
     }
 
+    /// The label is text, also where it reads as a heading, a list or a rule at a line start.
+    #[test]
+    fn the_label_of_a_dead_link_starts_no_block() {
+        for (src, want) in [
+            ("[# Title](bare.py)", r"\# Title"),
+            ("> - [- a](b.py)", r"> - \- a"),
+            ("a\n[1](b.py)[.](c.py) x\n[2) y](b.py)", "a\n1\\. x\n2\\) y"),
+            ("a\r\n[---](b.py)\r\nc", "a\r\n\\---\r\nc"),
+            ("a | b\n[-|-](b.py)", "a | b\n\\-|-"),
+            ("[- a\nb](b.py) [c](d.py)\n[- e](f.py)", "\\- a\nb c\n\\- e"),
+            ("[    a](b.py) *c*", "a *c*"),
+            ("[[a]](b.py): c", r"\[a]: c"),
+            ("[<div>](b.py)", r"\<div>"),
+            ("a [# b](b.py) [`c`](d.py)\n[**e**](b.py)", "a # b `c`\n**e**"),
+        ] {
+            assert_eq!(unlink_dead(src), want, "{src}");
+        }
+    }
+
     #[test]
     fn a_path_with_a_bracket_is_one_link() {
         let out = autolink("see /tmp/a)b.py now");
@@ -901,6 +959,9 @@ mod tests {
     #[test]
     fn code_spans() {
         let src = "Read `harness/compaction_residual.py` and `backend.py`.\n```\n`in/fence.py`\n```\n`` a/b.rs ``";
-        assert_eq!(inline_code_paths(src), vec!["harness/compaction_residual.py".to_owned(), " a/b.rs ".to_owned(), "a/b.rs".to_owned()]);
+        assert_eq!(inline_code_paths(src), vec!["harness/compaction_residual.py".to_owned(), "a/b.rs".to_owned()]);
+        for src in ["> see `docs/my\n> file.rs`", "`docs/my\r\nfile.rs`"] {
+            assert_eq!(inline_code_paths(src), ["docs/my file.rs"]);
+        }
     }
 }

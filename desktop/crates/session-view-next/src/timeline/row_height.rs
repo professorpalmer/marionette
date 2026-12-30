@@ -585,7 +585,7 @@ fn parse_list_item(trimmed: &str, can_interrupt_ordered: bool) -> Option<&str> {
     None
 }
 
-fn table_cell_count(trimmed: &str) -> usize {
+pub(super) fn table_cell_count(trimmed: &str) -> usize {
     if !trimmed.contains('|') || trimmed.contains("\\|") { return 0; }
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
@@ -597,7 +597,7 @@ fn table_cell_count(trimmed: &str) -> usize {
     cells
 }
 
-fn table_separator_cells(trimmed: &str) -> usize {
+pub(super) fn table_separator_cells(trimmed: &str) -> usize {
     if !trimmed.contains('|') { return 0; }
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);

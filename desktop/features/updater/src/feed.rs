@@ -343,21 +343,18 @@ fn pick<'a>(env: Option<&'a str>, baked: Option<&'a str>) -> Option<&'a str> {
     env.filter(set).or(baked.filter(set))
 }
 
-/// The host of the text after `scheme://` (no port, no user part). It is empty for a bad port.
+/// The host of the text after `scheme://`, without its port. It is empty for a user part (which can
+/// hide the real host), a bad port, or a bracket that is not around an IPv6 address.
 fn host_of(rest: &str) -> &str {
     let auth = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if auth.contains('@') {
-        // A user part can hide the real host: refuse it with an empty host.
-        return "";
-    }
-    match auth.rsplit_once(':') {
-        // The colons of an IPv6 address are not before a port.
-        Some((host, port)) if !port.ends_with(']') => {
-            let one_port = !host.contains(':') || host.ends_with(']');
-            if one_port && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok() { host } else { "" }
-        }
-        _ => auth,
-    }
+    // The colons of an IPv6 address are not before a port.
+    let (host, port) = auth.split_at(auth.find(']').map_or_else(|| auth.find(':').unwrap_or(auth.len()), |end| end + 1));
+    let host_ok = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(ip) => ip.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => !host.contains(['[', ']', '@']),
+    };
+    let port_ok = port.is_empty() || port.strip_prefix(':').is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok());
+    if host_ok && port_ok { host } else { "" }
 }
 
 fn percent_decode(s: &str) -> Result<String, String> {
@@ -451,10 +448,12 @@ mod tests {
         assert_eq!(Source::parse("https://example.com/feed.json"), Ok(Source::Https("https://example.com/feed.json".into())));
         assert!(Source::parse("http://127.0.0.1:8123/feed.json").unwrap().is_test());
         assert_eq!(Source::parse("file:///Users/dev/feed%20dir/feed.json"), Ok(Source::File("/Users/dev/feed dir/feed.json".into())));
-        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f", "http://127.0.0.1:abc/f", "https://example.com:99999/f", "https://example.com:80:90/f", "file:///a%+fb"] {
+        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f", "http://127.0.0.1:abc/f", "https://example.com:99999/f", "https://example.com:80:90/f", "https://example.com:80]/f", "https://[::1/f", "https://[x]/f", "https://[::1]80/f", "file:///a%+fb"] {
             assert!(Source::parse(bad).is_err(), "{bad}");
         }
-        assert!(!Source::parse("https://example.com/f").unwrap().is_test());
+        for ok in ["https://example.com/f", "https://[::1]/f", "https://[::1]:8443/f"] {
+            assert!(!Source::parse(ok).unwrap().is_test(), "{ok}");
+        }
     }
 
     #[test]

@@ -845,6 +845,7 @@ dependencies = [
 name = "marionette-ui"
 version = "0.0.1"
 dependencies = [
+ "icu_properties",
  "marionette-client",
  "opencode-ui",
  "pulldown-cmark",
@@ -965,9 +966,11 @@ dependencies = [
 name = "mn-editor"
 version = "0.0.1"
 dependencies = [
+ "icu_properties",
  "marionette-client",
  "marionette-ui",
  "marionette-web",
+ "pulldown-cmark",
  "rune",
  "rune-kit",
  "serde_json",

@@ -51,16 +51,16 @@ fn sort(nodes: &mut [Node]) {
     }
 }
 
-/// The punctuation order of the ICU root collation, which `localeCompare` uses. Punctuation
-/// sorts before digits, and digits before letters.
+/// The punctuation order of the ICU root collation, which `localeCompare` uses. White
+/// space sorts before punctuation, then come the digits, then the letters.
 const PUNCT: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
 /// The primary weight of one character: its class, then its rank in the class.
 fn primary(c: char) -> (u8, u32) {
-    if let Some(i) = PUNCT.find(c) {
-        (0, i as u32)
-    } else if c.is_whitespace() {
+    if c.is_whitespace() {
         (0, 0)
+    } else if let Some(i) = PUNCT.find(c) {
+        (0, 1 + i as u32)
     } else if c.is_ascii_digit() {
         (1, c as u32)
     } else if c.is_alphabetic() {
@@ -164,6 +164,11 @@ mod tests {
         let t = build(&["zebra", "école", "Eb", "ed", "é.md", "e\u{301}a", "E.md", "f.md", "e.md", "øl", "p", "йб", "ия"], &[]);
         let names: Vec<&str> = t.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["e.md", "E.md", "é.md", "e\u{301}a", "Eb", "école", "ed", "f.md", "øl", "p", "zebra", "ия", "йб"]);
+    }
+
+    #[test]
+    fn a_space_sorts_before_punctuation() {
+        assert!(locale_key("my b.md") < locale_key("my_a.md"));
     }
 
     #[test]

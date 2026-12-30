@@ -133,33 +133,32 @@ fn introduces(text: &str) -> bool {
 /// The line after the paragraph or the list that starts at line `k`. `None` for each other block: a
 /// heading, code, a quote, a table, a rule, a picture, HTML or math keeps the full width.
 fn block_end(lines: &[(Range<usize>, &str)], k: usize) -> Option<usize> {
-    let plain = |l: &str| {
-        !l.starts_with(['#', '|', '>', '<', ' ', '\t', '$', '='])
-            && !super::row_height::is_thematic_break(l)
-            && !["```", "~~~", "![", "---", "***", "___", "- - ", "* * "].iter().any(|m| l.starts_with(m))
-    };
-    if !plain(lines[k].1) {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    use super::row_height::{table_cell_count, table_separator_cells};
+    if lines[k].1.starts_with("\\[") {
         return None;
     }
-    let list = marker(lines[k].1).is_some();
-    // The reply can end in the middle of the marker of the next item: "3" and then "3.".
-    let item = |(range, l): &(Range<usize>, &str)| {
-        marker(l).is_some() || (lines.last().is_some_and(|x| x.0 == *range) && matches!(l.trim_start_matches(|c: char| c.is_ascii_digit()), "" | "." | ")" | "-" | "*" | "+") && l.len() < 4)
-    };
-    let mut n = k + 1;
-    while let Some((_, l)) = lines.get(n) {
-        let goes_on = if l.is_empty() {
-            // The next item, or the next paragraph of the same item.
-            list && lines[n..].iter().find(|x| !x.1.is_empty()).is_some_and(|x| x.1.starts_with([' ', '\t']) || (plain(x.1) && item(x)))
-        } else {
-            (list && l.starts_with([' ', '\t'])) || (plain(l.trim_start()) && (list || marker(l).is_none()))
-        };
-        if !goes_on {
-            break;
-        }
-        n += 1;
+    // Rune starts math, a picture, a numbered list and a table also inside a paragraph.
+    let mut rest: String = lines[k..].iter().take_while(|l| !l.1.starts_with("$$") && !l.1.starts_with("![")).flat_map(|l| [l.1, "\n"]).collect();
+    // The reply can end in the middle of a list marker: a "-" there is not yet the line under a heading.
+    if lines.last().is_some_and(|l| l.1 == "-") && rest.ends_with("\n-\n") {
+        rest.insert_str(rest.len() - 1, " x");
     }
-    Some(n)
+    let mut events = Parser::new_ext(&rest, Options::ENABLE_TABLES).into_offset_iter();
+    let (block, at) = events.next()?;
+    let list = matches!(block, Event::Start(Tag::List(_)));
+    let words = matches!(block, Event::Start(Tag::Paragraph)) && !matches!(events.next(), Some((Event::Start(Tag::Image { .. }) | Event::InlineHtml(_), _)));
+    if !list && !words {
+        return None;
+    }
+    let end = k + rest[..at.end].trim_end().matches('\n').count() + 1;
+    if list {
+        // "3" and then "3.": the number of the next item.
+        let grows = lines[end..].iter().all(|l| l.1.len() < 4 && l.1.bytes().all(|b| b.is_ascii_digit()));
+        return Some(if grows { lines.len() } else { end });
+    }
+    let table = |n: usize| table_cell_count(lines[n].1) > 0 && lines.get(n + 1).is_some_and(|l| table_separator_cells(l.1) == table_cell_count(lines[n].1));
+    (k + 1..end).find(|&n| marker(lines[n].1).is_some() || table(n)).or(Some(end))
 }
 
 #[cfg(test)]
@@ -213,6 +212,22 @@ mod tests {
         assert_eq!(parts(&format!("{TABLE}\n**Notes**\n- a\n- b\n")), ["side: **Notes**\n- a\n- b"]);
         // The intro of code goes below with the code.
         assert!(parts(&format!("{TABLE}\nRun this:\n\n```\nls\n```\n")).is_empty());
+    }
+
+    #[test]
+    fn a_block_is_what_markdown_reads() {
+        for whole in ["***bold italic*** text", "--- dashes", "$5 is the price", "#1 is fixed", "a paragraph\n    - of lines |\nand more", "- - a\n- b"] {
+            assert_eq!(parts(&format!("{TABLE}\n{whole}\n")), [format!("side: {whole}")], "{whole}");
+        }
+        for wide in ["A heading\n---", "A heading\n===", "A\nheading\n--\n\nText.", "***", "a | b\n--|--\n1 | 2", "![a](b.png)", "$$\nx\n$$", "<div>\nx\n</div>"] {
+            assert!(parts(&format!("{TABLE}\n{wide}\n")).is_empty(), "{wide}");
+        }
+        // A block that ends the paragraph goes below.
+        for wide in ["| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--|--\n1 | 2", "![a](b.png)", "$$\nx\n$$", "```\nx\n```"] {
+            assert_eq!(parts(&format!("{TABLE}\nText\n{wide}\n")), ["side: Text", wide], "{wide}");
+        }
+        // The start of a list item, and not yet a heading.
+        assert_eq!(parts(&format!("{TABLE}\nNotes:\n-")).len(), 1);
     }
 
     #[test]

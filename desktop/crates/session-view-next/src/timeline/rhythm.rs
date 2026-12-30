@@ -235,37 +235,43 @@ pub(crate) fn prose_top_inset(body: &str) -> f32 {
 /// Bottom half-leading of `body`'s last line in points when it ends in text (rather than a
 /// fenced block, table, rule, or image), matching `text-box: trim-both text` (`timeline-next.css:425-428`).
 pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
-    let trimmed = body.trim();
-    let last = trimmed.lines().next_back().unwrap_or("").trim();
-    if last.is_empty()
-        || last.ends_with("```")
-        || last.ends_with("~~~")
-        || last.starts_with('|')
-        || super::row_height::is_thematic_break(last)
-        || (last.starts_with("![") && last.ends_with(')'))
-    {
+    use rune_kit::markdown::Block;
+    // The lines after the last blank line or code block. None: the body is empty or ends in code.
+    let (mut fence, mut tail) = (None, Vec::new());
+    for line in body.trim().lines() {
+        if super::step_fence(&mut fence, line) || fence.is_some() || line.trim().is_empty() {
+            tail.clear();
+        } else {
+            tail.push(line);
+        }
+    }
+    let Some(last) = tail.last().map(|l| l.trim()) else { return 0.0 };
+    // A row that starts with a pipe is a table also before its separator arrives.
+    if last.starts_with('|') {
         return 0.0;
     }
-    // Streaming inside an unclosed fenced block: the final rendered block is a code card, not prose.
-    if trimmed.contains("```") || trimmed.contains("~~~") {
-        let mut open_fence: Option<u8> = None;
-        for line in trimmed.lines() {
-            let l = line.trim_start();
-            if let Some(mark) = open_fence {
-                if (mark == b'`' && l.starts_with("```")) || (mark == b'~' && l.starts_with("~~~")) {
-                    open_fence = None;
-                }
-            } else if l.starts_with("```") {
-                open_fence = Some(b'`');
-            } else if l.starts_with("~~~") {
-                open_fence = Some(b'~');
+    // A block in a list is read without the indent of the list.
+    let indent = |l: &str| l.len() - l.trim_start_matches([' ', '\t']).len();
+    let list = indent(tail[0]);
+    let tail = tail.iter().map(|l| &l[indent(l).min(list)..]).collect::<Vec<_>>().join("\n");
+    let blocks = rune_kit::markdown::parse(&tail);
+    let mut end = blocks.last();
+    loop {
+        let font = match end {
+            Some(Block::List { items, .. }) => {
+                end = items.last().and_then(|item| item.last());
+                continue;
             }
-        }
-        if open_fence.is_some() {
-            return 0.0;
-        }
+            Some(Block::Quote(inner)) => {
+                end = inner.last();
+                continue;
+            }
+            Some(Block::Heading(level, _)) => crate::style::md_headings()[(*level as usize).clamp(1, 4) - 1],
+            Some(Block::Para(_)) | None => crate::style::md_font(true),
+            Some(_) => return 0.0,
+        };
+        return line_insets(font).1;
     }
-    line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
 }
 
 /// Words. Every prose row trims its own bottom half-leading via `.mb(-prose_bottom_trim(body))`
@@ -614,5 +620,19 @@ mod tests {
             assert_eq!(prose_bottom_trim(&format!("Words.\n\n{rule}")), 0.0, "{rule}");
         }
         assert!(prose_bottom_trim("Words.\n\n--") > 0.0);
+    }
+
+    #[test]
+    fn only_words_at_the_end_are_trimmed() {
+        let table = "a | b\n--|--\n1 | 2";
+        let list = "1. x\n\n    a | b\n    --|--\n    1 | 2";
+        for body in ["", table, &format!("Intro.\n\n{table}"), list, "| a | b |", "````\ncode\n```\nstill code", "```\ncode\n```", "> ```\n> code", "![a](b.png)"] {
+            assert_eq!(prose_bottom_trim(body), 0.0, "{body}");
+        }
+        let words = prose_bottom_trim("Words.");
+        for body in [&format!("{table}\n\nWords."), &format!("{table}\n- item"), "a | b", "```\ncode\n```\nWords.", "````\n```\n````\nWords.\r\n"] {
+            assert_eq!(prose_bottom_trim(body), words, "{body}");
+        }
+        assert_eq!(prose_bottom_trim("Title\n---"), prose_bottom_trim("## Title"));
     }
 }

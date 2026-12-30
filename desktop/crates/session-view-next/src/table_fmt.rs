@@ -635,65 +635,23 @@ fn parse_sep_line(line: &str, base: usize, cells: &mut Vec<Range<usize>>) -> Opt
     Some(out)
 }
 
-/// Calls `f(abs_byte_index)` for every single ASCII `' '` inside `cell` that lies in plain text
-/// (skipping backtick code spans, `<...>` HTML tags, Markdown link `](...)` targets, and runs of
-/// multiple spaces).
+/// Calls `f(abs_byte_index)` for every single ASCII `' '` inside `cell` that lies in plain text: not
+/// in a code span, an HTML tag, the target of a link, or a run of spaces.
 #[inline(never)]
 fn for_each_plain_space(src: &str, cell: Range<usize>, f: &mut dyn FnMut(usize)) {
-    let s = &src[cell.clone()];
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'`' if is_unescaped(b, i) => {
-                let run = b[i..].iter().take_while(|&&c| c == b'`').count();
-                i += run;
-                // Backticks that never close are plain text.
-                i += crate::turns::thought_fold::code_end(&s[i..], run).map_or(0, |n| n + run);
+    use pulldown_cmark::{Event, Options, Parser};
+    // The word before the cell keeps its first characters from starting a list, a heading or a block.
+    const LEAD: &str = "a ";
+    let line = format!("{LEAD}{}", &src[cell.clone()]);
+    let b = line.as_bytes();
+    for (event, at) in Parser::new_ext(&line, Options::empty()).into_offset_iter() {
+        if !matches!(event, Event::Text(_)) {
+            continue;
+        }
+        for i in at.start.max(LEAD.len() + 1)..at.end {
+            if b[i] == b' ' && b[i - 1] != b' ' && b.get(i + 1).is_some_and(|&c| c != b' ') {
+                f(cell.start + i - LEAD.len());
             }
-            b'<' if is_unescaped(b, i) && b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'!')) => {
-                i += 1;
-                let mut quote = 0u8;
-                while i < b.len() {
-                    let c = b[i];
-                    if quote != 0 {
-                        if c == quote {
-                            quote = 0;
-                        }
-                    } else if c == b'"' || c == b'\'' {
-                        quote = c;
-                    } else if c == b'>' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            b']' if is_unescaped(b, i) && b.get(i + 1) == Some(&b'(') => {
-                i += 2;
-                let mut depth = 1usize;
-                while i < b.len() && depth > 0 {
-                    if b[i] == b'\\' {
-                        i = (i + 2).min(b.len());
-                        continue;
-                    }
-                    if b[i] == b'(' {
-                        depth += 1;
-                    } else if b[i] == b')' {
-                        depth -= 1;
-                    }
-                    i += 1;
-                }
-            }
-            b' ' => {
-                let prev_space = i > 0 && b[i - 1] == b' ';
-                let next_space = b.get(i + 1) == Some(&b' ');
-                if !prev_space && !next_space && i > 0 && i + 1 < b.len() {
-                    f(cell.start + i);
-                }
-                i += 1;
-            }
-            _ => i += 1,
         }
     }
 }
@@ -793,6 +751,19 @@ mod tests {
         for end in second_row..=full.len() {
             let on_right = with_enhanced_tables(&full[..end], end < full.len(), key, |v| v.text.contains("|---|---:|"));
             assert!(on_right, "not aligned at {:?}", &full[..end]);
+        }
+    }
+
+    #[test]
+    fn only_the_spaces_of_plain_text_are_bound() {
+        let spaces = |cell: &str| {
+            let mut at = Vec::new();
+            for_each_plain_space(cell, 0..cell.len(), &mut |i| at.push(i));
+            at
+        };
+        // A tag, a link or a code span that never closes is plain text.
+        for (cell, want) in [("x <b y z", vec![1, 4, 6]), ("x](y z", vec![4]), ("x `y z", vec![1, 4]), ("- 5 ms", vec![1, 3]), ("<b c='>'>5 ms</b>", vec![10]), ("[a b](c 'd e') `f g`", vec![2, 14]), ("a  b", vec![]), ("", vec![])] {
+            assert_eq!(spaces(cell), want, "{cell}");
         }
     }
 

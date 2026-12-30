@@ -9,6 +9,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, Script};
+use icu_properties::script::ScriptWithExtensions;
+
 use crate::links::{is_external_url, is_spill_uri, looks_like_file_path, looks_like_shell_command};
 
 /// One link of an output text: its bytes, and what it opens (a URL, a `spill://` address or a path).
@@ -165,14 +169,10 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
         };
         let (mut a, mut b) = (i, end);
         i = end;
-        let quoted = matches!(line[a], '"' | '\'');
-        if quoted && line[a] == line[b - 1] {
-            // The link is the path between the quotes.
+        if matches!(line[a], '"' | '\'') {
+            // The link is the path between the quotes, also between two different ones.
             a += 1;
             b -= 1;
-        } else if quoted {
-            // Two different quotes: no path starts with a quote.
-            continue;
         } else if no_ends(line, a, b) {
             continue;
         }
@@ -196,12 +196,12 @@ pub fn path_matches(line: &[char]) -> Vec<PathMatch> {
     out
 }
 
-/// The letters of the scripts with no space between the words: Chinese, Japanese and Korean, Thai,
-/// Lao, Burmese and Khmer.
+/// A character of a script that joins its words, or joins them to a name: Chinese, Japanese and
+/// Korean, Yi, Thai, Lao, Burmese and Khmer. The extensions give `ー` to Japanese.
 fn unspaced(c: char) -> bool {
-    matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1100}'..='\u{11ff}' | '\u{1780}'..='\u{17ff}' | '\u{3005}'..='\u{3007}'
-        | '\u{3040}'..='\u{318f}' | '\u{31a0}'..='\u{a4cf}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}'
-        | '\u{ff66}'..='\u{ffdc}' | '\u{20000}'..='\u{3ffff}')
+    type S = Script;
+    let scripts = [S::Han, S::Hiragana, S::Katakana, S::Hangul, S::Bopomofo, S::Yi, S::Thai, S::Lao, S::Myanmar, S::Khmer];
+    !c.is_ascii() && scripts.iter().any(|s| ScriptWithExtensions::new().has_script(c, *s))
 }
 
 fn sep(c: char) -> bool {
@@ -319,15 +319,15 @@ fn word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 /// A letter of a folder or file name. JavaScript has ASCII only: a home folder can be `/home/josé`,
-/// also with the accent as its own char. The other marks are the ones of Arabic, Indic, Thai, Lao
-/// and Japanese names.
+/// also with the accent as its own char. A variation selector is a mark too, but it is the end of
+/// an emoji before the path.
 fn word_dash(c: char) -> bool {
+    use GeneralCategory::{NonspacingMark, SpacingMark};
     word(c)
         || c == '-'
-        || c.is_alphanumeric()
-        || matches!(c, '\u{300}'..='\u{36f}' | '\u{64b}'..='\u{65f}' | '\u{93c}' | '\u{94d}' | '\u{9bc}' | '\u{9cd}' | '\u{a3c}' | '\u{a4d}'
-            | '\u{abc}' | '\u{acd}' | '\u{b3c}' | '\u{b4d}' | '\u{bcd}' | '\u{c4d}' | '\u{cbc}' | '\u{ccd}' | '\u{d4d}' | '\u{dca}'
-            | '\u{e31}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}' | '\u{eb1}'..='\u{ebc}' | '\u{ec8}'..='\u{ecd}' | '\u{3099}' | '\u{309a}')
+        || !c.is_ascii()
+            && (c.is_alphanumeric()
+                || !matches!(c, '\u{fe00}'..='\u{fe0f}') && matches!(CodePointMapData::<GeneralCategory>::new().get(c), NonspacingMark | SpacingMark))
 }
 fn word_plus(c: char) -> bool {
     word_dash(c) || c == '+'
@@ -415,6 +415,7 @@ mod tests {
         assert_eq!(links("Read spill://sess/call_1.txt."), ["spill://sess/call_1.txt"]);
         assert_eq!(links("error at src/lib.rs:12:4 and /tmp/a.py"), ["src/lib.rs:12:4", "/tmp/a.py"]);
         assert_eq!(links("logo@2x.png"), ["logo@2x.png"]);
+        assert_eq!(links("open \"/tmp/a b.rs' now"), ["/tmp/a b.rs"]);
         assert!(links("mail john.doe+tag@example.com now").is_empty());
         assert!(links("https:// and plain words, exit 1").is_empty());
         for path in ["/home/jos\u{e9}/project/src/a.rs", "C:\\Users\\Jose\u{301}\\proj\\a.rs"] {
@@ -432,6 +433,11 @@ mod tests {
             ("report.v2最终.docx", &[]),
             ("ดูไฟล์src/a.rs", &[]),
             ("//修改了src/a.rs", &[]),
+            ("\u{1b001}src/a.rs", &[]),
+            ("\u{aa60}src/a.rs", &[]),
+            ("データーsrc/a.rs", &[]),
+            ("/home/ကျွန်တော်/a.rs", &["/home/ကျွန်တော်/a.rs"]),
+            ("\u{26a0}\u{fe0f}src/a.rs", &["src/a.rs"]),
             ("/home/u/app에서 src/a.rs", &[]),
             ("/home/u/我的 文档/a.rs", &["/home/u/我的 文档/a.rs"]),
             ("file:///tmp/项目/a.rs", &["file:///tmp/项目/a.rs"]),

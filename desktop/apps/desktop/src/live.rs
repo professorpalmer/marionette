@@ -56,6 +56,8 @@ pub struct Live {
     fence: HashMap<String, (u64, u64)>,
     /// `resumeQueuedRef`: a resume that waits for the end of the turn.
     resume: HashSet<String>,
+    /// Sessions where a Stop added an end chip and has no reply yet.
+    pub stop_chip: HashSet<String>,
     /// Resumes that are due, by session: the clock time.
     resume_at: HashMap<String, f64>,
     /// The last results read: the session and the time, and whether one is in flight.
@@ -173,6 +175,9 @@ impl Host {
     /// `stopLocal`: the open turn of `id` ends on the screen, and its stream does not count.
     pub(crate) fn end_local(&mut self, id: &str) {
         self.next_stream(id);
+        if self.turns.get(id).is_some_and(|t| !t.ended()) {
+            self.live.stop_chip.insert(id.to_owned());
+        }
         self.end_turn_now(id, true);
         self.stream_fence(id);
     }
@@ -180,9 +185,10 @@ impl Host {
     /// The backend did not stop the turn of `id`: its end chip goes, and the state poll attaches
     /// to it.
     pub(crate) fn stop_failed(&mut self, id: &str) {
+        // A Stop in an idle chat added no chip: the last one is of an earlier turn.
+        let own = self.live.stop_chip.contains(id);
         self.input_released(id);
-        if let Some(list) = self.terminals.get_mut(id) {
-            // A Stop in an idle chat added no chip: the last one can be of a turn that ended itself.
+        if own && let Some(list) = self.terminals.get_mut(id) {
             list.pop_if(|(at, row)| at.is_none() && row["cause"] == "cancelled");
         }
         self.rebuild_next(id);
@@ -225,6 +231,7 @@ impl Host {
         }
         match res {
             Ok(v) if v["ok"] == true => {
+                self.live.stop_chip.remove(id);
                 let _ = self.cmds.send(Cmd::Reload(id.to_owned()));
                 if self.shell.active.as_deref() != Some(id) {
                     return;
@@ -895,6 +902,13 @@ mod tests {
         assert_eq!(h.terminals["a"].len(), 2);
         h.stop_replied("a", Err("no".into()));
         assert_eq!(h.terminals["a"].len(), 1);
+        // A second Stop, before the read that follows the first one.
+        h.start_turn("a", "more");
+        h.stop_turn();
+        h.stop_turn();
+        h.stop_replied("a", Ok(json!({"ok": true})));
+        h.stop_replied("a", Err("no".into()));
+        assert_eq!(h.terminals["a"].len(), 2);
     }
 
     /// A command that ran when the app opened the chat ends in its own card.

@@ -660,7 +660,7 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
     # Never reinterpret an absolute path or traversal-looking hint as a fuzzy
     # lookup. resolve_editor_path already performed containment above.
     drive, _ = os.path.splitdrive(query)
-    normalized = query.replace("\\", "/").strip("/")
+    normalized = "/".join(p for p in query.replace("\\", "/").split("/") if p not in ("", "."))
     if drive or os.path.isabs(query) or not normalized or ".." in normalized.split("/"):
         return 404, {"error": "File not found", "path": rel_posix}
 
@@ -668,8 +668,8 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
         max_files = max(1, int(os.environ.get("HARNESS_FILE_RESOLVE_MAX_FILES", "20000")))
     except Exception:
         max_files = 20000
-    needle = normalized.casefold()
-    basename_only = "/" not in normalized
+    # macOS can store an accent as a mark of its own.
+    needle = "/" + unicodedata.normalize("NFC", normalized).casefold()
     matches: list[str] = []
     visited = 0
     for root, dirs, files in os.walk(repo, topdown=True):
@@ -686,13 +686,7 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
                 }
             candidate_abs = os.path.join(root, filename)
             candidate_rel = os.path.relpath(candidate_abs, repo).replace("\\", "/")
-            folded = candidate_rel.casefold()
-            matched = (
-                filename.casefold() == needle
-                if basename_only
-                else folded == needle or folded.endswith("/" + needle)
-            )
-            if matched:
+            if ("/" + unicodedata.normalize("NFC", candidate_rel).casefold()).endswith(needle):
                 try:
                     resolve_editor_path(repo, candidate_abs)
                 except ValueError:

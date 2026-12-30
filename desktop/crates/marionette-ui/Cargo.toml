@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 marionette-client.workspace = true
 opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
 pulldown-cmark = { version = "0.13", default-features = false }

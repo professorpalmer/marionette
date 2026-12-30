@@ -7,8 +7,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 marionette-ui.workspace = true
 marionette-client.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 rune.workspace = true
 rune-kit.workspace = true
 serde_json.workspace = true

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use marionette_ui::board::Storage;
-use marionette_wire::quoted::{QuoteItem, normal_item};
+use marionette_wire::quoted::{QuoteItem, is_space, normal_item};
 use serde_json::{Map, Value, json};
 
 /// React `STORE_KEY`.
@@ -443,7 +443,7 @@ pub fn has_secret_shape(text: &str) -> bool {
     // bearer <20+ of [a-z0-9._-+=/] with a digit>
     let token = |c: u8| alnum(c) || b"._-+=/".contains(&c);
     for i in starts("bearer") {
-        let at = low.len() - low[i + 6..].trim_start().len();
+        let at = low.len() - low[i + 6..].trim_start_matches(is_space).len();
         if at == i + 6 {
             continue;
         }
@@ -457,10 +457,10 @@ pub fn has_secret_shape(text: &str) -> bool {
     let names = ["api_key", "api-key", "apikey", "x-harness-token", "authorization"];
     for name in names {
         for i in starts(name) {
-            let Some(value) = low[i + name.len()..].trim_start().strip_prefix([':', '=']) else { continue };
-            let value = value.trim_start();
+            let Some(value) = low[i + name.len()..].trim_start_matches(is_space).strip_prefix([':', '=']) else { continue };
+            let value = value.trim_start_matches(is_space);
             let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
-            let value = value.split(|c: char| c.is_whitespace() || c == '"' || c == '\'').next().unwrap_or_default();
+            let value = value.split(|c: char| is_space(c) || c == '"' || c == '\'').next().unwrap_or_default();
             if length(value) >= 16 && value.bytes().any(|c| c.is_ascii_digit()) {
                 return true;
             }
@@ -513,6 +513,9 @@ mod tests {
         // `\s` takes a no-break space.
         assert!(has_secret_shape("api_key:\u{a0}'12345678abcdefgh'"));
         assert!(has_secret_shape("bearer\u{a0}abc123def456ghi789jkl0"));
+        // It takes U+FEFF too, and not U+0085.
+        assert!(has_secret_shape("bearer\u{feff}abc123def456ghi789jkl0"));
+        assert!(has_secret_shape("api_key\u{feff}=\u{feff}12345678\u{85}abcdefgh"));
     }
 
     fn plain(_: &str) -> bool {

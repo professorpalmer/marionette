@@ -36,6 +36,9 @@ def test_file_resolve_prefers_exact_then_unique_suffix(tmp_path):
     assert unique["path"] == "harness/api/routing_savings.py"
     assert unique["exact"] is False
 
+    for hint in ("./api/routing_savings.py", "api//./routing_savings.py", "./routing_savings.py"):
+        assert get_file_resolve(hint, svc)[1]["path"] == "harness/api/routing_savings.py"
+
 
 def test_file_resolve_reports_ambiguity_and_skips_dependencies(tmp_path):
     for parent in ("one", "two", "node_modules/pkg"):

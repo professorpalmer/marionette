@@ -1265,12 +1265,18 @@ impl Turn {
         if !self.ended {
             let (cause, state) = match stopped {
                 true => ("cancelled", "interrupted"),
-                false => ("provider_eof", if self.texts > 0 { "settled_incomplete" } else { "aborted" }),
+                false => ("provider_eof", if self.answered() { "settled_incomplete" } else { "aborted" }),
             };
             self.chip((cause, state, cause_copy(cause).to_owned()), now, &mut out);
             self.end(now, "session.execution.interrupted", &mut out);
         }
         out
+    }
+
+    /// Does the turn have a text that is not blank (React `hasPartialAssistantAnswer`)?
+    fn answered(&self) -> bool {
+        let full = |t: &str| !t.trim().is_empty();
+        full(&self.text_buf) || self.said.iter().any(|t| full(t)) || self.streams.iter().any(|s| s.text && full(&s.buf))
     }
 
     /// The turn end chip of this turn, when it has one: a `turn_terminal` display row.

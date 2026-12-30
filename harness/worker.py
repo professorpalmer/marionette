@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
+import unicodedata
 import uuid
 import logging
 import threading
@@ -144,45 +146,44 @@ class WorkerResult:
     terminal_diagnostics: dict = field(default_factory=dict)
 
 
+def _in_name(char: str, marks: str) -> bool:
+    """A letter, an accent, a digit or one of ``marks``: the path name goes on."""
+    return bool(char) and (unicodedata.category(char)[0] in "LMN" or char in marks)
+
+
 def scope_goal_paths_to_worktree(
     goal: str, live_repo: str, wt_path: str = "",
 ) -> str:
     """Rewrite live-checkout absolute paths in ``goal`` to worktree-relative paths.
 
     Nested workers are confined to ``wt_path``; prompting them with the live
-    repo absolute path causes path-traversal rejections. Relative tokens and
-    paths outside ``live_repo`` are left unchanged. Never weakens containment.
+    repo absolute path causes path-traversal rejections. Only the text of the
+    ``live_repo`` path changes, to ``./``. A longer path that contains it, a URL
+    and a path that leaves it with ``..`` stay. Never weakens containment.
     """
     text = goal or ""
     if not text or not live_repo:
         return text
-    try:
-        from harness.implement_guards import extract_goal_paths
-    except Exception:
-        return text
-    live_abs = os.path.abspath(live_repo)
-    live_norm = os.path.normcase(live_abs)
-    rewritten = text
-    for token in extract_goal_paths(text):
-        raw = (token or "").strip().strip("'\"`")
-        if not raw or not os.path.isabs(raw):
-            continue
-        try:
-            abs_tok = os.path.abspath(raw)
-            common = os.path.commonpath([live_abs, abs_tok])
-        except (ValueError, OSError, TypeError):
-            continue
-        if os.path.normcase(common) != live_norm:
-            continue
-        try:
-            rel = os.path.relpath(abs_tok, live_abs).replace("\\", "/")
-        except ValueError:
-            continue
-        if rel == ".." or rel.startswith("../"):
-            continue
-        rewritten = rewritten.replace(token, rel)
+    windows = os.sep == "\\"
+    sep = r"[\\/]" if windows else "/"
+    root = sep.join(re.escape(part) for part in os.path.abspath(live_repo).split(os.sep))
+
+    def relative(match) -> str:
+        rest, after = match.groups()
+        outside = _in_name(text[max(0, match.start() - 1):match.start()], "_-.~$%+/\\)]}")
+        if rest is None:
+            outside = outside or _in_name(after, "_-~$%+#@&=*([{\\")
+        else:
+            inside = posixpath.normpath(rest.replace("\\", "/") if windows else rest)
+            outside = outside or re.match(r"\.\.(?![\w.-])", inside) is not None
+        return match.group(0) if outside else "./"
+
     del wt_path  # documented for callers; confinement is enforced at tool layer
-    return rewritten
+    # Group 1: the path below the root. Group 2: what follows the root itself.
+    return re.sub(
+        rf"{root}(?:{sep}+(?=([^\s'\"`|;<>]*))|(?=\.*(.?)))",
+        relative, text, flags=re.IGNORECASE if windows else 0,
+    )
 
 
 def _worker_stopped_by_guard_or_budget(

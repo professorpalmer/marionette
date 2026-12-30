@@ -97,6 +97,29 @@ fn stream_cut_before_done_settles_as_interrupted() {
     assert_eq!(turn.terminal().map(|r| r["text"].clone()), Some(serde_json::json!("Provider stream ended before a clean finish.")));
 }
 
+/// `hasPartialAssistantAnswer`: a blank text is no partial answer.
+#[test]
+fn a_cut_stream_is_incomplete_only_with_a_text() {
+    let delta = |text: &str, id: &str| serde_json::json!({"kind": "message_delta", "data": {"text": text, "stream_id": id}});
+    let tool = serde_json::json!({"kind": "action_start", "data": {"id": "c", "kind": "read_file", "goal": "x"}});
+    for id in ["", "s1"] {
+        for (frames, state) in [
+            (vec![], "aborted"),
+            (vec![delta(" \n\u{a0}", id)], "aborted"),
+            (vec![delta(" ", id), tool.clone()], "aborted"),
+            (vec![delta(" ", id), delta("hi", id)], "settled_incomplete"),
+            (vec![delta("hi", id), tool.clone(), delta(" ", id)], "settled_incomplete"),
+        ] {
+            let mut turn = Turn::new(SESSION, "msg_b");
+            for f in &frames {
+                turn.frame(f, 5);
+            }
+            turn.abort(6, false);
+            assert_eq!(turn.terminal().unwrap()["state"], state, "{frames:?}");
+        }
+    }
+}
+
 /// The live turn end chip follows React `settleFromAssistantDone`, `settleFromStreamError` and
 /// `settleFromUserStop`. A clean or unnamed finish paints none.
 #[test]

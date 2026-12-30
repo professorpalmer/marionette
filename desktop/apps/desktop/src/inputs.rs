@@ -142,6 +142,7 @@ impl Host {
     /// The next send of the user lets queued prompts run again (`userStoppedRef = false`).
     pub fn input_released(&mut self, session: &str) {
         self.inputs.stopped.remove(session);
+        self.live.stop_chip.remove(session);
     }
 
     /// The user pressed Stop: no queued prompt runs at the end of this stream.

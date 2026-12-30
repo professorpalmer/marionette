@@ -8,8 +8,10 @@
 //! (`.cm-lineNumbers .cm-gutterElement`).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use icu_properties::{CodePointMapData, props::EastAsianWidth};
 use marionette_ui::tokens::{colors, hex};
 use rune::{Color, Drag, El, KeyEvent, Live, ScrollPos, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::syntax::{Highlight, Highlighter, Paint, Syntax, SyntaxTheme};
@@ -143,7 +145,7 @@ pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
     let python = lang == Some("python");
     lezer_fixes(python, code, &mut out);
     if !python {
-        let mut marks = script_marks(code);
+        let mut marks = script_marks(code, &out);
         // Lezer tags the name after `const`, `let` or `var` a definition, whatever its case.
         // The lexer marks a name with a capital first letter as a type (`DEFAULT_PxORT`).
         marks.extend(declared_names(code, &out).into_iter().map(|r| (r, Syntax::Function)));
@@ -155,27 +157,12 @@ pub(crate) fn highlight(lang: Option<&str>, code: &str) -> Vec<Highlight> {
         let k = covered.partition_point(|(s, _)| *s <= i);
         k > 0 && covered[k - 1].1 > i
     };
-    let bytes = code.as_bytes();
-    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if (b.is_ascii_alphabetic() || b == b'_' || b == b'$') && (i == 0 || !ident(bytes[i - 1])) {
-            let start = i;
-            while i < bytes.len() && ident(bytes[i]) {
-                i += 1;
-            }
-            if !inside(start) {
-                let kind = if python && PY_WORD_OPS.contains(&&code[start..i]) {
-                    Syntax::Keyword
-                } else {
-                    Syntax::Variable
-                };
-                out.push((start..i, Paint::Kind(kind)));
-            }
-            continue;
+    for name in code.split(|c: char| !name_char(c)).filter(|w| !name_at(w).is_empty()) {
+        let start = name.as_ptr() as usize - code.as_ptr() as usize;
+        if !inside(start) {
+            let kind = if python && PY_WORD_OPS.contains(&name) { Syntax::Keyword } else { Syntax::Variable };
+            out.push((start..start + name.len(), Paint::Kind(kind)));
         }
-        i += 1;
     }
     out.sort_by_key(|(r, _)| r.start);
     out
@@ -342,6 +329,20 @@ fn raw_blocks(code: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// A character of a name in the Lezer grammars of JavaScript and Python: an ASCII letter, a digit,
+/// `_`, `$`, or a character after U+00A0 that is no space.
+fn name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$' || (c > '\u{a0}' && c != '\u{feff}' && !c.is_whitespace())
+}
+
+/// The name at the start of `text`, or an empty text.
+fn name_at(text: &str) -> &str {
+    if text.starts_with(|c: char| c.is_ascii_digit()) {
+        return "";
+    }
+    &text[..text.find(|c: char| !name_char(c)).unwrap_or(text.len())]
+}
+
 /// Places where the Rune lexers and the Lezer tags differ in a script:
 /// - The Rune lexers paint the `:` after a parameter or a property name. Lezer gives it no tag
 ///   (text color).
@@ -351,7 +352,6 @@ fn raw_blocks(code: &str) -> Vec<std::ops::Range<usize>> {
 /// - Python: Lezer tags a class or a parameter name as `variableName`, a call as
 ///   `function(variableName)`, and only a class definition as `definition(className)`.
 fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
-    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     let statements = if python { Vec::new() } else { statements(code) };
     let statement = |at: usize| &statements[statements.partition_point(|s| s.start <= at) - 1];
     for (r, paint) in out.iter_mut() {
@@ -373,21 +373,22 @@ fn lezer_fixes(python: bool, code: &str, out: &mut [Highlight]) {
             *paint = Paint::Kind(Syntax::Punctuation);
             continue;
         }
-        // A property name before `:` or `?:` declares it: `definition(propertyName)`.
+        // A property name before `:` or `?:` declares it: `definition(propertyName)`. After a `.`
+        // it is a member (`a ? o.p : 1`). A `.` on the line before can be the end of a comment.
         if !python && kind == Syntax::Property {
             let rest = code[r.end..].trim_start();
-            if rest.starts_with(':') || rest.starts_with("?:") {
+            let member = code[..r.start].trim_end_matches([' ', '\t', '#']).ends_with('.');
+            if !member && (rest.starts_with(':') || rest.starts_with("?:")) {
                 *paint = Paint::Kind(Syntax::Function);
             }
             continue;
         }
         let end = r.start + t.len();
         let word = &code[r.start..end];
-        let name = word.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$');
-        if !name {
+        if name_at(word).is_empty() {
             continue;
         }
-        let glued = (r.start > 0 && ident(code.as_bytes()[r.start - 1])) || code.as_bytes().get(end).is_some_and(|b| ident(*b));
+        let glued = code[..r.start].ends_with(name_char) || code[end..].starts_with(name_char);
         if glued {
             *paint = Paint::Kind(Syntax::Variable);
             continue;
@@ -441,7 +442,6 @@ struct Statement<'a> {
 /// The statements of a script. A statement starts on a line that has no indent and does not start
 /// with `}`, `)` or `,` (the end of a list that wraps).
 fn statements(code: &str) -> Vec<Statement<'_>> {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
     let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b','));
     let mut starts = vec![0];
     starts.extend(code.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| !wraps(i)));
@@ -449,9 +449,9 @@ fn statements(code: &str) -> Vec<Statement<'_>> {
     for (k, &start) in starts.iter().enumerate() {
         let end = starts.get(k + 1).copied().unwrap_or(code.len());
         let body = &code[start..end];
-        let head = &body[..body.find(|c: char| !word(c)).unwrap_or(body.len())];
+        let head = name_at(body);
         let names_end = if head == "import" {
-            let from = body.split(|c: char| !word(c)).find(|w| *w == "from");
+            let from = body.split(|c: char| !name_char(c)).find(|w| *w == "from");
             from.map_or(end, |w| w.as_ptr() as usize - code.as_ptr() as usize + w.len())
         } else {
             0
@@ -465,82 +465,110 @@ fn statements(code: &str) -> Vec<Statement<'_>> {
 /// opens each `.ts`, `.tsx`, `.js` and `.jsx` file with `javascript({ jsx: true, typescript: true })`):
 /// - the `<`, `</`, `>` and `/>` of a JSX tag: `angleBracket` inside a tag, pink in okaidia;
 /// - the `${` and `}` of a template interpolation: no tag of their own, so the string color.
-fn script_marks(code: &str) -> Vec<(std::ops::Range<usize>, Syntax)> {
+///
+/// `spans` gives the regular expressions: a quote in one starts no string.
+fn script_marks(code: &str, spans: &[Highlight]) -> Vec<(std::ops::Range<usize>, Syntax)> {
+    /// What is open around a place of the code.
+    enum Open {
+        Brace,
+        /// A `${` of a template.
+        Hole,
+        Template,
+        /// A JSX tag up to its `>`. `text`: its text and its close tag follow. `args`: the count of
+        /// its open type arguments (`<List<T>`).
+        Tag { text: bool, args: usize },
+        /// The text between a tag and its close tag.
+        Text,
+    }
     let b = code.as_bytes();
+    // The last close tag of each name. A `<T>` with no close tag after it is a type parameter.
+    let closes: HashMap<&str, usize> = code.match_indices("</").map(|(i, _)| (tag_name(&code[i + 2..]), i)).collect();
+    let regexes: HashMap<usize, usize> = spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Regex)).map(|(r, _)| (r.start, r.end)).collect();
     let mut marks = Vec::new();
-    // One entry for each open `{`: true when `${` opened it.
-    let mut braces: Vec<bool> = Vec::new();
-    let mut template = false;
+    let mut open: Vec<Open> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        if template {
-            match c {
+        let next = b.get(i + 1).copied();
+        let in_text = matches!(open.last(), Some(Open::Text));
+        match open.last_mut() {
+            Some(Open::Template) => match c {
                 b'\\' => i += 1,
-                b'`' => template = false,
-                b'$' if b.get(i + 1) == Some(&b'{') => {
+                b'`' => {
+                    open.pop();
+                }
+                b'$' if next == Some(b'{') => {
                     marks.push((i..i + 2, Syntax::String));
-                    braces.push(true);
-                    template = false;
+                    open.push(Open::Hole);
                     i += 1;
                 }
                 _ => {}
-            }
-            i += 1;
-            continue;
-        }
-        match c {
-            b'/' if b.get(i + 1) == Some(&b'/') => i = code[i..].find('\n').map_or(b.len(), |n| i + n),
-            b'/' if b.get(i + 1) == Some(&b'*') => i = code[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 1),
-            b'"' | b'\'' => i = string_end(b, i),
-            b'`' => template = true,
-            b'{' => braces.push(false),
-            b'}' => {
-                if braces.pop() == Some(true) {
-                    marks.push((i..i + 1, Syntax::String));
-                    template = true;
+            },
+            Some(Open::Tag { text, args }) => match c {
+                b'/' if matches!(next, Some(b'/' | b'*')) => i = comment_end(code, i),
+                // The value of an attribute has no escapes and can have more than one line.
+                b'"' | b'\'' => i += code[i + 1..].find(c as char).map_or(0, |n| n + 1),
+                b'{' => open.push(Open::Brace),
+                b'<' if code[..i].ends_with(name_char) => *args += 1,
+                b'<' => {
+                    // The open one is no tag: read this `<` again without it.
+                    open.pop();
+                    continue;
                 }
-            }
-            b'<' if jsx_tag_start(code, i) => {
-                let open = if b.get(i + 1) == Some(&b'/') { 2 } else { 1 };
-                marks.push((i..i + open, Syntax::Keyword));
-                let mut j = i + open;
-                while j < b.len() {
-                    match b[j] {
-                        b'"' | b'\'' => j = string_end(b, j),
-                        b'{' => {
-                            let mut depth = 0usize;
-                            while j < b.len() {
-                                match b[j] {
-                                    b'{' => depth += 1,
-                                    b'}' => {
-                                        depth -= 1;
-                                        if depth == 0 {
-                                            break;
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                                j += 1;
-                            }
-                        }
-                        b'>' => {
-                            let from = if b[j - 1] == b'/' { j - 1 } else { j };
-                            marks.push((from..j + 1, Syntax::Keyword));
-                            break;
-                        }
-                        b'<' => break,
-                        _ => {}
+                b'>' if *args > 0 => *args -= usize::from(b[i - 1] != b'='),
+                b'>' => {
+                    // The `/` of `</>` is a part of the mark before.
+                    let empty = b[i - 1] == b'/' && marks.last().is_some_and(|(r, _)| r.end < i);
+                    let text = *text && !empty;
+                    marks.push((i - usize::from(empty)..i + 1, Syntax::Keyword));
+                    open.pop();
+                    if text {
+                        open.push(Open::Text);
                     }
-                    j += 1;
                 }
-                i = j;
-            }
-            _ => {}
+                _ => {}
+            },
+            _ => match c {
+                b'{' => open.push(Open::Brace),
+                b'<' if tag_follows(code, i) && (in_text || no_value_before(code, i)) => {
+                    let close = next == Some(b'/');
+                    if close && in_text {
+                        open.pop();
+                    }
+                    let text = !close && closes.get(tag_name(&code[i + 1..])).is_some_and(|&at| at > i);
+                    open.push(Open::Tag { text, args: 0 });
+                    marks.push((i..i + 1 + usize::from(close), Syntax::Keyword));
+                    i += usize::from(close);
+                }
+                // Quotes, comments and `}` are only text here.
+                _ if in_text => {}
+                b'/' if matches!(next, Some(b'/' | b'*')) => i = comment_end(code, i),
+                b'/' => i = regexes.get(&i).map_or(i, |end| end - 1),
+                b'"' | b'\'' => i = string_end(b, i),
+                b'`' => open.push(Open::Template),
+                b'}' => {
+                    if let Some(Open::Hole) = open.pop() {
+                        marks.push((i..i + 1, Syntax::String));
+                    }
+                }
+                _ => {}
+            },
         }
         i += 1;
     }
     marks
+}
+
+/// The name of a JSX tag (`a`, `my-tag`, `Menu.Item`) at the start of `text`. A fragment has none.
+fn tag_name(text: &str) -> &str {
+    let text = text.trim_start();
+    &text[..text.find(|c: char| !(name_char(c) || matches!(c, '-' | '.' | ':'))).unwrap_or(text.len())]
+}
+
+/// The index of the last byte of the comment that starts at `i`, or the end of the code.
+fn comment_end(code: &str, i: usize) -> usize {
+    let close = if code[i..].starts_with("//") { "\n" } else { "*/" };
+    code[i + 2..].find(close).map_or(code.len(), |n| i + 1 + n + close.len())
 }
 
 /// The index of the closing quote of the string that starts at `i` (or the end of its line).
@@ -556,17 +584,18 @@ fn string_end(b: &[u8], i: usize) -> usize {
     j.min(b.len().saturating_sub(1))
 }
 
-/// True when the `<` at `i` starts a JSX tag: a name, `>` or `/` follows it, and no value comes
-/// before it (a name, `)` or `]` before it makes it a comparison or a type argument).
-fn jsx_tag_start(code: &str, i: usize) -> bool {
-    let b = code.as_bytes();
-    let next = b.get(i + 1).copied();
-    if !next.is_some_and(|n| n.is_ascii_alphabetic() || n == b'>' || n == b'/') {
-        return false;
-    }
+/// True when a name, `>` or `/` follows the `<` at `i`.
+fn tag_follows(code: &str, i: usize) -> bool {
+    let rest = &code[i + 1..];
+    rest.starts_with(['>', '/']) || !name_at(rest).is_empty()
+}
+
+/// True when no value comes before the `<` at `i`. A value (a name, `)` or `]`) makes it a
+/// comparison or a type argument, not a JSX tag.
+fn no_value_before(code: &str, i: usize) -> bool {
     let before = code[..i].trim_end();
     if let Some(head) = before.strip_suffix("return")
-        && !head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        && !head.ends_with(name_char)
     {
         return true;
     }
@@ -602,18 +631,17 @@ fn force(spans: Vec<Highlight>, mut marks: Vec<(std::ops::Range<usize>, Syntax)>
     out
 }
 
-/// The ranges of the names that `const`, `let` or `var` declare: Lezer tags them
+/// The ranges of the names directly after `const`, `let` or `var`: Lezer tags them
 /// `definition(variableName)`, which okaidia paints orange. The word must be a keyword in `spans`,
 /// so a comment, a string or the text of a tag declares nothing.
 fn declared_names(code: &str, spans: &[Highlight]) -> Vec<std::ops::Range<usize>> {
-    let other = |c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$');
     let mut out = Vec::new();
     for (r, _) in spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Keyword)) {
         // One span can hold more than one keyword (`export const `).
-        for word in code[r.clone()].split(other).filter(|w| matches!(*w, "const" | "let" | "var")) {
+        for word in code[r.clone()].split(|c: char| !name_char(c)).filter(|w| matches!(*w, "const" | "let" | "var")) {
             let after = word.as_ptr() as usize - code.as_ptr() as usize + word.len();
             let rest = code[after..].trim_start();
-            let name = &rest[..rest.find(other).unwrap_or(rest.len())];
+            let name = name_at(rest);
             if !name.is_empty() && name != "enum" {
                 let start = code.len() - rest.len();
                 out.push(start..start + name.len());
@@ -802,57 +830,15 @@ fn head_caret(text: &str, anchor: usize, focus: usize, shown: bool) -> Option<El
 /// `.cm-line { padding: 0 2px 0 6px }`: the right padding.
 const LINE_PAD_R: f32 = 2.0;
 
-/// The columns of the longest line. A tab counts as 4 (`tabSize`). A wide character (Chinese,
-/// Japanese, Korean, emoji) counts as 2: its fallback glyph is not wider.
+/// The columns of the longest line, an estimate that measures no glyph. A tab counts as 4
+/// (`tabSize`). A character that Unicode calls wide (Chinese, Japanese, Korean, emoji) counts as 2.
 pub(crate) fn longest_line(text: &str) -> f32 {
+    let widths = CodePointMapData::<EastAsianWidth>::new();
     let cols = |c: char| match c {
         '\t' => 4,
-        '\u{1100}'..='\u{115f}'
-        // The characters of the symbol blocks that are emoji by default.
-        | '\u{231a}'..='\u{231b}'
-        | '\u{23e9}'..='\u{23ec}'
-        | '\u{23f0}'
-        | '\u{23f3}'
-        | '\u{25fd}'..='\u{25fe}'
-        | '\u{2614}'..='\u{2615}'
-        | '\u{2648}'..='\u{2653}'
-        | '\u{267f}'
-        | '\u{2693}'
-        | '\u{26a1}'
-        | '\u{26aa}'..='\u{26ab}'
-        | '\u{26bd}'..='\u{26be}'
-        | '\u{26c4}'..='\u{26c5}'
-        | '\u{26ce}'
-        | '\u{26d4}'
-        | '\u{26ea}'
-        | '\u{26f2}'..='\u{26f3}'
-        | '\u{26f5}'
-        | '\u{26fa}'
-        | '\u{26fd}'
-        | '\u{2705}'
-        | '\u{270a}'..='\u{270b}'
-        | '\u{2728}'
-        | '\u{274c}'
-        | '\u{274e}'
-        | '\u{2753}'..='\u{2755}'
-        | '\u{2757}'
-        | '\u{2795}'..='\u{2797}'
-        | '\u{27b0}'
-        | '\u{27bf}'
-        | '\u{2b1b}'..='\u{2b1c}'
-        | '\u{2b50}'
-        | '\u{2b55}'
-        // U+303F, between these two, is narrow.
-        | '\u{2e80}'..='\u{303e}'
-        | '\u{3040}'..='\u{a4cf}'
-        | '\u{ac00}'..='\u{d7a3}'
-        | '\u{f900}'..='\u{faff}'
-        | '\u{fe10}'..='\u{fe19}'
-        | '\u{fe30}'..='\u{fe6f}'
-        | '\u{ff00}'..='\u{ff60}'
-        | '\u{ffe0}'..='\u{ffe6}'
-        | '\u{1f000}'..='\u{1faff}'
-        | '\u{20000}'..='\u{3fffd}' => 2,
+        // A pictograph that is not an emoji by default can also have a wide glyph.
+        '\u{1f000}'..='\u{1faff}' => 2,
+        c if !c.is_ascii() && matches!(widths.get(c), EastAsianWidth::Wide | EastAsianWidth::Fullwidth) => 2,
         _ => 1,
     };
     text.split('\n').map(|l| l.chars().map(cols).sum::<usize>()).max().unwrap_or(0) as f32
@@ -1017,6 +1003,7 @@ mod tests {
         assert!(end > 5.0 * char_w() && end <= longest_line(text) * char_w(), "{end}");
         assert_eq!(longest_line("\u{2705}\u{274c}\u{2b50}\u{2500}"), 7.0);
         assert_eq!(longest_line("\u{fe10}\u{303f}\u{303f}"), 4.0);
+        assert_eq!(longest_line("\u{2329}a\u{232a}"), 5.0);
     }
 
     #[test]
@@ -1048,6 +1035,47 @@ mod tests {
             let hs = highlight(Some("typescript"), code);
             assert!(!hs.iter().any(|(r, p)| r.contains(&at) && *p == Paint::Kind(Syntax::Function)), "{code}: {hs:?}");
         }
+    }
+
+    #[test]
+    fn a_name_can_have_letters_that_are_not_ascii() {
+        for (lang, code, name, kind) in [
+            ("typescript", "const café = 1;", "café", Syntax::Function),
+            ("typescript", "let π = 1;", "π", Syntax::Function),
+            ("typescript", "f(cafe\u{301}Bar);", "cafe\u{301}Bar", Syntax::Variable),
+            ("typescript", "f(Éa, 1);", "Éa", Syntax::Variable),
+            ("python", "naïve = 1", "naïve", Syntax::Variable),
+            ("typescript", "const\u{3000}a = 1;", "a", Syntax::Function),
+        ] {
+            let at = code.rfind(name).unwrap();
+            let hs = highlight(Some(lang), code);
+            let whole = |r: &std::ops::Range<usize>| r.start == at && r.end >= at + name.len();
+            assert!(hs.iter().any(|(r, p)| whole(r) && *p == Paint::Kind(kind)), "{code}: {hs:?}");
+        }
+    }
+
+    #[test]
+    fn a_member_before_a_colon_is_no_definition() {
+        let kind = |code: &str, at: usize| highlight(Some("typescript"), code).into_iter().find(|(r, _)| r.contains(&at)).map(|(_, p)| p);
+        assert_eq!(kind("a ? o.p : 1", 6), Some(Paint::Kind(Syntax::Property)));
+        let code = "type T = {\n  // The name.\n  p: string;\n};\n";
+        assert_eq!(kind(code, code.find("p:").unwrap()), Some(Paint::Kind(Syntax::Function)));
+    }
+
+    #[test]
+    fn a_quote_in_the_text_of_a_tag_starts_no_string() {
+        let marks = |code: &str| {
+            let mut m = script_marks(code, &BUILTIN.with(|b| b.highlight(Some("tsx"), code).to_vec()));
+            m.sort_by_key(|(r, _)| r.start);
+            m.into_iter().map(|(r, _)| code[r].to_owned()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(marks("a = <p>Don't stop</p>;"), "< > </ >");
+        assert_eq!(marks("a = <><b x='\\' y=\"\n\"/>`don't {f('}', `${x}`)} <i>\"</i></>;"), "< > < /> ${ } < > </ > </ >");
+        assert_eq!(marks("a = <L<() => T> i={<b/>}>it's</L>;"), "< < /> > </ >");
+        // A type parameter has no text.
+        assert_eq!(marks("f = <T,>(a: T) => 'x'; g = `${a}`;"), "< > ${ }");
+        assert_eq!(marks("a = /['\"`]/; b = <i>x</i>;"), "< > </ >");
+        assert_eq!(marks("a = <p"), "<");
     }
 
     #[test]

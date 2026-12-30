@@ -173,10 +173,10 @@ fn format_price(usd: f64) -> String {
         return "$0".into();
     }
     if usd < 0.095 {
-        // `Number(usd.toPrecision(2))`.
-        let digits = 1 - usd.log10().floor() as i32;
-        let p = 10f64.powi(digits);
-        return format!("${}", js_number((usd * p).round() / p));
+        // `Number(usd.toPrecision(2))`. It rounds a half up and Rust to the even digit. 0.0625 is
+        // the only such price: each other half has no exact float.
+        let two = if usd == 0.0625 { 0.063 } else { format!("{usd:.1e}").parse().unwrap_or(usd) };
+        return format!("${}", js_number(two));
     }
     if usd < 10.0 {
         return format!("${:.2}", (usd * 100.0 + 1e-7).round() / 100.0);
@@ -656,7 +656,7 @@ mod tests {
     #[test]
     fn prices_and_context_match_react() {
         assert_eq!(format_price(0.0), "$0");
-        assert_eq!(format_price(0.038), "$0.038");
+        assert_eq!([0.038, 0.0155, 0.0625, 0.0399].map(format_price), ["$0.038", "$0.015", "$0.063", "$0.04"]);
         assert_eq!(format_price(0.09999999), "$0.10");
         assert_eq!(format_price(0.435), "$0.44");
         assert_eq!(format_price(0.3), "$0.30");

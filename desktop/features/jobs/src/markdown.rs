@@ -139,7 +139,7 @@ impl Reader {
     /// Ends the open text run as a paragraph. The text of a tight item has no paragraph event.
     fn flush(&mut self) {
         let run = std::mem::take(&mut self.run);
-        if !run.text.trim().is_empty() {
+        if !run.text.is_empty() {
             self.put(Block::Para(run));
         }
     }
@@ -279,8 +279,7 @@ impl Reader {
                 self.images -= 1;
                 // `img: ({ alt }) => <span>{alt || 'Image reference'}</span>`.
                 let (start, _) = self.starts.pop().unwrap_or_default();
-                if self.run.text[start..].trim().is_empty() {
-                    self.run.text.truncate(start);
+                if self.images == 0 && self.run.text.len() == start {
                     self.run.text.push_str("Image reference");
                 }
             }
@@ -584,6 +583,9 @@ mod tests {
     fn images_and_html_follow_the_react_parts() {
         assert_eq!(inline("![a chart](x.png)").text, "a chart");
         assert_eq!(inline("![](x.png)").text, "Image reference");
+        assert_eq!(inline("a ![ ](x.png) b").text, "a   b");
+        assert_eq!(inline("![a ![](x.png)](y.png)").text, "a ");
+        assert_eq!(parse("a\n\n&nbsp;\n\nb")[1], Block::Para("\u{a0}".into()));
         assert_eq!(inline("a <b>bold</b> c").text, "a bold c");
         assert_eq!(inline("1 < 2").text, "1 < 2");
     }

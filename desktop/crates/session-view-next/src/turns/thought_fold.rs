@@ -142,7 +142,7 @@ const CODE: char = '\u{e000}';
 
 /// Where the code span ends that `ticks` backticks opened before `after`. A span closes with as
 /// many backticks as it opens with: ``a ` b``.
-pub(crate) fn code_end(after: &str, ticks: usize) -> Option<usize> {
+fn code_end(after: &str, ticks: usize) -> Option<usize> {
     let mut at = 0;
     loop {
         let n = at + after[at..].find('`')?;
@@ -154,8 +154,8 @@ pub(crate) fn code_end(after: &str, ticks: usize) -> Option<usize> {
     }
 }
 
-/// `marks`: the code spans keep their backticks.
-fn hide_code(line: &str, marks: bool) -> (String, Vec<String>) {
+/// `line` with [`CODE`] in the place of each code span, and the spans with their backticks.
+fn hide_code(line: &str) -> (String, Vec<String>) {
     let line = line.replace(CODE, "");
     let (mut out, mut code) = (String::with_capacity(line.len()), Vec::new());
     let mut rest = line.as_str();
@@ -164,11 +164,9 @@ fn hide_code(line: &str, marks: bool) -> (String, Vec<String>) {
         let after = &rest[a + ticks..];
         match code_end(after, ticks) {
             Some(n) => {
-                let text = &after[..n];
-                let inner = text.strip_prefix(' ').and_then(|t| t.strip_suffix(' ')).filter(|t| !t.trim().is_empty());
                 out.push_str(&rest[..a]);
                 out.push(CODE);
-                code.push(if marks { &rest[a..a + ticks + n + ticks] } else { inner.unwrap_or(text) }.to_owned());
+                code.push(rest[a..a + ticks + n + ticks].to_owned());
                 rest = &after[n + ticks..];
             }
             None => {
@@ -234,10 +232,10 @@ fn unmark(line: &str) -> String {
     out
 }
 
-/// `normalizePlainTextNarration`: the reasoning with no Markdown chrome (links, code marks,
-/// emphasis, headings), and no blank lines at the ends. A code block keeps each character.
-/// `marks`: the code spans keep their backticks, for a text that Markdown draws.
-fn plain_narration(text: &str, marks: bool) -> String {
+/// `normalizePlainTextNarration` with `keepCode`: the reasoning with no Markdown chrome (links,
+/// emphasis, headings), and no blank lines at the ends, for a text that Markdown draws. A code
+/// block keeps each character, and a code span its backticks.
+fn plain_narration(text: &str) -> String {
     let raw = text.replace("\r\n", "\n");
     let mut fence = None;
     let lines: Vec<String> = raw
@@ -248,7 +246,7 @@ fn plain_narration(text: &str, marks: bool) -> String {
             }
             let hashes = line.chars().take_while(|&c| c == '#').count();
             let line = if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) { line[hashes..].trim_start() } else { line };
-            let (s, code) = hide_code(line, marks);
+            let (s, code) = hide_code(line);
             let s = unlink(&s, true);
             let s = unlink(&s, false);
             let s = unbold(&s, '*', false);
@@ -269,44 +267,72 @@ const LINE: usize = 260;
 /// How much of a thought the line reads: a live one is read again with each token.
 const READ: usize = 2400;
 
-/// A code fence, a rule, a table separator or a lone mark: a line with no words.
-fn no_words(line: &str) -> bool {
-    let line = line.trim();
-    (line.starts_with("```") || line.starts_with("~~~")) && !line.contains(char::is_whitespace)
-        || line.chars().all(|c| c.is_whitespace() || "-*_=|:+>#~`\u{2022}".contains(c))
-}
-
-/// Plain text on one line, with no list, quote, heading, code or table marks.
+/// Plain text on one line, with no list, quote, heading, code or table marks (`plainBlocks`,
+/// `lib/plainNarration.ts`).
 fn flat(text: &str) -> String {
-    // In a code block only the marks of its own quote are no code.
-    let mut fence = None;
-    let unquoted: Vec<&str> = text
-        .lines()
-        .map(|line| {
-            crate::timeline::step_fence(&mut fence, line);
-            crate::table_fmt::strip_container_prefix(line, fence.map_or(usize::MAX, |f| f.quotes)).2
-        })
-        .collect();
-    let plain = plain_narration(&unquoted.join("\n"), false);
-    let words = |line: &str| {
-        let mut line = line.trim();
-        while let Some((mark, rest)) = line.split_once(char::is_whitespace) {
-            let heading = (1..=6).contains(&mark.len()) && mark.bytes().all(|b| b == b'#');
-            if !heading && !matches!(mark, "-" | "*" | "+" | ">" | "\u{2022}") {
-                break;
-            }
-            line = rest.trim_start();
-        }
-        match line.starts_with('|') {
-            true => line.split('|').map(str::trim).filter(|cell| !cell.is_empty()).collect::<Vec<_>>().join(" "),
-            false => line.to_owned(),
-        }
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+    let between = |tag: TagEnd| match tag {
+        TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image => "",
+        TagEnd::TableCell => " ",
+        _ => "\n",
     };
-    plain.lines().filter(|l| !no_words(l)).map(words).collect::<Vec<_>>().join(" ")
+    let (mut out, mut code, mut done) = (String::with_capacity(text.len()), false, 0);
+    for (event, at) in TextMergeWithOffset::new(Parser::new_ext(text, options).into_offset_iter()) {
+        if at.end <= done {
+            continue;
+        }
+        match event {
+            Event::Start(Tag::Emphasis | Tag::Strong) if is_plain(text, &at) => {
+                out.push_str(&text[at.clone()]);
+                done = at.end;
+            }
+            Event::Start(tag) => {
+                code = matches!(tag, Tag::CodeBlock(_));
+                out.push_str(between(tag.to_end()));
+            }
+            Event::End(tag) => {
+                code = false;
+                out.push_str(between(tag));
+            }
+            Event::Text(t) if !code => push_titles(&mut out, &t),
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
+            Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            _ => {}
+        }
+    }
+    // A bullet character is a list mark that Markdown does not know.
+    let words = out.lines().map(str::trim_start).flat_map(|l| l.strip_prefix('\u{2022}').unwrap_or(l).split_whitespace());
+    words.collect::<Vec<_>>().join(" ")
 }
 
-fn cut(text: &str, chars: usize) -> &str {
-    text.char_indices().nth(chars).map_or(text, |(i, _)| &text[..i])
+/// Markdown reads these as bold or italic. In a thought they are math (`x**2 + y**2`) and names
+/// (`__init__`), so they stay (`isPlain`).
+fn is_plain(text: &str, at: &std::ops::Range<usize>) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let name = text[at.clone()].strip_prefix("__").and_then(|t| t.strip_suffix("__"));
+    text[..at.start].ends_with(word) || name.is_some_and(|n| !n.is_empty() && n.chars().all(word))
+}
+
+/// Two bold titles with nothing between them (Codex) are two titles (`GLUED_TITLES`).
+fn push_titles(out: &mut String, text: &str) {
+    let edge = |c: Option<char>| c.is_some_and(|c| c != '*' && !c.is_whitespace());
+    let mut from = 0;
+    for (i, glue) in text.match_indices("****") {
+        let next = i + glue.len();
+        if edge(text[..i].chars().next_back()) && edge(text[next..].chars().next()) {
+            out.push_str(&text[from..i]);
+            out.push(' ');
+            from = next;
+        }
+    }
+    out.push_str(&text[from..]);
+}
+
+/// At most `most` characters as a reader counts them: no accent or emoji is cut in half.
+fn cut(text: &str, most: usize) -> &str {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.grapheme_indices(true).nth(most).map_or(text, |(i, _)| &text[..i])
 }
 
 /// Claude, GPT and Gemini send a short summary of what they think, and its first words make a
@@ -381,7 +407,7 @@ pub(crate) fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[Step], l
         Step::Thought { body, .. } => Some(body.as_cow()),
         _ => None,
     }).collect();
-    let src = plain_narration(&join_text(bodies.iter().map(|b| b.as_ref())), true);
+    let src = plain_narration(&join_text(bodies.iter().map(|b| b.as_ref())));
     let first = match steps.first() {
         Some(Step::Thought { started, summary, .. }) => Some((*started, *summary)),
         _ => None,
@@ -432,8 +458,7 @@ mod tests {
 
     #[test]
     fn narration_drops_markdown_chrome() {
-        let plain_narration = |text: &str| super::plain_narration(text, false);
-        assert_eq!(plain_narration("## Plan:\n**Read** `a.py` and [the doc](x.md).\n"), "Plan:\nRead a.py and the doc.");
+        assert_eq!(plain_narration("## Plan:\n**Read** `a.py` and [the doc](x.md).\n"), "Plan:\nRead `a.py` and the doc.");
         assert_eq!(plain_narration("an *emphasis* here, a*b*c stays"), "an emphasis here, a*b*c stays");
         assert_eq!(plain_narration("\n\nx  \n"), "x");
         assert_eq!(plain_narration("![shot](a.png) ok"), "shot ok");
@@ -443,11 +468,10 @@ mod tests {
         for same in ["compute 2 * 3 * 4 now", "compute 2**3 and 4 ** 5 here", "2**3 and 4**5", "rename my__var__name in __init__"] {
             assert_eq!(plain_narration(same), same);
         }
-        assert_eq!(plain_narration("pass `**kwargs` and `*args*` on"), "pass **kwargs and *args* on");
-        assert_eq!(plain_narration("**use `a**b` now**"), "use a**b now");
-        assert_eq!(plain_narration("`# comment` explains"), "# comment explains");
-        assert_eq!(plain_narration("use ``a`b`` here"), "use a`b here");
-        assert_eq!(plain_narration("use `` `a` `` here"), "use `a` here");
+        for same in ["pass `**kwargs` and `*args*` on", "`# comment` explains", "use ``a`b`` here", "use `` `a` `` here"] {
+            assert_eq!(plain_narration(same), same);
+        }
+        assert_eq!(plain_narration("**use `a**b` now**"), "use `a**b` now");
         assert_eq!(plain_narration("2**-1 and x**.5"), "2**-1 and x**.5");
         assert_eq!(plain_narration("__two words__ and ~~old~~"), "two words and old");
         assert_eq!(plain_narration("\u{5148}**\u{68c0}\u{67e5}**\u{6587}\u{4ef6}"), "\u{5148}\u{68c0}\u{67e5}\u{6587}\u{4ef6}");
@@ -456,7 +480,7 @@ mod tests {
     #[test]
     fn an_open_thought_keeps_its_code() {
         let src = "**Plan** with `__init__`:\n\n```py\n# install deps\ndef f(a, **kwargs):\n    handlers[name](event)\n```\n## Then";
-        assert_eq!(plain_narration(src, true), src.replace("**Plan**", "Plan").replace("## Then", "Then"));
+        assert_eq!(plain_narration(src), src.replace("**Plan**", "Plan").replace("## Then", "Then"));
     }
 
     #[test]
@@ -471,6 +495,10 @@ mod tests {
         assert_eq!(l("| File | Change |\n| --- | --- |\n| a.ts | rename |"), "File Change a.ts rename");
         assert_eq!(l("---"), "");
         assert_eq!(l("Intro\n\u{2022}\nrest"), "Intro rest");
+        // Code keeps its characters, but not its runs of spaces.
+        assert_eq!(l("Setup:\n```py\n# install deps\n- x  = 1\n```\n`-` means read\tstdin"), "Setup: # install deps - x = 1 - means read stdin");
+        assert_eq!(l("**One****Two** and x**2 + y**2 in __init__ with ``a ` b`` and **a `**` b**"), "One Two and x**2 + y**2 in __init__ with a ` b and a ** b");
+        assert_eq!(l(&"e\u{301}".repeat(600).leak()[..]), "e\u{301}".repeat(LINE));
         assert_eq!(l(&"\u{1f600}".repeat(600).leak()[..]).chars().count(), LINE);
     }
 

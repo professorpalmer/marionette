@@ -55,8 +55,8 @@ pub fn starts_with_quote(message: &str) -> bool {
     is_quote_line(message.split('\n').next().unwrap_or(""))
 }
 
-/// The white space of JavaScript `trim`: also U+FEFF, and not U+0085.
-fn is_space(c: char) -> bool {
+/// The white space of JavaScript `trim` and `\s`: also U+FEFF, and not U+0085.
+pub fn is_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
 }
 
