@@ -167,10 +167,10 @@ objectives persist under the same state root as `schedules.sqlite` (see §9d).
 
 ## 7. Surfaces
 
-- **GUI** (`webapp/` + `harness/server.py`): the shipping UI is the Electron
-  app in `webapp/` (React renderer, IPC bridges, three-pane layout). The stdlib
+- **GUI** (`desktop/` + `harness/server.py`): the shipping UI is the Rust app in
+  `desktop/`. The old Electron app is in `webapp/`. The stdlib
   HTTP + SSE backend streams session events to the renderer. There is one UI;
-  new UI work belongs in `webapp/src`. Mid-turn SSE reattach: if the renderer
+  new UI work belongs in `desktop/`. Mid-turn SSE reattach: if the renderer
   drops the live stream,
   `GET /api/chat/events?since=<cursor>` replays from a bounded per-generation
   ring; `ring_miss`, `generation_mismatch`, or `cursor_gap` responses trigger a

@@ -3385,8 +3385,8 @@ If native tool calling is not available, reply only with a JSON object: {"thinki
 MARIONETTE_REPO_SYSTEM = """
 
 THIS WORKSPACE IS THE MARIONETTE SOURCE:
-- ONE UI -- webapp/src (mandatory): the only desktop UI is the React/TypeScript app under `webapp/src/` (entry `webapp/src/components/Conversation.tsx`). Target it for every UI, chat, streaming or composer change.
-- LIVE SELF-EDITING: Marionette runs from this checkout. A change to backend Python (`harness/**`) takes effect only after a full relaunch: tell the user to use Settings > Advanced > "Relaunch Marionette" after this turn. NEVER call POST `/api/restart` during a turn, because that quits the app and ends the chat. MCP wiring needs no relaunch: use `manage_mcp`. A change to `webapp/src/**` lands on the next renderer build, or at once with "Live UI (Vite HMR)" in Settings > Advanced.
+- ONE UI -- desktop/ (mandatory): the desktop app is the Rust app under `desktop/`. Read `desktop/AGENTS.md` first. Target it for every UI, chat, streaming or composer change. `webapp/` is the old Electron app and gets no more changes.
+- SELF-EDITING: the installed app runs its own backend copy, not this checkout. A change here reaches the user with a build from this checkout (`cargo run -p marionette-desktop` in `desktop/`) or with the next release. NEVER call POST `/api/restart` during a turn, because that ends the chat. MCP wiring needs no relaunch: use `manage_mcp`.
 """
 
 
@@ -3396,7 +3396,7 @@ def is_marionette_repo(repo: str) -> bool:
         return False
     root = Path(repo)
     return (root / "harness" / "cli.py").is_file() and (
-        root / "webapp" / "src" / "components" / "Conversation.tsx"
+        root / "desktop" / "AGENTS.md"
     ).is_file()
 
 

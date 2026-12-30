@@ -435,14 +435,14 @@ struct Statement<'a> {
     start: usize,
     /// Its first word.
     head: &'a str,
-    /// In an import, the end of its first `from`, or of the statement. Else 0.
+    /// In an import, the end of its last `from`, or of the statement. Else 0.
     names_end: usize,
 }
 
 /// The statements of a script. A statement starts on a line that has no indent and does not start
-/// with `}`, `)` or `,` (the end of a list that wraps).
+/// with `}`, `)` or `,` (the end of a list that wraps). An empty line starts none.
 fn statements(code: &str) -> Vec<Statement<'_>> {
-    let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b','));
+    let wraps = |i: usize| matches!(code.as_bytes().get(i), Some(b' ' | b'\t' | b'}' | b')' | b',' | b'\r' | b'\n'));
     let mut starts = vec![0];
     starts.extend(code.match_indices('\n').map(|(i, _)| i + 1).filter(|&i| !wraps(i)));
     let mut out = Vec::with_capacity(starts.len());
@@ -450,9 +450,13 @@ fn statements(code: &str) -> Vec<Statement<'_>> {
         let end = starts.get(k + 1).copied().unwrap_or(code.len());
         let body = &code[start..end];
         let head = name_at(body);
-        let names_end = if head == "import" {
-            let from = body.split(|c: char| !name_char(c)).find(|w| *w == "from");
-            from.map_or(end, |w| w.as_ptr() as usize - code.as_ptr() as usize + w.len())
+        // `import(...)` and `import.meta` are values.
+        let names_end = if head == "import" && !body[head.len()..].trim_start().starts_with(['(', '.']) {
+            // A `from` in a comment or a string is no keyword.
+            let spans = BUILTIN.with(|b| b.highlight(Some("typescript"), body).to_vec());
+            let quoted = |i: usize| spans.iter().any(|(r, p)| r.contains(&i) && matches!(p, Paint::Kind(Syntax::Comment | Syntax::String)));
+            let words = body.split(|c: char| !name_char(c)).filter(|w| *w == "from").map(|w| w.as_ptr() as usize - body.as_ptr() as usize);
+            words.filter(|&i| !quoted(i)).last().map_or(end, |i| start + i + "from".len())
         } else {
             0
         };
@@ -596,6 +600,7 @@ fn no_value_before(code: &str, i: usize) -> bool {
     let before = code[..i].trim_end();
     if let Some(head) = before.strip_suffix("return")
         && !head.ends_with(name_char)
+        && !head.ends_with('.')
     {
         return true;
     }
@@ -636,14 +641,25 @@ fn force(spans: Vec<Highlight>, mut marks: Vec<(std::ops::Range<usize>, Syntax)>
 /// so a comment, a string or the text of a tag declares nothing.
 fn declared_names(code: &str, spans: &[Highlight]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
+    // Blanks in the place of each comment.
+    let mut bare = code.to_owned();
+    for (r, _) in spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Comment)) {
+        bare.replace_range(r.clone(), &" ".repeat(r.len()));
+    }
     for (r, _) in spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Keyword)) {
         // One span can hold more than one keyword (`export const `).
         for word in code[r.clone()].split(|c: char| !name_char(c)).filter(|w| matches!(*w, "const" | "let" | "var")) {
-            let after = word.as_ptr() as usize - code.as_ptr() as usize + word.len();
-            let rest = code[after..].trim_start();
+            let at = word.as_ptr() as usize - code.as_ptr() as usize;
+            let before = bare[..at].trim_end();
+            // `x as const` and the type parameter `<const T>` declare nothing.
+            if before.ends_with(['<', ',']) || before.strip_suffix("as").is_some_and(|head| !head.ends_with(name_char)) {
+                continue;
+            }
+            let after = at + word.len();
+            let rest = bare[after..].trim_start();
             let name = name_at(rest);
             if !name.is_empty() && name != "enum" {
-                let start = code.len() - rest.len();
+                let start = bare.len() - rest.len();
                 out.push(start..start + name.len());
             }
         }
@@ -1024,6 +1040,17 @@ mod tests {
         };
         assert_eq!(kind("DEFAULT_PxORT"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("Foo"), Some(Paint::Kind(Syntax::Function)));
+        for code in ["use_it(m);\nimport(\"x\").then((m) => m);", "const a = b as const\nfoo()"] {
+            let names = declared_names(code, &highlight(Some("typescript"), code));
+            assert!(names.iter().all(|r| &code[r.clone()] == "a"), "{code}");
+        }
+        assert_eq!(declared_names("// as\nconst x = 1", &highlight(Some("typescript"), "// as\nconst x = 1")), vec![12..13]);
+        let ts = |code: &str| declared_names(code, &highlight(Some("typescript"), code)).len();
+        assert_eq!([ts("function f<const T, const U>(x: T) {}"), ts("// a,\nconst x = 1"), ts("a /* , */; const x = 1"), ts("x as /* y */ const"), ts("const /* é */ x = 1")], [0, 1, 1, 0, 1]);
+        assert_eq!(statements("import {\n  // from b\n  a,\n} from './from';")[0].names_end, 32);
+        assert_eq!(statements("import {\n\n  a,\n} from 'x';").len(), 1);
+        assert_eq!(statements("import(\"x\").then(use_it)")[0].names_end, 0);
+        assert!(!no_value_before("a.return <b", 9) && no_value_before("return <b", 7));
         let from = highlight(Some("typescript"), "const from = 1;");
         assert!(from.contains(&(6..10, Paint::Kind(Syntax::Function))), "{from:?}");
     }

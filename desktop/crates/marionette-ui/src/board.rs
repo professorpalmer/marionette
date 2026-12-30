@@ -358,8 +358,8 @@ impl Board {
         let text = |v: Value| v.to_string();
         storage.insert(KEY_RIGHT_OPEN.into(), if self.open { "1" } else { "0" }.into());
         storage.insert(KEY_LEFT_OPEN.into(), if self.left_open { "1" } else { "0" }.into());
-        storage.insert(KEY_RIGHT_W.into(), js_num_text(f64::from(self.width)));
-        storage.insert(KEY_LEFT_W.into(), js_num_text(f64::from(self.left_w)));
+        storage.insert(KEY_RIGHT_W.into(), self.width.to_string());
+        storage.insert(KEY_LEFT_W.into(), self.left_w.to_string());
         storage.insert(KEY_TAB_ORDER.into(), text(json!(self.order)));
         storage.insert(KEY_OPEN_CARDS.into(), text(json!(self.open_cards)));
         storage.insert(KEY_COLUMNS.into(), text(json!(self.columns)));
@@ -615,12 +615,6 @@ impl Board {
             .filter_map(|t| menu.iter().find(|m| **m == t).copied())
             .collect()
     }
-}
-
-/// JSON number text as JavaScript writes it (`String(n)`, `JSON.stringify`): no ".0" for a
-/// whole number.
-fn js_num_text(n: f64) -> String {
-    js_num_value(n).to_string()
 }
 
 fn js_num_value(n: f64) -> Value {

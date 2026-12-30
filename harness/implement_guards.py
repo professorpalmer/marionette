@@ -31,7 +31,7 @@ _PATH_RE = re.compile(
     r"|"
     r"[A-Za-z0-9_.-]+\.(?:tsx|ts|jsx|js|py|go|rs|java|rb|php|lua|cpp|cs|swift|kt|"
     r"html?|css|scss|less|md|json|toml|ya?ml|vue|svelte|txt|sql|ps1|bat|xml|svg|"
-    r"mm|m|c|h)(?![A-Za-z0-9_])"
+    r"mm|m|c|h)(?![A-Za-z0-9_]|\.[a-z0-9])"  # `a.js.map` is no `a.js`
     r")"
 )
 

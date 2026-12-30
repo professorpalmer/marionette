@@ -2,11 +2,11 @@
 
 The Python backend for the desktop app.
 Stdlib HTTP + SSE server, the pilot loop, and the tools.
-Puppetmaster is the kernel under it. The renderer lives in [`webapp/`](../webapp/README.md).
+Puppetmaster is the kernel under it. The desktop app lives in [`desktop/`](../desktop/README.md).
 
 ```
-Electron renderer (React, three panes)
-        |  window.harnessIPC  (IPC bridge: getJSON / postJSON / SSE / upload)
+Desktop app (Rust, three panes)
+        |  HTTP and SSE on this computer
         v
 stdlib Python backend  (harness/server.py)  --  SSE event stream
         |

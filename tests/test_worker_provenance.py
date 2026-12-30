@@ -253,7 +253,7 @@ def test_scope_goal_paths_rewrites_each_live_path_and_no_other(tmp_path):
     upper, lower = os.path.join(live, "A.js"), os.path.join(live, "a.js")
     assert scope_goal_paths_to_worktree(f"Edit {upper},{lower}.", live) == "Edit ./A.js,./a.js."
     assert scope_goal_paths_to_worktree(f"Look at {live}. Then ({live}{os.sep})", live) == "Look at ./. Then (./)"
-    for other in (f"/mnt{lower}", f"/mnté{lower}", f"file://{lower}", f"{live}2/a.js", f"{live}.old",
+    for other in (f"/mnt{lower}", f"/mnté{lower}", f"file://{lower}", f"{live}2/a.js", f"{live}../x", f"{live}.old",
                   f"{live}́/a.js", os.path.join(live, "..", "b.js"), os.path.join(live, "x", "..", "..")):
         assert scope_goal_paths_to_worktree(f"Read {other}, now", live) == f"Read {other}, now"
 

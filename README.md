@@ -9,7 +9,7 @@ It makes $0 off your tokens, so its whole job is spending fewer of them, and it 
 
 [Watch the demo on the site](https://professorpalmer.github.io/marionette/).
 
-Current release: **v0.9.781**. Still pre-1.0 on purpose.
+Current release: **v0.9.782**. Still pre-1.0 on purpose.
 Puppetmaster is the bundled kernel, not a second thing to set up: `puppetmaster-ai==1.61.0` gets pinned into the venv for you.
 
 ## Quick start
@@ -62,7 +62,7 @@ Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professo
 | [Why Marionette](docs/design/why.md) | No best model. A kernel, not a model vendor |
 | [Architecture](docs/design/architecture.md) | The pilot loop, the seam, durable state, package map |
 | [Distiller](docs/design/distiller.md) | Finished sessions into skills, rules, and wiki pages |
-| [`harness/`](harness/README.md) / [`pmharness/`](pmharness/README.md) / [`webapp/`](webapp/README.md) | Directory guides: product backend, research rig, desktop app |
+| [`harness/`](harness/README.md) / [`pmharness/`](pmharness/README.md) / [`desktop/`](desktop/README.md) | Directory guides: product backend, research rig, desktop app |
 
 ### Evidence
 

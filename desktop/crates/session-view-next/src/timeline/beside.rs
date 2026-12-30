@@ -147,6 +147,7 @@ fn block_end(lines: &[(Range<usize>, &str)], k: usize) -> Option<usize> {
     let mut events = Parser::new_ext(&rest, Options::ENABLE_TABLES).into_offset_iter();
     let (block, at) = events.next()?;
     let list = matches!(block, Event::Start(Tag::List(_)));
+    let ordered = matches!(block, Event::Start(Tag::List(Some(_))));
     let words = matches!(block, Event::Start(Tag::Paragraph)) && !matches!(events.next(), Some((Event::Start(Tag::Image { .. }) | Event::InlineHtml(_), _)));
     if !list && !words {
         return None;
@@ -154,7 +155,7 @@ fn block_end(lines: &[(Range<usize>, &str)], k: usize) -> Option<usize> {
     let end = k + rest[..at.end].trim_end().matches('\n').count() + 1;
     if list {
         // "3" and then "3.": the number of the next item.
-        let grows = lines[end..].iter().all(|l| l.1.len() < 4 && l.1.bytes().all(|b| b.is_ascii_digit()));
+        let grows = ordered && lines[end..].iter().all(|l| l.1.len() < 4 && l.1.bytes().all(|b| b.is_ascii_digit()));
         return Some(if grows { lines.len() } else { end });
     }
     let table = |n: usize| table_cell_count(lines[n].1) > 0 && lines.get(n + 1).is_some_and(|l| table_separator_cells(l.1) == table_cell_count(lines[n].1));
@@ -226,6 +227,7 @@ mod tests {
         for wide in ["| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--|--\n1 | 2", "a \\| b | `c|d`\n--|--|--\n1 | 2 | 3", "![a](b.png)", "$$\nx\n$$", "\\[\nx\n\\]", "```\nx\n```"] {
             assert_eq!(parts(&format!("{TABLE}\nText\n{wide}\n")), ["side: Text", wide], "{wide}");
         }
+        assert_eq!(parts(&format!("{TABLE}\n- a\n- b\n\n12\n"))[0], "side: - a\n- b");
         // The start of a list item, and not yet a heading.
         assert_eq!(parts(&format!("{TABLE}\nNotes:\n-")).len(), 1);
     }

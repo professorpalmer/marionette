@@ -11,6 +11,8 @@ name = "marionette"
 path = "src/main.rs"
 
 [dependencies]
+# Reads the window storage of the Electron app one time (`old_app.rs`).
+rusty-leveldb = "4.0.2"
 marionette-client.workspace = true
 marionette-wire.workspace = true
 opencode-kit.workspace = true
@@ -64,6 +66,10 @@ rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 serde_json.workspace = true
 # The SHA-256 of the uv download in the first-run setup (`setup.rs`), on each system.
 sha2 = "0.10"
+
+# The lock of the window storage of the Electron app (`old_app.rs`).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 # `ShellExecuteW`, which opens a link (`host::open_url`).
 [target.'cfg(windows)'.dependencies]

@@ -50,6 +50,7 @@ mod live;
 mod native;
 mod net;
 mod notify;
+mod old_app;
 mod probe;
 mod quote_card;
 mod quotes;
@@ -250,6 +251,9 @@ fn setup(s: &mut Host, waker: Waker) {
     // The board state: a `--storage` preset, else the storage file. A headless run without a
     // preset starts from an empty store and saves nothing.
     let file = (!headless).then(storage_file).flatten();
+    if let Some(file) = file.as_deref().filter(|_| std::env::var_os("MARIONETTE_RUNE_STORAGE").is_none()) {
+        old_app::take_over(file);
+    }
     s.load_storage(arg("--storage").as_deref(), file);
     // Each React storage key, under `shell::STORAGE_PREFIX`.
     for (k, v) in &s.storage {
