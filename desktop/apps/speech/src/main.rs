@@ -27,6 +27,9 @@ struct Sound {
     ended: bool,
 }
 
+/// The longest rest between two previews. A rest is as long as the work before it.
+const REST: Duration = Duration::from_millis(700);
+
 type Shared = Arc<(Mutex<Sound>, Condvar)>;
 
 fn say(event: serde_json::Value) {
@@ -93,14 +96,14 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
 
     // The fixed text, the start of the open piece, its length at the last preview, and that text.
     let (mut fixed, mut start, mut seen, mut open) = (String::new(), 0, 0, String::new());
-    let mut pause = Duration::ZERO;
+    let (mut pause, mut shown) = (Duration::ZERO, 0);
     loop {
         let (piece, ended) = {
             let (lock, news) = &*shared;
             let sound = lock.lock().unwrap_or_else(|e| e.into_inner());
             let until = Instant::now() + pause;
             let mut sound = news.wait_while(sound, |s| !s.ended && s.samples.len() - start < seen + RATE / 2).unwrap_or_else(|e| e.into_inner());
-            // A slow computer gets as much rest as it had work.
+            // Other programs need the processor too.
             while !sound.ended && Instant::now() < until {
                 sound = news.wait_timeout(sound, until.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0;
             }
@@ -110,6 +113,11 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
             session.clear_cancel_token();
             fixed = join(&fixed, &text_of(&mut session, &piece[..cut], &options)?);
             (start, seen, open) = (start + cut, 0, String::new());
+            // A slow computer cuts more than one time in a row: show that it goes on.
+            if fixed.len() > shown {
+                shown = fixed.len();
+                say(json!({"type": "partial", "text": fixed}));
+            }
             continue;
         }
         if ended {
@@ -126,12 +134,14 @@ fn dictate(model: &str, locale: &str) -> Result<(), Error> {
         match text_of(&mut session, &piece, &options) {
             Ok(text) => {
                 (seen, open) = (piece.len(), text);
-                say(json!({"type": "partial", "text": join(&fixed, &open)}));
+                let text = join(&fixed, &open);
+                shown = text.len();
+                say(json!({"type": "partial", "text": text}));
             }
             Err(Error::Aborted { .. }) => {}
             Err(e) => return Err(e),
         }
-        pause = began.elapsed();
+        pause = began.elapsed().min(REST);
     }
 }
 

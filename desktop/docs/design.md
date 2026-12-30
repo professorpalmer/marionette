@@ -344,9 +344,9 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 There are two helpers with one protocol. `speech-macos` runs on Apple silicon with macOS 26.
 `speech-local` (`apps/speech`, transcribe.cpp) runs on each other computer. It is beside the app, it
 needs a processor with AVX2 (or an Apple chip), and it needs a model file of 335 MB in
-`~/.pmharness/models/speech`. The app downloads that file when the user presses "Download"
-(`apps/desktop/src/speech_model.rs`: a file of its own, a SHA-256 check, then the name). The state is
-in `shell.local["voice.model"]`; the composer line and Settings > General show it.
+`~/.pmharness/models/speech`. The app downloads that file on the first press of the
+mic, or from Settings > General (`apps/desktop/src/speech_model.rs`: a file of its own, a SHA-256 check,
+then the name). The state is in `shell.local["voice.model"]`; the mic button and the settings show it.
 
 - `voice.status`, `voice.requestMicrophone` and `voice.start` are posts that the app answers on a
   thread (the pattern of `update.rs`). `voice.write`, `voice.stop`, `voice.cancel` and

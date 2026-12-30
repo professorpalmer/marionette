@@ -14,8 +14,8 @@
 //!   goes to `voice.write` in chunks (`Action::PostOnly`, base64), and the helper events come in
 //!   `shell.local[EVENTS]`: `partial` and `final` give the text, `done` ends it. A stop sends
 //!   `voice.stop` and waits for `done` (8 s at most). A failure sends `voice.cancel`. A helper
-//!   that needs its model first gives `model: "missing"`: the composer then offers the download
-//!   ([`MODEL`]). With no speech bridge (a parity run), `voice.status` replies `{"ok": false}` with
+//!   that needs its model first gives `model: "missing"`: the press then loads it, and the mic
+//!   shows how far ([`MODEL`]). With no speech bridge (a parity run), `voice.status` replies `{"ok": false}` with
 //!   no `available` field, and dictation goes on with the `whisper` engine.
 //! - `whisper`: `GET /api/voice/status`, then the microphone (`mic::Capture`), a
 //!   `POST /api/voice/transcribe` of the whole recording every 1.2 s while it listens, and one
@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 /// `shell.local` key of the dictation state. The fields:
 /// - `phase`: React `DictationState.phase` (`idle`, `starting`, `listening`, `finishing`, `error`).
 /// - `message`, `mic_denied`: the error.
-/// - `model`: with an error, true when only the download of the speech model is left to do.
 /// - `seen`: the last `shell::DICTATE` count that this module took.
 /// - `stops`: the last [`STOP`] count that this module took.
 /// - `session`: the chat that was active when the dictation started. A switch to another chat ends
@@ -60,6 +59,7 @@ const CANCEL_START: &str = "composer.dictation.cancel_start";
 const STATUS: &str = "/bridge/desktop/voice.status";
 const MICROPHONE: &str = "/bridge/desktop/voice.requestMicrophone";
 const START: &str = "/bridge/desktop/voice.start";
+const DOWNLOAD: &str = "/bridge/desktop/voice.download";
 const WRITE: &str = "/bridge/desktop/voice.write";
 const HELPER_STOP: &str = "/bridge/desktop/voice.stop";
 const CANCEL: &str = "/bridge/desktop/voice.cancel";
@@ -742,11 +742,8 @@ fn starting<S: ShellHost>(s: &mut S, now: &Value) -> bool {
                     set(s, next);
                 }
                 Ok(v) if v.get("model").is_some_and(|m| !m.is_null()) => {
-                    // A file that went away after its download: offer it again.
-                    if s.shell().local(MODEL).is_some_and(|m| m["state"] == "ready") {
-                        s.act(Action::Local(MODEL.into(), Value::Null));
-                    }
-                    set(s, json!({"phase": "error", "message": "", "mic_denied": false, "model": true}));
+                    s.act(Action::PostOnly { path: DOWNLOAD.into(), body: json!({"args": []}) });
+                    set(s, json!({"phase": "idle"}));
                 }
                 Ok(v) => {
                     let reason = v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty());
@@ -1157,13 +1154,13 @@ mod tests {
         run(&mut s, 1);
         assert_eq!(state(&s)["message"], "boom");
 
-        // A computer without the speech model gets the offer to load it, and no microphone opens.
+        // The first press on a computer without the speech model loads it, and no microphone opens.
         let mut s = helper_fake();
         s.replies.insert(STATUS.into(), Ok(json!({"engine": "local", "available": false, "reason": null, "model": "missing", "microphone": "granted"})));
         press(&mut s);
         run(&mut s, 4);
-        assert_eq!((phase(&state(&s)), state(&s)["model"].clone()), ("error", json!(true)));
-        assert_eq!(s.posts.len(), 1);
+        assert_eq!((phase(&state(&s)), s.posts[1].0.as_str()), ("idle", DOWNLOAD));
+        assert_eq!(s.posts.len(), 2);
 
         // A start that fails is the error of its reply.
         let mut s = helper_fake();
