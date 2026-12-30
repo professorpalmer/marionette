@@ -372,6 +372,13 @@ def main() -> int:
         else:
             subprocess.run(["pkill", "-f", f"harness.cli gui --port {BACKEND_PORT}"], capture_output=True)
             subprocess.run(["pkill", "-f", "stub_model.py"], capture_output=True)
+        # The next step deletes the home folder, and an end that still runs writes files there.
+        for child in c.children:
+            try:
+                child.wait(20)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
     print("PACKAGE CHECK " + (f"FAIL: {', '.join(bad)}" if bad else "PASS"))
     return 1 if bad else 0
 
