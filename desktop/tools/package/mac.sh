@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds "Marionette Rune.app" for macOS.
 #
-#   tools/package/mac.sh [--version X.Y.Z] [--out DIR] [--identity ID] [--engine APP] [--bin EXE]
+#   tools/package/mac.sh [--version X.Y.Z] [--out DIR] [--identity ID] [--engine APP] [--bin EXE] [--arch ARCH]
 #
 # 1. A release build of `marionette-desktop` in its own target folder
 #    (~/.cache/marionette-rune/target-release). `--bin EXE` uses a binary that is built already.
+#    ARCH is arm64 or x64 (default: this Mac). An Apple chip builds both; it runs the x64 program with Rosetta.
 # 2. The bundle in DIR (default dist/): Contents/MacOS/marionette, the native helpers
 #    Contents/MacOS/speech-macos and computer-macos, Info.plist, the icon, and the browser engine
 #    app in Contents/Frameworks.
@@ -58,14 +59,16 @@ out="$ROOT/dist"
 identity="-"
 engine="${OPENCODE_BROWSER_ENGINE_APP:-$CACHE/browser-engine-ci/$ENGINE_NAME}"
 bin=""
+arch=$(uname -m)
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) version=${2:?--version needs a value}; shift 2 ;;
     --out) out=${2:?--out needs a folder}; shift 2 ;;
     --identity) identity=${2:?--identity needs a value}; shift 2 ;;
     --engine) engine=${2:?--engine needs an app}; shift 2 ;;
+    --arch) arch=${2:?--arch needs a value}; shift 2 ;;
     --bin) bin=${2:?--bin needs a file}; shift 2 ;;
-    -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,14p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -76,11 +79,15 @@ fi
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the version must be X.Y.Z, not '$version'"
 [ -x "$engine/Contents/MacOS/opencode-browser-engine" ] || die "no browser engine app at $engine (set OPENCODE_BROWSER_ENGINE_APP or --engine)"
 [ -f "$HERE/icon.icns" ] || die "no icon at $HERE/icon.icns"
-arch=$(uname -m)
+case "$arch" in
+  arm64) clang_arch=arm64 target=aarch64-apple-darwin ;;
+  x64 | x86_64) arch=x64 clang_arch=x86_64 target=x86_64-apple-darwin ;;
+  *) die "--arch is arm64 or x64, not '$arch'" ;;
+esac
 
 if [ -z "$bin" ]; then
   # The prebuilt Ghostty library: with it, cargo does not run Zig.
-  export GHOSTTY_VT_LIB="${GHOSTTY_VT_LIB:-$CACHE/ghostty-vt-ci/mac/ghostty-83fb95624b04-aarch64-apple-darwin-releasefast/libghostty-vt.a}"
+  export GHOSTTY_VT_LIB="${GHOSTTY_VT_LIB:-$CACHE/ghostty-vt-ci/mac/ghostty-83fb95624b04-$target-releasefast/libghostty-vt.a}"
   [ -f "$GHOSTTY_VT_LIB" ] || die "no Ghostty library at $GHOSTTY_VT_LIB (set GHOSTTY_VT_LIB)"
   export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CACHE/target-release}"
   # The build folder stays in the target folder. A shared build folder of another checkout
@@ -101,12 +108,15 @@ if [ -z "$bin" ]; then
   # build only with its feature `tooling`. Without it, a release app opens a window for each
   # `--snap` run and never ends (probed 2026-12-12). The check and the update proof of the
   # bundle need those flags.
-  echo "mac.sh: cargo build --release (target $CARGO_TARGET_DIR)"
-  (cd "$ROOT" && cargo build --release --locked -p marionette-desktop --bin "$EXE_NAME" \
+  echo "mac.sh: cargo build --release (target $CARGO_TARGET_DIR, $arch)"
+  # A build for this Mac uses no --target: then cargo compiles the shared crates one time.
+  cross=() release="$CARGO_TARGET_DIR/release"
+  [ "$clang_arch" = "$(uname -m)" ] || cross=(--target "$target") release="$CARGO_TARGET_DIR/$target/release"
+  (cd "$ROOT" && cargo build --release --locked -p marionette-desktop --bin "$EXE_NAME" ${cross[@]+"${cross[@]}"} \
     -j "${PACKAGE_JOBS:-4}" --features rune/tooling \
     --config 'profile.release.package.browser-pane.debug-assertions=true' \
     --config 'profile.release.package.net-trust.debug-assertions=true')
-  bin="$CARGO_TARGET_DIR/release/$EXE_NAME"
+  bin="$release/$EXE_NAME"
 fi
 [ -x "$bin" ] || die "no binary at $bin"
 
@@ -130,8 +140,8 @@ if [ "$APP_NAME" = "Marionette" ]; then
   # codesign takes a folder with this name only as a whole framework, so it gets a library too.
   squirrel="$app/Contents/Frameworks/Squirrel.framework"
   mkdir -p "$squirrel/Versions/A/Resources"
-  cc -Os -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -o "$squirrel/Versions/A/Resources/ShipIt" "$HERE/mac_relaunch.c"
-  echo 'int marionette_relaunch;' | cc -Os -arch "$arch" -mmacosx-version-min="$MIN_MACOS" -dynamiclib \
+  cc -Os -arch "$clang_arch" -mmacosx-version-min="$MIN_MACOS" -o "$squirrel/Versions/A/Resources/ShipIt" "$HERE/mac_relaunch.c"
+  echo 'int marionette_relaunch;' | cc -Os -arch "$clang_arch" -mmacosx-version-min="$MIN_MACOS" -dynamiclib \
     -install_name @rpath/Squirrel.framework/Squirrel -o "$squirrel/Versions/A/Squirrel" -x c -
   plutil -create xml1 "$squirrel/Versions/A/Resources/Info.plist"
   for pair in CFBundleExecutable=Squirrel CFBundleIdentifier=com.marionette.app.relaunch CFBundleName=Squirrel \

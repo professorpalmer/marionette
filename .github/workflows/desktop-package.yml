@@ -1,5 +1,5 @@
-# Makes the installers of the desktop app (desktop/): the signed macOS app, the Windows installer and
-# the Linux AppImage. Each one then opens a web page and answers a prompt. The Windows and Linux ones
+# Makes the installers of the desktop app (desktop/): the signed macOS apps (Apple chip and Intel), the
+# Windows installer and the Linux AppImage. Each one then opens a web page and answers a prompt. The Windows and Linux ones
 # also run on a fresh machine: a real window, an update from a feed on that machine and, on Windows,
 # the uninstall (desktop/tools/package/check_package.py has the steps).
 #
@@ -85,22 +85,28 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "pc=$pc" >> "$GITHUB_OUTPUT"
 
+  # An Apple chip builds the Intel app too: that takes half the time of an Intel machine.
   macos:
     needs: plan
     if: contains(fromJSON('["all", "macos"]'), inputs.only || 'all')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
     runs-on: macos-15
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       PACKAGE_JOBS: 3
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v5
       - name: Get the browser engine and the Ghostty library
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/package/ci_parts.sh macos
+        run: bash tools/package/ci_parts.sh ${{ matrix.arch == 'x64' && 'macos-x64' || 'macos' }}
       - name: Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install && rustup target add x86_64-apple-darwin
       - name: Signing identity
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -122,12 +128,15 @@ jobs:
       - name: Build, bundle and sign
         run: |
           set -euo pipefail
-          [ -z "$FEEDS" ] || export MARIONETTE_UPDATE_FEED_DEFAULT="${FEEDS}feed-macos-arm64.json"
+          [ -z "$FEEDS" ] || export MARIONETTE_UPDATE_FEED_DEFAULT="${FEEDS}feed-macos-$ARCH.json"
           echo "update feed: ${MARIONETTE_UPDATE_FEED_DEFAULT:-none}"
-          bash tools/package/mac.sh --version "$VERSION" --identity "$SIGN_IDENTITY" --engine "$ENGINE/OpenCode Browser Engine.app"
+          bash tools/package/mac.sh --version "$VERSION" --arch "$ARCH" --identity "$SIGN_IDENTITY" --engine "$ENGINE/OpenCode Browser Engine.app"
       # The app of this build opens a web page and answers a prompt, with no window, before Apple gets it.
+      # The Intel app runs in `check-intel`.
       - uses: astral-sh/setup-uv@v6
+        if: matrix.arch == 'arm64'
       - name: Run the app
+        if: matrix.arch == 'arm64'
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -137,7 +146,7 @@ jobs:
             --backend .. --out out --steps cards,turn
       - if: always()
         run: rm -rf out/home
-      - if: always()
+      - if: always() && matrix.arch == 'arm64'
         uses: actions/upload-artifact@v4
         with:
           name: check-macos
@@ -153,7 +162,7 @@ jobs:
           set -euo pipefail
           . tools/package/flavor.sh
           app="dist/$APP_NAME.app"
-          zip="dist/$(package_file "$VERSION" macos-arm64)"
+          zip="dist/$(package_file "$VERSION" "macos-$ARCH")"
           xcrun notarytool submit "$zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
             --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --timeout 45m
           xcrun stapler staple "$app"
@@ -168,12 +177,12 @@ jobs:
         run: |
           set -euo pipefail
           . tools/package/flavor.sh
-          zip="dist/$(package_file "$VERSION" macos-arm64)"
+          zip="dist/$(package_file "$VERSION" "macos-$ARCH")"
           sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
           size=$(stat -f %z "$zip")
           printf '{"version": "%s", "url": "%s", "sha256": "%s", "size": %s, "notes": "Marionette %s"}\n' \
-            "$VERSION" "$(basename "$zip")" "$sha" "$size" "$VERSION" > dist/feed-macos-arm64.json
-          cat dist/feed-macos-arm64.json
+            "$VERSION" "$(basename "$zip")" "$sha" "$size" "$VERSION" > "dist/feed-macos-$ARCH.json"
+          cat "dist/feed-macos-$ARCH.json"
       - name: Record the signature
         run: |
           . tools/package/flavor.sh
@@ -188,19 +197,50 @@ jobs:
           mkdir dmg
           ditto dist/Marionette.app dmg/Marionette.app
           ln -s /Applications dmg/Applications
-          hdiutil create -volname Marionette -srcfolder dmg -format UDZO -ov "dist/Marionette-$VERSION-arm64.dmg"
+          hdiutil create -volname Marionette -srcfolder dmg -format UDZO -ov "dist/Marionette-$VERSION-$ARCH.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: marionette-${{ env.VERSION }}-macos-arm64
+          name: marionette-${{ env.VERSION }}-macos-${{ matrix.arch }}
           path: |
             desktop/dist/*.zip
             desktop/dist/*.zip.sha256
             desktop/dist/*.dmg
-            desktop/dist/feed-macos-arm64.json
+            desktop/dist/feed-macos-*.json
           if-no-files-found: error
       - name: Remove the signing keychain
         if: always() && env.SIGN_KEYCHAIN != ''
         run: security delete-keychain "$SIGN_KEYCHAIN" || true
+
+  check-intel:
+    needs: [plan, macos]
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: marionette-${{ env.VERSION }}-macos-x64
+          path: desktop/dist
+      - uses: astral-sh/setup-uv@v6
+      - name: Run the app
+        run: |
+          set -euo pipefail
+          . tools/package/flavor.sh
+          ditto -x -k "dist/$(package_file "$VERSION" macos-x64)" app
+          file "app/$APP_NAME.app/Contents/MacOS/"*
+          (cd .. && uv sync --frozen -q)
+          python3 tools/package/check_package.py --exe "$PWD/app/$APP_NAME.app/Contents/MacOS/marionette" \
+            --backend .. --out out --steps cards,turn
+      - if: always()
+        run: rm -rf out/home
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-macos-x64
+          path: desktop/out
+          if-no-files-found: ignore
 
   build:
     needs: plan

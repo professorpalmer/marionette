@@ -5,8 +5,7 @@ commit (a source checkout and a Python venv). The app does not contain Python.
 
 | Computer | What it gets |
 |---|---|
-| Mac with Apple silicon (macOS 13 or later), Windows x64, Linux x64 | The desktop app |
-| Intel Mac | The last Electron build, from `webapp/` |
+| Mac (Apple silicon or Intel, macOS 13 or later), Windows x64, Linux x64 | The desktop app |
 | Linux or Windows on ARM | The Electron app from source (`scripts/install.sh`, `scripts/install.ps1`) |
 
 ## How an update reaches everyone
@@ -36,9 +35,8 @@ PR it starts the installer builds. Open that PR only when the audit is done
 and the version bump is on `dev`: each later push builds the installers again. On a `v*` tag it
 checks that a successful `tests` run exists for this tree (or this commit), and a
 successful `desktop` run for this `desktop/` folder. It then reuses those PR installers when the tree matches, and publishes only after
-that check. Dev-PR mac builds must Developer ID-sign
-(`CSC_FOR_PULL_REQUEST` for the Intel build); an unsigned zip fails ShipIt on existing installs
-and must not be adopted. Users wait `max(tests, builds)`, not tests + builds
+that check. Dev-PR mac builds must Developer ID-sign: an unsigned zip fails ShipIt on existing
+installs and must not be adopted. Users wait `max(tests, builds)`, not tests + builds
 + a second pytest gate.
 
 When a release needs its own notes, make its draft before you push the tag:

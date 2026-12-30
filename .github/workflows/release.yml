@@ -1,8 +1,7 @@
 name: release
 
-# The installers of the desktop app (desktop/), and one Electron build for Intel Macs, which the
-# desktop app does not support. Both apps install the backend from a source checkout on their first
-# start. The update files are for both: latest*.yml for an installed Electron app, feed-*.json for the
+# The installers of the desktop app (desktop/). It installs the backend from a source checkout on its
+# first start. The update files are for this app and for an installed Electron app: latest*.yml for an installed Electron app, feed-*.json for the
 # desktop app (desktop/docs/switch.md).
 #
 # Dev->main PRs start installer builds in parallel with tests.yml. A v* tag
@@ -85,61 +84,21 @@ jobs:
       flavor: ship
     secrets: inherit
 
-  intel-mac:
-    needs: reuse
-    if: ${{ !cancelled() && needs.reuse.outputs.adopted != 'true' }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: webapp/package-lock.json
-      - run: curl -LsSf https://astral.sh/uv/install.sh | sh
-      - name: Build renderer + package Electron shell
-        working-directory: webapp
-        env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          # electron-builder skips signing on pull_request unless this is set. An unsigned zip then
-          # fails ShipIt on every installed app. GitHub gives a fork no CSC_* secrets.
-          CSC_FOR_PULL_REQUEST: "true"
-          # The mac installer must carry the dictation helper (macOS 26 SDK).
-          MARIONETTE_REQUIRE_SPEECH_HELPER: "1"
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          npm ci
-          npm run dist -- --mac --publish never
-      - run: python3 scripts/ci_release_gate.py require-mac-signature --dir webapp/release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: intel-mac
-          path: |
-            webapp/release/*-universal-mac.zip
-            webapp/release/*-universal.dmg
-          compression-level: 0
-          if-no-files-found: error
-
   # Checks the signatures and the feeds of all packages, and writes latest*.yml. It needs codesign.
   bundle:
-    needs: [desktop, intel-mac]
-    if: ${{ !cancelled() && needs.desktop.result == 'success' && needs.intel-mac.result == 'success' }}
+    needs: desktop
+    if: ${{ !cancelled() && needs.desktop.result == 'success' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: { pattern: "marionette-*", path: all, merge-multiple: true }
-      - uses: actions/download-artifact@v4
-        with: { name: intel-mac, path: intel }
       - run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)
-          bash desktop/tools/switch/assemble.sh "$version" all "intel/Marionette-$version-universal-mac.zip"
+          bash desktop/tools/switch/assemble.sh "$version" all
           mkdir mac win linux
-          mv intel/*.dmg all/*-mac.zip all/*-arm64.dmg all/latest-mac.yml all/feed-macos-arm64.json mac/
+          mv all/*-mac.zip all/*.dmg all/latest-mac.yml all/feed-macos-*.json mac/
           mv all/*-Setup.exe all/latest.yml all/feed-windows-x64.json win/
           mv all/*.AppImage all/latest-linux.yml all/feed-linux-x64.json linux/
           ls -l mac win linux
@@ -160,6 +119,7 @@ jobs:
       matrix:
         include:
           - { os: macos-15, platform: mac }
+          - { os: macos-15-intel, platform: mac }
           - { os: windows-latest, platform: win }
           - { os: ubuntu-latest, platform: linux }
     runs-on: ${{ matrix.os }}
@@ -183,7 +143,7 @@ jobs:
           grep -qF "$MARIONETTE_APPS_DIR/Marionette." ~/.local/bin/marionette
           bash scripts/install.sh | grep -q 'Marionette is installed'
           rm -r "$MARIONETTE_APPS_DIR"
-          for file in feed/*-arm64-mac.zip feed/*.AppImage; do [ ! -f "$file" ] || printf x >> "$file"; done
+          for file in feed/*-mac.zip feed/*.AppImage; do [ ! -f "$file" ] || printf x >> "$file"; done
           if bash scripts/install.sh --app; then echo 'a package with another checksum was installed' >&2; exit 1; fi
           [ -z "$(ls "$MARIONETTE_APPS_DIR")" ]
       - name: Install with install.ps1

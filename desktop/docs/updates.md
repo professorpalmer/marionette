@@ -9,7 +9,7 @@ banner (`features/banners`).
 
 | System | Script | Package | Feed file |
 | --- | --- | --- | --- |
-| macOS | `tools/package/mac.sh` | `Marionette-Rune-<version>-macos-arm64.zip` | `feed-macos-arm64.json` |
+| macOS | `tools/package/mac.sh` | `Marionette-Rune-<version>-macos-arm64.zip` (Intel: `-macos-x64.zip`) | `feed-macos-arm64.json` (Intel: `feed-macos-x64.json`) |
 | Linux | `tools/package/linux.sh` | `Marionette-Rune-<version>-linux-x64.AppImage` | `feed-linux-x64.json` |
 | Windows | `tools/package/windows.sh` | `Marionette-Rune-<version>-windows-x64-Setup.exe` | `feed-windows-x64.json` |
 

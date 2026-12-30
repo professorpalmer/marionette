@@ -33,7 +33,7 @@ Then open Marionette:
 3. Ask it something real. Pilot and workers both run on that one key.
 
 Updates are the `update` button in the app.
-Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too. Intel Macs use the `universal` DMG.
+Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too. Intel Macs use the `x64` DMG.
 
 ## Index
 
