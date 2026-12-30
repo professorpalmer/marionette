@@ -9,6 +9,7 @@
 //! The reads (status, diff, branches) go to the backend routes `/api/git/*`, which give the same
 //! replies.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -86,7 +87,7 @@ fn run(repo: &str, op: &str, body: &Value) -> Value {
         return json!({"ok": false, "error": "missing file"}); // git takes an empty name as every file
     }
     if let Some(args) = args.filter(|_| name.contains(char::REPLACEMENT_CHARACTER)) {
-        match real_names(repo, name).as_slice() {
+        match Vec::from_iter(real_names(repo, name)).as_slice() {
             [] => {}
             [one] => return git(repo, &[args, &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat(), Some(one)),
             _ => return json!({"ok": false, "error": "More than one file shows this name. Use a terminal to choose one."}),
@@ -143,9 +144,10 @@ fn within(target: &Path, root: &Path) -> bool {
 }
 
 /// The files that the status shows as `shown`, each as a path that git reads on its input. A name
-/// with U+FFFD can be more than one file, because each lost byte shows as that character.
-fn real_names(repo: &str, shown: &str) -> Vec<Vec<u8>> {
-    let Ok(status) = output(repo, &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"], None) else { return Vec::new() };
+/// with U+FFFD can be more than one file, because each lost byte shows as that character. A set: a
+/// file that is deleted in the index and back on the disk has two rows.
+fn real_names(repo: &str, shown: &str) -> BTreeSet<Vec<u8>> {
+    let Ok(status) = output(repo, &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"], None) else { return BTreeSet::new() };
     (status.stdout.split(|b| *b == 0).filter_map(|row| row.get(3..)))
         .filter(|name| String::from_utf8_lossy(name) == shown)
         .map(|name| [b":(top,literal)", name].concat())
@@ -256,6 +258,12 @@ mod tests {
         assert_eq!(run(r, "unstageFile", &json!({"file": "th\u{fffd}.txt"}))["ok"], false);
         assert_eq!(run(r, "unstageFile", &json!({}))["ok"], false);
         assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "other.txt\n\"th\\350.txt\"\n\"th\\357\\277\\275.txt\"\n");
+        // The deletion is staged and the file is back: one file with two rows.
+        std::fs::write(dir.join("caf\u{fffd}.txt"), "one\n").unwrap();
+        assert_eq!(run(r, "stageFile", &json!({"file": "caf\u{fffd}.txt"}))["ok"], true);
+        assert_eq!(git(r, &["-c", "user.name=dev", "-c", "user.email=dev@example.com", "commit", "-qm", "one"], None)["ok"], true);
+        assert_eq!(git(r, &["rm", "-q", "--cached", ":(glob)caf*"], None)["ok"], true);
+        assert_eq!(run(r, "stageFile", &json!({"file": "caf\u{fffd}.txt"}))["ok"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
