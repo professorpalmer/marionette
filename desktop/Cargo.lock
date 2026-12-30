@@ -931,6 +931,7 @@ dependencies = [
  "rune-knobs",
  "rune-notify",
  "rune-theme-opencode",
+ "rustix",
  "rusty-leveldb",
  "serde_json",
  "session-view",

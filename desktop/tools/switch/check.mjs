@@ -127,7 +127,15 @@ async function main() {
   if (version() !== want) fail(`still version ${version()}`);
   say("installed", want);
   let app = [];
-  for (let i = 0; i < 90 && !app.length; i++) { await sleep(2000); app = newApp(); }
+  for (let i = 0; i < 90 && !app.length; i++) {
+    await sleep(2000); app = newApp();
+    // The old app quits 5 s after `apply`. When macOS still checks the update then, the updater puts
+    // it in but does not try to start it, so a person opens the app.
+    if (MAC && i === 14 && !app.length && !fs.readFileSync(path.join(os.homedir(), "Library/Caches/com.marionette.app.ShipIt/ShipIt_stderr.log"), "utf8").includes("Launching new ShipIt")) {
+      say("the old updater starts no app: a person opens it");
+      execFileSync("open", [path.resolve(installed, "../..")]);
+    }
+  }
   if (!app.length) { console.log(processes().filter((l) => /arionette/.test(l)).join("\n")); fail("the new app did not start by itself"); }
   say("runs:", app[0].slice(0, 200));
   let server = [];

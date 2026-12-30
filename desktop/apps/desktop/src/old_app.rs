@@ -38,6 +38,13 @@ fn copy(store: &Path, file: &Path) {
     if now.contains_key(DONE) || !store.is_dir() {
         return;
     }
+    // The Linux updater starts this app while the old one closes, and it writes its last values then.
+    for _ in 0..100 {
+        if closed(store) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     now.insert(DONE.into(), "1".into());
     if !write_storage(file, &now) {
         return;
@@ -49,6 +56,17 @@ fn copy(store: &Path, file: &Path) {
     if let Some(old) = old {
         merge(&mut now, old);
         write_storage(file, &now);
+    }
+}
+
+/// No Electron app has the store open. Chromium holds a lock on its `LOCK` file for that time.
+fn closed(store: &Path) -> bool {
+    match std::fs::OpenOptions::new().write(true).open(store.join("LOCK")) {
+        #[cfg(unix)]
+        Ok(file) => rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok(),
+        #[cfg(not(unix))]
+        Ok(file) => file.try_lock().is_ok(),
+        Err(e) => cfg!(unix) || e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
