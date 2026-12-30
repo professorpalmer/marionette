@@ -585,16 +585,12 @@ fn parse_list_item(trimmed: &str, can_interrupt_ordered: bool) -> Option<&str> {
     None
 }
 
+/// The count of the cells of a table row, as the table itself splits it. 0: no row.
 pub(super) fn table_cell_count(trimmed: &str) -> usize {
-    if !trimmed.contains('|') || trimmed.contains("\\|") { return 0; }
-    let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    if inner.trim().is_empty() { return 0; }
-    let (mut in_code, mut cells) = (false, 1usize);
-    for b in inner.bytes() {
-        match b { b'`' => in_code = !in_code, b'|' if in_code => return 0, b'|' => cells = cells.saturating_add(1), _ => {} }
-    }
-    cells
+    if !trimmed.contains('|') { return 0; }
+    let mut cells = Vec::new();
+    crate::table_fmt::cell_ranges_into(trimmed, 0, &mut cells);
+    if matches!(&cells[..], [only] if only.is_empty()) { 0 } else { cells.len() }
 }
 
 pub(super) fn table_separator_cells(trimmed: &str) -> usize {

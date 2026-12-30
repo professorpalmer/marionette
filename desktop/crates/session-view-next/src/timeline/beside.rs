@@ -139,7 +139,7 @@ fn block_end(lines: &[(Range<usize>, &str)], k: usize) -> Option<usize> {
         return None;
     }
     // Rune starts math, a picture, a numbered list and a table also inside a paragraph.
-    let mut rest: String = lines[k..].iter().take_while(|l| !l.1.starts_with("$$") && !l.1.starts_with("![")).flat_map(|l| [l.1, "\n"]).collect();
+    let mut rest: String = lines[k..].iter().take_while(|l| !["$$", "\\[", "!["].iter().any(|m| l.1.starts_with(m))).flat_map(|l| [l.1, "\n"]).collect();
     // The reply can end in the middle of a list marker: a "-" there is not yet the line under a heading.
     if lines.last().is_some_and(|l| l.1 == "-") && rest.ends_with("\n-\n") {
         rest.insert_str(rest.len() - 1, " x");
@@ -223,7 +223,7 @@ mod tests {
             assert!(parts(&format!("{TABLE}\n{wide}\n")).is_empty(), "{wide}");
         }
         // A block that ends the paragraph goes below.
-        for wide in ["| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--|--\n1 | 2", "![a](b.png)", "$$\nx\n$$", "```\nx\n```"] {
+        for wide in ["| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n--|--\n1 | 2", "a \\| b | `c|d`\n--|--|--\n1 | 2 | 3", "![a](b.png)", "$$\nx\n$$", "\\[\nx\n\\]", "```\nx\n```"] {
             assert_eq!(parts(&format!("{TABLE}\nText\n{wide}\n")), ["side: Text", wide], "{wide}");
         }
         // The start of a list item, and not yet a heading.
