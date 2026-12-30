@@ -271,6 +271,8 @@ def _start_indexer(repo_path: str):
     global codegraph_status, codegraph_status_reason, codegraph_status_cache
     global codegraph_preflight, codegraph_suggested_action
     global codegraph_index_proc
+    # The advice for the folder before this one.
+    codegraph_preflight = codegraph_suggested_action = None
     deps = _require_deps()
     if not deps.puppetmaster_available():
         codegraph_status = "unsupported"
@@ -294,7 +296,6 @@ def _start_indexer(repo_path: str):
             "Open Folder on the real path (e.g. C:\\Ashita or C:\\Ashita\\addons) "
             "and Remove the phantom from Projects."
         )
-        codegraph_suggested_action = None
         if repo_path:
             codegraph_status_cache.pop(repo_path, None)
         return

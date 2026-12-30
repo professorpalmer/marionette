@@ -83,3 +83,11 @@ def test_a_look_at_the_panel_during_the_checks_says_indexing(monkeypatch, tmp_pa
     cgi.index_codegraph_bg(str(repo))
     assert looks == [(True, "indexing")]
     assert cgi.codegraph_index_alive() is False
+
+
+def test_a_refused_folder_does_not_show_the_advice_of_the_last_one(monkeypatch, tmp_path):
+    monkeypatch.setattr(srv, "_puppetmaster_available", lambda: True)
+    monkeypatch.setattr(cgi, "auto_index_refused", lambda path: "the home folder")
+    monkeypatch.setattr(cgi, "codegraph_suggested_action", {"kind": "open_subdir", "path": "/other"})
+    cgi.index_codegraph_bg(str(tmp_path))
+    assert cgi.codegraph_api_payload(str(tmp_path), "none")["suggested_action"] is None
