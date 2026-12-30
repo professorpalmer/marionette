@@ -6,7 +6,7 @@
 `--exe` is the AppImage, or marionette.exe in the install folder. The script starts the shipping
 backend with a stub model, then runs these steps:
 
-  speech  the dictation helper of the package starts on this system (with no model it says so).
+  speech  the dictation helper of the package loads the model and reads two seconds of noise.
   cards   a snapshot with the Terminal and the Browser card. The page that the browser engine of
           the package draws must be in the picture.
   turn    a typed prompt with a streamed answer.
@@ -26,6 +26,7 @@ import http.server
 import json
 import os
 import platform
+import random
 import re
 import socket
 import struct
@@ -222,8 +223,18 @@ class Check:
         if exe.suffix == ".AppImage":
             subprocess.run([exe, "--appimage-extract", "usr/bin/speech-local"], cwd=self.out, check=True, stdout=subprocess.DEVNULL)
             exe = self.out / "squashfs-root/usr/bin/marionette"
-        r = subprocess.run([exe.with_name("speech-local.exe" if WINDOWS else "speech-local"), "--model", "missing"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        if '"speech_failed"' not in r.stdout:
+        exe = exe.with_name("speech-local.exe" if WINDOWS else "speech-local")
+        # The address of the model that the app downloads. Two seconds of noise go through the whole engine.
+        url = re.search(r'const URL: &str = "(.+)"', (HERE.parents[1] / "apps/desktop/src/speech_model.rs").read_text()).group(1)
+        model = self.out / "home" / "speech.gguf"
+        got = subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "300", "-o", model, url]).returncode == 0
+        if not got:
+            print("::warning::speech: no model, so only the start of the helper is checked", flush=True)
+        noise = random.Random(1).randbytes(64000)
+        r = subprocess.run([exe, "--model", model], input=noise if got else b"", capture_output=True, timeout=120)
+        want = (0, b'"type":"done"') if got else (1, b'"speech_failed"')
+        print(r.stdout.decode(errors="replace")[-600:], flush=True)
+        if r.returncode != want[0] or want[1] not in r.stdout:
             raise Failed(f"speech: exit {r.returncode}: {r.stdout[-300:]} {r.stderr[-600:]}")
 
     def step_cards(self):

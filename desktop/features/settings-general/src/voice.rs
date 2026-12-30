@@ -123,20 +123,19 @@ fn status<S: ShellHost>(s: &S, engine: &str) -> Status {
         if s.shell().is_posting(&path) {
             return Status::Checking;
         }
+        let model = s.shell().local(MODEL).unwrap_or(&Value::Null);
+        // The reply can be older than the download.
+        let missing = |v: &Value| v["model"] == "missing" && model["state"] != "ready";
         return match s.shell().posted(&path) {
             None => Status::Checking,
             Some(Err(_)) => failed(),
-            Some(Ok(v)) if v["model"] == "missing" => {
-                let model = s.shell().local(MODEL).unwrap_or(&Value::Null);
-                match model["state"].as_str() {
-                    Some("ready") => Status::Ready { detail: None, mic_denied: false },
-                    Some("loading") => Status::Model { state: format!("Downloading: {}%", model["percent"]), offer: false },
-                    Some("failed") => Status::Model { state: format!("The download failed. {}", model["error"].as_str().unwrap_or("")), offer: true },
-                    _ => Status::Model { state: "Needs one download of 335 MB".into(), offer: true },
-                }
-            }
+            Some(Ok(v)) if missing(v) => match model["state"].as_str() {
+                Some("loading") => Status::Model { state: format!("Downloading: {}%", model["percent"].as_u64().unwrap_or(0)), offer: false },
+                Some("failed") => Status::Model { state: format!("The download failed. {}", model["error"].as_str().unwrap_or("")), offer: true },
+                _ => Status::Model { state: "Needs one download of 335 MB".into(), offer: true },
+            },
             Some(Ok(v)) if no_electron(v) => Status::Unavailable("On-device dictation needs the Marionette desktop app.".into()),
-            Some(Ok(v)) if v["available"] != true => {
+            Some(Ok(v)) if v["available"] != true && v["model"] != "missing" => {
                 Status::Unavailable(v["reason"].as_str().filter(|r| !r.is_empty()).map_or_else(|| marionette_ui::tokens::this_machine("Not available on this Mac."), str::to_owned))
             }
             Some(Ok(v)) => {
