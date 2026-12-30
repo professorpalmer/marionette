@@ -29,6 +29,18 @@ def test_building_session_answers_unknown_image_without_crashing(tmp_path):
     assert status == 403, body
 
 
+def test_a_desktop_screenshot_opens_only_for_its_session(tmp_path, monkeypatch):
+    from harness import desktop_browser
+    monkeypatch.setattr(desktop_browser, "_screenshots", type(desktop_browser._screenshots)())
+    shot = tmp_path / ".marionette-rune" / "shot.png"
+    shot.parent.mkdir()
+    shot.write_bytes(PNG)
+    desktop_browser._remember_screenshot("s1", {"screenshot_path": str(shot)})
+    uploads = str(tmp_path / "uploads")
+    assert get_image(str(shot), uploads, session=_placeholder(tmp_path, "s1"))[:2] == (200, PNG)
+    assert get_image(str(shot), uploads, session=_placeholder(tmp_path, "s2"))[0] == 403
+
+
 def test_building_session_serves_its_own_retained_image(tmp_path):
     uploads = tmp_path / "uploads"
     uploads.mkdir()

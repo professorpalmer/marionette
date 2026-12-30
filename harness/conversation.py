@@ -5292,6 +5292,8 @@ class ConversationalSession(
                     turn_had_retryable_error = True
                     if ev.data.get("terminal_cause") not in ("length", "incomplete"):
                         round_error = str(ev.data.get("error") or "unknown error")
+                    # The run goes on, or auto_halt ends it.
+                    ev.data["terminal"] = False
                 if ev.kind == "assistant_done":
                     # The end of one round. The run ends with auto_halt, so a
                     # client must keep the turn (and its Stop) open.

@@ -65,6 +65,9 @@ def test_workspaces_switch_create_list(tmp_path):
     svc, _, _, _ = _svc(cfg, tmp_path)
     code, sw = post_workspaces_switch({"name": "a", "allow_dirty": True}, svc)
     assert code == 200 and sw["switched"] == "a" and sw["allow_dirty"] is True
+    # The press was in another folder than the one that is open now.
+    _, late = post_workspaces_switch({"name": "a", "allow_dirty": True, "repo": "/other"}, svc)
+    assert late["ok"] is False and "switched" not in late
     code2, cr = post_workspaces_create({"name": "b", "branch": "main"}, svc)
     assert code2 == 200 and cr["created"] == "b"
     code3, listing = get_workspaces({}, svc)

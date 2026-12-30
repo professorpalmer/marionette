@@ -123,6 +123,7 @@ actor Transcript {
     committedEnd = max(committedEnd, end)
     fastFinals.removeAll { $0.start < committedEnd - 0.05 }
     emit(["type": "final", "text": committed])
+    shown = committed
     show()
   }
 

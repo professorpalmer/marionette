@@ -206,6 +206,18 @@ def test_a_cleared_bedrock_key_does_not_come_back_from_the_old_file(home, body):
 
 
 
+def test_a_region_save_keeps_the_bedrock_keys_of_the_shell(home, monkeypatch):
+    names = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
+    for name in names:
+        monkeypatch.setenv(name, "from-the-shell-1234")
+    assert post_bedrock({"AWS_REGION": "us-east-1"})[0] == 200
+    assert [os.environ.get(name) for name in names] == ["from-the-shell-1234"] * 2
+    assert post_bedrock({names[1]: ""})[0] == 200
+    assert names[1] not in os.environ
+    assert post_bedrock({BEARER: "new-bearer-1234"})[0] == 200
+    assert names[0] not in os.environ
+
+
 # The environment of Windows can hold half of a surrogate pair.
 @pytest.mark.parametrize("bad", ["a\0b", pytest.param("a\ud800b", marks=posix_only)])
 def test_a_key_that_the_environment_cannot_hold_is_not_saved(home, bad):

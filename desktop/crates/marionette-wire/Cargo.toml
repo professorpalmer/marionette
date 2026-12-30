@@ -1,0 +1,13 @@
+[package]
+name = "marionette-wire"
+version = "0.0.1"
+description = "Pure translation from Marionette backend rows and SSE frames to OpenCode (Rune) transcript events"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+opencode-kit.workspace = true

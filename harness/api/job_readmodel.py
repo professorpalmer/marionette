@@ -155,7 +155,7 @@ def get_local_metadata(qs: dict, reader: MetadataReader):
     def read():
         values = _query(qs, CONTEXT, {'mode', 'cursor', 'after_revision', 'lane'})
         lane = values.get('lane', 'history')
-        if lane not in ('history', 'active'):
+        if lane not in ('history', 'active', 'workers'):
             raise InvalidReadRequest()
         mode = values.get('mode', 'snapshot')
         after = values.get('after_revision', '0')

@@ -1,0 +1,374 @@
+# Makes the installers of the desktop app (desktop/): the signed macOS app, the Windows installer and
+# the Linux AppImage. Each one then opens a web page and answers a prompt. The Windows and Linux ones
+# also run on a fresh machine: a real window, an update from a feed on that machine and, on Windows,
+# the uninstall (desktop/tools/package/check_package.py has the steps).
+#
+# It never makes a release or a tag: the packages are workflow artifacts.
+#
+# Flavors (desktop/tools/package/flavor.sh): `rune` installs beside Marionette, for tests, and has no
+# update feed. `ship` is Marionette itself: it takes the place of the Electron app
+# (desktop/docs/switch.md) and updates from the releases of this repository.
+name: desktop-package
+
+on:
+  workflow_dispatch:
+    inputs: &inputs
+      version:
+        description: Version of the app (X.Y.Z, empty takes the one of pyproject.toml)
+        type: string
+        default: ""
+      only:
+        description: macos, linux, windows, or all
+        type: string
+        default: all
+      flavor:
+        description: rune (beside Marionette, for tests) or ship (Marionette)
+        type: string
+        default: rune
+      reuse_bin_run:
+        description: Id of a run whose Linux and Windows programs this run takes (empty compiles)
+        type: string
+        default: ""
+  workflow_call:
+    inputs: *inputs
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/desktop-package.yml
+      - desktop/tools/package/**
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  MARIONETTE_FLAVOR: ${{ inputs.flavor || 'rune' }}
+  # The app installs the backend of its own commit (desktop/apps/desktop/build.rs).
+  # In a pull request that is the head commit: GitHub's merge commit goes away.
+  MARIONETTE_BACKEND_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+  # The package that the update test installs over this version.
+  NEXT: 999.0.0
+  REUSE_BIN_RUN: ${{ inputs.reuse_bin_run || '' }}
+  FEEDS: ${{ inputs.flavor == 'ship' && 'https://github.com/professorpalmer/marionette/releases/latest/download/' || '' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: desktop
+
+jobs:
+  # The version, and the systems of this run as JSON lists.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      pc: ${{ steps.plan.outputs.pc }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          [ -n "$version" ] || version=$(sed -n 's/^version = "\(.*\)"$/\1/p' ../pyproject.toml | head -1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the version must be X.Y.Z"; exit 1; }
+          case "${{ inputs.only || 'all' }}" in
+            all) pc='["linux","windows"]' ;;
+            linux | windows) pc='["${{ inputs.only }}"]' ;;
+            macos) pc='[]' ;;
+            *) echo "::error::only is macos, linux, windows or all"; exit 1 ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "pc=$pc" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: plan
+    if: contains(fromJSON('["all", "macos"]'), inputs.only || 'all')
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PACKAGE_JOBS: 3
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get the browser engine and the Ghostty library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/package/ci_parts.sh macos
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - name: Signing identity
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CSC_LINK" ] || [ -z "$CSC_KEY_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ] ||
+            [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            echo "unsigned build: a signing secret is missing"
+            echo "::warning::unsigned build: a signing secret is missing"
+            echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "SIGN_MODE=adhoc" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          bash tools/package/ci_keychain.sh
+      - name: Build, bundle and sign
+        run: |
+          set -euo pipefail
+          [ -z "$FEEDS" ] || export MARIONETTE_UPDATE_FEED_DEFAULT="${FEEDS}feed-macos-arm64.json"
+          echo "update feed: ${MARIONETTE_UPDATE_FEED_DEFAULT:-none}"
+          bash tools/package/mac.sh --version "$VERSION" --identity "$SIGN_IDENTITY" --engine "$ENGINE/OpenCode Browser Engine.app"
+      # The app of this build opens a web page and answers a prompt, with no window, before Apple gets it.
+      - uses: astral-sh/setup-uv@v6
+      - name: Run the app
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          . tools/package/flavor.sh
+          (cd .. && uv sync --frozen -q)
+          python3 tools/package/check_package.py --exe "$PWD/dist/$APP_NAME.app/Contents/MacOS/marionette" \
+            --backend .. --out out --steps cards,turn
+      - if: always()
+        run: rm -rf out/home
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-macos
+          path: desktop/out
+          if-no-files-found: ignore
+      - name: Notarize and staple
+        if: env.SIGN_MODE == 'team'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          . tools/package/flavor.sh
+          app="dist/$APP_NAME.app"
+          zip="dist/$(package_file "$VERSION" macos-arm64)"
+          xcrun notarytool submit "$zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait --timeout 45m
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl -a -vv -t exec "$app"
+          # The zip again, now with the stapled ticket.
+          rm -f "$zip" "$zip.sha256"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+          (cd dist && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
+      - name: Write the feed of this build
+        run: |
+          set -euo pipefail
+          . tools/package/flavor.sh
+          zip="dist/$(package_file "$VERSION" macos-arm64)"
+          sha=$(shasum -a 256 "$zip" | cut -d' ' -f1)
+          size=$(stat -f %z "$zip")
+          printf '{"version": "%s", "url": "%s", "sha256": "%s", "size": %s, "notes": "Marionette %s"}\n' \
+            "$VERSION" "$(basename "$zip")" "$sha" "$size" "$VERSION" > dist/feed-macos-arm64.json
+          cat dist/feed-macos-arm64.json
+      - name: Record the signature
+        run: |
+          . tools/package/flavor.sh
+          app="dist/$APP_NAME.app"
+          echo "signing mode: $SIGN_MODE"
+          codesign -dv "$app" 2>&1 | grep -v '^Executable='
+          spctl -a -vv -t exec "$app" 2>&1 || true
+      - name: A disk image for the first install
+        if: env.MARIONETTE_FLAVOR == 'ship'
+        run: |
+          set -euo pipefail
+          mkdir dmg
+          ditto dist/Marionette.app dmg/Marionette.app
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Marionette -srcfolder dmg -format UDZO -ov "dist/Marionette-$VERSION-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marionette-${{ env.VERSION }}-macos-arm64
+          path: |
+            desktop/dist/*.zip
+            desktop/dist/*.zip.sha256
+            desktop/dist/*.dmg
+            desktop/dist/feed-macos-arm64.json
+          if-no-files-found: error
+      - name: Remove the signing keychain
+        if: always() && env.SIGN_KEYCHAIN != ''
+        run: security delete-keychain "$SIGN_KEYCHAIN" || true
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.pc != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.pc) }}
+    # The oldest Linux runner: the app then also starts on a system with glibc 2.35.
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-22.04' || 'windows-2025' }}
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang cmake pkg-config nasm zstd \
+            squashfs-tools patchelf libxkbcommon-x11-0 libxcb-xkb1 libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libdbus-1-dev libudev-dev libssl-dev
+      - name: NSIS
+        if: runner.os == 'Windows'
+        run: '[ -f "/c/Program Files (x86)/NSIS/makensis.exe" ] || choco install nsis -y --no-progress'
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        if: env.REUSE_BIN_RUN == ''
+        with:
+          key: desktop-package-${{ matrix.system }}
+          workspaces: desktop
+          cache-on-failure: true
+      - name: Get the browser engine and the Ghostty library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/package/ci_parts.sh ${{ matrix.system }}
+      - name: Compile the program
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=target/release/marionette
+          [ "$RUNNER_OS" != Windows ] || exe=$exe.exe
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+          if [ -n "$REUSE_BIN_RUN" ]; then
+            gh run download "$REUSE_BIN_RUN" -R "$GITHUB_REPOSITORY" -n "bin-${{ matrix.system }}" -D target/release
+            chmod +x "$exe"
+          else
+            [ -z "$FEEDS" ] || export MARIONETTE_UPDATE_FEED_DEFAULT="${FEEDS}feed-${{ matrix.system }}-x64.json"
+            echo "update feed: ${MARIONETTE_UPDATE_FEED_DEFAULT:-none}"
+            bash tools/package/${{ matrix.system }}.sh --version "$VERSION" --engine "$ENGINE" --compile
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && env.EXE != ''
+        with:
+          name: bin-${{ matrix.system }}
+          path: desktop/${{ env.EXE }}
+          retention-days: 5
+      - name: Build the package
+        run: bash tools/package/${{ matrix.system }}.sh --version "$VERSION" --engine "$ENGINE" --bin "$EXE"
+      - name: Package the next version for the update test
+        run: |
+          FAST=1 ZSTD_LEVEL=3 bash tools/package/${{ matrix.system }}.sh --version "$NEXT" --engine "$ENGINE" --bin "$EXE" --out next
+          rm -rf dist/stage next/stage
+          ls -l dist next
+      - name: The system libraries that the Linux app needs
+        if: runner.os == 'Linux'
+        run: |
+          readelf -d target/release/marionette | grep NEEDED
+          readelf -V target/release/marionette | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marionette-${{ env.VERSION }}-${{ matrix.system }}-x64
+          path: desktop/dist/*
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-${{ matrix.system }}
+          path: desktop/next/*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  check:
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.plan.outputs.pc) }}
+    runs-on: ${{ matrix.system == 'linux' && 'ubuntu-24.04' || 'windows-2025' }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: marionette-${{ env.VERSION }}-${{ matrix.system }}-x64
+          path: desktop/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: next-${{ matrix.system }}
+          path: desktop/next
+      # Only what a desktop has: a display, a window manager, a Vulkan driver, FUSE. No build tools.
+      - name: A desktop on the Linux machine
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libvulkan1 fuse3 \
+            fonts-liberation xvfb xdotool x11-utils imagemagick openbox
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the backend
+        working-directory: .
+        run: uv sync --frozen -q
+      - name: Run and update the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp > /dev/null 2>&1 &
+          export DISPLAY=:99
+          for _ in $(seq 1 30); do xdpyinfo > /dev/null 2>&1 && break; sleep 0.5; done
+          openbox > /dev/null 2>&1 &
+          mkdir -p "$HOME/Applications"
+          app="$HOME/Applications/Marionette-Rune.AppImage"
+          cp dist/*.AppImage "$app"
+          chmod +x "$app"
+          python3 tools/package/check_package.py --exe "$app" --backend .. --out out --feed next
+      # Debian 11 has glibc 2.31: the start script must get the last Electron version and start it.
+      - name: Start on a system that is too old
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/tools/package/AppRun:/AppRun:ro" buildpack-deps:bullseye-curl sh -c \
+            '/AppRun --appimage-version; /AppRun --appimage-version' > out/old.txt 2>&1 || { cat out/old.txt; exit 1; }
+          cat out/old.txt
+          [ "$(grep -c 'Getting Marionette' out/old.txt)" = 1 ]
+          [ "$(grep -ci 'version: ' out/old.txt)" = 2 ]
+      - name: Install, run, update and uninstall on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Get-ChildItem dist\*-Setup.exe).FullName
+          $p = Start-Process $setup -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
+          $name, $id = if ($env:MARIONETTE_FLAVOR -eq 'ship') { 'Marionette', 'com.marionette.app' } else { 'Marionette Rune', 'gg.puppetmaster.marionette-rune' }
+          $dir = "$env:LOCALAPPDATA\Programs\$name"
+          Get-ChildItem $dir | Format-Table Name, Length
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$id"
+          Get-ItemProperty $key | Format-List DisplayName, DisplayVersion, InstallLocation, EstimatedSize
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$name.lnk"
+          if (-not (Test-Path $lnk)) { throw 'no Start menu shortcut' }
+          python tools/package/check_package.py --exe "$dir\marionette.exe" --backend .. --out out --feed next --version-file "$dir\version.txt"
+          $status = $LASTEXITCODE
+          Start-Sleep 5
+          $p = Start-Process "$dir\Uninstall.exe" -ArgumentList '/S' -PassThru -Wait
+          # NSIS copies the uninstaller to the temp folder and runs it there.
+          for ($i = 0; $i -lt 90 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
+          if (Test-Path $dir) { Get-ChildItem $dir -Recurse | Select-Object -First 20 FullName; throw 'the uninstall left files' }
+          if ((Test-Path $lnk) -or (Test-Path $key)) { throw 'the uninstall left the shortcut or the registry key' }
+          'ok - uninstall'
+          exit $status
+      - if: always()
+        run: rm -rf out/home
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: check-${{ matrix.system }}
+          path: desktop/out

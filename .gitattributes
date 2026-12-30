@@ -19,6 +19,7 @@
 *.css text eol=lf
 *.html text eol=lf
 *.sh text eol=lf
+*.patch text eol=lf
 *.mdc text eol=lf
 
 # Windows-native scripts need CRLF.

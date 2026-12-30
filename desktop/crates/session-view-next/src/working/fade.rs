@@ -1,0 +1,276 @@
+//! Fades on the active session's last lane: Working's words, a stopped turn's Interrupted, and
+//! the finished turn's Copy/Sources.
+//!
+//! Turn-end handoff choreography (160 ms total, 0.0 pt layout shift):
+//! - t = 0..90 ms: `Working` fades `1.0 -> 0.0` (`Easing::EXIT`, <18% by 60 ms, 0% at 90 ms).
+//! - t = 60..160 ms: `Copy`, `Sources`, and `Interrupted` fade `0.0 -> 1.0` (`Easing::EASE_OUT`).
+//! - Reverse guard: leaving `Copy` uses `0 ms` delay (`90 ms EXIT`), while re-entering `Working`
+//!   waits `60 ms` when `Copy` was visible on the same run.
+
+use std::cell::RefCell;
+
+use rune::{Anim, AnimExt as _, Curve, Easing, Live};
+
+/// How long an exiting status or footer element fades out (`Easing::EXIT`).
+pub(super) const FADE_OUT: f32 = 0.09;
+/// Delay before `Copy`, `Sources`, or `Interrupted` enters: equals `FADE_OUT` so `Working` is
+/// 100% gone before `Copy`'s icon appears at the exact same x = 0 footprint (zero ghost overlap).
+pub(super) const HANDOFF_DELAY: f32 = 0.09;
+/// How long an entering status or footer element fades in (`Easing::EASE_OUT`).
+pub(super) const FADE_IN: f32 = 0.14;
+/// Kept for callers asking for the leaving duration.
+pub(super) const FADE: f32 = FADE_OUT;
+
+/// The lane's fades.
+pub struct Fades {
+    /// Working's words + heading wrapper (`timeline::tail::status_row`).
+    pub working: Fade,
+    /// The stopped turn's footer, Interrupted after Copy (`timeline::tail::turn_tail`).
+    pub interrupted: Fade,
+    /// A finished turn's Copy + Sources chip, which show as the run ends (`timeline::tail::turn_tail`).
+    pub footer: Fade,
+    /// Flight-synchronized visibility gate for a newly opened turn's `TurnTail` status lane
+    /// (`timeline::tail::status_row`): held at `0.0` by `Tx::launch_gated` while the prompt
+    /// bubble opening that turn flies into the timeline, then released to `1.0` on landing.
+    pub pending_gate: Live<f32>,
+    /// The prompt whose bubble `Tx::launch_gated` last flew into the timeline (see [`Self::launch`]).
+    launched: RefCell<Launched>,
+}
+
+/// The last prompt bubble launched into the timeline, and how many launches there have been.
+/// The count keys the status line's match (`timeline::tail::status_row`), so a launch never
+/// pairs the last turn's line with the turn it opens and flies it across the rising bubble,
+/// while a steer delivered with nothing in flight still glides it down.
+#[derive(Debug, Default)]
+struct Launched {
+    count: u64,
+    prompt: String,
+}
+
+impl Default for Fades {
+    fn default() -> Self {
+        Self {
+            working: Fade::default(),
+            interrupted: Fade::default(),
+            footer: Fade::default(),
+            pending_gate: Live::new(1.0),
+            launched: RefCell::default(),
+        }
+    }
+}
+
+impl Fades {
+    pub fn visible_mask(&self, key: &str) -> [bool; 3] {
+        [
+            self.working.is_visible_for(key),
+            self.interrupted.is_visible_for(key),
+            self.footer.is_visible_for(key),
+        ]
+    }
+    /// Whether a fade has finished leaving by `now` and waits for [`Self::settle`].
+    pub fn due(&self, now: f64) -> bool {
+        self.leaving_until().is_some_and(|u| now >= u)
+    }
+    /// True when no fade is currently leaving.
+    pub fn resting(&self) -> bool {
+        self.leaving_until().is_none()
+    }
+    /// When the first fade still leaving finishes, on the app clock.
+    pub fn leaving_until(&self) -> Option<f64> {
+        [&self.working, &self.interrupted, &self.footer]
+            .into_iter()
+            .filter_map(|f| f.leaving_until())
+            .reduce(f64::min)
+    }
+    /// Ends the fades that are out by `now`. True when one did, so the lane builds again.
+    pub fn settle(&mut self, now: f64) -> bool {
+        self.working.settle(now) | self.interrupted.settle(now) | self.footer.settle(now)
+    }
+    /// Prompt `prompt`'s bubble launches into the timeline: the gate `Tx::launch_gated` holds
+    /// at 0 until it lands, noting the prompt so its own turn's lane waits for it ([`Self::launched`]).
+    pub fn launch(&self, prompt: &str) -> Live<f32> {
+        let mut l = self.launched.borrow_mut();
+        l.count += 1;
+        l.prompt.clear();
+        l.prompt.push_str(prompt);
+        self.pending_gate.clone()
+    }
+    /// Whether `prompt`'s bubble was the last launched: its turn's lane follows the gate, unseen
+    /// until it lands.
+    pub fn launched(&self, prompt: &str) -> bool {
+        self.launched.borrow().prompt == prompt
+    }
+    /// Takeoff epoch for `prompt` when it is the active launched prompt, pairing composer and
+    /// timeline `El::matched` image thumbnails without colliding across consecutive turns.
+    pub fn launched_epoch(&self, prompt: &str) -> Option<u64> {
+        let l = self.launched.borrow();
+        (l.prompt == prompt).then(|| l.count.saturating_sub(1))
+    }
+    /// Bumps the status-line match epoch without holding [`Self::pending_gate`]: for a
+    /// scrolled-up submit that cuts the timeline straight to the bottom while the composer
+    /// shrinks smoothly.
+    pub fn cut(&self) {
+        let mut l = self.launched.borrow_mut();
+        l.count += 1;
+        l.prompt.clear();
+    }
+    /// How many bubbles have launched, which keys the status line's match.
+    pub fn launches(&self) -> u64 {
+        self.launched.borrow().count
+    }
+    /// Opacity binding for a newly launched turn's `TurnTail` status lane (`tail::status_row`):
+    /// stays hidden while the turn's opening prompt bubble flies in, then eases in over `140 ms`.
+    pub fn binding_pending(&self) -> rune::live::Binding<f32> {
+        self.pending_gate
+            .smooth_with(Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)))
+            .rest_with(Anim::from(Curve::tween(0.07, Easing::EXIT)))
+    }
+}
+
+/// One element's fade: its opacity track and where it stands.
+pub struct Fade {
+    opacity: Live<f32>,
+    state: RefCell<State>,
+}
+
+impl Default for Fade {
+    fn default() -> Self {
+        Self { opacity: Live::new(0.0), state: RefCell::default() }
+    }
+}
+
+/// Where a fade stands, for the lane `key` names (`"{session}\0{run_key}"`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct State {
+    key: String,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Phase {
+    #[default]
+    Out,
+    In,
+    /// Fading out until `until` on the app clock: it still draws.
+    Leaving { until: f64 },
+}
+
+impl Phase {
+    fn opacity(self) -> f32 {
+        if self == Phase::In { 1.0 } else { 0.0 }
+    }
+}
+
+enum Event<'a> {
+    Seen { key: &'a str, on: bool, now: f64, reduced: bool, fade_fresh_in: bool },
+    Tick { now: f64 },
+}
+
+#[derive(Default)]
+struct Effects {
+    publish: Option<(Option<f32>, f32, bool)>,
+    changed: bool,
+}
+
+fn same_session(a: &str, b: &str) -> bool {
+    let sa = a.split('\u{0}').next().unwrap_or("");
+    let sb = b.split('\u{0}').next().unwrap_or("");
+    !sa.is_empty() && sa == sb
+}
+
+fn step(state: &mut State, event: Event) -> Effects {
+    match event {
+        Event::Seen { key, on, now, reduced, fade_fresh_in } => {
+            let fresh = state.key != key;
+            let live_transfer = fresh && on && state.phase == Phase::In && same_session(&state.key, key);
+            let smooth_fresh = fresh && !live_transfer && fade_fresh_in && on && !reduced && same_session(&state.key, key);
+            let next = match (state.phase, on) {
+                (_, true) => Phase::In,
+                _ if fresh || reduced => Phase::Out,
+                (Phase::In, false) => Phase::Leaving { until: now + f64::from(FADE_OUT) },
+                (Phase::Leaving { until }, false) if now < until => Phase::Leaving { until },
+                _ => Phase::Out,
+            };
+            let publish = if smooth_fresh {
+                Some((Some(0.0), 1.0, false))
+            } else if fresh || next.opacity() != state.phase.opacity() {
+                Some((None, next.opacity(), fresh || reduced))
+            } else {
+                None
+            };
+            if fresh {
+                state.key = key.to_owned();
+            }
+            let changed = next != state.phase;
+            state.phase = next;
+            Effects { publish, changed }
+        }
+        Event::Tick { now } => match state.phase {
+            Phase::Leaving { until } if now >= until => {
+                state.phase = Phase::Out;
+                Effects { publish: None, changed: true }
+            }
+            _ => Effects::default(),
+        },
+    }
+}
+
+impl Fade {
+    pub fn show(&self, key: &str, on: bool, now: f64, reduced: bool) -> bool {
+        self.show_with(key, on, now, reduced, false)
+    }
+
+    pub fn show_fresh_in(&self, key: &str, on: bool, now: f64, reduced: bool) -> bool {
+        self.show_with(key, on, now, reduced, true)
+    }
+
+    fn show_with(&self, key: &str, on: bool, now: f64, reduced: bool, fade_fresh_in: bool) -> bool {
+        let mut state = self.state.borrow_mut();
+        let fx = step(&mut state, Event::Seen { key, on, now, reduced, fade_fresh_in });
+        if let Some((from, to, snap)) = fx.publish {
+            if let Some(start) = from {
+                let _ = self.opacity.snap(start);
+            }
+            let _ = if snap { self.opacity.snap(to) } else { self.opacity.set(to) };
+        }
+        state.phase != Phase::Out
+    }
+
+    pub fn is_visible_for(&self, key: &str) -> bool {
+        let s = self.state.borrow();
+        s.key == key && s.phase != Phase::Out
+    }
+
+
+
+    pub fn binding(&self) -> rune::live::Binding<f32> {
+        self.opacity.smooth_with(Curve::tween(FADE_IN, Easing::EASE_OUT)).rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
+    }
+
+    pub fn binding_after_fade(&self) -> rune::live::Binding<f32> {
+        self.opacity
+            .smooth_with(Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)).delay(HANDOFF_DELAY))
+            .rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
+    }
+
+    pub fn binding_working(&self, delay_in: bool) -> rune::live::Binding<f32> {
+        let enter = if delay_in {
+            Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT)).delay(HANDOFF_DELAY)
+        } else {
+            Anim::from(Curve::tween(FADE_IN, Easing::EASE_OUT))
+        };
+        self.opacity.smooth_with(enter).rest_with(Curve::tween(FADE_OUT, Easing::EXIT))
+    }
+
+    fn leaving_until(&self) -> Option<f64> {
+        match self.state.borrow().phase {
+            Phase::Leaving { until } => Some(until),
+            _ => None,
+        }
+    }
+
+    fn settle(&mut self, now: f64) -> bool {
+        let fx = step(self.state.get_mut(), Event::Tick { now });
+        fx.changed
+    }
+}

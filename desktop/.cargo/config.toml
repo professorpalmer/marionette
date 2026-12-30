@@ -1,0 +1,9 @@
+[net]
+# Cargo's built-in git fetch hung on the Rune repos; the git CLI does not.
+git-fetch-with-cli = true
+
+[env]
+# The prebuilt Ghostty VT library from CI (`.github/workflows/ghostty-vt.yml`). With it set, the
+# `terminal` build script does not run Zig. `.local/` is not in git: link the library there
+# (see AGENTS.md, "Builds on this Mac").
+GHOSTTY_VT_LIB = { value = ".local/libghostty-vt.a", relative = true }

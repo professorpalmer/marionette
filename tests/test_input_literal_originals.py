@@ -73,6 +73,16 @@ def test_actual_stream_dispatch_preserves_both(session, monkeypatch, mode, hando
     assert captured[0][1]['input_id'] == row['id']
 
 
+def test_steer_row_keeps_the_frozen_terminal_text(session):
+    from harness.api.session_control import post_session_steer
+    code, reply = post_session_steer({'text': DELIVERY, 'original_text': RAW}, services(session))
+    assert code == 200, reply
+    waiting = session.waiting_steers()[0]['text']
+    list(session._check_and_inject_steer())
+    row = session._display_transcript[-1]
+    assert row['steer'] is True and row['text'] == waiting == DELIVERY.strip()
+
+
 def test_bundle_restores_both_texts_and_retained_attachments_without_replay(session):
     import base64
     from pathlib import Path

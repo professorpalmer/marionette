@@ -61,7 +61,7 @@ def get_archive_read(qs: dict, svc: ChatArchiveServices) -> tuple:
 
 
 def post_archive_ingest(body: dict, svc: ChatArchiveServices) -> tuple:
-    report = ingest_all(_state(svc), sessions=_sessions(svc))
+    report = ingest_all(_state(svc), sessions=_sessions(svc), prune=bool(body.get("prune")))
     return 200, report
 
 

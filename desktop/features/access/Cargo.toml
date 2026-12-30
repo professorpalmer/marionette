@@ -1,0 +1,12 @@
+[package]
+name = "mn-access"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+marionette-ui.workspace = true
+# `media`: the microphone on Linux and Windows (`src/mic.rs`).
+rune = { workspace = true, features = ["media"] }
+serde_json.workspace = true

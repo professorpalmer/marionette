@@ -261,6 +261,8 @@ class LocalMetadataIndex:
         self.rows = {}
         self._selected_facts = {}
         self.keys = []
+        self.worker_keys = []
+        self.worker_epoch = 0
         self.journal = [None] * JOURNAL_SIZE
         self.active_keys = []
         self.active_revision = 0
@@ -308,6 +310,13 @@ class LocalMetadataIndex:
                     **({'canonical': canonical_ref} if canonical_ref is not None else {}),
                     deleted=False)
 
+    @staticmethod
+    def _worker_key(row):
+        """The place of a row in the 'workers' lane, newest first. A command has none."""
+        if row is None or row['deleted'] or row['kind'] in ('run_command', 'run_command_batch'):
+            return None
+        return (-(row['created_at'] or 0), row['local_ref']['job_id'])
+
     def publish(self, jid, row, *, force=False):
         try:
             projected = self.project(jid, row) if row is not None else None
@@ -348,6 +357,13 @@ class LocalMetadataIndex:
                     bisect.insort(self.keys, jid)
                 self.rows[jid] = projected
             projected['revision'] = self.revision
+            old_key, new_key = self._worker_key(previous), self._worker_key(projected)
+            if old_key != new_key:
+                if old_key is not None:
+                    self.worker_keys.pop(bisect.bisect_left(self.worker_keys, old_key))
+                if new_key is not None:
+                    bisect.insort(self.worker_keys, new_key)
+                self.worker_epoch += 1
             was_active = previous is not None and previous.get('lifecycle') in ACTIVE
             is_active = projected.get('lifecycle') in ACTIVE
             if was_active != is_active:
@@ -416,7 +432,8 @@ class LocalMetadataIndex:
 
     def read_page(self, context, *, mode='snapshot', cursor=None, after_revision=0, lane='history'):
         from .job_readmodel import InvalidReadRequest
-        if (lane not in ('history', 'active') or mode not in ('snapshot', 'changes')
+        if (lane not in ('history', 'active', 'workers') or mode not in ('snapshot', 'changes')
+                or (lane == 'workers' and mode != 'snapshot')
                 or type(after_revision) is not int or after_revision < 0):
             raise InvalidReadRequest()
         binding = self._binding(context, mode, after_revision, lane=lane)
@@ -427,13 +444,18 @@ class LocalMetadataIndex:
             result['lane'] = lane
             if lane == 'active':
                 result['coverage'].update(membership='retained_local_active', metadata='live_during_traversal')
+            elif lane == 'workers':
+                result['coverage'].update(membership='retained_local_workers', ordering='newest',
+                                          metadata='live_during_traversal')
             if self.version != 1 or not self.available or self.invalid:
                 result['missing'].append('local_index_unavailable')
                 return result
             revision = self.active_revision if lane == 'active' else self.revision
-            keys = self.active_keys if lane == 'active' else self.keys
+            keys = (self.active_keys if lane == 'active' else [key[1] for key in self.worker_keys]
+                    if lane == 'workers' else self.keys)
             journal = self.active_journal if lane == 'active' else self.journal
-            epoch = self.active_epoch if lane == 'active' else self.revision
+            epoch = (self.active_epoch if lane == 'active' else self.worker_epoch
+                     if lane == 'workers' else self.revision)
             upper, offset, deadline, captured_epoch = decoded or (
                 revision, 0 if mode == 'snapshot' else after_revision,
                 int(time.monotonic()) + CURSOR_SECONDS, epoch)
@@ -459,7 +481,7 @@ class LocalMetadataIndex:
                     return result
 
             def member(row):
-                return self._owned(row, context) and (lane == 'history' or row.get('lifecycle') in ACTIVE)
+                return self._owned(row, context) and (lane != 'active' or row.get('lifecycle') in ACTIVE)
 
             full = False
             for position, row, before in pending:

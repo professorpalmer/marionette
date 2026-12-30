@@ -160,7 +160,7 @@ def external_preview_path(user_path: str) -> str | None:
     ``~/Library`` never do, nor binaries the editor cannot render. Never
     used by a write endpoint.
     """
-    raw = (user_path or "").strip()
+    raw = user_path or ""
     if raw.startswith("~/"):
         raw = os.path.expanduser(raw)
     if not os.path.isabs(raw):
@@ -212,6 +212,7 @@ def _repo_or_error(svc: FileServices) -> tuple[str | None, tuple[int, dict] | No
 # ---------------------------------------------------------------------------
 
 NOT_UTF8 = "This file is not UTF-8 text, so a save here can lose characters."
+OTHER_PROJECT = "This file is from another project. Open a chat of that project, then save."
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
@@ -260,15 +261,23 @@ def post_file_write(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
+    rel_path = body.get("path", "")
     content = body.get("content", "")
-    if not rel_path:
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
+    # The workspace that the text was read from. A tab can outlive a switch to
+    # a chat of another project, where the same relative path is another file.
+    root = body.get("root") or repo
+    if os.path.normcase(os.path.realpath(root)) != os.path.normcase(os.path.realpath(repo)):
+        return 409, {"error": OTHER_PROJECT}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
+    # "New File" sets create: it never writes over a file.
+    if body.get("create") and os.path.lexists(target_path):
+        return 409, {"error": "Path already exists", "path": rel_posix}
     try:
         active_sid = svc.sessions.active or ""
         try:
@@ -319,8 +328,8 @@ def post_file_delete(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path, entry=True)
@@ -370,14 +379,14 @@ def post_file_rename(body: dict, svc: FileServices) -> tuple[int, dict]:
     if err is not None:
         return err
     # Accept {path, new_name} (same-dir rename) or {from, to} (rel paths).
-    src_raw = (body.get("from") or body.get("path") or "").strip()
+    src_raw = body.get("from") or body.get("path") or ""
     new_name = (body.get("new_name") or "").strip()
-    dst_raw = (body.get("to") or "").strip()
-    if not src_raw:
+    dst_raw = body.get("to") or ""
+    if not src_raw.strip():
         return 400, {"error": "Missing path/from parameter"}
-    if new_name and dst_raw:
+    if new_name and dst_raw.strip():
         return 400, {"error": "Provide new_name or to, not both"}
-    if not new_name and not dst_raw:
+    if not new_name and not dst_raw.strip():
         return 400, {"error": "Missing new_name or to parameter"}
     if new_name:
         # Same-directory rename: refuse path separators in the new name.
@@ -418,15 +427,15 @@ def post_file_mkdir(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
-        target_path, rel_posix = resolve_editor_path(repo, rel_path)
+        target_path, rel_posix = resolve_editor_path(repo, rel_path, entry=True)
     except ValueError as e:
         msg = str(e)
         return _mutate_path_error_status(msg), {"error": msg}
-    if os.path.exists(target_path):
+    if os.path.lexists(target_path):
         return 409, {"error": "Path already exists", "path": rel_posix}
     try:
         os.makedirs(target_path, exist_ok=False)
@@ -448,8 +457,8 @@ def post_file_reveal(body: dict, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = body.get("path", "").strip()
-    if not rel_path:
+    rel_path = body.get("path", "")
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     try:
         target_path, rel_posix = resolve_editor_path(repo, rel_path)
@@ -627,25 +636,31 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    query = (rel_path or "").strip()
-    if not query:
+    hint = rel_path or ""
+    if not hint.strip():
         return 400, {"error": "Missing path parameter"}
-    if query.startswith("~/"):
-        query = os.path.expanduser(query)
-    try:
-        full_path, rel_posix = resolve_editor_path(repo, query)
-    except ValueError as e:
-        external = external_preview_path(query)
-        if external:
-            return 200, {"ok": True, "path": external, "exact": True, "read_only": True}
-        return _read_path_error_status(str(e)), {"error": str(e)}
-    if os.path.isfile(full_path):
-        return 200, {"ok": True, "path": rel_posix, "exact": True}
+    # The name as it is, then the name with no loose spaces of the text around it.
+    for query in dict.fromkeys((hint, hint.strip())):
+        if query.startswith("~/"):
+            query = os.path.expanduser(query)
+        refused = ""
+        try:
+            full_path, rel_posix = resolve_editor_path(repo, query)
+        except ValueError as e:
+            external = external_preview_path(query)
+            if external:
+                return 200, {"ok": True, "path": external, "exact": True, "read_only": True}
+            refused = str(e)
+            continue
+        if os.path.isfile(full_path):
+            return 200, {"ok": True, "path": rel_posix, "exact": True}
+    if refused:
+        return _read_path_error_status(refused), {"error": refused}
 
     # Never reinterpret an absolute path or traversal-looking hint as a fuzzy
     # lookup. resolve_editor_path already performed containment above.
     drive, _ = os.path.splitdrive(query)
-    normalized = query.replace("\\", "/").strip("/")
+    normalized = "/".join(p for p in query.replace("\\", "/").split("/") if p not in ("", "."))
     if drive or os.path.isabs(query) or not normalized or ".." in normalized.split("/"):
         return 404, {"error": "File not found", "path": rel_posix}
 
@@ -653,8 +668,8 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
         max_files = max(1, int(os.environ.get("HARNESS_FILE_RESOLVE_MAX_FILES", "20000")))
     except Exception:
         max_files = 20000
-    needle = normalized.casefold()
-    basename_only = "/" not in normalized
+    # macOS can store an accent as a mark of its own.
+    needle = "/" + unicodedata.normalize("NFC", normalized).casefold()
     matches: list[str] = []
     visited = 0
     for root, dirs, files in os.walk(repo, topdown=True):
@@ -671,13 +686,11 @@ def get_file_resolve(rel_path: str, svc: FileServices) -> tuple[int, dict]:
                 }
             candidate_abs = os.path.join(root, filename)
             candidate_rel = os.path.relpath(candidate_abs, repo).replace("\\", "/")
-            folded = candidate_rel.casefold()
-            matched = (
-                filename.casefold() == needle
-                if basename_only
-                else folded == needle or folded.endswith("/" + needle)
-            )
-            if matched:
+            if ("/" + unicodedata.normalize("NFC", candidate_rel).casefold()).endswith(needle):
+                try:
+                    resolve_editor_path(repo, candidate_abs)
+                except ValueError:
+                    continue  # A link out of the workspace: a read refuses it.
                 matches.append(candidate_rel)
                 if len(matches) > 20:
                     break
@@ -758,8 +771,8 @@ def get_file_read(rel_path: str, svc: FileServices) -> tuple[int, dict]:
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err
-    rel_path = (rel_path or "").strip()
-    if not rel_path:
+    rel_path = rel_path or ""
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}
     read_only = False
     try:
@@ -801,6 +814,7 @@ def get_file_read(rel_path: str, svc: FileServices) -> tuple[int, dict]:
         return 200, {
             "ok": True,
             "path": rel_posix or rel_path,
+            "root": repo,
             "content": content,
             "truncated": truncated,
             **({"read_only": True} if read_only or not_utf8 else {}),
@@ -823,9 +837,17 @@ def get_file_raw(
     repo, err = _repo_or_error(svc)
     if err is not None:
         return err[0], err[1], "application/json"
-    rel_path = (rel_path or "").strip()
-    if not rel_path:
+    rel_path = rel_path or ""
+    if not rel_path.strip():
         return 400, {"error": "Missing path parameter"}, "application/json"
+    from ..paths import existing_respelling, expand_home
+
+    # The chat shows an image under the name that the model gave to
+    # ``view_image``, which reads these forms too.
+    if not os.path.lexists(os.path.join(repo, rel_path)):
+        rel_path = expand_home(rel_path)
+        if not os.path.lexists(os.path.join(repo, rel_path)):
+            rel_path = existing_respelling(rel_path, repo) or rel_path
     try:
         full_path, rel_posix = resolve_editor_path(repo, rel_path)
     except ValueError as e:
@@ -889,9 +911,13 @@ def get_image(req_path: str, upload_dir: str, *, session=None) -> tuple[int, byt
         # commonpath raises on e.g. mixed drives on Windows -- treat as unsafe.
         is_under_upload_dir = False
     if not is_under_upload_dir:
-        return 403, {
-            "error": "Access denied: path outside upload directory"
-        }, "application/json"
+        # A screenshot that the desktop gave this session, as ``view_image`` accepts it.
+        from ..desktop_browser import can_view_screenshot
+        if session is None or not can_view_screenshot(
+                getattr(session, "harness_session_id", ""), req_path):
+            return 403, {
+                "error": "Access denied: path outside upload directory"
+            }, "application/json"
     ext = os.path.splitext(file_real)[1].lower()
     image_ctypes = {
         ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -920,10 +946,18 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     repo = svc.cfg.repo
     if not repo or not os.path.isdir(repo):
         return 200, {
-            "files": [], "folders": [], "truncated": False, "total": 0, "capped": 0,
+            "files": [], "folders": [], "empty_folders": [],
+            "truncated": False, "total": 0, "capped": 0,
         }
     files_list = []
     folders_set: set[str] = set()
+    empty_folders = []
+    # Folders with files that the listing does not have.
+    hidden: set[str] = set()
+
+    def parents(path: str) -> set[str]:
+        return {path[:i] for i, ch in enumerate(path) if ch == "/"}
+
     try:
         path_cap = int(os.environ.get("HARNESS_WORKSPACE_FILES_CAP", "2000") or "2000")
     except ValueError:
@@ -944,18 +978,19 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     }
     repo_abs = os.path.abspath(repo)
     for root, dirs, files in os.walk(repo_abs):
-        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        if not dirs and not files and root != repo_abs:
+            empty_folders.append(os.path.relpath(root, repo_abs).replace(os.sep, "/"))
+        kept = [d for d in dirs if d not in skip_dirs]
+        if len(kept) < len(dirs):
+            hidden |= parents(os.path.relpath(root, repo_abs).replace(os.sep, "/") + "/")
+        dirs[:] = kept
         for d in dirs:
             full_dir = os.path.join(root, d)
             rel_dir = os.path.relpath(full_dir, repo_abs)
-            if rel_dir == "." or rel_dir.startswith(".."):
-                continue
             folders_set.add(rel_dir.replace(os.sep, "/"))
         for f in files:
             full_path = os.path.join(root, f)
             rel_path = os.path.relpath(full_path, repo_abs)
-            if rel_path == "." or rel_path.startswith(".."):
-                continue
             # Forward slashes: the renderer's file tree and @-mention
             # matching expect one separator on every platform.
             files_list.append(rel_path.replace(os.sep, "/"))
@@ -966,13 +1001,22 @@ def get_workspace_files(svc: FileServices) -> tuple[int, dict]:
     total = len(files_list)
     truncated = total > path_cap
     if truncated:
+        for path in files_list[path_cap:]:
+            hidden |= parents(path)
         files_list = files_list[:path_cap]
+    # An empty folder must not bring back a parent that looks empty and is not.
+    if hidden:
+        for path in files_list:
+            hidden -= parents(path)
+        empty_folders = [path for path in empty_folders if hidden.isdisjoint(parents(path))]
     folders_truncated = len(folders_list) > folder_cap
     if folders_truncated:
         folders_list = folders_list[:folder_cap]
     return 200, {
         "files": files_list,
         "folders": folders_list,
+        # Nothing in them on disk, not even a skipped name.
+        "empty_folders": sorted(empty_folders)[:folder_cap],
         "truncated": truncated,
         "total": total,
         "capped": path_cap if truncated else total,

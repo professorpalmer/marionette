@@ -1,17 +1,13 @@
 #!/bin/bash
-# Source-run release: bump the version, tag it, and push to main. There is no
-# DMG, no notarization, and no uploaded binary -- Marionette runs from a source
-# checkout, so a release reaches everyone the moment they hit "Update & Relaunch"
-# (git pull + rebuild). The tag/version exists only so app.getVersion() and the
-# update pill can show a human-readable version.
+# Bump the version, tag it, and push to main. The tag starts
+# .github/workflows/release.yml, which makes the GitHub release with its files.
 #
-# Usage:  scripts/release.sh 0.7.0   ["release notes line"]
+# Usage:  scripts/release.sh 0.7.0
 set -euo pipefail
 
 VERSION="${1:-}"
-NOTES="${2:-}"
 if [ -z "$VERSION" ]; then
-  echo "usage: scripts/release.sh X.Y.Z [\"notes\"]" >&2
+  echo "usage: scripts/release.sh X.Y.Z" >&2
   exit 1
 fi
 VERSION="${VERSION#v}"
@@ -75,20 +71,7 @@ git tag -f "$TAG"
 git push origin main
 git push -f origin "$TAG"
 
-# A GitHub Release is optional (source-run needs no attached binary), but we cut
-# one anyway so the tag carries notes and shows up on the releases page.
-echo "== github release (notes only, no assets) =="
-REL_NOTES="${NOTES:-Marionette ${VERSION}}"
-if gh release view "$TAG" --repo professorpalmer/marionette >/dev/null 2>&1; then
-  gh release edit "$TAG" --repo professorpalmer/marionette --notes "$REL_NOTES"
-else
-  gh release create "$TAG" \
-    --repo professorpalmer/marionette \
-    --title "Marionette ${VERSION}" \
-    --notes "$REL_NOTES" \
-    --latest
-fi
-
 echo
-echo "DONE. Release ${TAG} tagged + pushed."
+echo "DONE. ${TAG} tagged + pushed. The release workflow publishes it with its files."
+echo "Own notes, after that: gh release edit ${TAG} --notes \"...\""
 echo "Checkouts on an older commit get ${VERSION} on their next 'Update & Relaunch' (git pull + rebuild)."

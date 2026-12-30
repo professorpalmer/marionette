@@ -93,9 +93,14 @@ def _file_tool_path_denial(requested_path: str, workspace: str) -> str:
 
 
 # Electron writes desktop screenshots here (webapp/electron/main.cjs
-# screenshotDir, native-computer.cjs helper tmp). Only the session that took a
-# screenshot may view it, through desktop_browser.can_view_screenshot.
-_SCREENSHOT_DIR_PARTS = (("marionette-browser-shots",), ("native-computer", "tmp"))
+# screenshotDir, native-computer.cjs helper tmp), and the native desktop app in
+# ~/.marionette-rune/browser-shots. Only the session that took a screenshot may
+# view it, through desktop_browser.can_view_screenshot.
+_SCREENSHOT_DIR_PARTS = (
+    ("marionette-browser-shots",),
+    ("native-computer", "tmp"),
+    (".marionette-rune", "browser-shots"),
+)
 
 
 def _has_part_sequence(parts: list, sequence: tuple) -> bool:

@@ -122,6 +122,49 @@ def test_delete_of_a_link_keeps_the_files_behind_it(repo, tmp_path):
     assert files_api.post_file_delete({"path": "."}, svc)[0] == 400
 
 
+@posix_only
+def test_a_name_with_a_space_at_its_edge_is_that_name(repo, tmp_path):
+    svc = _files(repo, tmp_path)
+    for folder in ("data", "data ", " data"):
+        (repo / folder).mkdir()
+        (repo / folder / "x").write_text(folder, encoding="utf-8")
+    assert files_api.post_file_delete({"path": "data "}, svc) == (200, {"ok": True, "path": "data "})
+    assert files_api.post_file_delete({"path": " data/x"}, svc) == (200, {"ok": True, "path": " data/x"})
+    assert (repo / "data" / "x").exists() and not (repo / "data ").exists()
+    (repo / "n.txt").write_text("plain", encoding="utf-8")
+    (repo / "n.txt ").write_text("space", encoding="utf-8")
+    assert files_api.post_file_rename({"path": "n.txt ", "new_name": "m.txt"}, svc)[0] == 200
+    assert (repo / "m.txt").read_text(encoding="utf-8") == "space"
+
+
+@posix_only
+def test_the_editor_keeps_a_space_at_the_edge_of_a_name(repo, tmp_path):
+    svc = _files(repo, tmp_path)
+    for folder in ("data", " data"):
+        (repo / folder).mkdir()
+    (repo / "data" / "x").write_text("data", encoding="utf-8")
+    (repo / "n.txt").write_text("plain", encoding="utf-8")
+    (repo / "n.txt ").write_text("space", encoding="utf-8")
+    assert files_api.get_file_resolve("n.txt ", svc)[1]["path"] == "n.txt "
+    assert files_api.get_file_read("n.txt ", svc)[1]["content"] == "space"
+    assert files_api.get_file_raw("n.txt ", svc)[1] == b"space"
+    assert files_api.post_file_write({"path": " data/x", "content": "new"}, svc)[0] == 200
+    assert (repo / " data" / "x").read_text(encoding="utf-8") == "new"
+    assert (repo / "data" / "x").read_text(encoding="utf-8") == "data"
+    assert files_api.post_file_mkdir({"path": " data/d"}, svc) == (200, {"ok": True, "path": " data/d"})
+    assert files_api.post_file_rename({"from": "n.txt", "to": " data/n"}, svc)[1]["to"] == " data/n"
+    # A hint from a text can have loose spaces.
+    assert files_api.get_file_resolve(" data/x ", svc)[1]["path"] == "data/x"
+
+
+@posix_only
+def test_windows_refuses_a_change_of_a_name_that_it_cuts(repo, monkeypatch):
+    (repo / "n.txt").write_text("plain", encoding="utf-8")
+    monkeypatch.setattr(paths, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    with pytest.raises(ValueError, match="Windows"):
+        paths.resolve_workspace_entry(str(repo), "n.txt ")
+
+
 
 # -- anchors and internal addresses ------------------------------------------
 

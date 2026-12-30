@@ -1,0 +1,131 @@
+[workspace]
+resolver = "3"
+# Vendored crates with their own lints (see VENDORED.md in each).
+exclude = ["vendor/terminal"]
+members = [
+    "apps/desktop",
+    "crates/command-title",
+    "crates/marionette-client",
+    "crates/marionette-ui",
+    "crates/marionette-web",
+    "crates/marionette-wire",
+    "crates/session-view-next",
+    "features/board",
+    "features/browser",
+    "features/composer",
+    "features/economics",
+    "features/editor",
+    "features/files",
+    "features/git",
+    "features/header",
+    "features/history",
+    "features/jobs",
+    "features/panelbar",
+    "features/processes",
+    "features/rail",
+    "features/review",
+    "features/settings",
+    "features/settings-about",
+    "features/settings-advanced",
+    "features/settings-archived",
+    "features/settings-general",
+    "features/settings-local-models",
+    "features/settings-models",
+    "features/settings-notifications",
+    "features/settings-plugins",
+    "features/settings-providers",
+    "features/settings-safety",
+    "features/state",
+    "features/statusbar",
+    "features/terminal",
+    "features/worktrees",
+    "features/banners",
+    "features/onboarding",
+    "features/wizard",
+    "features/palette",
+    "features/access",
+    "features/updater",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+# Rune and the OpenCode (Rune) parts. The `rune` rev must equal the rev that the pinned
+# OpenCode commit uses, or the two sets of Rune types do not unify. Rune adds features for parts
+# that were always on (`aat`: the letter spacing of SF Pro), so at each move compare the `default`
+# list of `crates/rune/Cargo.toml` with this list. `wgsl-compiler` and `metal-wgsl-compiler` stay on,
+# as in OpenCode: at some revs the ready-made shader of a browser page or a video is older than its
+# source, and without the compiler the app ends at the first page.
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7", default-features = false, features = ["aat", "accessibility", "animated", "autohint", "cpu-boot", "desktop-shell", "devtools", "dx12-backend", "hunspell", "json", "kde-blur", "layer-effects", "media", "metal-backend", "metal-wgsl-compiler", "native-file-dialog", "partial-damage", "retained-paint", "svg", "svg-text", "terminal-grid", "text-edit", "text-full", "tt-hinting", "uber-shaders", "virtual-list", "wgsl-compiler", "x11"] }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "ec7aade8c856af229a291162ddd38b85c564b8e7" }
+session-view = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+ureq = { version = "3.4", default-features = false }
+
+marionette-client = { path = "crates/marionette-client" }
+marionette-wire = { path = "crates/marionette-wire" }
+marionette-ui = { path = "crates/marionette-ui" }
+marionette-web = { path = "crates/marionette-web" }
+session-view-next = { path = "crates/session-view-next" }
+mn-board = { path = "features/board" }
+mn-composer = { path = "features/composer" }
+mn-header = { path = "features/header" }
+mn-panelbar = { path = "features/panelbar" }
+mn-rail = { path = "features/rail" }
+mn-statusbar = { path = "features/statusbar" }
+mn-state = { path = "features/state" }
+mn-jobs = { path = "features/jobs" }
+mn-economics = { path = "features/economics" }
+mn-history = { path = "features/history" }
+mn-worktrees = { path = "features/worktrees" }
+mn-processes = { path = "features/processes" }
+mn-review = { path = "features/review" }
+mn-files = { path = "features/files" }
+mn-git = { path = "features/git" }
+mn-editor = { path = "features/editor" }
+mn-terminal = { path = "features/terminal" }
+mn-browser = { path = "features/browser" }
+mn-settings = { path = "features/settings" }
+mn-settings-providers = { path = "features/settings-providers" }
+mn-settings-models = { path = "features/settings-models" }
+mn-settings-local-models = { path = "features/settings-local-models" }
+mn-settings-general = { path = "features/settings-general" }
+mn-settings-safety = { path = "features/settings-safety" }
+mn-settings-notifications = { path = "features/settings-notifications" }
+mn-settings-plugins = { path = "features/settings-plugins" }
+mn-settings-archived = { path = "features/settings-archived" }
+mn-settings-advanced = { path = "features/settings-advanced" }
+mn-settings-about = { path = "features/settings-about" }
+mn-banners = { path = "features/banners" }
+mn-onboarding = { path = "features/onboarding" }
+mn-wizard = { path = "features/wizard" }
+mn-palette = { path = "features/palette" }
+mn-access = { path = "features/access" }
+mn-updater = { path = "features/updater" }
+
+# terminal with the stream-mode input hooks that Marionette's terminal uses
+# (vendor/terminal/VENDORED.md).
+[patch."https://github.com/anomalyco/opencode"]
+terminal = { path = "vendor/terminal" }
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+[profile.dev.package.rune]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+
+[profile.release-quick]
+inherits = "release"
+lto = false
+codegen-units = 16

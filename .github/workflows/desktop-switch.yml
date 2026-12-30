@@ -1,0 +1,176 @@
+# The switch from the Electron app to this app through the update button of the Electron app, on a
+# fresh machine of each system (desktop/docs/switch.md, desktop/tools/switch/check.mjs).
+#
+# It installs the last public Electron app and updates it with the installers of a `release` run: the
+# run that calls this, or the last green one. It builds nothing and never makes a release or a tag.
+name: desktop-switch
+
+on:
+  workflow_call:
+    inputs:
+      run: { type: string, default: "" }
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Run id of release with the installers (empty takes the last green one)
+        default: ""
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/desktop-switch.yml
+      - desktop/tools/switch/**
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  RUN: ${{ inputs.run }}
+  PUBLIC: https://github.com/professorpalmer/marionette/releases/download
+
+defaults:
+  run:
+    shell: bash
+    working-directory: desktop
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Signing identity
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash tools/package/ci_keychain.sh
+      - name: The installers
+        run: |
+          set -euo pipefail
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-mac -D feed
+          new=$(jq -er .version feed/latest-mac.yml)
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
+      - name: The old app, with its feed on this machine
+        run: |
+          set -euo pipefail
+          curl -fsSL -o old.zip "$PUBLIC/v$OLD/Marionette-$OLD-universal-mac.zip"
+          ditto -x -k old.zip /Applications
+          app=/Applications/Marionette.app
+          codesign -d -r- "$app"
+          printf 'provider: generic\nurl: http://127.0.0.1:8905\nupdaterCacheDirName: marionette-updater\n' > "$app/Contents/Resources/app-update.yml"
+          # The changed file breaks the seal. The same team and id sign it again, so the rule for
+          # an update (the designated requirement) stays the one of the public app.
+          codesign --force --options runtime --timestamp --preserve-metadata=entitlements,identifier \
+            --keychain "$SIGN_KEYCHAIN" --sign "$SIGN_IDENTITY" "$app"
+          codesign --verify --deep --strict "$app"
+          codesign -d -r- "$app"
+      - name: Update
+        run: |
+          node tools/switch/check.mjs --exe /Applications/Marionette.app/Contents/MacOS/Marionette --feed feed \
+            --want "$NEW" --installed /Applications/Marionette.app/Contents/Info.plist --out out
+          codesign --verify --deep --strict -vv /Applications/Marionette.app
+      - if: always()
+        run: |
+          cp ~/Library/Caches/com.marionette.app.ShipIt/ShipIt_std*.log out/ || true
+          security delete-keychain "$SIGN_KEYCHAIN" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: switch-mac, path: desktop/out }
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: The installers
+        run: |
+          set -euo pipefail
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-win -D feed
+          new=$(jq -er .version feed/latest.yml)
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
+      - name: The old app, with its feed on this machine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest "$env:PUBLIC/v$env:OLD/Marionette-$env:OLD-Setup.exe" -OutFile old.exe
+          $p = Start-Process .\old.exe -ArgumentList '/S' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Setup ended with $($p.ExitCode)" }
+          $key = 'HKCU:\Software\31b18f08-d651-528a-b344-a4abb5540f76'
+          $dir = (Get-ItemProperty $key).InstallLocation
+          "old app in $dir"
+          Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { $_.Name }
+          "provider: generic`nurl: http://127.0.0.1:8905`nupdaterCacheDirName: marionette-updater`n" | Set-Content -NoNewline "$dir\resources\app-update.yml"
+          "OLD_DIR=$dir" | Add-Content $env:GITHUB_ENV
+      - name: Update
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node tools/switch/check.mjs --exe "$env:OLD_DIR\Marionette.exe" --feed feed --want $env:NEW --installed "$env:OLD_DIR\version.txt" --out out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem $env:OLD_DIR | Format-Table Name, Length
+          foreach ($left in 'resources', 'Uninstall Marionette.exe', 'locales') { if (Test-Path "$env:OLD_DIR\$left") { throw "a file of the old app is left: $left" } }
+          $apps = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object DisplayName -like 'Marionette*')
+          $apps | Format-List DisplayName, DisplayVersion, InstallLocation
+          if ($apps.Count -ne 1 -or $apps[0].DisplayVersion -ne $env:NEW) { throw 'Windows must list one Marionette, the new one' }
+          $sh = New-Object -ComObject WScript.Shell
+          foreach ($lnk in "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Marionette.lnk", "$([Environment]::GetFolderPath('Desktop'))\Marionette.lnk") {
+            $to = $sh.CreateShortcut($lnk).TargetPath
+            "$lnk -> $to"
+            if (-not (Test-Path $lnk) -or -not (Test-Path $to)) { throw "bad shortcut $lnk" }
+          }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: switch-windows, path: desktop/out }
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: A desktop
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libvulkan1 fuse3 libfuse2t64 fonts-liberation \
+            xvfb x11-utils imagemagick openbox libxkbcommon-x11-0 libxcb-xkb1 libgtk-3-0t64 libnss3 libasound2t64
+      - name: The installers
+        run: |
+          set -euo pipefail
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-linux -D feed
+          new=$(jq -er .version feed/latest-linux.yml)
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
+      - name: The old app, with its feed on this machine
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Applications"; cd "$HOME/Applications"
+          curl -fsSLO "$PUBLIC/v$OLD/Marionette-$OLD.AppImage"; chmod +x "Marionette-$OLD.AppImage"
+          mkdir "$RUNNER_TEMP/old"; cd "$RUNNER_TEMP/old"; "$HOME/Applications/Marionette-$OLD.AppImage" --appimage-extract > /dev/null
+          printf 'provider: generic\nurl: http://127.0.0.1:8905\nupdaterCacheDirName: marionette-updater\n' > squashfs-root/resources/app-update.yml
+      - name: Update
+        run: |
+          set -euo pipefail
+          Xvfb :99 -screen 0 1600x1000x24 -nolisten tcp > /dev/null 2>&1 &
+          export DISPLAY=:99
+          for _ in $(seq 1 30); do xdpyinfo > /dev/null 2>&1 && break; sleep 0.5; done
+          openbox > /dev/null 2>&1 &
+          export APPIMAGE="$HOME/Applications/Marionette-$OLD.AppImage" APPDIR="$RUNNER_TEMP/old/squashfs-root"
+          node tools/switch/check.mjs --exe "$APPDIR/AppRun" --feed feed --want "$NEW" --installed "$APPIMAGE" --out out
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: switch-linux, path: desktop/out }

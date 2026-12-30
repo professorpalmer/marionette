@@ -1,0 +1,30 @@
+[package]
+name = "mn-editor"
+version = "0.0.1"
+description = "The file editor of the Marionette Rune client: the tab strip and the file pane"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+marionette-ui.workspace = true
+marionette-client.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+rune.workspace = true
+rune-kit.workspace = true
+serde_json.workspace = true
+marionette-web = { workspace = true, optional = true }
+
+# Two later builders fill these hooks (`src/views.rs`, `src/inline.rs`). Both are off by default,
+# so the core part builds and draws without them.
+[features]
+default = []
+# The Code/Preview toggle, the Markdown preview, the image view and the
+# binary panel.
+views = []
+# Inline edit (Cmd+K) and the in-file review of pending hunks.
+inline = []
+# The HTML and PDF previews (`src/web.rs`) in the shared web engine. The host then also gives
+# the engine (`marionette_web::WebHost`).
+web = ["dep:marionette-web"]

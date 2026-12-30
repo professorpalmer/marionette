@@ -231,11 +231,14 @@ def test_turn_stop_still_cancels_a_foreground_command(host):
 
 def test_output_route_reads_by_offset(host):
     sess, _ = host
-    act = PilotAction(kind="run_command", command="printf 'a\\nb\\n'", background=False)
+    command = "printf 'a\\nb\\n' # " + "x" * 200
+    act = PilotAction(kind="run_command", command=command, background=False)
     events = list(dispatch_local_action(sess, act, "a-route", True, []))
     job_id = events[0].data["job_id"]
     status, first = proc_api.get_process_output(job_id, "0")
     assert status == 200 and first["text"] == "a\nb\n"
+    # The list has a cut preview. The detail has the whole command.
+    assert first["command"].endswith("...") and first["full_command"] == command
     status, again = proc_api.get_process_output(job_id, str(first["next"]))
     assert status == 200 and again["text"] == ""
     assert proc_api.get_process_output(job_id, "x")[0] == 400

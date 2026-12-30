@@ -1,0 +1,146 @@
+data: {"kind": "input_receipt", "data": {"input_id": "ad15f7a9c3ca482b919f45df2b4b555a", "status": "accepted"}}
+
+data: {"kind": "task_profile", "data": {"profile": "STANDARD", "source": "heuristic", "escalated_from": null}, "cursor": 1, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "Let ", "delta": true, "channel": "reasoning"}, "cursor": 2, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "me ", "delta": true, "channel": "reasoning"}, "cursor": 3, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "look ", "delta": true, "channel": "reasoning"}, "cursor": 4, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "at ", "delta": true, "channel": "reasoning"}, "cursor": 5, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "the ", "delta": true, "channel": "reasoning"}, "cursor": 6, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "workspace ", "delta": true, "channel": "reasoning"}, "cursor": 7, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "before ", "delta": true, "channel": "reasoning"}, "cursor": 8, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "I ", "delta": true, "channel": "reasoning"}, "cursor": 9, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "answer. ", "delta": true, "channel": "reasoning"}, "cursor": 10, "generation": 1}
+
+data: {"kind": "tool_prep", "data": {"name": "list_dir"}, "cursor": 11, "generation": 1}
+
+data: {"kind": "stream_item_done", "data": {}, "cursor": 12, "generation": 1}
+
+data: {"kind": "action_start", "data": {"id": "call_stub_1", "kind": "list_dir", "goal": ".", "cwd": "/work/demo", "adapter": "agentic", "call_id": "call_stub_1"}, "cursor": 13, "generation": 1}
+
+data: {"kind": "action_result", "data": {"id": "call_stub_1", "num": 1, "types": ["dir"], "adapter": "local", "mode": "tool", "artifacts": [{"type": "dir", "headline": "Listed 1 items in ."}], "duration_ms": 0, "kind": "list_dir", "goal": ".", "call_id": "call_stub_1", "cwd": "/work/demo"}, "cursor": 14, "generation": 1}
+
+data: {"kind": "step_meter", "data": {"line": "[harness] step 1 | context 1253 of 200000 tokens | this turn: in 1200 out 80 | 0.0 min elapsed"}, "cursor": 15, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "Let ", "delta": true, "channel": "reasoning"}, "cursor": 16, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "me ", "delta": true, "channel": "reasoning"}, "cursor": 17, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "look ", "delta": true, "channel": "reasoning"}, "cursor": 18, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "at ", "delta": true, "channel": "reasoning"}, "cursor": 19, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "the ", "delta": true, "channel": "reasoning"}, "cursor": 20, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "workspace ", "delta": true, "channel": "reasoning"}, "cursor": 21, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "before ", "delta": true, "channel": "reasoning"}, "cursor": 22, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "I ", "delta": true, "channel": "reasoning"}, "cursor": 23, "generation": 1}
+
+data: {"kind": "thinking", "data": {"text": "answer. ", "delta": true, "channel": "reasoning"}, "cursor": 24, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "Here i", "channel": "answer"}, "cursor": 25, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "s what", "channel": "answer"}, "cursor": 26, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": " I fou", "channel": "answer"}, "cursor": 27, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "nd in ", "channel": "answer"}, "cursor": 28, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "the wo", "channel": "answer"}, "cursor": 29, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "rkspac", "channel": "answer"}, "cursor": 30, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "e.\n\n- ", "channel": "answer"}, "cursor": 31, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "The **", "channel": "answer"}, "cursor": 32, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "Rune**", "channel": "answer"}, "cursor": 33, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": " clien", "channel": "answer"}, "cursor": 34, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "t atta", "channel": "answer"}, "cursor": 35, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "ches t", "channel": "answer"}, "cursor": 36, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "o the ", "channel": "answer"}, "cursor": 37, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "Python", "channel": "answer"}, "cursor": 38, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": " backe", "channel": "answer"}, "cursor": 39, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "nd ove", "channel": "answer"}, "cursor": 40, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "r HTTP", "channel": "answer"}, "cursor": 41, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": ".\n- Ev", "channel": "answer"}, "cursor": 42, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "ents a", "channel": "answer"}, "cursor": 43, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "rrive ", "channel": "answer"}, "cursor": 44, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "as SSE", "channel": "answer"}, "cursor": 45, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": " frame", "channel": "answer"}, "cursor": 46, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "s and ", "channel": "answer"}, "cursor": 47, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "land i", "channel": "answer"}, "cursor": 48, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "n the ", "channel": "answer"}, "cursor": 49, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "timeli", "channel": "answer"}, "cursor": 50, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "ne.\n\n`", "channel": "answer"}, "cursor": 51, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "``rust", "channel": "answer"}, "cursor": 52, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "\nfn ma", "channel": "answer"}, "cursor": 53, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "in() {", "channel": "answer"}, "cursor": 54, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "\n    p", "channel": "answer"}, "cursor": 55, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "rintln", "channel": "answer"}, "cursor": 56, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "!(\"hel", "channel": "answer"}, "cursor": 57, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "lo fro", "channel": "answer"}, "cursor": 58, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "m the ", "channel": "answer"}, "cursor": 59, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "stub\")", "channel": "answer"}, "cursor": 60, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": ";\n}\n``", "channel": "answer"}, "cursor": 61, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "`\n\nTha", "channel": "answer"}, "cursor": 62, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "t is t", "channel": "answer"}, "cursor": 63, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "he end", "channel": "answer"}, "cursor": 64, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": " of th", "channel": "answer"}, "cursor": 65, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "is stu", "channel": "answer"}, "cursor": 66, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": "b turn", "channel": "answer"}, "cursor": 67, "generation": 1}
+
+data: {"kind": "message_delta", "data": {"text": ".", "channel": "answer"}, "cursor": 68, "generation": 1}
+
+data: {"kind": "stream_item_done", "data": {}, "cursor": 69, "generation": 1}
+
+data: {"kind": "message", "data": {"role": "assistant", "text": "Here is what I found in the workspace.\n\n- The **Rune** client attaches to the Python backend over HTTP.\n- Events arrive as SSE frames and land in the timeline.\n\n```rust\nfn main() {\n    println!(\"hello from the stub\");\n}\n```\n\nThat is the end of this stub turn.", "streamed": true, "ts": 1796871894579}, "cursor": 70, "generation": 1}
+
+data: {"kind": "assistant_done", "data": {"turns": 2, "swarms": 0, "stop_cause": "natural", "finish_reason": "stop"}, "cursor": 71, "generation": 1}
+
+data: {"kind": "done"}
+

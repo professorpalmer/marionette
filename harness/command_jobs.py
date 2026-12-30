@@ -744,6 +744,7 @@ def _new_live_command(
         action_id=str(row.get("action_id") or ""),
         command_preview=str(row.get("command_preview") or secret_free_command_preview(command)),
         note=str(row.get("note") or ""),
+        full_command=redact_secret_text(command or ""),
         cwd=cwd,
         mode=mode,
         cancel_event=cancel_event,

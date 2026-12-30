@@ -1,0 +1,12 @@
+[package]
+name = "marionette-web"
+version = "0.0.1"
+description = "The one Chromium (CEF) engine of the Marionette Rune client, for the Browser card and the editor previews"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+marionette-ui.workspace = true
+rune.workspace = true
+browser-pane = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e", features = ["engine"] }

@@ -51,12 +51,13 @@ def normalize_working_path(path: str, repo: str = "") -> str:
     text = str(path or "").strip()
     if not text:
         return ""
-    if repo and os.path.isabs(text):
+    text = os.path.normpath(text)
+    if repo:
         try:
-            rel = os.path.relpath(text, repo)
+            rel = os.path.relpath(os.path.join(repo, text), repo)
         except ValueError:
             rel = text
-        if not rel.startswith(".."):
+        if rel != ".." and not rel.startswith(".." + os.sep):
             text = rel
     return text.replace("\\", "/")
 

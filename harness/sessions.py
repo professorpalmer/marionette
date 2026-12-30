@@ -984,7 +984,10 @@ class SessionStore:
                     filtered.append(row)
             rows = filtered
         cap = max(1, min(int(limit or 50), 500))
-        return rows[:cap]
+        # The limit keeps the sessions that were used last, not the newest ones.
+        used = sorted(rows, key=lambda s: float(s.get("updated") or s.get("created") or 0), reverse=True)
+        keep = {row["id"] for row in used[:cap]}
+        return [row for row in rows if row["id"] in keep]
 
     def migrate_empty_roots(self, workspace_root: str) -> list[str]:
         """Bind rootless / empty-root sessions to ``workspace_root`` (boot hygiene).

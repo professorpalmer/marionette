@@ -634,7 +634,7 @@ def build_get_routes(svc: Any) -> dict[str, GetHandler]:
     def _get_image(handler: Any, u: Any, qs: dict) -> Any:
         req_path = qs.get("path", [""])[0]
         status, body_or_err, ctype = _files_api.get_image(
-            req_path, svc.get_upload_dir(), **({'session': svc.session_control_services().get_pilot()} if req_path.startswith('input:') else {}))
+            req_path, svc.get_upload_dir(), session=svc.session_control_services().get_pilot())
         if isinstance(body_or_err, dict):
             return send_json(handler, status, body_or_err)
         return handler._send(status, body_or_err, ctype)

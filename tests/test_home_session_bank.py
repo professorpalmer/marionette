@@ -41,6 +41,10 @@ def test_list_bank_chrono_and_query(tmp_path):
     filtered = store.list_bank(query="searchme")
     assert len(filtered) == 1
     assert filtered[0]["id"] == b["id"]
+    # The limit cuts by last use: the old chat was used after the new one.
+    (tmp_path / "transcripts").mkdir(exist_ok=True)
+    (tmp_path / "transcripts" / f"{a['id']}.json").write_text("{}", encoding="utf-8")
+    assert [r["id"] for r in store.list_bank(limit=1, state_dir=str(tmp_path))] == [a["id"]]
 
 
 

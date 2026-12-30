@@ -1,0 +1,30 @@
+{
+  "note": "The neutral replies of the desktop calls that the Settings pages and the rail make, for a run with fixtures. The list of calls is marionette_client::DESKTOP_CALLS.",
+  "calls": {
+    "translucency.get": {"state": {"intensity": 40, "fade": 0, "mode": "glass", "material": "popover"}, "capabilities": {"translucencySupported": true, "glassSupported": true, "isWindows": false, "materials": ["under-window", "popover", "titlebar", "header"]}},
+    "translucency.set": {"intensity": 40, "fade": 0, "mode": "glass", "material": "popover"},
+    "translucency.capabilities": {"translucencySupported": true, "glassSupported": true, "isWindows": false, "materials": ["under-window", "popover", "titlebar", "header"]},
+    "voice.status": {"available": true, "reason": null, "microphone": "granted"},
+    "voice.requestMicrophone": {"granted": true, "status": "granted"},
+    "voice.openMicrophoneSettings": true,
+    "voice.start": {"ok": false, "code": "unavailable", "error": "Dictation does not run in a parity capture."},
+    "voice.write": {"ok": true},
+    "voice.stop": {"ok": true},
+    "voice.cancel": {"ok": true},
+    "updates.check": {"branch": "main"},
+    "updates.apply": {"ok": true},
+    "updates.openReleases": true,
+    "selfDev.get": {"enabled": false, "viable": true},
+    "selfDev.set": true,
+    "restart": true,
+    "notification.requestPermission": "default",
+    "pickFolder": null,
+    "seal.status": {"ok": true, "configured": false, "enabled": false, "protection": "os", "keyAvailable": false},
+    "seal.enable": {"ok": true, "recoveryCode": "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF"},
+    "seal.disable": {"ok": true},
+    "seal.recover": {"ok": true}
+  },
+  "facts": {
+    "notification.permission": "default"
+  }
+}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import tempfile
@@ -245,6 +246,16 @@ def test_scope_goal_paths_to_worktree_rewrites_live_absolute(tmp_path):
     assert abs_app not in scoped
     assert "app.js" in scoped
     assert "styles.css" in scoped
+
+
+def test_scope_goal_paths_rewrites_each_live_path_and_no_other(tmp_path):
+    live = str(tmp_path / "my app")
+    upper, lower = os.path.join(live, "A.js"), os.path.join(live, "a.js")
+    assert scope_goal_paths_to_worktree(f"Edit {upper},{lower}.", live) == "Edit ./A.js,./a.js."
+    assert scope_goal_paths_to_worktree(f"Look at {live}. Then ({live}{os.sep})", live) == "Look at ./. Then (./)"
+    for other in (f"/mnt{lower}", f"/mnté{lower}", f"file://{lower}", f"{live}2/a.js", f"{live}.old",
+                  f"{live}́/a.js", os.path.join(live, "..", "b.js"), os.path.join(live, "x", "..", "..")):
+        assert scope_goal_paths_to_worktree(f"Read {other}, now", live) == f"Read {other}, now"
 
 
 def test_empty_implement_recovery_skips_guard_exhausted_first_attempt(monkeypatch):

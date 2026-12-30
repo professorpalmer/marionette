@@ -396,11 +396,18 @@ def set_bedrock_credentials(fields: dict) -> dict:
     for field, val in fields.items():
         if val is not None:
             _ENV_KEY_CACHE.get("bedrock", {}).pop(field, None)
+            if field == "BEDROCK_MODEL_ID":
+                _ENV_KEY_CACHE.get("bedrock", {}).pop("ANTHROPIC_MODEL", None)
+            if field in BEDROCK_SECRET_FIELDS and not str(val).strip():
+                os.environ.pop(field, None)
     unmark_disconnected("bedrock")
     # While Bedrock is off its model is not in the env, but the copy can be.
     if old_model:
         os.environ.setdefault("BEDROCK_MODEL_ID", old_model)
-    _apply_bedrock_to_env({**cur, **cleared_config})
+    # Only new credentials replace the ones that the shell exported.
+    new_auth = any(str(fields.get(f) or "").strip()
+                   for f in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID"))
+    _apply_bedrock_to_env({**cur, **cleared_config}, clear_absent_secrets=new_auth)
     return get_bedrock_status()
 
 
@@ -563,6 +570,10 @@ def snapshot_env_keys() -> None:
                 val = os.environ.get(ev)
                 if val:
                     _ENV_KEY_CACHE.setdefault(p.name, {})[ev] = val
+            # The scrub removes this one with the model id.
+            model = os.environ.get("ANTHROPIC_MODEL")
+            if model and model == os.environ.get("BEDROCK_MODEL_ID"):
+                _ENV_KEY_CACHE.setdefault(p.name, {})["ANTHROPIC_MODEL"] = model
             continue
         for ev in (p.env_vars or []):
             val = os.environ.get(ev)
@@ -653,6 +664,9 @@ def scrub_provider_env(reach: str) -> None:
     p = get_provider(reach)
     if reach == "bedrock" or (p and getattr(p, "api_mode", "") == "bedrock"):
         vars_to_clear = list(BEDROCK_ENV_FIELDS)
+        # _apply_bedrock_to_env copied the model there.
+        if os.environ.get("ANTHROPIC_MODEL") == os.environ.get("BEDROCK_MODEL_ID"):
+            vars_to_clear.append("ANTHROPIC_MODEL")
     else:
         vars_to_clear = list(p.env_vars) if p and p.env_vars else []
         env_var = get_env_var_for_reach(reach)
@@ -952,6 +966,10 @@ def load_api_keys_on_startup(reach: str):
             creds = _normalize_bedrock_creds(value)
             if creds and _bedrock_secret_fields_usable(creds):
                 _apply_bedrock_to_env(creds)
+            elif bedrock_auth_present():
+                # The key is from the shell. The file can still name the region.
+                config = {f: creds[f] for f in BEDROCK_CONFIG_FIELDS if f in creds}
+                _apply_bedrock_to_env(config, clear_absent_secrets=False)
             continue
         if isinstance(value, str) and value.strip():
             if is_placeholder_credential(value) or not _env_can_hold(value):

@@ -58,6 +58,18 @@ def test_everything_the_editor_renders_previews_in_harness(env, rel, data):
 
 
 
+def test_raw_reads_the_image_names_that_view_image_reads(env):
+    home, _, svc = env
+    png = b"\x89PNG\x00\x00"
+    typed = "Shot at 1.02.03 PM.png"
+    stored = typed.replace(" PM", chr(0x202F) + "PM")
+    _write(home / "Desktop" / stored, png)
+    for name in (stored, typed):
+        assert get_file_raw("~/Desktop/" + name, svc)[:2] == (200, png)
+    _write(home / ".ssh" / "key.png", png)
+    assert get_file_raw("~/.ssh/key.png", svc)[0] == 403
+
+
 @pytest.mark.parametrize("rel,data", [
     (".ssh/config", b"Host x\n"),
     (".aws/credentials", b"[default]\n"),

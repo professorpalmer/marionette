@@ -124,6 +124,14 @@ def git_tree_sha(rev="HEAD"):
     ).strip()
 
 
+def _folder_tree(rev, folder):
+    # type: (str, str) -> str
+    """The tree of a folder at a commit, or "" when this checkout does not have it."""
+    out = subprocess.run(["git", "rev-parse", "--verify", "-q", "{}:{}".format(rev, folder)],
+                         stdout=subprocess.PIPE, universal_newlines=True)
+    return out.stdout.strip() if rev and out.returncode == 0 else ""
+
+
 def git_commit_sha(rev="HEAD"):
     # type: (str) -> str
     return subprocess.check_output(
@@ -280,6 +288,14 @@ def cmd_require_green(args):
             )
         )
         return 1
+    # `desktop` runs only for a commit that changes desktop/, so compare that folder alone.
+    folder = _folder_tree(target_commit, "desktop")
+    if folder and not any(
+        _folder_tree(run.get("headSha") or "", "desktop") == folder
+        for run in filter_successful_runs(_list_workflow_runs(repo, "desktop", args.limit))
+    ):
+        sys.stderr.write("No successful `desktop` workflow for the desktop/ of commit {}.\n".format(target_commit))
+        return 1
     url = match.get("url") or ""
     head = match.get("headSha") or match.get("head_sha") or ""
     sys.stdout.write(
@@ -424,7 +440,7 @@ def cmd_adopt_installers(args):
 def _flatten_installer_files(src_dir, dest_dir):
     # type: (str, str) -> List[str]
     """Copy installer/feed files to dest_dir regardless of artifact nesting."""
-    wanted_ext = (".dmg", ".zip", ".exe", ".appimage", ".blockmap")
+    wanted_ext = (".dmg", ".zip", ".exe", ".appimage", ".blockmap", ".json")
     moved = []
     for root, _dirs, files in os.walk(src_dir):
         for name in files:

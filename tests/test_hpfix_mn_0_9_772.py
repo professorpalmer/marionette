@@ -108,3 +108,7 @@ def test_the_status_gives_each_name_as_it_is(tmp_path):
     assert rows == {("D ", "old name.txt"), ("A ", "n\u00e9w.txt"), ("??", "with space.txt")} and found["branch"]
     for name in ("old name.txt", "n\u00e9w.txt"):
         assert "diff --git" in workspace_diff(str(tmp_path), str(tmp_path), name, staged=True)["out"]
+    # A workspace in a subfolder: the names still start at the root of the repository.
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    assert "diff --git" in workspace_diff(str(sub), str(sub), "old name.txt", staged=True)["out"]

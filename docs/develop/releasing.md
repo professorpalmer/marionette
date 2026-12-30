@@ -1,40 +1,22 @@
 # Releasing Marionette
 
-Marionette has two distribution paths that converge on the same source checkout:
+Marionette is the desktop app in `desktop/`. On its first start it installs the backend of its own
+commit (a source checkout and a Python venv). The app does not contain Python.
 
-1. **Source installer** -- the curl/irm scripts clone the repo, build a
-   per-machine `.venv`, and install a `marionette` launcher. This is the Hermes
-   model: every checkout tracks `main` and self-updates in place.
-2. **Thin Electron shell** -- optional signed installers (DMG, `.exe`, AppImage)
-   published on GitHub Releases. The packaged app bootstraps the same clone +
-   venv on first launch; it does not bundle Python or a frozen backend.
-
-A "release" therefore means the tracked branch moved forward **and**, when a
-version tag is pushed, CI builds and uploads the platform installers.
+| Computer | What it gets |
+|---|---|
+| Mac with Apple silicon (macOS 13 or later), Windows x64, Linux x64 | The desktop app |
+| Intel Mac | The last Electron build, from `webapp/` |
+| Linux or Windows on ARM | The Electron app from source (`scripts/install.sh`, `scripts/install.ps1`) |
 
 ## How an update reaches everyone
 
-### Source checkouts
-
-The status-bar update pill runs the in-place source updater
-(`webapp/electron/update-bridge.cjs`, pure helpers in `update-*.cjs`, unit tested
-via `npm run test:electron`):
-
-- `git fetch` + fast-forward the tracked branch tip,
-- `uv pip install -e .` **only if** a Python dep file changed,
-- `npm ci` **only if** `webapp/package-lock.json` changed,
-- `npm run build` (retry once) to rebuild the renderer,
-- relaunch (backend torn down first so it comes back on the new code).
-
-Merging to `main` is the distribution mechanism for source installs. Native
-modules (`better-sqlite3`) compile locally at install time on macOS (Intel +
-Apple Silicon), Linux, and Windows.
-
-### Packaged shell users
-
-Users who installed from a GitHub Release get the same in-app update pill once
-the shell has bootstrapped its checkout. Fresh installs download the latest
-tagged installer from Releases.
+- **The desktop app** reads `feed-*.json` of the newest release ([updates](../../desktop/docs/updates.md)).
+- **An installed Electron app** reads `latest*.yml` of the newest release. Its update button then
+  installs the desktop app in the same place ([the switch](../../desktop/docs/switch.md)).
+- **A source install** (`marionette` in a terminal) follows `main` with its update button. At its next
+  start, `scripts/start.sh` or `scripts/start.ps1` installs the desktop app of the newest release and
+  opens it. `MARIONETTE_FROM_SOURCE=1` keeps the Electron window.
 
 ## Cutting a version tag
 
@@ -52,12 +34,19 @@ release PR shows the checks of that same commit and starts no second run.
 `.github/workflows/release.yml` does **not** re-run pytest. On a dev-into-main
 PR it starts the installer builds. Open that PR only when the audit is done
 and the version bump is on `dev`: each later push builds the installers again. On a `v*` tag it
-checks that a successful `tests` run exists for this tree (or this commit),
-reuses those PR installers when the tree matches, and publishes only after
+checks that a successful `tests` run exists for this tree (or this commit), and a
+successful `desktop` run for this `desktop/` folder. It then reuses those PR installers when the tree matches, and publishes only after
 that check. Dev-PR mac builds must Developer ID-sign
-(`CSC_FOR_PULL_REQUEST`); an unsigned zip fails ShipIt on existing installs
+(`CSC_FOR_PULL_REQUEST` for the Intel build); an unsigned zip fails ShipIt on existing installs
 and must not be adopted. Users wait `max(tests, builds)`, not tests + builds
 + a second pytest gate.
+
+When a release needs its own notes, make its draft before you push the tag:
+`gh release create vX.Y.Z --draft --title vX.Y.Z --notes-file FILE`. The workflow keeps those notes.
+With no draft it makes a list of the changes.
+
+To test the whole release build with no release, start it on `dev`:
+`gh workflow run release.yml --ref dev`. It publishes only on a tag.
 
 If a conflict resolution changes the tree, wait for `tests` on the new tree.
 That is the only exception.
@@ -83,7 +72,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 
 # Or the source-run helper (refuses to tag a red/unknown tree):
-bash scripts/release.sh X.Y.Z "release notes"
+bash scripts/release.sh X.Y.Z
 ```
 
 `scripts/release.sh` bumps `webapp/package.json`, commits `release: vX.Y.Z` if

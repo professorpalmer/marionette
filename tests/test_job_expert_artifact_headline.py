@@ -1,9 +1,13 @@
 """Worker evidence reads as evidence, not as the task instruction."""
 from __future__ import annotations
 
-from puppetmaster.models import Artifact, ArtifactType
+from types import SimpleNamespace
 
-from harness.job_expert import artifact_projection, chronological
+from puppetmaster.models import Artifact, ArtifactType
+from puppetmaster.output_style import directive_for
+
+from harness.job_expert import artifact_projection, chronological, task_projection
+from pmharness.bridge import _compact_artifact
 
 INSTRUCTION = 'Read-only audit of harness/command_policy.py (and its tests under tests/). Three focus areas...'
 
@@ -24,6 +28,20 @@ def test_worker_verdict_headline_is_the_verdict():
     assert projected['detail'].startswith('Completed focused read-only inspection')
     assert projected['check_result'] == 'passed'
 
+
+def test_a_worker_that_covered_a_part_is_no_failure_and_the_pilot_gets_what_is_left():
+    part = verification(kind='worker_verdict', source='worker', advisory=True, verdict='PARTIAL', result='degraded',
+                        reason='Read scoring.py.\nDid not read gear.py.')
+    projected = artifact_projection(part)
+    assert (projected['result'], projected['check_result']) == ('partial', 'partial')
+    assert _compact_artifact(part)['not_covered'] == 'Read scoring.py. Did not read gear.py.'
+
+
+def test_the_task_of_a_worker_has_no_output_style_text():
+    payload = dict(output_style='ste')
+    task = SimpleNamespace(id='t', role='task-01', adapter='agentic', payload=payload, created_at=None, updated_at=None,
+                           instruction=directive_for('ste') + '\n\nYour part: trades.')
+    assert task_projection(task, {})['instruction'] == 'Your part: trades.'
 
 
 def test_same_second_artifacts_follow_the_order_a_worker_writes_them():

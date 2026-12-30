@@ -60,8 +60,13 @@ def get_economics(qs: dict, svc: EconomicsServices) -> tuple[int, JsonPayload]:
             "error": "scope must be repo, window30, all_projects, or conversation",
         }
     window_days = _qs_window_days(qs, scope)
+    session_id = None
     try:
-        return 200, _project_economics(scope, svc, window_days)
+        if scope == "conversation":
+            session_id = svc.active_session_id()
+        payload = _project_economics(scope, svc, window_days, session_id)
+        payload["session_id"] = session_id
+        return 200, payload
     except Exception as exc:
         try:
             svc.diag("server.economics", exc)
@@ -69,6 +74,7 @@ def get_economics(qs: dict, svc: EconomicsServices) -> tuple[int, JsonPayload]:
             pass
         payload = _unavailable_payload(scope, exc, window_days)
         payload["repo"] = _workspace_root(svc)
+        payload["session_id"] = session_id
         return 200, payload
 
 
@@ -636,6 +642,7 @@ def _scoped_job_rows(
     svc: EconomicsServices,
     window_days: Optional[float] = None,
     all_project_stores: Optional[list] = None,
+    session_id: Optional[str] = None,
 ) -> tuple[list, list, int]:
     """Return recent rows, every owned row, and the full visible job count."""
     repo = str(getattr(svc.cfg, "repo", None) or "").strip()
@@ -645,7 +652,7 @@ def _scoped_job_rows(
     jobs = list(jobs or [])
     store_by_job: dict[str, Any] = {}
     if scope == "conversation":
-        jobs = _conversation_jobs(jobs, svc.active_session_id())
+        jobs = _conversation_jobs(jobs, session_id or "")
     elif scope in ("repo", "window30"):
         jobs = [job for job in jobs if not job.get("cross_project")]
         jobs = [
@@ -748,6 +755,7 @@ def _project_economics(
     scope: str,
     svc: EconomicsServices,
     window_days: Optional[float] = None,
+    session_id: Optional[str] = None,
 ) -> dict:
     workspace = _workspace_root(svc)
     ownership = _ownership_from_scope(scope)
@@ -760,7 +768,7 @@ def _project_economics(
         )
 
     recent_jobs, owned_rows, recent_jobs_total = _scoped_job_rows(
-        scope, svc, window_days, all_project_stores
+        scope, svc, window_days, all_project_stores, session_id
     )
     job_counterfactual, counterfactual_status = _aggregate_job_counterfactual(owned_rows)
     if job_counterfactual is not None:

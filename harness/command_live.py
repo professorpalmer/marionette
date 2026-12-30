@@ -46,8 +46,11 @@ class LiveCommand:
         background_owner: Any = None,
         background_timeout: Optional[float] = None,
         note: str = "",
+        full_command: str = "",
     ) -> None:
         self.note = note
+        # Redacted, with its line breaks. Only ``read`` gives it.
+        self.full_command = full_command or command_preview
         self.job_id = job_id
         self.session_id = session_id
         self.action_id = action_id
@@ -200,7 +203,10 @@ class LiveCommand:
             begin = start if gap else min(since, end)
             text = self._text[begin - start:]
             facts = self._facts_locked()
-        facts.update({"text": text, "offset": begin, "next": end, "gap": gap})
+        facts.update({
+            "full_command": self.full_command,
+            "text": text, "offset": begin, "next": end, "gap": gap,
+        })
         return facts
 
     def summary(self) -> Dict[str, Any]:

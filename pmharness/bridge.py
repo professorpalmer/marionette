@@ -700,6 +700,8 @@ def _compact_artifact(a: Any) -> dict:
     if art_type == "verification" and isinstance(check, str) and body.strip() == check.strip():
         # The text is the task that the worker got, not an answer.
         compact["only_the_task"] = True
+    if payload.get("kind") == "worker_verdict" and payload.get("verdict") == "PARTIAL":
+        compact["not_covered"] = " ".join(str(payload.get("reason") or "").split())[:400]
     compact.update(_artifact_provenance(a, payload))
     return compact
 

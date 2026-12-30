@@ -1,0 +1,121 @@
+# Builds and tests the desktop app (desktop/) on macOS, Linux and Windows. Then the first-run test
+# starts on a machine with no Marionette, no uv and (on Windows) no git: the app must install the
+# backend of this commit and start it. desktop-package.yml makes the installers.
+name: desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths:
+      - desktop/**
+      - .github/workflows/desktop.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: -D warnings
+  # The app installs the backend of its own commit (desktop/apps/desktop/build.rs).
+  MARIONETTE_BACKEND_REVISION: ${{ github.sha }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: desktop
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macos, os: macos-15, tests: --workspace }
+          - { system: linux, os: ubuntu-24.04, tests: -p marionette-desktop -p marionette-client -p marionette-wire -p marionette-ui }
+          - { system: windows, os: windows-2025, tests: -p marionette-desktop -p marionette-client -p marionette-wire -p marionette-ui }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang cmake pkg-config nasm \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+            libdbus-1-dev libudev-dev libssl-dev
+      - name: Rust toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          key: desktop-${{ matrix.system }}
+      - name: Get the Ghostty library
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/package/ci_parts.sh ${{ matrix.system }} library
+      - name: Build the app
+        run: cargo build -p marionette-desktop --locked
+      - name: Tests
+        run: cargo test ${{ matrix.tests }} --locked
+      - name: Build the test binary
+        run: |
+          set -euo pipefail
+          bin=$(cargo test -p marionette-desktop --locked --no-run --message-format=json \
+            | python3 -c 'import sys,json
+          for l in sys.stdin:
+              m=json.loads(l)
+              if m.get("reason")=="compiler-artifact" and m.get("executable") and m["target"]["name"]=="marionette": print(m["executable"])')
+          [ -n "$bin" ] || { echo "::error::no test binary"; exit 1; }
+          echo "TEST_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: A link and a file open in their programs (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cd "$RUNNER_TEMP"
+          "$TEST_BIN" --ignored windows_opens_a_link_and_a_file --nocapture | tee link.log
+          grep -q "1 passed" link.log
+
+      - name: First run
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home"
+          [ ! -e /usr/bin/uv ] && [ ! -e /bin/uv ] || { echo "::error::uv is on the test PATH"; exit 1; }
+          cd "$RUNNER_TEMP"
+          env -i HOME="$home" USER=runner LANG=C.UTF-8 HARNESS_STATE_DIR="$home/state" PATH=/usr/bin:/bin \
+            "$TEST_BIN" --ignored first_run --nocapture
+
+      - name: First run (Windows, no git and no uv on PATH)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $home2 = Join-Path $env:RUNNER_TEMP "home"
+          New-Item -ItemType Directory -Force $home2 | Out-Null
+          $env:HOME = $home2
+          $env:USERPROFILE = $home2
+          $env:LOCALAPPDATA = Join-Path $home2 "AppData\Local"
+          $env:HARNESS_STATE_DIR = Join-Path $home2 "state"
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          # The app also reads the PATH of the registry, as a start from Explorer needs. Take the
+          # folders with git and uv out of it on this throwaway machine.
+          foreach ($scope in "Machine", "User") {
+            $dirs = "$([Environment]::GetEnvironmentVariable("PATH", $scope))".Split(";") | Where-Object {
+              $_ -and -not (Test-Path (Join-Path $_ "git.exe")) -and -not (Test-Path (Join-Path $_ "uv.exe"))
+            }
+            [Environment]::SetEnvironmentVariable("PATH", ($dirs -join ";"), $scope)
+          }
+          if (Get-Command git -ErrorAction SilentlyContinue) { throw "git is on PATH" }
+          if (Get-Command uv -ErrorAction SilentlyContinue) { throw "uv is on PATH" }
+          Set-Location $env:RUNNER_TEMP
+          & $env:TEST_BIN --ignored first_run --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "marionette\tools\git\cmd\git.exe"))) { throw "no portable git" }

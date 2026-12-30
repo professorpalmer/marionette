@@ -585,7 +585,11 @@ def _contributing_assistant_phase(raw: dict) -> Optional[str]:
 
 
 def _codex_tool_hint_goal(arguments: Any, name: str) -> str:
-    """Best-effort display goal from a function_call arguments blob."""
+    """Best-effort display goal from a function_call arguments blob.
+
+    The Run button of a row sends the goal of a ``run_command``, so a command is
+    never cut.
+    """
     args: Any = arguments
     if isinstance(args, str):
         raw = args.strip()
@@ -594,7 +598,7 @@ def _codex_tool_hint_goal(arguments: Any, name: str) -> str:
         try:
             args = json.loads(raw)
         except Exception:
-            return raw[:200]
+            return "" if name == "run_command" else raw[:200]
     if not isinstance(args, dict):
         return ""
     for key in (
@@ -603,7 +607,7 @@ def _codex_tool_hint_goal(arguments: Any, name: str) -> str:
     ):
         val = args.get(key)
         if isinstance(val, str) and val.strip():
-            return val.strip()[:200]
+            return val.strip() if name == "run_command" else val.strip()[:200]
     # Nested arguments bag (native tool shape).
     nested = args.get("arguments")
     if isinstance(nested, dict):

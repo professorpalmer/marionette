@@ -1,0 +1,13 @@
+[package]
+name = "mn-browser"
+version = "0.0.1"
+description = "The Browser card of the Marionette Rune client: Chromium tabs through the shared web engine"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+marionette-ui.workspace = true
+marionette-web.workspace = true
+rune.workspace = true
+serde_json.workspace = true

@@ -45,14 +45,14 @@
   })();
   var LABEL = { mac: "Download for macOS", win: "Download for Windows", linux: "Download for Linux" };
   var OTHER = {
-    mac: 'Universal build for Apple silicon and Intel. Also for <a href="' + RELEASES + '">Windows and Linux</a>.',
+    mac: 'For Macs with Apple silicon. Also for <a href="' + RELEASES + '">Intel Macs, Windows and Linux</a>.',
     win: 'Windows installer (.exe). Also for <a href="' + RELEASES + '">macOS and Linux</a>.',
     linux: 'AppImage for x86_64. Also for <a href="' + RELEASES + '">macOS and Windows</a>.'
   };
   var hrefs = {
-    mac: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.780-universal.dmg"),
-    win: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.780-Setup.exe"),
-    linux: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.780.AppImage")
+    mac: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.781-arm64.dmg"),
+    win: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.781-Setup.exe"),
+    linux: RELEASES.replace("/latest", "/latest/download/Marionette-0.9.781.AppImage")
   };
   function paintDownloads() {
     ["dl1", "dl2"].forEach(function (id) {
@@ -72,7 +72,7 @@
       if (rel.tag_name) { var t = $("#relTag"); if (t) t.textContent = rel.tag_name; }
       (rel.assets || []).forEach(function (a) {
         var n = a.name.toLowerCase();
-        if (n.endsWith(".dmg")) hrefs.mac = a.browser_download_url;
+        if (n.endsWith("-arm64.dmg")) hrefs.mac = a.browser_download_url;
         else if (n.endsWith(".exe")) hrefs.win = a.browser_download_url;
         else if (n.endsWith(".appimage")) hrefs.linux = a.browser_download_url;
       });

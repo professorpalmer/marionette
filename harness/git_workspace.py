@@ -12,17 +12,20 @@ from typing import Any
 from .git_spawn import GIT_DIFF_CONTENT_ARGS, git_extra_args, git_spawn_env
 
 
-def _git(repo: str, *args: str, timeout: int = 30) -> tuple[int, str, str]:
+def _git_bytes(repo: str, *args: str, timeout: int = 30) -> tuple[int, bytes, str]:
+    # No text mode: it changes CRLF to LF, and a patch must keep each CR.
     p = subprocess.run(
         ["git", "-C", repo, *git_extra_args(), *args],
         capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
         env=git_spawn_env(),
     )
-    return p.returncode, p.stdout, p.stderr.strip()
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()
+
+
+def _git(repo: str, *args: str) -> tuple[int, str, str]:
+    rc, out, err = _git_bytes(repo, *args)
+    return rc, out.decode("utf-8", "replace"), err
 
 
 def resolve_open_repo(open_repo: str, repo_arg: str) -> str | None:
@@ -93,8 +96,17 @@ def workspace_diff(
     if staged:
         args.insert(1, "--cached")
     if file:
-        args.extend(["--", f":(literal){file}"])  # "a*.txt" is a name, no pattern.
-    rc, out, err = _git(repo, *args)
+        names = [file]
+        if "\N{REPLACEMENT CHARACTER}" in file:
+            # The status shows a lost byte of a name so. Find the real name.
+            _, raw, _ = _git_bytes(repo, "-c", "diff.relative=false", *args, "--name-only", "-z")
+            names = [os.fsdecode(n) for n in raw.split(b"\0") if n.decode("utf-8", "replace") == file] or names
+        # "a*.txt" is a name, no pattern. The status names files from the root of the repository.
+        args.extend(["--", *(f":(top,literal){name}" for name in names)])
+    # "Stage hunk" applies the patch at the root, so its names must start there.
+    rc, raw, err = _git_bytes(repo, "-c", "diff.relative=false", *args)
     if rc != 0:
         return {"ok": False, "error": err or "git diff failed"}
-    return {"ok": True, "out": out}
+    # A lossy text can be read, but a patch from it would damage the file.
+    out = raw.decode("utf-8", "replace")
+    return {"ok": True, "out": out, "lossy": out.encode("utf-8") != raw}

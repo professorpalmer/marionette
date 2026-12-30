@@ -924,8 +924,8 @@ class SendLoopMixin:
                             "trigger": str(ev.data.get("trigger") or ""),
                         })
 
-                if ev.kind in ("error", "interrupted") or (
-                    # An Autopilot run ends with auto_halt, not with a round.
+                # An Autopilot run ends with auto_halt, not with a round.
+                if ev.kind == "interrupted" or (ev.kind == "error" and not self._auto_mode) or (
                     ev.kind == "assistant_done" and (not self._auto_mode or self._cancel.is_set())
                 ):
                     note_turn_end(self, ev.kind, ev.data, rows_before)
