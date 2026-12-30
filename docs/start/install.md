@@ -28,7 +28,7 @@ irm https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/in
 ```
 
 Or get an installer from [Releases](https://github.com/professorpalmer/marionette/releases/latest):
-`arm64.dmg` for Apple silicon, `universal.dmg` for Intel Macs, `.exe` for Windows, `.AppImage` for Linux.
+`arm64.dmg` for Apple silicon, `x64.dmg` for Intel Macs, `.exe` for Windows, `.AppImage` for Linux.
 
 On its first start the app sets up its backend in `~/.marionette/release`. Updates are the `update`
 button in the app.
