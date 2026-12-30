@@ -108,7 +108,7 @@ fn hover_anim() -> Anim {
 
 /// The last part of a folder path (`/a/b/work` gives `work`).
 fn folder_name(path: &str) -> &str {
-    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(path)
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).unwrap_or(path)
 }
 
 /// `workspaceLeafName`: the Home folder shows as "Home", other folders by their last part.
@@ -116,10 +116,28 @@ fn leaf_name<'a>(path: &'a str, home: Option<&str>) -> &'a str {
     if home.is_some_and(|h| same_path(h, path)) { "Home" } else { folder_name(path) }
 }
 
-/// `repoPathsEqual`: the same folder, with no trailing separator and `\` as `/`.
+/// `normalizeRepoPath`: `/` for `\`, no double or end slash.
+fn normalize_path(p: &str) -> String {
+    let mut p = p.trim().replace('\\', "/");
+    while p.contains("//") {
+        p = p.replace("//", "/");
+    }
+    if p.len() > 3 && p.ends_with('/') {
+        p.pop();
+    }
+    p
+}
+
+/// `repoPathsEqual`: the same folder. The case counts on Linux, except in a Windows path.
+/// `features/rail/src/lib.rs` has the same rule: change both together.
 fn same_path(a: &str, b: &str) -> bool {
-    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_owned();
-    norm(a) == norm(b)
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let (a, b) = (normalize_path(a), normalize_path(b));
+    let has_drive = |p: &str| matches!(p.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    let fold = !cfg!(target_os = "linux") || (has_drive(&a) && has_drive(&b));
+    a == b || (fold && a.to_lowercase() == b.to_lowercase())
 }
 
 fn str_at<'a>(v: Option<&'a Value>, key: &str) -> Option<&'a str> {
@@ -752,6 +770,13 @@ mod tests {
         assert!(project_repeats_title(" Work ", "work"));
         assert!(!project_repeats_title("", ""));
         assert!(!project_repeats_title("Fix work", "work"));
+    }
+
+    #[test]
+    fn home_is_found_in_another_case() {
+        assert_eq!(leaf_name("c:/users/DEV/", Some("C:\\Users\\dev")), "Home");
+        assert_eq!(leaf_name("/a//b", Some("/a/b/")), "Home");
+        assert_eq!(leaf_name("/a/Dev", Some("/a/dev")), if cfg!(target_os = "linux") { "Dev" } else { "Home" });
     }
 
     #[test]

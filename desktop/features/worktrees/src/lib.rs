@@ -9,6 +9,7 @@
 //! The reply of a post is in `shell.posted(path)`, and the error of a failed list load is in
 //! `shell.get_error(LIST)`. See [`Op`] and [`load`].
 
+use marionette_ui::diagnostic::Failure;
 use marionette_ui::scroll::{Place, draggable};
 use marionette_ui::tokens::{self, colors, mono, rem, ui};
 use marionette_ui::{Action, ShellHost};
@@ -143,7 +144,7 @@ enum Load {
 
 fn load<S: ShellHost>(s: &S) -> Load {
     if let Some(e) = s.shell().get_error(LIST) {
-        return Load::Failed(reason(e));
+        return Load::Failed(reason(LIST, e));
     }
     let Some(v) = s.shell().get(LIST) else { return Load::Loading };
     if let Some(e) = v.get("error") {
@@ -157,16 +158,9 @@ fn load<S: ShellHost>(s: &S) -> Load {
     }
 }
 
-/// The text that React `errorMessage` shows for a failed request: the backend `error` text,
-/// without the `<path>: HTTP <status>: ` that the client puts first.
-fn reason(e: &str) -> String {
-    match e.find(": HTTP ") {
-        Some(i) => {
-            let rest = &e[i + 7..];
-            rest.find(": ").map_or(rest, |j| &rest[j + 2..]).to_owned()
-        }
-        None => e.to_owned(),
-    }
+/// The text that React `errorMessage` shows for a failed request to `path`.
+fn reason(path: &str, e: &str) -> String {
+    Failure::parse(path, e).message
 }
 
 /// React `cleanupStatus`: the success text, then what the cleanup removed and kept.
@@ -243,7 +237,7 @@ impl Op {
             return End::Running;
         }
         match s.shell().posted(&self.post) {
-            Some(Err(e)) => End::Failed(reason(e)),
+            Some(Err(e)) => End::Failed(reason(&self.post, e)),
             Some(Ok(v)) if self.kind == "add" || self.kind == "max" => End::Done(cleanup_status(&self.done, v)),
             _ => End::Done(self.done.clone()),
         }
@@ -816,12 +810,17 @@ fn commit_max<S: ShellHost>(s: &mut S) {
     }
 }
 
-/// A spin press: the field shows the new value, and React `onChange` posts it.
+/// A spin press: the field shows the new value, and React `onChange` posts it. As in a number
+/// input with `min=1 max=100`, a press that cannot step inside the limits does nothing.
 fn step_max<S: ShellHost>(s: &mut S, step: i64) {
     if disabled(s) {
         return;
     }
-    let v = max_shown(s).trim().parse::<i64>().unwrap_or(0) + step;
+    let old = max_shown(s).trim().parse::<i64>().unwrap_or(0);
+    let v = old.saturating_add(step).clamp(1, 100);
+    if v == old || (v > old) != (step > 0) {
+        return;
+    }
     let k = scoped(s, MAX);
     *s.field_mut(&k) = TextEdit::new(v.to_string());
     let seen = max_now(s);
@@ -1024,7 +1023,7 @@ mod tests {
         }
         for (button, want) in [(None, None), (Some("worktrees-prune"), Some("/api/worktrees/prune")), (Some("worktrees-spin-up"), Some("/api/worktrees/max"))] {
             let mut h = Host::default();
-            h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": 25, "worktrees": []}));
+            h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": 5, "worktrees": []}));
             let mut rt = rune::Runtime::new(h, root, (400.0, 600.0), rune::Env::new(true, 1.0));
             let mut now = 0.0;
             let mut frame = |rt: &mut rune::Runtime<Host>| {
@@ -1044,7 +1043,7 @@ mod tests {
             frame(&mut rt);
             rt.key(key(rune::Key::Text("3".into())));
             frame(&mut rt);
-            assert!(typed_max(&rt.state) && max_shown(&rt.state) != "25", "the field took the key");
+            assert!(typed_max(&rt.state) && max_shown(&rt.state) != "5", "the field took the key");
             match button {
                 Some(b) => press(&mut rt, b),
                 None => {
@@ -1054,9 +1053,27 @@ mod tests {
             frame(&mut rt);
             assert_eq!(rt.state.shell.posting.iter().map(String::as_str).collect::<Vec<_>>(), Vec::from_iter(want), "{button:?}");
             if button.is_none() {
-                assert_eq!((local(&rt.state, FOCUS), max_shown(&rt.state).as_str()), (None, "25"));
+                assert_eq!((local(&rt.state, FOCUS), max_shown(&rt.state).as_str()), (None, "5"));
             }
         }
+    }
+
+    #[test]
+    fn a_spin_press_stays_in_the_limits() {
+        for (max, step, want) in [(100, 1, "100"), (1, -1, "1"), (i64::MAX, 1, "9223372036854775807"), (99, 1, "100")] {
+            let mut h = Host::default();
+            h.shell.get.insert(LIST.into(), json!({"repo": "/Users/dev/work", "max": max, "worktrees": []}));
+            step_max(&mut h, step);
+            assert_eq!((max_shown(&h).as_str(), h.shell.posting.is_empty()), (want, max != 99));
+        }
+    }
+
+    #[test]
+    fn a_failed_post_reads_as_in_react() {
+        let p = "/api/worktrees/add";
+        assert_eq!(reason(p, &format!("{p}: HTTP 409: branch exists")), "branch exists");
+        assert_eq!(reason(p, &format!("{p}: HTTP 502: not JSON (bad): <html>")), "/api/worktrees/add -> 502");
+        assert_eq!(reason(p, &format!("POST {p}: connection refused")), "connection refused");
     }
 
     #[test]

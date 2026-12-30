@@ -2021,6 +2021,13 @@ fn tier(spec: &str) -> Option<&'static str> {
     }
 }
 
+/// `Number(x.toFixed(n))` with `scale` = 10^n. The product can round up to a half that the exact
+/// value does not reach, so `mul_add` compares the exact one.
+fn to_fixed(x: f64, scale: f64) -> f64 {
+    let n = (x * scale).round();
+    if x.mul_add(scale, 0.5 - n) < 0.0 { (n - 1.0) / scale } else { n / scale }
+}
+
 /// `formatPrice`: "$0", "$0.038", "$0.30", "$12.5", "$150".
 fn price(usd: f64) -> String {
     if usd == 0.0 {
@@ -2030,7 +2037,7 @@ fn price(usd: f64) -> String {
     } else if usd < 10.0 {
         format!("${:.2}", (usd * 100.0 + 1e-7).round() / 100.0)
     } else if usd < 100.0 {
-        format!("${}", trim_float((usd * 10.0).round() / 10.0))
+        format!("${}", trim_float(to_fixed(usd, 10.0)))
     } else {
         format!("${}", usd.round())
     }
@@ -2045,7 +2052,7 @@ fn trim_float(x: f64) -> String {
 /// `formatContextWindow`: "1M", "1.05M", "262k", "8k".
 fn context_window(tokens: f64) -> String {
     if tokens >= 1_000_000.0 {
-        format!("{}M", trim_float((tokens / 10_000.0).round() / 100.0))
+        format!("{}M", trim_float(to_fixed(tokens / 1_000_000.0, 100.0)))
     } else if tokens >= 1000.0 {
         format!("{}k", (tokens / 1000.0).round())
     } else {
@@ -2221,6 +2228,7 @@ mod tests {
         assert_eq!(price(0.3), "$0.30");
         assert_eq!(price(0.435), "$0.44");
         assert_eq!(price(12.5), "$12.5");
+        assert_eq!([12.35, 12.25].map(price), ["$12.3", "$12.3"]);
         assert_eq!(price(150.2), "$150");
         assert_eq!(context_window(1_048_576.0), "1.05M");
         assert_eq!(context_window(262_144.0), "262k");

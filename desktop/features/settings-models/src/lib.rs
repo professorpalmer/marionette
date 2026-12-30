@@ -160,6 +160,13 @@ fn js_number(x: f64) -> String {
     format!("{x}")
 }
 
+/// `Number(x.toFixed(n))` with `scale` = 10^n. The product can round up to a half that the exact
+/// value does not reach, so `mul_add` compares the exact one.
+fn to_fixed(x: f64, scale: f64) -> f64 {
+    let n = (x * scale).round();
+    if x.mul_add(scale, 0.5 - n) < 0.0 { (n - 1.0) / scale } else { n / scale }
+}
+
 /// `formatPrice`: "$0", "$0.038", "$0.30", "$12.5", "$150".
 fn format_price(usd: f64) -> String {
     if usd == 0.0 {
@@ -175,7 +182,7 @@ fn format_price(usd: f64) -> String {
         return format!("${:.2}", (usd * 100.0 + 1e-7).round() / 100.0);
     }
     if usd < 100.0 {
-        return format!("${}", js_number((usd * 10.0).round() / 10.0));
+        return format!("${}", js_number(to_fixed(usd, 10.0)));
     }
     format!("${}", usd.round())
 }
@@ -183,7 +190,7 @@ fn format_price(usd: f64) -> String {
 /// `formatContextWindow`: "1M", "1.05M", "262k", "8k".
 fn format_context(tokens: f64) -> String {
     if tokens >= 1_000_000.0 {
-        return format!("{}M", js_number((tokens / 1_000_000.0 * 100.0).round() / 100.0));
+        return format!("{}M", js_number(to_fixed(tokens / 1_000_000.0, 100.0)));
     }
     if tokens >= 1000.0 {
         return format!("{}k", (tokens / 1000.0).round());
@@ -654,6 +661,7 @@ mod tests {
         assert_eq!(format_price(0.435), "$0.44");
         assert_eq!(format_price(0.3), "$0.30");
         assert_eq!(format_price(12.5), "$12.5");
+        assert_eq!([12.35, 12.25].map(format_price), ["$12.3", "$12.3"]);
         assert_eq!(format_price(15.0), "$15");
         assert_eq!(format_price(150.0), "$150");
         assert_eq!(format_context(1_000_000.0), "1M");

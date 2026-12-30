@@ -1,6 +1,7 @@
 //! The port of `lib/pluginSourceUrls.ts`: an install source is an absolute path, a git URL, an
 //! https URL, or a GitHub source. `install_payload` is the body that React posts.
 
+use marionette_ui::links::percent_decode;
 use serde_json::{Map, Value, json};
 
 /// A source that React refuses, with the React message.
@@ -43,9 +44,14 @@ fn git_remote(clone: &str) -> (Option<String>, Option<String>) {
     (Some(owner.to_owned()), Some(repo.to_owned()))
 }
 
+/// The ref after `#`. A ref with a bad escape stays as it is.
+fn decode_ref(hash: &str) -> String {
+    percent_decode(hash).unwrap_or_else(|| hash.to_owned())
+}
+
 fn split_hash(raw: &str) -> (String, String) {
     match raw.rfind('#') {
-        Some(i) if i > 0 => (raw[..i].to_owned(), raw[i + 1..].to_owned()),
+        Some(i) if i > 0 => (raw[..i].to_owned(), decode_ref(&raw[i + 1..])),
         _ => (raw.to_owned(), String::new()),
     }
 }
@@ -115,7 +121,7 @@ fn http(raw: &str) -> Result<Value, SourceError> {
     let s = |v: &str| Some(v.to_owned());
     let (scheme, rest) = raw.split_once("://").ok_or_else(|| err("invalid plugin source URL"))?;
     let (rest, hash) = match rest.split_once('#') {
-        Some((a, b)) => (a, b.to_owned()),
+        Some((a, b)) => (a, decode_ref(b)),
         None => (rest, String::new()),
     };
     let (rest, search) = match rest.split_once('?') {
@@ -180,6 +186,9 @@ mod tests {
         assert_eq!((gh["kind"].as_str(), gh["cloneUrl"].as_str()), (Some("github"), Some("https://github.com/example/new-kit.git")));
         assert_eq!(resolve("https://github.com/o/r/tree/main").unwrap()["ref"], "main");
         assert_eq!(resolve("git@github.com:o/r.git#v1").unwrap()["owner"], "o");
+        for url in ["https://github.com/o/r#feature%2Fx", "git@github.com:o/r.git#feature%2Fx"] {
+            assert_eq!(resolve(url).unwrap()["ref"], "feature/x");
+        }
         assert_eq!(resolve("https://example.com/x/kit.git").unwrap()["kind"], "git");
         assert_eq!(resolve("https://user:AbC123@Example.com/x/kit.git").unwrap()["cloneUrl"], "https://user:AbC123@example.com/x/kit.git");
         assert_eq!(resolve("https://AbC123@github.com/o/r").unwrap()["cloneUrl"], "https://github.com/o/r.git");

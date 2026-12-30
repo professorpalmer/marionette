@@ -4,7 +4,7 @@
 //! Sizes that React gives in px stay plain numbers.
 
 use marionette_ui::tokens::{self, colors};
-use marionette_ui::{Action, SessionInfo, ShellHost, age};
+use marionette_ui::{Action, SessionInfo, ShellHost};
 use rune::{Anim, Color, Curve, Easing, El, Icon, Key, KeyEvent, TextStyle, Tx, col, el, icon, row, text};
 use serde_json::{Map, Value, json};
 
@@ -445,12 +445,13 @@ pub struct Workspace {
 /// A folder path from a string or from an object with `path`, `repo` or `root`.
 fn path_of(v: &Value) -> Option<String> {
     let s = v.as_str().or_else(|| ["path", "repo", "root"].iter().find_map(|k| v.get(*k).and_then(Value::as_str)))?;
-    let s = s.trim_end_matches(['/', '\\']);
+    let (raw, s) = (s, s.trim_end_matches(['/', '\\']));
     if s.len() == 2 && has_drive(s) {
         // `D:` alone is the current folder of that drive, not its root.
         return Some(format!("{s}\\"));
     }
-    (!s.is_empty()).then(|| s.to_owned())
+    // The root folder keeps its separator.
+    if s.is_empty() { raw.get(..1) } else { Some(s) }.map(str::to_owned)
 }
 
 fn has_drive(p: &str) -> bool {
@@ -465,7 +466,7 @@ pub fn workspace(v: Option<&Value>, fallback_home: &str) -> Workspace {
         .map(|a| a.iter().filter_map(path_of).collect())
         .unwrap_or_default();
     Workspace {
-        home: field(&["home", "home_dir", "marionette_home"]).unwrap_or_else(|| fallback_home.trim_end_matches('/').to_owned()),
+        home: field(&["home", "home_dir", "marionette_home"]).or_else(|| path_of(&fallback_home.into())).unwrap_or_default(),
         current: field(&["repo", "current", "workspace", "root"]).unwrap_or_default(),
         recents,
     }
@@ -1274,7 +1275,7 @@ fn flat<S: ShellHost>(s: &S) -> El {
                 .gap(r(0.375))
                 .center_y()
                 .child(title_line(b.title.clone(), switching(shell) == Some(b.id.as_str())).grow(1.0).shrink().min_w(0.0))
-                .child(text(age(shell.now, b.updated)).font(age_font()).color(row_faint()).single_line());
+                .child(text(compact_age(shell.now, b.updated)).font(age_font()).color(row_faint()).single_line());
             let r0 = row()
                 .key(format!("bank:{}", b.id))
                 .w_full()
@@ -1961,6 +1962,7 @@ mod tests {
         assert_eq!(same_path("/a/Api", "/a/api"), !cfg!(target_os = "linux"));
         // A drive root keeps its separator.
         assert!(same_path(&workspace(Some(&json!({"repo": "D:\\"})), "").current, "D:\\"));
+        assert_eq!(workspace(Some(&json!({"repo": "/"})), "").current, "/");
     }
 
     #[test]

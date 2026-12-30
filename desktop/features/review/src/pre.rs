@@ -132,9 +132,14 @@ pub fn line_block(w: &Live<f32>) -> El {
     el().live_width(w).shrink_by(0.0)
 }
 
+/// A line without its line end.
+pub fn without_end(s: &str) -> &str {
+    let s = s.strip_suffix('\n').unwrap_or(s);
+    s.strip_suffix('\r').unwrap_or(s)
+}
+
 /// The text of a line, as wide as it is, without its line end (Rune draws an empty line for it).
 pub fn line_text(s: &str) -> El {
-    let s = s.strip_suffix('\n').unwrap_or(s);
-    let s = s.strip_suffix('\r').unwrap_or(s);
+    let s = without_end(s);
     text(if s.is_empty() { " ".to_owned() } else { s.to_owned() }).nowrap().shrink_by(0.0)
 }

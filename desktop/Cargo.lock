@@ -977,6 +977,7 @@ dependencies = [
 name = "mn-files"
 version = "0.0.1"
 dependencies = [
+ "icu_normalizer",
  "marionette-ui",
  "rune",
  "serde_json",
@@ -1005,6 +1006,7 @@ dependencies = [
 name = "mn-history"
 version = "0.0.1"
 dependencies = [
+ "icu_properties",
  "marionette-ui",
  "rune",
  "serde_json",
@@ -2710,6 +2712,7 @@ dependencies = [
  "browser-policy",
  "command-title",
  "harness-log",
+ "icu_properties",
  "image",
  "marionette-wire",
  "memchr",

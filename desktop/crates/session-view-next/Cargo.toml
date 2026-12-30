@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 command-title = { path = "../command-title" }
 browser-policy = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 harness-log = { git = "https://github.com/anomalyco/opencode", rev = "b3f7f1684bdbf8eb208a9ca1099277e8aaa7855e" }
 pulldown-cmark = { version = "0.13", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }

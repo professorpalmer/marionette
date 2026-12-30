@@ -514,17 +514,6 @@ impl Shell {
     }
 }
 
-/// "41m", "3h", "2d": the age that the React rail shows next to a session.
-pub fn age(now: f64, then: f64) -> String {
-    let s = (now - then).max(0.0);
-    match s {
-        s if s < 60.0 => "now".into(),
-        s if s < 3600.0 => format!("{}m", (s / 60.0) as u64),
-        s if s < 86400.0 => format!("{}h", (s / 3600.0) as u64),
-        s => format!("{}d", (s / 86400.0) as u64),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

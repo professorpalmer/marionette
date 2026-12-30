@@ -73,7 +73,8 @@ pub fn workspace_name(root: &str) -> String {
     trimmed.rsplit(['/', '\\']).next().filter(|p| !p.is_empty()).unwrap_or("Home").to_owned()
 }
 
-/// `isActivityHeadlineText` (`lib/sessionTitleLock.ts`).
+/// `isActivityHeadlineText` (`lib/sessionTitleLock.ts`). `features/rail/src/lib.rs` has the same
+/// rule: change both together.
 fn activity_headline(text: &str) -> bool {
     let raw = text.trim();
     if raw.is_empty() {
@@ -86,15 +87,19 @@ fn activity_headline(text: &str) -> bool {
     let line_hit = |line: &str| {
         let l = line.to_lowercase();
         const WORDS: &[&str] = &["investigating", "explored", "diagnosing", "inspecting", "planning", "assessing", "still working", "looking", "thinking", "thought", "worked for"];
-        let word = WORDS.iter().any(|w| {
-            l.strip_prefix(w).is_some_and(|rest| rest.chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_')))
-        });
-        let ran = l.strip_prefix("ran").is_some_and(|rest| {
-            let rest = rest.trim_start();
-            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-            !digits.is_empty() && rest[digits.len()..].trim_start().starts_with("command") && rest.len() > digits.len()
-        });
-        word || ran
+        let word_end = |rest: &str| !rest.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if WORDS.iter().any(|w| l.strip_prefix(w).is_some_and(word_end)) {
+            return true;
+        }
+        // `Working\.\.\.?\b`: a word char must come directly after the dots.
+        if let Some(rest) = l.strip_prefix("working..") {
+            return !word_end(rest) || rest.strip_prefix('.').is_some_and(|r| !word_end(r));
+        }
+        // `Ran\s+\d+\s+commands?\b`
+        let mut it = l.split_whitespace();
+        it.next() == Some("ran")
+            && it.next().is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+            && it.next().and_then(|w| w.strip_prefix("command")).is_some_and(|r| word_end(r.strip_prefix('s').unwrap_or(r)))
     };
     let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     match lines.len() {
@@ -301,6 +306,7 @@ mod tests {
         assert_eq!(display_title("Investigating the flaky checkpoint test", false), "Untitled");
         assert_eq!(display_title("Planning Q4 launch", true), "Planning Q4 launch");
         assert_eq!(display_title("Ran 3 commands", false), "Untitled");
+        assert_eq!(display_title("Ran 3 commanders", false), "Ran 3 commanders");
         assert_eq!(display_title("Refactor the session store", false), "Refactor the session store");
         assert_eq!(display_title("Lookingglass notes", false), "Lookingglass notes");
     }

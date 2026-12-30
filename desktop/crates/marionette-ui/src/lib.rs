@@ -16,7 +16,7 @@ pub mod theme;
 pub mod tokens;
 
 pub use board::{Board, BoardOp};
-pub use shell::{Action, AppFacts, SessionInfo, Shell, ShellHost, age};
+pub use shell::{Action, AppFacts, SessionInfo, Shell, ShellHost};
 
 /// The `on_input_key` of a multi-line field: plain Enter adds a line, as in a `<textarea>`. Rune
 /// does that on Shift+Enter only. True when the key is used.

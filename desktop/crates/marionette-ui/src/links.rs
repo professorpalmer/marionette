@@ -207,7 +207,7 @@ pub fn looks_like_path_inline_code(text: &str) -> bool {
 }
 
 /// `decodeURIComponent`: `None` for a bad escape or bytes that are not UTF-8.
-fn percent_decode(s: &str) -> Option<String> {
+pub fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 marionette-ui.workspace = true
 rune.workspace = true
 serde_json.workspace = true

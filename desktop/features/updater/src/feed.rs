@@ -353,7 +353,8 @@ fn host_of(rest: &str) -> &str {
     match auth.rsplit_once(':') {
         // The colons of an IPv6 address are not before a port.
         Some((host, port)) if !port.ends_with(']') => {
-            if port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok() { host } else { "" }
+            let one_port = !host.contains(':') || host.ends_with(']');
+            if one_port && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok() { host } else { "" }
         }
         _ => auth,
     }
@@ -450,7 +451,7 @@ mod tests {
         assert_eq!(Source::parse("https://example.com/feed.json"), Ok(Source::Https("https://example.com/feed.json".into())));
         assert!(Source::parse("http://127.0.0.1:8123/feed.json").unwrap().is_test());
         assert_eq!(Source::parse("file:///Users/dev/feed%20dir/feed.json"), Ok(Source::File("/Users/dev/feed dir/feed.json".into())));
-        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f", "http://127.0.0.1:abc/f", "https://example.com:99999/f", "file:///a%+fb"] {
+        for bad in ["http://example.com/feed.json", "http://localhost:80/f", "http://127.0.0.1.example.com/f", "http://u@127.0.0.1/f", "https://u@x/f", "/Users/dev/feed.json", "file://rel/feed.json", "ftp://x/f", "https:///f", "http://127.0.0.1:abc/f", "https://example.com:99999/f", "https://example.com:80:90/f", "file:///a%+fb"] {
             assert!(Source::parse(bad).is_err(), "{bad}");
         }
         assert!(!Source::parse("https://example.com/f").unwrap().is_test());

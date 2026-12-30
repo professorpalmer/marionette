@@ -472,10 +472,7 @@ fn hunk<S: ShellHost>(review: &str, h: &Hunk, accepted: bool, locked: bool) -> E
                 .child(hunk_button::<S>("accept", "Accept Hunk", &CHECK, review, &h.decision, true, accepted, locked))
                 .child(hunk_button::<S>("reject", "Reject Hunk", &X, review, &h.decision, false, !accepted, locked)),
         );
-    // Plain characters all have one width. A tab or a wide character does not, so layout measures
-    // each line that has one.
-    let (plain, other): (Vec<&String>, Vec<&String>) = h.lines.iter().partition(|l| l.trim_end().bytes().all(|b| matches!(b, b' '..=b'~')));
-    let spacers = plain.into_iter().max_by_key(|l| l.len()).into_iter().chain(other).enumerate().map(|(i, l)| spacer(i, l)).collect();
+    let spacers = widest(&h.lines).enumerate().map(|(i, l)| spacer(i, l)).collect();
     let lines: Vec<Box<dyn Fn(&rune::Live<f32>) -> El>> =
         h.lines.iter().enumerate().map(|(i, l)| -> Box<dyn Fn(&rune::Live<f32>) -> El> { let l = l.clone(); Box::new(move |w| line(i, &l, w)) }).collect();
     let body = pre::diff_box::<S>(&format!("pre-{review}-{}", h.decision), pad, PRE_MAX_H, Color::BLACK.alpha(0.3), spacers, lines);
@@ -513,6 +510,13 @@ fn line(i: usize, l: &str, w: &rune::Live<f32>) -> El {
         e.pl(pad)
     };
     e
+}
+
+/// The lines that can be the widest. Plain characters all have one width. A tab or a wide
+/// character does not, so layout measures each line that has one.
+fn widest(lines: &[String]) -> impl Iterator<Item = &str> {
+    let (plain, other): (Vec<&str>, Vec<&str>) = lines.iter().map(|l| pre::without_end(l)).partition(|l| l.bytes().all(|b| matches!(b, b' '..=b'~')));
+    plain.into_iter().max_by_key(|l| l.len()).into_iter().chain(other)
 }
 
 /// A hidden copy of a line that can be the widest: it gives the box its scroll width (the line
@@ -793,6 +797,12 @@ fn fingerprint(path: &str, header: &str, lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_end_does_not_count_for_the_widest_line() {
+        let lines = ["+abcdefghijk\n", "+abcdefghij\r\n", "+\t\n"].map(str::to_owned);
+        assert_eq!(widest(&lines).collect::<Vec<_>>(), ["+abcdefghijk", "+\t"]);
+    }
 
     #[test]
     fn legacy_hunks_get_fingerprint_ordinals() {

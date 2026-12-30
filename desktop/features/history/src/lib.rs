@@ -14,6 +14,7 @@ mod scroll;
 
 use std::borrow::Cow;
 
+use icu_properties::{CodePointMapData, props::EastAsianWidth};
 use marionette_ui::diagnostic::transient;
 use marionette_ui::tokens::{self, colors, mono, rem, ui};
 use marionette_ui::{Action, ShellHost};
@@ -1069,18 +1070,11 @@ fn break_all(line: &str, per: usize) -> Vec<String> {
     out
 }
 
-/// The mono columns of a character: 2 for East Asian wide characters and for the characters that
-/// show as emoji by default.
+/// The mono columns of a character: 2 for East Asian wide characters, which include the
+/// characters that show as emoji by default.
 fn columns(ch: char) -> usize {
-    match ch {
-        '\u{231A}'..='\u{231B}' | '\u{23E9}'..='\u{23EC}' | '\u{23F0}' | '\u{23F3}' | '\u{25FD}'..='\u{25FE}' | '\u{2614}'..='\u{2615}'
-        | '\u{2648}'..='\u{2653}' | '\u{267F}' | '\u{2693}' | '\u{26A1}' | '\u{26AA}'..='\u{26AB}' | '\u{26BD}'..='\u{26BE}'
-        | '\u{26C4}'..='\u{26C5}' | '\u{26CE}' | '\u{26D4}' | '\u{26EA}' | '\u{26F2}'..='\u{26F3}' | '\u{26F5}' | '\u{26FA}' | '\u{26FD}'
-        | '\u{2705}' | '\u{270A}'..='\u{270B}' | '\u{2728}' | '\u{274C}' | '\u{274E}' | '\u{2753}'..='\u{2755}' | '\u{2757}'
-        | '\u{2795}'..='\u{2797}' | '\u{27B0}' | '\u{27BF}' | '\u{2B1B}'..='\u{2B1C}' | '\u{2B50}' | '\u{2B55}'
-        | '\u{1F004}' | '\u{1F0CF}' | '\u{1F18E}' | '\u{1F191}'..='\u{1F19A}' | '\u{1F200}'..='\u{1F265}' => 2,
-        '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{303E}' | '\u{3041}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}' | '\u{F900}'..='\u{FAFF}'
-        | '\u{FE30}'..='\u{FE6F}' | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}' | '\u{1F300}'..='\u{1FAFF}' | '\u{20000}'..='\u{3FFFF}' => 2,
+    match CodePointMapData::<EastAsianWidth>::new().get(ch) {
+        EastAsianWidth::Wide | EastAsianWidth::Fullwidth => 2,
         _ => 1,
     }
 }
@@ -1205,6 +1199,7 @@ mod tests {
         assert_eq!(break_all("abcdef", 4), vec!["abcd", "ef"]);
         assert_eq!(break_all("ab  cd", 2), vec!["ab\u{a0}\u{a0}", "cd"]);
         assert_eq!(break_all("a漢字b", 4), vec!["a漢", "字b"]);
+        assert_eq!(['\u{2329}', '\u{1F321}', '\u{1F600}', '\u{231A}', '\u{303F}'].map(columns), [2, 1, 2, 2, 1]);
     }
 
     #[test]

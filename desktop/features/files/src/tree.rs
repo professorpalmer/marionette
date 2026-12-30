@@ -1,7 +1,7 @@
 //! The file tree of `FileTree.tsx` `buildTree`: one node for each path part, folders first,
 //! then names in `localeCompare` order.
 
-use std::cmp::Ordering;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -45,11 +45,7 @@ pub fn build(files: &[&str], folders: &[&str]) -> Vec<Node> {
 }
 
 fn sort(nodes: &mut [Node]) {
-    nodes.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        _ => locale_compare(&a.name, &b.name),
-    });
+    nodes.sort_by_cached_key(|n| (!n.is_dir, locale_key(&n.name)));
     for n in nodes {
         sort(&mut n.children);
     }
@@ -74,25 +70,38 @@ fn primary(c: char) -> (u8, u32) {
     }
 }
 
-/// `a.localeCompare(b)` with no options: letters compare without case first, then a lower
-/// case letter comes before the same letter in upper case.
-pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    let pa = a.chars().map(primary);
-    let pb = b.chars().map(primary);
-    match pa.cmp(pb) {
-        Ordering::Equal => {}
-        o => return o,
-    }
-    for (x, y) in a.chars().zip(b.chars()) {
-        if x != y {
-            return match (x.is_lowercase(), y.is_lowercase()) {
-                (true, false) => Ordering::Less,
-                (false, true) => Ordering::Greater,
-                _ => x.cmp(&y),
-            };
+/// The weights of a name in the order of `localeCompare` with no options: letters compare without
+/// accent and case first, then a letter with no accent comes first, then a lower case letter.
+type LocaleKey = (Vec<(u8, u32)>, Vec<u32>, Vec<(bool, char)>);
+
+fn locale_key(name: &str) -> LocaleKey {
+    let mut wide = String::with_capacity(name.len());
+    for c in name.chars() {
+        // These letters have no decomposition, but ICU sorts them with their base letters.
+        match c {
+            'ø' => wide.push_str("o\u{338}"),
+            'Ø' => wide.push_str("O\u{338}"),
+            'ł' => wide.push_str("l\u{338}"),
+            'Ł' => wide.push_str("L\u{338}"),
+            'đ' => wide.push_str("d\u{338}"),
+            'Đ' => wide.push_str("D\u{338}"),
+            'æ' => wide.push_str("a\u{338}e"),
+            'Æ' => wide.push_str("A\u{338}E"),
+            'œ' => wide.push_str("o\u{338}e"),
+            'Œ' => wide.push_str("O\u{338}E"),
+            'ß' => wide.push_str("s\u{338}s"),
+            _ => wide.push(c),
         }
     }
-    Ordering::Equal
+    let nfd = DecomposingNormalizerBorrowed::new_nfd().normalize(&wide);
+    // The Cyrillic short i is a letter of its own.
+    let nfd = nfd.replace("и\u{306}", "й").replace("И\u{306}", "Й");
+    let mark = |c: &char| ('\u{300}'..='\u{36F}').contains(c);
+    (
+        nfd.chars().filter(|c| !mark(c)).map(primary).collect(),
+        nfd.chars().map(|c| if mark(&c) { c as u32 } else { 0 }).collect(),
+        nfd.chars().map(|c| (!c.is_lowercase(), c)).collect(),
+    )
 }
 
 /// `parentDir`: the path without its last part.
@@ -148,6 +157,13 @@ mod tests {
         let names: Vec<&str> = t.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["a", "empty", ".gitignore", "AGENTS.md", "architecture.md", "b.md", "Cargo.toml", "CLAUDE.md", "clippy.toml"]);
         assert_eq!(t[0].children[0].path, "a/x.rs");
+    }
+
+    #[test]
+    fn an_accented_letter_sorts_with_its_base_letter() {
+        let t = build(&["zebra", "école", "Eb", "ed", "é.md", "e\u{301}a", "E.md", "f.md", "e.md", "øl", "p", "йб", "ия"], &[]);
+        let names: Vec<&str> = t.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["e.md", "E.md", "é.md", "e\u{301}a", "Eb", "école", "ed", "f.md", "øl", "p", "zebra", "ия", "йб"]);
     }
 
     #[test]

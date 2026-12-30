@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use icu_properties::{CodePointMapData, props::EastAsianWidth};
 use opencode_kit::model::{Message, Part, ToolStatus};
 use rune::{
     Color, Cx, Direction, El, GrowthSpec, Key, KeyEvent, Shadow, Span, Spring, TextStyle, Tx, col,
@@ -171,6 +172,7 @@ fn display_cols(s: &str) -> usize {
     if s.is_ascii() {
         return s.len() + s.bytes().filter(|&b| b == b'\t').count();
     }
+    let widths = CodePointMapData::<EastAsianWidth>::new();
     let mut cols = 0usize;
     for ch in s.chars() {
         cols += match ch {
@@ -178,12 +180,10 @@ fn display_cols(s: &str) -> usize {
             '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
             | '\u{20D0}'..='\u{20FF}' | '\u{200B}'..='\u{200F}' | '\u{FE00}'..='\u{FE0F}'
             | '\u{FE20}'..='\u{FE2F}' => 0,
-            '\u{1100}'..='\u{115F}' | '\u{2E80}'..='\u{303E}' | '\u{3041}'..='\u{33BF}'
-            | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7A3}'
-            | '\u{F900}'..='\u{FAFF}' | '\u{FE10}'..='\u{FE19}' | '\u{FE30}'..='\u{FE6F}'
-            | '\u{FF01}'..='\u{FF60}' | '\u{FFE0}'..='\u{FFE6}' | '\u{1F300}'..='\u{1FAFF}'
-            | '\u{20000}'..='\u{3FFFF}' => 2,
-            _ => 1,
+            _ => match widths.get(ch) {
+                EastAsianWidth::Wide | EastAsianWidth::Fullwidth => 2,
+                _ => 1,
+            },
         };
     }
     cols
