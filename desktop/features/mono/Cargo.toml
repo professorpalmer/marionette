@@ -6,3 +6,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
+marionette-ui.workspace = true
+rune.workspace = true

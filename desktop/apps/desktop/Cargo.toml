@@ -23,6 +23,7 @@ mn-board = { workspace = true, optional = true }
 # Always linked: the attachment types of the app are in it. The feature draws the composer.
 mn-composer = { workspace = true }
 mn-header = { workspace = true, optional = true }
+mn-mono.workspace = true
 mn-panelbar = { workspace = true, optional = true }
 mn-rail = { workspace = true, optional = true }
 mn-statusbar = { workspace = true, optional = true }

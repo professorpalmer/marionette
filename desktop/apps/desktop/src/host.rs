@@ -63,6 +63,9 @@ pub struct Host {
     pub now_ms: i64,
     pub link: Link,
     pub notice: Option<String>,
+    /// The Mono screen while it shows, and the jobs that ran at the last frame.
+    pub mono: Option<mn_mono::room::Room>,
+    pub mono_live: usize,
     /// Sessions, the active one, `WANTS` responses and feature-local state.
     pub shell: Shell,
     pub talks: RefCell<HashMap<String, Transcript>>,
@@ -298,6 +301,8 @@ impl Host {
             now_ms: wall_ms(),
             link: Link::Connecting,
             notice: None,
+            mono: None,
+            mono_live: 0,
             shell: Shell { facts: marionette_ui::AppFacts { version: crate::bundle::version(), ..Default::default() }, ..Shell::default() },
             talks: RefCell::new(HashMap::new()),
             renamed: HashMap::new(),
@@ -1927,6 +1932,15 @@ impl ComposerHost for Host {
             return true;
         }
         false
+    }
+}
+
+impl mn_mono::MonoHost for Host {
+    fn room(&self) -> Option<&mn_mono::room::Room> {
+        self.mono.as_ref()
+    }
+    fn room_mut(&mut self) -> Option<&mut mn_mono::room::Room> {
+        self.mono.as_mut()
     }
 }
 

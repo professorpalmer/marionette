@@ -410,3 +410,11 @@ Differences from Electron:
 
 The focus check reads `kAXFrontmostAttribute` of the app through Accessibility on each call. Do not use
 `NSWorkspace.frontmostApplication` there: the helper has no run loop, so that value never changes.
+
+## Mono (Cmd/Ctrl+Shift+M)
+
+One agent on a blank screen (`features/mono`). The message box and the talk are in the center. The
+cards of the board are floating panels: a drag on the header moves one, and a drag on an edge or a
+corner stretches it. `room.rs` makes room: the thing in the hand stays, and each other one goes to
+the nearest free place and gets smaller when there is none. A swarm that starts opens its panel.
+The shortcut goes back to the normal window. The places are not saved yet.

@@ -902,6 +902,7 @@ dependencies = [
  "mn-header",
  "mn-history",
  "mn-jobs",
+ "mn-mono",
  "mn-onboarding",
  "mn-palette",
  "mn-panelbar",
@@ -1136,6 +1137,10 @@ dependencies = [
 [[package]]
 name = "mn-mono"
 version = "0.0.1"
+dependencies = [
+ "marionette-ui",
+ "rune",
+]
 
 [[package]]
 name = "mn-onboarding"

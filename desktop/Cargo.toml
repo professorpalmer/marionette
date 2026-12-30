@@ -78,6 +78,7 @@ session-view-next = { path = "crates/session-view-next" }
 mn-board = { path = "features/board" }
 mn-composer = { path = "features/composer" }
 mn-header = { path = "features/header" }
+mn-mono = { path = "features/mono" }
 mn-panelbar = { path = "features/panelbar" }
 mn-rail = { path = "features/rail" }
 mn-statusbar = { path = "features/statusbar" }
