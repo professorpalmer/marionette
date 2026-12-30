@@ -43,7 +43,9 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> El {
         return error_view::<S>(path, doc.error.as_deref().unwrap_or(""));
     }
     let c = colors();
-    let mut pane = col().key("editor-pane").grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(c.bg).clip_x().clip_y().child(header(s, doc, now));
+    let view = views::body(s, doc);
+    let code_shows = view.is_none() && doc.kind.text();
+    let mut pane = col().key("editor-pane").grow(1.0).w_full().h_full().min_w(0.0).min_h(0.0).fill(c.bg).clip_x().clip_y().child(header(s, doc, now, code_shows));
     if let Some(err) = &doc.error {
         pane = pane.child(notice::<S>(path, err));
     }
@@ -53,9 +55,9 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> El {
     for b in inline::banners(s, path) {
         pane = pane.child(b);
     }
-    let body = match views::body(s, doc) {
+    let body = match view {
         Some(b) => b,
-        None if doc.kind.text() => code::view(s, doc),
+        None if code_shows => code::view(s, doc),
         None => binary_name(doc),
     };
     let mut area = el().key("editor-area").grow(1.0).w_full().min_w(0.0).min_h(0.0).clip_x().clip_y().child(body);
@@ -120,14 +122,15 @@ fn link<S: EditorHost>(label: &'static str, f: impl Fn(&mut S) + 'static) -> El 
         .child(el().key("underline").pin(Some(0.0), None, Some(0.0), Some(UNDERLINE_BOTTOM)).h(1.0).fill(c.muted).group_fill(c.txt))
 }
 
-/// The header bar: `flex items-center justify-between px-4 py-1.5 border-b border-edge
-/// bg-panel gap-2`.
-fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
+/// The line over the code: the path, the place of the caret, and the actions of an edited file.
+/// It has the ground of the code, so the two are one surface.
+fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64, code_shows: bool) -> El {
     let c = colors();
     let path = doc.path.clone();
     let p_menu = path.clone();
     let text_doc = doc.kind.text();
-    // The path: `text-ui-11 font-mono text-muted truncate`, a right press opens the path menu.
+    // The folders are quiet, the name of the file is not. A right press opens the path menu.
+    let name_at = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let mut left = row()
         .key("left")
         .items_center()
@@ -137,8 +140,9 @@ fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
         .child(
             text(path.clone())
                 .key("editor-path")
-                .font(mono(11.0, 400.0))
+                .font(ui(12.0, 400.0))
                 .color(c.muted)
+                .color_spans_shared(std::rc::Rc::new([rune::ColorSpan::new(name_at as u32, path.len() as u32, c.txt)]))
                 .single_line()
                 .nowrap()
                 .truncate()
@@ -150,11 +154,6 @@ fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
                     menu::open(s, Which::Path, p, &p_menu);
                 }),
         );
-    if doc.dirty {
-        // `w-2 h-2 rounded-full bg-warn`.
-        let d = rem(0.5);
-        left = left.child(el().key("editor-dirty").size(d, d).radius(d / 2.0).fill(c.warn).shrink_by(0.0).help("Unsaved changes"));
-    }
     if doc.slow(now) {
         left = left.child(icon(&LOADER, 12.0).key("editor-reading").color(c.accent).looping(spin()).shrink_by(0.0));
     }
@@ -202,6 +201,9 @@ fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
     }
 
     let mut right = row().key("right").items_center().gap(rem(0.5)).shrink_by(0.0);
+    if let Some(place) = code_shows.then(|| code::place(s, &path)).flatten() {
+        right = right.child(text(place).key("editor-place").font(ui(11.0, 400.0)).color(c.faint).single_line().nowrap());
+    }
     for b in views::header_buttons(s, doc) {
         right = right.child(b);
     }
@@ -221,11 +223,12 @@ fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
             Save::Error => right = right.child(text("Save failed").key("editor-save-failed").font(ui(11.0, 400.0)).color(c.risk).single_line()),
             Save::Idle => {}
         }
-        let on = doc.dirty && doc.save != Save::Saving;
-        let (p_rev, p_save) = (path.clone(), path.clone());
-        let revert_btn = button::<S>("editor-revert", "Revert", &ROTATE_CCW, rem(0.5), if on { Look::Plain } else { Look::Off }, "Discard unsaved changes", move |s: &mut S| revert(s, &p_rev));
-        let save_btn = button::<S>("editor-save", "Save", &SAVE, rem(0.625), if on { Look::Accent } else { Look::Off }, "Save file (Cmd/Ctrl+S)", move |s: &mut S| save(s, &p_save));
-        right = right.child(row().key("editor-actions").items_center().gap(rem(0.375)).child(revert_btn).child(save_btn));
+        if doc.dirty && doc.save != Save::Saving {
+            let (p_rev, p_save) = (path.clone(), path.clone());
+            let revert_btn = button::<S>("editor-revert", "Revert", &ROTATE_CCW, rem(0.5), Look::Plain, "Discard unsaved changes", move |s: &mut S| revert(s, &p_rev));
+            let save_btn = button::<S>("editor-save", "Save", &SAVE, rem(0.625), Look::Accent, "Save file (Cmd/Ctrl+S)", move |s: &mut S| save(s, &p_save));
+            right = right.child(row().key("editor-actions").items_center().gap(rem(0.375)).child(revert_btn).child(save_btn));
+        }
     } else {
         let p_close = path.clone();
         right = right.child(button::<S>("editor-close", "Close", &X, rem(0.5), Look::Plain, "Close editor", move |s: &mut S| close_tab(s, &p_close)));
@@ -234,14 +237,15 @@ fn header<S: EditorHost>(s: &S, doc: &Doc, now: f64) -> El {
     row()
         .key("editor-header")
         .w_full()
+        // The height does not change when the actions come.
+        .h(rem(2.5))
         .items_center()
         .justify_between()
-        .gap(rem(0.5))
-        .px(rem(1.0))
-        .py(rem(0.375))
-        .pb(rem(0.375) + 1.0)
-        .fill(c.panel)
-        .border_sides([0.0, 0.0, 1.0, 0.0], c.edge)
+        .gap(rem(0.75))
+        .pl(rem(1.0))
+        // The floating tool bar of the window is over the right end.
+        .pr(rem(4.25))
+        .fill(c.bg)
         .shrink_by(0.0)
         .child(left)
         .child(right)

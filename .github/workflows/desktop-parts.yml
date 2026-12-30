@@ -31,6 +31,8 @@ jobs:
         include:
           - os: macos-15
             target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: windows-2025
@@ -66,7 +68,15 @@ jobs:
           if-no-files-found: error
 
   engine-macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, arch: arm64 }
+          - { os: macos-15-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    env:
+      ZIP: browser-engine-macos-${{ matrix.arch }}.zip
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -106,14 +116,14 @@ jobs:
       - name: Pack the app
         run: |
           cd engine
-          ditto -c -k --sequesterRsrc --keepParent "OpenCode Browser Engine.app" ../browser-engine-macos-arm64.zip
+          ditto -c -k --sequesterRsrc --keepParent "OpenCode Browser Engine.app" "../$ZIP"
           cd ..
-          ls -la browser-engine-macos-arm64.zip
-          shasum -a 256 browser-engine-macos-arm64.zip
+          ls -la "$ZIP"
+          shasum -a 256 "$ZIP"
       - uses: actions/upload-artifact@v4
         with:
-          name: browser-engine-macos-arm64
-          path: browser-engine-macos-arm64.zip
+          name: browser-engine-macos-${{ matrix.arch }}
+          path: ${{ env.ZIP }}
           if-no-files-found: error
 
   engine-linux:

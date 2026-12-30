@@ -10,10 +10,11 @@ case "${MARIONETTE_FLAVOR:-rune}" in
   *) echo "MARIONETTE_FLAVOR is rune or ship, not '$MARIONETTE_FLAVOR'" >&2; exit 1 ;;
 esac
 
-# package_file VERSION SYSTEM: the file name of a package (macos-arm64, linux-x64, windows-x64).
+# package_file VERSION SYSTEM: the file name of a package (macos-arm64, macos-x64, linux-x64, windows-x64).
 package_file() {
   case "${MARIONETTE_FLAVOR:-rune}-$2" in
-    # The website and the Electron updater know these names. "arm64" keeps Intel Macs away from it.
+    # The website and the Electron updater know these names. An Intel Mac takes the
+    # zip with no "arm64" in its name.
     ship-macos-*) echo "Marionette-$1-${2#macos-}-mac.zip" ;;
     ship-linux-*) echo "Marionette-$1.AppImage" ;;
     ship-windows-*) echo "Marionette-$1-Setup.exe" ;;

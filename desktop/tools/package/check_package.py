@@ -24,7 +24,9 @@ import hashlib
 import http.server
 import json
 import os
+import platform
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -175,6 +177,15 @@ class Check:
                 time.sleep(1)
         else:
             raise Failed("the backend did not start")
+        # The Python server looks its name up before it listens, which can take seconds on a Mac.
+        for _ in range(60):
+            try:
+                socket.create_connection(("127.0.0.1", STUB_PORT), timeout=5).close()
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise Failed("the stand-in model did not start")
         self.api("/api/local-models", {"type": "save_external", "url": f"http://127.0.0.1:{STUB_PORT}/v1", "model": "stub-1"})
         self.session = json.loads(self.api("/api/sessions/create", {}))["id"]
         self.api(f"/api/pilot?model=local:openai-compatible-127-0-0-1-{STUB_PORT}/stub-1&session_id={self.session}")
@@ -207,7 +218,9 @@ class Check:
 
     def step_cards(self):
         serve(HERE / "site", SITE_PORT)
-        code, png, log = self.snap("cards", 20, 180, storage={
+        # The graphics card of GitHub's Intel Mac ends the engine two times before the app starts it without one.
+        at = 60 if platform.machine() == "x86_64" and sys.platform == "darwin" else 20
+        code, png, log = self.snap("cards", at, 240, storage={
             "pmharness.rightOpen": "1", "pmharness.board.openCards": '["terminal","browser"]',
             "pmharness.board.columns.v1": '[["terminal"],["browser"]]', "parity.openUrl": f"http://127.0.0.1:{SITE_PORT}/"})
         if code or not png.is_file():

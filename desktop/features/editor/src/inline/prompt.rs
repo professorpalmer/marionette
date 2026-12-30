@@ -57,7 +57,8 @@ pub fn is_mod_k(ev: &KeyEvent) -> bool {
 /// The `Mod-k` command: a read-only file takes the key and opens nothing.
 pub fn open<S: EditorHost>(s: &mut S, path: &str, from: usize, to: usize) {
     let Some(doc) = s.editor().doc(path) else { return };
-    if doc.read_only || !doc.kind.text() {
+    // As in the code view: a file that loads again has no edits.
+    if doc.read_only || doc.loading || !doc.kind.text() {
         return;
     }
     let text = s.field(&text_key(path)).map(|f| f.text.as_str()).unwrap_or("");
@@ -344,6 +345,15 @@ mod tests {
         h.shell.posts.insert(second, Ok(json!({ "ok": true, "edit": "SECOND" })));
         sync(&mut h);
         assert_eq!(h.field(&text_key("a.rs")).unwrap().text, "one\nSECOND");
+        assert!(h.editor.inline.prompt.is_none());
+    }
+
+    #[cfg(not(feature = "web"))]
+    #[test]
+    fn a_file_that_loads_again_opens_no_edit() {
+        let mut h = Host::with_file("a.rs", "one");
+        h.editor.docs.get_mut("a.rs").unwrap().loading = true;
+        open(&mut h, "a.rs", 0, 0);
         assert!(h.editor.inline.prompt.is_none());
     }
 

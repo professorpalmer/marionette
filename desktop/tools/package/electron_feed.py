@@ -1,10 +1,10 @@
 """Writes the update files that the Electron app reads: latest-mac.yml, latest.yml, latest-linux.yml.
 
-    electron_feed.py --version X.Y.Z --out DIR [--mac ARM_ZIP] [--intel UNIVERSAL_ZIP]
+    electron_feed.py --version X.Y.Z --out DIR [--mac ARM_ZIP] [--intel INTEL_ZIP]
                      [--windows SETUP] [--linux APPIMAGE]
 
 On an Apple chip the Electron updater takes the zip with "arm64" in its name. An Intel Mac takes the
-other one, so `--intel` is a last Electron build. Without it an Intel Mac shows an error.
+other one.
 """
 from __future__ import annotations
 

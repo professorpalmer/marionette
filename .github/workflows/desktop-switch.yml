@@ -36,7 +36,11 @@ defaults:
 
 jobs:
   mac:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -82,7 +86,7 @@ jobs:
           security delete-keychain "$SIGN_KEYCHAIN" || true
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: switch-mac, path: desktop/out }
+        with: { name: "switch-${{ matrix.os }}", path: desktop/out }
 
   windows:
     runs-on: windows-2025

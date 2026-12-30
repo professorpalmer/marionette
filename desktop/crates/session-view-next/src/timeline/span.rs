@@ -755,8 +755,9 @@ mod tests {
     fn a_turn_that_failed_before_any_work_has_no_time() {
         let worked = |kind: &str| {
             let messages = model::parse_messages(&serde_json::json!({"data": [
-                {"id": "m0", "type": "user", "time": {"created": 1000}, "text": "go"},
-                {"id": "m1", "type": "assistant", "time": {"created": 2000, "completed": 9000}, "content": [
+                // The time of a user message is kept by its id for the whole process.
+                {"id": "failed-m0", "type": "user", "time": {"created": 1000}, "text": "go"},
+                {"id": "failed-m1", "type": "assistant", "time": {"created": 2000, "completed": 9000}, "content": [
                     {"type": "tool", "id": "r1", "name": marionette_wire::RECEIPT_TOOL, "state": {"status": "completed", "input": {"receipt": kind}}},
                 ]},
             ]}));

@@ -10,7 +10,7 @@ names that the Electron updater knows.
 | System | File | How the old app installs it |
 | --- | --- | --- |
 | Mac, Apple chip | `latest-mac.yml`, `Marionette-X.Y.Z-arm64-mac.zip` | Squirrel.Mac replaces the app. It must have the same id and the same Apple team. It then opens the app through `Squirrel.framework/Resources/ShipIt` of the new app (`mac_relaunch.c`). When macOS checks the update for more than 5 s, the old app quits first: the update goes in, and a person opens the app. |
-| Mac, Intel | `latest-mac.yml`, `Marionette-X.Y.Z-universal-mac.zip` | There is no Intel build of this app. The file is a last Electron build. |
+| Mac, Intel | `latest-mac.yml`, `Marionette-X.Y.Z-x64-mac.zip` | The same way. Its updater takes the zip with no `arm64` in its name. |
 | Windows | `latest.yml`, `Marionette-X.Y.Z-Setup.exe` | It starts the installer with `--updated --force-run`. The installer removes the old app, keeps its data, and starts the new one. |
 | Linux | `latest-linux.yml`, `Marionette-X.Y.Z.AppImage` | It replaces the AppImage file and starts it. The new app needs glibc 2.35. On an older system `tools/package/AppRun` gets the last Electron version one time and starts that, with its updater off. |
 
@@ -28,6 +28,6 @@ No user gets this app before a public release has these files.
 ## A public release
 
 `.github/workflows/release.yml` makes the packages of the release pull request: this app with the
-flavor `ship`, and the Electron app for Intel Macs. `tools/switch/assemble.sh` checks them and writes
+flavor `ship`. `tools/switch/assemble.sh` checks them and writes
 the update files, and the one-line installers run against them. The tag publishes the same files
 (`docs/develop/releasing.md`).

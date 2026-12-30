@@ -1,8 +1,6 @@
-//! Hooks of the `inline` feature: the inline edit (Cmd+K, `POST /api/inline-edit`) and the
+//! The inline edit (Cmd+K, `POST /api/inline-edit`) and the
 //! in-file review of pending hunks (`useInFileReview.ts`, `inFileReviewExtension.ts`,
 //! `GET /api/reviews` and the apply routes).
-//!
-//! While the feature is off, each hook does nothing.
 //!
 //! Two differences from React, on purpose:
 //! - React's `CommandPalette` takes Cmd+K on `window` in the capture phase and stops it, so in
@@ -14,24 +12,18 @@
 //!   markers ([`review`]).
 
 use rune::{El, KeyEvent, Tx};
-use rune_kit::CodeEditor;
 
 use crate::EditorHost;
 
-#[cfg(feature = "inline")]
 mod prompt;
-#[cfg(feature = "inline")]
 mod review;
 
 /// The state of the inline edit and the review, kept in [`crate::Editor::inline`].
 #[derive(Clone, Debug, Default)]
 pub struct State {
-    #[cfg(feature = "inline")]
     prompt: Option<prompt::Prompt>,
     /// The count of the inline edit requests.
-    #[cfg(feature = "inline")]
     asked: u64,
-    #[cfg(feature = "inline")]
     review: review::Review,
 }
 
@@ -39,37 +31,20 @@ pub struct State {
 /// opens the inline edit popover on the selection, or on the caret line when the selection is
 /// empty, unless the file is read-only. True when the key is taken.
 pub fn on_key<S: EditorHost>(s: &mut S, path: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    #[cfg(feature = "inline")]
-    {
-        if prompt::is_mod_k(ev) {
-            let (from, to) = s.field(&crate::text_key(path)).map(|f| f.range()).unwrap_or((0, 0));
-            prompt::open(s, path, from, to);
-            tx.instant();
-            return true;
-        }
+    if !prompt::is_mod_k(ev) {
+        return false;
     }
-    #[cfg(not(feature = "inline"))]
-    let _ = (s, path, ev, tx);
-    false
-}
-
-/// Changes the code editor of `path` before it builds. The pending hunks draw in the segmented
-/// view of [`overlay`], so the core editor stays as it is.
-pub fn decorate<S: EditorHost>(_s: &S, _path: &str, editor: CodeEditor) -> CodeEditor {
-    editor
+    let (from, to) = s.field(&crate::text_key(path)).map(|f| f.range()).unwrap_or((0, 0));
+    prompt::open(s, path, from, to);
+    tx.instant();
+    true
 }
 
 /// Banners under the notice and the conflict banner, above the body: the review apply error
 /// (`infile-review-apply-error`, with Dismiss) and the pending hunk count
 /// (`infile-review-banner`, only in the code view).
 pub fn banners<S: EditorHost>(s: &S, path: &str) -> Vec<El> {
-    #[cfg(feature = "inline")]
-    return review::banners(s, path);
-    #[cfg(not(feature = "inline"))]
-    {
-        let _ = (s, path);
-        Vec::new()
-    }
+    review::banners(s, path)
 }
 
 /// An overlay in the editor area: the segmented code view of a file with pending hunks, and
@@ -77,69 +52,42 @@ pub fn banners<S: EditorHost>(s: &S, path: &str) -> Vec<El> {
 /// below the top and 16 px in from the right, with Esc, the instruction field, Thinking... and
 /// the error).
 pub fn overlay<S: EditorHost>(s: &S, path: &str) -> Option<El> {
-    #[cfg(feature = "inline")]
-    {
-        let pop = prompt::view(s, path);
-        return match review::view(s, path) {
-            Some(v) => Some(match pop {
-                Some(p) => v.child(p),
-                None => v,
-            }),
-            None => pop,
-        };
-    }
-    #[cfg(not(feature = "inline"))]
-    {
-        let _ = (s, path);
-        None
+    let pop = prompt::view(s, path);
+    match review::view(s, path) {
+        Some(v) => Some(v.children(pop)),
+        None => pop,
     }
 }
 
 /// A jump to line `line` (1-based) of `path`: the segmented view covers the core one, so it
 /// scrolls too.
 pub fn scroll_to_line<S: EditorHost>(s: &S, tx: &mut Tx, path: &str, line: usize) {
-    #[cfg(feature = "inline")]
     review::scroll_to_line(s, tx, path, line);
-    #[cfg(not(feature = "inline"))]
-    let _ = (s, tx, path, line);
 }
 
 /// The active tab changed. The inline edit popover closes, and a reply in flight is dropped.
 /// React keeps the popover open over the next file, because the pane is not keyed by path (a
 /// React bug, not copied).
 pub fn switched<S: EditorHost>(s: &mut S) {
-    #[cfg(feature = "inline")]
     prompt::dismiss(s);
-    #[cfg(not(feature = "inline"))]
-    let _ = s;
 }
 
 /// The tab of `path` closed: drop its popover, its segment focus and its apply state.
 pub fn forget<S: EditorHost>(s: &mut S, path: &str) {
-    #[cfg(feature = "inline")]
-    {
-        if s.editor().inline.prompt.as_ref().is_some_and(|p| p.path == path) {
-            prompt::dismiss(s);
-        }
-        review::forget(s, path);
+    if s.editor().inline.prompt.as_ref().is_some_and(|p| p.path == path) {
+        prompt::dismiss(s);
     }
-    #[cfg(not(feature = "inline"))]
-    let _ = (s, path);
+    review::forget(s, path);
 }
 
 /// Runs in each poll after the core sync (the reviews of the open file, the inline edit reply).
 pub fn sync<S: EditorHost>(s: &mut S, now: f64, tx: &mut Tx) {
-    #[cfg(feature = "inline")]
-    {
-        prompt::sync(s);
-        review::sync(s, now, tx);
-    }
-    #[cfg(not(feature = "inline"))]
-    let _ = (s, now, tx);
+    prompt::sync(s);
+    review::sync(s, now, tx);
 }
 
 /// A host of the editor without a window, for the tests of the parts.
-#[cfg(all(test, feature = "inline", not(feature = "web")))]
+#[cfg(all(test, not(feature = "web")))]
 mod testing {
     use std::collections::HashMap;
 

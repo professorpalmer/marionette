@@ -66,7 +66,7 @@ esac
 # --- the desktop app ----------------------------------------------------------
 # Puts the newest desktop app on this computer and sets APP to its path. The app installs its own
 # backend and updates itself. A wrong checksum or signature stops all. The other failures:
-#   1  no app for this computer (an Intel Mac, Linux on ARM, an old Linux) or no release: install from source
+#   1  no app for this computer (an old macOS, Linux on ARM, an old Linux) or no release: install from source
 #   2  the download or the install failed
 #   3  the old app is open
 RELEASES="${MARIONETTE_RELEASES:-https://github.com/professorpalmer/marionette/releases/latest/download}"
@@ -74,8 +74,9 @@ install_app() {
   local system dir="${MARIONETTE_APPS_DIR:-}" glibc feed file sha work
   [ "${MARIONETTE_FROM_SOURCE:-}" != 1 ] || return 1
   if [ "$(uname -s)" = Darwin ]; then
-    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
-    system=macos-arm64
+    [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
+    # A shell under Rosetta says x86_64, and this value is still 1.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then system=macos-arm64; else system=macos-x64; fi
     if [ -z "$dir" ]; then
       dir=/Applications
       [ -w "$dir" ] || dir="$HOME/Applications"

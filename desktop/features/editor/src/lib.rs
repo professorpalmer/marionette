@@ -9,9 +9,8 @@
 //! The model ([`Editor`]) lives in the host ([`EditorHost`]). The text of each open file is the
 //! host field [`text_key`], so the code view edits it in place.
 //!
-//! Hooks: `views.rs` (feature `views`), `inline.rs` (feature `inline`) and `web.rs` (feature
-//! `web`) are the points where later builders add the previews, the inline edit and the HTML and
-//! PDF previews. They do nothing while off.
+//! Its parts: `views.rs` (the previews), `inline.rs` (the inline edit and the change review) and
+//! `web.rs` (feature `web`: the HTML and PDF previews).
 //!
 //! One difference from React, on purpose: unsaved edits survive a switch to another tab. React
 //! mounts one pane for the active tab and reads the file again on each change of `path`. A user
@@ -36,8 +35,6 @@ mod strip;
 pub mod views;
 #[cfg(feature = "web")]
 pub mod web;
-
-pub use code::okaidia;
 
 /// `api.config()`: `repo` is the workspace root (Copy Path, Reveal).
 pub const CONFIG: &str = "/api/config";
@@ -277,9 +274,9 @@ fn tracking() -> f32 {
 fn ui(size: f32, weight: f32) -> TextStyle {
     tokens::ui(size, weight).lh(size * 1.5).tracking(tracking())
 }
-/// `font-mono text-ui-<n>`. The face is the one Chromium picks from `MONO_STACK` (Menlo).
+/// `font-mono text-ui-<n>`.
 fn mono(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).family(code::CODE_FAMILY).lh(size * 1.5).tracking(tracking())
+    TextStyle::new(size, weight).family(tokens::MONO).lh(size * 1.5).tracking(tracking())
 }
 /// `rounded`: 0.25 rem.
 fn radius() -> f32 {

@@ -563,23 +563,6 @@ def verify_mac_release_dir(directory):
     return inspect_mac_release_zip(zip_path)
 
 
-def cmd_require_mac_signature(args):
-    # type: (argparse.Namespace) -> int
-    verdict = verify_mac_release_dir(args.dir)
-    if not verdict.get("ok"):
-        sys.stderr.write(
-            "{}\n".format(verdict.get("error") or "mac zip failed Developer ID check")
-        )
-        return 1
-    sys.stdout.write(
-        "mac zip Developer ID ok identifier={} team={}\n".format(
-            verdict.get("identifier") or "",
-            verdict.get("team") or "",
-        )
-    )
-    return 0
-
-
 def build_parser():
     # type: () -> argparse.ArgumentParser
     parser = argparse.ArgumentParser(description=__doc__)
@@ -616,12 +599,6 @@ def build_parser():
     adopt.add_argument("--limit", type=int, default=20)
     adopt.set_defaults(func=cmd_adopt_installers)
 
-    mac_sig = sub.add_parser(
-        "require-mac-signature",
-        help="fail unless webapp/release contains a Developer ID-signed mac zip",
-    )
-    mac_sig.add_argument("--dir", required=True)
-    mac_sig.set_defaults(func=cmd_require_mac_signature)
     return parser
 
 

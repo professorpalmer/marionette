@@ -15,14 +15,13 @@ use std::collections::HashMap;
 
 use marionette_ui::Action;
 use marionette_ui::tokens::{colors, hex, rem};
-use rune::{Color, El, Key, KeyEvent, ScrollPos, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::syntax::Highlight;
-use rune_kit::{CodeEditor, Kit};
 use serde_json::{Value, json};
 
 use super::prompt;
-use crate::code::{Bar, CODE_FAMILY, LINE, background, centered, gutter_numbers, language, line_count, longest_line, okaidia};
-use crate::{Doc, EditorHost, Kind, edited, error_text, fade, file_name, is_save, mono, radius, same_file, save, text_key, tracking, ui, views};
+use crate::code::{self, Bar, KIT_PAD_X, KIT_PAD_Y, LINE, LINE_PAD_R, LINE_PAD_X, PAD_TOP, background, centered, char_w, gutter_numbers, gutter_width, line_count, line_highlight, longest_line};
+use crate::{Doc, EditorHost, Kind, edited, error_text, fade, file_name, is_save, mono, radius, same_file, save, text_key, ui, views};
 
 /// `api.getReviews`.
 pub const REVIEWS: &str = "/api/reviews";
@@ -33,46 +32,11 @@ pub const APPLY: &str = "/api/reviews/apply";
 const POLL_S: f64 = 4.0;
 const IDLE_POLL_S: f64 = 15.0;
 
-// The metrics of the code view (`code.rs`), which keeps them private.
-/// `fontSize: 13px`.
-const FONT: f32 = 13.0;
-/// `.cm-content { padding: 4px 0 }`.
-const PAD_TOP: f32 = 4.0;
-/// rune-kit pads the code pane by 8 px (top) and 10 px (left); CodeMirror by 4 and 6.
-const KIT_PAD_Y: f32 = 8.0;
-const KIT_PAD_X: f32 = 10.0;
-/// `.cm-line { padding: 0 2px 0 6px }`.
-const LINE_PAD_X: f32 = 6.0;
-const LINE_PAD_R: f32 = 2.0;
-/// `.cm-lineNumbers .cm-gutterElement { padding: 0 3px 0 5px; min-width: 20px }`.
-const NUM_PAD_L: f32 = 5.0;
-const NUM_PAD_R: f32 = 3.0;
-const NUM_MIN_W: f32 = 20.0;
-
 // The hunk marker (`.cm-infile-hunk-actions`).
 /// The border box: 1 + 4 + 20 (a button: 1 + 2 + 14 + 2 + 1) + 4 + 1.
 const MARK_H: f32 = 30.0;
-/// `margin: 2px 0`. CodeMirror measures a block widget without its margins, so the gutter
-/// moves up by the two margins at each marker above a line (the line numbers drift up by 4 px
-/// at each marker, as in the React app).
+/// The room above and below a marker.
 const MARK_MARGIN: f32 = 2.0;
-
-fn foreground() -> Color {
-    hex("#ffffff")
-}
-fn gutter_foreground() -> Color {
-    hex("#ffffff70")
-}
-fn line_highlight() -> Color {
-    hex("#0000003b")
-}
-fn selection() -> Color {
-    hex("#49483e")
-}
-/// The advance of Menlo plus the body letter spacing.
-fn char_w() -> f32 {
-    FONT * 1233.0 / 2048.0 + tracking()
-}
 
 /// The review state of the open file (`useInFileReview`).
 #[derive(Clone, Debug, Default)]
@@ -641,12 +605,6 @@ thread_local! {
     static BAR: (Bar, Bar) = (Bar::new(true), Bar::new(false));
     /// The last scroll offset of the segmented view.
     static OFFSET: RefCell<[f32; 2]> = const { RefCell::new([0.0, 0.0]) };
-    static KIT: Kit = {
-        let mut k = Kit::neutral(true);
-        k.c.text_base = foreground();
-        k.c.text_faint = gutter_foreground();
-        k
-    };
 }
 
 /// The highlight of `full` (the main text) cut to the segment at `off` of `len` bytes, so a
@@ -668,12 +626,6 @@ fn seg_highlight(lang: Option<&str>, full: &str, off: usize, len: usize) -> Vec<
         .filter(|(r, _)| r.end > off && r.start < end)
         .map(|(r, p)| (r.start.max(off) - off..r.end.min(end) - off, p.clone()))
         .collect()
-}
-
-/// The width of the line-number gutter: the digits of the last line number.
-fn gutter_width(lines: usize) -> f32 {
-    let digits = lines.max(1).to_string().len().max(1);
-    (NUM_PAD_L + NUM_PAD_R + digits as f32 * char_w()).max(NUM_MIN_W)
 }
 
 /// The number of markers above line `l` (a marker goes before its anchor line).
@@ -705,13 +657,11 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     let segs = segments(&main.text, &hunks);
     let lines = line_count(&main.text);
     let active = main.text[..main.focus.min(main.text.len())].bytes().filter(|b| *b == b'\n').count() + 1;
-    let style = TextStyle::new(FONT, 400.0).family(CODE_FAMILY).lh(LINE).tracking(tracking());
     let gutter_w = gutter_width(lines);
     let text_y = |l: usize| text_y(&hunks, lines, l);
-    let gutter_y = |l: usize| PAD_TOP + (l - 1) as f32 * LINE + marks_before(&hunks, lines, l) * MARK_H;
     let content_h = text_y(lines) + LINE + PAD_TOP;
 
-    // The gutter: the numbers drift up at each marker, as CodeMirror's do.
+    // The gutter: each number is beside its line.
     let mut gutter = el()
         .key("inline-gutter")
         .w(gutter_w)
@@ -719,55 +669,36 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
         .h(content_h)
         .fill(background())
         .a11y_hidden()
-        .child(el().key("active").pin(Some(0.0), Some(gutter_y(active)), Some(0.0), None).h(LINE).fill(line_highlight()));
+        .child(el().key("active").pin(Some(0.0), Some(text_y(active)), Some(0.0), None).h(LINE).fill(line_highlight()));
     for (i, &(first, ..)) in segs.iter().enumerate() {
         let next = segs.get(i + 1).map_or(lines + 1, |s| s.0);
-        gutter = gutter.child(gutter_numbers::<S>(format!("numbers{i}"), first..next, gutter_w).pin(Some(0.0), Some(gutter_y(first)), Some(0.0), None));
+        gutter = gutter.child(gutter_numbers::<S>(format!("numbers{i}"), first..next, active, gutter_w).pin(Some(0.0), Some(text_y(first)), Some(0.0), None));
     }
 
     // The content: line fills, the segment editors, then the markers on top.
     let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&main.text) * char_w();
     let mut content = el().key("inline-content").w(text_w).min_w(text_w).grow(1.0).h(content_h);
-    let mut marked: Vec<(usize, bool)> = Vec::new();
-    for h in &hunks {
-        for &(l, del) in &h.lines {
-            if (1..=lines).contains(&l) && !marked.iter().any(|m| m.0 == l) {
-                marked.push((l, del));
-            }
-        }
-    }
-    for &(l, del) in &marked {
-        if l == active {
-            continue;
-        }
-        // `.cm-infile-hunk-del` / `.cm-infile-hunk-ctx`.
-        let fill = if del { hex("#f85149").alpha(0.12) } else { hex("#3fb950").alpha(0.06) };
-        content = content.child(el().key(format!("fill{l}")).pin(Some(0.0), Some(text_y(l)), Some(0.0), None).h(LINE).fill(fill));
+    let mut removed: Vec<usize> = hunks.iter().flat_map(|h| &h.lines).filter(|(l, del)| *del && (1..=lines).contains(l)).map(|(l, _)| *l).collect();
+    removed.sort_unstable();
+    removed.dedup();
+    for l in removed {
+        content = content.child(el().key(format!("fill{l}")).pin(Some(0.0), Some(text_y(l)), Some(0.0), None).h(LINE).fill(hex("#f85149").alpha(0.12)));
     }
     content = content.child(el().key("active").pin(Some(0.0), Some(text_y(active)), Some(0.0), None).h(LINE).fill(line_highlight()));
-    let lang = language(path).map(str::to_owned);
     let read_only = doc.read_only || doc.loading;
+    let indents = std::rc::Rc::new(code::indents(&main.text));
     for (i, &(first, a, b)) in segs.iter().enumerate() {
+        let next = segs.get(i + 1).map_or(lines + 1, |s| s.0);
+        content = content.child(code::guides::<S>(format!("guides{i}"), &indents, first..next).pin(Some(LINE_PAD_X), Some(text_y(first)), Some(0.0), None));
         let key = seg_key(path, i);
         let fallback = TextEdit::new(&main.text[a..b]);
         let edit = s.field(&key).filter(|f| f.text == main.text[a..b]).unwrap_or(&fallback);
         let full = main.text.clone();
         let len = b - a;
         let (p1, p2, p3, p4, p5, k1) = (path.to_owned(), path.to_owned(), path.to_owned(), path.to_owned(), path.to_owned(), key.clone());
-        let editor = CodeEditor::new(edit)
-            .label(path.to_owned())
-            .plain()
-            .style(style)
-            .line_numbers(false)
-            .highlight_active_line(false)
-            .highlight_matching_brackets(edit.focused)
-            .syntax_theme(okaidia())
+        let editor = code::field(edit, path)
             .highlight_with(move |lang, _code| seg_highlight(lang, &full, a, len))
-            .language_opt(lang.clone())
             .read_only(read_only)
-            .caret_color(foreground())
-            .selection_color(selection())
-            .rows(1)
             .on_edit(move |s: &mut S| {
                 ensure(s, &p1);
                 s.field_mut(&k1)
@@ -780,7 +711,7 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
                 }
             })
             .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| seg_key_press(s, &p5, i, ev, tx));
-        let built = KIT.with(|k| editor.build(k));
+        let built = code::build(editor);
         content = content.child(el().key(format!("seg{i}")).pin(Some(LINE_PAD_X - KIT_PAD_X), Some(text_y(first) - KIT_PAD_Y), Some(0.0), None).child(built));
     }
     let applying = s.editor().inline.review.applying.as_ref().map(|a| a.1.as_str());
@@ -796,8 +727,8 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     Some(scroller::<S>(&scroll_key(path), body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
 }
 
-/// A hunk marker: `flex items-center gap-[6px] px-2 py-1 border rounded text-[11px] font-mono`,
-/// a green fill and border, the header, Accept and Reject.
+/// A hunk marker: Accept, Reject and the header. The buttons are at the left, where neither the
+/// floating tool bar nor a sideways scroll hides them.
 fn marker<S: EditorHost>(path: &str, h: &Hunk, applying: Option<&str>) -> El {
     let label = Some(h.header.trim()).filter(|t| !t.is_empty()).unwrap_or("pending hunk").to_owned();
     let busy = applying == Some(h.key.as_str());
@@ -812,9 +743,9 @@ fn marker<S: EditorHost>(path: &str, h: &Hunk, applying: Option<&str>) -> El {
         .radius(4.0)
         .fill(hex("#3fb950").alpha(0.08))
         .border(1.0, hex("#3fb950").alpha(0.25))
-        .child(text(label).key("label").font(mono(11.0, 400.0).lh(11.0 * 1.4)).color(hex("#8b949e")).single_line().nowrap().truncate().grow(1.0).shrink().min_w(0.0))
         .child(hunk_button::<S>("infile-hunk-accept", if busy { "Applying…" } else { "Accept" }, "Accept hunk", hex("#3fb950"), hex("#3fb950").alpha(0.45), off, move |s: &mut S| decide(s, &pa, &ha, "accept")))
         .child(hunk_button::<S>("infile-hunk-reject", "Reject", "Reject hunk", hex("#f85149"), hex("#f85149").alpha(0.45), off, move |s: &mut S| decide(s, &pr, &hr, "reject")))
+        .child(text(label).key("label").font(mono(11.0, 400.0).lh(11.0 * 1.4)).color(colors().muted).single_line().nowrap().truncate().grow(1.0).shrink().min_w(0.0))
 }
 
 /// `.cm-infile-hunk-btn`: `border-radius: 3px; padding: 2px 8px; font-size: 10px;

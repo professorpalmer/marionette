@@ -2,6 +2,9 @@
 //! It registers a theme with OpenCode's token names and makes it the active theme, so every
 //! `pal(dark)` call returns Marionette colors.
 
+use std::sync::OnceLock;
+
+use rune::Color;
 use serde_json::{Map, Value};
 
 /// OpenCode token name to Marionette hex. Keys are from opencode-rune `apps/desktop/assets/theme.json`.
@@ -37,6 +40,23 @@ const DARK: &[(&str, &str)] = &[
 
 fn map(pairs: &[(&str, &str)]) -> Map<String, Value> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), Value::String((*v).to_owned()))).collect()
+}
+
+/// The colors of code. The chat and the editor use the same ones.
+pub struct Code {
+    pub syntax: rune_kit::syntax::SyntaxTheme,
+    /// Code that no rule colors.
+    pub plain: Color,
+    pub selection: Color,
+}
+
+pub fn code() -> &'static Code {
+    static CODE: OnceLock<Code> = OnceLock::new();
+    CODE.get_or_init(|| {
+        let p = opencode_ui::palette::pal(true);
+        let base = rune_kit::syntax::SyntaxTheme::from_kit(&opencode_ui::palette::kit(&p));
+        Code { syntax: p.syntax.syntax(base, p.diff_add, p.diff_del), plain: p.text, selection: p.timeline_selection }
+    })
 }
 
 /// Registers the Marionette theme and makes it active. Call once at startup, before the first frame.

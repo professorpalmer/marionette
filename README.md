@@ -9,7 +9,7 @@ It makes $0 off your tokens, so its whole job is spending fewer of them, and it 
 
 [Watch the demo on the site](https://professorpalmer.github.io/marionette/).
 
-Current release: **v0.9.782**. Still pre-1.0 on purpose.
+Current release: **v0.9.783**. Still pre-1.0 on purpose.
 Puppetmaster is the bundled kernel, not a second thing to set up: `puppetmaster-ai==1.61.0` gets pinned into the venv for you.
 
 ## Quick start
@@ -33,7 +33,7 @@ Then open Marionette:
 3. Ask it something real. Pilot and workers both run on that one key.
 
 Updates are the `update` button in the app.
-Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too. Intel Macs use the `universal` DMG.
+Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professorpalmer/marionette/releases/latest) too. Intel Macs use the `x64` DMG.
 
 ## Index
 
