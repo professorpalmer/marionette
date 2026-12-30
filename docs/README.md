@@ -54,5 +54,6 @@ Short tour and install: the [project README](../README.md).
 |---|---|
 | Product backend | [`harness/`](../harness/README.md) |
 | Research rig | [`pmharness/`](../pmharness/README.md) |
-| Desktop app and renderer | [`webapp/`](../webapp/README.md) |
+| Desktop app | [`desktop/`](../desktop/README.md) |
+| Old Electron app | [`webapp/`](../webapp/README.md) |
 | Topic folders | [start](start/README.md), [features](features/README.md), [design](design/README.md), [evidence](evidence/README.md), [develop](develop/README.md) |

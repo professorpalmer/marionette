@@ -62,7 +62,7 @@ Installers (DMG, `.exe`, AppImage) are on [Releases](https://github.com/professo
 | [Why Marionette](docs/design/why.md) | No best model. A kernel, not a model vendor |
 | [Architecture](docs/design/architecture.md) | The pilot loop, the seam, durable state, package map |
 | [Distiller](docs/design/distiller.md) | Finished sessions into skills, rules, and wiki pages |
-| [`harness/`](harness/README.md) / [`pmharness/`](pmharness/README.md) / [`webapp/`](webapp/README.md) | Directory guides: product backend, research rig, desktop app |
+| [`harness/`](harness/README.md) / [`pmharness/`](pmharness/README.md) / [`desktop/`](desktop/README.md) | Directory guides: product backend, research rig, desktop app |
 
 ### Evidence
 

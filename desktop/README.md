@@ -4,7 +4,7 @@ The native desktop app of Marionette, written in Rust and drawn on the GPU with
 [Rune](https://github.com/anomalyco/rune). The Python backend in `harness/` does the work, and the app
 starts it.
 
-It is not released yet. The current Marionette download is the Electron app in [`webapp/`](../webapp/README.md).
+It is the Marionette download since v0.9.781. The old Electron app is in [`webapp/`](../webapp/README.md).
 
 ```sh
 cargo run -p marionette-desktop
