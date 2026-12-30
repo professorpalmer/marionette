@@ -200,10 +200,19 @@ jobs:
           if (-not (Test-Path "$dir\marionette.exe")) { throw 'no app' }
           Stop-Process $server
 
-  # The installers come from the pull request, or this run made them and the one-line install works.
+  # The last Electron app updates itself with these installers.
+  switch:
+    needs: bundle
+    if: ${{ !cancelled() && needs.bundle.result == 'success' }}
+    uses: ./.github/workflows/desktop-switch.yml
+    with:
+      run: ${{ github.run_id }}
+    secrets: inherit
+
+  # The installers come from the pull request, or this run made them and both ways to get them work.
   publish:
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && ((needs.reuse.result == 'success' && needs.reuse.outputs.adopted == 'true') || needs.one-line-install.result == 'success') }}
-    needs: [tests-already-green, reuse, one-line-install]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.tests-already-green.result == 'success' && ((needs.reuse.result == 'success' && needs.reuse.outputs.adopted == 'true') || (needs.one-line-install.result == 'success' && needs.switch.result == 'success')) }}
+    needs: [tests-already-green, reuse, one-line-install, switch]
     runs-on: ubuntu-latest
     steps:
       # Checkout so `gh release create --generate-notes` can read git history.

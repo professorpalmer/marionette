@@ -1,25 +1,24 @@
 # The switch from the Electron app to this app through the update button of the Electron app, on a
 # fresh machine of each system (desktop/docs/switch.md, desktop/tools/switch/check.mjs).
 #
-# It compiles nothing: it takes the program from runs of desktop-package, and packs
-# it in the flavor "ship". It runs only when a person starts it. It never makes a release or a tag.
+# It installs the last public Electron app and updates it with the installers of a `release` run: the
+# run that calls this, or the last green one. It builds nothing and never makes a release or a tag.
 name: desktop-switch
 
 on:
+  workflow_call:
+    inputs:
+      run: { type: string, default: "" }
   workflow_dispatch:
     inputs:
-      mac_run:
-        description: Run id of desktop-package with a macOS app (empty skips macOS)
+      run:
+        description: Run id of release with the installers (empty takes the last green one)
         default: ""
-      windows_run:
-        description: Run id of desktop-package with a Windows program (empty skips Windows)
-        default: ""
-      linux_run:
-        description: Run id of desktop-package with a Linux program (empty skips Linux)
-        default: ""
-      old:
-        description: The Marionette version that updates itself
-        default: 0.9.754
+  push:
+    branches: [dev]
+    paths:
+      - .github/workflows/desktop-switch.yml
+      - desktop/tools/switch/**
 
 permissions:
   contents: read
@@ -27,9 +26,7 @@ permissions:
 
 env:
   GH_TOKEN: ${{ github.token }}
-  OLD: ${{ inputs.old }}
-  NEW: 0.9.999
-  MARIONETTE_FLAVOR: ship
+  RUN: ${{ inputs.run }}
   PUBLIC: https://github.com/professorpalmer/marionette/releases/download
 
 defaults:
@@ -39,7 +36,6 @@ defaults:
 
 jobs:
   mac:
-    if: inputs.mac_run != ''
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -52,16 +48,15 @@ jobs:
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: bash tools/package/ci_keychain.sh
-      - name: Pack this app as Marionette
+      - name: The installers
         run: |
           set -euo pipefail
-          gh run download "${{ inputs.mac_run }}" -R "$GITHUB_REPOSITORY" -p 'marionette-*-macos-arm64' -D "$RUNNER_TEMP/in"
-          ditto -x -k "$(find "$RUNNER_TEMP/in" -name '*.zip')" "$RUNNER_TEMP/app"
-          from="$RUNNER_TEMP/app/Marionette Rune.app/Contents"
-          bash tools/package/mac.sh --version "$NEW" --identity "$SIGN_IDENTITY" \
-            --bin "$from/MacOS/marionette" --engine "$from/Frameworks/OpenCode Browser Engine.app"
-          python3 tools/package/electron_feed.py --version "$NEW" --out dist --mac "dist/Marionette-$NEW-arm64-mac.zip"
-          rm -rf dist/Marionette.app
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-mac -D feed
+          new=$(sed -n 's/^version: *//p' feed/latest-mac.yml | tr -d "\r'\"")
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
       - name: The old app, with its feed on this machine
         run: |
           set -euo pipefail
@@ -78,7 +73,7 @@ jobs:
           codesign -d -r- "$app"
       - name: Update
         run: |
-          node tools/switch/check.mjs --exe /Applications/Marionette.app/Contents/MacOS/Marionette --feed dist \
+          node tools/switch/check.mjs --exe /Applications/Marionette.app/Contents/MacOS/Marionette --feed feed \
             --want "$NEW" --installed /Applications/Marionette.app/Contents/Info.plist --out out
           codesign --verify --deep --strict -vv /Applications/Marionette.app
       - if: always()
@@ -90,23 +85,21 @@ jobs:
         with: { name: switch-mac, path: desktop/out }
 
   windows:
-    if: inputs.windows_run != ''
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - name: NSIS
-        run: choco install nsis -y --no-progress > /dev/null
-      - name: Pack this app as Marionette
+      - name: The installers
         run: |
           set -euo pipefail
-          gh run download "${{ inputs.windows_run }}" -R "$GITHUB_REPOSITORY" -n bin-windows -D bin
-          bash tools/package/ci_parts.sh windows
-          . "$GITHUB_ENV"
-          FAST=1 bash tools/package/windows.sh --version "$NEW" --engine "$ENGINE" --bin "$(find bin -name marionette.exe | head -1)"
-          python tools/package/electron_feed.py --version "$NEW" --out dist --windows "dist/Marionette-$NEW-Setup.exe"
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-win -D feed
+          new=$(sed -n 's/^version: *//p' feed/latest.yml | tr -d "\r'\"")
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
       - name: The old app, with its feed on this machine
         shell: pwsh
         run: |
@@ -124,7 +117,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          node tools/switch/check.mjs --exe "$env:OLD_DIR\Marionette.exe" --feed dist --want $env:NEW --installed "$env:OLD_DIR\version.txt" --out out
+          node tools/switch/check.mjs --exe "$env:OLD_DIR\Marionette.exe" --feed feed --want $env:NEW --installed "$env:OLD_DIR\version.txt" --out out
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-ChildItem $env:OLD_DIR | Format-Table Name, Length
           foreach ($left in 'resources', 'Uninstall Marionette.exe', 'locales') { if (Test-Path "$env:OLD_DIR\$left") { throw "a file of the old app is left: $left" } }
@@ -142,7 +135,6 @@ jobs:
         with: { name: switch-windows, path: desktop/out }
 
   linux:
-    if: inputs.linux_run != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -153,16 +145,16 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libvulkan1 fuse3 libfuse2t64 fonts-liberation \
-            xvfb x11-utils imagemagick openbox squashfs-tools patchelf libxkbcommon-x11-0 libxcb-xkb1 libgtk-3-0t64 libnss3 libasound2t64
-      - name: Pack this app as Marionette
+            xvfb x11-utils imagemagick openbox libxkbcommon-x11-0 libxcb-xkb1 libgtk-3-0t64 libnss3 libasound2t64
+      - name: The installers
         run: |
           set -euo pipefail
-          gh run download "${{ inputs.linux_run }}" -R "$GITHUB_REPOSITORY" -n bin-linux -D bin
-          bash tools/package/ci_parts.sh linux
-          . "$GITHUB_ENV"
-          exe=$(find bin -name marionette -type f | head -1); chmod +x "$exe"
-          ZSTD_LEVEL=3 bash tools/package/linux.sh --version "$NEW" --engine "$ENGINE" --bin "$exe"
-          python3 tools/package/electron_feed.py --version "$NEW" --out dist --linux "dist/Marionette-$NEW.AppImage"
+          [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-linux -D feed
+          new=$(sed -n 's/^version: *//p' feed/latest-linux.yml | tr -d "\r'\"")
+          old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
+          echo "$old to $new, run $RUN"; ls -l feed
+          printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
       - name: The old app, with its feed on this machine
         run: |
           set -euo pipefail
@@ -178,7 +170,7 @@ jobs:
           for _ in $(seq 1 30); do xdpyinfo > /dev/null 2>&1 && break; sleep 0.5; done
           openbox > /dev/null 2>&1 &
           export APPIMAGE="$HOME/Applications/Marionette-$OLD.AppImage" APPDIR="$RUNNER_TEMP/old/squashfs-root"
-          node tools/switch/check.mjs --exe "$APPDIR/AppRun" --feed dist --want "$NEW" --installed "$APPIMAGE" --out out
+          node tools/switch/check.mjs --exe "$APPDIR/AppRun" --feed feed --want "$NEW" --installed "$APPIMAGE" --out out
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: switch-linux, path: desktop/out }
