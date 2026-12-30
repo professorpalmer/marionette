@@ -1810,6 +1810,9 @@ fn on_panic(s: &mut Host, report: &rune::PanicReport, _tx: &mut Tx) {
 /// Adds `details` to `logs/panic.log`.
 fn log_panic(details: &str) {
     use std::io::Write;
+    if cfg!(test) {
+        return; // The tests break panels on purpose, and this is the log of the person.
+    }
     let dir = state_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.log")) {

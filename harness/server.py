@@ -2478,7 +2478,7 @@ def _perform_pilot_swap(model: str) -> None:
     with _pilot_swap_lock:
         if (_runners.active_view_id or _sessions.active) != expected_id:
             raise RuntimeError("active session changed while waiting for pilot")
-        old_pilot = _ensure_active_pilot_ready()
+        old_pilot = _ensure_active_pilot_ready(timeout=0)
         active_id = _runners.active_view_id or _sessions.active
         prev_driver = _cfg.driver
         try:

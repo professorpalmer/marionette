@@ -511,6 +511,13 @@ def get_session_state(qs: dict, svc: SessionControlServices) -> tuple[int, JsonP
     }
 
 
+def _still_owner(svc: SessionControlServices, session_id: str, pilot: Any) -> bool:
+    """Under the pilot swap lock: the pilot that `_goal_pilot` gave before still owns the chat.
+    It never waits, because a chat that loads needs the lock to finish."""
+    return (svc.get_runners().get(session_id) is pilot
+            and not getattr(pilot, "_replacement_pending", False) and not getattr(pilot, "_replacement_retired", False))
+
+
 def _goal_pilot(svc: SessionControlServices, session_id: Optional[str] = None) -> tuple[Any, Optional[tuple[int, dict]]]:
     if session_id is not None:
         from ..session_runners import resolve_session_runner
@@ -553,8 +560,8 @@ def post_session_goal(body: dict, svc: SessionControlServices) -> tuple[int, Jso
     if err is not None:
         return err
     with svc.pilot_swap_lock if svc.pilot_swap_lock is not None else nullcontext():
-        current, _ = _goal_pilot(svc, body.get("session_id")) if body.get("session_id") is not None else (svc.get_pilot(), None)
-        if current is not pilot:
+        sid = body.get("session_id")
+        if not (_still_owner(svc, sid, pilot) if sid is not None else svc.get_pilot() is pilot):
             return 409, {"ok": False, "error": "active session changed", "code": "session_changed"}
         action = str(body.get("action") or "set").strip().lower()
         budget = body.get("token_budget")

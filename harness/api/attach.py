@@ -472,7 +472,8 @@ def rebuild_pilot_and_session(svc: AttachServices) -> None:
         return
     ensure_active_pilot_ready(svc)
     with svc.pilot_swap_lock:
-        old_pilot = ensure_active_pilot_ready(svc)
+        # No wait under the lock: a build needs it to finish.
+        old_pilot = ensure_active_pilot_ready(svc, timeout=0)
         active_id = svc.runners.active_view_id or svc.sessions.active
         busy = getattr(old_pilot, "_busy", None)
         if busy is not None and busy.locked():

@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, List, Union
 
+from ..deferred_attach import ready_pilot
+
 
 @dataclass
 class ReviewServices:
@@ -38,7 +40,7 @@ def post_reviews_apply(body: dict, svc: ReviewServices) -> tuple[int, JsonPayloa
     scope = body.get("scope", "review")
     if scope not in ("review", "selected"):
         return 400, {"error": "Invalid review scope"}
-    pilot = svc.get_pilot()  # None until the first message of a new session.
+    pilot = ready_pilot(svc.get_pilot())  # None until the first message of a new session.
     if pilot is None:
         return 200, dict(_NO_REVIEW)
     if scope == "selected":
@@ -53,7 +55,7 @@ def post_reviews_dismiss(body: dict, svc: ReviewServices) -> tuple[int, JsonPayl
     review_id = _review_id(body)
     if not review_id:
         return 400, {"error": "Missing review id"}
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     return 200, {"ok": bool(pilot and pilot.dismiss_review(review_id))}
 
 

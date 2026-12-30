@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, List, Union
 
+from ..deferred_attach import ready_pilot
 from .redaction import redact_api_secrets
 
 
@@ -30,7 +31,7 @@ JsonPayload = Union[dict, list]
 
 def post_skills_distill(svc: SkillsServices) -> tuple[int, JsonPayload]:
     """POST /api/skills/distill."""
-    return 200, svc.get_pilot().distill()
+    return 200, ready_pilot(svc.get_pilot()).distill()
 
 
 def post_skills_approve(body: dict, svc: SkillsServices) -> tuple[int, JsonPayload]:
@@ -40,7 +41,7 @@ def post_skills_approve(body: dict, svc: SkillsServices) -> tuple[int, JsonPaylo
         return 400, {"error": "slug is required"}
     approver = (body.get("session_id") or "").strip()
     if not approver:
-        pilot = svc.get_pilot()
+        pilot = ready_pilot(svc.get_pilot())
         approver = getattr(pilot, "harness_session_id", "") or ""
     result = svc.skills.admit(slug, approver)
     code = 200 if result.get("ok") else 404
@@ -234,7 +235,7 @@ def post_memory_propose_accept(body: dict, svc: SkillsServices) -> tuple[int, Js
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    result = svc.get_pilot().accept_memory_proposal(proposal_id)
+    result = ready_pilot(svc.get_pilot()).accept_memory_proposal(proposal_id)
     code = 200 if result.get("ok") else 404
     return code, result
 
@@ -244,14 +245,14 @@ def post_memory_propose_dismiss(body: dict, svc: SkillsServices) -> tuple[int, J
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    result = svc.get_pilot().dismiss_memory_proposal(proposal_id)
+    result = ready_pilot(svc.get_pilot()).dismiss_memory_proposal(proposal_id)
     code = 200 if result.get("ok") else 404
     return code, result
 
 
 def post_refine(body: dict, svc: SkillsServices) -> tuple[int, JsonPayload]:
     """POST /api/refine — slash /refine or propose on HarnessRefineController."""
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "handle_refine_slash"):
         return 404, {"ok": False, "error": "no active session"}
     command = (body.get("command") or "").strip()
@@ -270,7 +271,7 @@ def post_refine(body: dict, svc: SkillsServices) -> tuple[int, JsonPayload]:
 
 def get_refine_history(svc: SkillsServices) -> tuple[int, JsonPayload]:
     """GET /api/refine/history."""
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "refine_history"):
         return 404, {"ok": False, "error": "no active session"}
     return 200, {"ok": True, "history": pilot.refine_history()}
@@ -290,7 +291,7 @@ def post_refine_propose(body: dict, svc: SkillsServices) -> tuple[int, JsonPaylo
     if not text:
         return 400, {"ok": False, "error": "missing text"}
     scope = (body.get("scope") or "global").strip().lower() or "global"
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "propose_refine"):
         return 404, {"ok": False, "error": "no active session"}
     result = pilot.propose_refine(
@@ -310,7 +311,7 @@ def post_refine_propose_accept(body: dict, svc: SkillsServices) -> tuple[int, Js
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "accept_refine_proposal"):
         return 404, {"ok": False, "error": "no active session"}
     result = pilot.accept_refine_proposal(proposal_id)
@@ -323,7 +324,7 @@ def post_refine_propose_dismiss(body: dict, svc: SkillsServices) -> tuple[int, J
     proposal_id = (body.get("id") or "").strip()
     if not proposal_id:
         return 400, {"ok": False, "error": "missing id"}
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "dismiss_refine_proposal"):
         return 404, {"ok": False, "error": "no active session"}
     result = pilot.dismiss_refine_proposal(proposal_id)
@@ -333,7 +334,7 @@ def post_refine_propose_dismiss(body: dict, svc: SkillsServices) -> tuple[int, J
 
 def post_refine_propose_rollback(svc: SkillsServices) -> tuple[int, JsonPayload]:
     """POST /api/refine/propose/rollback."""
-    pilot = svc.get_pilot()
+    pilot = ready_pilot(svc.get_pilot())
     if not pilot or not hasattr(pilot, "rollback_refine"):
         return 404, {"ok": False, "error": "no active session"}
     result = pilot.rollback_refine()
