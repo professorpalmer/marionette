@@ -142,12 +142,12 @@ fn within(target: &Path, root: &Path) -> bool {
     target.starts_with(root)
 }
 
-/// The files behind a name that the status shows with U+FFFD for each lost byte, each as a path
-/// that git reads on its input. Empty: the character is in the name itself.
+/// The files that the status shows as `shown`, each as a path that git reads on its input. A name
+/// with U+FFFD can be more than one file, because each lost byte shows as that character.
 fn real_names(repo: &str, shown: &str) -> Vec<Vec<u8>> {
     let Ok(status) = output(repo, &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"], None) else { return Vec::new() };
     (status.stdout.split(|b| *b == 0).filter_map(|row| row.get(3..)))
-        .filter(|name| std::str::from_utf8(name).is_err() && String::from_utf8_lossy(name) == shown)
+        .filter(|name| String::from_utf8_lossy(name) == shown)
         .map(|name| [b":(top,literal)", name].concat())
         .collect()
 }
@@ -247,7 +247,7 @@ mod tests {
         let r = dir.to_str().unwrap();
         assert_eq!(git(r, &["init", "-q"], None)["ok"], true);
         let id = git(r, &["hash-object", "-w", "--stdin"], Some(b"one\n"))["out"].as_str().unwrap().trim().to_owned();
-        for name in [&b"caf\xe9.txt"[..], b"other.txt", b"th\xe8.txt", b"th\xe9.txt"] {
+        for name in [&b"caf\xe9.txt"[..], b"other.txt", b"th\xe8.txt", "th\u{fffd}.txt".as_bytes()] {
             let entry = [format!("100644,{id},").as_bytes(), name].concat();
             assert!(Command::new("git").arg("-C").arg(&dir).args(["update-index", "--add", "--cacheinfo"]).arg(std::ffi::OsStr::from_bytes(&entry)).status().unwrap().success());
         }
@@ -255,7 +255,7 @@ mod tests {
         // Two files show the same name: neither of them changes.
         assert_eq!(run(r, "unstageFile", &json!({"file": "th\u{fffd}.txt"}))["ok"], false);
         assert_eq!(run(r, "unstageFile", &json!({}))["ok"], false);
-        assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "other.txt\n\"th\\350.txt\"\n\"th\\351.txt\"\n");
+        assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "other.txt\n\"th\\350.txt\"\n\"th\\357\\277\\275.txt\"\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
