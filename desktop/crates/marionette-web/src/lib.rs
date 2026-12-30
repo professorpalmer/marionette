@@ -231,7 +231,8 @@ pub fn is_loopback_wiki_connect(url: &str) -> bool {
     if !path.to_ascii_lowercase().ends_with("/api/wiki/connect") {
         return false;
     }
-    query.split('&').any(|pair| pair.split_once('=').is_some_and(|(k, v)| k == "nonce" && !v.is_empty()))
+    // The first one counts, as in `searchParams.get`.
+    query.split('&').filter_map(|pair| pair.split_once('=')).find(|(k, _)| *k == "nonce").is_some_and(|(_, v)| !v.is_empty())
 }
 
 impl Web {

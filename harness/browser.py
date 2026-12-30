@@ -136,8 +136,7 @@ _MACOS_BROWSER_BUNDLES = (
     ("Chromium.app", "Chromium"),
 )
 
-# PATH names, probed after the bundles. Keeps parity with
-# puppetmaster.browser_cdp._CHROME_CANDIDATES.
+# PATH names, probed after the bundles.
 _CHROME_PATH_NAMES = (
     "google-chrome",
     "google-chrome-stable",
@@ -158,9 +157,25 @@ def _macos_bundle_candidates() -> tuple:
     )
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _windows_candidates() -> tuple:
+    """The folders of the Windows installers: they do not put Chrome on ``PATH``."""
+    if not _WINDOWS:
+        return ()
+    roots = [os.environ.get(name, "") for name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+    return tuple(
+        os.path.join(root, *product, "Application", "chrome.exe")
+        for product in (("Google", "Chrome"), ("Chromium",))
+        for root in roots
+        if root
+    )
+
+
 def chrome_candidates() -> tuple:
     """Every standalone Chrome/Chromium path this host might have, in order."""
-    return _macos_bundle_candidates() + _CHROME_PATH_NAMES
+    return _macos_bundle_candidates() + _windows_candidates() + _CHROME_PATH_NAMES
 
 
 def _reject_embedded_browser(path: str) -> bool:
@@ -192,6 +207,11 @@ def _find_standalone_chrome() -> Optional[str]:
         if _chrome_executable_available(candidate):
             return candidate
     return None
+
+
+if _engine is not None and hasattr(_engine, "_find_chrome"):
+    # The engine has a shorter list. The browser that the check finds is the one that starts.
+    _engine._find_chrome = _find_standalone_chrome
 
 
 # Filesystem/PATH probing across ~14 candidates is too expensive to repeat for

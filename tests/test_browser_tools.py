@@ -55,3 +55,20 @@ def test_guard_rejects_marionette_pm_browser_chrome(monkeypatch, restore_engine)
     browser._engine = _fake_engine(__name__="puppetmaster.browser_cdp")
     out = browser.browser_navigate("https://example.com")
     assert "Marionette/Electron" in out
+
+
+def test_windows_finds_chrome_in_the_folder_of_its_installer(monkeypatch, tmp_path):
+    """The Windows installer does not put Chrome on PATH. The engine starts the one that we find."""
+    from puppetmaster import browser_cdp
+
+    chrome = tmp_path / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_text("")
+    chrome.chmod(0o755)
+    monkeypatch.delenv("PM_BROWSER_CHROME", raising=False)
+    for name in ("ProgramFiles", "ProgramFiles(x86)"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(browser, "_WINDOWS", True)
+    monkeypatch.setattr(browser, "_macos_bundle_candidates", lambda: ())
+    assert browser_cdp._find_chrome() == str(chrome)

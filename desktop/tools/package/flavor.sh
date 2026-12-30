@@ -21,5 +21,6 @@ package_file() {
     rune-macos-*) echo "Marionette-Rune-$1-$2.zip" ;;
     rune-linux-*) echo "Marionette-Rune-$1-$2.AppImage" ;;
     rune-windows-*) echo "Marionette-Rune-$1-$2-Setup.exe" ;;
+    *) echo "no package for the system '$2'" >&2; return 1 ;;
   esac
 }

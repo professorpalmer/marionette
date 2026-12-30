@@ -4,7 +4,7 @@
 #   curl -fsSL https://professorpalmer.github.io/marionette/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/professorpalmer/marionette/main/scripts/install.sh | bash
 #
-# On Apple silicon and Linux x64 it installs the desktop app of the newest release.
+# On macOS 13 or later and on Linux x64 it installs the desktop app of the newest release.
 #
 # On other computers, or with MARIONETTE_FROM_SOURCE=1, it installs from source: it
 # clones the repo, builds a per-machine Python venv with `uv` (which brings its own
@@ -36,6 +36,18 @@ PINNED_NODE="${MARIONETTE_NODE_VERSION:-}"
 say()  { printf '\n== %s ==\n' "$1"; }
 warn() { printf 'WARN: %s\n' "$1" >&2; }
 die()  { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+
+# At each end, also after Ctrl-C: the old app goes back when no new one took its place, then the
+# work folders go.
+work="" tmpdir=""
+clean_up() {
+  if [ -n "$work" ] && [ -e "$work/old.app" ] && [ ! -e "$APP" ] && ! mv "$work/old.app" "$APP"; then
+    warn "your old app is in $work"
+    work=""
+  fi
+  rm -rf "$work" "$tmpdir"
+}
+trap clean_up EXIT
 step() { printf '  -> %s\n' "$1"; }
 
 verify_sha256() {
@@ -71,7 +83,7 @@ esac
 #   3  the old app is open
 RELEASES="${MARIONETTE_RELEASES:-https://github.com/professorpalmer/marionette/releases/latest/download}"
 install_app() {
-  local system dir="${MARIONETTE_APPS_DIR:-}" glibc feed file sha work
+  local system dir="${MARIONETTE_APPS_DIR:-}" glibc feed file sha
   [ "${MARIONETTE_FROM_SOURCE:-}" != 1 ] || return 1
   if [ "$(uname -s)" = Darwin ]; then
     [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 13 ] || return 1
@@ -102,8 +114,6 @@ install_app() {
   sha="$(printf '%s' "$feed" | sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p')"
   [ -n "$file" ] && [ -n "$sha" ] || return 2
   mkdir -p "$dir" && work="$(mktemp -d "$dir/.marionette.XXXXXX")" || return 2
-  # shellcheck disable=SC2064
-  trap "rm -rf '$work'" EXIT
   say "Downloading $file"
   curl -fL --retry 3 --progress-bar -o "$work/$file" "$RELEASES/$file" || return 2
   verify_sha256 "$work/$file" "$sha"
@@ -114,10 +124,7 @@ install_app() {
     codesign --verify --deep --strict -R='identifier "com.marionette.app" and anchor apple generic and certificate leaf[subject.OU] = ZDSDN9VC8M' \
       "$work/new/Marionette.app" || die "the downloaded app does not have the signature of Marionette"
     [ ! -e "$APP" ] || mv "$APP" "$work/old.app" || return 2
-    if ! mv "$work/new/Marionette.app" "$APP"; then
-      [ ! -e "$work/old.app" ] || mv "$work/old.app" "$APP"
-      return 2
-    fi
+    mv "$work/new/Marionette.app" "$APP" || return 2 # clean_up puts the old app back
   fi
   rm -rf "$work"
   step "installed $APP"
@@ -173,7 +180,7 @@ _UV_SHA_LINUX_X64="8e5c6e5523dffc2dcf615bd995554c84c9feb4e577808a3fb8698a639d3f8
 _UV_SHA_WIN_X64="f730454bf09019754e5e5abd71a8aa18683cb739cba0d9c720bac2e7c901160f"
 _UV_SHA_WIN_ARM64="9977129f89c4036edfcb200d2484755571e51fa74517f02e478c1d7bcc353b2e"
 install_uv_verified() {
-  local target sha version archive tmpdir
+  local target sha version archive
   case "$OS/$ARCH" in
     Darwin/arm64)   target="aarch64-apple-darwin";      sha="${MARIONETTE_UV_SHA256_DARWIN_ARM64:-$_UV_SHA_DARWIN_ARM64}" ;;
     Darwin/x86_64)  target="x86_64-apple-darwin";       sha="${MARIONETTE_UV_SHA256_DARWIN_X64:-$_UV_SHA_DARWIN_X64}" ;;
@@ -235,7 +242,7 @@ ensure_node() {
   # Try nvm against the repo's .nvmrc / pinned version if it is available.
   if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
     # shellcheck disable=SC1091
-    . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+    . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" || true # it fails when the version of .nvmrc is not installed
     local target="${PINNED_NODE:-}"
     if [ -z "$target" ] && [ -f "$DEST/.nvmrc" ]; then
       target="$(tr -d '[:space:]' < "$DEST/.nvmrc")"

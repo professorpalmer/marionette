@@ -84,6 +84,35 @@ pub struct Hunk {
     anchor: usize,
     /// The 1-based old lines of the hunk and whether each one is a delete (else context).
     lines: Vec<(usize, bool)>,
+    /// The new lines, in runs: the 1-based old line that each run goes before, and its text.
+    added: Vec<(usize, String)>,
+}
+
+/// What stands between two lines of the file: the marker of a hunk, or a run of its new lines.
+#[derive(Clone, Copy)]
+struct Block<'a> {
+    /// It goes before this 1-based line. One more than the last line: at the end of the file.
+    line: usize,
+    hunk: &'a Hunk,
+    /// The new lines, else this is the marker.
+    added: Option<&'a str>,
+}
+
+impl Block<'_> {
+    fn h(&self) -> f32 {
+        self.added.map_or(MARK_H + 2.0 * MARK_MARGIN, |t| line_count(t) as f32 * LINE)
+    }
+}
+
+/// The blocks of `hunks` in a file of `lines` lines, from the top. A marker is above its own lines.
+fn blocks(hunks: &[Hunk], lines: usize) -> Vec<Block<'_>> {
+    let mut out: Vec<Block> = Vec::new();
+    for hunk in hunks {
+        out.push(Block { line: hunk.anchor.clamp(1, lines + 1), hunk, added: None });
+        out.extend(hunk.added.iter().map(|(line, text)| Block { line: (*line).clamp(1, lines + 1), hunk, added: Some(text) }));
+    }
+    out.sort_by_key(|b| b.line);
+    out
 }
 
 /// `parseHunkHeader`: `@@ -a[,b] +c[,d] @@`.
@@ -116,22 +145,36 @@ fn parse_header(header: &str) -> Option<(usize, usize)> {
     Some((old_start, old_count))
 }
 
-/// `parseHunkGeometry`: the anchor line and the old lines with their kinds.
-fn geometry(hunk: &Value) -> Option<(usize, Vec<(usize, bool)>)> {
+/// `parseHunkGeometry`: the anchor line, the old lines with their kinds, and the new lines.
+#[allow(clippy::type_complexity)]
+fn geometry(hunk: &Value) -> Option<(usize, Vec<(usize, bool)>, Vec<(usize, String)>)> {
     let (old_start, old_count) = parse_header(hunk["header"].as_str().unwrap_or(""))?;
     let mut lines = Vec::new();
-    let mut cursor = old_start;
+    let mut added: Vec<(usize, String)> = Vec::new();
+    // A hunk with no old line goes after the line that its header names.
+    let first = if old_count == 0 { old_start + 1 } else { old_start.max(1) };
+    let mut cursor = first;
     for raw in hunk["lines"].as_array().into_iter().flatten() {
         let line = raw.as_str().unwrap_or("");
         let line = line.strip_suffix('\n').unwrap_or(line);
-        if line.starts_with('\\') || line.starts_with('+') {
+        if line.starts_with('\\') {
+            continue;
+        }
+        if let Some(new) = line.strip_prefix('+') {
+            let new = new.strip_suffix('\r').unwrap_or(new);
+            match added.last_mut().filter(|(at, _)| *at == cursor) {
+                Some((_, run)) => {
+                    run.push('\n');
+                    run.push_str(new);
+                }
+                None => added.push((cursor, new.to_owned())),
+            }
             continue;
         }
         lines.push((cursor, line.starts_with('-')));
         cursor += 1;
     }
-    let anchor = if old_count == 0 { old_start.max(1) } else { lines.first().map_or(old_start.max(1), |l| l.0) };
-    Some((anchor, lines))
+    Some((first, lines, added))
 }
 
 /// FNV-1a 64-bit (`fnv1a64Hex`), as `harness/diffreview.py` `hunk_content_fingerprint`.
@@ -178,7 +221,7 @@ fn collect(reviews: &[Value], path: &str) -> Vec<Hunk> {
                 if hunk["status"].as_str().is_some_and(|st| !st.is_empty() && st != "pending") {
                     continue;
                 }
-                let Some((anchor, lines)) = geometry(hunk) else { continue };
+                let Some((anchor, lines, added)) = geometry(hunk) else { continue };
                 out.push(Hunk {
                     key: format!("{rid}::{decision}"),
                     review: rid.clone(),
@@ -186,6 +229,7 @@ fn collect(reviews: &[Value], path: &str) -> Vec<Hunk> {
                     header: hunk["header"].as_str().unwrap_or("").to_owned(),
                     anchor,
                     lines,
+                    added,
                 });
             }
         }
@@ -227,12 +271,12 @@ fn seg_key(path: &str, i: usize) -> String {
     format!("editor.inline.seg:{path}:{i}")
 }
 
-/// The byte ranges of the segments of `text`: a segment starts at line 1 and at each anchor
-/// line, and ends before the newline in front of the next one.
+/// The byte ranges of the segments of `text`: a segment starts at line 1 and at each line with a
+/// block above it, and ends before the newline in front of the next one.
 fn segments(text: &str, hunks: &[Hunk]) -> Vec<(usize, usize, usize)> {
     let starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let lines = starts.len();
-    let mut firsts: Vec<usize> = std::iter::once(1).chain(hunks.iter().map(|h| h.anchor.clamp(1, lines))).collect();
+    let mut firsts: Vec<usize> = std::iter::once(1).chain(blocks(hunks, lines).iter().map(|b| b.line).filter(|l| *l <= lines)).collect();
     firsts.dedup();
     firsts
         .iter()
@@ -628,14 +672,9 @@ fn seg_highlight(lang: Option<&str>, full: &str, off: usize, len: usize) -> Vec<
         .collect()
 }
 
-/// The number of markers above line `l` (a marker goes before its anchor line).
-fn marks_before(hunks: &[Hunk], lines: usize, l: usize) -> f32 {
-    hunks.iter().filter(|h| h.anchor.clamp(1, lines) <= l).count() as f32
-}
-
-/// The y of the text of line `l`, below the markers above it.
-fn text_y(hunks: &[Hunk], lines: usize, l: usize) -> f32 {
-    PAD_TOP + (l - 1) as f32 * LINE + marks_before(hunks, lines, l) * (MARK_H + 2.0 * MARK_MARGIN)
+/// The y of the text of line `l`, below the blocks above it.
+fn text_y(blocks: &[Block], l: usize) -> f32 {
+    PAD_TOP + l.saturating_sub(1) as f32 * LINE + blocks.iter().take_while(|b| b.line <= l).map(Block::h).sum::<f32>()
 }
 
 fn scroll_key(path: &str) -> String {
@@ -646,7 +685,7 @@ fn scroll_key(path: &str) -> String {
 pub fn scroll_to_line<S: EditorHost>(s: &S, tx: &mut Tx, path: &str, line: usize) {
     let Some(hunks) = segmented(s, path) else { return };
     let lines = s.field(&text_key(path)).map_or(1, |f| line_count(&f.text));
-    tx.scroll_to_instant(scroll_key(path), 0.0, centered(text_y(&hunks, lines, line)));
+    tx.scroll_to_instant(scroll_key(path), 0.0, centered(text_y(&blocks(&hunks, lines), line)));
 }
 
 /// The segmented code view of `path`, over the core code view, while the file has pending hunks.
@@ -658,8 +697,9 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
     let lines = line_count(&main.text);
     let active = main.text[..main.focus.min(main.text.len())].bytes().filter(|b| *b == b'\n').count() + 1;
     let gutter_w = gutter_width(lines);
-    let text_y = |l: usize| text_y(&hunks, lines, l);
-    let content_h = text_y(lines) + LINE + PAD_TOP;
+    let blocks = blocks(&hunks, lines);
+    let text_y = |l: usize| text_y(&blocks, l);
+    let content_h = text_y(lines + 1) + PAD_TOP;
 
     // The gutter: each number is beside its line.
     let mut gutter = el()
@@ -675,8 +715,9 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
         gutter = gutter.child(gutter_numbers::<S>(format!("numbers{i}"), first..next, active, gutter_w).pin(Some(0.0), Some(text_y(first)), Some(0.0), None));
     }
 
-    // The content: line fills, the segment editors, then the markers on top.
-    let text_w = LINE_PAD_X + LINE_PAD_R + longest_line(&main.text) * char_w();
+    // The content: line fills, the segment editors, then the markers and the new lines.
+    let longest = blocks.iter().filter_map(|b| b.added).chain([main.text.as_str()]).map(longest_line).fold(0.0, f32::max);
+    let text_w = LINE_PAD_X + LINE_PAD_R + longest * char_w();
     let mut content = el().key("inline-content").w(text_w).min_w(text_w).grow(1.0).h(content_h);
     let mut removed: Vec<usize> = hunks.iter().flat_map(|h| &h.lines).filter(|(l, del)| *del && (1..=lines).contains(l)).map(|(l, _)| *l).collect();
     removed.sort_unstable();
@@ -715,16 +756,26 @@ pub fn view<S: EditorHost>(s: &S, path: &str) -> Option<El> {
         content = content.child(el().key(format!("seg{i}")).pin(Some(LINE_PAD_X - KIT_PAD_X), Some(text_y(first) - KIT_PAD_Y), Some(0.0), None).child(built));
     }
     let applying = s.editor().inline.review.applying.as_ref().map(|a| a.1.as_str());
-    // The markers of one anchor line stack above it, in hunk order.
-    for (j, h) in hunks.iter().enumerate() {
-        let at = h.anchor.clamp(1, lines);
-        let after = hunks[j..].iter().filter(|o| o.anchor.clamp(1, lines) == at).count() as f32;
-        let y = text_y(at) - after * (MARK_H + 2.0 * MARK_MARGIN) + MARK_MARGIN;
-        content = content.child(marker::<S>(path, h, applying).pin(Some(0.0), Some(y), Some(0.0), None));
+    let mut above = 0.0;
+    for (j, b) in blocks.iter().enumerate() {
+        let y = PAD_TOP + (b.line - 1) as f32 * LINE + above;
+        above += b.h();
+        content = content.child(match b.added {
+            Some(new) => added_lines(path, new).key(format!("added{j}")).pin(Some(0.0), Some(y), Some(0.0), None),
+            None => marker::<S>(path, b.hunk, applying).pin(Some(0.0), Some(y + MARK_MARGIN), Some(0.0), None),
+        });
     }
 
     let body = row().key("inline-code-body").w_full().h(content_h).child(gutter.sticky_left(0.0)).child(content);
     Some(scroller::<S>(&scroll_key(path), body, [gutter_w + text_w, content_h]).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+}
+
+/// A run of new lines. They are not in the file yet, so they have no line number and no caret.
+fn added_lines(path: &str, new: &str) -> El {
+    let code = code::build(code::field(&TextEdit::new(new), path).read_only(true));
+    el().h(line_count(new) as f32 * LINE)
+        .fill(hex("#3fb950").alpha(0.12))
+        .child(el().key("code").pin(Some(LINE_PAD_X - KIT_PAD_X), Some(-KIT_PAD_Y), Some(0.0), None).child(code))
 }
 
 /// A hunk marker: Accept, Reject and the header. The buttons are at the left, where neither the
@@ -915,11 +966,27 @@ mod tests {
 
     #[test]
     fn geometry_anchors_on_the_first_old_line() {
-        let (anchor, lines) = geometry(&hunk("@@ -20,3 +20,4 @@", &[" a", "-b", "+c", " "])).unwrap();
+        let (anchor, lines, added) = geometry(&hunk("@@ -20,3 +20,4 @@", &[" a", "-b", "+c\r", "+d", " "])).unwrap();
         assert_eq!(anchor, 20);
         assert_eq!(lines, vec![(20, false), (21, true), (22, false)]);
-        // A pure insert anchors on its old start.
-        assert_eq!(geometry(&hunk("@@ -29,0 +30,2 @@", &["+x", "+y"])).unwrap(), (29, vec![]));
+        assert_eq!(added, vec![(22, "c\nd".to_owned())]);
+        // A pure insert goes after the line that it names.
+        assert_eq!(geometry(&hunk("@@ -29,0 +30,2 @@", &["+x", "+y"])).unwrap(), (30, vec![], vec![(30, "x\ny".to_owned())]));
+    }
+
+    /// The new lines have their own room, also after the last line of the file.
+    #[test]
+    fn new_lines_move_the_lines_below_them() {
+        let list = [json!({ "id": "r", "files": [{ "path": "a.rs", "hunks": [
+            hunk("@@ -1,2 +1,3 @@", &[" a", "-b", "+B", "+B2"]),
+            hunk("@@ -4 +5 @@", &["-d", "+D"]),
+        ] }] })];
+        let hs = collect(&list, "a.rs");
+        let bs = blocks(&hs, 4);
+        let mark = MARK_H + 2.0 * MARK_MARGIN;
+        assert_eq!(bs.iter().map(|b| (b.line, b.added)).collect::<Vec<_>>(), [(1, None), (3, Some("B\nB2")), (4, None), (5, Some("D"))]);
+        assert_eq!([1, 2, 3, 4, 5].map(|l| text_y(&bs, l) - PAD_TOP), [mark, mark + LINE, mark + 4.0 * LINE, 2.0 * mark + 5.0 * LINE, 2.0 * mark + 7.0 * LINE]);
+        assert_eq!(segments("a\nb\nc\nd", &hs).iter().map(|s| s.0).collect::<Vec<_>>(), [1, 3, 4]);
     }
 
     #[test]
@@ -943,7 +1010,7 @@ mod tests {
 
     #[test]
     fn segments_cut_at_anchor_lines() {
-        let h = |anchor| Hunk { review: String::new(), decision: String::new(), key: String::new(), header: String::new(), anchor, lines: vec![] };
+        let h = |anchor| Hunk { review: String::new(), decision: String::new(), key: String::new(), header: String::new(), anchor, lines: vec![], added: vec![] };
         let text = "a\nb\nc\nd";
         assert_eq!(segments(text, &[h(3)]), vec![(1, 0, 3), (3, 4, 7)]);
         assert_eq!(segments(text, &[h(1), h(3), h(3)]), vec![(1, 0, 3), (3, 4, 7)]);

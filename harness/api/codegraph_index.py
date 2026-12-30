@@ -31,6 +31,8 @@ codegraph_fail_until: dict = {}  # repo -> monotonic timestamp
 
 # Handle to the in-flight CodeGraph indexer: (repo_path, Popen) | None.
 codegraph_index_proc = None  # tuple[str, Any] | None
+# The starts that did not reach the indexer process yet.
+codegraph_index_starting = 0
 INDEX_TIMEOUT_S = 1800
 _exit_kill_registered = False
 
@@ -139,7 +141,11 @@ def _mark_index_fresh(repo_path: str, started: float) -> None:
 
 
 def codegraph_index_alive() -> bool:
-    """True while the tracked indexer runs, and until its waiter wrote the result."""
+    """True from the first check of a start until the waiter wrote the result."""
+    return codegraph_index_starting > 0 or _indexer_runs()
+
+
+def _indexer_runs() -> bool:
     p = codegraph_index_proc
     if p is None:
         return False
@@ -250,9 +256,23 @@ def _owns_index(proc) -> bool:
 
 
 def index_codegraph_bg(repo_path: str):
+    """Checks the folder and starts the indexer. The checks alone can take seconds."""
+    global codegraph_index_starting
+    with codegraph_index_lock:
+        codegraph_index_starting += 1
+    try:
+        _start_indexer(repo_path)
+    finally:
+        with codegraph_index_lock:
+            codegraph_index_starting -= 1
+
+
+def _start_indexer(repo_path: str):
     global codegraph_status, codegraph_status_reason, codegraph_status_cache
     global codegraph_preflight, codegraph_suggested_action
     global codegraph_index_proc
+    # The advice for the folder before this one.
+    codegraph_preflight = codegraph_suggested_action = None
     deps = _require_deps()
     if not deps.puppetmaster_available():
         codegraph_status = "unsupported"
@@ -276,7 +296,6 @@ def index_codegraph_bg(repo_path: str):
             "Open Folder on the real path (e.g. C:\\Ashita or C:\\Ashita\\addons) "
             "and Remove the phantom from Projects."
         )
-        codegraph_suggested_action = None
         if repo_path:
             codegraph_status_cache.pop(repo_path, None)
         return
@@ -302,7 +321,7 @@ def index_codegraph_bg(repo_path: str):
     # Guard against a second indexer while one is already running -- concurrent
     # codegraph indexers collide on the same SQLite (lock-busy) and wedge the panel.
     with codegraph_index_lock:
-        if codegraph_index_alive():
+        if _indexer_runs():
             codegraph_status = "indexing"
             return
         codegraph_status = "indexing"

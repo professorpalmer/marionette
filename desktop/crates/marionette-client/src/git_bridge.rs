@@ -9,6 +9,7 @@
 //! The reads (status, diff, branches) go to the backend routes `/api/git/*`, which give the same
 //! replies.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -75,7 +76,23 @@ pub(crate) fn call(backend: &Backend, op: &str, body: &Value) -> Value {
 fn run(repo: &str, op: &str, body: &Value) -> Value {
     // "a*.txt" is the name of one file here, not a pattern. The name starts at the root of the
     // repository, also when `repo` is a folder in it.
-    let file = &format!(":(top,literal){}", body["file"].as_str().unwrap_or(""));
+    let name = body["file"].as_str().unwrap_or("");
+    let file = &format!(":(top,literal){name}");
+    let args: Option<&[&str]> = match op {
+        "stageFile" => Some(&["add"]),
+        "unstageFile" => Some(&["reset", "-q"]),
+        _ => None,
+    };
+    if args.is_some() && name.is_empty() {
+        return json!({"ok": false, "error": "missing file"}); // git takes an empty name as every file
+    }
+    if let Some(args) = args.filter(|_| name.contains(char::REPLACEMENT_CHARACTER)) {
+        match Vec::from_iter(real_names(repo, name)).as_slice() {
+            [] => {}
+            [one] => return git(repo, &[args, &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat(), Some(one)),
+            _ => return json!({"ok": false, "error": "More than one file shows this name. Use a terminal to choose one."}),
+        }
+    }
     match op {
         "stageFile" => git(repo, &["add", "--", file], None),
         "unstageFile" => git(repo, &["reset", "-q", "--", file], None),
@@ -96,7 +113,7 @@ fn run(repo: &str, op: &str, body: &Value) -> Value {
             // From a subfolder, `git apply` skips a file outside it and still reports success.
             let top = git(repo, &["rev-parse", "--show-toplevel"], None);
             let Some(root) = top["out"].as_str() else { return top };
-            git(root.trim_end_matches(['\r', '\n']), &args, Some(body["patch"].as_str().unwrap_or("")))
+            git(root.trim_end_matches(['\r', '\n']), &args, Some(body["patch"].as_str().unwrap_or("").as_bytes()))
         }
         _ => json!({"ok": false, "error": format!("unknown git bridge call {op}")}),
     }
@@ -126,7 +143,18 @@ fn within(target: &Path, root: &Path) -> bool {
     target.starts_with(root)
 }
 
-fn git(repo: &str, args: &[&str], stdin: Option<&str>) -> Value {
+/// The files that the status shows as `shown`, each as a path that git reads on its input. A name
+/// with U+FFFD can be more than one file, because each lost byte shows as that character. A set: a
+/// file that is deleted in the index and back on the disk has two rows.
+fn real_names(repo: &str, shown: &str) -> BTreeSet<Vec<u8>> {
+    let Ok(status) = output(repo, &["status", "--porcelain=v1", "-z", "--no-renames", "-uall"], None) else { return BTreeSet::new() };
+    (status.stdout.split(|b| *b == 0).filter_map(|row| row.get(3..)))
+        .filter(|name| String::from_utf8_lossy(name) == shown)
+        .map(|name| [b":(top,literal)", name].concat())
+        .collect()
+}
+
+fn output(repo: &str, args: &[&str], stdin: Option<&[u8]>) -> std::io::Result<std::process::Output> {
     let tools = TOOLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut cmd = Command::new(tools.as_ref().map_or(Path::new("git"), |(git, _)| git));
     if let Some((_, path)) = &tools {
@@ -134,15 +162,16 @@ fn git(repo: &str, args: &[&str], stdin: Option<&str>) -> Value {
     }
     cmd.arg("-C").arg(repo).args(git_extra_args()).args(args);
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match crate::no_window(&mut cmd).spawn() {
-        Ok(c) => c,
-        Err(e) => return json!({"ok": false, "error": e.to_string()}),
-    };
+    let mut child = crate::no_window(&mut cmd).spawn()?;
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // A write error shows as the exit status and stderr of git.
-        let _ = pipe.write_all(text.as_bytes());
+        let _ = pipe.write_all(text);
     }
-    match child.wait_with_output() {
+    child.wait_with_output()
+}
+
+fn git(repo: &str, args: &[&str], stdin: Option<&[u8]>) -> Value {
+    match output(repo, args, stdin) {
         Ok(o) if o.status.success() => json!({"ok": true, "out": String::from_utf8_lossy(&o.stdout)}),
         Ok(o) => {
             // `git commit` with nothing staged writes its reason to stdout.
@@ -176,10 +205,10 @@ mod tests {
         assert_eq!(git(r, &["commit", "-m", "first"], None)["ok"], true);
         std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
         let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,0 +2 @@\n+two\n";
-        assert_eq!(git(r, &["apply", "--cached", "--unidiff-zero", "-"], Some(patch))["ok"], true, "hunk stages");
+        assert_eq!(git(r, &["apply", "--cached", "--unidiff-zero", "-"], Some(patch.as_bytes()))["ok"], true, "hunk stages");
         let staged = git(r, &["diff", "--cached", "--name-only"], None);
         assert_eq!(staged["out"], "a.txt\n");
-        assert_eq!(git(r, &["apply", "--cached", "--reverse", "--unidiff-zero", "-"], Some(patch))["ok"], true, "hunk unstages");
+        assert_eq!(git(r, &["apply", "--cached", "--reverse", "--unidiff-zero", "-"], Some(patch.as_bytes()))["ok"], true, "hunk unstages");
         assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "");
         let bad = git(r, &["commit", "-m", "nothing"], None);
         assert_eq!(bad["ok"], false);
@@ -205,6 +234,36 @@ mod tests {
         assert_eq!(staged(), "ab.txt\n");
         assert_eq!(run(r, "unstageAll", &json!({}))["ok"], true);
         assert_eq!(staged(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The status shows a byte that is no text as U+FFFD. The file system of macOS refuses such a
+    /// name, so the test puts it in the index only.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_lost_bytes_can_unstage() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("mn-git-bridge-bytes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = dir.to_str().unwrap();
+        assert_eq!(git(r, &["init", "-q"], None)["ok"], true);
+        let id = git(r, &["hash-object", "-w", "--stdin"], Some(b"one\n"))["out"].as_str().unwrap().trim().to_owned();
+        for name in [&b"caf\xe9.txt"[..], b"other.txt", b"th\xe8.txt", "th\u{fffd}.txt".as_bytes()] {
+            let entry = [format!("100644,{id},").as_bytes(), name].concat();
+            assert!(Command::new("git").arg("-C").arg(&dir).args(["update-index", "--add", "--cacheinfo"]).arg(std::ffi::OsStr::from_bytes(&entry)).status().unwrap().success());
+        }
+        assert_eq!(run(r, "unstageFile", &json!({"file": "caf\u{fffd}.txt"})), json!({"ok": true, "out": ""}));
+        // Two files show the same name: neither of them changes.
+        assert_eq!(run(r, "unstageFile", &json!({"file": "th\u{fffd}.txt"}))["ok"], false);
+        assert_eq!(run(r, "unstageFile", &json!({}))["ok"], false);
+        assert_eq!(git(r, &["diff", "--cached", "--name-only"], None)["out"], "other.txt\n\"th\\350.txt\"\n\"th\\357\\277\\275.txt\"\n");
+        // The deletion is staged and the file is back: one file with two rows.
+        std::fs::write(dir.join("caf\u{fffd}.txt"), "one\n").unwrap();
+        assert_eq!(run(r, "stageFile", &json!({"file": "caf\u{fffd}.txt"}))["ok"], true);
+        assert_eq!(git(r, &["-c", "user.name=dev", "-c", "user.email=dev@example.com", "commit", "-qm", "one"], None)["ok"], true);
+        assert_eq!(git(r, &["rm", "-q", "--cached", ":(glob)caf*"], None)["ok"], true);
+        assert_eq!(run(r, "stageFile", &json!({"file": "caf\u{fffd}.txt"}))["ok"], true);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
