@@ -2104,9 +2104,9 @@ impl ShellHost for Host {
                 if crate::terminal_input::take_post(self, &path, &body, false) {
                     return;
                 }
-                // `voice.write`, `voice.stop` and `voice.cancel` go to the speech helper.
+                // `voice.write`, `voice.stop`, `voice.cancel` and `voice.download` go to the speech helper.
                 #[cfg(feature = "access")]
-                if crate::speech::take_post_only(&path, &body) {
+                if crate::speech::take_post_only(self, &path, &body) {
                     return;
                 }
                 // The stop of the access strip revokes the computer control.

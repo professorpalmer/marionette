@@ -61,6 +61,8 @@ mod open_path;
 mod setup;
 #[cfg(feature = "access")]
 mod speech;
+#[cfg(feature = "access")]
+mod speech_model;
 #[cfg(feature = "terminal")]
 mod terminal_input;
 

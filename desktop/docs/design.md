@@ -341,13 +341,20 @@ The app uses the native macOS helpers of the Electron app (`native/*.swift`, see
 `apps/desktop/src/speech.rs` is the port of `speech-bridge.cjs`. The dictation steps are in
 `features/access/src/voice.rs` (React `dictationEngine.ts` `startMacos`, `useDictation.ts`).
 
+There are two helpers with one protocol. `speech-macos` runs on Apple silicon with macOS 26.
+`speech-local` (`apps/speech`, transcribe.cpp) runs on each other computer. It is beside the app, it
+needs a processor with AVX2 (or an Apple chip), and it needs a model file of 335 MB in
+`~/.pmharness/models/speech`. The app downloads that file when the user presses "Download"
+(`apps/desktop/src/speech_model.rs`: a file of its own, a SHA-256 check, then the name). The state is
+in `shell.local["voice.model"]`; the composer line and Settings > General show it.
+
 - `voice.status`, `voice.requestMicrophone` and `voice.start` are posts that the app answers on a
-  thread (the pattern of `update.rs`). `voice.write`, `voice.stop` and `voice.cancel` are
-  `Action::PostOnly` in order, with no reply. The body of `voice.write` is
-  `{"args": [id, "<base64 PCM>"]}`. A parity run (`MARIONETTE_FIXTURES`) and a system other than
-  macOS do not intercept: the fixtures, or the "not available" reply, answer.
-- `status`: available only on Darwin 25 or later (macOS 26) and when the helper builds. The texts
-  are the Electron texts. `microphone` is the permission state (`AVCaptureDevice
+  thread (the pattern of `update.rs`). `voice.write`, `voice.stop`, `voice.cancel` and
+  `voice.download` are `Action::PostOnly` in order, with no reply. The body of `voice.write` is
+  `{"args": [id, "<base64 PCM>"]}`. A parity run (`MARIONETTE_FIXTURES`) does not
+  intercept: the fixtures, or the "not available" reply, answer.
+- `status`: `available` when the helper is there and has its model. `model: "missing"` means that only
+  the download is left to do. `microphone` is the permission state (`AVCaptureDevice
   authorizationStatusForMediaType:`).
 - `requestMicrophone`: `granted`, `denied` and `restricted` answer at once. Only
   `not-determined` asks the OS (`requestAccessForMediaType:completionHandler:`), so macOS shows its

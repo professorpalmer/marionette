@@ -1,4 +1,5 @@
-# The release build of the app for linux.sh and windows.sh (sourced). It sets `bin`.
+# The release build of the app and the dictation helper (`speech-local`, beside it) for linux.sh and
+# windows.sh (sourced).
 # The rules are those of mac.sh, which explains them: no engine download source, debug assertions
 # in browser-pane and net-trust (they read OPENCODE_BROWSER_ENGINE_APP only with them), and Rune's
 # `tooling` feature for the checks of the package.
@@ -10,7 +11,8 @@ cargo_release() {
   (cd "$root" && cargo build --release --locked -p marionette-desktop --bin marionette \
     ${PACKAGE_JOBS:+-j "$PACKAGE_JOBS"} --features rune/tooling \
     --config 'profile.release.package.browser-pane.debug-assertions=true' \
-    --config 'profile.release.package.net-trust.debug-assertions=true')
+    --config 'profile.release.package.net-trust.debug-assertions=true' &&
+    cargo build --release --locked -p marionette-speech ${PACKAGE_JOBS:+-j "$PACKAGE_JOBS"})
 }
 
 # X.Y.Z from --version, else the version of the crate.

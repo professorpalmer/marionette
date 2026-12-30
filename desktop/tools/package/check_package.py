@@ -1,11 +1,12 @@
 """Checks an installed Linux or Windows package on a CI machine (stdlib only).
 
     check_package.py --exe APP --backend MARIONETTE_CHECKOUT --out DIR \
-        [--feed DIR] [--version-file FILE] [--steps cards,turn,window,update]
+        [--feed DIR] [--version-file FILE] [--steps speech,cards,turn,window,update]
 
 `--exe` is the AppImage, or marionette.exe in the install folder. The script starts the shipping
 backend with a stub model, then runs these steps:
 
+  speech  the dictation helper of the package starts on this system (with no model it says so).
   cards   a snapshot with the Terminal and the Browser card. The page that the browser engine of
           the package draws must be in the picture.
   turn    a typed prompt with a streamed answer.
@@ -216,6 +217,15 @@ class Check:
         print(f"--- {name}: exit {code}\n{text[-1500:]}")
         return code, png, text
 
+    def step_speech(self):
+        exe = Path(self.a.exe).resolve()
+        if exe.suffix == ".AppImage":
+            subprocess.run([exe, "--appimage-extract", "usr/bin/speech-local"], cwd=self.out, check=True, stdout=subprocess.DEVNULL)
+            exe = self.out / "squashfs-root/usr/bin/marionette"
+        r = subprocess.run([exe.with_name("speech-local.exe" if WINDOWS else "speech-local"), "--model", "missing"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        if '"speech_failed"' not in r.stdout:
+            raise Failed(f"speech: exit {r.returncode}: {r.stdout[-300:]} {r.stderr[-600:]}")
+
     def step_cards(self):
         serve(HERE / "site", SITE_PORT)
         # The graphics card of GitHub's Intel Mac ends the engine two times before the app starts it without one.
@@ -348,7 +358,7 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--feed")
     ap.add_argument("--version-file")
-    ap.add_argument("--steps", default="cards,turn,window,update")
+    ap.add_argument("--steps", default="speech,cards,turn,window,update")
     c = Check(ap.parse_args())
     bad = []
     try:

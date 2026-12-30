@@ -265,6 +265,7 @@ Section "Uninstall"
   ; Only files of the installer: a person can choose a folder that holds other things.
   RMDir /r "$INSTDIR\OpenCode Browser Engine"
   Delete "$INSTDIR\marionette.exe"
+  Delete "$INSTDIR\speech-local.exe"
   Delete "$INSTDIR\version.txt"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\vcruntime140.dll"

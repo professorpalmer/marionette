@@ -251,7 +251,7 @@ impl Source {
                                 use std::io::Read;
                                 e.read_to_string(&mut err).ok();
                             }
-                            return Err(format!("could not download the update: {}", err.trim()));
+                            return Err(format!("the download failed: {}", err.trim()));
                         }
                         let done = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
                         progress(done.min(size), size);

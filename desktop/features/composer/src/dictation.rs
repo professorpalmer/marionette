@@ -30,6 +30,9 @@ const APPLIED: &str = "composer.dictation.applied";
 const HELD: &str = "composer.dictation.held";
 /// The Electron call of "Open Microphone settings".
 const OPEN_SETTINGS: &str = "/bridge/desktop/voice.openMicrophoneSettings";
+/// `mn_access::voice::MODEL`: the download of the speech model.
+const MODEL: &str = "voice.model";
+const DOWNLOAD: &str = "/bridge/desktop/voice.download";
 /// `HOLD_TO_TALK_MS`.
 const HOLD_TO_TALK: f64 = 0.4;
 
@@ -44,6 +47,8 @@ pub(crate) enum Phase {
     Listening { level: f32 },
     Finishing,
     Error { message: String, mic_denied: bool },
+    /// This computer needs the speech model first.
+    Model,
 }
 
 pub(crate) fn phase<S: ShellHost>(s: &S) -> Phase {
@@ -52,6 +57,7 @@ pub(crate) fn phase<S: ShellHost>(s: &S) -> Phase {
         Some("starting") => Phase::Starting,
         Some("listening") => Phase::Listening { level: v.get("level").and_then(Value::as_f64).unwrap_or(0.0) as f32 },
         Some("finishing") => Phase::Finishing,
+        Some("error") if v.get("model").and_then(Value::as_bool) == Some(true) => Phase::Model,
         Some("error") => Phase::Error {
             message: v.get("message").and_then(Value::as_str).unwrap_or("Dictation failed.").to_owned(),
             mic_denied: v.get("mic_denied").and_then(Value::as_bool).unwrap_or(false),
@@ -67,7 +73,7 @@ pub(crate) fn active<S: ShellHost>(s: &S) -> bool {
 
 /// True while the error line shows.
 pub(crate) fn shows_error<S: ShellHost>(s: &S) -> bool {
-    matches!(phase(s), Phase::Error { .. })
+    matches!(phase(s), Phase::Error { .. } | Phase::Model)
 }
 
 /// `label(state)`: the word beside the icon while dictation runs.
@@ -76,13 +82,13 @@ fn label(p: &Phase) -> Option<&'static str> {
         Phase::Starting => Some("Starting\u{2026}"),
         Phase::Listening { .. } => Some("Listening\u{2026}"),
         Phase::Finishing => Some("Finishing\u{2026}"),
-        Phase::Idle | Phase::Error { .. } => None,
+        Phase::Idle | Phase::Error { .. } | Phase::Model => None,
     }
 }
 
 /// `toggle`. A press that starts dictation keeps the text around the caret (`anchorAt`).
 fn toggle<S: ComposerHost>(s: &mut S) {
-    if matches!(phase(s), Phase::Idle | Phase::Error { .. }) {
+    if matches!(phase(s), Phase::Idle | Phase::Error { .. } | Phase::Model) {
         let e = s.edit();
         let (start, end) = e.range();
         let anchor = json!({"before": e.text[..start], "after": e.text[end..], "session": s.shell().active});
@@ -247,9 +253,23 @@ fn link<S: ShellHost>(s: &S, key: &'static str, word: &'static str, ink: rune::C
 
 /// `DictationError`: one line under the message box, `text-ui-11 text-risk px-3 pt-1`, with
 /// "Open Microphone settings" when the microphone is off, and "Dismiss".
-pub(crate) fn error_line<S: ShellHost>(s: &S) -> Option<El> {
-    let Phase::Error { message, mic_denied } = phase(s) else { return None };
+/// The model line has the same place: the offer, the progress, and the end of the download.
+pub(crate) fn error_line<S: ComposerHost>(s: &S) -> Option<El> {
     let c = colors();
+    let (message, mic_denied, ink, step) = match phase(s) {
+        Phase::Error { message, mic_denied } => (message, mic_denied, c.risk, None),
+        Phase::Model => {
+            let (message, failed, step) = model_line(s.shell().local(MODEL));
+            (message, false, if failed { c.risk } else { c.muted }, step)
+        }
+        _ => return None,
+    };
+    let step = step.map(|(word, loads)| {
+        let act = if loads { download::<S> } else { toggle::<S> };
+        link(s, "dictation-model", word, c.txt, c.accent, true)
+            .on_key(move |s: &mut S, key: &KeyEvent, tx: &mut Tx| enter(s, key, tx, act))
+            .on_press(move |s: &mut S, _: &mut Tx| act(s))
+    });
     // The link opens a macOS page. On the other systems the message names the settings.
     let open = (mic_denied && s.shell().facts.platform == "darwin").then(|| {
         link(s, "dictation-open-settings", "Open Microphone settings", c.risk, c.txt, true)
@@ -268,10 +288,26 @@ pub(crate) fn error_line<S: ShellHost>(s: &S) -> Option<El> {
             .pt(tokens::rem(0.25))
             .gap(tokens::rem(0.5))
             .center_y()
-            .child(text(message).font(body(ERROR_TYPE)).color(c.risk).wrap().shrink())
+            .child(text(message).font(body(ERROR_TYPE)).color(ink).wrap().shrink())
             .children(open)
+            .children(step)
             .child(dismiss),
     )
+}
+
+/// The text of the model line, whether it is a failure, and its button (true: it starts a download).
+fn model_line(model: Option<&Value>) -> (String, bool, Option<(&'static str, bool)>) {
+    let get = |k: &str| model.and_then(|m| m.get(k));
+    match get("state").and_then(Value::as_str) {
+        Some("loading") => (format!("Downloading the speech model: {}%", get("percent").and_then(Value::as_u64).unwrap_or(0)), false, None),
+        Some("ready") => ("Dictation is ready.".into(), false, Some(("Start", false))),
+        Some("failed") => (format!("The speech model did not download. {}", get("error").and_then(Value::as_str).unwrap_or("")), true, Some(("Try again", true))),
+        _ => ("Dictation needs one download of 335 MB. Your voice stays on this computer.".into(), false, Some(("Download", true))),
+    }
+}
+
+fn download<S: ShellHost>(s: &mut S) {
+    s.act(Action::PostOnly { path: DOWNLOAD.into(), body: json!({"args": []}) });
 }
 
 fn open_settings<S: ShellHost>(s: &mut S) {

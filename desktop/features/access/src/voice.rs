@@ -7,14 +7,16 @@
 //! write the spoken text into the message box.
 //!
 //! The two React engines:
-//! - `macos`: the speech helper (`apps/desktop/src/speech.rs`, Electron `speech-bridge.cjs`).
+//! - `macos` (the setting "Built in"): the speech helper of this computer
+//!   (`apps/desktop/src/speech.rs`, Electron `speech-bridge.cjs`).
 //!   Calls `voice.status`, then `voice.requestMicrophone`, then opens the microphone and calls
 //!   `voice.start` (`POST /bridge/desktop/voice.<call>`). While it listens, the microphone PCM
 //!   goes to `voice.write` in chunks (`Action::PostOnly`, base64), and the helper events come in
 //!   `shell.local[EVENTS]`: `partial` and `final` give the text, `done` ends it. A stop sends
-//!   `voice.stop` and waits for `done` (8 s at most). A failure sends `voice.cancel`. When the app
-//!   has no speech helper (a parity run, or not macOS), `voice.status` replies `{"ok": false}`
-//!   with no `available` field, and dictation goes on with the `whisper` engine.
+//!   `voice.stop` and waits for `done` (8 s at most). A failure sends `voice.cancel`. A helper
+//!   that needs its model first gives `model: "missing"`: the composer then offers the download
+//!   ([`MODEL`]). With no speech bridge (a parity run), `voice.status` replies `{"ok": false}` with
+//!   no `available` field, and dictation goes on with the `whisper` engine.
 //! - `whisper`: `GET /api/voice/status`, then the microphone (`mic::Capture`), a
 //!   `POST /api/voice/transcribe` of the whole recording every 1.2 s while it listens, and one
 //!   more after the stop.
@@ -31,6 +33,7 @@ use std::time::{Duration, Instant};
 /// `shell.local` key of the dictation state. The fields:
 /// - `phase`: React `DictationState.phase` (`idle`, `starting`, `listening`, `finishing`, `error`).
 /// - `message`, `mic_denied`: the error.
+/// - `model`: with an error, true when only the download of the speech model is left to do.
 /// - `seen`: the last `shell::DICTATE` count that this module took.
 /// - `stops`: the last [`STOP`] count that this module took.
 /// - `session`: the chat that was active when the dictation started. A switch to another chat ends
@@ -72,6 +75,10 @@ pub use mic::MICROPHONE_DENIED_MESSAGE;
 /// the Electron `voice:event` payloads (`{id, type, text | code, message | code, stderr}`). The
 /// app adds to the end. This module takes the whole array in each poll.
 pub const EVENTS: &str = "voice.events";
+
+/// `shell.local` key of the speech model download (the app writes it, `speech_model.rs`):
+/// `{"state": "loading" | "ready" | "failed", "percent", "error"}`.
+pub const MODEL: &str = "voice.model";
 
 /// `STOP_TIMEOUT_MS`: after a stop, the text so far wins when `done` does not come.
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
@@ -179,8 +186,8 @@ fn count(v: &Value, key: &str) -> u64 {
     v.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
-/// The voice settings (`readVoiceSettings`): the engine (`whisper` when stored, else `macos` on a
-/// Mac and `whisper` elsewhere), the language (`en-US`) and "Send when I say send".
+/// The voice settings (`readVoiceSettings`): the engine (`whisper` when stored, else `macos`), the
+/// language (`en-US`) and "Send when I say send".
 fn settings<S: ShellHost>(s: &S) -> (&'static str, String, bool) {
     let stored = s.shell().local(&format!("{STORAGE_PREFIX}{SETTINGS}")).cloned();
     let stored = match stored {
@@ -190,9 +197,7 @@ fn settings<S: ShellHost>(s: &S) -> (&'static str, String, bool) {
     let get = |k: &str| stored.as_ref().and_then(|v| v.get(k)).cloned();
     let engine = match get("engine").as_ref().and_then(Value::as_str) {
         Some("whisper") => "whisper",
-        Some("macos") => "macos",
-        _ if s.shell().facts.platform == "darwin" => "macos",
-        _ => "whisper",
+        _ => "macos",
     };
     let language = get("language").and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "en-US".into());
     (engine, language, get("sendOnPhrase").and_then(|v| v.as_bool()) == Some(true))
@@ -736,6 +741,13 @@ fn starting<S: ShellHost>(s: &mut S, now: &Value) -> bool {
                     whisper_status(s, &mut next);
                     set(s, next);
                 }
+                Ok(v) if v.get("model").is_some_and(|m| !m.is_null()) => {
+                    // A file that went away after its download: offer it again.
+                    if s.shell().local(MODEL).is_some_and(|m| m["state"] == "ready") {
+                        s.act(Action::Local(MODEL.into(), Value::Null));
+                    }
+                    set(s, json!({"phase": "error", "message": "", "mic_denied": false, "model": true}));
+                }
                 Ok(v) => {
                     let reason = v.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty());
                     fail(s, reason.unwrap_or("On-device dictation is not available."), false);
@@ -1035,11 +1047,10 @@ mod tests {
     fn whisper_listens(s: &mut Fake) {
         // SAFETY: as above (the silent capture of a parity run).
         unsafe { std::env::set_var("MARIONETTE_FIXTURES", "{}") };
-        s.shell.facts.platform = "linux".into();
         s.replies.insert(WHISPER_STATUS.into(), Ok(json!({"whisper": {"available": true}})));
         s.replies.insert(TRANSCRIBE.into(), Err("__pending".into()));
         press(s);
-        run(s, 2);
+        run(s, 3);
         assert_eq!(phase(&state(s)), "listening", "{:?}", state(s));
     }
 
@@ -1145,6 +1156,14 @@ mod tests {
         events(&mut s, json!([{"id": "voice-a-1", "type": "exit", "code": 1, "signal": null, "stderr": "boom"}]));
         run(&mut s, 1);
         assert_eq!(state(&s)["message"], "boom");
+
+        // A computer without the speech model gets the offer to load it, and no microphone opens.
+        let mut s = helper_fake();
+        s.replies.insert(STATUS.into(), Ok(json!({"engine": "local", "available": false, "reason": null, "model": "missing", "microphone": "granted"})));
+        press(&mut s);
+        run(&mut s, 4);
+        assert_eq!((phase(&state(&s)), state(&s)["model"].clone()), ("error", json!(true)));
+        assert_eq!(s.posts.len(), 1);
 
         // A start that fails is the error of its reply.
         let mut s = helper_fake();
