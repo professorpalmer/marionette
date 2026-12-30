@@ -450,7 +450,8 @@ fn statements(code: &str) -> Vec<Statement<'_>> {
         let end = starts.get(k + 1).copied().unwrap_or(code.len());
         let body = &code[start..end];
         let head = name_at(body);
-        let names_end = if head == "import" {
+        // `import(...)` and `import.meta` are values.
+        let names_end = if head == "import" && !body[head.len()..].trim_start().starts_with(['(', '.']) {
             let from = body.split(|c: char| !name_char(c)).find(|w| *w == "from");
             from.map_or(end, |w| w.as_ptr() as usize - code.as_ptr() as usize + w.len())
         } else {
@@ -596,6 +597,7 @@ fn no_value_before(code: &str, i: usize) -> bool {
     let before = code[..i].trim_end();
     if let Some(head) = before.strip_suffix("return")
         && !head.ends_with(name_char)
+        && !head.ends_with('.')
     {
         return true;
     }
@@ -639,7 +641,12 @@ fn declared_names(code: &str, spans: &[Highlight]) -> Vec<std::ops::Range<usize>
     for (r, _) in spans.iter().filter(|(_, p)| *p == Paint::Kind(Syntax::Keyword)) {
         // One span can hold more than one keyword (`export const `).
         for word in code[r.clone()].split(|c: char| !name_char(c)).filter(|w| matches!(*w, "const" | "let" | "var")) {
-            let after = word.as_ptr() as usize - code.as_ptr() as usize + word.len();
+            let at = word.as_ptr() as usize - code.as_ptr() as usize;
+            // `x as const` declares nothing.
+            if code[..at].trim_end().strip_suffix("as").is_some_and(|head| !head.ends_with(name_char)) {
+                continue;
+            }
+            let after = at + word.len();
             let rest = code[after..].trim_start();
             let name = name_at(rest);
             if !name.is_empty() && name != "enum" {
@@ -1024,6 +1031,12 @@ mod tests {
         };
         assert_eq!(kind("DEFAULT_PxORT"), Some(Paint::Kind(Syntax::Function)));
         assert_eq!(kind("Foo"), Some(Paint::Kind(Syntax::Function)));
+        for code in ["use_it(m);\nimport(\"x\").then((m) => m);", "const a = b as const\nfoo()"] {
+            let names = declared_names(code, &highlight(Some("typescript"), code));
+            assert!(names.iter().all(|r| &code[r.clone()] == "a"), "{code}");
+        }
+        assert_eq!(statements("import(\"x\").then(use_it)")[0].names_end, 0);
+        assert!(!no_value_before("a.return <b", 9) && no_value_before("return <b", 7));
         let from = highlight(Some("typescript"), "const from = 1;");
         assert!(from.contains(&(6..10, Paint::Kind(Syntax::Function))), "{from:?}");
     }

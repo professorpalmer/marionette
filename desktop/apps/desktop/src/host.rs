@@ -703,7 +703,7 @@ impl Host {
             // Blanks would hide the draft of that chat.
             self.set_composer("");
         } else if !draft.is_empty() {
-            self.edit = TextEdit::new(&format!("{draft}\n\n{}", self.edit.text));
+            self.set_composer(&format!("{draft}\n\n{}", self.edit.text));
         }
         self.open(&new.from);
     }

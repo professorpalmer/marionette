@@ -55,14 +55,22 @@ fn sort(nodes: &mut [Node]) {
 /// space sorts before punctuation, then come the digits, then the letters.
 const PUNCT: &str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
 
+/// The value of a decimal digit of any script. Each script has its ten digits in a row.
+fn digit(c: char) -> Option<u32> {
+    use icu_properties::{CodePointMapData, props::GeneralCategory};
+    let kinds = CodePointMapData::<GeneralCategory>::new();
+    let before = (0..=c as u32).rev().take_while(|&n| kinds.get32(n) == GeneralCategory::DecimalNumber).count() as u32;
+    before.checked_sub(1).map(|n| n % 10)
+}
+
 /// The primary weight of one character: its class, then its rank in the class.
 fn primary(c: char) -> (u8, u32) {
     if c.is_whitespace() {
         (0, 0)
     } else if let Some(i) = PUNCT.find(c) {
         (0, 1 + i as u32)
-    } else if c.is_ascii_digit() {
-        (1, c as u32)
+    } else if let Some(n) = digit(c) {
+        (1, n)
     } else if c.is_alphabetic() {
         (2, c.to_lowercase().next().unwrap_or(c) as u32)
     } else {
@@ -169,6 +177,8 @@ mod tests {
     #[test]
     fn a_space_sorts_before_punctuation() {
         assert!(locale_key("my b.md") < locale_key("my_a.md"));
+        // Digits of each script sort by their value.
+        assert!(locale_key("1") < locale_key("\u{663}") && locale_key("\u{663}") < locale_key("4"));
     }
 
     #[test]

@@ -981,6 +981,7 @@ name = "mn-files"
 version = "0.0.1"
 dependencies = [
  "icu_normalizer",
+ "icu_properties",
  "marionette-ui",
  "rune",
  "serde_json",

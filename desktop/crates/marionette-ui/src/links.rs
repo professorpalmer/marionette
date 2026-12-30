@@ -618,6 +618,7 @@ pub fn unlink_dead(text: &str) -> String {
     }
     // Each dead link, its label, and where the text of its line starts.
     let mut edits: Vec<(Range<usize>, &str, usize)> = Vec::new();
+    let mut live = Vec::new();
     // The dead link that is open, and the end of its label up to now.
     let mut dead: Option<(Range<usize>, usize)> = None;
     let mut images = 0;
@@ -638,6 +639,7 @@ pub fn unlink_dead(text: &str) -> String {
                 dead = Some((at, label));
                 continue;
             }
+            Event::Start(Tag::Link { .. }) => live.push(&text[at.clone()]),
             Event::End(TagEnd::Link) => {
                 if let Some((link, end)) = dead.take()
                     && let Some(n) = text[end..link.end].find("](")
@@ -662,6 +664,13 @@ pub fn unlink_dead(text: &str) -> String {
         if edits.peek().is_none_or(|next| next.2 != line_at) {
             keep_line_as_text(&mut out, line_at);
         }
+    }
+    // `[[a](dead)](b)` was text around a dead link. With the label alone it must stay text.
+    let mut live = live.into_iter().peekable();
+    let links = Parser::new_ext(&out, MARKDOWN).into_offset_iter().filter(|(e, _)| matches!(e, Event::Start(Tag::Link { .. })));
+    let new: Vec<usize> = links.filter(|(_, at)| live.next_if_eq(&&out[at.clone()]).is_none()).map(|(_, at)| at.start).collect();
+    for at in new.into_iter().rev() {
+        out.insert(at, '\\');
     }
     out
 }
@@ -854,6 +863,7 @@ mod tests {
         assert_eq!(unlink_dead(&autolink("see src/a.py now")), autolink("see src/a.py now"));
         assert_eq!(unlink_dead("[x](bare.py)"), "x");
         assert_eq!(unlink_dead("[x](src/a.py)"), "[x](src/a.py)");
+        assert_eq!(unlink_dead("[x](b.py) [[a](bare.py)](src/a.py) [y](c/d.py)"), r"x \[a](src/a.py) [y](c/d.py)");
         assert_eq!(unlink_dead("[x](https://e.com/a)"), "[x](https://e.com/a)");
         assert_eq!(unlink_dead("[x](job_0123456789ab)"), "[x](job_0123456789ab)");
         assert_eq!(unlink_dead("[x](#command/abc)"), "x");

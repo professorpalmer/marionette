@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use marionette_ui::Action;
 use marionette_ui::tokens::{colors, rem};
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rune::{Color, El, Live, TextStyle, Tx, col, el, text};
 use rune_kit::{Markdown, MarkdownStyle};
 
@@ -34,207 +34,62 @@ enum Block {
     Rule,
 }
 
-/// The fence of a line (` ``` ` or `~~~`, at most 3 spaces in): its mark and its length.
-fn fence(line: &str) -> Option<(char, usize)> {
-    let t = line.trim_start_matches(' ');
-    if line.len() - t.len() > 3 {
-        return None;
-    }
-    let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let n = t.chars().take_while(|c| *c == ch).count();
-    // A backtick after the mark makes the line inline code.
-    (n >= 3 && !(ch == '`' && t[n..].contains('`'))).then_some((ch, n))
-}
-
-fn heading(line: &str) -> Option<(u8, String)> {
-    let t = line.trim_start_matches(' ');
-    if line.len() - t.len() > 3 {
-        return None;
-    }
-    let n = t.chars().take_while(|c| *c == '#').count();
-    if n == 0 || n > 6 {
-        return None;
-    }
-    let rest = &t[n..];
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    // A closing run of `#` goes, but only after a space (`# C#` keeps it).
-    let rest = rest.trim();
-    let cut = rest.trim_end_matches('#');
-    let rest = if cut.is_empty() || cut.ends_with([' ', '\t']) { cut.trim_end() } else { rest };
-    Some((n as u8, rest.to_owned()))
-}
-
-fn is_rule(line: &str) -> bool {
-    // A tab at the start makes indented code or goes on with a paragraph.
-    let t = line.trim_start_matches(' ');
-    let Some(ch) = t.chars().next().filter(|c| matches!(c, '-' | '*' | '_')) else { return false };
-    line.len() - t.len() <= 3 && t.chars().all(|c| c == ch || c == ' ' || c == '\t') && t.chars().filter(|c| *c == ch).count() >= 3
-}
-
-/// The marker of a list item (`-`, `*`, `+`, or the `.` / `)` after a number) when the line
-/// starts one: a marker, then a space or the line end. A rule (`- - -`) is no item.
-fn item_mark(line: &str) -> Option<char> {
-    let t = line.trim_start_matches(' ');
-    if line.len() - t.len() > 3 || is_rule(line) {
-        return None;
-    }
-    let after = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
-    let first = t.chars().next()?;
-    if matches!(first, '-' | '*' | '+') {
-        return after(&t[1..]).then_some(first);
-    }
-    let digits = t.chars().take_while(char::is_ascii_digit).count();
-    let mark = t[digits..].chars().next().filter(|c| matches!(c, '.' | ')'))?;
-    ((1..=9).contains(&digits) && after(&t[digits + 1..])).then_some(mark)
-}
-
-fn is_item(line: &str) -> bool {
-    item_mark(line).is_some()
-}
-
-fn is_quote(line: &str) -> bool {
-    let t = line.trim_start_matches(' ');
-    line.len() - t.len() <= 3 && t.starts_with('>')
-}
-
 /// Only spaces and tabs. A no-break space is text.
-fn blank(line: &str) -> bool {
-    line.trim_start_matches([' ', '\t']).is_empty()
+const BLANK: [char; 2] = [' ', '\t'];
+
+/// The text of a heading: with no `#` marks, or with no line of `=` or `-` below it.
+fn heading_text(src: &str) -> String {
+    let src = src.trim_end_matches('\n');
+    if let Some((lines, _)) = src.rsplit_once('\n') {
+        return unindent(lines);
+    }
+    let t = src.trim_start_matches(BLANK).trim_start_matches('#').trim_matches(BLANK);
+    // A closing run of `#` goes, but only after a space (`# C#` keeps it).
+    let cut = t.trim_end_matches('#');
+    if cut.is_empty() || cut.ends_with(BLANK) { cut.trim_end_matches(BLANK) } else { t }.to_owned()
 }
 
-/// A line that starts a block of its own and so ends a paragraph.
-fn interrupts(line: &str) -> bool {
-    fence(line).is_some() || heading(line).is_some() || is_quote(line) || is_rule(line) || is_item(line)
+/// `src` with no indent of its lines and no line end after it.
+fn unindent(src: &str) -> String {
+    let lines: Vec<&str> = src.trim_end_matches('\n').split('\n').map(|l| l.trim_start_matches(BLANK)).collect();
+    lines.join("\n")
 }
 
 /// The top-level blocks of `src`.
 fn blocks(src: &str) -> Vec<Block> {
-    let lines: Vec<&str> = src.lines().collect();
+    let src = &src.replace("\r\n", "\n");
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        if blank(line) {
-            i += 1;
-            continue;
-        }
-        if let Some((ch, n)) = fence(line) {
-            let indent = line.len() - line.trim_start_matches(' ').len();
-            let mut body = Vec::new();
-            i += 1;
-            while i < lines.len() {
-                if let Some((c2, n2)) = fence(lines[i])
-                    && c2 == ch
-                    && n2 >= n
-                    && lines[i].trim().chars().all(|c| c == ch)
-                {
-                    i += 1;
-                    break;
+    let (mut depth, mut code) = (0, String::new());
+    for (event, at) in Parser::new_ext(src, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::Text(t) if depth == 1 => code.push_str(&t),
+            Event::Rule if depth == 0 => out.push(Block::Rule),
+            Event::End(end) => {
+                depth -= 1;
+                if depth > 0 {
+                    continue;
                 }
-                let l = lines[i];
-                let strip = l.len() - l.trim_start_matches(' ').len();
-                body.push(&l[strip.min(indent)..]);
-                i += 1;
-            }
-            out.push(Block::Code(body.join("\n")));
-            continue;
-        }
-        if let Some((level, t)) = heading(line) {
-            out.push(Block::Heading(level, t));
-            i += 1;
-            continue;
-        }
-        if is_rule(line) {
-            out.push(Block::Rule);
-            i += 1;
-            continue;
-        }
-        if line.starts_with("    ") || line.starts_with('\t') {
-            let mut body = Vec::new();
-            while i < lines.len() && (lines[i].starts_with("    ") || lines[i].starts_with('\t') || blank(lines[i])) {
-                body.push(lines[i].strip_prefix("    ").or_else(|| lines[i].strip_prefix('\t')).unwrap_or(""));
-                i += 1;
-            }
-            while body.last().is_some_and(|l| l.trim().is_empty()) {
-                body.pop();
-            }
-            out.push(Block::Code(body.join("\n")));
-            continue;
-        }
-        if is_quote(line) {
-            let mut body = Vec::new();
-            while i < lines.len() && !blank(lines[i]) {
-                let t = lines[i].trim_start_matches(' ');
-                match t.strip_prefix('>') {
-                    Some(rest) => body.push(rest.strip_prefix(' ').unwrap_or(rest)),
-                    // A lazy line continues the paragraph of the quote.
-                    None if !interrupts(lines[i]) => body.push(lines[i]),
-                    None => break,
-                }
-                i += 1;
-            }
-            out.push(Block::Quote(body.join("\n")));
-            continue;
-        }
-        if let Some(mark) = item_mark(line) {
-            // An item with another marker starts a new list.
-            let same = |l: &str| item_mark(l) == Some(mark);
-            let mut body = Vec::new();
-            while i < lines.len() {
-                let l = lines[i];
-                if blank(l) {
-                    // A blank line ends the list unless an item or an indented line follows.
-                    let next = lines[i + 1..].iter().find(|l| !blank(l));
-                    match next {
-                        Some(n) if same(n) || n.starts_with([' ', '\t']) => {
-                            body.push(l);
-                            i += 1;
-                            continue;
-                        }
-                        _ => break,
+                let text = &src[at.clone()];
+                out.push(match end {
+                    TagEnd::Heading(level) => Block::Heading(level as u8, heading_text(text)),
+                    TagEnd::CodeBlock => Block::Code(code.strip_suffix('\n').unwrap_or(&code).to_owned()),
+                    TagEnd::List(_) => {
+                        // With the indent of the first item, so the items keep their levels.
+                        let line = src[..at.start].rfind('\n').map_or(0, |i| i + 1);
+                        Block::List(src[line..at.end].trim_end_matches(['\n', ' ', '\t']).to_owned())
                     }
-                }
-                let indented = l.starts_with([' ', '\t']);
-                if !indented && is_item(l) && !same(l) {
-                    break;
-                }
-                if !indented && !is_item(l) && (body.last().is_some_and(|p: &&str| blank(p)) || interrupts(l)) {
-                    break;
-                }
-                body.push(l);
-                i += 1;
+                    TagEnd::BlockQuote(_) => {
+                        // A line with no mark continues the paragraph of the quote.
+                        let inner = |l: &'_ str| l.trim_start_matches(' ').strip_prefix('>').map_or(l.to_owned(), |l| l.strip_prefix(' ').unwrap_or(l).to_owned());
+                        Block::Quote(text.trim_end_matches('\n').split('\n').map(inner).collect::<Vec<_>>().join("\n"))
+                    }
+                    _ => Block::Para(unindent(text)),
+                });
+                code.clear();
             }
-            out.push(Block::List(body.join("\n")));
-            continue;
+            _ => {}
         }
-        // A paragraph, or a setext heading when a `===` or `---` line ends it.
-        let mut body = vec![line.trim_start_matches([' ', '\t'])];
-        i += 1;
-        let mut level = 0;
-        while i < lines.len() && !blank(lines[i]) {
-            let l = lines[i].trim_start_matches(' ');
-            // A line with more indent goes on with the paragraph.
-            let t = if lines[i].len() - l.len() > 3 { "" } else { l.trim_end() };
-            if !t.is_empty() && t.chars().all(|c| c == '=') {
-                level = 1;
-                i += 1;
-                break;
-            }
-            if !t.is_empty() && t.chars().all(|c| c == '-') {
-                level = 2;
-                i += 1;
-                break;
-            }
-            if interrupts(lines[i]) && !(is_item(lines[i]) && !starts_list_in_para(lines[i])) {
-                break;
-            }
-            body.push(lines[i].trim_start_matches([' ', '\t']));
-            i += 1;
-        }
-        let t = body.join("\n");
-        out.push(if level > 0 { Block::Heading(level, t) } else { Block::Para(t) });
     }
     out
 }
@@ -256,14 +111,6 @@ fn definitions(src: &str) -> String {
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// The label and the first text of a footnote definition (`[^label]: text`).
-fn note_start(line: &str) -> Option<(&str, &str)> {
-    let t = line.trim_start_matches(' ');
-    let (label, text) = t.strip_prefix("[^")?.split_once("]:")?;
-    let good = line.len() - t.len() <= 3 && !label.is_empty() && !label.contains(|c: char| c.is_whitespace() || c == '[' || c == ']');
-    good.then(|| (label, text.trim()))
-}
-
 /// The footnotes of the document: the text of each one by its label, and the labels in the order
 /// of their first reference.
 #[derive(Default)]
@@ -275,38 +122,26 @@ struct Notes {
 impl Notes {
     /// Takes the footnote definitions out of `src`.
     fn take(&mut self, src: &str) -> String {
-        let mut out = Vec::new();
-        let mut open: Option<(char, usize)> = None;
-        let mut lines = src.lines().peekable();
-        while let Some(line) = lines.next() {
-            match (open, fence(line)) {
-                (None, mark) => open = mark,
-                (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && line.trim().chars().all(|x| x == c) => open = None,
+        let (mut out, mut from, mut depth) = (String::with_capacity(src.len()), 0, 0);
+        for (event, at) in Parser::new_ext(src, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES).into_offset_iter() {
+            match event {
+                Event::Start(Tag::FootnoteDefinition(label)) if depth == 0 => {
+                    let note = &src[at.clone()];
+                    let text = note.split_once("]:").map_or("", |(_, text)| text).trim_matches(['\n', ' ', '\t']);
+                    let lines: Vec<&str> = text.split('\n').map(|l| l.strip_prefix("    ").or_else(|| l.strip_prefix('\t')).unwrap_or(l)).collect();
+                    self.texts.entry(label.to_lowercase()).or_insert_with(|| lines.join("\n"));
+                    out += &src[from..at.start];
+                    // The text above and below stay two paragraphs.
+                    out += "\n";
+                    from = at.end;
+                    depth += 1;
+                }
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
                 _ => {}
             }
-            let Some((label, first)) = note_start(line).filter(|_| open.is_none()) else {
-                out.push(line);
-                continue;
-            };
-            let mut text = vec![first];
-            while let Some(&next) = lines.peek() {
-                let indented = |l: &str| !blank(l) && (l.starts_with("    ") || l.starts_with('\t'));
-                let goes_on = if blank(next) {
-                    lines.clone().find(|l| !blank(l)).is_some_and(indented)
-                } else {
-                    // A line with no indent continues only a paragraph.
-                    indented(next) || !(text.last().is_some_and(|l| blank(l)) || interrupts(next) || note_start(next).is_some())
-                };
-                if !goes_on {
-                    break;
-                }
-                text.push(next.strip_prefix("    ").or_else(|| next.strip_prefix('\t')).unwrap_or(next));
-                lines.next();
-            }
-            self.texts.entry(label.to_lowercase()).or_insert_with(|| text.join("\n"));
-            out.push("");
         }
-        out.join("\n")
+        out + &src[from..]
     }
 
     /// `t` with a superscript number for each reference (`[^label]`) to a footnote.
@@ -362,7 +197,7 @@ fn document(src: &str) -> Vec<Block> {
         return blocks(src);
     }
     let mut notes = Notes::default();
-    let mut bs = blocks(&notes.take(src));
+    let mut bs = blocks(&notes.take(&src.replace("\r\n", "\n")));
     for b in &mut bs {
         if let Block::Heading(_, t) | Block::Para(t) | Block::List(t) | Block::Quote(t) = b {
             *t = notes.mark(t);
@@ -380,13 +215,6 @@ fn document(src: &str) -> Vec<Block> {
         bs.push(Block::List(items.join("\n")));
     }
     bs
-}
-
-/// A list item interrupts a paragraph only when it is a bullet or starts at 1 and has text.
-fn starts_list_in_para(line: &str) -> bool {
-    let t = line.trim_start();
-    let text = t.strip_prefix(['-', '*', '+']).or_else(|| t.strip_prefix("1.")).or_else(|| t.strip_prefix("1)"));
-    text.is_some_and(|text| !blank(text))
 }
 
 /// The top and bottom margins of a block, in points (`mt-*`, `mb-*`, `my-*`).
@@ -437,7 +265,8 @@ fn style(font: TextStyle, ink: Color) -> MarkdownStyle {
 /// Inline text of a heading, escaped so that the parser does not read its start as a block
 /// mark (`1. Start` is a heading, not a list).
 fn escape_start(t: &str) -> String {
-    if !interrupts(t) && definitions(t).is_empty() {
+    let first = Parser::new_ext(t, Options::ENABLE_TABLES).into_offset_iter().next();
+    if t.is_empty() || matches!(first, Some((Event::Start(Tag::Paragraph), at)) if at.start == 0) {
         return t.to_owned();
     }
     let digits = t.chars().take_while(char::is_ascii_digit).count();
@@ -666,8 +495,11 @@ mod tests {
 
     #[test]
     fn a_heading_keeps_a_hash_that_is_part_of_a_word() {
-        assert_eq!(super::heading("# C#"), Some((1, "C#".into())));
-        assert_eq!(super::heading("## Sub ##"), Some((2, "Sub".into())));
+        let heading = |src, level, text: &str| assert_eq!(blocks(src), vec![Block::Heading(level, text.into())], "{src}");
+        heading("# C#", 1, "C#");
+        heading("## Sub ##", 2, "Sub");
+        heading("# foo\u{a0}", 1, "foo\u{a0}");
+        heading("  #x\n  b\n===", 1, "#x\nb");
     }
 
     #[test]
@@ -699,6 +531,14 @@ mod tests {
         }
         assert_eq!(blocks("text\n\u{a0}\nmore"), vec![Block::Para("text\n\u{a0}\nmore".into())]);
         assert_eq!(blocks("text\n1. a"), vec![Block::Para("text".into()), Block::List("1. a".into())]);
+    }
+
+    #[test]
+    fn a_no_break_space_is_text_and_a_quote_keeps_its_lazy_line() {
+        assert_eq!(blocks("a\n===\u{a0}"), vec![Block::Para("a\n===\u{a0}".into())]);
+        assert_eq!(blocks("```\nx\n```\u{a0}\ny"), vec![Block::Code("x\n```\u{a0}\ny".into())]);
+        assert_eq!(blocks("> a\nb"), vec![Block::Quote("a\nb".into())]);
+        assert_eq!(blocks("  - a\n  - b\r\n\r\nc"), vec![Block::List("  - a\n  - b".into()), Block::Para("c".into())]);
     }
 
     #[test]

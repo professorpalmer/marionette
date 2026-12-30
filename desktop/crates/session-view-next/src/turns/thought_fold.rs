@@ -156,26 +156,26 @@ fn code_end(after: &str, ticks: usize) -> Option<usize> {
 
 /// `line` with [`CODE`] in the place of each code span, and the spans with their backticks.
 fn hide_code(line: &str) -> (String, Vec<String>) {
-    let line = line.replace(CODE, "");
     let (mut out, mut code) = (String::with_capacity(line.len()), Vec::new());
-    let mut rest = line.as_str();
+    let words = |out: &mut String, s: &str| out.extend(s.chars().filter(|&c| c != CODE));
+    let mut rest = line;
     while let Some(a) = rest.find('`') {
         let ticks = rest[a..].bytes().take_while(|&b| b == b'`').count();
         let after = &rest[a + ticks..];
         match code_end(after, ticks) {
             Some(n) => {
-                out.push_str(&rest[..a]);
+                words(&mut out, &rest[..a]);
                 out.push(CODE);
                 code.push(rest[a..a + ticks + n + ticks].to_owned());
                 rest = &after[n + ticks..];
             }
             None => {
-                out.push_str(&rest[..a + ticks]);
+                words(&mut out, &rest[..a + ticks]);
                 rest = after;
             }
         }
     }
-    out.push_str(rest);
+    words(&mut out, rest);
     (out, code)
 }
 
@@ -244,8 +244,7 @@ fn plain_narration(text: &str) -> String {
             if crate::timeline::step_fence(&mut fence, line) || fence.is_some() {
                 return line.to_owned();
             }
-            let hashes = line.chars().take_while(|&c| c == '#').count();
-            let line = if (1..=6).contains(&hashes) && line[hashes..].starts_with(char::is_whitespace) { line[hashes..].trim_start() } else { line };
+            let line = heading(line).unwrap_or(line);
             let (s, code) = hide_code(line);
             let s = unlink(&s, true);
             let s = unlink(&s, false);
@@ -260,6 +259,19 @@ fn plain_narration(text: &str) -> String {
         })
         .collect();
     lines.join("\n").trim_matches('\n').to_owned()
+}
+
+/// The text of a heading line (`## Text ##`), at most 3 spaces in.
+fn heading(line: &str) -> Option<&str> {
+    let blank = [' ', '\t'];
+    let t = line.trim_start_matches(' ');
+    let text = t.trim_start_matches('#');
+    if line.len() - t.len() > 3 || !(1..=6).contains(&(t.len() - text.len())) || !text.starts_with(blank) {
+        return None;
+    }
+    let text = text.trim_matches(blank);
+    let cut = text.trim_end_matches('#');
+    Some(if cut.is_empty() || cut.ends_with(blank) { cut.trim_end_matches(blank) } else { text })
 }
 
 /// How much of a thought its shut line takes: more than the widest column shows.
@@ -407,7 +419,7 @@ pub(crate) fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[Step], l
         Step::Thought { body, .. } => Some(body.as_cow()),
         _ => None,
     }).collect();
-    let src = plain_narration(&join_text(bodies.iter().map(|b| b.as_ref())));
+    let raw = join_text(bodies.iter().map(|b| b.as_ref()));
     let first = match steps.first() {
         Some(Step::Thought { started, summary, .. }) => Some((*started, *summary)),
         _ => None,
@@ -418,7 +430,7 @@ pub(crate) fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[Step], l
     let open = crate::disclosure::is_open(s, key, false);
     let words = if summary && !streaming && !open { line(bodies.iter().cloned()) } else { String::new() };
     // `if (!text || !text.trim()) return null`.
-    if src.trim().is_empty() {
+    if raw.trim().is_empty() {
         return el().key(key.to_owned());
     }
     let glyph = if open { &MN_CHEVRON_DOWN } else { &MN_CHEVRON_RIGHT };
@@ -446,7 +458,7 @@ pub(crate) fn view<S: TimelineHost>(s: &S, p: &Pal, key: &str, steps: &[Step], l
         let verb = if streaming { crate::working::shimmer(s, p, lead, MN_FOLD).key("thinking") } else { crate::style::mn_fold_words(lead, "") };
         let row_words = row().key("label").gap(mn_rem(0.25)).center_y().min_w(0.0).child(verb).children((!time.is_empty()).then(|| crate::style::mn_fold_time(&time)));
         // Open, the text is under the row, so a press at the same place shuts it.
-        return holder.child(row().w_full().min_w(0.0).child(button.max_w_full().child(row_words).child(chevron))).children(open.then(|| body::<S>(p, &src)));
+        return holder.child(row().w_full().min_w(0.0).child(button.max_w_full().child(row_words).child(chevron))).children(open.then(|| body::<S>(p, &plain_narration(&raw))));
     }
     let shown = text(words).key("words").font(MN_FOLD).color(mn_color("#8b919abf")).group_color(mn_color("#9aa1ab")).single_line().truncate_fade().shrink().min_w(0.0);
     holder.child(row().w_full().min_w(0.0).child(button.max_w_full().child(shown).child(chevron)))
@@ -461,6 +473,7 @@ mod tests {
         assert_eq!(plain_narration("## Plan:\n**Read** `a.py` and [the doc](x.md).\n"), "Plan:\nRead `a.py` and the doc.");
         assert_eq!(plain_narration("an *emphasis* here, a*b*c stays"), "an emphasis here, a*b*c stays");
         assert_eq!(plain_narration("\n\nx  \n"), "x");
+        assert_eq!(plain_narration("  # Title ##\n# C#\n#tag\n`a\u{e000}b` \u{e000}c"), "Title\nC#\n#tag\n`a\u{e000}b` c");
         assert_eq!(plain_narration("![shot](a.png) ok"), "shot ok");
         assert_eq!(plain_narration("***both*** and **one****two**"), "both and onetwo");
         assert_eq!(plain_narration("**Still streams"), "Still streams");

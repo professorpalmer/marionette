@@ -172,7 +172,7 @@ def scope_goal_paths_to_worktree(
         rest, after = match.groups()
         outside = _in_name(text[max(0, match.start() - 1):match.start()], "_-.~$%+/\\)]}")
         if rest is None:
-            outside = outside or _in_name(after, "_-~$%+#@&=*([{\\")
+            outside = outside or _in_name(after, "_-~$%+#@&=*([{\\/")
         else:
             inside = posixpath.normpath(rest.replace("\\", "/") if windows else rest)
             outside = outside or re.match(r"\.\.(?![\w.-])", inside) is not None
