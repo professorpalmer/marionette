@@ -176,8 +176,9 @@ impl Host {
         if sub.text.trim().is_empty() && self.pasted.is_empty() {
             return;
         }
-        // Two presses on one draft are one steer. Other text goes out while the first one waits.
-        let busy = self.inputs.pending.values().any(|p| matches!(p, Pending::Steer { session: s, text, .. } if *s == session && *text == sub.literal));
+        // Two presses on one draft are one steer. Other text goes out while the first one waits, and
+        // so do files: the first press took its own files out of the composer.
+        let busy = self.pasted.is_empty() && self.inputs.pending.values().any(|p| matches!(p, Pending::Steer { session: s, text, .. } if *s == session && *text == sub.literal));
         if busy {
             return;
         }
@@ -522,7 +523,9 @@ impl Host {
                 if let Some(id) = id {
                     self.inputs.attempted.entry(session.to_owned()).or_default().push(id);
                 }
-                self.inputs.errors.insert(session.to_owned(), e);
+                let why = crate::input_failure::message(&marionette_client::error_code(&e));
+                let why = why.unwrap_or_else(|| marionette_client::error_words(&e)).to_owned();
+                self.inputs.errors.insert(session.to_owned(), why);
                 self.drained_nothing(session);
             }
         }
@@ -625,6 +628,15 @@ mod tests {
         h.on_drained("a", None);
         assert!(!h.resume_follows("a"), "it does not wait for the end of a turn");
         assert!(h.resume_waits("a"));
+    }
+
+    #[test]
+    fn a_failed_handoff_shows_the_words_of_the_backend() {
+        let mut h = host();
+        for (error, shown) in [("/api/session/queue: HTTP 409: queue is busy", "queue is busy"), ("Queued model could not be selected.", "Queued model could not be selected.")] {
+            h.on_drained("a", Some(Err((None, error.into()))));
+            assert_eq!(h.queue_error().as_deref(), Some(shown));
+        }
     }
 
     #[test]

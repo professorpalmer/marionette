@@ -155,14 +155,14 @@ impl Host {
     }
 
     /// `dropComposerQuotes`: the sent items of `session` leave its composer. Items made after
-    /// the send stay.
+    /// the send stay, and so does an item whose reply changed after it.
     pub fn drop_quotes(&mut self, session: &str, sent: &[QuoteItem]) {
         if sent.is_empty() || self.quote_chat() != session {
             return;
         }
         let mut left = self.stored_quotes();
         for q in sent {
-            if let Some(i) = left.iter().position(|l| l.quote == q.quote && l.reply.trim() == q.reply.trim()) {
+            if let Some(i) = left.iter().position(|l| l == q) {
                 left.remove(i);
                 self.move_open_quote(|open| if open == i { None } else { Some(open - usize::from(open > i)) });
             }
@@ -214,6 +214,16 @@ mod tests {
         h.set_open_quote(Some(0));
         assert_eq!(h.drafts.quotes(&h.storage, "a")[0].reply, "my reply");
         assert_eq!(h.composer_quotes()[0].reply, "");
+    }
+
+    #[test]
+    fn a_reply_that_changed_after_the_send_stays() {
+        let mut h = host();
+        h.add_quote("q", "a");
+        let sent = h.composer_quotes();
+        h.set_quote_reply(0, "a ");
+        h.drop_quotes("a", &sent);
+        assert_eq!(h.composer_quotes().len(), 1);
     }
 
     #[test]

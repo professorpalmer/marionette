@@ -234,7 +234,7 @@ impl Drafts {
     pub fn taken(&mut self, storage: &mut Storage, plain: &dyn Fn(&str) -> bool, id: &str, text: &str, sent: &[QuoteItem]) -> bool {
         let mut quotes = self.quotes(storage, id);
         for q in sent {
-            if let Some(i) = quotes.iter().position(|l| l.quote == q.quote && l.reply.trim() == q.reply.trim()) {
+            if let Some(i) = quotes.iter().position(|l| l == q) {
                 quotes.remove(i);
             }
         }
@@ -323,9 +323,14 @@ impl Drafts {
     }
 }
 
-/// The bytes of a draft.
+/// The length of `text` as React counts it (`String.length`).
+fn length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The length of a draft.
 fn size(text: &str, quotes: &[QuoteItem]) -> usize {
-    quotes.iter().fold(text.len(), |n, q| n + q.quote.len() + q.reply.len())
+    quotes.iter().fold(length(text), |n, q| n + length(&q.quote) + length(&q.reply))
 }
 
 /// Can the plain file take this draft? Not a long one, and not one with a key in it.
@@ -438,11 +443,10 @@ pub fn has_secret_shape(text: &str) -> bool {
     // bearer <20+ of [a-z0-9._-+=/] with a digit>
     let token = |c: u8| alnum(c) || b"._-+=/".contains(&c);
     for i in starts("bearer") {
-        let sp = run(i + 6, &|c: u8| c.is_ascii_whitespace());
-        if sp == 0 {
+        let at = low.len() - low[i + 6..].trim_start().len();
+        if at == i + 6 {
             continue;
         }
-        let at = i + 6 + sp;
         let n = run(at, &token);
         if n >= 20 && digit_in(at, n) {
             return true;
@@ -453,18 +457,11 @@ pub fn has_secret_shape(text: &str) -> bool {
     let names = ["api_key", "api-key", "apikey", "x-harness-token", "authorization"];
     for name in names {
         for i in starts(name) {
-            let mut at = i + name.len();
-            at += run(at, &|c: u8| c.is_ascii_whitespace());
-            if !matches!(b.get(at), Some(b':' | b'=')) {
-                continue;
-            }
-            at += 1;
-            at += run(at, &|c: u8| c.is_ascii_whitespace());
-            if matches!(b.get(at), Some(b'"' | b'\'')) {
-                at += 1;
-            }
-            let n = run(at, &|c: u8| !c.is_ascii_whitespace() && c != b'"' && c != b'\'');
-            if n >= 16 && digit_in(at, n) {
+            let Some(value) = low[i + name.len()..].trim_start().strip_prefix([':', '=']) else { continue };
+            let value = value.trim_start();
+            let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+            let value = value.split(|c: char| c.is_whitespace() || c == '"' || c == '\'').next().unwrap_or_default();
+            if length(value) >= 16 && value.bytes().any(|c| c.is_ascii_digit()) {
                 return true;
             }
         }
@@ -504,6 +501,18 @@ mod tests {
         assert!(!has_secret_shape("the api key field is empty"));
         assert!(!has_secret_shape("disk-abcdefghijklmnop12345"));
         assert!(!has_secret_shape("sk-abcdefghijklmnopqrstuv"));
+    }
+
+    #[test]
+    fn a_limit_counts_characters_as_react_does() {
+        // 120,000 bytes and 40,000 characters, then one character over the limit.
+        assert!(storable(&"\u{65e5}".repeat(40_000), &[]));
+        assert!(!storable(&"\u{65e5}".repeat(MAX_STORED_CHARS + 1), &[]));
+        // A value of 9 characters is no key.
+        assert!(!has_secret_shape("api_key=1\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"));
+        // `\s` takes a no-break space.
+        assert!(has_secret_shape("api_key:\u{a0}'12345678abcdefgh'"));
+        assert!(has_secret_shape("bearer\u{a0}abc123def456ghi789jkl0"));
     }
 
     fn plain(_: &str) -> bool {

@@ -87,7 +87,7 @@ pub struct Host {
     /// `relocate_session`), with the folder that each names.
     pub relocates: HashMap<String, String>,
     pub plans: crate::plan_reply::Plans,
-    /// The chat of the last usage read, and the reads since it opened.
+    /// The chat of the last usage read, and the reads after the one of its switch.
     usage_for: Option<String>,
     usage_tries: u32,
     /// The unavailable replies since then that did not replace the good numbers.
@@ -699,7 +699,10 @@ impl Host {
         let Some(new) = self.new_chat.take() else { return };
         let typed = self.edit.text.trim().to_owned();
         let draft = self.drafts.peek(&self.storage, &new.from).unwrap_or_default();
-        if !typed.is_empty() && !draft.is_empty() {
+        if typed.is_empty() {
+            // Blanks would hide the draft of that chat.
+            self.set_composer("");
+        } else if !draft.is_empty() {
             self.edit = TextEdit::new(&format!("{draft}\n\n{typed}"));
         }
         self.open(&new.from);
@@ -1231,9 +1234,16 @@ impl Host {
     /// A new backend connection: the replies of the old one do not come any more.
     pub fn read_images_again(&mut self) {
         self.image_tries.clear();
-        for path in self.user_image_reads.keys() {
-            let _ = self.cmds.send(Cmd::GetBytes(path.clone()));
+        let paths: std::collections::BTreeSet<String> = self.user_image_reads.keys().cloned().chain(self.composer_image_reads()).collect();
+        for path in paths {
+            let _ = self.cmds.send(Cmd::GetBytes(path));
         }
+    }
+
+    /// The reads of the stored images in the composers (the edit of a queued prompt) that did not
+    /// come yet.
+    fn composer_image_reads(&self) -> impl Iterator<Item = String> + '_ {
+        self.pasted.iter().chain(self.pasted_kept.values().flatten()).filter(|p| p.is_image() && p.bytes.is_empty()).map(|p| image_path(&p.path))
     }
 
     /// `flashUploadError`: the line shows for 6 s. An idle window draws no frame, so a timer
@@ -1276,7 +1286,8 @@ impl Host {
     /// longer wait. After the last one, the next load of the chat starts again.
     fn retry_user_image(&mut self, path: &str) {
         const WAITS: [u64; 5] = [200, 500, 1000, 2000, 4000];
-        if !self.user_image_reads.contains_key(path) {
+        if !self.user_image_reads.contains_key(path) && !self.composer_image_reads().any(|p| p == path) {
+            self.image_tries.remove(path);
             return;
         }
         let tries = self.image_tries.entry(path.to_owned()).or_default();
@@ -1824,6 +1835,8 @@ impl Host {
                 done.push(i);
             }
         }
+        // Two waits can have one path: the bytes stay until each has them.
+        let mut taken = Vec::new();
         for i in done.iter().rev() {
             match self.peeks.remove(*i) {
                 PeekWait::Spill { uri, session, path } => {
@@ -1836,8 +1849,9 @@ impl Host {
                 }
                 PeekWait::Image { url, path } => {
                     self.shell.get_errors.remove(&path);
-                    if let Some(b) = self.shell.bytes.remove(&path) {
-                        crate::sv::peek::image_bytes(self, &url, b.data.to_vec());
+                    if let Some(data) = self.shell.bytes(&path).map(|b| b.data.to_vec()) {
+                        crate::sv::peek::image_bytes(self, &url, data);
+                        taken.push(path);
                     } else if let Some(file) = path.strip_prefix("/api/image?path=") {
                         // That route has only uploads. `view_image` also reads other files.
                         let path = format!("/api/file/raw?path={file}");
@@ -1846,6 +1860,9 @@ impl Host {
                     }
                 }
             }
+        }
+        for path in taken {
+            self.shell.bytes.remove(&path);
         }
         !done.is_empty()
     }
@@ -2742,7 +2759,8 @@ impl Host {
             every = every.max(10.0);
         }
         if switched || now - self.usage_at >= every {
-            self.usage_tries += 1;
+            // The read of the switch is not one of the 8.
+            self.usage_tries += u32::from(!switched);
             self.usage_at = now;
             self.usage_waits = true;
             let _ = self.cmds.send(Cmd::Get(USAGE.into()));
@@ -2966,7 +2984,7 @@ impl mn_composer::ComposerHost for Host {
         let Some(session) = self.shell.active.clone().filter(|s| !s.is_empty()) else {
             return self.upload_failed(mn_composer::attach::NO_CHAT.into(), tx);
         };
-        let images = self.pasted.iter().filter(|p| p.is_image()).count() + self.uploads.values().filter(|u| !u.document).count();
+        let images = self.pasted.iter().filter(|p| p.is_image()).count() + self.uploads.values().filter(|u| !u.document && u.session == session).count();
         if !document && images >= mn_composer::attach::MAX_IMAGES {
             self.flash_upload_error("Maximum 8 images allowed per message".into());
             tx.instant();
@@ -3359,6 +3377,53 @@ mod chat_file_tests {
         assert!(h.upload_error.is_some());
     }
 
+    /// A stored image in the composer (the edit of a queued prompt) loads as one of a message does.
+    #[test]
+    fn an_image_in_the_composer_loads_again() {
+        let (mut h, rx) = host();
+        let image = || mn_composer::attach::Pasted::new("one.png".into(), "one.png".into(), "image/png".into(), std::sync::Arc::from([]));
+        h.pasted.push(image());
+        h.pasted_kept.insert("b".into(), vec![image()]);
+        h.read_images_again();
+        assert_eq!(reads(&rx), [image_path("one.png")], "a new connection reads it one time");
+        h.on_user_image(&image_path("one.png"), &Err("HTTP 500: no".into()));
+        assert_eq!(h.image_tries.get(&image_path("one.png")), Some(&1), "a failed read has another try");
+    }
+
+    #[test]
+    fn the_uploads_of_another_chat_do_not_count() {
+        let (mut h, _rx) = host();
+        for tag in 100..108 {
+            h.uploads.insert(tag, Upload { session: "b".into(), name: "x.png".into(), mime: "image/png", bytes: std::sync::Arc::from([1]), document: false });
+        }
+        mn_composer::ComposerHost::attach(&mut h, "n.png".into(), "image/png", std::sync::Arc::from([1]), false, &mut Tx::default());
+        assert_eq!((h.uploads.len(), h.upload_error.is_some()), (9, false));
+    }
+
+    #[test]
+    fn blanks_in_a_failed_new_chat_do_not_hide_the_draft() {
+        let (mut h, _rx) = host();
+        h.parked = None;
+        h.sync_drafts();
+        h.edit = TextEdit::new("draft of a");
+        h.act(Action::NewSession);
+        h.edit = TextEdit::new("  ");
+        h.new_chat_failed();
+        assert_eq!(h.edit.text, "draft of a");
+    }
+
+    #[test]
+    #[cfg(feature = "timeline")]
+    fn one_reply_serves_each_wait_for_an_image() {
+        let (mut h, rx) = host();
+        h.load_peek_image("one.png", &mut Tx::default());
+        h.load_peek_image("one.png", &mut Tx::default());
+        let path = reads(&rx).remove(0);
+        h.shell.store_bytes(path.clone(), image(1));
+        h.poll_peeks();
+        assert!(h.peeks.is_empty() && reads(&rx).is_empty() && h.shell.bytes(&path).is_none());
+    }
+
     /// `view_image` reads workspace files, and `/api/image` gives only uploads.
     #[test]
     #[cfg(feature = "timeline")]
@@ -3458,6 +3523,19 @@ mod usage_tests {
         }
         assert_eq!(h.take_usage(Ok(bare.clone())), Some(Ok(bare)));
         assert_eq!(h.take_usage(Err("down".into())), Some(Err("down".into())));
+    }
+
+    #[test]
+    fn a_switch_reads_and_then_tries_8_times() {
+        let mut h = Host::new();
+        let (tx, sent) = channel();
+        h.cmds = tx;
+        h.shell.active = Some("a".into());
+        for n in 0..12 {
+            h.step_usage(100.0 + f64::from(n) * 0.2);
+            h.take_usage(Ok(reply("b", 1)));
+        }
+        assert_eq!(sent.try_iter().count(), 9);
     }
 
     #[test]

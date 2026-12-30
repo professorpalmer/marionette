@@ -442,12 +442,14 @@ fn read_transcript(backend: &Backend, id: &str, opens: bool, evs: &Sender<Ev>, w
         for round in 0..3 {
             nap(2000 * round);
             let mut last = None;
+            let mut shown = false;
             for attempt in 0..4 {
                 match backend.transcript(&id) {
                     Ok(rows) if rows.is_empty() && opens => {
                         // The empty chat shows now. A later reply with rows replaces it.
-                        if attempt == 0 {
+                        if !shown {
                             send(Ok(rows));
+                            shown = true;
                         }
                         last = None;
                         nap(200 * (attempt + 1));
@@ -553,6 +555,24 @@ mod tests {
             }
         });
         (Backend::new(base, "t"), lines, go)
+    }
+
+    #[test]
+    fn an_empty_chat_shows_after_a_failed_read() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let b = Backend::new(format!("http://{}", l.local_addr().unwrap()), "t");
+        std::thread::spawn(move || {
+            for (n, c) in l.incoming().enumerate() {
+                let Ok(mut c) = c else { return };
+                let _ = c.read(&mut [0u8; 8192]);
+                let status = if n == 0 { "500 Internal Server Error" } else { "200 OK" };
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{{\"display\":[]}}");
+            }
+        });
+        let (tx, rx) = channel();
+        read_transcript(&b, "s", true, &tx, &(Arc::new(|| {}) as Waker));
+        drop(tx);
+        assert!(matches!(rx.recv_timeout(HANG), Ok(Ev::Transcript(_, Ok(rows))) if rows.is_empty()));
     }
 
     fn start(b: Backend) -> (Sender<Cmd>, Receiver<Ev>) {

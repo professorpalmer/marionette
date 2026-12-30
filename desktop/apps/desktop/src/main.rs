@@ -303,7 +303,7 @@ fn setup(s: &mut Host, waker: Waker) {
     }
     // A live backend first (an env URL, else the marker and a probe with its token). A window
     // with none starts one (Electron `_startBackendOnce`). A headless run never starts one.
-    let explicit = std::env::var_os("MARIONETTE_URL").is_some();
+    let explicit = launch::names_backend();
     let found = Backend::discover();
     let backend = match found {
         Ok(b) if headless || explicit || b.answers(std::time::Duration::from_secs(3)) => b,
@@ -428,22 +428,26 @@ fn watched(s: &mut Host) -> bool {
     changed
 }
 
+/// The pictures in the text of the chat come from the backend.
+#[cfg(feature = "timeline")]
+fn set_picture_fetch(s: &Host) {
+    let Some(b) = s.backend.clone() else { return };
+    let files = move |folder: &str, path: &str| {
+        let path = format!("{}/{path}", folder.trim_end_matches('/'));
+        let bytes = b.get_bytes(&format!("/api/file/raw?path={}", marionette_client::encode(&path)))?;
+        Ok(std::sync::Arc::unwrap_or_clone(bytes.data))
+    };
+    // A picture on the web shows its alt text: this client reads only its backend.
+    let web = |_: &str| Err("not loaded".to_owned());
+    s.view.media.markdown.set_fetch(std::sync::Arc::new(files), std::sync::Arc::new(web));
+}
+
 /// Starts the worker thread on `backend` and the first reads.
 fn connect(s: &mut Host, backend: Backend, waker: Waker, headless: bool) {
     s.backend = Some(backend.clone());
     s.backend_misses = 0;
     #[cfg(feature = "timeline")]
-    {
-        let b = backend.clone();
-        let files = move |folder: &str, path: &str| {
-            let path = format!("{}/{path}", folder.trim_end_matches('/'));
-            let bytes = b.get_bytes(&format!("/api/file/raw?path={}", marionette_client::encode(&path)))?;
-            Ok(std::sync::Arc::unwrap_or_clone(bytes.data))
-        };
-        // A picture on the web shows its alt text: this client reads only its backend.
-        let web = |_: &str| Err("not loaded".to_owned());
-        s.view.media.markdown.set_fetch(std::sync::Arc::new(files), std::sync::Arc::new(web));
-    }
+    set_picture_fetch(s);
     if headless && !flag("--async") {
         load_now(s, &backend);
         return;
@@ -1344,8 +1348,10 @@ fn on_key(s: &mut Host, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if settings_open(s) || marionette_ui::modal::is_open(&s.shell) {
         return false;
     }
-    if keys::hotkey(ev) == Some(keys::Hotkey::CloseTab) {
-        return close_tab(s, tx);
+    if let Some(key @ keys::Hotkey::CloseTab) = keys::hotkey(ev) {
+        if !(keys::shell_keeps(ev, key) && terminal_focused(tx.focused_path())) {
+            return close_tab(s, tx);
+        }
     }
     #[cfg(feature = "terminal")]
     if mn_terminal::on_key(s, ev, tx) {
@@ -1784,6 +1790,8 @@ fn reload_view(s: &mut Host) {
     if let Some(waker) = s.waker.clone() {
         s.view.setup(waker, s.headless);
     }
+    #[cfg(feature = "timeline")]
+    set_picture_fetch(s);
     if let Some(id) = s.shell.active.clone() {
         s.rebuild_next(&id);
         let _ = s.cmds.send(net::Cmd::Reload(id));
@@ -1913,6 +1921,27 @@ mod tests {
         let sent: Vec<net::Cmd> = h.parked.take().unwrap().0.try_iter().collect();
         assert!(sent.iter().any(|c| matches!(c, net::Cmd::Reload(id) if id == "s1")));
         assert!(!sent.iter().any(|c| matches!(c, net::Cmd::Post { .. } | net::Cmd::PostOnly { .. })));
+    }
+
+    #[cfg(feature = "timeline")]
+    #[test]
+    fn a_reload_still_loads_the_pictures_of_the_chat() {
+        let mut h = Host::new();
+        h.waker = Some(std::sync::Arc::new(|| {}));
+        h.headless = true;
+        h.backend = Some(Backend {
+            base: "http://127.0.0.1:9".into(),
+            token: String::new(),
+            fixtures: Some(std::sync::Arc::new(json!({"/api/file/raw": {"__base64": "iVBORw0K", "__type": "image/png"}}))),
+            fixtures_only: None,
+        });
+        reload_view(&mut h);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.view.media.markdown.bytes(Some("/w"), "a.png").is_none() {
+            assert!(std::time::Instant::now() < end, "no picture after the reload");
+            let _ = h.view.media.markdown.image(Some("/w"), "a.png");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// The chat and the composer copy an image. Only an open peek takes it from the shell.

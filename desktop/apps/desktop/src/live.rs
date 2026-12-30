@@ -182,7 +182,8 @@ impl Host {
     pub(crate) fn stop_failed(&mut self, id: &str) {
         self.input_released(id);
         if let Some(list) = self.terminals.get_mut(id) {
-            list.pop_if(|(at, _)| at.is_none());
+            // A Stop in an idle chat added no chip: the last one can be of a turn that ended itself.
+            list.pop_if(|(at, row)| at.is_none() && row["cause"] == "cancelled");
         }
         self.rebuild_next(id);
         let _ = self.cmds.send(Cmd::Reload(id.to_owned()));
@@ -866,6 +867,34 @@ mod tests {
             h.steer_input(false);
             assert_eq!(h.inputs_in_flight(), sent);
         }
+    }
+
+    /// Files with no text are a new steer also while the first one waits.
+    #[test]
+    fn a_second_steer_with_other_files_goes_out() {
+        let mut h = host("a");
+        h.start_turn("a", "hi");
+        for (path, sent) in [("/tmp/one.txt", 1), ("/tmp/two.txt", 2)] {
+            h.pasted.push(mn_composer::attach::Pasted::new(path.into(), path.into(), "text/plain".into(), std::sync::Arc::from([])));
+            h.steer_input(false);
+            assert_eq!((h.inputs_in_flight(), h.pasted.len()), (sent, 0));
+        }
+    }
+
+    /// A Stop in an idle chat adds no end chip, so its failure takes none.
+    #[test]
+    fn a_failed_stop_takes_only_its_own_end_chip() {
+        let mut h = host("a");
+        h.start_turn("a", "hi");
+        h.end_turn_now("a", false);
+        h.stop_turn();
+        h.stop_replied("a", Err("no".into()));
+        assert_eq!(h.terminals["a"].len(), 1);
+        h.start_turn("a", "again");
+        h.stop_turn();
+        assert_eq!(h.terminals["a"].len(), 2);
+        h.stop_replied("a", Err("no".into()));
+        assert_eq!(h.terminals["a"].len(), 1);
     }
 
     /// A command that ran when the app opened the chat ends in its own card.

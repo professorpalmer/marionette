@@ -335,15 +335,25 @@ pub fn pick(env: &HashMap<String, String>, home: &Path) -> Result<(PathBuf, Path
     Ok((root, python))
 }
 
+/// The value of a variable. An empty one counts as not set (Electron `||`).
+fn var<'a>(env: &'a HashMap<String, String>, key: &str) -> Option<&'a String> {
+    env.get(key).filter(|v| !v.is_empty())
+}
+
+/// The checkout that the user names.
+fn named_checkout(env: &HashMap<String, String>) -> Option<&String> {
+    var(env, "MARIONETTE_CHECKOUT").or_else(|| var(env, "HARNESS_CHECKOUT"))
+}
+
+/// Does `MARIONETTE_URL` name the backend to use?
+pub fn names_backend() -> bool {
+    std::env::var_os("MARIONETTE_URL").is_some_and(|v| !v.is_empty())
+}
+
 /// The checkout folder and its interpreter, ready or not.
 fn paths(env: &HashMap<String, String>, home: &Path) -> (PathBuf, PathBuf) {
-    let root = env
-        .get("MARIONETTE_CHECKOUT")
-        .or_else(|| env.get("HARNESS_CHECKOUT"))
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".marionette").join("release"));
-    let python = env.get("PMHARNESS_PYTHON").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| venv_python(&root));
+    let root = named_checkout(env).map(PathBuf::from).unwrap_or_else(|| home.join(".marionette").join("release"));
+    let python = var(env, "PMHARNESS_PYTHON").map(PathBuf::from).unwrap_or_else(|| venv_python(&root));
     (root, python)
 }
 
@@ -384,9 +394,13 @@ pub fn backend_env(
     env.insert("MARIONETTE_APP_ROOT".into(), path(root));
     env.insert("HARNESS_PARENT_PID".into(), parent.to_string());
     // One id for the life of this app: the backend keeps the usage of this run over a restart.
-    env.entry("HARNESS_APP_RUN_ID".into()).or_insert_with(|| RUN_ID.clone());
+    if var(&env, "HARNESS_APP_RUN_ID").is_none() {
+        env.insert("HARNESS_APP_RUN_ID".into(), RUN_ID.clone());
+    }
     env.insert("PUPPETMASTER_MODELS_PATH".into(), path(&home.join(".pmharness").join("marionette-models.json")));
-    env.entry("PMHARNESS_PYTHON".into()).or_insert_with(|| path(python));
+    if var(&env, "PMHARNESS_PYTHON").is_none() {
+        env.insert("PMHARNESS_PYTHON".into(), path(python));
+    }
     env
 }
 
@@ -617,7 +631,7 @@ const LEASE_TIMEOUT: Duration = Duration::from_secs(20);
 /// only one to use. A backend that does not answer but still runs is busy, or it ends with the app
 /// that the person just closed: this waits for the one or the other.
 pub fn attach_or_start(log: &Path, progress: &dyn Fn(&str, u8), start_one: bool) -> Launch {
-    let explicit = !start_one || std::env::var_os("MARIONETTE_URL").is_some();
+    let explicit = !start_one || names_backend();
     let end = Instant::now() + LEASE_TIMEOUT;
     loop {
         match Backend::discover() {
@@ -649,7 +663,7 @@ pub fn start(log: &Path, progress: &dyn Fn(&str, u8)) -> Result<(Backend, Owned)
     let (root, python) = paths(&own, &home);
     // A user interpreter (`PMHARNESS_PYTHON`) is the user's to install: no setup for it.
     let shell = login_shell_env(&session);
-    if !own.contains_key("PMHARNESS_PYTHON") {
+    if var(&own, "PMHARNESS_PYTHON").is_none() {
         let mut env = own.clone();
         if let Some(path) = shell.get("PATH") {
             let key = crate::setup::path_var(&env).map_or("PATH".to_owned(), |(k, _)| k.to_owned());
@@ -657,7 +671,7 @@ pub fn start(log: &Path, progress: &dyn Fn(&str, u8)) -> Result<(Backend, Owned)
         }
         if !crate::setup::ready(&root, &python) {
             crate::setup::run(&root, &env, &home, progress).map_err(|e| format!("Marionette setup failed: {e}"))?;
-        } else if !own.contains_key("MARIONETTE_CHECKOUT") && !own.contains_key("HARNESS_CHECKOUT") {
+        } else if named_checkout(&own).is_none() {
             // The app's own release checkout follows the app. A folder that the user names does not.
             if let Err(e) = crate::setup::advance(&root, &env, &home, progress) {
                 eprintln!("marionette: the backend update failed, the old one starts: {e}");
@@ -718,6 +732,16 @@ mod tests {
         let err = pick(&HashMap::new(), &dir).unwrap_err();
         assert!(err.contains(".marionette"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_variable_counts_as_not_set() {
+        let own = map(&[("MARIONETTE_CHECKOUT", ""), ("HARNESS_CHECKOUT", "/co"), ("PMHARNESS_PYTHON", ""), ("HARNESS_APP_RUN_ID", "")]);
+        let (root, python) = paths(&own, Path::new("/h"));
+        assert_eq!((root.as_path(), &python), (Path::new("/co"), &venv_python(Path::new("/co"))));
+        let env = backend_env(&HashMap::new(), &own, "tok", Path::new("/st"), &root, &python, 42, Path::new("/h"));
+        assert_eq!(env["HARNESS_APP_RUN_ID"], *RUN_ID);
+        assert_eq!(env["PMHARNESS_PYTHON"], python.to_string_lossy());
     }
 
     #[test]
