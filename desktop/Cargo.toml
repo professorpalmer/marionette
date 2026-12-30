@@ -21,6 +21,7 @@ members = [
     "features/header",
     "features/history",
     "features/jobs",
+    "features/mono",
     "features/panelbar",
     "features/processes",
     "features/rail",

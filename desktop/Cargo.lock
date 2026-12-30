@@ -1134,6 +1134,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mn-mono"
+version = "0.0.1"
+
+[[package]]
 name = "mn-onboarding"
 version = "0.0.1"
 dependencies = [

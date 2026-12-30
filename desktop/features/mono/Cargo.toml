@@ -1,0 +1,8 @@
+[package]
+name = "mn-mono"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
