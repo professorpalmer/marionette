@@ -53,7 +53,7 @@ jobs:
           set -euo pipefail
           [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-mac -D feed
-          new=$(sed -n 's/^version: *//p' feed/latest-mac.yml | tr -d "\r'\"")
+          new=$(jq -er .version feed/latest-mac.yml)
           old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
           echo "$old to $new, run $RUN"; ls -l feed
           printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
@@ -96,7 +96,7 @@ jobs:
           set -euo pipefail
           [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-win -D feed
-          new=$(sed -n 's/^version: *//p' feed/latest.yml | tr -d "\r'\"")
+          new=$(jq -er .version feed/latest.yml)
           old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
           echo "$old to $new, run $RUN"; ls -l feed
           printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
@@ -151,7 +151,7 @@ jobs:
           set -euo pipefail
           [ -n "$RUN" ] || RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow release.yml --status success --limit 1 --json databaseId -q '.[0].databaseId')
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n installer-linux -D feed
-          new=$(sed -n 's/^version: *//p' feed/latest-linux.yml | tr -d "\r'\"")
+          new=$(jq -er .version feed/latest-linux.yml)
           old=0.9.780; [ "$new" != "$old" ] || old=0.9.779
           echo "$old to $new, run $RUN"; ls -l feed
           printf 'NEW=%s\nOLD=%s\n' "$new" "$old" >> "$GITHUB_ENV"
