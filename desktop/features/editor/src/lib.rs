@@ -9,9 +9,8 @@
 //! The model ([`Editor`]) lives in the host ([`EditorHost`]). The text of each open file is the
 //! host field [`text_key`], so the code view edits it in place.
 //!
-//! Hooks: `views.rs` (feature `views`), `inline.rs` (feature `inline`) and `web.rs` (feature
-//! `web`) are the points where later builders add the previews, the inline edit and the HTML and
-//! PDF previews. They do nothing while off.
+//! Its parts: `views.rs` (the previews), `inline.rs` (the inline edit and the change review) and
+//! `web.rs` (feature `web`: the HTML and PDF previews).
 //!
 //! One difference from React, on purpose: unsaved edits survive a switch to another tab. React
 //! mounts one pane for the active tab and reads the file again on each change of `path`. A user

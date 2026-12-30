@@ -97,9 +97,8 @@ worktrees = ["board", "dep:mn-worktrees"]
 review = ["board", "dep:mn-review"]
 # The file editor: the tab strip and the file pane in the center (`features/editor`).
 editor = ["dep:mn-editor"]
-# The editor with the previews (`views`), the inline edit and review (`inline`), and the HTML
-# and PDF previews in the web engine (`web`).
-editor-full = ["editor", "mn-editor/views", "mn-editor/inline", "web", "mn-editor/web"]
+# The editor with the HTML and PDF previews in the web engine (`web`).
+editor-full = ["editor", "web", "mn-editor/web"]
 # The Terminal card (`features/terminal`) and the Browser card (`features/browser`).
 terminal = ["board", "dep:mn-terminal"]
 processes = ["board", "dep:mn-processes"]

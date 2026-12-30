@@ -213,14 +213,16 @@ pub fn take_wiki_connected() -> bool {
 }
 
 /// Electron `isLoopbackWikiConnectUrl`: the wiki return page on this machine
-/// (`http://127.0.0.1:PORT/api/wiki/connect?nonce=...`), with a nonce. The host must end at a
-/// port or a path, so `127.0.0.1.example.com` is not loopback.
+/// (`http://127.0.0.1:PORT/api/wiki/connect?nonce=...`), with a nonce. Only a port can follow the
+/// host, so `127.0.0.1.example.com` is not loopback.
 pub fn is_loopback_wiki_connect(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("http://").or_else(|| lower.strip_prefix("https://")) else { return false };
-    let host_ok = ["127.0.0.1", "localhost", "[::1]"]
-        .iter()
-        .any(|h| rest.strip_prefix(h).is_some_and(|r| r.is_empty() || r.starts_with([':', '/', '?', '#'])));
+    // Only a port can follow the host: in `127.0.0.1:80@example.com` the host is `example.com`.
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let host_ok = ["127.0.0.1", "localhost", "[::1]"].iter().any(|h| {
+        authority.strip_prefix(h).is_some_and(|r| r.is_empty() || r.strip_prefix(':').is_some_and(|p| p.bytes().all(|b| b.is_ascii_digit())))
+    });
     if !host_ok {
         return false;
     }
@@ -578,6 +580,7 @@ mod tests {
         assert!(!is_loopback_wiki_connect("http://127.0.0.1:8899/api/wiki/connect"));
         assert!(!is_loopback_wiki_connect("http://127.0.0.1:8899/api/wiki/connect?nonce="));
         assert!(!is_loopback_wiki_connect("http://127.0.0.1.example.com/api/wiki/connect?nonce=n"));
+        assert!(!is_loopback_wiki_connect("http://127.0.0.1:80@example.com/api/wiki/connect?nonce=n"));
         assert!(!is_loopback_wiki_connect("https://portablellm.wiki/api/wiki/connect?nonce=n"));
         assert!(!is_loopback_wiki_connect("http://127.0.0.1:8899/api/wiki/connected?nonce=n"));
         assert!(!is_loopback_wiki_connect("http://127.0.0.1:8899/x#/api/wiki/connect?nonce=n"));

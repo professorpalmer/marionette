@@ -128,7 +128,7 @@ pub(crate) fn indents(text: &str) -> (usize, Vec<u16>) {
         })
         .collect();
     // One space is the second line of a block comment, not a step.
-    let step = cols.iter().flatten().copied().filter(|n| *n > 1).min().unwrap_or(TAB).min(8);
+    let step = cols.iter().flatten().copied().filter(|n| *n > 1).min().unwrap_or(TAB);
     let mut out: Vec<u16> = cols.iter().map(|c| c.map_or(u16::MAX, |n| (n / step).min(64) as u16)).collect();
     let mut i = 0;
     while i < out.len() {
@@ -259,7 +259,7 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
     let k2 = key.clone();
     let p_change = path.clone();
     let p_key = path.clone();
-    let mut editor = field(edit, &path)
+    let editor = field(edit, &path)
         .read_only(read_only)
         .on_edit(move |s: &mut S| s.field_mut(&k2))
         .on_change(move |s: &mut S, _tx: &mut Tx| crate::edited(s, &p_change))
@@ -274,7 +274,6 @@ pub fn view<S: EditorHost>(s: &S, doc: &Doc) -> El {
             }
             false
         });
-    editor = inline::decorate(s, &path, editor);
     let code = build(editor);
     let indents = Rc::new(indents(&edit.text));
 
@@ -464,6 +463,7 @@ mod tests {
         assert_eq!(indents("a {\n  b {\n\n    c\n  }\n}\n"), (2, vec![0, 1, 1, 2, 1, 0, 0]));
         assert_eq!(indents("/**\n * a\n */\nif x:\n    y\n\nz"), (4, vec![0, 0, 0, 0, 1, 0, 0]));
         assert_eq!(indents("a\n\tb\r\n\r\n\tc"), (4, vec![0, 1, 1, 1]));
+        assert_eq!(indents("a\n            b\n                        c"), (12, vec![0, 1, 2]));
         assert_eq!(indents(""), (4, vec![0]));
     }
 
