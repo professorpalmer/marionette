@@ -442,14 +442,8 @@ impl Host {
         }
         self.shell.board.dirty = false;
         self.shell.board.to_storage(&mut self.storage);
-        let Some(file) = &self.storage_file else { return };
-        let map: serde_json::Map<String, Value> = self.storage.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, Value::Object(map).to_string()).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
+        if let Some(file) = &self.storage_file {
+            write_storage(file, &self.storage);
         }
     }
 
@@ -3101,8 +3095,18 @@ pub const BOARD_SETTLE: f64 = 0.25;
 /// draws its spinner from it.
 pub const RAIL_SWITCHING: &str = "rail.switching";
 
+/// Writes `file` in one step. False when that was not possible.
+pub(crate) fn write_storage(file: &std::path::Path, storage: &Storage) -> bool {
+    let map: serde_json::Map<String, Value> = storage.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, Value::Object(map).to_string()).is_ok() && std::fs::rename(&tmp, file).is_ok()
+}
+
 /// A storage JSON object: key to value text. A value that is not a string keeps its JSON text.
-fn parse_storage(text: &str) -> Storage {
+pub(crate) fn parse_storage(text: &str) -> Storage {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(m)) => m
             .into_iter()

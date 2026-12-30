@@ -114,6 +114,10 @@ async function main() {
   shot("old-offers");
   if (!offered) fail("the old app never offered the new version");
   const before = chats();
+  // What the window keeps in the Chromium storage comes over too.
+  const draft = JSON.stringify({ "switch-test": { text: "Not sent \u2192", at: 1 } });
+  await evaluate(main, `localStorage.setItem("pmharness.sound", "false"); localStorage.setItem("marionette.composerDrafts.v1", ${JSON.stringify(draft)})`);
+  await sleep(6000);
   say("chats before:", before.join(" "), "in", stateDir());
   // The page goes away while the app quits, so no answer is a good answer.
   const reply = await evaluate(main, "harnessIPC.updates.apply()", 400000).catch((e) => ({ gone: e.message }));
@@ -135,7 +139,9 @@ async function main() {
   say("backend:", server[0].slice(0, 200));
   const lost = before.filter((id) => !chats().includes(id));
   if (lost.length) fail(`chats are gone: ${lost}`);
-  say("each chat is there. The switch works.");
+  const kept = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".marionette-rune", "storage.json"), "utf8"));
+  if (kept["pmharness.sound"] !== "false" || !kept["marionette.composerDrafts.v1"]?.includes("Not sent \u2192")) fail(`the window storage did not come over: ${Object.keys(kept)}`);
+  say("each chat, the draft and the settings are there. The switch works.");
 }
 
 main().then(() => 0, (e) => { shot("failed"); say("FAILED:", e.message); return 1; }).then((code) => {

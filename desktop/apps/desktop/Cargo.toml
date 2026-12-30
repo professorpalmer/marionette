@@ -11,6 +11,8 @@ name = "marionette"
 path = "src/main.rs"
 
 [dependencies]
+# Reads the window storage of the Electron app one time (`old_app.rs`).
+rusty-leveldb = "4.0.2"
 marionette-client.workspace = true
 marionette-wire.workspace = true
 opencode-kit.workspace = true
