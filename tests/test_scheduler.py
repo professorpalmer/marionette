@@ -296,7 +296,7 @@ def test_lease_heartbeat_renews_during_blocked_provider(tmp_path, monkeypatch):
         def run_auto(self, objective, budget=None, *, require_codegraph=True):
             claimed.set()
             # Block inside next() longer than the short lease without yielding.
-            release.wait(timeout=3.0)
+            release.wait(timeout=30.0)  # only a hang guard: the test below needs 2.5 s and more
             yield _Event("auto_halt", {"reason": _OK_REASON, "snapshot": {
                 "tokens_used": 1, "swarms_used": 0}})
 

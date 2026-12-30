@@ -19,7 +19,11 @@ windows="$dir/$(package_file "$version" windows-x64)"
 linux="$dir/$(package_file "$version" linux-x64)"
 for file in "$mac" "$windows" "$linux" "$intel" "$dir/Marionette-$version-arm64.dmg" "$dir/Marionette-$version-x64.dmg"; do [ -f "$file" ] && [ -s "$file" ] || die "no $file"; done
 
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d); image=
+# Another program (Spotlight, a virus check) can still read the image, so the eject is forced. It is
+# read-only and each chip has its own folder: an image that stays open changes no result.
+eject() { [ -z "$image" ] || hdiutil detach -quiet -force "$image" || true; image=; }
+trap 'eject; rm -rf "$work"' EXIT
 rule='identifier "com.marionette.app" and anchor apple generic and certificate leaf[subject.OU] = ZDSDN9VC8M'
 # check_app PACKAGE ARCH: the app of PACKAGE, in $work/app
 check_app() {
@@ -32,23 +36,24 @@ check_app() {
   rm -rf "$work/app"
 }
 for arch in arm64 x86_64; do
-  zip=$mac image="$dir/Marionette-$version-arm64.dmg"
-  [ "$arch" = arm64 ] || zip=$intel image="$dir/Marionette-$version-x64.dmg"
+  zip=$mac dmg="$dir/Marionette-$version-arm64.dmg"
+  [ "$arch" = arm64 ] || zip=$intel dmg="$dir/Marionette-$version-x64.dmg"
   ditto -x -k "$zip" "$work/app"
   check_app "$zip" "$arch"
   # The disk image is the file that a new user opens.
-  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/image" "$image" || die "$image does not open"
-  ditto "$work/image/Marionette.app" "$work/app/Marionette.app" || { hdiutil detach -quiet "$work/image"; die "$image: no app"; }
-  hdiutil detach -quiet "$work/image"
-  check_app "$image" "$arch"
+  image="$work/$arch"
+  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$image" "$dmg" || die "$dmg does not open"
+  ditto "$image/Marionette.app" "$work/app/Marionette.app" || die "$dmg: no app"
+  eject
+  check_app "$dmg" "$arch"
 done
 for system in macos-arm64 macos-x64 linux-x64 windows-x64; do
-  python3 - "$dir" "$system" "$version" <<'PY' || die "feed-$system.json does not match its package"
+  python3 - "$dir" "$system" "$version" "$(package_file "$version" "$system")" <<'PY' || die "feed-$system.json does not match its package"
 import hashlib, json, sys
 from pathlib import Path
-folder, system, version = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+folder, system, version, package = Path(sys.argv[1]), *sys.argv[2:]
 feed = json.loads((folder / f"feed-{system}.json").read_text())
-sys.exit(not (feed["version"] == version and hashlib.sha256((folder / feed["url"]).read_bytes()).hexdigest() == feed["sha256"]))
+sys.exit(not (feed["version"] == version and feed["url"] == package and hashlib.sha256((folder / package).read_bytes()).hexdigest() == feed["sha256"]))
 PY
 done
 python3 "$here/../package/electron_feed.py" --version "$version" --out "$dir" --mac "$mac" --intel "$intel" --windows "$windows" --linux "$linux"
